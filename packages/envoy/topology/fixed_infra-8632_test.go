@@ -363,7 +363,10 @@ func TestCatchupStoresMadeFromTheFixedSettingsHoldTheirRules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the bucket %s on its stream: %v", native.PositionsBucket, err)
 	}
-	key := sid + "." + contextID
+	key, err := native.NativePositionKey(sid, contextID)
+	if err != nil {
+		t.Fatalf("the context's position key: %v", err)
+	}
 	if _, err := kv.Put(ctx, key, []byte("{}")); err != nil {
 		t.Fatalf("put the context's position: %v", err)
 	}

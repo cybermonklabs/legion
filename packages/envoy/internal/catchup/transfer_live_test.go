@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/senderbudget"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -181,7 +182,7 @@ func (g *gate) register(index int, start *uint64) (*contextClient, listenerwire.
 func (g *gate) ordinary(c *contextClient, answer listenerwire.CatchupRegisterAnswer) {
 	g.t.Helper()
 	result := admitted(g.t, "the registration", answer)
-	record := c.recordAt(result.RegistrationSeq).record
+	record := c.recordAt(result.Commit.Seq).record
 	if result.Transfer != nil || record.Transfer != nil || record.Kind != listenerwire.CatchupContextRegistration || !slices.Equal(record.Topics, []string{betaTopic}) {
 		g.t.Errorf("the registration answered the transfer %+v and stored a %s with the transfer %+v and the topics %v, want an ordinary registration of %s",
 			result.Transfer, record.Kind, record.Transfer, record.Topics, betaTopic)
@@ -198,7 +199,7 @@ func (g *gate) activation(c *contextClient, answer listenerwire.CatchupRegisterA
 	if err != nil {
 		g.t.Fatalf("the key's registration: %v", err)
 	}
-	record := c.recordAt(result.RegistrationSeq).record
+	record := c.recordAt(result.Commit.Seq).record
 	if !reflect.DeepEqual(result.Transfer, &want) || !reflect.DeepEqual(record.Transfer, &want) {
 		g.t.Errorf("the activation answered the transfer %+v and stored %+v, want the key's %+v", result.Transfer, record.Transfer, want)
 	}
@@ -306,7 +307,7 @@ var gateRows = []gateRow{
 		if result.AccountedSeq != 0 || !result.AccountedAt.IsZero() {
 			g.t.Fatalf("the activation under floor_unknown took the first watermark %d at %s, want none", result.AccountedSeq, result.AccountedAt)
 		}
-		g.r.writer.Position(g.sid, c.ctx, native.NativePosition{MailboxStreamID: result.MailboxStreamID, RegistrationSeq: result.RegistrationSeq})
+		g.r.writer.Position(g.sid, c.ctx, native.NativePosition{MailboxStreamID: result.MailboxStreamID, RegistrationSeq: result.Commit.RegistrationSeq, RegistrationStream: result.Commit.RegistrationStream})
 		first := g.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: g.sid, ContextID: c.ctx})
 		reader := g.r.clientOf(2, g.sid, c.ctx)
 		read := func(cursor uint64) listenerwire.CatchupFramesResult {
@@ -320,7 +321,7 @@ var gateRows = []gateRow{
 		if firstRead.Gap == nil || firstRead.Gap.Kind != native.GapKindRetention || firstRead.Gap.FirstSeq != first || firstRead.LastFrameSeq != first {
 			g.t.Errorf("the first read under floor_unknown answered %+v, want one retention gap before its first copy %d", firstRead, first)
 		}
-		g.r.writer.Position(g.sid, c.ctx, native.NativePosition{MailboxStreamID: firstRead.MailboxStreamID, MailboxSeq: first, RegistrationSeq: result.RegistrationSeq, AccountedSeq: firstRead.TailSeq, AccountedAt: firstRead.TailAt})
+		g.r.writer.Position(g.sid, c.ctx, native.NativePosition{MailboxStreamID: firstRead.MailboxStreamID, MailboxSeq: first, RegistrationSeq: result.Commit.RegistrationSeq, RegistrationStream: result.Commit.RegistrationStream, AccountedSeq: firstRead.TailSeq, AccountedAt: firstRead.TailAt})
 		later := g.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: g.sid, ContextID: c.ctx})
 		if next := read(first); next.Gap != nil || next.LastFrameSeq != later {
 			g.t.Errorf("the next read answered %+v, want the later copy %d and no second gap", next, later)
@@ -370,7 +371,7 @@ var gateRows = []gateRow{
 			SessionID:       g.sid,
 			ContextID:       activated.ctx,
 			Kind:            listenerwire.CatchupContextRegistration,
-			RequestID:       newRequestID(),
+			Change:          newChangeID(),
 			Scope:           activated.scope,
 			Projects:        activated.projects,
 			Topics:          []string{alphaTopic, gammaTopic},
@@ -515,5 +516,70 @@ func TestEveryTransferStateHasAnAdmissionRow(t *testing.T) {
 		if !slices.ContainsFunc(gateRows, func(row gateRow) bool { return row.key == state }) {
 			t.Errorf("the transfer state %s has no row of the transfer gate", state)
 		}
+	}
+}
+
+// A reservation reads the session's cohort record through the test profile reader, as context
+// admission does, before it reserves, and gets the refusal admission gives that session's
+// registration, with no fallback: a session whose verified profile is legacy is answered
+// transfer_pending with its retry, and one whose history read fails is answered unavailable with
+// its retry and no reason. Neither writes the sender's budget record, nor sends a write of it. A
+// session created native, under the same rate and burst, reserves and is counted, and its record is
+// written.
+func TestAReservationReadsTheSessionsCohortRecordAsAdmissionDoes(t *testing.T) {
+	const (
+		legacySession = "ses_reserve_legacy"
+		unreadSession = "ses_reserve_unread"
+		nativeSession = "ses_reserve_native"
+	)
+	r := newRig(t, rigConfig{sessions: []string{legacySession, unreadSession, nativeSession}})
+	histories := catchuptest.NewHistories()
+	histories.Set(legacySession, emptyHistory(catchup.ProfileLegacy))
+	histories.Fail(unreadSession, errors.New("the chain's store did not answer"))
+	a := r.start("a", 0, replicaConfig{histories: histories, env: []string{bus.SenderMessagesPerMinuteEnvVar + "=60", bus.SenderMessageBurstEnvVar + "=2"}})
+	reserve := func(sid string) listenerwire.CatchupReserveAnswer {
+		t.Helper()
+		request := listenerwire.CatchupReserveRequest{RequestID: newRequestID(), PublicationID: id.New(), Source: senderbudget.AgentSource}
+		answer := ask[listenerwire.CatchupReserveAnswer](r.contextOf(1, sid, 0), listenerwire.CatchupVerbReserve, encode(t, request))
+		if answer.RequestID != request.RequestID {
+			t.Fatalf("the reservation %s of %s was answered for request %s", request.RequestID, sid, answer.RequestID)
+		}
+		return answer
+	}
+	budgetKey := func(sid string) string { return "$KV." + topology.SenderBudgetBucket + "." + sid }
+	recorded := func(sid string) bool {
+		t.Helper()
+		_, err := catchup.LastBySubject(testwait.Context(t), r.js, "KV_"+topology.SenderBudgetBucket, budgetKey(sid))
+		if errors.Is(err, bus.ErrNoMessage) {
+			return false
+		}
+		if err != nil {
+			t.Fatalf("read the budget record of %s: %v", sid, err)
+		}
+		return true
+	}
+	retry := uint64(listenerwire.CatchupUnavailableRetryAfterMs)
+	for _, row := range []struct {
+		what, sid string
+		want      listenerwire.CatchupRefusalCode
+	}{
+		{"a session whose verified profile is legacy", legacySession, listenerwire.CatchupRefusalTransferPending},
+		{"a session whose history read fails", unreadSession, listenerwire.CatchupRefusalUnavailable},
+	} {
+		answer := reserve(row.sid)
+		if want := (listenerwire.CatchupRefusal{Code: row.want, RetryAfterMs: &retry}); answer.Refusal == nil || !reflect.DeepEqual(*answer.Refusal, want) {
+			raw, _ := json.Marshal(answer)
+			t.Errorf("the reservation of %s was answered %s, want %s with retry_after_ms %d and nothing else", row.what, raw, row.want, retry)
+		}
+		if recorded(row.sid) || a.count(t, budgetKey(row.sid)) != 0 {
+			t.Errorf("the reservation of %s wrote its sender's budget record, want no write", row.what)
+		}
+	}
+	if answer := reserve(nativeSession); answer.Result == nil || !answer.Result.Counted || answer.Result.Instance == "" {
+		raw, _ := json.Marshal(answer)
+		t.Fatalf("the reservation of a session created native was answered %s, want it counted with an instance", raw)
+	}
+	if !recorded(nativeSession) {
+		t.Errorf("the counted reservation of a session created native left no budget record of it")
 	}
 }

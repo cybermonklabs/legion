@@ -6,6 +6,7 @@ go_library(
         "agentinput.go",
         "budget.go",
         "context.go",
+        "context_records.go",
         "digest.go",
         "doc.go",
         "frame.go",
@@ -38,6 +39,7 @@ go_test(
     srcs = [
         "agent_input_vectors_test.go",
         "budgets_vectors_test.go",
+        "context_records_vectors_test.go",
         "context_vectors_test.go",
         "digest_vectors_test.go",
         "fanout_marker_vectors_test.go",
@@ -49,6 +51,7 @@ go_test(
         "role_receipt_request_vectors_test.go",
         "scope_permits_vectors_test.go",
         "sizes_test.go",
+        "sourced_head_test.go",
         "subjects_vectors_test.go",
         "token_answer_vectors_test.go",
         "transfer_roundtrip_test.go",
@@ -58,6 +61,7 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/agent-input.json",  # keep
         "//packages/contracts:fixtures/envoy-native/budgets.json",  # keep
         "//packages/contracts:fixtures/envoy-native/context.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/context-records.json",  # keep
         "//packages/contracts:fixtures/envoy-native/digest.json",  # keep
         "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
         "//packages/contracts:fixtures/envoy-native/position.json",  # keep

@@ -13,7 +13,7 @@ import (
 // Its answer is one JSON object: protocol, then result:
 //   - LeaseResultLease: holder, holder_generation, holder_epoch and serving_side. holder is null
 //     for a vacant lease, which a release leaves with no holder and with its epoch pair, the count
-//     raised. Otherwise it is an object of the holder's session (ValidSessionID), its
+//     raised. Otherwise it is an object of the holder's session (ValidNativeSessionID), its
 //     client_instance_id, the client instance its presence names, and its holder_state. A
 //     session's connections that sent no instance id are one holder of their own, whose
 //     client_instance_id is "": the field is there either way;

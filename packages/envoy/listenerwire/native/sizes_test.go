@@ -14,8 +14,9 @@ func wide(n int) string {
 	return strings.Repeat(`"`, n)
 }
 
-// longestSessionID is a session id at SessionIDMaxBytes, whose characters JSON writes as they are.
-var longestSessionID = strings.Repeat("s", native.SessionIDMaxBytes)
+// longestSessionID is a session id at NativeSessionIDMaxBytes, whose characters JSON writes as they
+// are.
+var longestSessionID = strings.Repeat("s", native.NativeSessionIDMaxBytes)
 
 // capabilityWord is the i-th capability word of PresenceCapabilityMaxBytes characters.
 func capabilityWord(i int) string {
@@ -62,17 +63,18 @@ func maximalPosition() native.NativePosition {
 		panic(err)
 	}
 	return native.NativePosition{
-		MailboxStreamID: longestStreamID,
-		MailboxSubject:  mailbox,
-		MailboxSeq:      native.JSONSequenceMax,
-		RegistrationSeq: native.JSONSequenceMax,
-		ReadSeq:         native.JSONSequenceMax,
-		SourceStreamID:  longestStreamID,
-		SourceSeq:       native.JSONSequenceMax,
-		AccountedSeq:    native.JSONSequenceMax,
-		AccountedAt:     time.Date(2999, 12, 31, 23, 59, 59, 123456789, time.UTC),
-		Outcome:         native.OutcomeRegistered,
-		Repeats:         native.JSONSequenceMax,
+		MailboxStreamID:    longestStreamID,
+		MailboxSubject:     mailbox,
+		MailboxSeq:         native.JSONSequenceMax,
+		RegistrationSeq:    native.JSONSequenceMax,
+		RegistrationStream: strings.Repeat("f", 64),
+		ReadSeq:            native.JSONSequenceMax,
+		SourceStreamID:     longestStreamID,
+		SourceSeq:          native.JSONSequenceMax,
+		AccountedSeq:       native.JSONSequenceMax,
+		AccountedAt:        time.Date(2999, 12, 31, 23, 59, 59, 123456789, time.UTC),
+		Outcome:            native.OutcomeRegistered,
+		Repeats:            native.JSONSequenceMax,
 	}
 }
 

@@ -273,7 +273,7 @@ func TestTheExportListIsTheSessionVerbsAlone(t *testing.T) {
 	if export.ResponseThresholdSetting != listenerwire.CatchupResponseThresholdSetting {
 		t.Errorf("the export's response threshold is %q, want the setting %s", export.ResponseThresholdSetting, listenerwire.CatchupResponseThresholdSetting)
 	}
-	for _, sid := range []string{"ses_a", strings.Repeat("s", native.SessionIDMaxBytes)} {
+	for _, sid := range []string{"ses_a", strings.Repeat("s", native.NativeSessionIDMaxBytes)} {
 		for _, ctx := range []string{strings.Repeat("0", 64), strings.Repeat("f", 64)} {
 			for _, verb := range listenerwire.AllCatchupVerbs {
 				subject, err := native.SessionServiceSubject(string(verb), sid, ctx)
@@ -417,11 +417,13 @@ func vectorRegistration(t *testing.T) listenerwire.CatchupRegisterRequest {
 
 var (
 	maximalRequestID = "0123456789abcdef0123456789abcdef"
+	// maximalChangeID is a change id, 32 lowercase hexadecimal characters as every one is.
+	maximalChangeID  = "fedcba9876543210fedcba9876543210"
 	maximalStreamID  = strings.Repeat("s", native.StreamIDMaxBytes)
 	maximalContextID = strings.Repeat("c", 64)
-	// maximalSessionID is the widest session id: native.SessionIDMaxBytes bytes of its alphabet,
-	// none of which JSON escapes.
-	maximalSessionID = strings.Repeat("s", native.SessionIDMaxBytes)
+	// maximalSessionID is the widest session id: native.NativeSessionIDMaxBytes bytes of its
+	// alphabet, none of which JSON escapes.
+	maximalSessionID = strings.Repeat("s", native.NativeSessionIDMaxBytes)
 	maximalSeq       = uint64(native.JSONSequenceMax)
 	maximalTime      = time.Date(2999, 12, 31, 23, 59, 59, 123456789, time.UTC)
 )
@@ -449,6 +451,7 @@ func TestTheLargestCatchupRequestEncodesWithinItsStatedBytes(t *testing.T) {
 	vector := vectorRegistration(t)
 	register := listenerwire.CatchupRegisterRequest{
 		RequestID: maximalRequestID,
+		Change:    maximalChangeID,
 		Scope:     vector.Scope,
 		ReadOnly:  vector.ReadOnly,
 		Projects:  vector.Projects,
@@ -465,9 +468,9 @@ func TestTheLargestCatchupRequestEncodesWithinItsStatedBytes(t *testing.T) {
 	others := map[string]int{
 		"tail":       encodedSize(t, listenerwire.CatchupTailRequest{RequestID: maximalRequestID}),
 		"catchup":    encodedSize(t, listenerwire.CatchupCatchupRequest{RequestID: maximalRequestID, MailboxStreamID: maximalStreamID, ReadSeq: &maximalSeq}),
-		"follow":     encodedSize(t, listenerwire.CatchupFollowRequest{RequestID: maximalRequestID, Topics: topics}),
-		"unfollow":   encodedSize(t, listenerwire.CatchupUnfollowRequest{RequestID: maximalRequestID, Topics: topics}),
-		"retire":     encodedSize(t, listenerwire.CatchupRetireRequest{RequestID: maximalRequestID}),
+		"follow":     encodedSize(t, listenerwire.CatchupFollowRequest{RequestID: maximalRequestID, Change: maximalChangeID, Topics: topics}),
+		"unfollow":   encodedSize(t, listenerwire.CatchupUnfollowRequest{RequestID: maximalRequestID, Change: maximalChangeID, Topics: topics}),
+		"retire":     encodedSize(t, listenerwire.CatchupRetireRequest{RequestID: maximalRequestID, Change: maximalChangeID}),
 		"deadletter": encodedSize(t, listenerwire.CatchupDeadLetterRequest{RequestID: maximalRequestID, MailboxSeq: maximalSeq, Reason: "r" + strings.Repeat("e", listenerwire.CatchupReasonMaxBytes-1), Detail: wideText(listenerwire.CatchupDetailMaxBytes)}),
 		"reserve":    encodedSize(t, listenerwire.CatchupReserveRequest{RequestID: maximalRequestID, PublicationID: maximalRequestID, Source: "a" + strings.Repeat("g", listenerwire.CatchupSourceMaxBytes-1)}),
 		"settle":     encodedSize(t, listenerwire.CatchupSettleRequest{RequestID: maximalRequestID, PublicationID: maximalRequestID, Instance: maximalRequestID, Outcome: listenerwire.CatchupSettleNotCaptured}),

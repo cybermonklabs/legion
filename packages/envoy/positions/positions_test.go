@@ -48,17 +48,18 @@ func legacyRecordOf(p native.LegacyPosition) map[string]any {
 // nativeRecordOf is p as a native vector's record holds it.
 func nativeRecordOf(p native.NativePosition) map[string]any {
 	record := map[string]any{
-		"protocol":          float64(native.PositionProtocol),
-		"mailbox_stream_id": p.MailboxStreamID,
-		"mailbox_subject":   p.MailboxSubject,
-		"mailbox_seq":       float64(p.MailboxSeq),
-		"registration_seq":  float64(p.RegistrationSeq),
-		"read_seq":          float64(p.ReadSeq),
-		"source_stream_id":  p.SourceStreamID,
-		"source_seq":        float64(p.SourceSeq),
-		"accounted_seq":     float64(p.AccountedSeq),
-		"outcome":           string(p.Outcome),
-		"repeats":           float64(p.Repeats),
+		"protocol":            float64(native.PositionProtocol),
+		"mailbox_stream_id":   p.MailboxStreamID,
+		"mailbox_subject":     p.MailboxSubject,
+		"mailbox_seq":         float64(p.MailboxSeq),
+		"registration_seq":    float64(p.RegistrationSeq),
+		"registration_stream": p.RegistrationStream,
+		"read_seq":            float64(p.ReadSeq),
+		"source_stream_id":    p.SourceStreamID,
+		"source_seq":          float64(p.SourceSeq),
+		"accounted_seq":       float64(p.AccountedSeq),
+		"outcome":             string(p.Outcome),
+		"repeats":             float64(p.Repeats),
 	}
 	if !p.AccountedAt.IsZero() {
 		record["accounted_at"] = p.AccountedAt.UTC().Format(time.RFC3339Nano)
@@ -99,32 +100,34 @@ type sharedVectors struct {
 func unsourcedHalf(t *testing.T, v refusedPositionVector) (native.NativePosition, bool) {
 	t.Helper()
 	var wire struct {
-		MailboxStreamID string                 `json:"mailbox_stream_id"`
-		MailboxSubject  string                 `json:"mailbox_subject"`
-		MailboxSeq      uint64                 `json:"mailbox_seq"`
-		RegistrationSeq uint64                 `json:"registration_seq"`
-		ReadSeq         uint64                 `json:"read_seq"`
-		SourceStreamID  string                 `json:"source_stream_id"`
-		SourceSeq       uint64                 `json:"source_seq"`
-		AccountedSeq    uint64                 `json:"accounted_seq"`
-		AccountedAt     string                 `json:"accounted_at"`
-		Outcome         native.PositionOutcome `json:"outcome"`
-		Repeats         uint64                 `json:"repeats"`
+		MailboxStreamID    string                 `json:"mailbox_stream_id"`
+		MailboxSubject     string                 `json:"mailbox_subject"`
+		MailboxSeq         uint64                 `json:"mailbox_seq"`
+		RegistrationSeq    uint64                 `json:"registration_seq"`
+		RegistrationStream string                 `json:"registration_stream"`
+		ReadSeq            uint64                 `json:"read_seq"`
+		SourceStreamID     string                 `json:"source_stream_id"`
+		SourceSeq          uint64                 `json:"source_seq"`
+		AccountedSeq       uint64                 `json:"accounted_seq"`
+		AccountedAt        string                 `json:"accounted_at"`
+		Outcome            native.PositionOutcome `json:"outcome"`
+		Repeats            uint64                 `json:"repeats"`
 	}
 	if v.Kind != "native" || json.Unmarshal([]byte(v.Value), &wire) != nil || (wire.SourceStreamID == "") == (wire.SourceSeq == 0) {
 		return native.NativePosition{}, false
 	}
 	position := native.NativePosition{
-		MailboxStreamID: wire.MailboxStreamID,
-		MailboxSubject:  wire.MailboxSubject,
-		MailboxSeq:      wire.MailboxSeq,
-		RegistrationSeq: wire.RegistrationSeq,
-		ReadSeq:         wire.ReadSeq,
-		SourceStreamID:  wire.SourceStreamID,
-		SourceSeq:       wire.SourceSeq,
-		AccountedSeq:    wire.AccountedSeq,
-		Outcome:         wire.Outcome,
-		Repeats:         wire.Repeats,
+		MailboxStreamID:    wire.MailboxStreamID,
+		MailboxSubject:     wire.MailboxSubject,
+		MailboxSeq:         wire.MailboxSeq,
+		RegistrationSeq:    wire.RegistrationSeq,
+		RegistrationStream: wire.RegistrationStream,
+		ReadSeq:            wire.ReadSeq,
+		SourceStreamID:     wire.SourceStreamID,
+		SourceSeq:          wire.SourceSeq,
+		AccountedSeq:       wire.AccountedSeq,
+		Outcome:            wire.Outcome,
+		Repeats:            wire.Repeats,
 	}
 	if wire.AccountedAt != "" {
 		at, err := time.Parse(time.RFC3339Nano, wire.AccountedAt)
@@ -162,15 +165,16 @@ func positionVectors(t *testing.T) sharedVectors {
 // on a three-server cluster store each shared position vector's record under the vector's key as
 // its exact bytes, each at the revision the key holds (0 for a key whose subject holds nothing),
 // which native's codec decodes back to the vector's record, every field, outcome, repeats,
-// accounted_seq and accounted_at included: the legacy positions under <sid>.legacy, and the native
-// positions of a session's two contexts under two keys, each <sid>.<ctx>. The position a context's
-// first registration writes, outcome registered and no source yet, is its key's first write, at
-// revision 0; the position a later registration writes, outcome registered with the source the
-// context had handled, follows an earlier position under its key, at the revision that write
-// answered. An accounted position, which handles nothing, follows an earlier position under its
-// key, at the revision that write answered, and keeps its source and repeats: the vectors hold one
-// that advances read_seq alone past a copy the merged view excludes, before activation and so
-// past mailbox_seq, and one that moves only the watermark, accounted_seq and accounted_at. A
+// registration_stream, accounted_seq and accounted_at included: the legacy positions under
+// <sid>.legacy, and the native positions of a session's two contexts under two keys, each n.<pkey>
+// of its session and context. The position a context's first registration writes, outcome
+// registered and no source yet, is its key's first write, at revision 0; the position a later
+// registration writes, outcome registered with the source the context had handled, follows an
+// earlier position under its key, at the revision that write answered. An accounted position,
+// which handles nothing, follows an earlier position under its key, at the revision that write
+// answered, and keeps its source and repeats: the vectors hold one that advances read_seq alone
+// past a copy the merged view excludes, before activation and so past mailbox_seq, and one that
+// moves only the watermark, accounted_seq and accounted_at. A
 // native position whose source names one half of the no-source pair alone (an empty
 // source_stream_id with a source_seq above 0, or a stream identity with source_seq 0) is refused
 // before it is sent. The move tool's writes of <sid>.legacy compare and set: a write and a delete
