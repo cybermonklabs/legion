@@ -153,8 +153,8 @@ export function gatedWrite(
 ): boolean {
   // `=== true`, so a name on Object's prototype (`constructor`) is no gated tool.
   if (ALWAYS_GATED[tool] === true) return true;
-  if (tool === "dispatch_config") return args.action === "set" || args.action === "unset";
-  const { spec } = args;
+  const { action, spec } = args;
+  if (tool === "dispatch_config") return action === "set" || action === "unset";
   if (tool === "dispatch_issue") return spec !== undefined;
   if (tool === "dispatch_artifact") return uploadIsDocument(args, cwd);
   return false;
