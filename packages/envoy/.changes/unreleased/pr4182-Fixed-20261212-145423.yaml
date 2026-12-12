@@ -1,0 +1,5 @@
+kind: Fixed
+body: When a kept delivery expires, Dispatch records each settled attempt's failed state, cleared envelope and delivery receipt together in the node store.
+time: 2026-12-12T14:54:23.733937815Z
+custom:
+    Issue: pr4182
