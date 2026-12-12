@@ -71,6 +71,7 @@ import {
   MODE_LABELS,
   queuedAttemptParts,
   resendable,
+  targetPart,
   withGuidance,
 } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
@@ -79,14 +80,6 @@ import type { SaveCommentEdit } from "./send-request";
 import { capabilitiesForTarget, TargetedMessageCard } from "./TargetedMessageCard";
 import { useTabAgents, useUnread } from "./tab-values";
 import { phoneThreadComposerKey, threadReplySendKey } from "./usePhoneThread";
-
-/** A delivery's address as `AgentParts` draws it: a `session:` address is that session, drawn
- *  by `AgentName`; a role address stays text. */
-export function targetPart(target: string | null): AgentPart {
-  if (target === null) return "agent";
-  const sessionId = sessionOfAddress(target);
-  return sessionId === undefined ? target : { sessionId, storedTitle: undefined };
-}
 
 /** The session a thread's newest attempt reached, or the target it was aimed at: what the card
  *  and its delivery lines call the recipient. */

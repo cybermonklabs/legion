@@ -55,7 +55,6 @@ import { AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { deliveryAttempts, latestAttemptTo } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
-import { targetPart } from "../conversation/ConversationCards";
 import { type ComposerOwner, commentListKey } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
 import {
@@ -63,6 +62,7 @@ import {
   deliveryMode,
   deliveryOutcome,
   noDeliveryLine,
+  targetPart,
 } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
@@ -744,8 +744,8 @@ function AgentThreadBody({
       (outcome === "pending" || outcome === "unconfirmed" || outcome === "refused")
     ) {
       // The status ends at this session's latest attempt: no later attempt is this session's.
-      // An earlier attempt that recorded no session, such as one kept for a role, names the
-      // message's own address (`targetPart`), as the conversation cards draw it.
+      // An attempt that recorded no session, such as one kept for a role, names the message's
+      // own address (`targetPart`), not this session.
       const deliveries = message.deliveries ?? [];
       note = (
         <DeliveryStatus

@@ -9,6 +9,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 
 import type { AgentPart } from "../refs/AgentName";
+import { sessionOfAddress } from "../refs/party-mention";
 import type { PostDeletion } from "../refs/post-marks";
 
 /**
@@ -427,6 +428,14 @@ export function keptForRoleParts(role: AgentPart): AgentPart[] {
  *  (`queuedParts`), where `recipient` is that session. */
 export function queuedAttemptParts(recipient: AgentPart, kept: boolean): AgentPart[] {
   return kept ? keptForRoleParts(recipient) : queuedParts(recipient);
+}
+
+/** A delivery's address as `AgentParts` draws it: a `session:` address is that session, drawn
+ *  by `AgentName`; a role address stays text. */
+export function targetPart(target: string | null): AgentPart {
+  if (target === null) return "agent";
+  const sessionId = sessionOfAddress(target);
+  return sessionId === undefined ? target : { sessionId, storedTitle: undefined };
 }
 
 /**

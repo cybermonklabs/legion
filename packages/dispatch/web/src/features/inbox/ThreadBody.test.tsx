@@ -508,6 +508,7 @@ for (const reader of ["planner", "reviewer"] as const) {
 // line names the role's address, not the session whose Agent row draws it; the session's own
 // later attempt still heads the status.
 test("an Agent row names the role for an earlier attempt kept for it, not its own session", async () => {
+  const error = "no live session planner";
   const attempt = {
     ...messageDeliveryFields(),
     delivery: "steer",
@@ -530,15 +531,12 @@ test("an Agent row names the role for an earlier attempt kept for it, not its ow
           },
           {
             ...attempt,
-            accepted_as: "user_turn",
-            accepted_at: "2026-10-12T01:05:05Z",
             attempt: 2,
             created_at: "2026-10-12T01:05:01Z",
-            envelope_id: "envelope-2",
-            error: null,
+            envelope_id: null,
+            error,
             session_id: "planner",
-            state: "sent",
-            write_receipt: "pending",
+            state: "failed",
           },
         ],
         target: "role:planner",
@@ -548,7 +546,7 @@ test("an Agent row names the role for an earlier attempt kept for it, not its ow
   ]);
   renderCard(plannerAgentRow({ unread_reply_ids: [] }));
   const body = await screen.findByTestId("inbox-thread-agent");
-  await within(body).findByText(/Waiting for the session to confirm/);
+  expect(await within(body).findByText(/^Failed:/)).toHaveTextContent(error);
   expect(
     within(body).getByText(
       /^Attempt 1: Kept for role:planner: the role's next session gets it if one takes the role within one hour$/
