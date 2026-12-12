@@ -305,21 +305,42 @@ def union(batches, slots, known, whole, split, driver, refusals):
 
 
 def pairs_and_coverage(batch, refusals):
-    """Every comparison passes and every coverage entry is complete, and no measured case lacks one."""
+    """Every comparison passes and every coverage entry is complete, and no measured case lacks one.
+
+    An Arm1 whose coverage entry is a `source_failure`, recorded under the driver's Arm1 control-conflict rule, is
+    accepted as recorded, and satisfies no pair: each Arm3 of its head compared or covered against it is refused.
+    """
     measured = batch.measured()
     comparisons = batch.records.get("comparisons.json")
+    coverage = batch.records.get("coverage.json")
+    carried = {slot for slot, entry in (coverage or {}).items()
+               if slot.endswith("/Arm1") and dig(entry, "state") == "source_failure"}
+
+    def control(slot):
+        """The Arm1 an Arm3 is compared and covered against, when it carries a recorded source failure."""
+        arm1 = slot.split("/")[0] + "/Arm1"
+        return arm1 if slot.endswith("/Arm3") and arm1 in carried else None
+
     if comparisons is not None:
         for slot, entry in comparisons.items():
-            if dig(entry, "state") != "equal":
+            if arm1 := control(slot):
+                refusals.append(f"batch {batch.label}: {slot} is compared against {arm1}, which carries a "
+                                f"recorded source failure")
+            elif dig(entry, "state") != "equal":
                 refusals.append(f"batch {batch.label}: the comparison of {show(dig(entry, 'before'))} and "
                                 f"{show(dig(entry, 'after'))} at {slot} does not pass: state "
                                 f"{show(dig(entry, 'state'))}, failures {show(dig(entry, 'failures'))}")
         for slot in measured:
             if slot.endswith(("/T(H)", "/Arm3")) and slot not in comparisons:
                 refusals.append(f"batch {batch.label}: comparisons.json has no comparison of measured {slot}")
-    coverage = batch.records.get("coverage.json")
     if coverage is not None:
         for slot, entry in coverage.items():
+            if slot in carried:
+                continue
+            if arm1 := control(slot):
+                refusals.append(f"batch {batch.label}: {slot} is covered against {arm1}, which carries a "
+                                f"recorded source failure")
+                continue
             wanted = {("state",): "measured", ("failures",): []}
             if not baseline(slot):
                 wanted |= {("comparison", "state"): "met", ("comparison", "failures"): []}

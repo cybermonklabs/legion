@@ -15,6 +15,7 @@ from pathlib import Path
 import posixpath
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,8 @@ CONDITIONS = ("1_head_edit_overlaps_patch_hunk", "2_conflict_equals_reference",
               "3_exit2_stages_123_sided_markers", "4_other_paths_as_clean_as_arm1")
 PACKAGE_FORMAT = "{{.ImportPath}}\t{{.Dir}}\t{{if .Error}}ERR {{.Error}}{{end}}"
 DEPENDENCY_FORMAT = "{{.ImportPath}} {{with .Module}}{{.Path}} {{.Version}} {{.Sum}}{{end}}"
+# A position Go reports, `<path>:<line>:<column>:` or `<path>:<line>:`, where a token starts.
+POSITION = re.compile(r'(?<!\S)(?P<path>[^\s:]+):\d+(?::\d+)?:')
 MEMORY_FIGURES = ("memory.current", "memory.peak")
 # The fields toolchain.json records, in its order: the Go tools under GOTOOLDIR (after `go` itself),
 # the native tools, the runner image, and the policy's scratch paths and compiler settings.
@@ -352,9 +355,10 @@ def normalized(text, module, worktree=""):
     if worktree:
         text = text.replace(worktree.rstrip("/") + "/", "")
     # A module path is rewritten only where it is a whole token or begins one, so `census` leaves
-    # `scripts/nats-census` and the rewritten `.../scripts/nats-census` as they are.
+    # `scripts/nats-census` and the rewritten `.../scripts/nats-census` as they are; `.test]` ends vet's
+    # name of a package's test variant, such as `[census.test]`.
     for old, new in PREFIXES:
-        text = re.sub(r'(?<![\w./-])' + re.escape(old) + r'(?=$|[/\s\]":])', lambda _: new, text)
+        text = re.sub(r'(?<![\w./-])' + re.escape(old) + r'(?=$|[/\s\]":]|\.test\])', lambda _: new, text)
 
     def path(match):
         value = match["path"]
@@ -370,6 +374,82 @@ def diagnostic_lines(record, kind):
     """The normalized diagnostic lines of one command kind in a case record, each module's stderr then stdout."""
     return [line for module, unit in record["modules"].items() for stream in ("stderr", "stdout")
             for line in normalized(unit[kind][stream], module, record["worktree"])]
+
+
+def listing_errors(stdout):
+    """The package errors of a package listing: the `ERR` field of each line that has one."""
+    return [fields[2].removeprefix("ERR ") for fields in (line.split("\t", 2) for line in stdout.splitlines())
+            if len(fields) == 3 and fields[2]]
+
+
+def repository_path(path, module, worktree):
+    """A path Go reports, as a repository path: an absolute one under the worktree, else one relative to the
+    module directory Go ran in; None for an absolute path outside the worktree."""
+    if path.startswith("/"):
+        root = worktree.rstrip("/") + "/"
+        if not path.startswith(root):
+            return None
+        path = path[len(root):]
+    else:
+        path = posixpath.join(module, path)
+    return posixpath.normpath(path)
+
+
+def conflict_block(path):
+    """Whether path is a regular file that holds no NUL byte and a line that starts a conflict block, `<<<<<<<`."""
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return False
+        content = path.read_bytes()
+    except OSError:
+        return False
+    return b"\0" not in content and any(line.startswith(b"<<<<<<<") for line in content.split(b"\n"))
+
+
+def control_conflict(texts, module, worktree, conflicted):
+    """Each conflicted path with the positions Go reports in it, when the Arm1 control-conflict rule covers a
+    failed command, else None.
+
+    texts are the command's output, or a listing's package errors. Every error line (a nonblank line other than an
+    indented continuation, a `# <package>` header or `go: downloading`) must report a position, every position
+    must lie in one of the conflicted paths, and each such path must be a regular file of the worktree that holds
+    no NUL byte and a conflict block. A failure that reports no position is never covered.
+    """
+    covered = {}
+    for line in (line for text in texts for line in text.splitlines()):
+        positions = list(POSITION.finditer(line))
+        if not positions and line.strip() and not line[0].isspace() and not line.startswith(("# ", "go: downloading ")):
+            return None
+        for position in positions:
+            path = repository_path(position["path"], module, worktree)
+            if path not in conflicted:
+                return None
+            covered.setdefault(path, {})[path + position.group()[len(position["path"]):-1]] = None
+    if not covered or not all(conflict_block(Path(worktree) / path) for path in covered):
+        return None
+    return {path: list(positions) for path, positions in covered.items()}
+
+
+def source_failures(record, conflicted):
+    """The source failures of an Arm1 case under the control-conflict rule, one for each command and conflicted path.
+
+    A failed inventory and a listing's package errors count only in a module whose acquisition the rule proved
+    with `go mod download` and the `go mod verify` after it, both exiting 0; elsewhere they stay missing
+    prerequisites. A failed build or vet counts where the rule covers it, and otherwise stays compared data.
+    """
+    failures = []
+    for module, unit in record["modules"].items():
+        proven = "download" in unit and unit["download"]["exit"] == 0 and unit["verify"]["exit"] == 0
+        for kind in ("dependencies", "listing", *KINDS):
+            command = unit.get(kind)
+            if command is None or (kind in ("dependencies", "listing") and not proven):
+                continue
+            texts = (listing_errors(command["stdout"]) if kind == "listing" else
+                     [command["stdout"], command["stderr"]] if command["exit"] != 0 else [])
+            covered = control_conflict(texts, module, record["worktree"], conflicted) if texts else None
+            failures.extend({"module": module, "command": kind, "conflicted_path": path, "positions": positions}
+                            for path, positions in (covered or {}).items())
+    return failures
 
 
 def clean_worktree_status(status):
@@ -439,13 +519,25 @@ def compare(before, after, pins, policy):
             result["state"] = "different"
             result["failures"].append(f"{after['id']}: {kind}: " +
                                       ("changed diagnostic" if not same_diagnostics else "changed aggregate exit"))
+    # An Arm1 that carries a recorded source failure satisfies no comparison, whatever its commands show.
+    if before.get("source_failures"):
+        result["state"] = "source_failure"
+        result["failures"].insert(0, f"{after['id']}: compared against {before['id']}, "
+                                     "which carries a recorded source failure")
     return result
 
 
 def coverage_snapshot(record, pins, policy):
+    """A case's listed packages after the module-path rewrites, with each gap in its listings.
+
+    A listing's package errors in a module where the Arm1 control-conflict rule recorded them are no gap; an
+    entry with a recorded source failure, and no gap, has the state `source_failure`.
+    """
     modules = field(record, "modules", dict)
     expected = ["."] if record["layout"] == "root" else pins["folded_modules"]
     need(set(modules) == set(expected), "missing prerequisite: package listing module")
+    carried = record.get("source_failures", [])
+    recorded = {failure["module"] for failure in carried if failure["command"] == "listing"}
     packages, gaps = set(), []
     for module in expected:
         command = field(modules[module], "listing", dict)
@@ -456,7 +548,7 @@ def coverage_snapshot(record, pins, policy):
         listed = set()
         for line in command["stdout"].splitlines():
             fields = line.split("\t", 2)
-            if len(fields) != 3 or not fields[0] or not fields[1] or fields[2]:
+            if len(fields) != 3 or not fields[0] or not fields[1] or (fields[2] and module not in recorded):
                 gaps.append("package error or malformed listing: " + module + ": " + line)
                 continue
             package = fields[0]
@@ -468,17 +560,27 @@ def coverage_snapshot(record, pins, policy):
         if not listed:
             gaps.append("empty package listing: " + module)
         packages.update(listed)
-    return {"id": record["id"], "tree": record["tree"], "state": "unmeasured" if gaps else "measured",
-            "packages": sorted(packages), "failures": gaps}
+    failures = gaps or [f"{failure['module']}: {failure['command']}: source failure at "
+                        f"{', '.join(failure['positions'])} in conflicted path {failure['conflicted_path']}"
+                        for failure in carried]
+    return {"id": record["id"], "tree": record["tree"],
+            "state": "unmeasured" if gaps else "source_failure" if carried else "measured",
+            "packages": sorted(packages), "failures": failures}
 
 
 def coverage_comparison(before, after):
-    need(before["state"] == after["state"] == "measured",
+    need(before["state"] in ("measured", "source_failure") and after["state"] == "measured",
          "missing prerequisite: failed package coverage listing: " + "; ".join(before["failures"] + after["failures"]))
     missing = sorted(set(before["packages"]) - set(after["packages"]))
-    return {"before": before["id"], "after": after["id"], "state": "UNMET" if missing else "met",
-            "missing_from_root": missing, "root_only": sorted(set(after["packages"]) - set(before["packages"])),
-            "failures": [after["id"] + ": folded-module package omitted from root: " + package for package in missing]}
+    result = {"before": before["id"], "after": after["id"], "state": "UNMET" if missing else "met",
+              "missing_from_root": missing, "root_only": sorted(set(after["packages"]) - set(before["packages"])),
+              "failures": [after["id"] + ": folded-module package omitted from root: " + package for package in missing]}
+    # An Arm1 that carries a recorded source failure satisfies no coverage check.
+    if before["state"] == "source_failure":
+        result["state"] = "source_failure"
+        result["failures"].insert(0, f"{after['id']}: covered against {before['id']}, "
+                                     "which carries a recorded source failure")
+    return result
 
 
 class Runner:
@@ -763,6 +865,28 @@ class Cases:
         finally:
             self.group.extend(self.runner.records[start:])
 
+    def inventory(self, unit, module, cwd, env, conflicted=None):
+        """Run one module's dependency inventory, verification and package listing into unit.
+
+        A failed inventory is a missing prerequisite, except in an Arm1 case, whose control's conflicted paths are
+        given, where the control-conflict rule covers its errors: then `go mod download` runs, and the
+        `go mod verify` after it, which every module runs, completes the proof of module acquisition.
+        """
+        name = "module acquisition/dependency inventory: " + module
+        inventory = unit["dependencies"] = self.command(
+            ["go", "list", "-deps", "-test", "-f", DEPENDENCY_FORMAT, "./..."], cwd, env,
+            name if conflicted is None else None)
+        if inventory["exit"] != 0:
+            need(control_conflict([inventory["stdout"], inventory["stderr"]], module, str(self.worktree), conflicted),
+                 "missing prerequisite: " + name + " (exit " + str(inventory["exit"]) + ")")
+            unit["download"] = self.command(["go", "mod", "download"], cwd, env,
+                                            "module acquisition/download: " + module)
+        unit["verify"] = self.command(["go", "mod", "verify"], cwd, env,
+                                     "module acquisition/verification: " + module)
+        unit["listing"] = self.command(
+            ["go", "list", "-e", "-find", "-f", PACKAGE_FORMAT, "./..."], cwd, env,
+            "package listing: " + module)
+
     def execute(self, slot, result, listings_only=False):
         runner, work = self.runner, self.worktree
         self.tree = slot["tree"]
@@ -792,6 +916,8 @@ class Cases:
         result.update(id=slot["id"], tree=self.tree, layout=layout, worktree=str(work),
                       toolchain_sha256=self.toolchain_sha256, modules={}, brackets={})
         loaded = self.bracket("loaded", result)
+        # An Arm1 case's control conflicts are where the control-conflict rule may cover a failed command.
+        conflicted = set(slot["control_conflicts"]["conflicted_paths"]) if slot["arm"] == "Arm1" else None
         try:
             for module in modules:
                 unit = result["modules"][module] = {"selection": selections[module]}
@@ -810,14 +936,7 @@ class Cases:
                         need(field(go_env, name, str) == expected,
                              "missing prerequisite: effective Go policy differs: " + name)
                 unit["selected_blobs"] = dict(loaded["blobs"])
-                unit["dependencies"] = self.command(
-                    ["go", "list", "-deps", "-test", "-f", DEPENDENCY_FORMAT, "./..."], cwd, env,
-                    "module acquisition/dependency inventory: " + module)
-                unit["verify"] = self.command(["go", "mod", "verify"], cwd, env,
-                                             "module acquisition/verification: " + module)
-                unit["listing"] = self.command(
-                    ["go", "list", "-e", "-find", "-f", PACKAGE_FORMAT, "./..."], cwd, env,
-                    "package listing: " + module)
+                self.inventory(unit, module, cwd, env, conflicted)
         finally:
             before_build = self.bracket("before_build", result, loaded)
         if not listings_only:
@@ -830,11 +949,14 @@ class Cases:
                         result["modules"][module][kind] = self.command(argv, work / module, selections[module])
                 finally:
                     previous = self.bracket(name, result, previous)
+        if conflicted is not None:
+            result["source_failures"] = source_failures(result, conflicted)
         result["state"] = "measured"
 
 
 def result_summary(result):
-    summary = {name: result[name] for name in ("id", "class", "state", "failure", "tree", "commands_file")
+    summary = {name: result[name] for name in ("id", "class", "state", "failure", "source_failures", "tree",
+                                               "commands_file")
                if name in result}
     modules = result.get("modules", {})
     summary["exits"] = {
@@ -946,7 +1068,8 @@ def run_batch(checkout, scratch, pins, split_heads, batch, labels, evidence, run
             if result["class"] == "run":
                 cases.execute(slot, result, listings_only=original_reference)
                 coverage[label] = coverage_snapshot(result, pins, chain["policy"])
-                need(coverage[label]["state"] == "measured", "missing prerequisite: " +
+                # Only an Arm1 case can carry a source failure, recorded under the control-conflict rule.
+                need(coverage[label]["state"] in ("measured", "source_failure"), "missing prerequisite: " +
                      "; ".join(coverage[label]["failures"]))
                 if slot["arm"] in ("T(H)", "Arm3", "T(Pprime)"):
                     baseline = "pprime/original" if slot["arm"] == "T(Pprime)" else f"{slot['pr']}/" + (

@@ -29,9 +29,10 @@ Git runs with no credential helper, no askpass, no extra header, no hooks and no
 |`validate_index_tree`, `validate_index`|check `F`'s exact root; then each stage's 25-parent cap, `S0 -> P′`, every first-parent link and every later stage's nonempty case parents, no case commit twice, every case exactly once among its assigned stage's extra parents in slot-ID order, and each case's own tree and parents|
 |`check_split_heads`|requires each split head's six root slots, `T(H)` and `Arm3` of each sequence, to be class `run`, before any case runs|
 |`toolchain`|records the Go and native toolchains and the runner image|
-|`Cases.execute`|loads a case tree into the detached `P′` worktree, runs the commands in each module directory, and keeps the source-state brackets|
-|`compare`, `snapshot`|aggregate exits and diagnostic multisets of one pair, after the module-path and file-path rewrites|
-|`coverage_snapshot`, `coverage_comparison`|package listings and the check that each root listing names every package of the folded modules|
+|`Cases.execute`, `Cases.inventory`|loads a case tree into the detached `P′` worktree, runs the commands in each module directory, and keeps the source-state brackets; `inventory` runs a module's dependency inventory, verification and listing, and for an `Arm1` case runs `go mod download` after a failed inventory that the control-conflict rule covers|
+|`control_conflict`, `source_failures`|the `Arm1` control-conflict rule: whether every error line of a failed command reports a position, and every position lies in a listed conflicted path that holds a conflict block and no NUL byte; and the source failures of an `Arm1` case, one for each command and conflicted path|
+|`compare`, `snapshot`|aggregate exits and diagnostic multisets of one pair, after the module-path and file-path rewrites; a pair against an `Arm1` that carries a source failure has the state `source_failure` and fails by name|
+|`coverage_snapshot`, `coverage_comparison`|package listings and the check that each root listing names every package of the folded modules; an `Arm1` entry with a source failure has the state `source_failure`, and a coverage check against it fails by name|
 |`memory_figures`, `resources`|the checkpoint after each case: `df -k` of the scratch, and `memory.current` and `memory.peak` of the driver's own cgroup|
 |`run_batch`|verifies the whole fixture, runs the batch's cases in order, writes each case's record and checkpoint before the next starts, and returns the batch's verdict|
 
@@ -52,6 +53,18 @@ What it changed is where the records come from: a fresh command record with its 
 The module-path rewrites are the driver's own (`PREFIXES`): each of the four `github.com/sjawhar/…` module paths, and `census`, the module path `scripts/nats-census` declares, becomes its root path.
 A listed package is rewritten where it is one of those module paths or lies under one.
 In a diagnostic a module path is rewritten only where it starts a token, never after a letter, a digit, `_`, `.`, `-` or `/`, so `census` leaves `scripts/nats-census` as it is.
+It is rewritten only where the token ends there or goes on with `/`, whitespace, `]`, `"`, `:` or `.test]`, vet's name of a package's test variant, so `[census.test]` becomes `[github.com/cybermonklabs/legion/scripts/nats-census.test]` and the file name `census.go` stays as it is.
+
+## An `Arm1` control's conflicts
+
+An `Arm1` case's control is a `git merge-tree` result, which may hold conflict markers, so for that case alone the rule of [the proof's document](../carry-root-replay.md) may record a failed command as a source failure rather than a missing prerequisite.
+`control_conflict` takes the output of a failed command, or the package errors of a listing, and finds each position `<path>:<line>:<column>:` or `<path>:<line>:` where a token starts.
+It reads a relative path against the module directory Go ran in, and an absolute one against the worktree.
+It covers the failure only when every error line, a nonblank line other than an indented continuation, a `# <package>` header or `go: downloading`, reports a position, every position lies in one of the slot's `control_conflicts.conflicted_paths`, and each such path is a regular file of the worktree with no NUL byte and a line that starts `<<<<<<<`.
+`Cases.inventory` raises the inventory's missing prerequisite at once for a failure it does not cover; for one it covers it runs `go mod download`, and the module's `go mod verify` follows, each required to exit 0 as a module acquisition.
+`source_failures` then lists the case's covered failures: the inventory and the listing's package errors only in a module where `go mod download` ran and both commands passed, and a failed build or vet wherever `control_conflict` covers it.
+Each entry names the module, the command (`dependencies`, `listing`, `build` or `vet`), the conflicted path and the repository positions in it.
+A listing's package errors that are no entry stay gaps of its coverage, so the run fails naming them, and a build or vet failure that is no entry stays compared data.
 
 ## One batch's record
 
@@ -94,13 +107,16 @@ A batch argument it does not take exits 2, as above, before it writes anything.
 |an added conflict block, an unexpected refusal, an unreadable stage inventory, a missing R2 stage, or a false R2 condition|the slot's id and the path, for example `added conflict block or path`, `unexpected carry refusal (not-applicable is not a waiver)`, `staged path has an unreadable stage inventory`, `staged path lacks stages 1/2/3`, `R2 condition is false`|
 |a split head's root slot whose class is not `run`|`split head <head>: <slot> is <class>, not run`|
 |a missing provenance field in the manifest or in a command record|`missing prerequisite: provenance field <name>`|
-|a missing tool, a failed toolchain or module acquisition|`missing prerequisite: tool <name>`, or the command that failed with its exit status|
+|a missing tool, a failed toolchain or module acquisition|`missing prerequisite: tool <name>`, or the command that failed with its exit status, such as `missing prerequisite: module acquisition/download: <module> (exit 1)`|
 |a change in `HEAD`, the case tree, the status or a selected blob between two brackets|`source-state mutation at bracket <name>`, with the diff in the case record|
 |a command whose policy differs from the pinned one|`execution policy mismatch`|
 |a pair that differs in an exit or a diagnostic|the case, the command kind and `changed diagnostic` or `changed aggregate exit`|
+|a run `Arm3` compared or covered against an `Arm1` that carries a source failure|`<case>: compared against <Arm1>, which carries a recorded source failure`, or `covered against` for its coverage check|
 |a root listing that omits a package of a folded module|the case and the package|
 |neither memory figure readable after a case|`missing prerequisite: memory figures`, then `memory.current` and `memory.peak`, each `unreadable at <path>: <error>`|
 |a batch that did not account for every slot of the batch|`incomplete batch <batch>`|
+
+A source failure that the `Arm1` control-conflict rule records is no failure of the run: the case stays `measured`, and the batch passes unless a pair fails.
 
 ## The test
 
@@ -108,6 +124,7 @@ A batch argument it does not take exits 2, as above, before it writes anything.
 It runs each of the fixture's eleven batches, and one sub-batch, as a row of its own: each compiles in a Go cache of its own, as each job does.
 Each is complete and passing with exactly its slots in run order, and the eleven batches together account for every one of the 83 slots and `P′`'s listing exactly once.
 Its batches run small modules with real `go build`, `go vet` and `go list`, whose pairs agree and one of whose old failures is unchanged; the evidence directory a batch leaves is complete.
+Head 3's `Arm1` control holds conflict markers in a Go test file's import block, and its carries stage that path as ordinary pre-move conflicts: its batch passes, and its `Arm1` is measured with a source failure of its inventory, listing, build and vet, `go mod download` among its commands, and a `source_failure` coverage entry.
 Each other fixture breaks one rule, runs in a batch that holds the fault, and the test asserts the exit status, the named failure and the batch's incomplete verdict; the failures of the manifest and the index end the run before any case compiles.
 A broken slot of one head fails another head's batch too, and a split head whose root slot is not `run` fails its sub-batch.
 Run through the driver's own `main` with a `memory_figures` that reads neither figure, a batch fails after its first case, whose record stays, and a batch whose case failed names that case's failure first and the memory failure after it.
@@ -116,7 +133,12 @@ Its overlong chain holds distinct well-formed IDs, so only the length bound can 
 One pinned head's message is multibyte UTF-8, so a `cat-file --batch` read frames a commit whose byte size differs from its character count.
 It also checks that ordinary modify/delete conflicts (`[1, 2]` and `[1, 3]`) pass while an empty stage inventory or a required patch-conflict path lacking stages `1, 2, 3` fails by name.
 It skips on a host that lacks a program it needs, or a cgroup v2 directory with a memory figure the driver can read, through the host-tool gate of `@legion/test-fixtures`; the driver itself does not skip: it fails naming a missing tool.
-Three rows need python3 alone and never skip.
+Four rows need python3 alone and never skip.
 One runs the repository's own driver with no batch, two, an unknown one and a sub-batch of a head it does not split, and requires exit 2, one line naming exactly the batches its wrappers pass, and no evidence.
 Another calls `memory_figures` on files of its own: both readable, one missing or no integer, neither readable, and no `0::` line.
-The third builds an original-layout listing record of the package `census` and a root one of `github.com/cybermonklabs/legion/scripts/nats-census`, and requires `coverage_snapshot` to map the first to the second, `coverage_comparison` to be `met`, and `normalized` to rewrite `# census` and `# [census]` and to leave each `nats-census` path as it is.
+The third builds an original-layout listing record of the package `census` and a root one of `github.com/cybermonklabs/legion/scripts/nats-census`, and requires `coverage_snapshot` to map the first to the second, `coverage_comparison` to be `met`, and `normalized` to rewrite `# census`, `# [census]`, `[census.test]` and `[github.com/sjawhar/envoy.test]` and to leave each `nats-census` path and `census.go` as it is.
+The fourth builds `Arm1` case records whose module fails at a test file with a conflict block in its import block, and requires `source_failures` to record the inventory, listing, build and vet failures there, `coverage_snapshot` to give the entry the state `source_failure`, and `compare` and `coverage_comparison` of a run `Arm3` against it to fail by name;
+in a record whose listing error has no position, whose build failure has no position and whose vet failure has a position outside the listed path, only the inventory is recorded, and the listing error stays a gap of the coverage.
+One more row needs python3 and go, and skips without go outside CI.
+It runs `Cases.inventory` with the real go, no proxy and no workspace on tiny modules of its own with no dependency, through a stand-in go that fails `go mod download` or `go mod verify` on demand.
+It requires a conflict-marker error in a listed path to run `go mod download` and `go mod verify` and to be recorded as a source failure of the inventory and the listing, and each of these to stay a named missing prerequisite: an error outside the listed paths, an error in a listed path that holds no `<<<<<<<` line or a NUL byte, an import cycle that Go reports with no position though `go mod download` and `go mod verify` pass, and a failing `go mod download` or `go mod verify`.

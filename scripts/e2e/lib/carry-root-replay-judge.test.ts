@@ -473,6 +473,29 @@ function cutOff(batch: Batch, kept: number) {
   };
 }
 
+// Records a head's Arm1 as the driver writes a source failure under its Arm1 control-conflict rule: the
+// slot stays measured and lists the failure, and its coverage entry is `source_failure`, naming it. The
+// failure is the inventory error of a test file whose import block holds conflict markers.
+function recordSourceFailure(batch: Batch, head: string) {
+  const slot = `${head}/Arm1`;
+  const path = "packages/envoy/internal/dispatch/api/role_document_kind_test.go";
+  const failure = {
+    module: "packages/envoy",
+    command: "dependencies",
+    conflicted_path: path,
+    positions: [`${path}:13:1`],
+  };
+  const named = `packages/envoy: dependencies: source failure at ${path}:13:1 in conflicted path ${path}`;
+  at(batch.records["results.json"] ?? {}, slot).source_failures = [failure];
+  Object.assign(at(batch.records["coverage.json"] ?? {}, slot), {
+    state: "source_failure",
+    failures: [named],
+  });
+  const record = present(batch.cases[`cases/${head}_Arm1.json`], `case record of ${slot}`);
+  at(record, "case").source_failures = [failure];
+  Object.assign(at(record, "coverage"), { state: "source_failure", failures: [named] });
+}
+
 describe("carry-root-replay-judge.py accepts a whole cohort and names each refusal", () => {
   test("accepts a cohort whose split head is given as its three sub-batches, on differing images", () => {
     const batches = cohort();
@@ -497,6 +520,14 @@ describe("carry-root-replay-judge.py accepts a whole cohort and names each refus
 
   test("accepts the ten head batches and pprime", () => {
     const judged = run(write("accepted-whole", cohort(wholeCohort)));
+    expect(judged.code, judged.text).toBe(0);
+    expect(judged.verdict.refusals).toEqual([]);
+  });
+
+  test("accepts an Arm1 recorded as a source failure whose head's Arm3 slots are all classed", () => {
+    const batches = cohort();
+    recordSourceFailure(find(batches, "7807"), "7807");
+    const judged = run(write("accepted-source-failure", batches));
     expect(judged.code, judged.text).toBe(0);
     expect(judged.verdict.refusals).toEqual([]);
   });
@@ -757,6 +788,34 @@ describe("carry-root-replay-judge.py accepts a whole cohort and names each refus
     entry.failures = [omitted];
     refusedWith(run(write("incomplete-coverage", batches)), [
       `batch 7812: the coverage of 7812/s1/T(H) is not complete: comparison state "UNMET", comparison failures ["${omitted}"]`,
+    ]);
+  });
+
+  test("refuses each run Arm3 compared or covered against an Arm1 that carries a recorded source failure", () => {
+    const batches = cohort();
+    const batch = find(batches, "7810");
+    recordSourceFailure(batch, "7810");
+    const arms = sequences.map((sequence) => `7810/s${sequence}/Arm3`);
+    // As the driver writes each pair of a run Arm3 whose Arm1 carries a recorded source failure.
+    for (const slot of arms) {
+      Object.assign(at(batch.records["comparisons.json"] ?? {}, slot), {
+        state: "source_failure",
+        failures: [`${slot}: compared against 7810/Arm1, which carries a recorded source failure`],
+      });
+      Object.assign(at(batch.records["coverage.json"] ?? {}, slot, "comparison"), {
+        state: "source_failure",
+        failures: [`${slot}: covered against 7810/Arm1, which carries a recorded source failure`],
+      });
+    }
+    refusedWith(run(write("source-failure-paired", batches)), [
+      ...arms.map(
+        (slot) =>
+          `batch 7810: ${slot} is compared against 7810/Arm1, which carries a recorded source failure`
+      ),
+      ...arms.map(
+        (slot) =>
+          `batch 7810: ${slot} is covered against 7810/Arm1, which carries a recorded source failure`
+      ),
     ]);
   });
 });

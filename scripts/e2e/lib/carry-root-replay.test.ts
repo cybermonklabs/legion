@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -122,6 +123,15 @@ const programs = ["python3", "go", "gcc", "g++", "ld", "dpkg-query", "git", "df"
 // The fixture's ten heads, and its own split heads: every head's root slots run in the tiny cohort.
 const fixtureHeads = Array.from({ length: 10 }, (_, index) => String(index + 1));
 const splitHeads = ["1", "2"];
+// Head 3's Arm1 control is a merge-tree result whose conflict markers sit in a Go test file's import
+// block, so its inventory, listing, build and vet fail there, and each of its carries stages that path
+// as an ordinary pre-move conflict, so no Arm3 of the head runs.
+const conflictHead = "3";
+const conflictPath = "packages/envoy/conflict_test.go";
+const conflictedTest =
+  'package fixture\n\nimport (\n<<<<<<< ours\n\t"strings"\n=======\n\t"fmt"\n>>>>>>> theirs\n)\n';
+// The same test file in a package api, where the Arm1 rule's own rows put it.
+const apiTest = conflictedTest.replace("package fixture", "package api");
 // The failure a run gets from a memory reader that reads neither figure (Fixture.runWithoutMemory).
 const plantedMemoryFailure =
   "missing prerequisite: memory figures: memory.current and memory.peak planted unreadable";
@@ -145,6 +155,8 @@ function cgroupMemoryReason(): string {
 }
 
 const host = hostGate({ programs, never: ["python3"], reason: cgroupMemoryReason() });
+// The Arm1 rule's row on a tiny real module needs go and python3 alone.
+const goHost = hostGate({ programs: ["go"], never: ["python3"] });
 const tools = Object.fromEntries(programs.map((name) => [name, hostTool(name)]));
 const work = temporaryDirectory("carry-root-replay", { removeInBackground: true });
 
@@ -395,14 +407,20 @@ class Fixture {
         class: "run",
         tree: this.original,
       });
-      const control = this.conflict(this.original);
+      const conflicted = pr === conflictHead;
+      const arm1Tree = conflicted
+        ? this.tree(this.remote, { ...originalFiles, [conflictPath]: conflictedTest })
+        : this.original;
+      const control = conflicted
+        ? this.conflict(arm1Tree, { [conflictPath]: 1 }, 1)
+        : this.conflict(arm1Tree);
       slots.push({
         ...shared,
         id: `${pr}/Arm1`,
         arm: "Arm1",
         layout: "five original modules",
         class: "run",
-        tree: this.original,
+        tree: arm1Tree,
         control_conflicts: control,
       });
       for (const sequence of [1, 2, 3]) {
@@ -422,11 +440,16 @@ class Fixture {
           head_edit_overlaps: {},
           patch_reference: null,
         });
+        const carry = conflicted
+          ? this.conflict(this.root, { [conflictPath]: 1 }, 2)
+          : this.conflict(this.root);
+        if (conflicted) carry.per_path[conflictPath].stages = [1, 2, 3];
         slots.push({
           ...common,
+          ...(conflicted && { production_exit: 2, class: "ordinary_pre_move_conflict" }),
           id: `${pr}/s${sequence}/Arm3`,
           arm: "Arm3",
-          carry_conflicts: this.conflict(this.root),
+          carry_conflicts: carry,
           arm1_control_conflicts: structuredClone(control),
           r2_conditions: [],
           patch_reference: null,
@@ -863,7 +886,12 @@ describe("carry-root-replay.py takes one known batch, reads its own memory figur
       ` 'coverage':replay.coverage_comparison(original,root),\n` +
       ` 'diagnostics':replay.normalized(sys.argv[3],'.')}))\n`;
     const nested = "scripts/nats-census/main.go:3:2: undefined: thing";
-    const diagnostics = `# census\n# [census]\n# ${census}\n${nested}\n`;
+    const envoy = "github.com/cybermonklabs/legion/packages/envoy";
+    // vet names a package's test variant `[<path>.test]`, and a file name such as census.go is no
+    // module path.
+    const variants =
+      "# census [census.test]\n# [github.com/sjawhar/envoy.test]\nvet: census.go:1:1: x\n";
+    const diagnostics = `# census\n# [census]\n# ${census}\n${nested}\n${variants}`;
     const run = Bun.spawnSync([python, "-B", "-c", source, helper, census, diagnostics], {
       env: { PATH: process.env.PATH ?? "" },
       stdout: "pipe",
@@ -889,10 +917,287 @@ describe("carry-root-replay.py takes one known batch, reads its own memory figur
       root_only: [],
       failures: [],
     });
-    // `census` is rewritten where it is a whole token, never inside `nats-census`.
-    expect(result.diagnostics).toEqual([`# ${census}`, `# [${census}]`, `# ${census}`, nested]);
+    // `census` is rewritten where it is a whole token, never inside `nats-census` or in `census.go`.
+    expect(result.diagnostics).toEqual([
+      `# ${census}`,
+      `# [${census}]`,
+      `# ${census}`,
+      nested,
+      `# ${census} [${census}.test]`,
+      `# [${envoy}.test]`,
+      "vet: census.go:1:1: x",
+    ]);
+  });
+
+  // Arm1 case records in the shape the driver writes them, with one module whose test file holds a
+  // conflict block in its import block: the inventory, the listing, the build and the vet each report
+  // the error Go reports there, and go mod download and go mod verify passed after the inventory.
+  test("records an Arm1 failure as a source failure only where each error has a position in a listed conflict block, and fails each pair against it", () => {
+    requireHostTools("python3");
+    const python = present(tools.python3, "python3");
+    const tree = join(work, "arm1-records");
+    const conflicted = "packages/envoy/internal/api/kind_test.go";
+    put(join(tree, conflicted), apiTest);
+    const source =
+      loadDriver +
+      `import json\n` +
+      `work,conflicted=sys.argv[2],{sys.argv[3]};cwd=work+'/packages/envoy'\n` +
+      `pprime,tree='1'*40,'2'*40\n` +
+      `policy={name:'fixed' for name in replay.ENVIRONMENT if name!='GOWORK'}\n` +
+      `pins={'folded_modules':['packages/envoy'],'Pprime':pprime}\n` +
+      `state={'HEAD':pprime,'tree':tree,'status':'','blobs':{'packages/envoy/go.mod':'3'*40}}\n` +
+      `def command(argv,exit=0,stdout='',stderr='',where=cwd):\n` +
+      ` return {'argv':argv,'cwd':where,'start':'start','end':'end','exit':exit,'stdout':stdout,'stderr':stderr,\n` +
+      `  'env':{**policy,'GOWORK':'off'},'before':state,'after':dict(state)}\n` +
+      `def listing(error,where=cwd):\n` +
+      ` return command(['go','list','-e','-find','-f',replay.PACKAGE_FORMAT,'./...'],0,\n` +
+      `  'example.invalid/envoy\\t'+where+'\\t\\nexample.invalid/envoy/internal/api\\t'+where+'/internal/api\\t'+(error and 'ERR '+error)+'\\n',where=where)\n` +
+      `def record(case,layout,module,unit):\n` +
+      ` return {'id':case,'tree':tree,'layout':layout,'worktree':work,'toolchain_sha256':'4'*64,'state':'measured','modules':{module:unit}}\n` +
+      `error='internal/api/kind_test.go:4:1: missing import path'\n` +
+      `def arm1(listed,build,vet):\n` +
+      ` return record('3/Arm1','original','packages/envoy',{\n` +
+      `  'dependencies':command(['go','list','-deps','-test','-f',replay.DEPENDENCY_FORMAT,'./...'],1,'',error+'\\n'),\n` +
+      `  'download':command(['go','mod','download']),'verify':command(['go','mod','verify'],0,'all modules verified\\n'),\n` +
+      `  'listing':listing(listed),'build':command(['go','build','-o','/dev/null','./...'],1,'',build),\n` +
+      `  'vet':command(['go','vet','./...'],1,'',vet)})\n` +
+      `header='# example.invalid/envoy/internal/api\\n'\n` +
+      `covered=arm1(error,header+error+'\\n',header+'vet: '+error+'\\n')\n` +
+      `uncovered=arm1('found packages api (api.go) and other (other.go) in '+cwd+'/internal/api',\n` +
+      ` header+'link: running gcc failed: exit status 1\\n',header+error+'\\ninternal/api/api.go:3:7: undefined: thing\\n')\n` +
+      `for case in (covered,uncovered): case['source_failures']=replay.source_failures(case,conflicted)\n` +
+      `arm3=record('3/s1/Arm3','root','.',{'listing':listing('',work),'build':command(['go','build','-o','/dev/null','./...'],where=work),\n` +
+      ` 'vet':command(['go','vet','./...'],where=work)})\n` +
+      `coverage=replay.coverage_snapshot(covered,pins,policy)\n` +
+      `print(json.dumps({'covered':covered['source_failures'],'uncovered':uncovered['source_failures'],\n` +
+      ` 'summary':replay.result_summary(covered),'coverage':coverage,'gap':replay.coverage_snapshot(uncovered,pins,policy),\n` +
+      ` 'comparison':replay.compare(covered,arm3,pins,policy),\n` +
+      ` 'covering':replay.coverage_comparison(coverage,replay.coverage_snapshot(arm3,pins,policy))}))\n`;
+    const run = Bun.spawnSync([python, "-B", "-c", source, helper, tree, conflicted], {
+      env: { PATH: process.env.PATH ?? "" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const text = run.stdout.toString() + run.stderr.toString();
+    console.log(`arm1-records: exit ${run.exitCode}; ${text.trim()}`);
+    expect(run.exitCode, text).toBe(0);
+    const result = object(JSON.parse(run.stdout.toString()));
+    const failure = (command: string) => ({
+      module: "packages/envoy",
+      command,
+      conflicted_path: conflicted,
+      positions: [`${conflicted}:4:1`],
+    });
+    expect(result.covered).toEqual(["dependencies", "listing", "build", "vet"].map(failure));
+    expect(object(result.summary)).toMatchObject({
+      state: "measured",
+      source_failures: result.covered,
+    });
+    expect(result.coverage).toEqual({
+      id: "3/Arm1",
+      tree: "2".repeat(40),
+      state: "source_failure",
+      packages: ["example.invalid/envoy", "example.invalid/envoy/internal/api"],
+      failures: ["dependencies", "listing", "build", "vet"].map(
+        (command) =>
+          `packages/envoy: ${command}: source failure at ${conflicted}:4:1 in conflicted path ${conflicted}`
+      ),
+    });
+    // A listing error with no position stays a gap, so a missing prerequisite, though go mod download
+    // and go mod verify passed; a build failure with no position and a vet failure with a position
+    // outside the listed path stay compared data.
+    expect(result.uncovered).toEqual([failure("dependencies")]);
+    const gap = object(result.gap);
+    expect(gap.state).toBe("unmeasured");
+    expect(strings(gap.failures)).toEqual([
+      `package error or malformed listing: packages/envoy: example.invalid/envoy/internal/api\t${tree}/packages/envoy/internal/api\tERR found packages api (api.go) and other (other.go) in ${tree}/packages/envoy/internal/api`,
+    ]);
+    // A run Arm3 compared or covered against the Arm1 that carries them fails by name.
+    const comparison = object(result.comparison);
+    expect(comparison.state).toBe("source_failure");
+    expect(strings(comparison.failures)[0]).toBe(
+      "3/s1/Arm3: compared against 3/Arm1, which carries a recorded source failure"
+    );
+    expect(object(result.covering)).toMatchObject({
+      state: "source_failure",
+      failures: ["3/s1/Arm3: covered against 3/Arm1, which carries a recorded source failure"],
+    });
   });
 });
+
+goHost.describe(
+  "carry-root-replay.py applies the Arm1 control-conflict rule to a tiny real module",
+  () => {
+    // Each case is a module with no dependency under a worktree of its own, run with the real go, no
+    // proxy and no workspace, through the driver's own module inventory. A stand-in go first on PATH
+    // fails the one `go mod` subcommand REPLAY_FAIL names, and runs the real go for everything else.
+    goHost.test(
+      "covers a failed Arm1 inventory only at a listed conflict block with a position, and only once go mod download and go mod verify pass",
+      () => {
+        const python = present(tools.python3, "python3");
+        const root = join(work, "arm1-module");
+        const bin = join(root, "bin");
+        put(
+          join(bin, "go"),
+          `#!/bin/sh\nif [ "$1" = mod ] && [ "$2" = "$REPLAY_FAIL" ]; then echo "planted failure of go mod $2" >&2; exit 1; fi\nexec "$REPLAY_GO" "$@"\n`
+        );
+        chmodSync(join(bin, "go"), 0o755);
+        const kind = "packages/envoy/internal/api/kind_test.go";
+        const readme = "packages/envoy/README.md";
+        const module = (test: Record<string, string>) => ({
+          "packages/envoy/go.mod": "module example.invalid/envoy\n\ngo 1.24.0\n",
+          "packages/envoy/internal/api/api.go": "package api\n\nconst Value = 1\n",
+          [readme]: "<<<<<<< ours\nold\n=======\nnew\n>>>>>>> theirs\n",
+          ...test,
+        });
+        const cases: Record<
+          string,
+          { files: Record<string, string>; conflicted: string[]; fail: string }
+        > = {
+          covered: { files: module({ [kind]: apiTest }), conflicted: [kind], fail: "" },
+          outside: { files: module({ [kind]: apiTest }), conflicted: [readme], fail: "" },
+          "download-fails": {
+            files: module({ [kind]: apiTest }),
+            conflicted: [kind],
+            fail: "download",
+          },
+          "verify-fails": {
+            files: module({ [kind]: apiTest }),
+            conflicted: [kind],
+            fail: "verify",
+          },
+          // The error lies in the listed file, which holds no `<<<<<<<` line, or a NUL byte after it.
+          "no-marker": {
+            files: module({ [kind]: 'package api\n\nimport (\n=======\n\t"fmt"\n)\n' }),
+            conflicted: [kind],
+            fail: "",
+          },
+          binary: {
+            files: module({ [kind]: `${apiTest}\n// \0\n` }),
+            conflicted: [kind],
+            fail: "",
+          },
+          // An import cycle, which Go reports with no position, beside a listed conflict block.
+          "no-position": {
+            files: module({
+              "packages/envoy/internal/a/a.go":
+                'package a\n\nimport _ "example.invalid/envoy/internal/b"\n',
+              "packages/envoy/internal/b/b.go":
+                'package b\n\nimport _ "example.invalid/envoy/internal/a"\n',
+            }),
+            conflicted: [readme],
+            fail: "",
+          },
+        };
+        for (const [name, entry] of Object.entries(cases))
+          for (const [path, text] of Object.entries(entry.files)) put(join(root, name, path), text);
+        const env = {
+          PATH: `${bin}:/usr/bin:/bin`,
+          HOME: join(root, "home"),
+          GOCACHE: join(root, "gocache"),
+          GOMODCACHE: join(root, "gomodcache"),
+          GOPATH: join(root, "gopath"),
+          GOFLAGS: "-mod=mod",
+          GOPROXY: "off",
+          GOSUMDB: "off",
+          GOTOOLCHAIN: "local",
+          GOENV: "off",
+          REPLAY_GO: present(tools.go, "go"),
+        };
+        const source =
+          loadDriver +
+          `import json,pathlib\n` +
+          `root,env=pathlib.Path(sys.argv[2]),json.loads(sys.argv[3]);out={}\n` +
+          `for name,case in json.loads(sys.argv[4]).items():\n` +
+          ` work=root/name;cwd=work/'packages/envoy';select={'GOWORK':'off'};conflicted=set(case['conflicted'])\n` +
+          ` runner=replay.Runner(env|{'REPLAY_FAIL':case['fail']});cases=replay.Cases(runner,work,{},'0'*64)\n` +
+          ` acquired=[runner.run(['go','mod',step],cwd,select)['exit'] for step in ('download','verify')]\n` +
+          ` runner.records=[];unit={}\n` +
+          ` try:\n` +
+          `  cases.inventory(unit,'packages/envoy',cwd,select,conflicted);failure=None\n` +
+          ` except replay.Failure as error:\n` +
+          `  failure=str(error)\n` +
+          ` out[name]={'failure':failure,'acquired':acquired,'ran':[record['argv'][1:3] for record in runner.records],\n` +
+          `  'commands':{kind:{'argv':command['argv'],'exit':command['exit'],'GOWORK':command['env']['GOWORK'],\n` +
+          `   'output':command['stdout']+command['stderr']} for kind,command in unit.items()},\n` +
+          `  'source_failures':None if failure else replay.source_failures({'modules':{'packages/envoy':unit},'worktree':str(work)},conflicted)}\n` +
+          `print(json.dumps(out))\n`;
+        const run = Bun.spawnSync(
+          [python, "-B", "-c", source, helper, root, JSON.stringify(env), JSON.stringify(cases)],
+          { cwd: root, env: { PATH: process.env.PATH ?? "" }, stdout: "pipe", stderr: "pipe" }
+        );
+        const text = run.stdout.toString() + run.stderr.toString();
+        console.log(`arm1-module: exit ${run.exitCode}; ${text.trim()}`);
+        expect(run.exitCode, text).toBe(0);
+        const result = object(JSON.parse(run.stdout.toString()));
+        const outcome = (name: string) => object(result[name]);
+        const commands = (name: string) => object(outcome(name).commands);
+        const inventoryFailure =
+          "missing prerequisite: module acquisition/dependency inventory: packages/envoy (exit 1)";
+
+        // The error lies in the listed file's conflict block, and go mod download and go mod verify pass.
+        expect(outcome("covered").failure).toBeNull();
+        expect(Object.keys(commands("covered"))).toEqual([
+          "dependencies",
+          "download",
+          "verify",
+          "listing",
+        ]);
+        expect(object(commands("covered").dependencies)).toMatchObject({ exit: 1, GOWORK: "off" });
+        expect(String(object(commands("covered").dependencies).output)).toContain(
+          "internal/api/kind_test.go:4:1: missing import path"
+        );
+        expect(object(commands("covered").download)).toMatchObject({
+          argv: ["go", "mod", "download"],
+          exit: 0,
+          GOWORK: "off",
+        });
+        expect(object(commands("covered").verify)).toMatchObject({
+          argv: ["go", "mod", "verify"],
+          exit: 0,
+        });
+        expect(String(object(commands("covered").listing).output)).toContain(
+          "\tERR internal/api/kind_test.go:4:1: missing import path"
+        );
+        expect(outcome("covered").source_failures).toEqual(
+          ["dependencies", "listing"].map((command) => ({
+            module: "packages/envoy",
+            command,
+            conflicted_path: kind,
+            positions: [`${kind}:4:1`],
+          }))
+        );
+
+        // Each other case stays a named missing prerequisite and records no source failure.
+        for (const name of ["outside", "no-marker", "binary", "no-position"]) {
+          expect(outcome(name).failure, name).toBe(inventoryFailure);
+          expect(outcome(name).ran, name).toEqual([["list", "-deps"]]);
+        }
+        expect(String(object(commands("no-marker").dependencies).output)).toContain(
+          "internal/api/kind_test.go:4:1:"
+        );
+        expect(String(object(commands("binary").dependencies).output)).toContain(
+          "internal/api/kind_test.go:4:1:"
+        );
+        expect(String(object(commands("no-position").dependencies).output)).toContain(
+          "import cycle not allowed"
+        );
+        expect(outcome("no-position").acquired).toEqual([0, 0]);
+        expect(outcome("download-fails").failure).toBe(
+          "missing prerequisite: module acquisition/download: packages/envoy (exit 1)"
+        );
+        expect(outcome("download-fails").ran).toEqual([
+          ["list", "-deps"],
+          ["mod", "download"],
+        ]);
+        expect(outcome("verify-fails").failure).toBe(
+          "missing prerequisite: module acquisition/verification: packages/envoy (exit 1)"
+        );
+        expect(object(commands("verify-fails").download).exit).toBe(0);
+      }
+    );
+  }
+);
 
 host.describe("carry-root-replay.py runs fixed batches of fresh fixture commits", () => {
   // The rows share one fixture, which the first row that needs it makes and publishes, and one run
@@ -919,8 +1224,13 @@ host.describe("carry-root-replay.py runs fixed batches of fresh fixture commits"
       `runs batch ${name} complete and passing, with exactly its slots in order`,
       async () => {
         useRowGuard(90_000);
+        const fixture = await ready();
         const run = await batch(name);
         const labels = batchSlots(name);
+        // A slot whose class is not run, such as each Arm3 of head 3, is accounted by its class.
+        const measured = labels.filter(
+          (label) => label === "pprime/original" || slot(fixture.manifest, label).class === "run"
+        );
         expect(run.code, run.text).toBe(0);
         expect(run.verdict).toMatchObject({
           batch: name,
@@ -934,17 +1244,76 @@ host.describe("carry-root-replay.py runs fixed batches of fresh fixture commits"
         expect(json(join(run.evidence, "run.json")).batch).toBe(name);
         const records = json(join(run.evidence, "results.json"));
         expect(Object.keys(records)).toEqual(labels);
-        expect(Object.values(records).every((record) => object(record).state === "measured")).toBe(
-          true
+        expect(labels.map((label) => object(records[label]).state)).toEqual(
+          labels.map((label) => (measured.includes(label) ? "measured" : "accounted"))
         );
         expect(Object.keys(json(join(run.evidence, "timings.json")))).toEqual(labels);
         expect(Object.keys(json(join(run.evidence, "comparisons.json")))).toEqual(
-          labels.filter((label) => label.endsWith("/T(H)") || label.endsWith("/Arm3"))
+          measured.filter((label) => label.endsWith("/T(H)") || label.endsWith("/Arm3"))
         );
       },
       90_000
     );
   }
+
+  host.test(
+    `records head ${conflictHead}'s Arm1, whose control conflicts in a test file's import block, as a source failure of a passing batch`,
+    async () => {
+      useRowGuard(90_000);
+      const run = await batch(conflictHead);
+      expect(run.code, run.text).toBe(0);
+      const arm1 = `${conflictHead}/Arm1`;
+      const summary = object(json(join(run.evidence, "results.json"))[arm1]);
+      expect(summary.state).toBe("measured");
+      // Each command of the module fails at the conflicted file alone; go mod download and the
+      // go mod verify after it prove the module's acquisition, and the other modules pass.
+      expect(summary.source_failures).toEqual(
+        ["dependencies", "listing", "build", "vet"].map((command) => ({
+          module: "packages/envoy",
+          command,
+          conflicted_path: conflictPath,
+          positions: [`${conflictPath}:4:1`],
+        }))
+      );
+      expect(object(summary.exits)["packages/envoy"]).toEqual({
+        go_environment: 0,
+        dependencies: 1,
+        download: 0,
+        verify: 0,
+        listing: 0,
+        build: 1,
+        vet: 1,
+      });
+      expect(object(object(summary.exits).tools).download).toBeUndefined();
+      const modules = object(caseRecord(run.evidence, arm1).modules);
+      expect(object(object(modules["packages/envoy"]).download).argv).toEqual([
+        "go",
+        "mod",
+        "download",
+      ]);
+      expect(String(object(object(modules["packages/envoy"]).dependencies).stderr)).toContain(
+        "conflict_test.go:4:1: missing import path"
+      );
+      const coverage = object(json(join(run.evidence, "coverage.json"))[arm1]);
+      expect(coverage.state).toBe("source_failure");
+      expect(strings(coverage.failures)).toEqual(
+        ["dependencies", "listing", "build", "vet"].map(
+          (command) =>
+            `packages/envoy: ${command}: source failure at ${conflictPath}:4:1 in conflicted path ${conflictPath}`
+        )
+      );
+      // H runs clean beside it and keeps its comparisons; no Arm3 of the head is compared or covered.
+      expect(
+        object(json(join(run.evidence, "results.json"))[`${conflictHead}/H`]).source_failures
+      ).toBeUndefined();
+      expect(
+        Object.keys(json(join(run.evidence, "comparisons.json"))).filter((label) =>
+          label.endsWith("/Arm3")
+        )
+      ).toEqual([]);
+    },
+    90_000
+  );
 
   host.test(
     "the eleven batches account for each of the 83 slots and P′'s listing exactly once",
@@ -993,8 +1362,15 @@ host.describe("carry-root-replay.py runs fixed batches of fresh fixture commits"
         producer_commit: fixture.execution,
         checkout_tools_tree: fixture.toolsTree,
       });
-      // Every batch verifies the whole fixture, so its identity names all 83 case commits.
-      expect(Object.keys(object(identity.case_commits))).toHaveLength(83);
+      // Every batch verifies the whole fixture, so its identity names the case commit of each of its
+      // 80 run slots: all 83 but head 3's three Arm3.
+      expect(Object.keys(object(identity.case_commits)).toSorted()).toEqual(
+        fixture.manifest.slots
+          .filter((entry) => entry.class === "run")
+          .map((entry) => entry.id)
+          .toSorted()
+      );
+      expect(Object.keys(object(identity.case_commits))).toHaveLength(80);
       const records = json(join(passing.evidence, "results.json"));
       expect(Object.keys(records)).toHaveLength(8);
       expect(Object.keys(json(join(passing.evidence, "comparisons.json")))).toHaveLength(6);

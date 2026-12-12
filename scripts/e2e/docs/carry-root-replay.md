@@ -178,6 +178,24 @@ A difference between two brackets fails the case with its diff.
 A missing tool, an unreadable field, a failed fetch, a failed toolchain or module acquisition, or a record that cannot be written fails the run naming it.
 None of them is ever an unchanged old failure, and a missing field never reads as equal.
 
+### An `Arm1` control's conflicts
+
+An `Arm1` control is the `git merge-tree` result of its head on `P′`, so where the control conflicts, its tree holds conflict markers.
+For an `Arm1` case alone, a failed command of a module is recorded as that case's source failure, not as a missing prerequisite, only when all of these hold:
+every error line it prints reports a position, `<path>:<line>:<column>:` or `<path>:<line>:`, in its output or, for the listing, in a package's error;
+every position, read against the module directory, lies in a path that the manifest lists in the slot's `control_conflicts.conflicted_paths`;
+that path is a regular file of the case tree that holds no NUL byte and a line that starts `<<<<<<<`;
+and, for the dependency inventory and the listing, `go mod download` and then `go mod verify` both exit 0 in that module.
+A failed inventory that its positions cover does not stop the case: `go mod download` runs in that module right after it, with the module's own environment and `go.work` selection, and the module's `go mod verify`, listing, build and vet follow as in every case.
+A download or verification that fails is a failed module acquisition, which fails the run by name.
+A listing's package errors count only in a module where that proof ran.
+Every other failed inventory or listing, such as one that reports no position, stays a named missing prerequisite.
+A build or vet failure whose every position lies in such a path is a source failure too;
+one with no position, or with a position anywhere else, stays compared data, as an old failure of any case does.
+`results.json` keeps the case `measured` and lists its `source_failures`, each with the module, the command, the conflicted path and the positions in it, and `coverage.json` records the case's entry as `source_failure`, naming each one.
+A recorded source failure alone fails neither the batch nor the cohort.
+An `Arm1` that carries one satisfies no comparison and no coverage check: each run `Arm3_s` compared or covered against it fails by name.
+
 ## The comparisons
 
 Two comparisons, never merged: each run `T_s(H)` against its `H`, and each run `Arm3_s` against its `Arm1`.
@@ -189,7 +207,7 @@ The three `T_s(P′)` cases have no pair: each must build and vet clean.
 
 Coverage is its own check.
 Each root listing must name every package of the five folded modules of the tree it came from, after the same rewrites; `P′`'s own original-layout listing is the baseline of the `T_s(P′)` cases and is not a build case.
-A package that the root listing omits, a failed listing and a package error each fail by name.
+A package that the root listing omits, a failed listing and a package error each fail by name, except an `Arm1` listing's package errors that the rule above records.
 
 ## Evidence
 
@@ -201,7 +219,7 @@ A package that the root listing omits, a failed listing and a package error each
 |`manifest.json`|the manifest as fetched|
 |`toolchain.json`, `setup.json`|the toolchain record and the setup commands, each `cat-file --batch` read with the object IDs it was given on standard input|
 |`cases/<slot>.json`|one case's full command records: argv, working directory, start, end, exit, complete stdout and stderr, the policy variables it ran under and its brackets|
-|`results.json`, `comparisons.json`, `coverage.json`|each case's class, state and failure, each pair's judgement, and each listing's coverage|
+|`results.json`, `comparisons.json`, `coverage.json`|each case's class, state and failure, an `Arm1` case's source failures, each pair's judgement, and each listing's coverage|
 |`timings.json`|each case's start, end and seconds, `df -k` of the job's scratch and the memory figures of the driver's own cgroup, written after the case and before the next starts|
 |`verdict.json`|the batch and its slots in run order, whether the batch is complete and whether it passes, with every failure|
 
@@ -216,12 +234,16 @@ A verdict is final for its head: the proof refuses an evidence directory that al
 
 `lib/carry-root-replay.test.ts` runs the real driver, from a copy placed under a temporary checkout, against a fixture it builds with plain git: staged commits and an index over small Go modules, with case commits of the layout above.
 It runs each of the fixture's eleven batches, each complete and passing with exactly its slots in order, and one sub-batch, and checks that the eleven batches account for every slot and `P′`'s listing exactly once.
+Head 3's `Arm1` control holds conflict markers in a Go test file's import block, and its three carries stage that path as ordinary pre-move conflicts, so its batch passes with that `Arm1` measured and recorded as a source failure of its inventory, listing, build and vet, after `go mod download` and `go mod verify` pass.
 Its batches require the staged fixture and all case trees to be fetched from real Git objects, and one pinned head's message is multibyte UTF-8, so the `git cat-file --batch` reads must frame by bytes.
 It holds a fixture that breaks each rule above, one at a time, run in a batch that holds the fault, failing by name: a wrong final parent shape, an empty, duplicate, unreadable or overlong chain, a changed stage tree, a broken first-parent link, a case on `S0`, an empty later stage, more than 25 stage parents, duplicate, extra, missing or unordered stage cases, an absent or wrong `stage_commit`, an extra, missing or changed root entry in `F`, a retained `.github` entry, a `manifest.json` that is not a `100644` blob, a case commit with the wrong parents, a tree that differs from the manifest, a wrong producer tools tree, an absent or unreachable ref, a duplicate or missing slot, an added conflict block, a refusal called not applicable, a false R2 condition, a split head whose root slot does not run, a missing provenance field, a changed diagnostic, an omitted package and a failed module acquisition read as an unchanged failure.
 An added conflict block of head 1 fails batch `pprime` too.
 With a memory reader that reads neither figure, a batch fails after its first case, whose record stays, and a batch whose case failed names that case's failure first and the memory failure after it.
 Its overlong chain holds distinct well-formed IDs, so only the length bound can refuse it.
 It needs `git`, `go`, a C compiler and the C++ compiler `g++`, which the driver records, and a cgroup v2 directory whose memory figures the driver can read.
-Three more rows need python3 alone: the repository's own driver refuses no batch, two, an unknown one and a sub-batch of a head it does not split, naming exactly the batches its wrappers pass;
+Four more rows need python3 alone: the repository's own driver refuses no batch, two, an unknown one and a sub-batch of a head it does not split, naming exactly the batches its wrappers pass;
 its memory reader, given files of the row's own, records both figures, records one it cannot read, and fails naming both when it reads neither;
-and its rewrites, given a listing record of each layout and diagnostic text of the row's own, map `census`, the module path `scripts/nats-census` declares, to its root path, and leave each `nats-census` path as it is.
+its rewrites, given a listing record of each layout and diagnostic text of the row's own, map `census`, the module path `scripts/nats-census` declares, to its root path, vet's test variants `[census.test]` and `[github.com/sjawhar/envoy.test]` to theirs, and leave each `nats-census` path and the file name `census.go` as they are;
+and, given `Arm1` case records of the row's own, the `Arm1` rule records a conflict-marker error in a listed conflicted path as a source failure, keeps a listing error with no position a missing prerequisite though `go mod download` and `go mod verify` passed, keeps a build failure with no position and a vet failure with a position outside the listed paths as compared data, and fails a run `Arm3` compared or covered against an `Arm1` that carries a source failure.
+One more row needs python3 and go: on tiny modules of its own with no dependency, the driver's module inventory records a conflict-marker error in a listed conflicted path as a source failure once `go mod download` and `go mod verify` pass;
+and it keeps as a named missing prerequisite an error outside the listed paths, an error in a listed path that holds no conflict block or a NUL byte, an inventory error with no position though `go mod download` and `go mod verify` pass, and a failing `go mod download` or `go mod verify`, which a stand-in for go plants.
