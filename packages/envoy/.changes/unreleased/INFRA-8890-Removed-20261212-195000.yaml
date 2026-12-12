@@ -8,11 +8,12 @@ body: |-
   `startService` is true, the default, deletes `<N>-census`, `<N>-census-task` and
   `<N>-census-log-group` at its first apply of this release, the log group with its logs, whatever its
   program sets or exports; a stack with `startService` false holds none of them. To keep those logs,
-  apply once before the upgrade, on the release the stack runs, with a resource transform on the
-  component that sets `retainOnDelete` on the child named `<N>-census-log-group` of type
-  `aws:cloudwatch/logGroup:LogGroup` alone; the upgrade then takes the log group out of the stack's
-  state and leaves it, with its logs, in CloudWatch. Set on the component itself, `retainOnDelete`
-  reaches every child.
+  apply once before the upgrade, on the release the stack runs, with a resource transform that sets
+  `retainOnDelete` only on the child named `<N>-census-log-group` of type
+  `aws:cloudwatch/logGroup:LogGroup` and leaves every other resource unchanged; the upgrade then
+  takes the log group out of the stack's state and leaves it, with its logs, in CloudWatch. Do not
+  set `retainOnDelete` on the component: Pulumi passes it to every child, so the census task, the
+  census Command and each resource a later change replaces would stay in AWS.
 time: 2026-12-12T19:50:00Z
 custom:
   Issue: INFRA-8890

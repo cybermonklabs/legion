@@ -4424,14 +4424,16 @@ output.
 A stack that an earlier release of this component made with `startService` true, whatever its
 program sets or exports, loses the same three children at its first apply of this release, the log
 group with its logs. To keep those logs, change the program before the upgrade, while it still pins
-that earlier release: give the component a resource transform
-([Providers and transformations](#providers-and-transformations)) that matches the child whose name
+that earlier release: give the component a resource transform, in its `transforms` option or
+registered with `register_resource_transform`
+([Providers and transformations](#providers-and-transformations)), that matches the child whose name
 is `<N>-census-log-group` and whose type is `aws:cloudwatch/logGroup:LogGroup`, sets
 `retainOnDelete` on that child alone and leaves every other resource as it is, and apply once. Then
 move the program to this release: its apply takes the log group out of the stack's state and leaves
 it, with its logs, in CloudWatch. Do not set `retainOnDelete` on the component itself: a component
-passes it to every child, so each child that this upgrade or a later change deletes or replaces
-would stay in AWS. In Python, for a component named `dispatch`:
+passes it to every child, so the census task, the census Command and each child that this upgrade
+or a later change deletes or replaces would stay in AWS. In Python, for a component named
+`dispatch`:
 
 ```python
 def retain_census_logs(args: pulumi.ResourceTransformArgs):
