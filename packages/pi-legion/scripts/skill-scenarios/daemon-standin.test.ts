@@ -151,16 +151,30 @@ test("a controller's read-back answers the notice its launch published under the
       status: 404,
       code: "NOTICE_NOT_FOUND",
     });
-    const malformed = await post(standin, "/legion/v1/controller/notice", {
-      grantId,
-      key: "outbox-18",
-    });
+    // A key the daemon's parse refuses (record.ParseOutboxKey: a positive int64, written as
+    // strconv.FormatInt writes it) is INVALID_KEY, as the daemon answers it, never NOTICE_NOT_FOUND,
+    // which the controller's reader takes as no notice; the greatest int64 is a key, under which
+    // nothing was published.
+    const codeOf = async (asked: string) => {
+      const response = await post(standin, "/legion/v1/controller/notice", { grantId, key: asked });
+      return {
+        status: response.status,
+        code: LegionErrorResponse.parse(await response.json()).code,
+      };
+    };
+    const invalid = { status: 400, code: "INVALID_KEY" };
     expect({
-      status: malformed.status,
-      code: LegionErrorResponse.parse(await malformed.json()).code,
+      malformed: await codeOf("outbox-18"),
+      leadingZero: await codeOf("legion-outbox:018"),
+      zero: await codeOf("legion-outbox:0"),
+      greatestInt64: await codeOf("legion-outbox:9223372036854775807"),
+      pastInt64: await codeOf("legion-outbox:9223372036854775808"),
     }).toEqual({
-      status: 400,
-      code: "INVALID_KEY",
+      malformed: invalid,
+      leadingZero: invalid,
+      zero: invalid,
+      greatestInt64: { status: 404, code: "NOTICE_NOT_FOUND" },
+      pastInt64: invalid,
     });
     const unminted = await post(standin, "/legion/v1/controller/notice", {
       grantId: randomUUID(),
@@ -171,7 +185,7 @@ test("a controller's read-back answers the notice its launch published under the
       logLines(standin)
         .filter((line) => line.path === "/legion/v1/controller/notice")
         .map((line) => line.status)
-    ).toEqual([200, 404, 400, 403]);
+    ).toEqual([200, 404, 400, 400, 400, 404, 400, 403]);
   });
 });
 

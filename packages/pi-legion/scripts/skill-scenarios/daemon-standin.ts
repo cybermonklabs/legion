@@ -821,8 +821,19 @@ function noPostRoute(route: string): Answer {
   return { response: json(404, { error: `no route for ${route}` }) };
 }
 
-/** An outbox key as the daemon reads one (record.ParseOutboxKey): `legion-outbox:<id>`. */
-const OUTBOX_KEY = /^legion-outbox:[1-9][0-9]*$/;
+/** The greatest row id an outbox key names: Go's math.MaxInt64, the bound of the int64 the daemon
+ *  parses the id into. */
+const OUTBOX_ID_MOST = 9_223_372_036_854_775_807n;
+
+/**
+ * Whether `key` is an outbox key as the daemon reads one (record.ParseOutboxKey): `legion-outbox:`
+ * and a positive int64 written as `strconv.FormatInt` writes it, with no sign and no leading zero.
+ * An id past the int64 range is no key, as the daemon's parse of it fails.
+ */
+function isOutboxKey(key: string): boolean {
+  const digits = /^legion-outbox:([1-9][0-9]*)$/.exec(key)?.[1];
+  return digits !== undefined && BigInt(digits) <= OUTBOX_ID_MOST;
+}
 
 /**
  * `POST /legion/v1/controller/notice`, in the daemon's order (`api/controller_notice.go`): the body
@@ -838,7 +849,7 @@ async function controllerNotice(body: unknown): Promise<Response> {
   );
   if ("refusal" in parsed) return parsed.refusal;
   const { grantId, key } = parsed.data;
-  if (!OUTBOX_KEY.test(key)) {
+  if (!isOutboxKey(key)) {
     return failure(400, "INVALID_KEY", "key must be an outbox key, legion-outbox:<id>");
   }
   const refused = resolveGrant(grantId);
