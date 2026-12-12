@@ -1006,9 +1006,10 @@ func (l *backgroundLedger) laneCheck(opening, closing bracketedLiveCut, want map
 				}
 				slices.Sort(sent)
 				if len(sent) == 0 {
-					// The bank counts an attempt when it is sent, so a count with no recorded request is
-					// one that never reached the server, such as a send on a closed connection.
-					sent = []string{"none reached the server"}
+					// The bank counts an attempt when it is sent and the recorder when the server receives
+					// it, so an empty interval says only that no request on the subject was recorded
+					// between these cuts: one sent on a closed connection, or one recorded in another window.
+					sent = []string{"none recorded between the cuts"}
 				}
 				named = append(named, fmt.Sprintf("%s ×%d (the recorder's requests on it between the cuts, by inbox prefix: %s)", subject, other[subject], strings.Join(sent, ", ")))
 			}
