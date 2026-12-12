@@ -195,15 +195,13 @@
 // compare Splice with those replaceRange results; Update output is decoded
 // by the browser's y-prosemirror.
 //
-// No Go test runs the engine. testdata/engine-answers.json holds the engine's
-// answer to each question the tests ask it (a markdown's reading, the reading of
-// a markdown a test names (named-markdown), which a test of packages/proof-editor
-// finds by that name, an Update result's y-prosemirror decoding, the browser edit
-// of one document, the entity names the engine decodes, the markdown the live
-// Proof editor writes for a document's JSON (serialize) and the markdown its
-// headless engine writes for one (serialize-headless)), each beside its input,
-// and gen.ts writes and checks it with the other fixtures. A test whose question
-// the file does not answer fails; record and answer the questions again with
+// Go tests run Markdown reads and writes through the engine adapter. For the work that is not
+// Markdown parsing or writing, testdata/engine-answers.json holds the browser's answer: an Update
+// result's y-prosemirror decoding, a browser edit of one document, and the entity names the engine
+// decodes, each beside its input. gen.ts writes and checks these with the other fixtures.
+// fixtures.json's rendered_by_milkdown remains the headless engine's writing of each corpus tree;
+// TestRenderMatchesMilkdownForFixtures compares the server adapter's writing with those bytes.
+// A test whose browser question the file does not answer fails; record and answer it again with
 //
 //	bash gen/engine-answers.sh   # needs go and bun
 package pmdoc

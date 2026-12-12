@@ -766,38 +766,45 @@ func spliceCase(t *testing.T, name string, doc *Node, changes map[int]*Node, wan
 }
 
 // TestIncrementalRenderGuards holds one case for each guard of Layout.Splice, and the cases next
-// to them that splice.
+// to them that splice. G3, G4, G5's marker classes and G7 were guards of the Go renderer, whose
+// bytes depended on the first block, the document's footnote labels, the list markers before a
+// block and a second pass over a blank empty code block; the editor's serializer writes none of
+// them from outside a window, so the same changes splice, and Splice still answers the whole write.
 func TestIncrementalRenderGuards(t *testing.T) {
 	t.Parallel()
 	reference := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "See "}, {Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("a")}}}}}
 	t.Run("G4 a footnote definition in the block", func(t *testing.T) {
 		doc := &Node{Type: "doc", Children: []*Node{paragraph("[^b] stays text"), reference, footnoteDefinition("a", paragraph("Note."))}}
-		// Relabelled, the definition makes the first paragraph's `[^b]` a reference to escape.
-		spliceCase(t, "relabel", doc, map[int]*Node{2: footnoteDefinition("b", paragraph("Note."))}, false)
-		spliceCase(t, "definition text", doc, map[int]*Node{2: footnoteDefinition("a", paragraph("Note, longer."))}, false)
-		spliceCase(t, "definition into a paragraph's place", doc, map[int]*Node{0: &Node{Type: "blockquote", Children: []*Node{footnoteDefinition("b", paragraph("x"))}}}, false)
+		// The serializer escapes `[^b]` text whatever the document defines, so a definition
+		// changes no other block.
+		spliceCase(t, "relabel", doc, map[int]*Node{2: footnoteDefinition("b", paragraph("Note."))}, true)
+		spliceCase(t, "definition text", doc, map[int]*Node{2: footnoteDefinition("a", paragraph("Note, longer."))}, true)
+		spliceCase(t, "definition into a paragraph's place", doc, map[int]*Node{0: &Node{Type: "blockquote", Children: []*Node{footnoteDefinition("b", paragraph("x"))}}}, true)
 		spliceCase(t, "the reference's paragraph", doc, map[int]*Node{1: &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "See [^a] and "}, {Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("a")}}}}}}, true)
 	})
 	t.Run("G3 a rule first", func(t *testing.T) {
 		doc := &Node{Type: "doc", Children: []*Node{{Type: "hr"}, paragraph("text"), bulletList(false, listItem(false, paragraph("item")))}}
-		spliceCase(t, "after a first rule", doc, map[int]*Node{1: paragraph("text, more")}, false)
+		// The serializer writes every rule `***`, first or not.
+		spliceCase(t, "after a first rule", doc, map[int]*Node{1: paragraph("text, more")}, true)
 		doc = &Node{Type: "doc", Children: []*Node{paragraph("first"), paragraph("text"), bulletList(false, listItem(false, paragraph("item")))}}
-		spliceCase(t, "a rule becoming first", doc, map[int]*Node{0: {Type: "hr"}}, false)
+		spliceCase(t, "a rule becoming first", doc, map[int]*Node{0: {Type: "hr"}}, true)
 		spliceCase(t, "a rule after the first block", doc, map[int]*Node{1: {Type: "hr"}}, true)
 	})
 	t.Run("G5 an empty paragraph between two lists", func(t *testing.T) {
 		doc := &Node{Type: "doc", Children: []*Node{
 			bulletList(false, listItem(false, paragraph("one"))), paragraph(""), bulletList(false, listItem(false, paragraph("two"))),
 		}}
+		// The serializer leaves out an empty paragraph between two lists of one kind, so the
+		// second takes the other marker.
 		markdown, _, _, err := RenderWithLayout(doc)
-		if err != nil || !strings.Contains(markdown, "* two") {
+		if err != nil || !strings.Contains(markdown, "- two") {
 			t.Fatalf("the second list should take the other marker: %q, %v", markdown, err)
 		}
-		// Written, the paragraph stands between the lists: the second takes `-` again.
+		// Written, the paragraph stands between the lists: the second takes `*` again.
 		spliceCase(t, "the empty paragraph written", doc, map[int]*Node{1: paragraph("between")}, false)
 		spliceCase(t, "text in the second list", doc, map[int]*Node{2: bulletList(false, listItem(false, paragraph("two, more")))}, true)
 		spliceCase(t, "text in the first list", doc, map[int]*Node{0: bulletList(false, listItem(false, paragraph("one"), bulletList(false, listItem(false, paragraph("nested")))))}, true)
-		spliceCase(t, "a list becoming another kind", doc, map[int]*Node{2: {Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: []*Node{listItem(false, paragraph("two"))}}}, false)
+		spliceCase(t, "a list becoming another kind", doc, map[int]*Node{2: {Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: []*Node{listItem(false, paragraph("two"))}}}, true)
 		spliceCase(t, "a written paragraph emptied", &Node{Type: "doc", Children: []*Node{
 			bulletList(false, listItem(false, paragraph("one"))), paragraph("between"), bulletList(false, listItem(false, paragraph("two"))),
 		}}, map[int]*Node{1: paragraph("")}, false)
@@ -833,12 +840,12 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		blank := bulletList(false, listItem(true, paragraph("item"), callout(emptyCode)))
 		doc := &Node{Type: "doc", Children: []*Node{paragraph("text"), blank}}
 		markdown, _, layout, err := RenderWithLayout(doc)
-		if err != nil || layout.incremental {
-			t.Fatalf("a blank empty code block leaves the layout incremental: %q, %v", markdown, err)
+		if err != nil || !layout.incremental {
+			t.Fatalf("a blank empty code block leaves the layout not incremental: %q, %v", markdown, err)
 		}
-		spliceCase(t, "in a document holding one", doc, map[int]*Node{0: paragraph("text, more")}, false)
+		spliceCase(t, "in a document holding one", doc, map[int]*Node{0: paragraph("text, more")}, true)
 		doc = &Node{Type: "doc", Children: []*Node{paragraph("text"), bulletList(false, listItem(true, paragraph("item"), callout(paragraph("body"))))}}
-		spliceCase(t, "written by the block", doc, map[int]*Node{1: blank}, false)
+		spliceCase(t, "written by the block", doc, map[int]*Node{1: blank}, true)
 	})
 	t.Run("G2 a single block", func(t *testing.T) {
 		spliceCase(t, "one paragraph", &Node{Type: "doc", Children: []*Node{paragraph("text")}}, map[int]*Node{0: paragraph("text, more")}, false)

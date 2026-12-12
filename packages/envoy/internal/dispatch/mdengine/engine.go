@@ -131,9 +131,16 @@ type ElementBudget struct {
 // BlockSpan is where the block at Path, the child indices from the document down to it, stands
 // in the Markdown, in byte offsets.
 type BlockSpan struct {
-	Path []int `json:"path"`
-	From int   `json:"from"`
-	To   int   `json:"to"`
+	Path       []int              `json:"path"`
+	From       int                `json:"from"`
+	To         int                `json:"to"`
+	Attributes []WrittenAttribute `json:"attributes,omitempty"`
+}
+
+// WrittenAttribute is an attribute a typed block's opening line wrote, before quoting and escaping.
+type WrittenAttribute struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
 // ReadResult is what a read answers.

@@ -94,12 +94,6 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 	rows := append(minutesTestCorpus(t).Valid, minutesAttributeTestRow{})
 	for _, row := range rows {
 		t.Run(row.Written, func(t *testing.T) {
-			if row.Written != "" {
-				value, err := parseTypedAttributeValue("timed", "duration", attr, row.Written)
-				if err != nil || value != row.Minutes {
-					t.Fatalf("parse minutes %q = %v, %v; want %v", row.Written, value, err, row.Minutes)
-				}
-			}
 			attribute := ""
 			if row.Written != "" {
 				attribute = ` duration="` + row.Written + `"`
@@ -119,9 +113,9 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 				if err != nil {
 					t.Fatalf("encode %v (%T): %v", value, value, err)
 				}
-				back, err := parseTypedAttributeValue("timed", "duration", attr, text)
-				if err != nil || back != row.Minutes {
-					t.Fatalf("encoded %q reads as %v, %v; want %v", text, back, err, row.Minutes)
+				back, err := Parse(":::timed{#timed-1 duration=\"" + escapeDirectiveAttribute(text) + "\"}\nBody.\n:::\n")
+				if err != nil || back.Children[0].Attrs.Block["duration"] != row.Minutes {
+					t.Fatalf("encoded %q reads as %v; want %v", text, err, row.Minutes)
 				}
 			}
 			raw, err := tree.JSON()
@@ -269,9 +263,6 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 	useTestBlockSchema(t, minutesTestSchema(0))
 	attr := BlockAttributeSchema{Kind: BlockAttributeMinutes}
 	for _, raw := range minutesTestCorpus(t).Invalid {
-		if _, err := parseTypedAttributeValue("timed", "duration", attr, raw); err == nil || !strings.Contains(err.Error(), "duration") {
-			t.Errorf("parse %q = %v; want a refusal naming duration", raw, err)
-		}
 		// Attribute character references carry the trailing newline through the directive reader.
 		encoded := escapeDirectiveAttribute(raw)
 		if _, err := Parse(":::timed{#timed-1 duration=\"" + encoded + "\"}\nBody.\n:::\n"); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "duration") {
@@ -542,8 +533,9 @@ func TestAskDirectiveRoundTripsOpenAndAnsweredState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render open ask: %v", err)
 	}
-	if rendered != open {
-		t.Fatalf("open ask round-trip = %q, want %q", rendered, open)
+	// The writer writes the options as `*` items.
+	if want := strings.ReplaceAll(open, "\n- ", "\n* "); rendered != want {
+		t.Fatalf("open ask round-trip = %q, want %q", rendered, want)
 	}
 
 	const answered = ":::ask{#ask-1 urgency=\"high\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"2026-09-12T13:20:00Z\" selected=\"[&#x22;REST&#x22;]\" answer=\"Ship REST first.\"}\nWhich transport should we expose?\n\n- REST: Matches the existing platform\n- gRPC: Adds streaming\n:::\n"
@@ -555,8 +547,8 @@ func TestAskDirectiveRoundTripsOpenAndAnsweredState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render answered ask: %v", err)
 	}
-	if rendered != answered {
-		t.Fatalf("answered ask round-trip = %q, want %q", rendered, answered)
+	if want := strings.ReplaceAll(answered, "\n- ", "\n* "); rendered != want {
+		t.Fatalf("answered ask round-trip = %q, want %q", rendered, want)
 	}
 }
 
