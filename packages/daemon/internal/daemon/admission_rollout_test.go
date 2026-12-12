@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -188,11 +187,18 @@ func TestAnOldAndANewDaemonOverOneDispatch(t *testing.T) {
 	worker.endTurn()
 	upgraded.d.stop()
 
-	before := admissionOldReaderRows(t, legacy.pool, oldColumns)
+	before := admissionOldReaderRows(t, legacy.pool, oldColumns, released)
 	trace.put("documented-rollback", admissionDocumentedRollback(t, legacy.pool, legacy.cfg.Project, released))
-	after := admissionOldReaderRows(t, legacy.pool, oldColumns)
-	if !reflect.DeepEqual(before, after) {
-		t.Fatal("documented project rollback dropped or rewrote a row the old release reads")
+	after := admissionOldReaderRows(t, legacy.pool, oldColumns, released)
+	var changed []string
+	for table, rows := range before {
+		if after[table] != rows {
+			changed = append(changed, table)
+		}
+	}
+	if len(changed) != 0 {
+		slices.Sort(changed)
+		t.Fatalf("documented project rollback dropped or rewrote a row the old release reads, in %v", changed)
 	}
 	trace.put("rollback-preserved-old-rows", after)
 	stopRollback := launcher.startBase(legacy)
@@ -385,14 +391,27 @@ func admissionOldReaderColumns(t *testing.T, pool *store.Pool) map[string][]stri
 	return columns
 }
 
-func admissionOldReaderRows(t *testing.T, pool *store.Pool, columns map[string][]string) map[string]string {
+// admissionOldReaderRows reads every row of each table the old schema holds, in the old schema's
+// columns. Of schema_version it reads only the versions the release applied: those are the rows the
+// old release wrote, and the way back of a migration this build applied deletes that migration's
+// own version row, as a real rollback does.
+func admissionOldReaderRows(t *testing.T, pool *store.Pool, columns map[string][]string, released map[int]bool) map[string]string {
 	t.Helper()
+	versions := make([]int, 0, len(released))
+	for version := range released {
+		versions = append(versions, version)
+	}
 	read := map[string]string{}
 	for table, fields := range columns {
 		query := `select coalesce(jsonb_agg(to_jsonb(r) order by to_jsonb(r)::text), '[]'::jsonb)::text from (select ` +
-			strings.Join(fields, ",") + ` from ` + pgx.Identifier{table}.Sanitize() + `) r`
+			strings.Join(fields, ",") + ` from ` + pgx.Identifier{table}.Sanitize()
+		var args []any
+		if table == "schema_version" {
+			query += ` where version = any($1)`
+			args = append(args, versions)
+		}
 		var rows string
-		if err := pool.QueryRow(t.Context(), query).Scan(&rows); err != nil {
+		if err := pool.QueryRow(t.Context(), query+`) r`, args...).Scan(&rows); err != nil {
 			t.Fatalf("old reader table %s: %v", table, err)
 		}
 		read[table] = rows
