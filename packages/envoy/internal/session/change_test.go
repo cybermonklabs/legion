@@ -494,7 +494,9 @@ func TestOnDeleteReportsADeliveredDeleteThisRegistryDidNotMake(t *testing.T) {
 // marker, hands that marker to r's copy as the bucket's watcher delivers it (sessionCache.Apply)
 // and only then answers, so the delivery lands between the registry's bucket call and its fix of
 // the copy, where a watcher quick enough delivers it. It sends each marker it delivered on
-// delivered, nil where the key's history ended in none. Every other call is the bucket's own.
+// delivered, nil where the key's history ended in none. Its jetstream twin (deliveringDeleteJS)
+// does the same for a delete sent through the handle's jetstream handle. Every other call is the
+// bucket's own.
 type deliveringDeleteKV struct {
 	natsgo.KeyValue
 	t         *testing.T
@@ -507,14 +509,20 @@ func (kv *deliveringDeleteKV) Delete(key string, opts ...natsgo.DeleteOpt) error
 	if err := kv.KeyValue.Delete(key, opts...); err != nil || key != kv.key {
 		return err
 	}
+	kv.deliver(key)
+	return nil
+}
+
+// deliver hands the marker that ends key's history to r's copy and sends it on delivered, or
+// sends nil, failing the test, where the history ends in none.
+func (kv *deliveringDeleteKV) deliver(key string) {
 	history, err := kv.KeyValue.History(key)
 	if err != nil || len(history) == 0 || history[len(history)-1].Operation() != natsgo.KeyValueDelete {
 		kv.t.Errorf("the history of %s after its delete ends in no delete marker (read: %v)", key, err)
 		kv.delivered <- nil
-		return nil
+		return
 	}
 	marker := history[len(history)-1]
 	kv.r.applyWatched(marker)
 	kv.delivered <- marker
-	return nil
 }
