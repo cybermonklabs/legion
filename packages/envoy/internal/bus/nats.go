@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/serviceboot"
 )
 
 // ConnectOption configures a client: Connect and ConnectOwningStream take every one. Dial takes
@@ -1353,7 +1354,7 @@ func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
 		c.mu.Lock()
 		c.installing = nc
 		c.mu.Unlock()
-		ctx, cancel := c.untilStopped()
+		ctx, cancel := serviceboot.FromStop(context.Background(), c.stopCh)
 		err := c.ensureStreamReported(ctx, ctx, nc, js, atStart)
 		cancel()
 		c.mu.Lock()
@@ -1493,20 +1494,6 @@ func lookOnce() context.Context {
 	return ctx
 }
 
-// untilStopped is a context that ends when the client stops (Close or Drain), for a wait that a
-// stop must not outlast; the caller cancels it when the wait is over.
-func (c *Client) untilStopped() (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		select {
-		case <-c.stopCh:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	return ctx, cancel
-}
-
 // readDeployedSubjects reads the deployed stream's subjects on conn within timeout and within ctx,
 // numbered as it starts (readDeployedSubjectsAs).
 func (c *Client) readDeployedSubjects(ctx context.Context, conn *nats.Conn, timeout time.Duration) bool {
@@ -1613,7 +1600,7 @@ func (c *Client) followDeployedSubjects(every time.Duration) {
 // followRead is one read of followDeployedSubjects, within the client's request wait or
 // streamSubjectsRead, and until the client stops.
 func (c *Client) followRead(conn *nats.Conn) bool {
-	ctx, cancel := c.untilStopped()
+	ctx, cancel := serviceboot.FromStop(context.Background(), c.stopCh)
 	defer cancel()
 	return c.readDeployedSubjects(ctx, conn, cmp.Or(c.requestWait, streamSubjectsRead))
 }
