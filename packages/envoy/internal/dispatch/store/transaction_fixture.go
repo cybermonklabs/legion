@@ -428,7 +428,8 @@ func fixtureBeginUnderTheMigrationRunner(ctx context.Context, p *Pool, f Transac
 
 // fixtureBuildTable is the table the concurrent index build's fixture builds its indexes on, and
 // fixtureBuildFunction the function their expression calls, which the fixture makes itself
-// (fixturePrepareBuild).
+// (fixturePrepareBuild). The statements that write the table's rows name it literally, so a scan of
+// the module's writes reads which table each writes.
 const (
 	fixtureBuildTable    = "transaction_fixture_build"
 	fixtureBuildFunction = "transaction_fixture_held"
@@ -477,7 +478,7 @@ func fixtureBuildIndexConcurrently(ctx context.Context, p *Pool, f TransactionFi
 		return err
 	}
 	var id int64
-	if err := p.QueryRow(ctx, `insert into `+fixtureBuildTable+` (hold_seconds, fail) values ($1, $2) returning id`, f.Hold.Seconds(), f.Fail).Scan(&id); err != nil {
+	if err := p.QueryRow(ctx, `insert into transaction_fixture_build (hold_seconds, fail) values ($1, $2) returning id`, f.Hold.Seconds(), f.Fail).Scan(&id); err != nil {
 		return fmt.Errorf("write the concurrent index build fixture's row: %w", err)
 	}
 	index := pgx.Identifier{fixtureBuildTable + "_" + strconv.FormatInt(id, 10)}.Sanitize()
@@ -497,7 +498,7 @@ func fixtureBuildIndexConcurrently(ctx context.Context, p *Pool, f TransactionFi
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), fixtureCleanupTimeout)
 	defer cancel()
 	_, dropErr := p.Exec(withoutTransactionWatch(cleanup), `drop index concurrently if exists `+index)
-	_, deleteErr := p.Exec(cleanup, `delete from `+fixtureBuildTable+` where id = $1`, id)
+	_, deleteErr := p.Exec(cleanup, `delete from transaction_fixture_build where id = $1`, id)
 	return errors.Join(buildErr, dropErr, deleteErr)
 }
 

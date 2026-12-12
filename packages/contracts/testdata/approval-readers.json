@@ -70,13 +70,14 @@
     },
     {
       "id": "G6",
-      "reads": "the ledger's pending review, the readers of it before the batch runs and the settlement that holds a transaction's ledger, and the superseded-approval advice, which reads the pending review or the document's newest stored one",
+      "reads": "the ledger's pending review, the readers of it before the batch runs, the settlement that holds a transaction's ledger and a document Preparation, which holds the ledger of the transaction it serves and no review of its own, and the superseded-approval advice, which reads the pending review or the document's newest stored one",
       "anchors": [
         ["envoy/internal/dispatch/docs/ledger.go", "func (l *Ledger) PendingReview("],
         ["envoy/internal/dispatch/api/write_advice.go", "ledger.PendingReview(artifactID)"],
         ["envoy/internal/dispatch/docs/ledger.go", "type Ledger struct {"],
         ["envoy/internal/dispatch/docs/ledger.go", "func recordPendingReview("],
         ["envoy/internal/dispatch/docs/settlement.go", "type settlement struct {"],
+        ["envoy/internal/dispatch/docs/livewrite.go", "type Preparation struct {"],
         ["envoy/internal/dispatch/api/write_advice.go", "func newestReviewAsApproval("],
         ["envoy/internal/dispatch/api/write_advice.go", "func supersededBy("]
       ],
@@ -373,9 +374,10 @@
     },
     {
       "id": "G22",
-      "reads": "the review, plan-review and approval-request routes' own holds of a review: recordReview and queueApprovalReviews hold the reviews the review routes write and answer; recordPlanReview holds the review both plan-review routes write (Ledger.QueueReview) and answers it whole, so it drops no member the review's JSON writes; and openApprovalAsk reads the latest approved review (docs.LatestApprovedReview) before it opens an approval ask",
+      "reads": "the review, plan-review and approval-request routes' own holds of a review: recordReview, through recordReviewAttempt, the one transaction of each of its attempts, and queueApprovalReviews hold the reviews the review routes write and answer; recordPlanReview holds the review both plan-review routes write (Ledger.QueueReview) and answers it whole, so it drops no member the review's JSON writes; and openApprovalAsk reads the latest approved review (docs.LatestApprovedReview) before it opens an approval ask",
       "anchors": [
         ["envoy/internal/dispatch/api/reviews.go", "func (s *server) recordReview("],
+        ["envoy/internal/dispatch/api/reviews.go", "func (s *server) recordReviewAttempt("],
         ["envoy/internal/dispatch/api/reviews.go", "func (s *server) queueApprovalReviews("],
         ["envoy/internal/dispatch/api/reviews.go", "func (s *server) openApprovalAsk("],
         ["envoy/internal/dispatch/api/reviews.go", "func (s *server) recordPlanReview("]
