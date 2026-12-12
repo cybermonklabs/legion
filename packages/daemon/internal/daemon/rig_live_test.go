@@ -281,9 +281,8 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	// Registered before the runtime, so its cleanup has stopped every pane when this runs
 	// (cleanupAfterPanes). Each deferred call runs even when one before it panics or ends the test.
 	t.Cleanup(func() {
-		for _, cleanup := range r.afterPanes {
-			defer cleanup()
-		}
+		// CONTROL: the slot drops every cleanup it holds.
+		r.afterPanes = nil
 	})
 	local := newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
 	local.daemonURL, local.envoyURL, local.natsURLs = r.cfg.DaemonURL, r.front.url, r.cfg.NatsURLs
