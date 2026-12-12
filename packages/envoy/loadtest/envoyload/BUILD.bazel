@@ -5,6 +5,7 @@ go_library(
     name = "envoyload",
     srcs = [
         "ack_tap.go",
+        "api_assemble.go",
         "api_audit.go",
         "api_compare.go",
         "api_cuts.go",
@@ -147,6 +148,7 @@ go_test(
     name = "envoyload_test",
     srcs = [
         "ack_tap_test.go",
+        "api_assemble_test.go",
         "api_audit_test.go",
         "api_compare_test.go",
         "api_cuts_test.go",
