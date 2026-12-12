@@ -72,7 +72,7 @@ func retryable(err error) bool {
 		return true
 	}
 	switch pgErr.Code {
-	case "57P01", "57P02", "57P03":
+	case "23505", "57P01", "57P02", "57P03":
 		return true
 	}
 	return false
