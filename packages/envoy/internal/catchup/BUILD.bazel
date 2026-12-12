@@ -7,7 +7,9 @@ go_library(
         "hooks.go",
         "merged.go",
         "queue.go",
+        "read.go",
         "reader.go",
+        "scope.go",
         "service.go",
         "settings.go",
         "tail.go",
@@ -17,6 +19,7 @@ go_library(
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/redact",
@@ -37,15 +40,21 @@ go_library(
 go_test(
     name = "catchup_test",
     srcs = [
+        "daemonread_live_test.go",
         "endpoints_live_test.go",
         "export_test.go",
         "frames_live_test.go",
         "merged_live_test.go",
         "queue_live_test.go",
+        "read_live_test.go",
         "retention_live_test.go",
         "rig_live_test.go",
+        "scope_test.go",
         "start_live_test.go",
         "tail_live_test.go",
+    ],
+    data = [
+        "//packages/envoy/scripts:files_fixtures_github_any",  # keep
     ],
     embed = [":catchup"],
     # Under --config=natslive its live tests start an in-process NATS cluster and dial it.
@@ -54,12 +63,16 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/catchup/catchuptest",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/verify",
+        "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",

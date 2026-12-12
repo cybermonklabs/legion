@@ -71,6 +71,8 @@ type rig struct {
 type rigConfig struct {
 	// responseThreshold is the session export's response threshold, responseThreshold when zero.
 	responseThreshold time.Duration
+	// daemonTokens are the Legion project tokens each given a daemon user in the store account.
+	daemonTokens []string
 	// store, when not nil, changes each store's declaration before it is made.
 	store func(store *topology.Store)
 }
@@ -87,6 +89,7 @@ func newRig(t *testing.T, config rigConfig) *rig {
 	t.Helper()
 	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 		ResponseThreshold: cmp.Or(config.responseThreshold, responseThreshold),
+		DaemonTokens:      config.daemonTokens,
 		SessionIDs:        []string{rigSession},
 	})
 	for _, store := range catchuptest.Stores() {

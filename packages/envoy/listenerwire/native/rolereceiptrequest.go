@@ -73,10 +73,6 @@ func (r RoleReceiptRequest) Equal(o RoleReceiptRequest) bool {
 	return r == o
 }
 
-// notCanonical is the refusal of text whose fields a decoder read but which is not the text its
-// writer gives them.
-const notCanonical = "not the one text of what it holds"
-
 // appendRoleReceiptRequest appends the text of r, whatever its values.
 func appendRoleReceiptRequest(dst []byte, r RoleReceiptRequest) []byte {
 	dst = fmt.Appendf(dst, `{"protocol":%d,"role":`, RoleReceiptRequestProtocol)

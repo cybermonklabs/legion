@@ -23,9 +23,9 @@ const CopyProject = "INFRA"
 // Writer writes the stored state the catch-up service reads in the formats of the services that
 // write it in production, as the cluster's test writer (testnats.CatchupCluster.Writer): fan-out's
 // session copies and markers and the role service's role copies in ENVOY_MAILBOXES, the stream's
-// identity, a library's position keys in envoy_session_positions, the context records of
-// ENVOY_NOTIFICATIONS, and queued requests in the form the catch-up endpoint stores them. Each
-// method fails the test on an error.
+// identity, a library's position keys in envoy_session_positions, the context records, fan-out's
+// repository authority and pass records and producers' sources in ENVOY_NOTIFICATIONS, and queued
+// requests in the form the catch-up endpoint stores them. Each method fails the test on an error.
 type Writer struct {
 	t  testing.TB
 	js jetstream.JetStream
@@ -282,6 +282,43 @@ func (w *Writer) ContextRecord(r listenerwire.CatchupContextRecord) uint64 {
 		w.t.Fatalf("encode a context record: %v", err)
 	}
 	return w.store(&natsgo.Msg{Subject: subject, Data: data})
+}
+
+// Notification stores data on subject of ENVOY_NOTIFICATIONS with no header, as a producer's
+// stored publish puts a source there, and returns the sequence the stream stored it at.
+func (w *Writer) Notification(subject string, data []byte) uint64 {
+	w.t.Helper()
+	return w.store(&natsgo.Msg{Subject: subject, Data: data})
+}
+
+// AuthorityRecord stores r on its repository's authority subject, native.RepositoryAuthoritySubject
+// of r.Owner and r.Repo, as fan-out's owner of partition 0 stores a change record of a
+// repository's set, and returns the sequence the stream stored it at. It is a test-written record
+// of fan-out's format: no fan-out writes one yet, so it carries no copy fence.
+func (w *Writer) AuthorityRecord(r listenerwire.CatchupRepositoryAuthorityRecord) uint64 {
+	w.t.Helper()
+	subject, err := native.RepositoryAuthoritySubject(r.Owner, r.Repo)
+	if err != nil {
+		w.t.Fatalf("the subject of a repository authority record: %v", err)
+	}
+	data, err := listenerwire.EncodeCatchup(r)
+	if err != nil {
+		w.t.Fatalf("encode a repository authority record: %v", err)
+	}
+	return w.store(&natsgo.Msg{Subject: subject, Data: data})
+}
+
+// PassRecord stores r on native.AuthorityPassSubject, as fan-out's owner of partition 0 stores the
+// record of one authority pass, and returns the sequence the stream stored it at, which a later
+// pass names as a project's last success. It is a test-written record of fan-out's format, as
+// AuthorityRecord's is.
+func (w *Writer) PassRecord(r listenerwire.CatchupPassRecord) uint64 {
+	w.t.Helper()
+	data, err := listenerwire.EncodeCatchup(r)
+	if err != nil {
+		w.t.Fatalf("encode a pass record: %v", err)
+	}
+	return w.store(&natsgo.Msg{Subject: native.AuthorityPassSubject, Data: data})
 }
 
 // QueuedRequest stores q on its context's queue subject of ENVOY_CATCHUP_REQUESTS under the

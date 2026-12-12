@@ -33,14 +33,18 @@ type answering[Req, Ans listenerwire.CatchupWireType] struct {
 
 // endpoints is every endpoint of the service: one for each verb of listenerwire.AllCatchupVerbs on
 // envoy.catchup.v1.<verb>.session.<sid>.<ctx>, which the session account imports, the Legion
-// daemon's trusted read on envoy.catchup.v1.read.daemon.<token>, and the operator's replay on
-// envoy.catchup.v1.replay.operator.<identity>, neither of which the session account imports.
+// daemon's trusted read on envoy.catchup.v1.read.daemon.<token>, the read of any other caller kind
+// on envoy.catchup.v1.read.>, which no account imports, and the operator's replay on
+// envoy.catchup.v1.replay.operator.<identity>; neither of the last three does the session account
+// import.
 //
-// The tail check (serveTail) and the catch-up request's store in the work queue (serveCatchup) are
-// served. Each other endpoint answers every request of its own type unavailable with the
-// one-second retry (unavailable), and the library asks again: the contexts' registration, follow,
-// unfollow and retirement, the dead letter, the sender budget's reserve and settle, the stored
-// read, the daemon's read and the replay.
+// The tail check (serveTail), the catch-up request's store in the work queue (serveCatchup), the
+// stored read (serveStoredRead) and the daemon's read (serveDaemonRead) are served. The three read
+// endpoints share one handler (reads), so a read that matches two of their subjects is answered
+// alike by either, and a read of a kind the closed list does not hold is refused bad_request. Each
+// other endpoint answers every request of its own type unavailable with the one-second retry
+// (unavailable), and the library asks again: the contexts' registration, follow, unfollow and
+// retirement, the dead letter, the sender budget's reserve and settle, and the replay.
 func (s *Service) endpoints() []endpoint {
 	tail := answering[listenerwire.CatchupTailRequest, listenerwire.CatchupTailAnswer]{
 		requestID: func(r listenerwire.CatchupTailRequest) string { return r.RequestID },
@@ -96,7 +100,7 @@ func (s *Service) endpoints() []endpoint {
 			return listenerwire.CatchupSettleAnswer{RequestID: id, Refusal: refusal}
 		},
 	}
-	read := answering[listenerwire.CatchupStoredReadRequest, listenerwire.CatchupStoredReadAnswer]{
+	storedRead := answering[listenerwire.CatchupStoredReadRequest, listenerwire.CatchupStoredReadAnswer]{
 		requestID: func(r listenerwire.CatchupStoredReadRequest) string { return r.RequestID },
 		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupStoredReadAnswer {
 			return listenerwire.CatchupStoredReadAnswer{RequestID: id, Refusal: refusal}
@@ -117,6 +121,7 @@ func (s *Service) endpoints() []endpoint {
 	session := func(verb listenerwire.CatchupVerb, handle func(context.Context, micro.Request) error) endpoint {
 		return endpoint{name: string(verb), subject: native.CatchupPrefix + string(verb) + ".session.*.*", handle: handle}
 	}
+	read := reads(handler(storedRead, s.serveStoredRead), handler(daemonRead, s.serveDaemonRead))
 	return []endpoint{
 		session(listenerwire.CatchupVerbTail, handler(tail, s.serveTail)),
 		session(listenerwire.CatchupVerbCatchup, handler(catchup, s.serveCatchup)),
@@ -127,11 +132,16 @@ func (s *Service) endpoints() []endpoint {
 		session(listenerwire.CatchupVerbDeadLetter, handler(deadLetter, unavailable(deadLetter))),
 		session(listenerwire.CatchupVerbReserve, handler(reserve, unavailable(reserve))),
 		session(listenerwire.CatchupVerbSettle, handler(settle, unavailable(settle))),
-		session(listenerwire.CatchupVerbRead, handler(read, unavailable(read))),
+		session(listenerwire.CatchupVerbRead, read),
 		{
 			name:    "daemon-read",
-			subject: native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + "." + listenerwire.CatchupDaemonReadKind + ".*",
-			handle:  handler(daemonRead, unavailable(daemonRead)),
+			subject: daemonReadPrefix + "*",
+			handle:  read,
+		},
+		{
+			name:    "read-other-kinds",
+			subject: readPrefix + ">",
+			handle:  read,
 		},
 		{
 			name:    listenerwire.CatchupReplayVerb,

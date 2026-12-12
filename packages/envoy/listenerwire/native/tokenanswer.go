@@ -12,10 +12,15 @@ import (
 // visible ASCII; read_only; approve_only, true for the token the broker mints for a person's
 // approve grant, which the verifier reads as approve-only (ciphertoken.Caller.ApproveOnly); and
 // projects, project keys each once and in bytewise order, empty for a token of no project. The
-// decoder takes only the text the encoder writes (rolereceiptrequest.go says how), so an unsorted
-// list and a project named twice are refused rather than read as the set they name, and one answer
-// has one text. The TypeScript twin is decodeTokenAnswer in
-// packages/contracts/src/envoy-native-token.ts, and both run fixtures/envoy-native/token-answer.json.
+// decoder takes only the text the encoder writes (it encodes what it read and refuses an input
+// that differs from that text), so an unsorted list and a project named twice are refused rather
+// than read as the set they name, and one answer has one text. The TypeScript twin is
+// decodeTokenAnswer in packages/contracts/src/envoy-native-token.ts, and both run
+// fixtures/envoy-native/token-answer.json.
+
+// notCanonical is the refusal of text whose fields a decoder read but which is not the text its
+// writer gives them.
+const notCanonical = "not the one text of what it holds"
 
 // TokenAnswer is the five fields of a session's token answer that the native library reads: the
 // admission profile its host picks a transport by, the canonical scope, ReadOnly and Projects
