@@ -107,5 +107,7 @@ body: |-
   `SessionRegistry.GetRevision` reads the watcher's epoch inside the registry's lock, with the
   cached entry and its revision fence, so it compares that epoch with the epoch of the copy's read
   at one moment.
+  Relay-end log tests give only receipt-registration setup the test binary's remaining budget
+  and restore the usual registration budgets before each row's run end.
 custom:
   Issue: pr7752

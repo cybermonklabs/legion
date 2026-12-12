@@ -448,7 +448,20 @@ func relayEndRecords(t *testing.T) {
 			}
 			log, lines := withRelayLog(t, c.rig)
 			c.rig.relays.setOwned(true)
-			c.standIn, c.open = c.rig.openReceipt(t, c.sessionID)
+			// The open receipt is the row's setup, so its registration takes what is left of the
+			// test binary's deadline (budgetsUntilTheDeadline) in place of the registration's 3.5 s
+			// and its consumer call's 5 s, which a loaded machine can spend before the row starts.
+			// Both fields are put back when the setup returns or fails, so the row's own
+			// registrations and run ends keep the product's bounds. Only a registration reads either
+			// field (subscribeHandler, sessionDelivery.consumerFor), and this one runs on this
+			// goroutine (sessionConsumerRig.post), so no read overlaps a write.
+			func() {
+				deps := c.rig.deps
+				budget, callBudget := deps.registrationBudget, deps.consumers.registrationCallBudget
+				defer func() { deps.registrationBudget, deps.consumers.registrationCallBudget = budget, callBudget }()
+				budgetsUntilTheDeadline(t, deps)
+				c.standIn, c.open = c.rig.openReceipt(t, c.sessionID)
+			}()
 			before, _ := c.rig.relayOf(c.sessionID)
 			run := c.rig.runOf(t, c.open)
 			row.end(t, c)
