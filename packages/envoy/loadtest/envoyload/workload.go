@@ -179,6 +179,11 @@ type loadWorkload struct {
 // only as an email address.
 const workloadPerson = "load-person@example.invalid"
 
+// workloadProject is the Dispatch project the workload seeds and the one project its edge
+// listener serves. It is a project key by contracts.ProjectKeyPattern, as the edge's grant
+// (natsgrant.Edge) and the listener's ENVOY_EDGE_PROJECTS require.
+const workloadProject = "LOAD"
+
 // setWorkloadIdentity sets in h who a workload request to path is made as: workloadPerson on
 // Dispatch's API (/api/), else the bearer of token.
 func setWorkloadIdentity(h http.Header, path, token string) {
@@ -423,7 +428,7 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			var err error
 			switch {
 			case program.Edge:
-				user, err = NewEdgeGenerationUser(generation.InstanceID, fmt.Sprintf("%s-g%d", machine, i), []string{"load"}, w.secret)
+				user, err = NewEdgeGenerationUser(generation.InstanceID, fmt.Sprintf("%s-g%d", machine, i), []string{workloadProject}, w.secret)
 			case program.Program == programDispatch:
 				user, err = NewDispatchGenerationUser(generation.InstanceID, machine, w.secret)
 			default:
@@ -698,7 +703,7 @@ func (w *loadWorkload) startBroker() (*http.Server, net.Listener, error) {
 		}
 		identities[user.InstanceID] = identity
 	}
-	w.broker, err = NewBrokerStandIn(BrokerStandInConfig{BearerToken: w.apiToken, Identities: identities, ProjectRepos: map[string][]string{"load": {"example/load"}}})
+	w.broker, err = NewBrokerStandIn(BrokerStandInConfig{BearerToken: w.apiToken, Identities: identities, ProjectRepos: map[string][]string{workloadProject: {"example/load"}}})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -770,7 +775,7 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 		for _, key := range []string{"ENVOY_WEBHOOKS", "ENVOY_GITHUB_WEBHOOK_SECRET", "ENVOY_SLACK_SIGNING_SECRET", "ENVOY_REVIEWER_APP_ID", "ENVOY_VERDICT_APP_ID"} {
 			delete(env, key)
 		}
-		env["ENVOY_EDGE_PROJECTS"] = "load"
+		env["ENVOY_EDGE_PROJECTS"] = workloadProject
 	}
 	for _, existing := range w.oc.Run.Run.Programs {
 		if existing.Program == programListener && !existing.Edge && len(existing.Generations) > 0 {
@@ -2161,11 +2166,11 @@ func (w *loadWorkload) seedDispatch(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, _, err := w.call(ctx, http.MethodPost, base+"/api/v1/projects", map[string]any{"key": "LOAD", "name": "Load workload"}); err != nil {
+	if _, _, err := w.call(ctx, http.MethodPost, base+"/api/v1/projects", map[string]any{"key": workloadProject, "name": "Load workload"}); err != nil {
 		return err
 	}
 	raw, _, err := w.call(ctx, http.MethodPost, base+"/api/v1/issues", map[string]any{
-		"project": "LOAD", "title": "Load workload question map", "force": true,
+		"project": workloadProject, "title": "Load workload question map", "force": true,
 		"spec": "# Load workload\n\n:::ask{urgency=\"med\"}\nWhich delivery reached its recipient?\n:::\n",
 	})
 	if err != nil {
@@ -2181,7 +2186,7 @@ func (w *loadWorkload) seedDispatch(ctx context.Context) error {
 		return errors.New("load workload: seed issue has no primary artifact")
 	}
 	w.questionURL += "?kind=artifact&id=" + url.QueryEscape(issue.PrimaryArtifactID)
-	return w.emit(ctx, "dispatch_seed", map[string]string{"project": "LOAD", "artifact_id": issue.PrimaryArtifactID})
+	return w.emit(ctx, "dispatch_seed", map[string]string{"project": workloadProject, "artifact_id": issue.PrimaryArtifactID})
 }
 
 // dispatchBase is the scheme and host of Dispatch's question-map route (questionURL), which serve
@@ -4714,7 +4719,7 @@ func (w *loadWorkload) heldMention(ctx context.Context, e *EventContext, session
 		return reads, err
 	}
 	raw, _, err := w.call(ctx, http.MethodPost, base+"/api/v1/issues", map[string]any{
-		"project": "LOAD", "title": "held_first_delivery_mention " + target, "force": true,
+		"project": workloadProject, "title": "held_first_delivery_mention " + target, "force": true,
 		"spec": "# held_first_delivery_mention\n\nThe first delivery of this issue's event to " + target + " is held.\n",
 	})
 	if err != nil {

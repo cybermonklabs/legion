@@ -414,7 +414,7 @@ Each entry of `programs` is one program the run starts.
 | `program` | The program's directory under `cmd/`; the build of the same name runs it. |
 | `mode` | The program's mode where it has more than one (Dispatch's `server`). |
 | `machine_id` | A listener's machine id, `ENVOY_MACHINE_ID`. |
-| `edge` | `true` for the edge listener, which runs with `ENVOY_EDGE_PROJECTS` and takes the refusal workload alone; no consumer-delivery session registers with it. |
+| `edge` | `true` for the edge listener, which runs with `ENVOY_EDGE_PROJECTS=LOAD`, the project the broker stand-in answers repository `example/load` for. It takes the refusal workload alone; no consumer-delivery session registers with it. |
 | `generations` | Each process generation: `instance_id`, `address`, `inbox_prefix` and `nats_user`. The first generation starts at the run's start; a later one starts only through the event that names its `instance_id` (`rolling_restart`). |
 
 Every measured process generation has identities of its own, set before its first request:

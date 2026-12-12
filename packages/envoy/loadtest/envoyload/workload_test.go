@@ -35,10 +35,13 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type workloadTestRig struct {
@@ -1873,6 +1876,142 @@ func TestThePhaseWindowIsItsSchedulesWindow(t *testing.T) {
 	// The test schedule lasts one second; the settle and the step's reads come after its end.
 	if window := phase.EndedAt.Sub(phase.StartedAt); window < time.Second || window > 1500*time.Millisecond {
 		t.Errorf("the window lasts %v, want the schedule's 1s", window)
+	}
+}
+
+// TestTheEdgeListenerServesTheWorkloadProject holds the workload's edge setup to a project the
+// real listener configuration accepts, whose generation grant permits only that project's role
+// publishes and whose broker stand-in resolves it to the workload's repository.
+func TestTheEdgeListenerServesTheWorkloadProject(t *testing.T) {
+	// Not parallel: t.Setenv applies the edge process's environment to the real config loader.
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	stub := run.rig.listener(t)
+	edgeProgram := RunProgram{
+		Program: "listener", MachineID: "machine-edge", Edge: true,
+		Generations: []RunGeneration{{
+			InstanceID: "edge-0", Address: strings.TrimPrefix(stub.URL, "http://"),
+			InboxPrefix: natsgrant.EdgeInboxPrefix("machine-edge-g0"), NATSUser: "listener-edge-0",
+		}},
+	}
+	run.effective.Run.Programs = append(run.effective.Run.Programs, edgeProgram)
+	w := newLoadWorkload(&ObserverContext{
+		Run: run.effective, WorkDir: t.TempDir(),
+		Recorder: startedRecorder(t, run.store, "load-edge-project", "pod-1", time.Now().UTC(), ExecutorLoad),
+	}, run.options)
+	w.secret, w.apiToken = authTestPassword, "load-edge-api-token"
+	w.opts.HTTP = http.DefaultClient
+	var command *exec.Cmd
+	w.opts.Command = func(_ context.Context, _ string, _ ...string) *exec.Cmd {
+		command = exec.Command("sleep", "60")
+		return command
+	}
+	_, err := w.prepareCluster(ctx)
+	if w.conn != nil {
+		t.Cleanup(w.conn.Close)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, _, err := w.startBroker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	generation := edgeProgram.Generations[0]
+	t.Cleanup(func() {
+		if child := w.children[generation.InstanceID]; child != nil {
+			_ = child.Signal(os.Kill)
+			testwait.Receive(t, "the edge setup child to end", child.Done())
+		}
+	})
+	if _, err := w.startProgram(ctx, edgeProgram, generation); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range command.Env {
+		key, value, _ := strings.Cut(entry, "=")
+		t.Setenv(key, value)
+	}
+	service, err := config.Load(0)
+	if err != nil {
+		t.Fatalf("load the edge listener's configuration: %v", err)
+	}
+	if len(service.EdgeProjects) != 1 {
+		t.Fatalf("the edge listener serves projects %v, want exactly one", service.EdgeProjects)
+	}
+	project := service.EdgeProjects[0]
+
+	refusals := &authPublishRefusals{}
+	edge := authMustConnect(t, run.server.ClientURL(), generation.NATSUser,
+		nats.CustomInboxPrefix(generation.InboxPrefix), nats.ErrorHandler(refusals.record))
+	deliveries := make(chan *nats.Msg, 2)
+	if _, err := run.rig.conn.ChanSubscribe(contracts.RoleTopicPrefix+">", deliveries); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.rig.conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	allowed := contracts.RoleSubject(project, "edge-probe")
+	denied := contracts.RoleSubject("OTHER", "edge-probe")
+	for _, subject := range []string{allowed, denied} {
+		if err := edge.Publish(subject, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := edge.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "NATS to refuse the edge's publish outside its project", func() bool {
+		return refusals.has(denied)
+	})
+	if refusals.has(allowed) {
+		t.Errorf("NATS refused the edge's publish to its configured project on %s", allowed)
+	}
+	// Both publishes have been processed; flush the admin to receive every queued delivery.
+	if err := run.rig.conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if message := testwait.Receive(t, "the edge's publish to its configured project", deliveries); message.Subject != allowed {
+		t.Fatalf("the admin received %s, want %s", message.Subject, allowed)
+	}
+	select {
+	case message := <-deliveries:
+		t.Errorf("the admin received an unauthorized extra publish on %s", message.Subject)
+	default:
+	}
+
+	for _, queriedProject := range []string{project, "OTHER"} {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet,
+			w.brokerURL+brokerRepositoriesPath+"?project="+url.QueryEscape(queriedProject), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+w.apiToken)
+		response, err := w.opts.HTTP.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var answer struct {
+			Project      string   `json:"project"`
+			Repositories []string `json:"repositories"`
+			Code         string   `json:"code"`
+		}
+		if err := json.Unmarshal(body, &answer); err != nil {
+			t.Fatalf("decode the broker's repositories answer for %s: %v", queriedProject, err)
+		}
+		if queriedProject == project {
+			if response.StatusCode != http.StatusOK || answer.Project != project || !slices.Equal(answer.Repositories, []string{"example/load"}) {
+				t.Errorf("the edge's project %s was answered %d %s, want its project and repository example/load", project, response.StatusCode, body)
+			}
+		} else if response.StatusCode != http.StatusServiceUnavailable || answer.Code != "REPOSITORIES_UNKNOWN" {
+			t.Errorf("another project was answered %d %s, want 503 REPOSITORIES_UNKNOWN", response.StatusCode, body)
+		}
 	}
 }
 

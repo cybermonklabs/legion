@@ -154,6 +154,7 @@ go_test(
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/jsapitap",
         "//packages/envoy/internal/listenertest",
