@@ -564,6 +564,7 @@ go_test(
         "outbox_entry_test.go",
         "outbox_failed_start_test.go",
         "outbox_fresh_session_test.go",
+        "outbox_guard_inventory_test.go",
         "outbox_integration_test.go",
         "outbox_issue_branch_test.go",
         "outbox_issue_suspend_test.go",
