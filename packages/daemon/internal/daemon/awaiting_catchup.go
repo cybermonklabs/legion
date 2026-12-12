@@ -243,12 +243,27 @@ func (w *workflowRuntime) catchUpAwaiting(ctx context.Context) error {
 	return nil
 }
 
-// catchUpAttempt makes the catch-up attempt's own bound transient while the daemon runs, so
-// readiness resumes after the roots it finished. A stop ends the boot; a transport refusal,
-// even joined with the deadline, is returned unchanged.
+// catchUpAttempt is the attempt of the boot's catch-up of the roots that run or wait on a person
+// (catchUpAwaiting), its own bound classified by catchUpAttemptOf, so readiness resumes after the
+// roots it finished.
 func (w *workflowRuntime) catchUpAttempt(parent context.Context) func(context.Context) error {
+	return catchUpAttemptOf(parent, w.catchUpAwaiting)
+}
+
+// checkStatesAttempt is the attempt of the boot's catch-up of check states (catchUpCheckStates),
+// its own bound classified by catchUpAttemptOf, so readiness reads on from the pages it applied
+// (checkStatesRead).
+func (w *workflowRuntime) checkStatesAttempt(parent context.Context) func(context.Context) error {
+	return catchUpAttemptOf(parent, w.catchUpCheckStates)
+}
+
+// catchUpAttemptOf runs catchUp, one of the boot's catch-ups, as its readiness probe's attempt, and
+// makes the attempt's own bound transient while the daemon runs (parent), so readiness runs it
+// again and the retry resumes after what the attempt finished. A stop ends the boot; a transport
+// refusal, even joined with the deadline, is returned unchanged.
+func catchUpAttemptOf(parent context.Context, catchUp func(context.Context) error) func(context.Context) error {
 	return func(attempt context.Context) error {
-		err := w.catchUpAwaiting(attempt)
+		err := catchUp(attempt)
 		if err != nil && parent.Err() == nil &&
 			errors.Is(attempt.Err(), context.DeadlineExceeded) &&
 			errors.Is(err, context.DeadlineExceeded) && !dispatch.TransportRefusal(err) {

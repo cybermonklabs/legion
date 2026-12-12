@@ -85,7 +85,8 @@ const (
 	// or wait on a person and of check states. Each root, and each page of an issue's log the
 	// catch-up of check states reads, has bootTimeout of its own, and what finished survives a
 	// retry, so this bound is no budget for the work, only the end of an attempt that would
-	// otherwise never return. catchUpAttempt classifies that end for the roots' catch-up.
+	// otherwise never return. catchUpAttempt and checkStatesAttempt classify that end for each
+	// catch-up (catchUpAttemptOf).
 	catchUpAttemptBound = time.Hour
 	// stopBudget bounds how long the daemon's stop waits for its own work, from the moment the stop
 	// begins (supervision.halt: at the signal, at serve's end, or when supervision fails to start,
@@ -992,13 +993,18 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// cursor, a page at a time, and applies the check.state_changed events it finds
 		// (catchUpCheckStates), so the daemon holds a state Dispatch published while it was down. It
 		// bounds each page by bootTimeout and keeps across retries how far it read each issue, so a
-		// retry reads on from the page it stopped at. It runs before the durable consumers start, as
+		// retry reads on from the page it stopped at. checkStatesAttempt classifies the attempt's own
+		// bound, as catchUpAttempt does the roots' one. It runs before the durable consumers start, as
 		// the roots' catch-up does: they exist from before the listing, so a state event Dispatch
 		// publishes while this reads is theirs to deliver after it, and an event both apply changes
 		// nothing the second time.
 		if err == nil {
+			bound := o.catchUpAttemptBound
+			if bound == 0 {
+				bound = catchUpAttemptBound
+			}
 			err = bootprobe.Run(probing, "catch up the check states the daemon missed", readinessRetry, log,
-				readinessAttempt(workflow.catchUpCheckStates, catchUpAttemptBound, dispatch.Unreachable))
+				readinessAttempt(workflow.checkStatesAttempt(probing), bound, dispatch.Unreachable))
 		}
 		// The repair of the mergers the `awaiting_merge` cutover left stopped is a boot step of its
 		// own (repairCutoverMergers): after the listing's reconcile,
