@@ -358,16 +358,43 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 
 // The fact lock (KeyApplyFact) is the one registry key whose connection class matters: TakeLock
 // refuses it on a connection that does not count in facts, and a typed transaction refuses its Lock
-// statement the same way, alone, in a batch and in a savepoint, before it sends anything.
+// statement the same way, before it sends anything: alone, in a batch, in a savepoint, through
+// FromRaw, and in a write joined to an opener's transaction. The class FromRaw or a joined write's
+// context names does not unlock it: the class of the connection the opener was handed decides.
 func TestATypedFactLockIsSentOnlyOnAConnectionCountedInFacts(t *testing.T) {
 	t.Parallel()
 	pool, sent := tracedPool(t, "legion_pg_typed_fact_lock")
-	sends := map[string]func(ctx context.Context, tx Tx) error{
-		"Exec": func(ctx context.Context, tx Tx) error {
-			_, err := tx.Exec(ctx, Lock(KeyApplyFact))
+	exec := func(ctx context.Context, tx Tx) error {
+		_, err := tx.Exec(ctx, Lock(KeyApplyFact))
+		return err
+	}
+	query := func(ctx context.Context, tx Tx) error {
+		rows, err := tx.Query(ctx, Lock(KeyApplyFact))
+		if err != nil {
 			return err
-		},
-		"a batch": func(ctx context.Context, tx Tx) error {
+		}
+		rows.Close()
+		return rows.Err()
+	}
+	queryRow := func(ctx context.Context, tx Tx) error {
+		var void any
+		return tx.QueryRow(ctx, Lock(KeyApplyFact)).Scan(&void)
+	}
+	// Each path runs in an opener whose context is ctx, which names the class its connection counts
+	// in.
+	inWrite := func(send func(ctx context.Context, tx Tx) error) func(ctx context.Context) error {
+		return func(ctx context.Context) error { return pool.Write(ctx, send) }
+	}
+	inRaw := func(send func(ctx context.Context, tx Tx) error) func(ctx context.Context) error {
+		return func(ctx context.Context) error {
+			return TransactRaw(ctx, begins{pool}, pgx.TxOptions{}, func(ctx context.Context, raw pgx.Tx) error {
+				return send(ctx, FromRaw(raw, ClassFacts))
+			})
+		}
+	}
+	paths := map[string]func(ctx context.Context) error{
+		"Exec": inWrite(exec),
+		"a batch": inWrite(func(ctx context.Context, tx Tx) error {
 			var b Batch
 			b.Queue(Read("select 1 /* fact batch */"))
 			b.Queue(Lock(KeyApplyFact))
@@ -377,20 +404,20 @@ func TestATypedFactLockIsSentOnlyOnAConnectionCountedInFacts(t *testing.T) {
 				err = second
 			}
 			return errors.Join(err, results.Close())
-		},
-		"Exec in a savepoint": func(ctx context.Context, tx Tx) error {
-			return tx.Savepoint(ctx, func(ctx context.Context, tx Tx) error {
-				_, err := tx.Exec(ctx, Lock(KeyApplyFact))
-				return err
-			})
-		},
+		}),
+		"Exec in a savepoint": inWrite(func(ctx context.Context, tx Tx) error {
+			return tx.Savepoint(ctx, exec)
+		}),
+		"Exec through FromRaw":     inRaw(exec),
+		"Query through FromRaw":    inRaw(query),
+		"QueryRow through FromRaw": inRaw(queryRow),
+		"Exec in a write in facts joined to the opener": inWrite(func(ctx context.Context, _ Tx) error {
+			return pool.Write(InClass(ctx, ClassFacts), exec)
+		}),
 	}
 	for _, class := range []Class{ClassAPI, ClassUnmarked} {
-		for name, send := range sends {
-			err := pool.Write(Track(context.Background(), class), func(ctx context.Context, tx Tx) error {
-				return send(ctx, tx)
-			})
-			if !errors.Is(err, errFactLockClass) {
+		for name, run := range paths {
+			if err := run(Track(context.Background(), class)); !errors.Is(err, errFactLockClass) {
 				t.Errorf("%s in a transaction counted in %s = %v, want errFactLockClass", name, class, err)
 			}
 		}
@@ -403,16 +430,13 @@ func TestATypedFactLockIsSentOnlyOnAConnectionCountedInFacts(t *testing.T) {
 	}
 
 	// Control: on a connection counted in facts, each path sends the registry's fact lock.
-	for name, send := range sends {
-		err := pool.Write(Track(context.Background(), ClassFacts), func(ctx context.Context, tx Tx) error {
-			return send(ctx, tx)
-		})
-		if err != nil {
+	for name, run := range paths {
+		if err := run(Track(context.Background(), ClassFacts)); err != nil {
 			t.Errorf("%s in a transaction counted in facts = %v, want it sent", name, err)
 		}
 	}
-	if got := sent.with("apply_fact"); len(got) != len(sends) || got[0] != takeApplyFact {
-		t.Fatalf("fact locks sent in facts = %q, want the registry's text once for each of %d paths", got, len(sends))
+	if got := sent.with("apply_fact"); len(got) != len(paths) || got[0] != takeApplyFact {
+		t.Fatalf("fact locks sent in facts = %q, want the registry's text once for each of %d paths", got, len(paths))
 	}
 }
 
