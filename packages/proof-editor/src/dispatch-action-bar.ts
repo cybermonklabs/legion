@@ -48,6 +48,7 @@
  * it (`./action-bar-host.ts`).
  */
 
+import { createButton } from "@legion/design/dom";
 import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
@@ -514,9 +515,7 @@ class ActionBarController {
     this.bar.innerHTML = "";
 
     const makeButton = (label: string, kind: BarActionKind) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = label;
+      const button = createButton(document, { label });
       button.addEventListener("pointerdown", (event) => {
         event.preventDefault();
         event.stopPropagation();

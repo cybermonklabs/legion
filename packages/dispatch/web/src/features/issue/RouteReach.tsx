@@ -1,4 +1,5 @@
 import { useTooltips } from "@legion/design/components/surface";
+import { Tooltip } from "@legion/design/components/Tooltip";
 import {
   calloutWarningBg,
   calloutWarningBorder,
@@ -40,17 +41,20 @@ export function RouteReachUnknownMarker({
   // (`components/tooltips.tsx`, the new issue page), where the words are the whole reading.
   const tooltips = useTooltips();
   return (
-    <span
-      className={`${className === undefined ? "" : `${className} `}text-xs ${tooltips ? textMutedOnSurface : pageStateText.waiting}`}
-      data-testid={testId}
-      title={
+    <Tooltip
+      content={
         tooltips
           ? "The Envoy listener did not answer, so Dispatch cannot tell whether anyone receives this route."
           : undefined
       }
     >
-      Route reach unknown
-    </span>
+      <span
+        className={`${className === undefined ? "" : `${className} `}type-meta ${tooltips ? textMutedOnSurface : pageStateText.waiting}`}
+        data-testid={testId}
+      >
+        Route reach unknown
+      </span>
+    </Tooltip>
   );
 }
 
@@ -112,20 +116,21 @@ export function UnresponsiveRouteMarker({
     holder === null || holder === undefined ? "That session" : text.sessionShown(holder, undefined);
   const explanation = `${named} has missed its heartbeats without ending, so it still holds this route: what is sent to this issue is stored for it and waits until it answers. Nothing has to be done about it unless it stays this way - a session past the listener's gone horizon leaves the role unheld, and the route then reads as reaching nobody.`;
   return (
-    <span
-      className={`inline-flex min-w-0 max-w-full items-center gap-1 text-xs ${tooltips ? textMutedOnSurface : pageStateText.waiting}`}
-      data-testid="issue-route-unresponsive"
-      style={{ flexShrink: showRoute ? 1 : 0 }}
-      title={tooltips ? explanation : undefined}
-    >
-      {showRoute ? (
-        <span className={tooltips ? "min-w-0 truncate" : "min-w-0 [overflow-wrap:anywhere]"}>
-          {issue.route}:
-        </span>
-      ) : null}
-      <span className="shrink-0">Unresponsive, still reached</span>
-      <span className="sr-only">. {explanation}</span>
-    </span>
+    <Tooltip content={tooltips ? explanation : undefined}>
+      <span
+        className={`inline-flex min-w-0 max-w-full items-center gap-1 type-meta ${tooltips ? textMutedOnSurface : pageStateText.waiting}`}
+        data-testid="issue-route-unresponsive"
+        style={{ flexShrink: showRoute ? 1 : 0 }}
+      >
+        {showRoute ? (
+          <span className={tooltips ? "min-w-0 truncate" : "min-w-0 [overflow-wrap:anywhere]"}>
+            {issue.route}:
+          </span>
+        ) : null}
+        <span className="shrink-0">Unresponsive, still reached</span>
+        <span className="sr-only">. {explanation}</span>
+      </span>
+    </Tooltip>
   );
 }
 
@@ -155,37 +160,38 @@ function UnreachableRoute({
   const explanation = `${sessionId === undefined ? `No running session holds ${route} right now` : `${text.sessionShown(sessionId, undefined)} is not running right now`}, so this issue's messages reach nobody at the moment. A session that is restarting or moving between boxes drops out of the listener for minutes and comes back under the same id, so this is a vacancy only when it is still true on a read ten minutes later; then staff the role, re-route it to a live holder, or clear the route and assign it.`;
   const verdict = sessionId === undefined ? "Nobody holds it right now" : "Not running right now";
   return (
-    <span
-      className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold ${tooltips ? `${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}` : pageWaitingChip}`}
-      data-testid={testId}
-      style={{ flexShrink: showRoute ? 1 : 0 }}
-      title={tooltips ? explanation : undefined}
-    >
-      <span aria-hidden="true" className="shrink-0">
-        ⚠
-      </span>
-      {showRoute ? (
-        <span className={tooltips ? "min-w-0 truncate" : "min-w-0 [overflow-wrap:anywhere]"}>
-          {sessionId === undefined ? (
-            route
-          ) : (
-            <AgentName inline sessionId={sessionId} storedTitle={undefined} />
-          )}
-          :
-        </span>
-      ) : null}
+    <Tooltip content={tooltips ? explanation : undefined}>
       <span
-        className={
-          tooltips
-            ? showRoute
-              ? "shrink-0"
-              : "min-w-0 truncate"
-            : "min-w-0 [overflow-wrap:anywhere]"
-        }
+        className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-1 type-meta font-semibold ${tooltips ? `${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}` : pageWaitingChip}`}
+        data-testid={testId}
+        style={{ flexShrink: showRoute ? 1 : 0 }}
       >
-        {verdict}
+        <span aria-hidden="true" className="shrink-0">
+          ⚠
+        </span>
+        {showRoute ? (
+          <span className={tooltips ? "min-w-0 truncate" : "min-w-0 [overflow-wrap:anywhere]"}>
+            {sessionId === undefined ? (
+              route
+            ) : (
+              <AgentName inline sessionId={sessionId} storedTitle={undefined} />
+            )}
+            :
+          </span>
+        ) : null}
+        <span
+          className={
+            tooltips
+              ? showRoute
+                ? "shrink-0"
+                : "min-w-0 truncate"
+              : "min-w-0 [overflow-wrap:anywhere]"
+          }
+        >
+          {verdict}
+        </span>
+        <span className="sr-only">. {explanation}</span>
       </span>
-      <span className="sr-only">. {explanation}</span>
-    </span>
+    </Tooltip>
   );
 }

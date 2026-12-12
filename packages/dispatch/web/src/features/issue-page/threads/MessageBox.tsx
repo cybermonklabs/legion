@@ -1,6 +1,6 @@
 import type { CreateMessageInput } from "@legion/contracts";
+import { Button, FieldControl } from "@legion/design";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
-import { bgTransparent } from "@legion/design/theme/classes";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
@@ -8,8 +8,7 @@ import { ApiError, api } from "../../../api/client";
 import type { Agent, DeliveryCapability, Message } from "../../../api/types";
 import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../../hooks/useSending";
-import { pageComposer, pageFailedText, pageSend } from "../../../theme/classes";
-import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
+import { pageComposer, pageFailedText } from "../../../theme/classes";
 import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
@@ -175,9 +174,10 @@ export function MessageBox({
           entry that changed its height as the caret left it would move the entries under it
           between the press of a control below and its release, so the press would miss. */}
       <div className="flex min-w-0 items-end gap-2">
-        <textarea
+        <FieldControl
+          as="textarea"
           aria-label={label}
-          className={`block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 py-px text-[15px] leading-6 outline-none ${bgTransparent} ${pageInkText}`}
+          className="block max-h-36 min-h-6 min-w-0 flex-1 resize-none"
           disabled={sending}
           onChange={(event) => {
             const next = event.target.value;
@@ -197,23 +197,23 @@ export function MessageBox({
           value={body}
         />
         <div className={pageComposer.controls}>
-          <button
-            className={`${pageSend} disabled:cursor-default disabled:opacity-50`}
+          <Button
             disabled={empty || sending || address === undefined}
             type="submit"
+            variant="primary"
             {...pageChrome}
           >
             {sending ? ANSWER_LINES.sending : CONTROL_LABELS.send}
-          </button>
+          </Button>
         </div>
       </div>
       {takesNoMessage ? (
-        <p className={`text-sm ${pageFailedText}`} {...pageChrome}>
+        <p className={`type-body ${pageFailedText}`} {...pageChrome}>
           {ANSWER_LINES.threads_no_delivery}
         </p>
       ) : null}
       {write.isError && !sending ? (
-        <p className={`flex flex-wrap items-center gap-2 text-sm ${pageFailedText}`} role="alert">
+        <p className={`flex flex-wrap items-center gap-2 type-body ${pageFailedText}`} role="alert">
           {write.error instanceof ApiError ? (
             <span {...authorText}>{write.error.message}</span>
           ) : (
@@ -223,14 +223,15 @@ export function MessageBox({
                 : ANSWER_LINES.threads_reply_not_sent}
             </span>
           )}
-          <button
-            className={`font-medium underline ${pageMutedText}`}
+          <Button
+            className="underline"
             onClick={() => write.retry()}
             type="button"
+            variant="ghost"
             {...pageChrome}
           >
             {CONTROL_LABELS.retry}
-          </button>
+          </Button>
         </p>
       ) : null}
     </form>

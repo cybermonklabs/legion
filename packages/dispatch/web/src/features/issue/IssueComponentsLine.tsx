@@ -1,5 +1,6 @@
 import { CappedGroup } from "@legion/design/components/CappedGroup";
 import { useTooltips } from "@legion/design/components/surface";
+import { Tooltip } from "@legion/design/components/Tooltip";
 import { badgeHigh, badgePrimary } from "@legion/design/theme/classes";
 import {
   dangerText,
@@ -168,7 +169,7 @@ export function IssueComponentsLine({
   useDetailsRefusal(refusal);
   const inheritedFrom =
     components.inherited_from === null ? null : (
-      <span className={`${part} text-xs ${quiet}`} {...page?.pageChrome}>
+      <span className={`${part} type-meta ${quiet}`} {...page?.pageChrome}>
         {page?.CONTROL_LABELS.components_inherited_from ?? "inherited from"}{" "}
         <Link
           className={`dispatch-inline-link underline ${page === null ? `${linkText} ${linkHoverText}` : `${pageInkText} ${value}`}`}
@@ -193,7 +194,7 @@ export function IssueComponentsLine({
   const chips = [
     ...(components.ids ?? []).map((id) => (
       <span
-        className={`inline-flex ${part} items-center rounded-full px-2 py-0.5 text-xs font-medium ${page === null ? `${badgePrimary.bg} ${badgePrimary.text}` : pageLabelChip}`}
+        className={`inline-flex ${part} items-center rounded-full px-2 py-1 type-meta font-medium ${page === null ? `${badgePrimary.bg} ${badgePrimary.text}` : pageLabelChip}`}
         data-component-chip={limit === undefined ? undefined : ""}
         hidden={drawnChips?.has(id) === false}
         key={id}
@@ -203,30 +204,33 @@ export function IssueComponentsLine({
       </span>
     )),
     ...(components.unknown ?? []).map((id) => (
-      <span
-        className={`inline-flex ${part} items-center rounded-full px-2 py-0.5 text-xs font-medium ${page === null ? `${badgeHigh.bg} ${badgeHigh.text}` : pageWaitingChip}`}
-        data-component-chip={limit === undefined ? undefined : ""}
-        hidden={drawnChips?.has(id) === false}
+      <Tooltip
         key={`retired-${id}`}
-        title={tooltips ? `${id} is no longer in the project's architecture model` : undefined}
-        {...page?.pageChrome}
+        content={tooltips ? `${id} is no longer in the project's architecture model` : undefined}
       >
-        {page === null ? (
-          <>retired: {id}</>
-        ) : (
-          <>
-            {page.CONTROL_LABELS.components_retired}:{" "}
-            <span className={value} {...page.authorText}>
-              {id}
-            </span>
-          </>
-        )}
-      </span>
+        <span
+          className={`inline-flex ${part} items-center rounded-full px-2 py-1 type-meta font-medium ${page === null ? `${badgeHigh.bg} ${badgeHigh.text}` : pageWaitingChip}`}
+          data-component-chip={limit === undefined ? undefined : ""}
+          hidden={drawnChips?.has(id) === false}
+          {...page?.pageChrome}
+        >
+          {page === null ? (
+            <>retired: {id}</>
+          ) : (
+            <>
+              {page.CONTROL_LABELS.components_retired}:{" "}
+              <span className={value} {...page.authorText}>
+                {id}
+              </span>
+            </>
+          )}
+        </span>
+      </Tooltip>
     )),
   ];
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-2 text-sm ${page === null ? textSecondaryOnSurface : inDetails ? pageInkText : pageMutedText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-2 type-body ${page === null ? textSecondaryOnSurface : inDetails ? pageInkText : pageMutedText}`}
       data-testid="issue-components"
     >
       {page === null || inDetails ? null : (
@@ -272,7 +276,7 @@ export function IssueComponentsLine({
           those words are in none of that page's own lists, so it keeps its own rule there: the
           picker while the project's answer names a source. */}
       {page !== null ? null : sources.isPending ? (
-        <span className={`${part} text-xs ${quiet}`} role="status">
+        <span className={`${part} type-meta ${quiet}`} role="status">
           {SOURCES_LOADING}
         </span>
       ) : sources.data === undefined ? (
@@ -283,7 +287,7 @@ export function IssueComponentsLine({
           retrying={sources.isFetching}
         />
       ) : sources.data.length === 0 ? (
-        <span className={`${part} text-xs ${quiet}`}>
+        <span className={`${part} type-meta ${quiet}`}>
           {NO_SOURCE}{" "}
           <Link
             className={`dispatch-inline-link underline ${linkText} ${linkHoverText}`}
@@ -327,7 +331,7 @@ export function IssueComponentsLine({
       )}
       {write.error === null ? null : (
         <span
-          className={`${value} text-xs ${page === null ? dangerText : pageFailedText}`}
+          className={`${value} type-meta ${page === null ? dangerText : pageFailedText}`}
           role="alert"
           {...page?.authorText}
         >

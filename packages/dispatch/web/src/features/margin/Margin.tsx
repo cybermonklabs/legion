@@ -417,7 +417,7 @@ function DetailsDrawer({
       onOpenChange={(next) => {
         if (!next) setOpenNow.current(false, "reader");
       }}
-      restoreFocusTo={() => (restorePhone() === null ? false : undefined)}
+      restoreFocusTo={restorePhone}
     >
       <OverlayModalProvider modal={phoneOpen}>
         {createPortal(

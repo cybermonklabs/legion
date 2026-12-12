@@ -1,6 +1,5 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import type { BarActionProps } from "@legion/design/components/BarAction";
-import { PLUS_GLYPH } from "@legion/design/components/bar-look";
+import { Button, FieldControl } from "@legion/design";
 import { barActionOrMoreIn, controlPadding } from "@legion/design/components/control-names";
 import { landWhole } from "@legion/design/components/focus-place";
 import { surfaceMutedHoverBg } from "@legion/design/theme/classes";
@@ -11,14 +10,14 @@ import {
   textPrimaryOnCanvas,
 } from "@legion/design/theme/shell-classes";
 import { type ReactNode, type Ref, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import type { TableToolbarAction } from "./priority-table-controls";
 import { usePriorityWrites } from "./priority-writes";
-
 const NEW_PRIORITY_LABEL = "New priority";
 
 /** Each button here, at the size of the toolbar it stands by (`controlPadding`'s `toolbar`), so
  *  each is the size of the controls it stands beside: from 1280 px up the one height of a
  *  toolbar's controls. */
-const BUTTON = `rounded-lg border text-sm ${controlPadding.toolbar} ${borderDefault} ${surfaceMutedHoverBg}`;
+const BUTTON = `rounded-control border type-body ${controlPadding.toolbar} ${borderDefault} ${surfaceMutedHoverBg}`;
 
 /** The table's New priority action, or More where the bar holds its actions there. */
 export function newPriorityActionIn(root: Element | null): HTMLElement | null {
@@ -57,9 +56,9 @@ function NewPriorityForm({
       }}
       ref={formRef}
     >
-      <input
+      <FieldControl
         aria-label="Title of the new priority"
-        className={`w-full min-w-0 flex-none rounded-lg border text-sm sm:w-auto sm:min-w-64 sm:flex-1 ${controlPadding.toolbar} ${borderDefault} ${surfaceBg} ${textPrimaryOnCanvas}`}
+        className={`w-full min-w-0 flex-none rounded-control border type-body sm:w-auto sm:min-w-64 sm:flex-1 ${controlPadding.toolbar} ${borderDefault} ${surfaceBg} ${textPrimaryOnCanvas}`}
         maxLength={ISSUE_TITLE_MAX}
         onChange={(event) => {
           const typed = event.target.value;
@@ -69,16 +68,17 @@ function NewPriorityForm({
         placeholder="What the new priority is"
         value={title}
       />
-      <button
+      <Button
         className={`${BUTTON} disabled:opacity-40 ${focusVisibleRing}`}
         disabled={title.trim() === ""}
         type="submit"
+        variant="secondary"
       >
         Add priority
-      </button>
-      <button className={BUTTON} onClick={onClose} type="button">
+      </Button>
+      <Button className={BUTTON} onClick={onClose} variant="secondary">
         Cancel
-      </button>
+      </Button>
     </form>
   );
 }
@@ -98,7 +98,7 @@ export function useNewPriority({
   opener: () => HTMLElement | null;
   formRef?: Ref<HTMLFormElement>;
   onAdd?: (landed: Promise<boolean>) => void;
-}): { action?: BarActionProps; form: ReactNode } {
+}): { action?: TableToolbarAction; form: ReactNode } {
   const { add, canWrite } = usePriorityWrites();
   const [adding, setAdding] = useState(false);
   // The action toggles the form without clearing its title; Cancel and Add clear it.
@@ -115,7 +115,7 @@ export function useNewPriority({
   };
   return {
     action: {
-      icon: PLUS_GLYPH,
+      icon: "plus",
       label: NEW_PRIORITY_LABEL,
       onPress: () => setAdding((was) => !was),
     },
@@ -193,9 +193,9 @@ export function NewPriority({
   if (action === undefined) return null;
   return (
     <>
-      <button className={BUTTON} onClick={action.onPress} ref={opener} type="button">
+      <Button className={BUTTON} onClick={action.onPress} ref={opener} variant="secondary">
         {action.label}
-      </button>
+      </Button>
       {form}
     </>
   );

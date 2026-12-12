@@ -688,7 +688,10 @@ test("normal live links replace the active pane, and narrowing sleeps the right 
   expect(screen.getByTestId("address")).toHaveTextContent(`/agents/${PLANNER}/live`);
   const split = screen.getByRole("button", { name: "Open next agent to the side" });
   expect(split).toBeDisabled();
-  expect(split).toHaveAttribute("title", "The window is too narrow for two views.");
+  await user.hover(split);
+  expect((await screen.findByRole("tooltip")).textContent).toBe(
+    "The window is too narrow for two views."
+  );
 });
 
 // A live update is no act of the reader's. The session rewrites a turn of its own while the

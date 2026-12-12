@@ -5,7 +5,6 @@ import { appKeymap } from "@legion/design/shell/keymap";
 import { controlBar, layOutBar } from "@legion/design/testing/chips-line";
 import { precedes } from "@legion/design/testing/document-order";
 import { onFakeClock, settle } from "@legion/design/testing/fake-clock";
-import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -1665,6 +1664,7 @@ test("a title is a link to the priority's own page, where it is renamed, and no 
 // the description under it, its paragraphs run together, is clamped to two lines, in the small
 // muted type, ending in '…' where it runs on, with the whole of it its tooltip.
 test("a 94-character title shows whole on its row, with no clamp and no cut", async () => {
+  const user = userEvent.setup();
   const long =
     "Every Legion phase worker reaches a merged pull request without a person's hands in between it";
   expect(long.length).toBe(94);
@@ -1691,9 +1691,13 @@ test("a 94-character title shows whole on its row, with no clamp and no cut", as
       cut: false,
     });
   }
-  const line = await within(row).findByTitle(`${summary} The rest.`);
+  const line = await within(row).findByText(`${summary} The rest.`);
   expect(line.textContent).toBe(`${summary} The rest.`);
-  expect(line.className).toBe(`line-clamp-2 break-words text-xs ${textMutedOnCanvas}`);
+  await user.hover(line);
+  expect(await within(document.body).findByRole("tooltip")).toHaveTextContent(
+    `${summary} The rest.`
+  );
+  await user.unhover(line);
 });
 
 test("the reader's description kept beside a row outlives the row leaving the table, and is written when they use it", async () => {

@@ -25,6 +25,9 @@
 
 ## Dependency rules
 
+- DOM controls import only `@legion/design/dom`, whose factories share the foundation's control recipes without React.
+  The editor owns their keys, selection and focus; its stylesheet reads the shared sheet tokens.
+
 - Most of `src/` is copied from the `sjawhar/proof-sdk` fork:
   edit a copied file only in the kinds `docs/copied-files.md` lists, and as little as the change needs;
   put new behaviour in a module of legion's own that the copy imports.

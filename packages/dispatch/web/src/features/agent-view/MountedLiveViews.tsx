@@ -11,6 +11,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
+import { Button, Tooltip } from "@legion/design";
 import { ARM_ON_PRESS } from "@legion/design/components/focus-place";
 import { useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
 import { focusVisibleRing, secondaryButtonCompact } from "@legion/design/theme/shell-classes";
@@ -81,7 +82,9 @@ function PaneControls({
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1">
       {workspace.right === null ? (
-        <button
+        <Tooltip content={unavailable} keepTrigger>
+        <span className="inline-flex">
+        <Button
           aria-description={unavailable}
           aria-label="Open next agent to the side"
           className={PANE_BUTTON}
@@ -89,29 +92,30 @@ function PaneControls({
           onClick={() => {
             if (next !== undefined) workspace.openAt(next, other);
           }}
-          title={unavailable}
           type="button"
         >
           <span aria-hidden="true">⊞</span>
-        </button>
+        </Button>
+        </span>
+        </Tooltip>
       ) : (
-        <button
+        <Button
           aria-label={`Move to ${PANE_LABELS[other].toLowerCase()}`}
           className={PANE_BUTTON}
           onClick={() => workspace.openAt(sessionId, other, true)}
           type="button"
         >
           <span aria-hidden="true">{other === "right" ? "→" : "←"}</span>
-        </button>
+        </Button>
       )}
-      <button
+      <Button
         aria-label={`Close ${PANE_LABELS[pane].toLowerCase()}`}
         className={PANE_BUTTON}
         onClick={() => onClose(sessionId)}
         type="button"
       >
         <span aria-hidden="true">×</span>
-      </button>
+      </Button>
     </div>
   );
 }
@@ -140,7 +144,7 @@ function LivePane({
       aria-label={pane === undefined ? undefined : PANE_LABELS[pane]}
       className={
         visible
-          ? `flex min-h-0 min-w-0 flex-col rounded focus-visible:outline-none focus-visible:ring-2 ${focusVisibleRing} ${isOver ? `ring-2 ${workspaceDropTarget.ring}` : ""}`
+          ? `flex min-h-0 min-w-0 flex-col rounded-control focus-visible:outline-none focus-visible:ring-2 ${focusVisibleRing} ${isOver ? `ring-2 ${workspaceDropTarget.ring}` : ""}`
           : "invisible fixed inset-0"
       }
       data-active-pane={visible && workspace.active === pane ? "true" : undefined}
@@ -161,20 +165,19 @@ function LivePane({
         <Suspense fallback={null}>
           <AgentConversationPage
             front={visible}
-            paneControls={
-              pane !== undefined &&
-              workspace.invalid === null &&
-              (!compact || workspace.right !== null) ? (
-                <PaneControls
-                  onClose={onClose}
-                  pane={pane}
-                  sessionId={sessionId}
-                  workspace={workspace}
-                />
-              ) : undefined
-            }
             sessionId={sessionId}
-          />
+          >
+            {pane !== undefined &&
+            workspace.invalid === null &&
+            (!compact || workspace.right !== null) ? (
+              <PaneControls
+                onClose={onClose}
+                pane={pane}
+                sessionId={sessionId}
+                workspace={workspace}
+              />
+            ) : undefined}
+          </AgentConversationPage>
         </Suspense>
       </ErrorBoundary>
     </section>
@@ -198,7 +201,7 @@ function EmptyRightDropZone({ workspace }: { workspace: AgentWorkspace }): React
   return (
     <div
       aria-hidden="true"
-      className={`pointer-events-none absolute inset-y-0 right-0 z-10 flex w-1/2 items-center justify-center rounded-lg border-2 border-dashed ${workspaceDropTarget.border} ${isOver ? workspaceDropTarget.over : workspaceDropTarget.resting}`}
+      className={`pointer-events-none absolute inset-y-0 right-0 z-popup flex w-1/2 items-center justify-center rounded-card border-2 border-dashed ${workspaceDropTarget.border} ${isOver ? workspaceDropTarget.over : workspaceDropTarget.resting}`}
       data-testid="agent-right-drop-zone"
       ref={setNodeRef}
     >
@@ -236,6 +239,7 @@ export function MountedLiveViews({
   const empty = left === null && opened.length === 0;
   const emptyInColumn = rowsShown && empty;
   const root = useRef<HTMLDivElement>(null);
+  const sheet = useRef<HTMLDivElement>(null);
   const [rowNodes] = useState(() => new Map<string, HTMLLIElement>());
   const columnToggle = useRef<HTMLButtonElement>(null);
   const emptyLine = useRef<HTMLParagraphElement>(null);
@@ -346,7 +350,7 @@ export function MountedLiveViews({
     if (narrowing) return header;
     const pane = lastPane === null ? null : paneElement(area.current, lastPane);
     return availableFocus(pane) ?? visibleRow(null) ?? area.current;
-  });
+  }, sheet);
   const close = (sessionId: string) => {
     // A pointer click need not focus the button. Check the whole row before it is removed.
     if (rowNodes.get(sessionId)?.contains(document.activeElement)) {
@@ -478,11 +482,11 @@ export function MountedLiveViews({
           ) : null}
           {widths === undefined ? null : (
             <div
-              className="absolute inset-y-0 z-10 w-2 -translate-x-1/2"
-              style={{ left: widths.left + PANE_GAP / 2 }}
+              className="pointer-events-none absolute inset-y-0 z-popup flex justify-center"
+              style={{ left: widths.left, width: PANE_GAP }}
             >
               <WorkspaceSeparator
-                className="h-full w-full"
+                className="pointer-events-auto h-full w-2"
                 controls="agent-pane-left"
                 id="agent-pane-divider"
                 label="Resize agent panes"
@@ -507,6 +511,7 @@ export function MountedLiveViews({
           onReorder={reorder}
           rowNodes={rowNodes}
           rowsShown={rowsShown}
+          sheetRef={sheet}
           toggle={columnToggle}
           workspace={workspace}
         />

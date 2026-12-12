@@ -5,22 +5,15 @@ import { type Browser, type BrowserContext, expect, type Page, test } from "./te
 import { asUser } from "./users";
 
 /**
- * The live view's header pickers switch an Oh My Pi session's model and thinking level (INFRA-195),
- * and each change of a picker is a switch the session runs, so they keep a keyboard-step rule
- * (`useKeySteps` in `SessionSettings.tsx`):
- * a closed select's own keys (the arrows, `Home`/`End`, the page keys, type-ahead) only move its
- * choice and send nothing, `Enter` switches to the choice reached, and leaving the picker without
- * `Enter` puts it back on the value the session reported. While a switch is pending the pickers
- * are held (`aria-disabled`, so focus stays): their keys still step, `Enter` sends nothing, and a
- * step taken while held survives the switch's end, so `Enter` afterwards switches to it.
+ * The live view's header pickers switch an Oh My Pi session's model and thinking level (INFRA-195).
+ * Base UI's first ArrowDown opens at the reported option; subsequent arrows move the highlight
+ * without sending, and Enter picks it. Closed typeahead opens at the library's own match.
+ * Leaving without picking restores the report. While a switch is pending the pickers are held
+ * (`aria-disabled`, not `disabled`): choosing still works, but Enter sends nothing until release.
+ * An unrelated report leaves that held choice available to Enter.
  *
- * The rule holds only because every engine dispatches a closed select's `change` inside the key's
- * own task, so every row of this file carries `@webkit @firefox`, the tags those two projects
- * select by (`playwright.config.ts`). What a switch sends is read back from the fake Envoy.
- *
- * The frames are spelt here as the wire carries them, and the file imports nothing the change
- * added, so it runs unchanged against the commit before the change and each row fails there on
- * its own assertion.
+ * Every row carries the browser projects' `@webkit @firefox` tags. The frames are spelt as the
+ * wire carries them, and the exact switches are read back from the fake Envoy.
  */
 
 const MODELS = ["anthropic/model-a", "anthropic/model-b", "openai/model-c"];
@@ -105,16 +98,20 @@ function header(page: Page) {
   };
 }
 
-/** The header shows `model` and `level` in its pickers, each a rendered box, with the selected
- *  option carrying the shown value. */
+/** Both trigger faces keep the report while a popup's focused option shows the choice. */
 async function expectPicked(page: Page, model: string, level: string): Promise<void> {
   const { model: modelPicker, shownModel, shownThinking, thinking } = header(page);
   await expect(modelPicker).toBeVisible();
-  await expect(modelPicker).toHaveValue(model);
+  await expect(modelPicker).toHaveText(model);
   await expect(shownModel).toHaveText(model);
   await expect(thinking).toBeVisible();
-  await expect(thinking).toHaveValue(level);
+  await expect(thinking).toHaveText(level);
   await expect(shownThinking).toHaveText(level);
+}
+
+/** The highlighted option belongs to the named picker's popup, never another open list. */
+function highlighted(page: Page, name: "Model" | "Thinking level") {
+  return page.getByRole("listbox", { name }).locator('[role="option"][data-highlighted]');
 }
 
 /** The stored id of the switch whose body is `body`, once Dispatch has stored it and opened its
@@ -171,13 +168,11 @@ function answer(sessionID: string, messageID: string, body: string): Promise<unk
   );
 }
 
-// A2: a picker whose change switches a live session keeps the keyboard-step rule (`useKeySteps`
-// in `SessionSettings.tsx`): the arrows choose and Enter commits, so a keyboard reader can pass
-// the next model to reach the one after it. An engine that commits a closed select's arrow step
-// would switch the session to every model it passes on the way.
+// A2: opening and moving the library's highlight sends nothing; Enter commits, so a keyboard
+// reader can pass the next model to reach the one after it without sending intermediate switches.
 // SLOW(>=2s): two switches through the fake Envoy and back, each read from the server, in every
 // engine the rule has to hold in.
-// @webkit @firefox: a closed select's `change` dispatched inside the key's own task.
+// @webkit @firefox: the library's opening, highlight and commit must work in each engine.
 // @pr: A write a person makes: the header picker must step without switching the session, and Enter must switch it once.
 test("the arrows move a header picker's choice without switching the session, and Enter switches it once @webkit @firefox @pr", async ({
   browser,
@@ -193,11 +188,16 @@ test("the arrows move a header picker's choice without switching the session, an
     const { model, status, thinking } = header(page);
 
     await model.focus();
+    // Opening is separate from the original two choice steps.
+    await page.keyboard.press("ArrowDown");
+    await expect(highlighted(page, "Model")).toHaveText("anthropic/model-a");
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("ArrowDown");
     // Two steps past model-a reach openai/model-c; neither is a switch.
     await expect(model).toBeEnabled();
-    await expect(model).toBeFocused();
+    await expect(highlighted(page, "Model")).toHaveText("openai/model-c");
+    await expect(highlighted(page, "Model")).toBeFocused();
+    await expect(model).toHaveText("anthropic/model-a");
     await expect(status).toHaveCount(0);
     expect(await sentSwitches()).toEqual([]);
     await page.keyboard.press("Enter");
@@ -213,8 +213,13 @@ test("the arrows move a header picker's choice without switching the session, an
 
     await thinking.focus();
     await page.keyboard.press("ArrowDown");
+    await expect(highlighted(page, "Thinking level")).toHaveText("auto");
+    await page.keyboard.press("ArrowDown");
     await page.keyboard.press("ArrowDown");
     await expect(thinking).toBeEnabled();
+    await expect(highlighted(page, "Thinking level")).toHaveText("medium");
+    await expect(highlighted(page, "Thinking level")).toBeFocused();
+    await expect(thinking).toHaveText("auto");
     expect((await sentSwitches()).map((sent) => sent.message)).toEqual(["/model openai/model-c"]);
     await page.keyboard.press("Enter");
     await expect(status).toHaveText("Switching thinking level to medium…");
@@ -237,8 +242,7 @@ for (const [row, way, leave] of [
     (page: Page) => page.getByTestId("agent-thread-empty").click(),
   ],
 ] as const) {
-  // @webkit @firefox: a closed select's `change` dispatched inside the key's own task, left
-  // without Enter the way this engine takes focus out of a select.
+  // @webkit @firefox: leaving the open popup must preserve this engine's focus destination.
   test(`a header picker's step left by ${way} sends nothing and puts the picker back on the reported model @webkit @firefox`, async ({
     browser,
   }) => {
@@ -254,16 +258,21 @@ for (const [row, way, leave] of [
 
       await model.focus();
       await page.keyboard.press("ArrowDown");
-      await expect(model).toHaveValue("anthropic/model-b");
-      await expect(model).toBeFocused();
+      await expect(highlighted(page, "Model")).toHaveText("anthropic/model-a");
+      await page.keyboard.press("ArrowDown");
+      await expect(highlighted(page, "Model")).toHaveText("anthropic/model-b");
+      await expect(highlighted(page, "Model")).toBeFocused();
+      await expect(model).toHaveText("anthropic/model-a");
       await leave(page);
       await expect(model).not.toBeFocused();
-      await expect(model).toHaveValue("anthropic/model-a");
+      await expect(model).toHaveText("anthropic/model-a");
       await expect(shownModel).toHaveText("anthropic/model-a");
       await expect(status).toHaveCount(0);
       expect(await sentSwitches()).toEqual([]);
 
       await model.focus();
+      await page.keyboard.press("ArrowDown");
+      await expect(highlighted(page, "Model")).toHaveText("anthropic/model-a");
       await page.keyboard.press("ArrowDown");
       await page.keyboard.press("ArrowDown");
       await page.keyboard.press("Enter");
@@ -285,7 +294,7 @@ for (const [row, way, leave] of [
 // Decision 6a: type-ahead is a step as the arrows are. A letter moves the choice to the next
 // option it starts, here `o` to openai/model-c past both anthropic models, and sends nothing;
 // Enter switches to it.
-// @webkit @firefox: a closed select's `change` dispatched inside the key's own task.
+// @webkit @firefox: the library's closed-typeahead match must be visible before Enter.
 test("type-ahead on a header picker moves its choice without switching the session, and Enter switches it once @webkit @firefox", async ({
   browser,
 }) => {
@@ -301,8 +310,9 @@ test("type-ahead on a header picker moves its choice without switching the sessi
 
     await model.focus();
     await page.keyboard.press("o");
-    await expect(model).toHaveValue("openai/model-c");
-    await expect(model).toBeFocused();
+    await expect(highlighted(page, "Model")).toHaveText("openai/model-c");
+    await expect(highlighted(page, "Model")).toBeFocused();
+    await expect(model).toHaveText("anthropic/model-a");
     await expect(status).toHaveCount(0);
     expect(await sentSwitches()).toEqual([]);
 
@@ -327,8 +337,7 @@ test("type-ahead on a header picker moves its choice without switching the sessi
 // Enter afterwards switches to it.
 // SLOW(>=2s): a replay seed and two switch round trips through the fake listener, in Firefox and
 // WebKit, each of which lays out the live view's header afresh.
-// @webkit @firefox: a closed select's `change` dispatched inside the key's own task, here while
-// the picker is held.
+// @webkit @firefox: the library's highlighted choice must survive a refused held commit.
 test("a held header picker keeps focus and steps its choice but Enter sends nothing until the switch ends, and Enter then switches to that step @webkit @firefox", async ({
   browser,
 }) => {
@@ -342,7 +351,11 @@ test("a held header picker keeps focus and steps its choice but Enter sends noth
     await expectPicked(page, "anthropic/model-a", "auto");
     const { model, shownModel, status, thinking } = header(page);
 
-    await model.selectOption("anthropic/model-b");
+    await model.click();
+    await page
+      .getByRole("listbox", { name: "Model" })
+      .getByRole("option", { exact: true, name: "anthropic/model-b" })
+      .click();
     await expect(status).toHaveText("Switching model to anthropic/model-b…");
     await expect.poll(async () => (await sentSwitches()).length, PROBE).toBe(1);
     const stored = await storedSwitch(id, "/model anthropic/model-b");
@@ -350,11 +363,14 @@ test("a held header picker keeps focus and steps its choice but Enter sends noth
     await thinking.focus();
     await expect(thinking).toHaveAttribute("aria-disabled", "true");
     await page.keyboard.press("ArrowDown");
-    await expect(thinking).toHaveValue("low");
+    await expect(highlighted(page, "Thinking level")).toHaveText("auto");
+    await page.keyboard.press("ArrowDown");
+    await expect(highlighted(page, "Thinking level")).toHaveText("low");
+    await expect(thinking).toHaveText("auto");
     await page.keyboard.press("Enter");
-    await expect(thinking).toBeFocused();
+    await expect(highlighted(page, "Thinking level")).toBeFocused();
     await expect(thinking).toHaveAttribute("aria-disabled", "true");
-    await expect(thinking).toHaveValue("low");
+    await expect(highlighted(page, "Thinking level")).toHaveText("low");
     await expect(status).toHaveText("Switching model to anthropic/model-b…");
     expect((await sentSwitches()).map((sent) => sent.message)).toEqual([
       "/model anthropic/model-b",
@@ -363,11 +379,12 @@ test("a held header picker keeps focus and steps its choice but Enter sends noth
     await answer(id, stored.id, "Model set to anthropic/model-b.");
     await publishAgentStreamFrame(id, reported(3, "anthropic/model-b", "auto"));
     await expect(status).toHaveText("The session answered: Model set to anthropic/model-b.");
-    await expect(model).toHaveValue("anthropic/model-b");
+    await expect(model).toHaveText("anthropic/model-b");
     await expect(shownModel).toHaveText("anthropic/model-b");
     await expect(thinking).not.toHaveAttribute("aria-disabled", "true");
-    await expect(thinking).toBeFocused();
-    await expect(thinking).toHaveValue("low");
+    await expect(highlighted(page, "Thinking level")).toBeFocused();
+    await expect(highlighted(page, "Thinking level")).toHaveText("low");
+    await expect(thinking).toHaveText("auto");
 
     await page.keyboard.press("Enter");
     await expect(status).toHaveText("Switching thinking level to low…");

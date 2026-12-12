@@ -1,3 +1,4 @@
+import { Button, Tooltip } from "@legion/design";
 import { Chip } from "@legion/design/components/Chip";
 import { ControlRow } from "@legion/design/components/ControlRow";
 import {
@@ -44,7 +45,7 @@ import {
 } from "./issues-table-model";
 
 /** The type of a status segment, with its name or with its count alone. */
-const SEGMENT_TYPE = "text-xs font-medium whitespace-nowrap";
+const SEGMENT_TYPE = "type-meta font-medium whitespace-nowrap";
 
 /** What sets a status segment's width with its name, which the bar's hidden copy of its segments
  *  draws them with too (`IssueTableStatus`), so the copy is as wide as the segments it stands
@@ -120,19 +121,19 @@ export function IssueTableStatus({
   }, [legend]);
   const countsOnly = legend && namesOverflow;
   return (
-    <div className={`rounded-xl border p-3 ${borderDefault}`}>
+    <div className={`rounded-card border p-3 ${borderDefault}`}>
       <div
-        className={`mb-2 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-sm ${textSecondaryOnCanvas}`}
+        className={`mb-2 flex flex-wrap items-baseline gap-x-6 gap-y-1 type-body ${textSecondaryOnCanvas}`}
       >
         <span>
-          <b className={`text-lg tabular-nums ${textPrimaryOnCanvas}`}>{queuedCount}</b> in Legion's
-          queue
+          <b className={`type-title tabular-nums ${textPrimaryOnCanvas}`}>{queuedCount}</b> in
+          Legion's queue
         </span>
         <span>
-          <b className={`text-lg tabular-nums ${textPrimaryOnCanvas}`}>{runningCount}</b> running
+          <b className={`type-title tabular-nums ${textPrimaryOnCanvas}`}>{runningCount}</b> running
         </span>
         <span>
-          <b className={`text-lg tabular-nums ${textPrimaryOnCanvas}`}>{epics.length}</b>{" "}
+          <b className={`type-title tabular-nums ${textPrimaryOnCanvas}`}>{epics.length}</b>{" "}
           {epics.length === 1 ? "epic" : "epics"}
         </span>
       </div>
@@ -153,39 +154,39 @@ export function IssueTableStatus({
       ) : null}
       <fieldset
         aria-label="Issues by status"
-        className={`flex min-h-11 min-w-0 flex-wrap rounded-md border-0 p-0 md:min-h-7 ${surfaceMutedBg}`}
+        className={`flex min-h-11 min-w-0 flex-wrap rounded-control border-0 p-0 md:min-h-7 ${surfaceMutedBg}`}
         ref={barRef}
       >
         {shown.map((status) => {
           const count = statusCounts.get(status) ?? 0;
           const on = statusPicks.length === 0 || statusPicks.includes(status);
           return (
-            <button
-              // A count alone is named by its status, as its segment is with the name drawn.
-              aria-label={countsOnly ? `${statusLabel(status)} ${count}` : undefined}
-              className={`min-h-11 shrink-0 py-2 text-left md:min-h-7 md:py-1 ${countsOnly ? COUNT_SEGMENT : SEGMENT} ${issueStatusScale[status]} ${on ? "" : "opacity-30"}`}
-              key={status}
-              onClick={() =>
-                statusColumn?.setFilterValue(
-                  statusPicks.length === 1 && statusPicks[0] === status ? undefined : [status]
-                )
-              }
-              title={`${statusLabel(status)}: ${count}`}
-              // Each status takes width in proportion to its count, so the bar spans the box
-              // and reads as shares; a phone keeps 44 px targets and wraps a line instead,
-              // unless the table draws the counts alone with their names in a legend (`legend`),
-              // each segment as narrow as its count and 24 px (`COUNT_SEGMENT_MIN`).
-              style={{ flexGrow: count, minWidth: countsOnly ? COUNT_SEGMENT_MIN : undefined }}
-              type="button"
-            >
-              {countsOnly ? (
-                count
-              ) : (
-                <>
-                  {statusLabel(status)} {count}
-                </>
-              )}
-            </button>
+            <Tooltip content={`${statusLabel(status)}: ${count}`} key={status}>
+              <Button
+                // A count alone is named by its status, as its segment is with the name drawn.
+                aria-label={countsOnly ? `${statusLabel(status)} ${count}` : undefined}
+                className={`min-h-11 shrink-0 rounded-none border-0 py-2 text-left md:min-h-7 md:py-1 ${countsOnly ? COUNT_SEGMENT : SEGMENT} ${issueStatusScale[status]} ${on ? "" : "opacity-30"}`}
+                onClick={() =>
+                  statusColumn?.setFilterValue(
+                    statusPicks.length === 1 && statusPicks[0] === status ? undefined : [status]
+                  )
+                }
+                // Each status takes width in proportion to its count, so the bar spans the box
+                // and reads as shares; a phone keeps 44 px targets and wraps a line instead,
+                // unless the table draws the counts alone with their names in a legend (`legend`),
+                // each segment as narrow as its count and 24 px (`COUNT_SEGMENT_MIN`).
+                style={{ flexGrow: count, minWidth: countsOnly ? COUNT_SEGMENT_MIN : undefined }}
+                variant="ghost"
+              >
+                {countsOnly ? (
+                  count
+                ) : (
+                  <>
+                    {statusLabel(status)} {count}
+                  </>
+                )}
+              </Button>
+            </Tooltip>
           );
         })}
       </fieldset>
@@ -195,12 +196,12 @@ export function IssueTableStatus({
         // name as its accessible name and its tooltip, so the legend is for the eye alone.
         <ul
           aria-hidden
-          className={`mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs ${textSecondaryOnCanvas}`}
+          className={`mt-2 flex flex-wrap gap-x-4 gap-y-1 type-meta ${textSecondaryOnCanvas}`}
         >
           {shown.map((status) => (
-            <li className="flex items-center gap-1.5" key={status}>
+            <li className="flex items-center gap-2" key={status}>
               <span
-                className={`size-3 shrink-0 rounded-sm border ${borderDefault} ${issueStatusScale[status]}`}
+                className={`size-3 shrink-0 rounded-control border ${borderDefault} ${issueStatusScale[status]}`}
               />
               {statusLabel(status)}
             </li>
@@ -511,7 +512,7 @@ export function IssueTableSelection({
           options={epics.map((option) => option.key)}
           searchLabel="Search epics"
           size="compact"
-          triggerClassName={`min-w-0 max-w-60 rounded-lg border text-left refused:opacity-40 ${borderDefault} ${surfaceBg}`}
+          triggerClassName={`min-w-0 max-w-60 rounded-control border text-left refused:opacity-40 ${borderDefault} ${surfaceBg}`}
           value={epic === "" ? undefined : epic}
         />
         <StepButton

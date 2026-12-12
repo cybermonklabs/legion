@@ -66,10 +66,15 @@ import { pairField, pairSchema, TREE_HOLDERS, TREE_PAIRS } from "../../__tests__
  * call or an element of the dashboard that hands it beside that tree, and every one to staying a
  * text the contract's trees do not name.
  *
+ * Shared textarea implementations belong to their hosts, not to product boxes of their own.
+ * Their imported mounts count instead, including a Field whose top-level `as` can be textarea.
+ * Row and ItemRow context lines are checked at their imported mounts as well as at the owner:
+ * their plain-string text has no provenance guarantee across the package boundary.
+ *
  * What it cannot see, since it reads each file's syntax and not its types:
  *
- * - A stored text handed to a component of another file as a prop, and drawn raw there under
- *   the prop's name: the walk follows props only within one file.
+ * - A stored text handed to another component of another file as a prop, and drawn raw there
+ *   under the prop's name: the general walk follows props only within one file.
  * - A stored text carried by a value that is no field read - state, a context, a ref, a store, a
  *   query's `select`, an argument of a callback - and a function of another module that answers
  *   one but is not imported by its own name.
@@ -119,6 +124,37 @@ const SHARED_FIELD = "packages/dispatch/web/src/features/conversation/MentionFie
  *  delegates to `constructProofEditor` - and only a host does, so the walk reads no box out of
  *  it. */
 const EDITOR_LIBRARY = "packages/proof-editor/src/lib.ts";
+
+/** Inventory paths remain virtual after extraction (`TEXT_BY_FILE`). Only these components'
+ *  native textarea implementations are owners, not Dispatch writing boxes. Other constructs
+ *  in these files still belong to every reading, raw-draw, source and tree walk. */
+const TEXTAREA_OWNERS: Readonly<Record<string, string>> = {
+  "packages/dispatch/web/src/components/Field.tsx": "FieldControl",
+  "packages/dispatch/web/src/components/Combobox.tsx": "ComboboxTextarea",
+};
+
+/** Public import identities, as exported by design's root, direct entries and forms barrel.
+ *  A local component of the same name is not one of these controls. */
+const DESIGN_COMPONENTS = {
+  Field: { entry: "Field", barrels: ["", "/components/forms"] },
+  FieldControl: { entry: "Field", barrels: ["", "/components/forms"] },
+  ComboboxTextarea: { entry: "Combobox", barrels: [""] },
+  Row: { entry: "Row", barrels: [""] },
+  ItemRow: { entry: "Row", barrels: [""] },
+} as const;
+type DesignComponent = keyof typeof DESIGN_COMPONENTS;
+
+/** A spread the mode reader cannot inspect, reviewed as carrying no top-level `as`.
+ *  Every entry must still be encountered unread at a control mount; other unknown modes and
+ *  spreads count as possible textarea sites, not silently as input/search/date controls. */
+const MODELESS_SPREADS = [
+  {
+    file: "packages/dispatch/web/src/components/MultiSelect.tsx",
+    written: "marks?.search",
+    holds:
+      "ListMarks.search is Readonly<Record<`data-${string}`, string>> in design/src/components/MultiSelect.tsx; these data marks carry no as prop",
+  },
+] as const;
 
 /** One construct of a box the walk looks for, as a file's syntax tree holds it
  *  (`constructSitesOf`), and the words a failure calls it by. */
@@ -401,6 +437,16 @@ function collectSourceFiles(root: string): string[] {
   return files;
 }
 
+/** Preserve the inventories' pre-extraction paths without changing which sources are read. */
+function inventoryPath(file: string): string {
+  return file
+    .replace(
+      /^packages\/design\/src\/(components|hooks|lib)\//u,
+      "packages/dispatch/web/src/$1/"
+    )
+    .replace("packages/design/src/shell/", "packages/dispatch/web/src/features/shell/");
+}
+
 const SCANNED_FILES = SCANNED_ROOTS.flatMap(collectSourceFiles).sort();
 
 /** Each scanned file's own text, read once: the row checks below read a word anywhere in it, the
@@ -409,13 +455,7 @@ const TEXT_BY_FILE = new Map(
   SCANNED_FILES.map(
     (file) =>
       [
-        // Keep the inventory's control names and test titles while reading their moved sources.
-        file
-          .replace(
-            /^packages\/design\/src\/(components|hooks|lib)\//,
-            "packages/dispatch/web/src/$1/"
-          )
-          .replace("packages/design/src/shell/", "packages/dispatch/web/src/features/shell/"),
+        inventoryPath(file),
         readFileSync(join(REPO_ROOT, file), "utf8"),
       ] as const
   )
@@ -483,7 +523,11 @@ function calleeNameOf(callee: ts.Expression): string | undefined {
  *  elements (`"<textarea"`) is a site too, on the line the opening is on, since HTML the page is
  *  handed draws that element as JSX does. A comment and a regex literal hold no construct. A
  *  construct written twice on one line is one site there. */
-function constructSitesOf(tree: ts.SourceFile, constructs: readonly Construct[]): Site[] {
+function constructSitesOf(
+  tree: ts.SourceFile,
+  constructs: readonly Construct[],
+  owns: (node: ts.Node) => boolean = () => false
+): Site[] {
   const file = tree.fileName;
   const sites = new Map<string, Site>();
   const add = (construct: Construct, position: number): void => {
@@ -524,7 +568,7 @@ function constructSitesOf(tree: ts.SourceFile, constructs: readonly Construct[])
               tag === element || (tag.startsWith(element) && /^\W/u.test(tag.slice(element.length)))
           )) ||
         (callee !== undefined && construct.calls.includes(callee));
-      if (isIt) {
+      if (isIt && !owns(node)) {
         add(construct, node.getStart(tree));
       }
       const opening = openings[index];
@@ -538,6 +582,184 @@ function constructSitesOf(tree: ts.SourceFile, constructs: readonly Construct[])
   };
   visit(tree);
   return [...sites.values()];
+}
+
+/** A design component's identity behind a named (possibly renamed) or namespace import.
+ *  Relative entries are compared in inventory space, just as the rest of the walk is. */
+function designComponentOf(
+  tag: string,
+  tree: ts.SourceFile,
+  imports: ReadonlyMap<string, ImportIdentity>
+): DesignComponent | undefined {
+  const [root = "", member] = tag.split(".");
+  const imported = imports.get(root);
+  if (imported === undefined) return undefined;
+  const name = imported.name === "*" ? member : member === undefined ? imported.name : undefined;
+  if (name === undefined || !Object.hasOwn(DESIGN_COMPONENTS, name)) return undefined;
+  const component = name as DesignComponent;
+  const { entry, barrels } = DESIGN_COMPONENTS[component];
+  const module = imported.module.replace(/\.[cm]?[jt]sx?$/u, "").replace(/\/index$/u, "");
+  if (
+    module === `@legion/design/components/${entry}` ||
+    barrels.some((barrel) => module === `@legion/design${barrel}`)
+  ) {
+    return component;
+  }
+  if (!module.startsWith(".")) return undefined;
+  const resolved = inventoryPath(join(dirname(tree.fileName), module));
+  return resolved === `packages/dispatch/web/src/components/${entry}` ||
+    (entry === "Field" && resolved === "packages/dispatch/web/src/components/forms")
+    ? component
+    : undefined;
+}
+
+/** A const read at this expression's lexical scope. Parameters, mutable bindings and names
+ *  written elsewhere in the file stop the lookup rather than borrowing a literal value. */
+function constantAt(name: ts.Identifier): ts.Expression | undefined {
+  for (let at: ts.Node | undefined = name.parent; at !== undefined; at = at.parent) {
+    if (!ts.isBlock(at) && !ts.isSourceFile(at) && !ts.isFunctionLike(at)) continue;
+    const bindings: (ts.VariableDeclaration | ts.ParameterDeclaration)[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
+        if (boundNames(node.name).includes(name.text)) bindings.push(node);
+      }
+      if (node !== at && (ts.isBlock(node) || ts.isFunctionLike(node))) return;
+      ts.forEachChild(node, visit);
+    };
+    visit(at);
+    const [binding] = bindings;
+    if (binding !== undefined) {
+      return ts.isVariableDeclaration(binding) &&
+        ts.isIdentifier(binding.name) &&
+        (ts.getCombinedNodeFlags(binding) & ts.NodeFlags.Const) !== 0 &&
+        !writtenNames(name.getSourceFile()).has(name.text)
+        ? binding.initializer
+        : undefined;
+    }
+  }
+  return undefined;
+}
+
+type TextareaMode = "other" | "textarea" | "unknown";
+
+/** The control's real discriminator is top-level `as`, not a nested `control` prop.
+ *  Read constants, branches and object spreads in override order. Anything unread may select
+ *  textarea and therefore remains a writing site. */
+function textareaModeOf(
+  element: ts.JsxOpeningLikeElement,
+  tree: ts.SourceFile,
+  unread: Set<string>
+): TextareaMode {
+  const combine = (modes: readonly TextareaMode[]): TextareaMode =>
+    modes.includes("textarea") ? "textarea" : modes.includes("unknown") ? "unknown" : "other";
+  const reading = new Set<ts.Expression>();
+  const read = (
+    expression: ts.Expression,
+    inspect: (value: ts.Expression) => TextareaMode
+  ): TextareaMode => {
+    const value = uncast(expression);
+    if (reading.has(value)) return "unknown";
+    reading.add(value);
+    const constant = ts.isIdentifier(value) ? constantAt(value) : undefined;
+    const mode =
+      constant === undefined
+        ? combine(drawnLeaves(value).map(inspect))
+        : read(constant, inspect);
+    reading.delete(value);
+    return mode;
+  };
+  const modeValue = (value: ts.Expression): TextareaMode => {
+    if (ts.isStringLiteralLike(value)) return value.text === "textarea" ? "textarea" : "other";
+    if (ts.isIdentifier(value) && value.text === "undefined") return "other";
+    return "unknown";
+  };
+  const spread = (value: ts.Expression, previous: TextareaMode): TextareaMode =>
+    read(value, (leaf) => {
+      if (ts.isObjectLiteralExpression(leaf)) {
+        let mode = previous;
+        for (const property of leaf.properties) {
+          if (ts.isSpreadAssignment(property)) {
+            mode = spread(property.expression, mode);
+          } else if (property.name === undefined || memberKey(property.name) === undefined) {
+            mode = "unknown";
+          } else if (memberKey(property.name) === "as") {
+            mode = ts.isPropertyAssignment(property)
+              ? read(property.initializer, modeValue)
+              : ts.isShorthandPropertyAssignment(property)
+                ? read(property.name, modeValue)
+                : "unknown";
+          }
+        }
+        return mode;
+      }
+      if (
+        leaf.kind === ts.SyntaxKind.NullKeyword ||
+        (ts.isIdentifier(leaf) && leaf.text === "undefined")
+      ) {
+        return previous;
+      }
+      const written = leaf.getText(tree).replace(/\s+/g, " ");
+      unread.add(written);
+      return MODELESS_SPREADS.some(
+        (entry) => entry.file === tree.fileName && entry.written === written
+      )
+        ? previous
+        : "unknown";
+    });
+  let mode: TextareaMode = "other";
+  for (const property of element.attributes.properties) {
+    if (ts.isJsxSpreadAttribute(property)) {
+      mode = spread(property.expression, mode);
+    } else if (property.name.getText(tree) === "as") {
+      const value = property.initializer;
+      if (value === undefined) {
+        mode = "unknown";
+      } else if (ts.isJsxExpression(value)) {
+        mode = value.expression === undefined ? "unknown" : read(value.expression, modeValue);
+      } else {
+        mode = read(value, modeValue);
+      }
+    }
+  }
+  return mode;
+}
+
+function ownsTextarea(tree: ts.SourceFile, node: ts.Node): boolean {
+  return (
+    TEXTAREA_OWNERS[tree.fileName] !== undefined &&
+    (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+    tagNameOf(node.tagName) === "textarea" &&
+    TEXTAREA_OWNERS[tree.fileName] === componentOf(node)?.name
+  );
+}
+
+/** Owners supply implementations; imported host mounts choose whether they are product boxes.
+ *  The shared mention field and editor entry retain their existing host-only treatment. */
+function writingSitesOf(tree: ts.SourceFile, unread = new Set<string>()): Site[] {
+  if (tree.fileName === SHARED_FIELD || tree.fileName === EDITOR_LIBRARY) return [];
+  const sites = constructSitesOf(tree, WRITING_CONSTRUCTS, (node) => ownsTextarea(tree, node));
+  const imports = importsOf(tree);
+  const visit = (node: ts.Node): void => {
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const component = designComponentOf(tagNameOf(node.tagName), tree, imports);
+      const mode =
+        component === "ComboboxTextarea"
+          ? "textarea"
+          : component === "Field" || component === "FieldControl"
+            ? textareaModeOf(node, tree, unread)
+            : "other";
+      if (mode !== "other") {
+        sites.push({
+          at: `${tree.fileName}:${lineOf(tree, node)}`,
+          construct: `a mount of ${component}${mode === "unknown" ? " with an unresolved textarea-capable mode" : " in textarea mode"}`,
+          file: tree.fileName,
+        });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  return sites;
 }
 
 /** Whether `file` holds any of `constructs`. */
@@ -660,12 +882,6 @@ interface Site {
   readonly construct: string;
   readonly file: string;
 }
-
-/** Every site of a box's construct, in every scanned file but the shared field's own
- *  (`SHARED_FIELD`) and the editor library's entry point (`EDITOR_LIBRARY`). */
-const WRITING_SITES = [...TREE_BY_FILE.values()]
-  .filter((tree) => tree.fileName !== SHARED_FIELD && tree.fileName !== EDITOR_LIBRARY)
-  .flatMap((tree) => constructSitesOf(tree, WRITING_CONSTRUCTS));
 
 const WRITING_FILES = new Set(DISPATCH_WRITING_BOXES.flatMap((row) => row.files));
 
@@ -1318,21 +1534,32 @@ function memberChain(expression: ts.Expression): MemberChain {
   return { path, root: ts.isIdentifier(at) ? at : undefined };
 }
 
-/** The names `tree` imports, each with the module it comes from. A name from the theme module
- *  holds class names and never a stored text - a tone's `text` there is the class its words are
- *  painted in - and a function that answers a stored text is that function only where the file
- *  imports it, since another file may declare its own of the same name. */
-function importsOf(tree: ts.SourceFile): Map<string, string> {
-  const names = new Map<string, string>();
+interface ImportIdentity {
+  readonly module: string;
+  readonly name: string;
+}
+
+/** Keep the exported name as well as the local binding: renamed imports and namespace members
+ *  have the same identity as direct imports, not the identity their spelling resembles. */
+function importsOf(tree: ts.SourceFile): Map<string, ImportIdentity> {
+  const names = new Map<string, ImportIdentity>();
   for (const statement of tree.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
       continue;
     }
+    if (statement.importClause?.isTypeOnly === true) continue;
     const bindings = statement.importClause?.namedBindings;
     if (bindings !== undefined && ts.isNamedImports(bindings)) {
       for (const element of bindings.elements) {
-        names.set(element.name.text, statement.moduleSpecifier.text);
+        if (!element.isTypeOnly) {
+          names.set(element.name.text, {
+            module: statement.moduleSpecifier.text,
+            name: (element.propertyName ?? element.name).text,
+          });
+        }
       }
+    } else if (bindings !== undefined && ts.isNamespaceImport(bindings)) {
+      names.set(bindings.name.text, { module: statement.moduleSpecifier.text, name: "*" });
     }
   }
   return names;
@@ -1969,7 +2196,7 @@ function rawDrawsOf(tree: ts.SourceFile, answers: ReadonlyMap<string, ProseAnswe
     if (what === PROJECTED) {
       return undefined;
     }
-    if (imports.get(root?.text ?? "")?.includes("/theme/") === true) {
+    if (imports.get(root?.text ?? "")?.module.includes("/theme/") === true) {
       return undefined;
     }
     return storedOn(leaf.name.text, leaf.expression) ? leaf.name.text : undefined;
@@ -2131,6 +2358,97 @@ function rawDrawsOf(tree: ts.SourceFile, answers: ReadonlyMap<string, ProseAnswe
       }
     }
   };
+  /** A Row's plain-string slots are checked where the host supplies them, even when the owner
+   *  lives in another file. Follow literal lists/objects, consts and map results; an unread
+   *  container is a complaint, not evidence that its context text is safe. */
+  const contextLines = (
+    expression: ts.Expression,
+    item = false,
+    reading = new Set<ts.Expression>()
+  ): void => {
+    const value = uncast(expression);
+    const unresolved = (): void => {
+      const line = lineOf(tree, value);
+      draws.push({
+        at: `${file}:${line}`,
+        attributeLine: undefined,
+        field: "contextLines",
+        file,
+        line,
+        pattern: "unresolved Row context lines",
+        written: value.getText(tree).replace(/\s+/g, " "),
+      });
+    };
+    if (reading.has(value)) {
+      unresolved();
+      return;
+    }
+    reading.add(value);
+    if (
+      value.kind === ts.SyntaxKind.NullKeyword ||
+      (ts.isIdentifier(value) && value.text === "undefined")
+    ) {
+      // An absent optional list draws nothing.
+    } else if (ts.isIdentifier(value)) {
+      const constant = constantAt(value);
+      if (constant === undefined) unresolved();
+      else contextLines(constant, item, reading);
+    } else if (ts.isArrayLiteralExpression(value)) {
+      for (const entry of value.elements) {
+        if (ts.isOmittedExpression(entry)) continue;
+        contextLines(ts.isSpreadElement(entry) ? entry.expression : entry, true, reading);
+      }
+    } else if (ts.isObjectLiteralExpression(value) && item) {
+      for (const property of value.properties) {
+        if (ts.isSpreadAssignment(property)) {
+          contextLines(property.expression, true, reading);
+        } else if (property.name === undefined || memberKey(property.name) === undefined) {
+          unresolved();
+        } else if (["text", "label"].includes(memberKey(property.name) ?? "")) {
+          if (ts.isPropertyAssignment(property)) {
+            report(property.initializer, "a Row context line");
+          } else if (ts.isShorthandPropertyAssignment(property)) {
+            report(property.name, "a Row context line");
+          } else {
+            unresolved();
+          }
+        }
+      }
+    } else if (
+      ts.isCallExpression(value) &&
+      ts.isPropertyAccessExpression(value.expression) &&
+      MAPPING_METHODS.includes(value.expression.name.text)
+    ) {
+      const [callback] = value.arguments;
+      if (
+        callback === undefined ||
+        !(ts.isArrowFunction(callback) || ts.isFunctionExpression(callback))
+      ) {
+        unresolved();
+      } else if (!ts.isBlock(callback.body)) {
+        contextLines(callback.body, true, reading);
+      } else {
+        const returned: ts.Expression[] = [];
+        const visit = (node: ts.Node): void => {
+          if (ts.isReturnStatement(node) && node.expression !== undefined) {
+            returned.push(node.expression);
+          } else if (!ts.isFunctionLike(node)) {
+            ts.forEachChild(node, visit);
+          }
+        };
+        visit(callback.body);
+        for (const answer of returned) contextLines(answer, true, reading);
+      }
+    } else {
+      const leaves = drawnLeaves(value);
+      if (leaves.length !== 1 || leaves[0] !== value) {
+        for (const leaf of leaves) contextLines(leaf, item, reading);
+      } else {
+        unresolved();
+      }
+    }
+    reading.delete(value);
+  };
   const find = (node: ts.Node): void => {
     if (ts.isJsxAttribute(node) && node.name.getText(tree) === "className") {
       return;
@@ -2149,6 +2467,12 @@ function rawDrawsOf(tree: ts.SourceFile, answers: ReadonlyMap<string, ProseAnswe
     ) {
       const name = node.name.getText(tree);
       const tag = node.parent.parent.tagName.getText(tree);
+      if (
+        name === "contextLines" &&
+        ["Row", "ItemRow"].includes(designComponentOf(tag, tree, imports) ?? "")
+      ) {
+        contextLines(node.initializer.expression);
+      }
       if (PLAIN_ATTRIBUTES.includes(name)) {
         report(node.initializer.expression, `the ${name} attribute`);
       } else if (
@@ -2213,6 +2537,36 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     file: "packages/dispatch/web/src/components/DisplayMenu.tsx",
     holds: "the host's own word for one choice of a display menu's section (`DisplayMenuOption`)",
     written: "option.label",
+  },
+  {
+    file: "packages/dispatch/web/src/components/Row.tsx",
+    holds:
+      "the generic RowContextLine.text slot in design/src/components/Row.tsx, currently unused by Dispatch; it is an unconstrained host string, not guaranteed UI metadata, so imported Row and ItemRow contextLines are also checked at their consumers",
+    written: "line.text",
+  },
+  {
+    file: "packages/dispatch/web/src/components/forms/Person.tsx",
+    holds:
+      "identity attribution supplied by refs/AgentName.tsx useAgentPerson: personAuthor's acting-through words or SessionName.tsx resolveAgent's actorAttribution (contracts/src/actor-label.ts), formatted from the owner or service subject, not authored prose",
+    written: "value.attribution.text",
+  },
+  {
+    file: `${FEATURES}/ask-body/AskHeader.tsx`,
+    holds:
+      "rewriteMessage's diagnostic TextRewrite.reason or its local fallback; AskBody supplies useAskRewrite().badge, whose shownRewrite is the API rewrite or rewriting.error.message, not an AskResolution.reason (envoy/internal/dispatch/api/ask_rewrite.go records failed/not-applied rewrite explanations)",
+    written: "reason",
+  },
+  {
+    file: `${FEATURES}/ask-body/AskHeader.tsx`,
+    holds:
+      "AskBlockCard.tsx's Answered by wording around facts.answeredBy; typed-block-drawing.ts reads that identity from answer.user, TextAsk.answered_by or the block's answered_by actor attribute, never answer.text",
+    written: "recordLine.text",
+  },
+  {
+    file: `${FEATURES}/ask-body/AskHeader.tsx`,
+    holds:
+      "NamedAskHeader preserves useAgentPerson's identity attribution and joins it into data-ask-asker; the value comes from personAuthor or resolveAgent/actorAttribution, not authored prose; data-attribute templates are not generally exempt",
+    written: "asker.attribution?.text",
   },
   {
     file: `${FEATURES}/agents/AgentsPage.tsx`,
@@ -2297,11 +2651,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     holds:
       "the page's own word for an answer, the label of a node's answer line (`CONTROL_LABELS`)",
     written: "CONTROL_LABELS.answer",
-  },
-  {
-    file: `${FEATURES}/issue-page/NodeRow.tsx`,
-    holds: "whether the reader picked this option: a boolean, drawn nowhere",
-    written: "picks.includes(option.label)",
   },
   {
     file: `${FEATURES}/issue-page/issue-tree.ts`,
@@ -2407,6 +2756,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "reason",
   },
   {
+    file: `${FEATURES}/inbox/RewriteBadge.tsx`,
+    holds:
+      "the tooltip-free accessible description's tip: TextRewrite.reason, its fallback and retry wording, or local original/rewrite instructions; useAskRewrite supplies the API rewrite diagnostic or rewriting.error.message, not an authored resolution reason",
+    written: "tip",
+  },
+  {
     file: `${FEATURES}/threads/selection-markdown.ts`,
     holds:
       "Quote reply's Markdown of the words a reader selected, as it is being written (`selectionMarkdown`): the quote a reply or answer box takes as its value (`quoteInto`), which the page never draws as characters",
@@ -2433,6 +2788,15 @@ function holdsNoStoredText(draw: RawDraw): boolean {
   );
 }
 
+/** The reverse half of exact-expression review: deleting or renaming its last draw makes an
+ *  entry stale, even if another draw of the same field remains in the same file. */
+function hasReviewedDraw(
+  entry: { readonly file: string; readonly written: string },
+  draws: readonly RawDraw[]
+): boolean {
+  return draws.some((draw) => draw.file === entry.file && draw.written === entry.written);
+}
+
 /** Whether `line` writes `word` whole: `write-label` and not `write-labels`. */
 function writesWhole(line: string, word: string): boolean {
   return new RegExp(`(?<![\\w-])${word}(?![\\w-])`).test(line);
@@ -2446,6 +2810,9 @@ function writesWhole(line: string, word: string): boolean {
  *  row of the list holds cannot silence a draw. */
 function drawComplaint(draw: RawDraw, text: string): string {
   const label = drawLabel(draw);
+  if (draw.pattern === "unresolved Row context lines") {
+    return `${label}: context text cannot be traced at this Row or ItemRow consumer; supply literal or projected context lines`;
+  }
   const lines = text.split("\n");
   const near = [draw.line - 1, draw.line, (draw.attributeLine ?? draw.line) - 1].map(
     (line) => lines[line - 1] ?? ""
@@ -2904,6 +3271,10 @@ function treeMountsOf(trees: readonly ts.SourceFile[]): TreeMount[] {
 
 const TREE_MOUNTS = treeMountsOf(DRAWING_TREES);
 
+/** Every product writing site, including host mounts of shared textarea controls. No owner file
+ *  is removed from the other walks. */
+const WRITING_SITES = [...TREE_BY_FILE.values()].flatMap((tree) => writingSitesOf(tree));
+
 /** Each row of `UNTREED_ROWS`, or what is wrong with it: a row the reading list does not hold, or
  *  one with no mount left that it excuses, one that hands its construct no tree. */
 function untreedRowComplaint(surface: DispatchReadingSurface): string {
@@ -3228,6 +3599,158 @@ describe("a box's construct is read from the syntax tree, however the source spe
         "export function createProofEditor(root: Element) {}",
       ])
     ).toEqual([]);
+  });
+});
+
+describe("shared textarea owners and their actual writing hosts", () => {
+  test.each([
+    ["Field.tsx", "FieldControl"],
+    ["Combobox.tsx", "ComboboxTextarea"],
+  ])("%s owns its implementation, not another component's textarea", (file, owner) => {
+    const path = `packages/dispatch/web/src/components/${file}`;
+    const implementation = `export function ${owner}(props: Props) { return <textarea {...props} />; }`;
+    expect(writingSitesOf(parseSource(path, implementation))).toEqual([]);
+    const tree = parseSource(path, `${implementation}\nexport const Extra = () => <textarea />;`);
+    expect(writingSitesOf(tree).map((site) => `${site.at} ${site.construct}`)).toEqual([
+      `${path}:2 a textarea element`,
+    ]);
+  });
+
+  // Public export identities, not spellings. Every row exercises named, renamed and namespace
+  // imports; the original name-only construct scanner missed all these host textareas.
+  const entries = [
+    ["Field", "@legion/design"],
+    ["Field", "@legion/design/components/Field"],
+    ["Field", "@legion/design/components/forms"],
+    ["FieldControl", "@legion/design"],
+    ["FieldControl", "@legion/design/components/Field"],
+    ["FieldControl", "@legion/design/components/forms"],
+    ["ComboboxTextarea", "@legion/design"],
+    ["ComboboxTextarea", "@legion/design/components/Combobox"],
+  ] as const;
+  test.each(entries)("%s from %s is a writing site at each imported host", (component, module) => {
+    const mode = component === "ComboboxTextarea" ? "" : ' as="textarea"';
+    const source = [
+      `import { ${component}, ${component} as Box } from "${module}";`,
+      `import * as Controls from "${module}";`,
+      `export const Page = () => <><${component}${mode} /><Box${mode} /><Controls.${component}${mode} /></>;`,
+    ].join("\n");
+    const sites = writingSitesOf(parseSource("fixture.tsx", source));
+    expect(sites.map((site) => site.construct)).toEqual([
+      `a mount of ${component} in textarea mode`,
+      `a mount of ${component} in textarea mode`,
+      `a mount of ${component} in textarea mode`,
+    ]);
+    expect(sites.map((site) => listing(site.file, WRITING_FILES, "DISPATCH_WRITING_BOXES"))).toEqual([
+      "fixture.tsx is in no row of DISPATCH_WRITING_BOXES",
+      "fixture.tsx is in no row of DISPATCH_WRITING_BOXES",
+      "fixture.tsx is in no row of DISPATCH_WRITING_BOXES",
+    ]);
+  });
+
+  const modes = [
+    ["default input", "", "", false],
+    ["input", 'as="input"', "", false],
+    ["search", 'as="search"', "", false],
+    ["date", 'as="date"', "", false],
+    ["literal expression", 'as={"textarea"}', "", true],
+    ["constant", "as={mode}", 'const mode = "textarea" as const;', true],
+    ["textarea branch", 'as={open ? "textarea" : "input"}', "", true],
+    ["only non-textarea branches", 'as={open ? "date" : "search"}', "", false],
+    ["unknown mode", "as={mode}", "", true],
+    ["mutable mode", "as={mode}", 'let mode = "input"; mode = nextMode;', true],
+    ["literal spread", '{...{ as: "textarea" }}', "", true],
+    ["constant spread", "{...props}", 'const props = { as: "textarea" } as const;', true],
+    ["unknown spread", "{...props}", "", true],
+    ["mode overrides spread", '{...props} as="date"', "", false],
+    ["spread may override mode", 'as="date" {...props}', "", true],
+    ["known modeless spread", 'as="date" {...props}', 'const props = { "aria-label": "Date" };', false],
+    [
+      "mutated constant spread",
+      "{...props}",
+      'const props = { as: "input" }; props.as = mode;',
+      true,
+    ],
+  ] as const;
+  test.each(modes)("%s uses the real top-level discriminator", (_name, props, declaration, writes) => {
+    for (const component of ["Field", "FieldControl"]) {
+      const tree = parseSource(
+        "fixture.tsx",
+        `import { ${component} as Box } from "@legion/design";\n${declaration}\nexport const Page = () => <Box ${props} />;`
+      );
+      expect(writingSitesOf(tree).length).toBe(writes ? 1 : 0);
+    }
+  });
+
+  test("a reviewed modeless spread excuses only that expression in that file", () => {
+    const source = [
+      'import { FieldControl } from "./Field";',
+      "export const Filter = () => <FieldControl {...marks?.search} />;",
+    ].join("\n");
+    const file = "packages/dispatch/web/src/components/MultiSelect.tsx";
+    const unread = new Set<string>();
+    expect(writingSitesOf(parseSource(file, source), unread)).toEqual([]);
+    expect([...unread]).toEqual(["marks?.search"]);
+    expect(
+      writingSitesOf(parseSource(file, source.replace("marks?.search", "props"))).length
+    ).toBe(1);
+    expect(
+      writingSitesOf(parseSource(file.replace("MultiSelect", "OtherFilter"), source)).length
+    ).toBe(1);
+  });
+
+  test("local lookalikes and another module's exports do not borrow design identities", () => {
+    const source = [
+      'import { Field as OtherField, ComboboxTextarea } from "./other-controls";',
+      'import * as Other from "./other-controls";',
+      'const Field = () => <input />;',
+      'export const Page = () => <><Field as="textarea" /><OtherField as="textarea" /><ComboboxTextarea /><Other.FieldControl as="textarea" /></>;',
+    ].join("\n");
+    expect(writingSitesOf(parseSource("fixture.tsx", source))).toEqual([]);
+  });
+
+  test.each(MODELESS_SPREADS.map((entry) => [`${entry.file} ${entry.written}`, entry] as const))(
+    "%s is still an unread spread at a control mount",
+    (_label, entry) => {
+      const tree = TREE_BY_FILE.get(entry.file);
+      const unread = new Set<string>();
+      if (tree !== undefined) writingSitesOf(tree, unread);
+      expect(unread.has(entry.written)).toBe(true);
+    }
+  );
+});
+
+describe("a foundation source remains subject to the reading contracts", () => {
+  test("owner treatment excuses no renderer mount, raw prose, missing source or missing tree", () => {
+    const file = inventoryPath("packages/design/src/components/Field.tsx");
+    const source = [
+      "export function FieldControl(props: Props) { return <textarea {...props} />; }",
+      "export const Read = ({ ask }: Props) => <>",
+      "  <MarkdownBody markdown={ask.question} />",
+      '  <MarkdownBody markdown={ask.question} surface="answers-reply" />',
+      "  <span>{ask.question}</span>",
+      "</>;",
+    ].join("\n");
+    const tree = parseSource(file, source);
+    expect(writingSitesOf(tree)).toEqual([]);
+    const mounts = mountsOf(tree);
+    expect(mounts.map(mountComplaint)).toEqual([
+      `${file}:3: a mount of the body or the preview renderer names no row of DISPATCH_READING_SURFACES in its surface`,
+      `${file}:4: a mount of the body or the preview renderer names answers-reply, whose row does not name ${file}`,
+    ]);
+    expect(mounts.map(sourceComplaint)).toEqual([
+      `${file}:3`,
+      `${file}:4: a mount of the body or the preview renderer draws answers-reply, whose text is a record, and hands it no source`,
+    ]);
+    expect(treeMountsOf([tree]).map((mount) => mount.complaint)).toEqual([
+      `${file}:3: MarkdownBody is handed a stored text and no tree of it, so the page parses that text on its own thread`,
+      `${file}:4: MarkdownBody is handed a stored text and no tree of it, so the page parses that text on its own thread`,
+    ]);
+    const draws = rawDrawsOf(tree, proseAnswersOf([tree]));
+    expect(draws.map(drawLabel)).toEqual([`${file}:5 question a JSX child`]);
+    expect(draws.map((draw) => drawComplaint(draw, source))).toEqual([
+      `${file}:5 question a JSX child: a stored text drawn as its characters, by no construct and under no row of DISPATCH_READING_SURFACES`,
+    ]);
   });
 });
 
@@ -4141,6 +4664,208 @@ describe("a stored text drawn as its characters is read from the syntax tree", (
     ]);
   });
 
+  const reviewedMetadata = [
+    [
+      "packages/dispatch/web/src/components/Row.tsx",
+      "line.text",
+      "export const View = () => <span>{line.text}</span>;",
+    ],
+    [
+      "packages/dispatch/web/src/components/forms/Person.tsx",
+      "value.attribution.text",
+      "export const View = () => <span>{value.attribution.text}</span>;",
+    ],
+    [
+      `${FEATURES}/ask-body/AskHeader.tsx`,
+      "reason",
+      'const reason = badge.rewrite.reason; export const View = () => <span>{reason}</span>;',
+    ],
+    [
+      `${FEATURES}/ask-body/AskHeader.tsx`,
+      "recordLine.text",
+      "export const View = () => <span>{recordLine.text}</span>;",
+    ],
+    [
+      `${FEATURES}/ask-body/AskHeader.tsx`,
+      "asker.attribution?.text",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: the fixture's source holds a template literal
+      'export const View = () => <span data-ask-asker={`${asker.attribution?.text ?? ""}`} />;',
+    ],
+    [
+      `${FEATURES}/inbox/RewriteBadge.tsx`,
+      "reason",
+      "const reason = rewrite.reason; export const View = () => <span>{reason}</span>;",
+    ],
+    [
+      `${FEATURES}/inbox/RewriteBadge.tsx`,
+      "tip",
+      'const reason = rewrite.reason; const tip = failed ? reason : "Show original"; export const View = () => <span>{tip}</span>;',
+    ],
+  ] as const;
+  test.each(reviewedMetadata)(
+    "%s reviews only %s, not the field name or the rest of its file",
+    (file, written, reviewedSource) => {
+      const source = `${reviewedSource}\nexport const Other = () => <span>{ask.question}</span>;`;
+      const found = drawsOf(source, file);
+      expect(found.map((draw) => draw.written)).toEqual([written, "ask.question"]);
+      expect(found.map(holdsNoStoredText)).toEqual([true, false]);
+      expect(found.map((draw) => drawComplaint(draw, source) === drawLabel(draw))).toEqual([
+        true,
+        false,
+      ]);
+      expect(drawsOf(source).map(holdsNoStoredText)).toEqual([false, false]);
+      expect(hasReviewedDraw({ file, written }, found)).toBe(true);
+      // Removal and replacement both make the real reverse check fail, even though another
+      // stored field remains a draw. No source comment can substitute for the reviewed pair.
+      expect(hasReviewedDraw({ file, written }, [])).toBe(false);
+      expect(
+        hasReviewedDraw(
+          { file, written },
+          drawsOf("export const Changed = () => <span>{changed.text}</span>;", file)
+        )
+      ).toBe(false);
+    }
+  );
+
+  test("a reviewed rewrite diagnostic is not an authored resolution reason", () => {
+    const file = `${FEATURES}/ask-body/AskHeader.tsx`;
+    const source = [
+      "function reasonOf(resolution: Resolution) { return resolution.reason; }",
+      "export function View({ badge, resolution }: Props) {",
+      '  const reason = badge.rewrite.reason ?? "Rewrite failed";',
+      "  return <>",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: the fixture's source holds a template literal
+      "    <span>{`${reason} Try again (r)`}</span>",
+      "    <span>{resolution.reason}</span>",
+      "    <span>{reasonOf(resolution)}</span>",
+      "  </>;",
+      "}",
+    ].join("\n");
+    const found = drawsOf(source, file);
+    expect(found.map((draw) => [draw.written, draw.field, holdsNoStoredText(draw)])).toEqual([
+      ["reason", "reason", true],
+      ["resolution.reason", "reason", false],
+      ["reasonOf(resolution)", "reason", false],
+    ]);
+    expect(found.map((draw) => drawComplaint(draw, source) === drawLabel(draw))).toEqual([
+      true,
+      false,
+      false,
+    ]);
+  });
+
+  test.each([
+    ["Row", "@legion/design"],
+    ["ItemRow", "@legion/design"],
+    ["Row", "@legion/design/components/Row"],
+    ["ItemRow", "@legion/design/components/Row"],
+  ])("%s from %s cannot hide raw context prose in a separate owner file", (component, module) => {
+    const owner = parseSource(
+      "packages/dispatch/web/src/components/Row.tsx",
+      [
+        "export function Row({ contextLines }: Props) {",
+        "  return <>{contextLines.map((line) => <p>{line.text}</p>)}</>;",
+        "}",
+        "export const ItemRow = Row;",
+      ].join("\n")
+    );
+    const consumer = parseSource(
+      "consumer.tsx",
+      [
+        `import { ${component}, ${component} as ContextRow } from "${module}";`,
+        `import * as Design from "${module}";`,
+        "export function Page({ ask }: Props) {",
+        '  const raw = [{ id: "raw", text: ask.question }];',
+        "  return <>",
+        `    <${component} contextLines={[{ id: "q", text: ask.question }]} />`,
+        '    <ContextRow contextLines={raw} />',
+        `    <Design.${component} contextLines={[{ id: "q", text: ask.question }]} />`,
+        "  </>;",
+        "}",
+      ].join("\n")
+    );
+    const answers = proseAnswersOf([owner, consumer]);
+    const ownerDraws = rawDrawsOf(owner, answers);
+    expect(ownerDraws.map((draw) => [draw.written, holdsNoStoredText(draw)])).toEqual([
+      ["line.text", true],
+    ]);
+    const found = rawDrawsOf(consumer, answers);
+    expect(found.map((draw) => [draw.written, draw.pattern, holdsNoStoredText(draw)])).toEqual([
+      ["ask.question", "a Row context line", false],
+      ["ask.question", "a Row context line", false],
+      ["ask.question", "a Row context line", false],
+    ]);
+    expect(found.every((draw) => drawComplaint(draw, consumer.text) !== drawLabel(draw))).toBe(true);
+  });
+
+  test("literal and projected Row context words are safe; unknown containers are not", () => {
+    const source = [
+      'import { Row, ItemRow } from "@legion/design";',
+      "export function Page({ ask, context }: Props) {",
+      '  const { text: line } = usePlainHeadline(ask.question_tree, ask.question, { source, surface: "search-ask-status" });',
+      '  const literal = [{ id: "local", text: "Also under the parent" }];',
+      "  return <>",
+      "    <Row contextLines={literal} />",
+      '    <ItemRow contextLines={[{ id: "q", text: line?.text ?? "" }]} />',
+      '    <Row contextLines={ask.options.map((option) => ({ id: option.id, text: option.label }))} />',
+      "    <ItemRow contextLines={context} />",
+      "  </>;",
+      "}",
+    ].join("\n");
+    const found = drawsOf(source);
+    expect(found.map((draw) => [draw.written, draw.field, draw.pattern])).toEqual([
+      ["option.label", "label", "a Row context line"],
+      ["context", "contextLines", "unresolved Row context lines"],
+    ]);
+    expect(found.map((draw) => drawComplaint(draw, source) === drawLabel(draw))).toEqual([
+      false,
+      false,
+    ]);
+  });
+
+  test.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])("cross-file forwarding still requires source=%s and tree=%s", (source, tree) => {
+    const owner = parseSource(
+      inventoryPath("packages/design/src/components/Field.tsx"),
+      [
+        "export function Read({ words, wordsTree, record }: Props) {",
+        '  return <MarkdownBody markdown={words} tree={wordsTree} source={record} surface="search-ask-status" />;',
+        "}",
+      ].join("\n")
+    );
+    const bridge = parseSource(
+      "bridge.tsx",
+      [
+        "export function Bridge({ question, questionTree, source }: Props) {",
+        "  return <Read words={question} wordsTree={questionTree} record={source} />;",
+        "}",
+      ].join("\n")
+    );
+    const consumer = parseSource(
+      "consumer.tsx",
+      `export const Page = () => <Bridge question={ask.question}${source ? " source={record}" : ""}${tree ? " questionTree={ask.question_tree}" : ""} />;`
+    );
+    const trees = [owner, bridge, consumer];
+    expect(forwardedSourceComplaints(trees).filter((complaint) => complaint.includes(": "))).toEqual(
+      source
+        ? []
+        : [
+            "consumer.tsx:1: Bridge hands its source on as the source of search-ask-status, whose text is a record, and is mounted here with none",
+          ]
+    );
+    expect(treeMountsOf(trees).flatMap((mount) => mount.complaint ?? [])).toEqual(
+      tree
+        ? []
+        : [
+            "consumer.tsx:1: Bridge's question is handed a stored text and no tree of it, so the page parses that text on its own thread",
+          ]
+    );
+  });
+
   test("a draw is excused by its row's id beside it or above its attribute, and by no other words", () => {
     // The file of `agent-message-issue-option`, a row the list says is drawn without the
     // renderer, so a draw in it may name that row.
@@ -4421,9 +5146,7 @@ describe("every entry of the list of fields that hold no stored text is still a 
   test.each(NOT_STORED_TEXTS.map((entry) => [`${entry.file} ${entry.written}`, entry] as const))(
     "%s",
     (label, entry) => {
-      const found = RAW_DRAWS.some(
-        (draw) => draw.file === entry.file && draw.written === entry.written
-      );
+      const found = hasReviewedDraw(entry, RAW_DRAWS);
       expect(found ? label : `${label} names no draw the walk finds: remove it from the list`).toBe(
         label
       );
@@ -4444,7 +5167,10 @@ describe("every row of the writing list is a box the dashboard still draws", () 
           LINES_BY_FILE.has(file) ? file : `${file} (named by ${label}) is not a source file`
         ).toBe(file);
       }
-      const drawn = row.files.some((file) => holdsAny(file, WRITING_CONSTRUCTS));
+      const drawn = row.files.some((file) => {
+        const tree = TREE_BY_FILE.get(file);
+        return tree !== undefined && writingSitesOf(tree).length > 0;
+      });
       expect(
         drawn ? label : `${label} names no file that draws a box: ${row.files.join(", ")}`
       ).toBe(label);

@@ -24,6 +24,7 @@ import {
   patchIssue,
   seedAgentStreamConversations,
 } from "./api";
+import { LARGE_FONT, setDefaultFont } from "./default-font";
 import {
   chooseDisplay,
   control,
@@ -71,6 +72,7 @@ import {
 } from "./pick-writes";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
+import { settledValue } from "./settled";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -1603,12 +1605,14 @@ test("compact windows give the table three full rows and let the page scroll @ph
   }
 });
 
+// SLOW(>=2s): the original growth probe plus real selection bars above and below sm at both fonts.
 test("a roomy window is filled by the box, which grows when the window does", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
+  const rows: Issue[] = [];
   for (let index = 0; index < 6; index++)
-    await createIssue({ project: "CORE", title: `Roomy row ${index}` });
+    rows.push(await createIssue({ project: "CORE", title: `Roomy row ${index}` }));
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
@@ -1647,6 +1651,253 @@ test("a roomy window is filled by the box, which grows when the window does", as
     await page.setViewportSize({ width: 1400, height: 1200 });
     await expect.poll(async () => (await room())?.box ?? 0).toBeGreaterThan(short + 200);
     expect((await room())?.slack).toBeLessThanOrEqual(1);
+    const first = rows[0];
+    const second = rows[1];
+    const last = rows[5];
+    if (first === undefined || second === undefined || last === undefined)
+      throw new Error("The roomy fixture needs its six original issues");
+    const section = page.getByRole("region", { exact: true, name: "Project issues" });
+    const box = section.getByTestId("issues-table-scroll");
+    const pager = section.getByTestId("issues-table-pager");
+    const bar = page.getByRole("toolbar", { exact: true, name: "Selected issues" });
+    const select = (key: string) =>
+      section.getByRole("checkbox", { exact: true, name: `Select ${key}` });
+    const lastRow = box.locator(`[data-issue-row="${last.key}"]`);
+    const lastMark = select(last.key);
+    await expect(section).toHaveCount(1);
+    await expect(box).toHaveCount(1);
+    await expect(pager).toHaveCount(1);
+    await expect(box.locator("[data-issue-row]")).toHaveCount(6);
+    await expect(lastRow).toContainText("Roomy row 5");
+    await expect(lastMark).toHaveCount(1);
+    await expect(box.locator("[data-issue-row]").last()).toHaveAttribute(
+      "data-issue-row",
+      last.key
+    );
+
+    interface FooterRoom {
+      readonly box: { readonly height: number };
+      readonly endRoom: number;
+      readonly minimum: number;
+      readonly reservation: number;
+    }
+    interface ListBarReading {
+      readonly band: number;
+      readonly bottom: number;
+      readonly controls: number;
+      readonly lineSpread: number;
+      readonly top: number;
+    }
+    const readFooter = (where: string) =>
+      settledValue(where, () =>
+        section.evaluate((section, lastKey) => {
+          const box = section.querySelector('[data-testid="issues-table-scroll"]');
+          const pager = section.querySelector('[data-testid="issues-table-pager"]');
+          const main = section.closest("main");
+          const lastRow = box?.querySelector(`[data-issue-row="${lastKey}"]`);
+          const checkbox = lastRow?.querySelector('input[type="checkbox"], [role="checkbox"]');
+          const header = box?.querySelector("thead");
+          const firstRows = [...(box?.querySelectorAll("[data-issue-row]") ?? [])].slice(0, 3);
+          if (!box || !pager || !main || !checkbox || !header || firstRows.length !== 3)
+            throw new Error("The footer probe needs the real table, pager and last-row checkbox");
+          const bounds = box.getBoundingClientRect();
+          const mark = checkbox.getBoundingClientRect();
+          const reservation = Number.parseFloat(getComputedStyle(section).paddingBottom);
+          const mainPadding = Number.parseFloat(getComputedStyle(main).paddingBottom);
+          const actualBar = document.querySelector(
+            '[role="toolbar"][aria-label="Selected issues"]'
+          );
+          let selection: ListBarReading | null = null;
+          if (actualBar !== null) {
+            const barBox = actualBar.getBoundingClientRect();
+            const controls = [...actualBar.querySelectorAll("button, [role=combobox]")]
+              .map((control) => control.getBoundingClientRect())
+              .filter((rect) => rect.width > 0 && rect.height > 0);
+            if (controls.length === 0) throw new Error("The actual List bar has no drawn controls");
+            selection = {
+              band: innerHeight - barBox.top,
+              bottom: barBox.bottom,
+              controls: controls.length,
+              lineSpread:
+                Math.max(...controls.map((rect) => rect.top)) -
+                Math.min(...controls.map((rect) => rect.top)),
+              top: barBox.top,
+            };
+          }
+          return {
+            box: { bottom: bounds.bottom, height: bounds.height, top: bounds.top },
+            checkbox: { bottom: mark.bottom, top: mark.top },
+            endRoom: innerHeight - mainPadding - pager.getBoundingClientRect().bottom,
+            minimum: Math.max(
+              400,
+              header.getBoundingClientRect().height +
+                firstRows.reduce((sum, row) => sum + row.getBoundingClientRect().height, 0) +
+                2
+            ),
+            pagerBottom: pager.getBoundingClientRect().bottom,
+            reservation,
+            selection,
+            sm: matchMedia("(min-width: 40rem)").matches,
+            tableHeaderBottom: header.getBoundingClientRect().bottom,
+            tableHeaderTop: header.getBoundingClientRect().top,
+            viewportHeight: innerHeight,
+          };
+        }, last.key)
+      );
+    const expectRoomy = (reading: FooterRoom, where: string) => {
+      expect(
+        reading.box.height,
+        `${where}: available room, not the 400px or three-row minimum, sets the box height`
+      ).toBeGreaterThan(reading.minimum + 1);
+      expect(
+        Math.abs(reading.endRoom - reading.reservation),
+        `${where}: the pager physically leaves the section's measured footer reservation`
+      ).toBeLessThanOrEqual(1);
+    };
+    const expectClear = async (where: string) => {
+      // This shared helper reads elementFromPoint at the actual checkbox centre, not a trial click.
+      await expectNamedShown(
+        [
+          {
+            box: lastRow,
+            controls: [{ control: lastMark, name: `Select ${last.key}` }],
+            name: "the last List row",
+          },
+          {
+            box: pager,
+            controls: [{ control: listTrigger(pager, "Rows per page"), name: "Rows per page" }],
+            name: "the actual List pager",
+          },
+        ],
+        where
+      );
+      const reading = await readFooter(where);
+      expectRoomy(reading, where);
+      if (reading.selection === null) throw new Error(`${where}: no actual List bar is drawn`);
+      expect(
+        reading.selection.controls,
+        `${where}: the List bar's actions are drawn`
+      ).toBeGreaterThanOrEqual(6);
+      expect(reading.selection.top, `${where}: the bar stands at the foot`).toBeGreaterThan(
+        reading.viewportHeight / 2
+      );
+      expect(reading.selection.bottom, `${where}: the bar stays in the window`).toBeLessThanOrEqual(
+        reading.viewportHeight + 1
+      );
+      expect(
+        reading.pagerBottom,
+        `${where}: the whole pager clears the actual bar`
+      ).toBeLessThanOrEqual(reading.selection.top + 1);
+      expect(
+        reading.checkbox.bottom,
+        `${where}: the last-row checkbox clears the actual bar`
+      ).toBeLessThanOrEqual(reading.selection.top + 1);
+      expect(
+        reading.checkbox.top,
+        `${where}: the last-row checkbox clears the table header`
+      ).toBeGreaterThanOrEqual(reading.tableHeaderBottom - 1);
+      return reading;
+    };
+    for (const font of [16, LARGE_FONT]) {
+      await setDefaultFont(page, font);
+      await page.setViewportSize({ width: font === 16 ? 1400 : 1920, height: 1200 });
+      await expect(bar).toHaveCount(0);
+      const empty = await readFooter(`no bar at a ${font}px default`);
+      expectRoomy(empty, `no bar at a ${font}px default`);
+      expect(empty.sm, "the roomy no-bar reading is above the font-relative sm transition").toBe(true);
+      expect(
+        empty.reservation,
+        "the no-bar footer reservation is at least 96px"
+      ).toBeGreaterThanOrEqual(96);
+      await select(first.key).check();
+      await expect(bar).toContainText("1 selected");
+      const oneLine = await expectClear(`one-line bar at a ${font}px default`);
+      if (oneLine.selection === null) throw new Error("The one-line reading lost the List bar");
+      expect(
+        oneLine.selection.lineSpread,
+        "the actual bar's controls occupy one line"
+      ).toBeLessThanOrEqual(1);
+      expect(
+        oneLine.selection.band,
+        "the actual one-line bar fits within the existing no-bar reservation"
+      ).toBeLessThanOrEqual(empty.reservation + 1);
+      expect(
+        Math.abs(oneLine.reservation - empty.reservation),
+        "one line adds no reservation"
+      ).toBeLessThanOrEqual(1);
+      for (const edge of ["top", "bottom", "height"] as const) {
+        expect(
+          Math.abs(oneLine.box[edge] - empty.box[edge]),
+          `a one-line selection bar causes no table-box ${edge} jump`
+        ).toBeLessThanOrEqual(1);
+      }
+      await bar.getByRole("button", { exact: true, name: "Clear selection" }).click();
+      await expect(bar).toHaveCount(0);
+
+      // The actual controls wrap at sm itself; no CSS or geometry is supplied by the test.
+      const sm = 40 * font;
+      await page.setViewportSize({ width: sm, height: 1200 });
+      const narrowEmpty = await readFooter(`no bar at sm with a ${font}px default`);
+      expectRoomy(narrowEmpty, `no bar at sm with a ${font}px default`);
+      expect(narrowEmpty.sm, "sm follows the reader's default font").toBe(true);
+      expect(narrowEmpty.reservation, "sm retains the no-bar 96px minimum").toBeGreaterThanOrEqual(96);
+      await select(first.key).check();
+      await select(second.key).check();
+      await expect(bar).toContainText("2 selected");
+      const wrapped = await expectClear(`wrapped bar at sm with a ${font}px default`);
+      if (wrapped.selection === null) throw new Error("The wrapped reading lost the List bar");
+      expect(
+        wrapped.selection.lineSpread,
+        "the actual controls occupy several lines"
+      ).toBeGreaterThan(1);
+      expect(
+        wrapped.selection.band,
+        "the naturally wrapped bar's measured band exceeds the no-bar reservation"
+      ).toBeGreaterThan(narrowEmpty.reservation + 1);
+      expect(
+        Math.abs(wrapped.reservation - wrapped.selection.band),
+        "the footer reservation follows the actual wrapped bar's whole band"
+      ).toBeLessThanOrEqual(1);
+      await bar.getByRole("button", { exact: true, name: "Clear selection" }).click();
+      await expect(bar).toHaveCount(0);
+
+      // At 20px, 640px is still below sm, not a second, pixel-based switching point.
+      for (const width of font === LARGE_FONT ? [sm - 1, 640] : [sm - 1]) {
+        await page.setViewportSize({ width, height: 1200 });
+        const absent = await readFooter(`below sm without a bar at ${width}px/${font}px`);
+        expectRoomy(absent, `below sm without a bar at ${width}px/${font}px`);
+        expect(
+          absent.sm,
+          "the below-sm probe is below the current font-relative transition"
+        ).toBe(false);
+        expect(absent.reservation, "below sm there is no footer reservation without a bar").toBe(0);
+        await select(first.key).check();
+        await expect(bar).toHaveCount(1);
+        const present = await readFooter(`below sm with a bar at ${width}px/${font}px`);
+        expectRoomy(present, `below sm with a bar at ${width}px/${font}px`);
+        expect(present.sm).toBe(false);
+        expect(present.reservation, "below sm the actual bar adds no footer reservation").toBe(0);
+        if (present.selection === null) throw new Error("The below-sm reading lost the List bar");
+        const header = page.getByRole("banner");
+        await expect(header, "the compact shell header").toHaveCount(1);
+        const headerBox = await settledValue("the compact header's actual box", () =>
+          header.evaluate((element) => {
+            const rect = element.getBoundingClientRect();
+            return { bottom: rect.bottom, height: rect.height };
+          })
+        );
+        expect(
+          present.selection.top,
+          "below sm the bar stands below the actual header"
+        ).toBeGreaterThanOrEqual(headerBox.bottom - 1);
+        expect(
+          present.selection.bottom,
+          "below sm the whole bar stays above the actual List header"
+        ).toBeLessThanOrEqual(present.tableHeaderTop + 1);
+        await bar.getByRole("button", { exact: true, name: "Clear selection" }).click();
+        await expect(bar).toHaveCount(0);
+      }
+    }
   } finally {
     await context.close();
   }

@@ -1360,18 +1360,15 @@ async function openRequestChanges(
   return { dialog, stateActions };
 }
 
-/** The chip's two actions the header draws, found as the header finds them: by the words each
- *  draws (`ACTION_WORDS`), since a name may also say the document. The dialog stands inside the
- *  same line, so its own Request changes is left out. */
+/** Inventories retained native actions by their words, since names may also include a document.
+ *  A modal's accessibility isolation must not conceal retained actions from this inventory. */
 function headerReviewActions(stateActions: HTMLElement): HTMLElement[] {
   const patterns = Object.values(ACTION_WORDS);
-  return within(stateActions)
-    .queryAllByRole("button")
-    .filter(
-      (button) =>
-        patterns.some((pattern) => pattern.test(button.textContent ?? "")) &&
-        button.closest('[role="dialog"]') === null
-    );
+  return [...stateActions.querySelectorAll<HTMLButtonElement>("button")].filter(
+    (button) =>
+      patterns.some((pattern) => pattern.test(button.textContent ?? "")) &&
+      button.closest('[role="dialog"]') === null
+  );
 }
 
 /** The document's approval chip on the header's line of state controls. */
@@ -1475,9 +1472,6 @@ test("a change request closed by Escape while its write is out leaves the focus 
   try {
     const { dialog, stateActions } = await openRequestChanges(user);
     expect(headerReviewActions(stateActions).length).toBe(2);
-    const requestChanges = headerReviewActions(stateActions).find((action) =>
-      ACTION_WORDS["request-changes"].test(action.textContent ?? "")
-    );
     const submit = within(dialog).getByRole("button", { name: "Request changes" });
     act(() => submit.focus());
     await user.keyboard("{Enter}");
@@ -1494,8 +1488,14 @@ test("a change request closed by Escape while its write is out leaves the focus 
     // header's Request changes, refused while the write is out.
     await user.keyboard("{Escape}");
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
-    await waitFor(() => expect(requestChanges).toHaveFocus());
-    expect(requestChanges).toHaveAttribute("aria-disabled", "true");
+    await waitFor(() =>
+      expect(
+        within(stateActions).getByRole("button", { name: "Request changes" })
+      ).toHaveFocus()
+    );
+    expect(
+      within(stateActions).getByRole("button", { name: "Request changes" })
+    ).toHaveAttribute("aria-disabled", "true");
     expect(createArtifactReview).toHaveBeenCalledTimes(1);
 
     // The write lands, and the issue's read after it answers the request: the header draws

@@ -111,8 +111,12 @@ test("native questions appear before disclosure and take a chat reply", async ({
   await expect(disclosure).toHaveAttribute("aria-expanded", "false");
 
   const mode = view.getByRole("combobox", { name: "Delivery mode" });
-  await expect(mode).toHaveValue("steer");
-  await expect(mode.locator("option:checked")).toHaveText("Send");
+  await expect(mode).toHaveText("Send");
+  await mode.click();
+  await expect(
+    page.getByRole("listbox", { name: "Delivery mode" }).getByRole("option", { selected: true })
+  ).toHaveText("Send");
+  await page.keyboard.press("Escape");
   const composer = view.getByTestId("agent-composer");
   const input = composer.locator("textarea");
   const reply = "Use Canary & monitor and review it the same day.";

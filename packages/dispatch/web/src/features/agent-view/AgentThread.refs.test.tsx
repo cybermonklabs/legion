@@ -396,10 +396,9 @@ test("an agent's row opens its conversation's documents, and a pick is the docum
   );
 });
 
-// A session's row carries the session's full id as its tooltip and accessible description, as in
-// every other box, since a session's name can be a short form two sessions share; a role's row
-// is named by its role, and carries none.
-test("a session's row has its full id as its title and description, and a role's row has none", async () => {
+// A session's row keeps its full id as its tooltip and accessible description, since two
+// sessions can share a shortened name. A role's row has neither.
+test("a session's row has its full id as its tooltip and description, and a role's row has none", async () => {
   const user = userEvent.setup();
   const input = renderThread();
 
@@ -408,7 +407,10 @@ test("a session's row has its full id as its title and description, and a role's
   const list = screen.getByRole("listbox", { name: "References" });
   const session = within(list).getByRole("option", { name: /^Planner/ });
   expect(session).toHaveAccessibleDescription("planner-session");
-  expect(session.title).toBe("planner-session");
+  await user.hover(session);
+  expect((await screen.findByRole("tooltip")).textContent).toBe("planner-session");
+  await user.unhover(session);
+  await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
   const role = within(list).getByRole("option", { name: /^planner/ });
   expect(role).not.toHaveAccessibleDescription();
   expect(role.hasAttribute("title")).toBe(false);

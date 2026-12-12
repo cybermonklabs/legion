@@ -291,7 +291,7 @@ export function NodeRow({
     <Row
       // The conversation's current point (R12), named by the screen reader's own words for the
       // current location. It is no control: it takes no focus and answers no press.
-      className="relative min-w-0 outline-none"
+      className="relative min-w-0"
       data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}

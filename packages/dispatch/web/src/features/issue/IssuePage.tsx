@@ -109,7 +109,7 @@ function ItemLandingFailure({
   }
   return (
     <section>
-      <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>
+      <h1 className={`type-title font-semibold ${textPrimaryOnCanvas}`}>
         Couldn&apos;t load this {noun.toLowerCase()}
       </h1>
       <div className="mt-2">
@@ -190,7 +190,6 @@ const tabChords: readonly { keys: string; label: string; tab: IssueTab }[] = [
  *  they name and the component that frames the document; the panel itself, the lazy-mount guard
  *  and the `ArtifactDocument` under it are one thing, written once. */
 function RoleDocumentPanel({
-  Tab,
   activated,
   active,
   artifact,
@@ -199,11 +198,6 @@ function RoleDocumentPanel({
   onVersionChange,
   tab,
 }: {
-  Tab: (props: {
-    artifact: Artifact | undefined;
-    children?: ReactNode;
-    issueKey: string;
-  }) => ReactNode;
   activated: boolean;
   active: boolean;
   artifact: Artifact | undefined;
@@ -212,6 +206,7 @@ function RoleDocumentPanel({
   onVersionChange: (artifact: Artifact, version: number | null) => void;
   tab: "verification" | "plan";
 }): ReactNode {
+  const Tab = tab === "verification" ? VerificationTab : PlanTab;
   return (
     <div
       aria-hidden={!active}
@@ -472,11 +467,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     const notFound = issue.error instanceof ApiError && issue.error.status === 404;
     return (
       <section>
-        <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>
+        <h1 className={`type-title font-semibold ${textPrimaryOnCanvas}`}>
           {notFound ? "Issue not found" : "Couldn't load this issue"}
         </h1>
         {notFound ? (
-          <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
+          <p className={`mt-2 type-body ${textSecondaryOnCanvas}`}>
             {route.key} doesn&apos;t exist, or you don&apos;t have access to it.
           </p>
         ) : (
@@ -491,7 +486,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           </div>
         )}
         <Link
-          className={`mt-4 inline-block text-sm font-medium underline ${linkText} ${linkHoverText}`}
+          className={`mt-4 inline-block type-body font-medium underline ${linkText} ${linkHoverText}`}
           to="/"
         >
           Back to inbox
@@ -551,26 +546,25 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         onBeforeTabChange={(current) => {
           panelScroll.current[current] = whereTheReaderIs(theBoxThatScrollsIt());
         }}
-        toolbar={
-          activeTab === "spec" && specToolbar !== undefined ? (
-            <SpecToolbar
-              isClosed={isClosed}
-              onShowDiffChange={setSpecShowDiff}
-              onVersionChange={(version) => {
-                setSpecShowDiff(false);
-                selectDocumentVersion(spec, version);
-              }}
-              reference={documentRoute(
-                spec,
-                isPrimaryArtifactRoute ? artifactRoute?.version : undefined
-              )}
-              showDiff={specShowDiff}
-              toolbar={specToolbar}
-              version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
-            />
-          ) : undefined
-        }
-      />
+      >
+        {activeTab === "spec" && specToolbar !== undefined ? (
+          <SpecToolbar
+            isClosed={isClosed}
+            onShowDiffChange={setSpecShowDiff}
+            onVersionChange={(version) => {
+              setSpecShowDiff(false);
+              selectDocumentVersion(spec, version);
+            }}
+            reference={documentRoute(
+              spec,
+              isPrimaryArtifactRoute ? artifactRoute?.version : undefined
+            )}
+            showDiff={specShowDiff}
+            toolbar={specToolbar}
+            version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
+          />
+        ) : null}
+      </IssueTabs>
       <div
         aria-hidden={activeTab !== "dashboard"}
         aria-labelledby="issue-dashboard-tab"
@@ -611,7 +605,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         ) : null}
       </div>
       <RoleDocumentPanel
-        Tab={VerificationTab}
         activated={activatedTabs.verification}
         active={activeTab === "verification"}
         artifact={drawn.verification}
@@ -621,7 +614,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         tab="verification"
       />
       <RoleDocumentPanel
-        Tab={PlanTab}
         activated={activatedTabs.plan}
         active={activeTab === "plan"}
         artifact={drawn.plan}

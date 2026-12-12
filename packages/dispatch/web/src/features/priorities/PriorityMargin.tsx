@@ -1,3 +1,4 @@
+import { Row } from "@legion/design";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -74,7 +75,7 @@ function PriorityHistory({ id }: { id: string }): ReactNode {
   if (history.isPending) return <LoadingSkeleton label="Loading what happened" />;
   if (history.isError)
     return (
-      <p className={`text-sm ${dangerText}`} role="alert">
+      <p className={`type-body ${dangerText}`} role="alert">
         Could not load what happened to this priority.
       </p>
     );
@@ -90,19 +91,23 @@ function PriorityHistory({ id }: { id: string }): ReactNode {
         day = heading;
         return (
           <li
-            className="space-y-1 text-sm"
+            className="space-y-1 type-body"
             key={`${act.at}|${act.field}|${act.issue}|${act.value}`}
           >
-            {first ? (
-              <p className={`text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}>
-                {heading}
+            <Row className="space-y-1">
+              {first ? (
+                <p
+                  className={`type-meta font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}
+                >
+                  {heading}
+                </p>
+              ) : null}
+              <p className={textSecondaryOnCanvas}>
+                <AgentName actor={act.actor} inline /> ·{" "}
+                <Timestamp at={act.at} className={textMutedOnCanvas} />
               </p>
-            ) : null}
-            <p className={textSecondaryOnCanvas}>
-              <AgentName actor={act.actor} inline /> ·{" "}
-              <Timestamp at={act.at} className={textMutedOnCanvas} />
-            </p>
-            <p>{actWords(act)}</p>
+              <p>{actWords(act)}</p>
+            </Row>
           </li>
         );
       })}
