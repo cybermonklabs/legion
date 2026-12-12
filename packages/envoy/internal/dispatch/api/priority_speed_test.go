@@ -505,7 +505,7 @@ func growSpeedPriorities(t *testing.T, corpus speedCorpusShape) speedPriorityGro
 	before := faults()
 	growth.body[0], growth.summary[0] = speedPriorityAllocs(t, corpus, false), speedPriorityAllocs(t, corpus, true)
 
-	copySeededRows(t, corpus.database, "priority_tuples", seededTupleColumns, corpus.moreRelations)
+	copySeededRows(t, corpus.database, "graph_tuples", seededTupleColumns, corpus.moreRelations)
 	keys, _ := priorityCorpusSeed(t, corpus.database, corpus.priorities)
 	if len(keys) != speedCorpusRelations+speedCorpusMoreRelations {
 		t.Fatalf("the store answers %d advances relations once %d more are written, want %d",

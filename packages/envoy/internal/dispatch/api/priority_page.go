@@ -167,7 +167,7 @@ var (
 // listing's members to one: it names no row, so the planner runs it once, as a one-time filter.
 const (
 	priorityPageMembers = `m.priority_id = $1 and (not $2::boolean or m.closed_at is null)`
-	priorityPageLive    = `exists (select from priority_nodes live where live.kind = '` + prioritystore.KindPriority + `'
+	priorityPageLive    = `exists (select from graph_nodes live where live.kind = '` + prioritystore.KindPriority + `'
 			and live.id = $1 and live.state = '` + prioritystore.StateLive + `')`
 )
 
@@ -302,7 +302,7 @@ func priorityPageAllQuery(source issueListingSource) string {
 		) other_adv on other_adv.issue_key = p.key collate "C"
 		left join (
 			select t.from_id collate "C" as issue_key, max(t.seq) as revision
-			from priority_tuples t
+			from graph_tuples t
 			where t.from_kind = '` + prioritystore.KindIssue + `' and t.kind = '` + prioritystore.RelationAdvances + `'
 			  and t.to_kind = '` + prioritystore.KindPriority + `'
 			  and t.from_id collate "C" in (select key collate "C" from priority_page)

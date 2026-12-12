@@ -190,7 +190,7 @@ func TestPriorityIDFromTitleThroughTheRoute(t *testing.T) {
 	}
 
 	var written int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from priority_nodes where kind = $1`,
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from graph_nodes where kind = $1`,
 		prioritystore.KindPriority).Scan(&written); err != nil {
 		t.Fatalf("count the priorities: %v", err)
 	}

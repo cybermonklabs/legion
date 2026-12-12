@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // The read below this change (R2 of dispatch://INFRA-5791): GET /api/v1/priorities as
@@ -956,7 +955,7 @@ type noLivePriority struct {
 // and runs the fill of priority_members over it (fillPriorityMembers), as a deployment's boot does.
 func seedNoLivePriority(t *testing.T) noLivePriority {
 	t.Helper()
-	database := withJITOff(t, storetest.Open(t))
+	database := withJITOff(t, openMovedTestStore(t))
 	at := time.Now().UTC().Add(-48 * time.Hour)
 	projects := []string{"EMPA", "EMPB"}
 	statuses := []string{"in_progress", "testing", "needs_review", "retro", "backlog", "icebox", "todo", "triage"}
@@ -987,8 +986,8 @@ func seedNoLivePriority(t *testing.T) noLivePriority {
 	copySeededRows(t, database, "projects", seededProjectColumns, projectRows)
 	copySeededRows(t, database, "issues", seededIssueColumns, issueRows)
 	copySeededRows(t, database, "events", seededEventColumns, eventRows)
-	copySeededRows(t, database, "priority_nodes", seededNodeColumns, [][]any{gone})
-	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
+	copySeededRows(t, database, "graph_nodes", seededNodeColumns, [][]any{gone})
+	copySeededRows(t, database, "graph_tuples", seededTupleColumns, tuples)
 	fillPriorityMembers(t, database)
 	settleSpeedCorpus(t, database)
 	return noLivePriority{database: database, projects: projects}

@@ -22,7 +22,9 @@ const plansBaseCommit = "fa1a7917"
 
 // baseIssuesPlansStatement is IssuesPlans' statement at fa1a7917 of cybermonklabs/legion
 // (workflowstore/read.go), as it was sent, with the constants and PlanTuplesOf's term written in,
-// frozen verbatim: the oracle a rewrite of the read answers the same versions and counts as. It
+// frozen verbatim but for its tables: it reads graph_tuples and graph_nodes where it read
+// workflow_tuples and workflow_nodes, the store the move of dispatch://INFRA-1098's R32 keeps the
+// plans in. It is the oracle a rewrite of the read answers the same versions and counts as. It
 // answers one row for each `tasks` value tuple of each plan node of the issues, with the `version`
 // tuples of the same moment, or one row from the node itself where it holds no `tasks` tuple, and
 // counts the issue's plan tuples on every row.
@@ -31,17 +33,17 @@ const baseIssuesPlansStatement = `
 			n.attributes || coalesce(jsonb_build_object('tasks', v.to_id::jsonb), '{}'::jsonb)
 				|| coalesce(jsonb_build_object('version', w.to_id::bigint), '{}'::jsonb),
 			coalesce(v.at, n.made_at), (select count(*)
-		from workflow_tuples part, lateral (select 1 from workflow_tuples v
+		from graph_tuples part, lateral (select 1 from graph_tuples v
 			where v.from_kind = part.from_kind and v.from_id = part.from_id and v.to_kind = 'value'
 			union all
-			select 1 from workflow_tuples r
+			select 1 from graph_tuples r
 			where r.from_kind = part.from_kind and r.from_id = part.from_id and r.to_kind <> 'value') tuples
 		where part.to_kind = 'issue' and part.to_id = t.to_id and part.kind = 'part_of'
 			and part.from_kind = 'plan' and part.asserted)
-		from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-		left join workflow_tuples v on v.from_kind = n.kind and v.from_id = n.id and v.kind = 'tasks'
+		from graph_tuples t join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		left join graph_tuples v on v.from_kind = n.kind and v.from_id = n.id and v.kind = 'tasks'
 			and v.to_kind = 'value' and v.asserted
-		left join workflow_tuples w on w.from_kind = n.kind and w.from_id = n.id and w.kind = 'version'
+		left join graph_tuples w on w.from_kind = n.kind and w.from_id = n.id and w.kind = 'version'
 			and w.to_kind = 'value' and w.asserted and w.at = v.at
 		where t.to_kind = 'issue' and t.to_id = any($1) and t.kind = 'part_of'
 			and t.from_kind = 'plan' and t.asserted
@@ -157,7 +159,7 @@ func TestIssuesPlansAnswersTheBasesVersionsAndCounts(t *testing.T) {
 	tuple := func(plan, kind, toKind, toID string, at time.Time) {
 		t.Helper()
 		exec("append a "+kind+" tuple of plan "+plan, `
-			insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, true)
 		`, KindPlan, plan, kind, toKind, toID, at, string(who), NoEvent)
 	}
@@ -177,14 +179,14 @@ func TestIssuesPlansAnswersTheBasesVersionsAndCounts(t *testing.T) {
 		{"implementer", "tester", "reviewer"},
 		{"implementer", "reviewer", "tester"},
 	} {
-		putPlan(t, pool, PlanWrite{ID: first, Issue: "LEG-1", Generation: new(int64(1)), Source: new(PlanSourceOwner),
+		putPlan(t, pool, PlanWrite{ID: first, Issue: "LEG-1", Project: new("LEG"), Generation: new(int64(1)), Source: new(PlanSourceOwner),
 			Document: PlanDocument{ArtifactID: document, Version: version + 1},
 			Tasks:    []PlanTask{{ID: "a", Steps: steps}}}, minute(10*(version+1)))
 	}
 	// LEG-1's second run: a default plan, then the owner's version 1, then what the log adds.
 	second := uuid.NewString()
 	putPlan(t, pool, defaultPlan(second, "LEG-1", 2), minute(50))
-	putPlan(t, pool, PlanWrite{ID: second, Issue: "LEG-1", Generation: new(int64(2)), Source: new(PlanSourceOwner),
+	putPlan(t, pool, PlanWrite{ID: second, Issue: "LEG-1", Project: new("LEG"), Generation: new(int64(2)), Source: new(PlanSourceOwner),
 		Document: PlanDocument{ArtifactID: document, Version: 1},
 		Tasks:    []PlanTask{{ID: "a", Steps: []string{"planner", "implementer"}}}}, minute(60))
 	tuple(second, AttributeTasks, KindValue, tasks("implementer", "reviewer"), minute(70))
@@ -196,7 +198,7 @@ func TestIssuesPlansAnswersTheBasesVersionsAndCounts(t *testing.T) {
 	// LEG-1's third run: a node with no `tasks` tuple.
 	third := uuid.NewString()
 	exec("make LEG-1's third plan", `
-		insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		values ($1, $2, $1, $3, $4, $5::jsonb, $6, $7::jsonb, $8)
 	`, KindPlan, third, VisibilityProject, StateLive, `{"issue":"LEG-1","generation":3,"source":"default"}`,
 		minute(100), string(who), NoEvent)

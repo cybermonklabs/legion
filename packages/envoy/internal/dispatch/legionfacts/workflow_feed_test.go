@@ -171,9 +171,9 @@ func heldTuples(t *testing.T, c *consumer, kind, issue string) int64 {
 	t.Helper()
 	var count int64
 	if err := c.database.Pool.QueryRow(t.Context(), `
-		select count(*) from workflow_tuples
+		select count(*) from graph_tuples
 		where from_kind = $2 and from_id in (
-			select from_id from workflow_tuples where to_kind = 'issue' and to_id = $1 and kind = 'part_of')
+			select from_id from graph_tuples where from_kind = $2 and to_kind = 'issue' and to_id = $1 and kind = 'part_of')
 	`, issue, kind).Scan(&count); err != nil {
 		t.Fatalf("count the tuples of the %s nodes of %s: %v", kind, issue, err)
 	}

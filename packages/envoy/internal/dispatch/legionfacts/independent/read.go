@@ -19,7 +19,7 @@ import (
 // issue, `handoffs` is each phase handed on, and `legion_observations` is what the daemon's
 // sampler saw. Two more hold the plan each run of an issue ran, which orders the issue's phases
 // before the sampler saw it, and the runs of the steps of the roles a deployment defines, which
-// move them: `workflow_nodes` and `workflow_tuples`. The reading reads them itself, with
+// move them: `graph_nodes` and `graph_tuples`. The reading reads them itself, with
 // statements of its own, so a fault in another reader's statements cannot reach it.
 
 // mark is one value as of one moment: a status an event carried, or a field the sampler recorded.
@@ -408,8 +408,8 @@ func (p *population) readHandoffs(ctx context.Context, db store.Queryer) error {
 // readPlans reads every version of the plan of every run of the project's issues made by
 // window.To, each issue's in the order the rule walks them (lineAt): by the run's generation,
 // then by the moment the version was written, then by the plan's id. The daemon writes a run's
-// plan as one node of kind `plan` in workflow_nodes, part of its issue by a `part_of` tuple in
-// workflow_tuples, and each version of its tasks as a `tasks` value tuple of that node, stamped
+// plan as one node of kind `plan` in graph_nodes, part of its issue by a `part_of` tuple in
+// graph_tuples, and each version of its tasks as a `tasks` value tuple of that node, stamped
 // with the moment of the write. A node whose tasks no tuple holds is read from its own row, made
 // when the node was.
 func (p *population) readPlans(ctx context.Context, db store.Queryer) error {
@@ -417,10 +417,10 @@ func (p *population) readPlans(ctx context.Context, db store.Queryer) error {
 		select t.to_id, n.id, coalesce((n.attributes->>'generation')::bigint, 0),
 			coalesce(v.to_id, n.attributes->>'tasks', '[]'), coalesce(v.at, n.made_at)
 		from issues i
-		join workflow_tuples t on t.to_kind = 'issue' and t.to_id = i.key and t.kind = 'part_of'
+		join graph_tuples t on t.to_kind = 'issue' and t.to_id = i.key and t.kind = 'part_of'
 			and t.from_kind = 'plan' and t.asserted
-		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-		left join workflow_tuples v on v.from_kind = n.kind and v.from_id = n.id
+		join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		left join graph_tuples v on v.from_kind = n.kind and v.from_id = n.id
 			and v.kind = 'tasks' and v.to_kind = 'value' and v.asserted
 		where i.project_key = $1 and coalesce(v.at, n.made_at) <= $2
 	`, p.scope.Project, p.window.To)
@@ -469,8 +469,8 @@ const (
 
 // readRuns reads every run of a step of a role the deployment defines of the project's issues, as
 // of window.To, each issue's in the order the runs started, the run's id breaking a tie. The
-// daemon writes a run as one node of kind `step` in workflow_nodes, part of its issue by a
-// `part_of` tuple in workflow_tuples, and each fact of it as a `value` tuple of that node, stamped
+// daemon writes a run as one node of kind `step` in graph_nodes, part of its issue by a
+// `part_of` tuple in graph_tuples, and each fact of it as a `value` tuple of that node, stamped
 // with the moment of the write that set it: its kind and its role with the write that makes the
 // node, its start with the write that starts it, and its end, its result and the step it returned
 // its task to with the write that ends it. So a run is read from the tuples written by window.To:
@@ -487,10 +487,10 @@ func (p *population) readRuns(ctx context.Context, db store.Queryer) error {
 			coalesce(max(v.to_id) filter (where v.kind = 'result'), ''),
 			coalesce(bool_or(v.kind = 'returned_to'), false)
 		from issues i
-		join workflow_tuples t on t.to_kind = 'issue' and t.to_id = i.key and t.kind = 'part_of'
+		join graph_tuples t on t.to_kind = 'issue' and t.to_id = i.key and t.kind = 'part_of'
 			and t.from_kind = 'step' and t.asserted
-		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-		join workflow_tuples v on v.from_kind = n.kind and v.from_id = n.id and v.to_kind = 'value'
+		join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		join graph_tuples v on v.from_kind = n.kind and v.from_id = n.id and v.to_kind = 'value'
 			and v.asserted and v.at <= $2
 		where i.project_key = $1
 		group by t.to_id, n.id

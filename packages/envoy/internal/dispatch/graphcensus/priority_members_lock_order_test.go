@@ -53,7 +53,7 @@ var lockOrderActor = model.Actor{
 // for the test.
 func openLockOrderStore(t *testing.T, project, priority string) *store.Store {
 	t.Helper()
-	database := storetest.Open(t)
+	database := openMovedProjectionStore(t)
 	seedPriorityProject(t, database, project)
 	createPriorityNode(t, database, priority)
 	return database
@@ -270,7 +270,7 @@ func TestAChildMadeUnderAMemberAndACommentOfOneSessionCommitAtOnce(t *testing.T)
 //   - two_upgraders: one transaction moves an issue's status and then moves another issue under it
 //     (issues_priority_members_fields, then issues_priority_members_parent), and one appends an
 //     event to an issue and then asserts a priority on another (issues_priority_members_pair, then
-//     priority_tuples_priority_members). Each fires its first trigger; the second waits for the
+//     graph_tuples_priority_members). Each fires its first trigger; the second waits for the
 //     first's exclusive hold, and both commit one after the other.
 //   - beside_a_title_holder: one transaction appends an event of the session and then makes an
 //     issue under a member (events_session_title, then issues_priority_members_insert), beside a

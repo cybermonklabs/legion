@@ -107,18 +107,15 @@ var rewrittenReads = []rewrittenRead{
 			case when v.kind = 'tasks' then v.to_id::jsonb end,
 			case when v.kind = 'version' then v.to_id::bigint end,
 			v.at, null::bigint
-		from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-		left join workflow_tuples v on v.from_kind = n.kind and v.from_id = n.id
+		from graph_tuples t join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		left join graph_tuples v on v.from_kind = n.kind and v.from_id = n.id
 			and v.kind in ('tasks', 'version') and v.to_kind = 'value' and v.asserted
 		where t.to_kind = 'issue' and t.to_id = any($1) and t.kind = 'part_of'
 			and t.from_kind = 'plan' and t.asserted
 		union all
 		select null, k.key, null, null, null, null, null, null, (select count(*)
-		from workflow_tuples part, lateral (select 1 from workflow_tuples v
-			where v.from_kind = part.from_kind and v.from_id = part.from_id and v.to_kind = 'value'
-			union all
-			select 1 from workflow_tuples r
-			where r.from_kind = part.from_kind and r.from_id = part.from_id and r.to_kind <> 'value') tuples
+		from graph_tuples part, lateral (select 1 from graph_tuples t
+			where t.from_kind = part.from_kind and t.from_id = part.from_id) tuples
 		where part.to_kind = 'issue' and part.to_id = k.key and part.kind = 'part_of'
 			and part.from_kind = 'plan' and part.asserted)
 		from unnest($1::text[]) k (key)

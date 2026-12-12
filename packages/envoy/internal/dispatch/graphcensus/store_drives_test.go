@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -530,18 +531,25 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 		// and each document's latest version, indexed as its first: the blocks it states afresh and
 		// the references they hold. Every node of the seed is in its project.
 		Counts: map[StoredKind][]string{
-			{graphstore.KindIssue, graphstore.AttributeVisibility}:    {graphstore.KindIssue},
-			{graphstore.KindIssue, graphstore.AttributeState}:         {graphstore.KindIssue},
-			{graphstore.KindIssue, graphstore.AttributeProject}:       {graphstore.KindIssue},
-			{graphstore.KindArtifact, graphstore.AttributeVisibility}: {graphstore.KindArtifact},
-			{graphstore.KindArtifact, graphstore.AttributeState}:      {graphstore.KindArtifact},
-			{graphstore.KindArtifact, graphstore.AttributeProject}:    {graphstore.KindArtifact},
-			{refs.BlockNodeKind, graphstore.AttributeVisibility}:      {"block"},
-			{refs.BlockNodeKind, graphstore.AttributeState}:           {"block"},
-			{refs.BlockNodeKind, graphstore.AttributeProject}:         {"block"},
-			{refs.BlockNodeKind, refs.TupleInDocument}:                {"block"},
-			{refs.BlockNodeKind, graphstore.TuplePartOf}:              {"block"},
-			{refs.BlockNodeKind, "mentions"}:                          {"block_ref"},
+			{graphstore.KindIssue, graphstore.AttributeVisibility}:           {graphstore.KindIssue},
+			{graphstore.KindIssue, graphstore.AttributeState}:                {graphstore.KindIssue},
+			{graphstore.KindIssue, graphstore.AttributeProject}:              {graphstore.KindIssue},
+			{graphstore.KindArtifact, graphstore.AttributeVisibility}:        {graphstore.KindArtifact},
+			{graphstore.KindArtifact, graphstore.AttributeState}:             {graphstore.KindArtifact},
+			{graphstore.KindArtifact, graphstore.AttributeProject}:           {graphstore.KindArtifact},
+			{refs.BlockNodeKind, graphstore.AttributeVisibility}:             {"block"},
+			{refs.BlockNodeKind, graphstore.AttributeState}:                  {"block"},
+			{refs.BlockNodeKind, graphstore.AttributeProject}:                {"block"},
+			{refs.BlockNodeKind, refs.TupleInDocument}:                       {"block"},
+			{refs.BlockNodeKind, graphstore.TuplePartOf}:                     {"block"},
+			{refs.BlockNodeKind, "mentions"}:                                 {"block_ref"},
+			{prioritystore.KindPriority, graphstore.AttributeVisibility}:     {"moved_stores"},
+			{prioritystore.KindPriority, graphstore.AttributeState}:          {"moved_stores"},
+			{prioritystore.KindPriority, prioritystore.AttributeTitle}:       {"moved_stores"},
+			{prioritystore.KindPriority, prioritystore.AttributeDescription}: {"moved_stores"},
+			{prioritystore.KindPriority, prioritystore.AttributeOwner}:       {"moved_stores"},
+			{prioritystore.KindPriority, prioritystore.AttributeRank}:        {"moved_stores"},
+			{graphstore.KindIssue, prioritystore.RelationAdvances}:           {"moved_stores"},
 		},
 	}, {
 		Name: seedFollowersDrive, Database: database,

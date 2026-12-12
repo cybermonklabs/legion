@@ -19,6 +19,8 @@
 # fa1a7917626a5fdea86a48cc8f87701ec4958b0d with that writer: a temporary test, removed after the
 # capture, seeded a fresh database as this test seeds its own and wrote
 # formatShapes(seedShapes(t, database, run)), and these are its lines of those tables.
+# The move into the graph renames the two priority table shapes below to store shapes; their
+# captured counts are unchanged, and the check still requires both kinds of row.
 anchor paragraph in another document asks	45
 anchor paragraph in another document comments	528
 anchor paragraph in the anchored document asks	8
@@ -52,6 +54,8 @@ size band 1-5 KB	1004
 size band 10-20 KB	390
 size band 100-660 KB	4
 size band 5-10 KB	602
+store priority nodes	20
+store priority tuples	160
 table architecture_snapshots	10
 table architecture_sources	10
 table artifact_versions	2000
@@ -101,8 +105,6 @@ table message_block_state	600
 table message_blocks	1512
 table messages	600
 table people	1
-table priority_nodes	20
-table priority_tuples	160
 table projects	10
 table refs	1023
 table refs_forms_owed	4300

@@ -45,6 +45,8 @@ var touchedTablePatterns = []struct {
 	{regexp.MustCompile(`(?is)\bdelete\s+from\s+(?:only\s+)?([\w."]+)`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\binsert\s+into\s+([\w."]+)`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\block\s+(?:table\s+)?(?:only\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), 0, nil},
+	// CREATE STATISTICS takes SHARE UPDATE EXCLUSIVE; changing its target takes no table lock.
+	{regexp.MustCompile(`(?is)\bcreate\s+statistics\b[^;]*?\bfrom\s+(?:only\s+)?([\w."]+)`), 0, nil},
 	// A foreign key takes SHARE ROW EXCLUSIVE on the table it references, which holds that
 	// table's writes for as long as the migration runs.
 	{regexp.MustCompile(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`), 0, nil},
@@ -63,8 +65,9 @@ var touchedIndexPatterns = []*regexp.Regexp{
 
 // TouchedTables names, sorted and once each, the tables a migration's statements lock above
 // ACCESS SHARE: the targets of alter table, create index … on, drop table, truncate, create
-// trigger … on, drop trigger … on, update (with or without an alias), delete from, insert into
-// and lock table, and the table a foreign key references. A table a statement only reads (insert
+// trigger … on, drop trigger … on, create statistics … from, update (with or without an alias),
+// delete from, insert into and lock table, and the table a foreign key references.
+// A table a statement only reads (insert
 // … select from, create view … as) is left out: its ACCESS SHARE waits only behind an ACCESS
 // EXCLUSIVE holder. It reads the statements the migration runs (readMigration): not its
 // comments, its string literals or the body of a function it defines, and a DO block's body as

@@ -22,6 +22,8 @@ type shapeCount struct {
 // can lose by seeding at a smaller scale, sorted by name. The shapes are
 //
 //   - each table's rows (rowCountsOf), as "table <name>";
+//   - the priority store's nodes and tuples in the graph, as "store priority nodes" and
+//     "store priority tuples";
 //   - each arm of graph_edges, as assertEveryGraphArmHoldsRows splits the view's own text into
 //     them (graphEdgeArms), as "graph arm <position> <kind>-><to_kind>", the pair being the
 //     arm's literals where it states them;
@@ -45,6 +47,15 @@ func seedShapes(t *testing.T, database *store.Store, run *seedRun) []shapeCount 
 	for table, count := range counts {
 		shapes = append(shapes, shapeCount{"table " + table, count})
 	}
+	var priorityNodes, priorityTuples int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from graph_nodes where kind = 'priority'),
+		       (select count(*) from graph_tuples where from_kind = 'priority'
+		         or (from_kind = 'issue' and kind = 'advances' and to_kind = 'priority'))
+	`).Scan(&priorityNodes, &priorityTuples); err != nil {
+		t.Fatalf("count the priority store's shapes: %v", err)
+	}
+	shapes = append(shapes, shapeCount{"store priority nodes", priorityNodes}, shapeCount{"store priority tuples", priorityTuples})
 
 	for index, arm := range graphEdgeArms(t, database) {
 		name := fmt.Sprintf("graph arm %02d", index+1)

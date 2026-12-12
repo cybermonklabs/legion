@@ -26,7 +26,6 @@ var shadows = [...]shadow{
 	{Table: "issue_links", Definition: issueLinksShadow},
 	{Table: "issue_external_links", Definition: issueExternalLinksShadow},
 	{Table: "issue_components", Definition: issueComponentsShadow},
-	{Table: "priority_tuples", Definition: priorityTuplesShadow},
 	{Table: "projects", Definition: projectsShadow},
 	{Table: "project_rank_orders", Definition: projectRankOrdersShadow},
 	{Table: "asks", Definition: asksShadow},
@@ -86,17 +85,17 @@ func createdByTheCut(table string) func(cut string) string {
 	}
 }
 
-// graphTuplesShadow is the shadow of graph_tuples: no row, at every cut, since a read at a cut
-// takes no fact off a tuple. It takes each ask's answer state off the asks shadow, which names no
-// ask node (asksShadow's node_kind, which says why the tuples cannot give that state), so a
-// statement that reads an ask's node behind its row's node_kind reads no tuple at a cut; and no
-// other read at a cut reads the store. With no row here, that holds of every statement that names
-// graph_tuples at a cut, a later one that reads a tuple included: it reads no tuple, never the
-// present store. A statement that names public.graph_tuples reads the present store outside the
-// shadows, which the relation inventory test of the shadows refuses, since neither
-// MachineryTables nor CutReadTables lists the table.
-func graphTuplesShadow(string) string {
-	return "select * from public.graph_tuples where false"
+// graphTuplesShadow keeps the priority store's append-only facts at or before the cut, by the
+// same writer clock its separate table used before the move. Other graph kinds still answer no
+// tuple: an ask's answer state comes from the asks shadow, which names no ask node
+// (asksShadow's node_kind), not from its present graph tuples.
+//
+// A statement naming public.graph_tuples bypasses this shadow and reads the present store. The
+// relation inventory refuses that spelling: neither MachineryTables nor CutReadTables admits it.
+func graphTuplesShadow(cut string) string {
+	return `select * from public.graph_tuples
+		where (from_kind = 'priority' or (from_kind = 'issue' and kind = 'advances' and to_kind = 'priority'))
+			and at <= ` + cut
 }
 
 // sqlList is values as a SQL list of string literals, such as ('a', 'b'). Each value is a

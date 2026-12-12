@@ -12,9 +12,9 @@ import (
 // sees which pass holds it. It migrates nothing: an operator pass that holds one connection - the
 // store census (graphcensus) - works on the schema the deployment's own server migrated.
 func Connect(ctx context.Context, databaseURL, applicationName string) (*pgx.Conn, error) {
-	config, err := pgx.ParseConfig(databaseURL)
+	config, err := ConnConfig(databaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("parse Postgres URL: %w", err)
+		return nil, err
 	}
 	config.RuntimeParams["application_name"] = applicationName
 	conn, err := pgx.ConnectConfig(ctx, config)

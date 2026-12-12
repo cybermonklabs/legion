@@ -172,6 +172,26 @@ var graphLaterMigrationRows = []graphMigrationExpectation{
 		Required: []string{"delivery_run_jobs"},
 		Target:   "delivery_run_jobs",
 	},
+	// The non-transactional marker, then create index concurrently … on graph_tuples: that table
+	// is the build's target, and no first lock is taken, as in the row of
+	// 20261210232943_check_results_id_text.up.sql.
+	{
+		Name:     "20261212100001_graph_tuples_workflow_inbound_index.up.sql",
+		Mode:     "nontransactional",
+		Allowed:  []string{"graph_tuples"},
+		Required: []string{"graph_tuples"},
+		Target:   "graph_tuples",
+	},
+	// create statistics … from graph_tuples, which takes SHARE UPDATE EXCLUSIVE on that table and
+	// which pgmigrate.TouchedTables counts as a touch the first lock takes, then alter statistics
+	// … set statistics, which takes no table lock.
+	{
+		Name:     "20261212100002_graph_tuples_kinds_statistics.up.sql",
+		Mode:     "transactional",
+		Allowed:  []string{"graph_tuples"},
+		Required: []string{"graph_tuples"},
+		First:    []string{"graph_tuples"},
+	},
 }
 
 func graphMigrationExpectations() (map[string]graphMigrationExpectation, error) {

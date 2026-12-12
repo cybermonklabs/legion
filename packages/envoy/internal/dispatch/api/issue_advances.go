@@ -2,8 +2,9 @@
 // POST /api/v1/issues and PATCH /api/v1/issues/{key} write, and POST /api/v2/issues and PATCH
 // /api/v2/issues/{key} with them (createIssueFrom, answerIssueWrite), the refusals those answer,
 // and the revision rule a whole-set write passes. The rows belong to
-// internal/dispatch/prioritystore, the one place in the tree that writes `priority_tuples`;
-// nothing here writes a row itself.
+// internal/dispatch/prioritystore, the one place in the tree that writes a priority and its
+// `advances` tuples, which it writes into `graph_tuples` through the store's one writer; nothing
+// here writes a row itself.
 //
 // The field has two shapes under one name. A write carries a list of priority ids, which is the
 // issue's own relations and nothing else. A read answers a list of entries, each an id and
@@ -60,14 +61,14 @@ func ownAdvances(entries []model.IssueAdvance) []string {
 // A write that carries the whole set rather than one act carries the revision the read it is
 // answering returned, and a revision that is not the one the server holds is refused 409 naming
 // the one it has. The test is equality and not "below", because the revision is a seq of
-// `priority_tuples`, one `bigserial` the whole store draws from: a revision read off another
-// issue, or any number above the sequence this issue has reached, is no revision of this issue's
-// own set and would otherwise pass and overwrite a whole set written in between. It is the rule
-// expected_sequence states on the same handler (ISSUE_CHANGED, issue_patch.go), spelled for this
-// field. A writer that sends no revision writes no whole set: it may still assert or retract one
-// relation at a time, which needs none. So a write with no revision that would change two or
-// more relations is refused 409 too, naming the revision the server holds and saying that a
-// whole-set write carries it.
+// `graph_tuples`, one `bigserial` every writer of the store draws from: a revision read off
+// another issue, or any number above the sequence this issue has reached, is no revision of this
+// issue's own set and would otherwise pass and overwrite a whole set written in between. It is
+// the rule expected_sequence states on the same handler (ISSUE_CHANGED, issue_patch.go), spelled
+// for this field. A writer that sends no revision writes no whole set: it may still assert or
+// retract one relation at a time, which needs none. So a write with no revision that would change
+// two or more relations is refused 409 too, naming the revision the server holds and saying that
+// a whole-set write carries it.
 //
 // A create carries no revision and is never refused here: the issue holds no relation yet, so
 // there is no read to be answering.
@@ -101,8 +102,11 @@ func refuseAdvancesRevision(held []string, revision int64, carried *int64, ids [
 
 // writeIssueAdvances states every relation ids names that the issue does not hold and retracts
 // every one it holds that ids does not, in the caller's transaction, which is the transaction
-// the issue's own row lock is held in. Nothing is updated and nothing is deleted: a relation
-// that ends is a second tuple that does not assert it (prioritystore.Retract).
+// the issue's own row lock is held in. Each tuple goes into `graph_tuples` through the store's one
+// writer (prioritystore.Advance and Retract, through graphstore.Write), and the issue's row lock
+// orders two writes of one issue's set, so its tuples commit in the order of their seq. Nothing is
+// updated and nothing is deleted: a relation that ends is a second tuple that does not assert it
+// (prioritystore.Retract).
 //
 // A relation the write keeps states nothing, so the liveness of its priority is not asked
 // again. held is the issue's own relations as its read answers them (ownAdvances), and that read

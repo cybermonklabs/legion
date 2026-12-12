@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -210,8 +209,8 @@ func seedNewestEventCorpus(t *testing.T) newestEventCorpus {
 	})
 	copySeededRows(t, database, "issues", seededIssueColumns, issues)
 	copySeededRows(t, database, "events", seededEventColumns, eventRows)
-	copySeededRows(t, database, "priority_nodes", seededNodeColumns, nodes)
-	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
+	copySeededRows(t, database, "graph_nodes", seededNodeColumns, nodes)
+	copySeededRows(t, database, "graph_tuples", seededTupleColumns, tuples)
 	return corpus
 }
 
@@ -510,7 +509,7 @@ var newestEventStates = []struct {
 			where key = (
 				select i.key from issues i
 				where i.project_key = '`+newestEventProject+`' and i.last_seq > 0
-					and i.key in (select t.from_id from priority_tuples t)
+					and i.key in (select t.from_id from graph_tuples t where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority')
 				order by i.key collate "C" limit 1
 			)`); err != nil {
 			t.Fatalf("set one member issue's newest-event pair a seq behind its last_seq: %v", err)
@@ -820,7 +819,7 @@ func requireEveryScanKeyed(t testing.TB, plan json.RawMessage, subject string) {
 // after another, since the second counts the backends of the test's database that wait on a lock.
 func TestPriorityNewestEventIsEarlierOnlyInsideItsBound(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := openMovedTestStore(t)
 	broker := events.NewBroker()
 	at := time.Now().UTC().Add(-time.Hour)
 	const project = "OVER"
@@ -850,8 +849,8 @@ func TestPriorityNewestEventIsEarlierOnlyInsideItsBound(t *testing.T) {
 			"alice", fmt.Sprintf("o%02d", index), at))
 		tuples = append(tuples, seededAdvancesTuple(seedKeys[index], id, at))
 	}
-	copySeededRows(t, database, "priority_nodes", seededNodeColumns, nodes)
-	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
+	copySeededRows(t, database, "graph_nodes", seededNodeColumns, nodes)
+	copySeededRows(t, database, "graph_tuples", seededTupleColumns, tuples)
 
 	t.Run("A begins, B appends and commits, then A appends", func(t *testing.T) {
 		a := beginOverlapWrite(t, database)

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // resolvedRow is one issue's row of issue_resolved, a null read as the empty string.
@@ -76,7 +75,7 @@ func execResolved(t *testing.T, database *store.Store, what, sql string, argumen
 func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := storetest.Open(t)
+	database := openMovedProjectionStore(t)
 	seedPriorityProject(t, database, "RES")
 	seedPriorityProject(t, database, "RESX")
 
@@ -246,7 +245,7 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 func TestTheCensusNamesAnIssueResolvedRowThatDiffersFromTheWalk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := storetest.Open(t)
+	database := openMovedProjectionStore(t)
 	seedPriorityProject(t, database, "RCEN")
 	root := insertPriorityIssue(t, database, "RCEN", 1, nil)
 	child := insertPriorityIssue(t, database, "RCEN", 2, &root)
@@ -303,7 +302,7 @@ func TestTheCensusNamesAnIssueResolvedRowThatDiffersFromTheWalk(t *testing.T) {
 // refuses at once.
 func TestConcurrentWritesLeaveIssueResolvedEqualToTheWalk(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := openMovedProjectionStore(t)
 	seedPriorityProject(t, database, "RCON")
 	raceMoveAgainstAncestorWrite(t, database, "RCON",
 		[]racedWrite{{"ancestor", func(ctx context.Context, tx pgx.Tx, round racedRound) error {
@@ -402,4 +401,6 @@ func TestIssueResolvedFillBackfillsPreMigrationRowsWhileWritesContinue(t *testin
 	if report.TableCount < 1225 {
 		t.Fatalf("issue_resolved holds %d rows after the fill, want one for each of the 1,225 issues", report.TableCount)
 	}
+	moveProjectionStores(t, database)
+	requireIssueResolvedEqual(t, database, "after the filled stores move at boot")
 }

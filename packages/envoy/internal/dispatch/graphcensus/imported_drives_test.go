@@ -73,6 +73,13 @@ type writersRig struct {
 
 func newWritersRig(t *testing.T) *writersRig {
 	t.Helper()
+	return newWritersRigOn(t, storetest.Open(t))
+}
+
+// newWritersRigOn lets atomicity tests trace and instrument the database before the real server
+// and document service are constructed.
+func newWritersRigOn(t *testing.T, database *store.Store) *writersRig {
+	t.Helper()
 	ctx := context.Background()
 	rig := &writersRig{arrived: make(chan struct{}, 1)}
 	clock := clocktest.Held()
@@ -136,7 +143,7 @@ func newWritersRig(t *testing.T) *writersRig {
 	}))
 	t.Cleanup(listener.Close)
 
-	rig.database = storetest.Open(t)
+	rig.database = database
 	people := store.NewPgPeopleStore(rig.database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	if err := people.Record(ctx, "alice"); err != nil {
 		t.Fatalf("record alice: %v", err)

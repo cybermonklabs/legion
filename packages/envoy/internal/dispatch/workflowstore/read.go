@@ -54,7 +54,7 @@ type IssueRuns struct {
 // IssuesSteps answers, by issue, every run of every step of each issue of keys, in the order the
 // runs happened (compareRuns), and the count of the tuples of the issue's runs. An issue Legion
 // never ran answers none. It reads the `part_of` tuples into those issues through
-// workflow_tuples_inbound, whose predicate the literal to_kind implies, and joins each to its node
+// graph_tuples_as_of_in, whose predicate the literal to_kind implies, and joins each to its node
 // row, so it costs their own runs and nothing else. The metrics' fallback timeline reads it for
 // the runs of the steps of the roles a deployment defines, and the Legion facts consumer keeps the
 // count (legionfacts' run_tuples).
@@ -75,8 +75,8 @@ func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool
 	}
 	rows, err := q.Query(ctx, `
 		select t.to_id, n.id, n.attributes, `+count+`
-		from workflow_tuples t
-		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		from graph_tuples t
+		join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
 		where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
 			and t.from_kind = '`+KindStep+`' and t.asserted
 	`, keys)
@@ -116,8 +116,8 @@ func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool
 func NewestPlan(ctx context.Context, q store.Queryer, issue string) (*Plan, error) {
 	rows, err := q.Query(ctx, `
 		select n.id, n.attributes, n.made_at
-		from workflow_tuples t
-		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		from graph_tuples t
+		join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
 		where t.to_kind = '`+KindIssue+`' and t.to_id = $1 and t.kind = '`+RelationPartOf+`'
 			and t.from_kind = '`+KindPlan+`' and t.asserted
 	`, issue)
@@ -174,7 +174,7 @@ func compareRuns(left, right Step) int {
 // in its canonical spelling, as PutPlan stores it. It reads the one node row by its key.
 func PlanOfIssue(ctx context.Context, q store.Queryer, issue, id string) (Plan, bool, error) {
 	rows, err := q.Query(ctx, `
-		select attributes from workflow_nodes where kind = '`+KindPlan+`' and id = $1
+		select attributes from graph_nodes where kind = '`+KindPlan+`' and id = $1
 	`, id)
 	if err != nil {
 		return Plan{}, false, fmt.Errorf("read plan %s of %s: %w", id, issue, err)
@@ -196,7 +196,7 @@ func PlanOfIssue(ctx context.Context, q store.Queryer, issue, id string) (Plan, 
 	return plan, true, nil
 }
 
-// IssueRunsRevision answers the revision of one issue's runs: the count of the workflow_tuples rows
+// IssueRunsRevision answers the revision of one issue's runs: the count of the graph_tuples rows
 // of every run a `part_of` tuple ties to the issue, 0 for an issue Legion never ran. Nothing updates
 // a tuple and nothing deletes one, and every write that moves a run appends one or more (putNode),
 // so the count rises with each commit of such a write and never falls. The live view of the issue's
@@ -238,16 +238,14 @@ func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string) (int6
 // keeps and bounds the issues itself, so it answers the rows of the issues it lists and no others:
 // the project's finished issues, those of them with a plan node or a run whose rating is not 0 when
 // PlannedOrRated asks (stepFrom's reading of a rating), the newest Limit of those, each left-joined
-// through the `part_of` tuples into it (workflow_tuples_inbound, whose predicate the literal
-// to_kind implies) to the node rows of its runs and plans. Its one row of counts stands alone when
-// it lists no issue.
+// to the graph node rows by their project_key, kind and issue attribute. Its one row of counts
+// stands alone when it lists no issue, and an issue Legion never ran remains in the answer.
 func ProjectPlans(ctx context.Context, q store.Queryer, project string, window Window, filter PlansFilter) (PlansRead, error) {
 	// A null limit, which a Limit of 0 sends, keeps every issue.
 	var limit *int
 	if filter.Limit > 0 {
 		limit = &filter.Limit
 	}
-	partOf := `t.to_kind = '` + KindIssue + `' and t.kind = '` + RelationPartOf + `' and t.asserted`
 	rows, err := q.Query(ctx, `
 		with finished as (
 			select i.key, i.title, i.closed_at
@@ -260,10 +258,10 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			from finished f
 			where not $4::boolean or exists (
 				select 1
-				from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-				where `+partOf+` and t.to_id = f.key
-					and (t.from_kind = '`+KindPlan+`'
-						or (t.from_kind = '`+KindStep+`' and (n.attributes->>'`+AttributeRating+`')::int <> 0))
+				from graph_nodes n
+				where n.project_key = $1 and n.attributes->>'`+AttributeIssue+`' = f.key
+					and (n.kind = '`+KindPlan+`'
+						or (n.kind = '`+KindStep+`' and (n.attributes->>'`+AttributeRating+`')::int <> 0))
 			)
 		), listed as (
 			select k.key, k.title, k.closed_at
@@ -275,8 +273,8 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			l.key, l.title, l.closed_at, n.kind, n.id, n.attributes, n.made_at
 		from (values (1)) as answer (one)
 		left join (listed l
-			left join (workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id)
-				on `+partOf+` and t.to_id = l.key and t.from_kind in ('`+KindStep+`', '`+KindPlan+`'))
+			left join graph_nodes n on n.project_key = $1 and n.kind in ('`+KindStep+`', '`+KindPlan+`')
+				and n.attributes->>'`+AttributeIssue+`' = l.key)
 			on true
 		order by l.closed_at desc, l.key
 	`, project, store.MicrosecondCeiling(window.Since), store.MicrosecondCeiling(window.Until), filter.PlannedOrRated, limit)
@@ -419,27 +417,27 @@ type IssuePlans struct {
 //
 // It is one statement of two arms, so the count sees the snapshot the versions are read in: a
 // plan write that commits while the statement runs is in both or in neither. The first answers
-// each `part_of` tuple of a plan node into an issue of keys (workflow_tuples_inbound, whose
+// each `part_of` tuple of a plan node into an issue of keys (graph_tuples_as_of_in, whose
 // predicate the literal to_kind implies) with its node's row and each of the node's `tasks` and
-// `version` value tuples (workflow_tuples_values, keyed by the node and the two literal kinds), or
+// `version` value tuples (graph_tuples_as_of_out, keyed by the node and the two literal kinds), or
 // one row with no tuple for a node that holds neither, each tuple's value cast to what it holds;
 // the second answers PlanTuplesOf of each key once. Go pairs a `tasks` tuple with the `version`
 // tuples of its moment (pairedVersions): a join of the two in the statement read a node's
 // `version` tuples once for each of its `tasks` tuples, and a join of them through common table
 // expressions made the planner scan an expression again for each row.
 //
-// Its bound, in rows read: of workflow_tuples, the `part_of` tuples of the issues' plan nodes
+// Its bound, in rows read: of graph_tuples, the `part_of` tuples of the issues' plan nodes
 // (one for each node answered), each answered node's `tasks` and `version` tuples once, and for
-// each key one probe of workflow_tuples_inbound with that issue's `part_of` tuples and every tuple
-// of its plan nodes once; of workflow_nodes, one row for each node answered, by its key.
+// each key one probe of graph_tuples_as_of_in with that issue's `part_of` tuples and every tuple
+// of its plan nodes once; of graph_nodes, one row for each node answered, by its key.
 func IssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[string]IssuePlans, error) {
 	rows, err := q.Query(ctx, `
 		select t.seq, t.to_id, n.id, n.attributes, n.made_at,
 			case when v.kind = '`+AttributeTasks+`' then v.to_id::jsonb end,
 			case when v.kind = '`+AttributeVersion+`' then v.to_id::bigint end,
 			v.at, null::bigint
-		from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-		left join workflow_tuples v on v.from_kind = n.kind and v.from_id = n.id
+		from graph_tuples t join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		left join graph_tuples v on v.from_kind = n.kind and v.from_id = n.id
 			and v.kind in ('`+AttributeTasks+`', '`+AttributeVersion+`') and v.to_kind = '`+KindValue+`' and v.asserted
 		where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
 			and t.from_kind = '`+KindPlan+`' and t.asserted
@@ -590,24 +588,17 @@ func RunTuplesOf(issue string) string {
 // issueTuplesOf is the SQL term that counts the tuples of the nodes of kind nodeKind of one issue,
 // the issue whose key the SQL expression issue gives: every value tuple and every relation of each
 // node of that kind that an asserted `part_of` tuple ties to that issue (nodeTuples). It reads the
-// `part_of` tuples into the issue through workflow_tuples_inbound, whose predicate the literal
+// `part_of` tuples into the issue through graph_tuples_as_of_in, whose predicate the literal
 // to_kind implies, so it costs the issue's own nodes' tuples and nothing else.
 func issueTuplesOf(nodeKind, issue string) string {
 	return `(select count(*)
-		from workflow_tuples part, lateral (` + nodeTuples("part.from_kind", "part.from_id") + `) tuples
+		from graph_tuples part, lateral (` + nodeTuples("part.from_kind", "part.from_id") + `) tuples
 		where part.to_kind = '` + KindIssue + `' and part.to_id = ` + issue + ` and part.kind = '` + RelationPartOf + `'
 			and part.from_kind = '` + nodeKind + `' and part.asserted)`
 }
 
-// nodeTuples is the SQL query of one row for each tuple of one node, the node whose kind and id
-// the SQL expressions kind and id give: its value tuples through workflow_tuples_values and its
-// relations through workflow_tuples_current, the two partial indexes that key a node's tuples by
-// the node, the literal to_kind of each half implying its index's predicate. A query that named no
-// to_kind would imply neither predicate and read the whole table.
+// nodeTuples reads one node's tuples through graph_tuples_as_of_out, whose leading columns are
+// its kind and id and whose index has no partial predicate to prove.
 func nodeTuples(kind, id string) string {
-	return `select 1 from workflow_tuples v
-			where v.from_kind = ` + kind + ` and v.from_id = ` + id + ` and v.to_kind = '` + KindValue + `'
-			union all
-			select 1 from workflow_tuples r
-			where r.from_kind = ` + kind + ` and r.from_id = ` + id + ` and r.to_kind <> '` + KindValue + `'`
+	return `select 1 from graph_tuples t where t.from_kind = ` + kind + ` and t.from_id = ` + id
 }

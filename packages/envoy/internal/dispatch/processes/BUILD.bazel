@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "operating_limits.go",
         "processes.go",
+        "stores_moved.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/processes",
     visibility = ["//packages/envoy:__subpackages__"],

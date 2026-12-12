@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Dispatch stores priorities, workflow step runs and workflow plans in the graph store, through
+  its one writer. At boot, after migrations and before listening, it copies the previous stores
+  in committed batches of at most 200 tuples, resumes a stopped copy from its sequence records,
+  and compares the old tables with the graph store under the swap's locks before dropping any
+  table. A mismatch rolls the swap back and fails the boot. During a rolling deployment the old
+  processes keep serving while this process starts.
+
+  The previous release reads and writes through four compatibility views, with two triggers that
+  complete its workflow writes. A later boot retires those objects only when the rollback build
+  announces stores_moved, or when the boot created the database from empty. The move preserves
+  current priority-membership projections and historical reads, makes pre-move advances revisions
+  stale, and analyzes the graph's kind statistics before serving reads.
+time: 2026-12-11T00:06:15Z
+custom:
+    Issue: storesmove

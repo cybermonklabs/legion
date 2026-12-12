@@ -22,7 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	storestartup "github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/storesmove"
 )
 
 // openServerStore opens the server's database (store.Open), applying any test-only pool options
@@ -58,10 +60,25 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: open database", "error", err)
 		os.Exit(1)
 	}
+	// The driver measures migrations and the move from these lines, not from the process's
+	// first log line.
+	migrationsBegan := time.Now()
+	slog.Info("dispatch: the boot's migrations begin")
 	if err := database.Migrate(ctx); err != nil {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 		os.Exit(1)
 	}
+	slog.Info("dispatch: the boot's migrations ended", "took", time.Since(migrationsBegan).String())
+
+	// The move runs after its migrations and before this process listens. A failed move leaves
+	// the old tables in place and stops this boot; its committed copy batches resume next boot.
+	if _, err := storesmove.Move(ctx, boot.DatabaseURL, boot.StoresMove); err != nil {
+		slog.Error("dispatch: move the priority store and the workflow store into the graph store", "error", err)
+		os.Exit(1)
+	}
+	// Retire only after the move has installed the compatibility views, and only under the
+	// retirement's rollback-build and live-writer guards.
+	storestartup.Retire(ctx, database.Pool, buildCommit, database.CreatedFromEmpty, slog.Default(), storestartup.Retirements)
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
 	// The indexes a search of the present reads on search_items are built here, after the
 	// migrations, where the table is small, and otherwise by a background task once the process

@@ -16,7 +16,7 @@ import (
 )
 
 // PriorityMemberDifference is one disagreement between priority_members and the recursive walk
-// over priority_tuples and issues: a pair one side holds and the other does not hold with the same
+// over graph_tuples and issues: a pair one side holds and the other does not hold with the same
 // own and inherited, with the values of the side that holds it. A pair both sides hold with other
 // values is one difference in each direction, so the report shows both sides' values.
 type PriorityMemberDifference struct {
@@ -80,7 +80,7 @@ type PriorityMemberFieldsDifference struct {
 }
 
 // PriorityMembersReport is the census of priority_members against the recursive walk over its two
-// sources (`priority_tuples` and `issues.parent_key`), and of the fields each row stores against
+// sources (`graph_tuples` and `issues.parent_key`), and of the fields each row stores against
 // its issue's, taken in one read-only repeatable-read transaction so both sides read one snapshot:
 // the walk's census of the pairs (tableWalkReport) and the rows whose stored fields are not their
 // issue's.
@@ -118,7 +118,7 @@ func (r *PriorityMembersReport) Write(w io.Writer) {
 }
 
 // priorityMembersCensus is the census of priority_members against the authoritative `advances`
-// membership, which its walk computes from priority_tuples and issues.parent_key with the
+// membership, which its walk computes from graph_tuples and issues.parent_key with the
 // priorities read's own downward walk (prioritystore.AdvancesMemberWalk, which
 // api/priority_queries.go's priorityMemberTerms splice), over live and gone priorities alike and
 // restricted to existing issues, bounded by refs.IssueDepthCap (32). No field of a pair is null,
@@ -162,7 +162,7 @@ const priorityMemberFieldsDifferingQuery = `
 	where (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq, m.rank, m.created_at)
 	      is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq, i.last_event_at, i.last_event_at_seq, i.rank, i.created_at)`
 
-// CensusPriorityMembers compares priority_members against the recursive walk over priority_tuples
+// CensusPriorityMembers compares priority_members against the recursive walk over graph_tuples
 // and issues on database (priorityMembersCensus), and the fields each of its rows stores against
 // its issue's, in one repeatable-read read-only transaction. Zero differences means the projection
 // equals its sources, counted and digested.

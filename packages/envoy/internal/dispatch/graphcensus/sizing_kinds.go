@@ -27,6 +27,13 @@ const (
 	movedWithBlocks = "blocks-child"
 )
 
+// The root's store move adds the workflow volume measured at the production API on 2026-11-23:
+// 2,195 runs over 6.6 days, about 333 runs and 6,240 tuples a day.
+const (
+	movedByTheRoot        = "the-root"
+	movedStoresTuplesADay = 6240
+)
+
 // StoreKind is one term of the projection: one kind of write the five children of
 // the parent change move, the child that moves it, how many nodes and how many tuples one such
 // write appends, and how many such writes the database's own history holds inside the window.
@@ -539,6 +546,10 @@ func storeKinds() []StoreKind {
 			" production writes no risk before this release: its node, its visibility, state and project, its" +
 			" part_of its lens, its heading, early_warning and prevention values, its authored_by, at most two aliases" +
 			" of its author, and one prevented_by",
+	}, {
+		Name: "moved_stores", MovedBy: movedByTheRoot, Tuples: 1, Assumed: movedStoresTuplesADay * sizingWindowDays,
+		Driver: "assumed at 6,240 tuples a day, the measured workflow growth: priority, run and plan values," +
+			" each run's and plan's part_of, a run's reports and an issue's advances",
 	}}
 }
 

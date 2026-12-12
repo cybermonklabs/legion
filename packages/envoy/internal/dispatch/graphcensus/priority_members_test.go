@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/storesmove"
+	"github.com/sjawhar/envoy/internal/dispatch/storesmove/storesmovetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -60,6 +62,65 @@ var (
 	requirePriorityMembersEqual = requireCensusEqual("priority_members", CensusPriorityMembers)
 	requireIssueResolvedEqual   = requireCensusEqual("issue_resolved", CensusIssueResolved)
 )
+
+// movedProjectionTemplate includes the boot swap, which installs the graph-backed recompute
+// and its triggers. Migration-stage fixtures keep openBefore and the legacy writers below.
+var movedProjectionTemplate = storetest.Filled{
+	Key: "graphcensus projections after stores move",
+	Fill: func(ctx context.Context, database *store.Store) error {
+		_, err := storesmove.Move(ctx, database.Pool.Config().ConnString(), storesmove.Options{})
+		return err
+	},
+}
+
+func openMovedProjectionStore(t testing.TB) *store.Store {
+	t.Helper()
+	return storetest.OpenFilled(t, movedProjectionTemplate)
+}
+
+func moveProjectionStores(t *testing.T, database *store.Store) {
+	t.Helper()
+	result, err := storesmove.Move(context.Background(), database.Pool.Config().ConnString(), storesmove.Options{})
+	if err != nil {
+		t.Fatalf("move the projection fixture's stores: %v", err)
+	}
+	if !result.Moved {
+		t.Fatal("the projection fixture's stores were already moved")
+	}
+}
+
+func createLegacyPriorityNode(t *testing.T, database *store.Store, id string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		storesmovetest.CreatePriority(t, tx, id, map[string]string{
+			"title": "Priority " + id, "rank": "a0",
+		}, priorityMembersActor, time.Now().UTC())
+		return nil
+	}); err != nil {
+		t.Fatalf("create pre-move priority %s: %v", id, err)
+	}
+}
+
+// advanceLegacyPriority is the old writer's one append. It returns errors because fill-race
+// callbacks run on a goroutine and must hand failures back rather than call Fatal there.
+func advanceLegacyPriority(ctx context.Context, executor execer, issueKey, priorityID string, asserted bool) error {
+	_, err := executor.Exec(ctx, `
+		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('issue', $1, 'advances', 'priority', $2, $3, $4::jsonb, 0, $5)`,
+		issueKey, priorityID, time.Now().UTC(), priorityMembersActor, asserted)
+	return err
+}
+
+func writeLegacyAdvance(t *testing.T, database *store.Store, issueKey, priorityID string, asserted bool) {
+	t.Helper()
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		return advanceLegacyPriority(ctx, tx, issueKey, priorityID, asserted)
+	}); err != nil {
+		t.Fatalf("pre-move advance(%t) %s -> %s: %v", asserted, issueKey, priorityID, err)
+	}
+}
 
 func seedPriorityProject(t *testing.T, database *store.Store, project string) {
 	t.Helper()
@@ -172,7 +233,7 @@ func readMemberRow(t *testing.T, database *store.Store, priorityID, issueKey str
 func TestPriorityMembersEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := storetest.Open(t)
+	database := openMovedProjectionStore(t)
 	seedPriorityProject(t, database, "MEM")
 
 	createPriorityNode(t, database, "prio-alpha")
@@ -363,11 +424,13 @@ func TestPriorityMembersEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 		if _, err := corpusDB.FillPriorityMembers(ctx); err != nil {
 			t.Fatalf("fill production counts corpus: %v", err)
 		}
-		report := requirePriorityMembersEqual(t, corpusDB, "production counts corpus after fill")
+		report := requireLegacyPriorityMembersEqual(t, corpusDB, "production counts corpus after fill")
 		t.Logf("production corpus census: table=%d walk=%d md5=%s", report.TableCount, report.WalkCount, report.TableDigest)
 		if report.TableCount < 10000 {
 			t.Fatalf("corpus produced only %d membership pairs, want production-scale (>10,000)", report.TableCount)
 		}
+		moveProjectionStores(t, corpusDB)
+		requirePriorityMembersEqual(t, corpusDB, "production counts corpus after the boot move")
 		// Apply live trigger mutations on top of the production-scale corpus and re-verify.
 		writeAdvance(t, corpusDB, "PROD-1", "p-01", false)
 		reparentIssue(t, corpusDB, "PROD-500", nil)
@@ -422,7 +485,7 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 	// PROD-1, the rest on PROD-2979..3876, each the root of a tree of 10 issues. p-01 takes 65 of
 	// them, PROD-1 and 64 others, so it holds 2,977 + 640 = 3,617 issues.
 	for i := 1; i <= 14; i++ {
-		createPriorityNode(t, database, fmt.Sprintf("p-%02d", i))
+		createLegacyPriorityNode(t, database, fmt.Sprintf("p-%02d", i))
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
@@ -523,7 +586,7 @@ func openBefore(t *testing.T, first int, label string) *store.Store {
 // while Tx D waited with the pair before Tx D's append, and the census names them.
 func TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := openMovedProjectionStore(t)
 	seedPriorityProject(t, database, "CONC")
 	// fieldsMoved is how many issues of each subtree Tx C writes the fields of, Tx D appends to
 	// the next as many, and Tx E moves and appends to the as many after those.
@@ -743,9 +806,9 @@ func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *test
 	database := openBefore(t, firstPriorityMembersMigration, "openBeforePriorityMembers")
 
 	seedPriorityProject(t, database, "FILL")
-	createPriorityNode(t, database, "fill-p1")
-	createPriorityNode(t, database, "fill-p2")
-	createPriorityNode(t, database, "fill-p3")
+	createLegacyPriorityNode(t, database, "fill-p1")
+	createLegacyPriorityNode(t, database, "fill-p2")
+	createLegacyPriorityNode(t, database, "fill-p3")
 
 	// Seed 1,200 pre-migration issues across multiple batches (> 2 * PriorityMembersBatch) in
 	// trees of depth 4, plus pre-migration advances tuples.
@@ -787,11 +850,11 @@ func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *test
 		issueA := fmt.Sprintf("FILL-%04d", 10+i)
 		issueB := fmt.Sprintf("FILL-%04d", 700+i)
 		parent := fmt.Sprintf("FILL-%04d", 1+(i%10))
-		if err := prioritystore.Advance(ctx, tx, issueA, "fill-p3", priorityMembersActor, time.Now().UTC()); err != nil {
+		if err := advanceLegacyPriority(ctx, tx, issueA, "fill-p3", true); err != nil {
 			return fmt.Errorf("live assert %d: %w", i, err)
 		}
 		if i%3 == 0 {
-			if err := prioritystore.Retract(ctx, tx, fmt.Sprintf("FILL-%04d", 2+i), "fill-p1", priorityMembersActor, time.Now().UTC()); err != nil {
+			if err := advanceLegacyPriority(ctx, tx, fmt.Sprintf("FILL-%04d", 2+i), "fill-p1", false); err != nil {
 				return fmt.Errorf("live retract %d: %w", i, err)
 			}
 		}
@@ -808,11 +871,13 @@ func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *test
 		return nil
 	})
 
-	report := requirePriorityMembersEqual(t, database, "after fill with concurrent live writes")
+	report := requireLegacyPriorityMembersEqual(t, database, "after fill with concurrent live writes")
 	t.Logf("fill census: table=%d walk=%d md5=%s", report.TableCount, report.WalkCount, report.TableDigest)
 	if report.TableCount == 0 {
 		t.Fatal("expected non-empty priority_members after fill")
 	}
+	moveProjectionStores(t, database)
+	requirePriorityMembersEqual(t, database, "after the filled stores move at boot")
 }
 
 // fillRace is a projection's boot fill as fillWhileWritesContinue drives it: its name, the fill, the
@@ -967,3 +1032,71 @@ func startFillUntilWaiting(t *testing.T, fill func(context.Context) (int64, erro
 	})
 	return fillResult, returned, returnedErr
 }
+
+// legacyPriorityMembersCensus reads the pre-move source explicitly. Its relation and descent
+// are the prioritystore reads of main at b7563a8277b6f7c0f422231635dc920d5f053ce0, whose
+// migrations the historical fill tests exercise. It must not follow current prioritystore
+// helpers onto the graph before those tests run the boot swap.
+var legacyPriorityMembersCensus = tableWalkCensus{
+	table: "priority_members",
+	terms: `member_children as materialized (
+	select parent_key, key from issues where parent_key is not null
+),
+members_seed as (
+	select newest.from_id as key, newest.to_id as priority
+	from (
+		select distinct on (t.from_id, t.to_id) t.from_id, t.to_id, t.asserted
+		from priority_tuples t
+		where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
+		order by t.from_id, t.to_id, t.seq desc
+	) newest
+	join issues i on i.key = newest.from_id
+	where newest.asserted
+),
+members_spread as (
+	select s.key, s.priority, 0 as depth from members_seed s
+	union all
+	select c.key, m.priority, m.depth + 1
+	from members_spread m join member_children c on c.parent_key = m.key
+	where m.depth < 32
+)`,
+	walk: `select priority as priority_id,
+	       key as issue_key,
+	       bool_or(depth = 0) as own,
+	       bool_or(depth > 0) as inherited
+	from members_spread
+	group by priority, key`,
+	keys:   []string{"priority_id", "issue_key"},
+	values: []string{"own", "inherited"},
+	digest: `priority_id, issue_key, own::text, inherited::text`,
+	sample: `priority_id, issue_key, own, inherited`,
+}
+
+// censusLegacyPriorityMembers keeps the production census's transaction, counts, digests,
+// samples and stored-field comparison, but takes its pairs from the historical source above.
+func censusLegacyPriorityMembers(ctx context.Context, database *store.Store) (*PriorityMembersReport, error) {
+	tx, err := beginCensus(ctx, database, legacyPriorityMembersCensus.table)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	walk, err := censusTableWalkIn[PriorityMemberDifference](ctx, tx, legacyPriorityMembersCensus)
+	if err != nil {
+		return nil, err
+	}
+	report := &PriorityMembersReport{tableWalkReport: *walk}
+	if err := tx.QueryRow(ctx, `select count(*) from (`+priorityMemberFieldsDifferingQuery+`
+		) fields_differing`).Scan(&report.FieldsDiffering); err != nil {
+		return nil, fmt.Errorf("read pre-move priority_members fields_differing: %w", err)
+	}
+	if report.FieldsDiffering > 0 {
+		diffs, err := readPriorityMemberFieldsDiffs(ctx, tx)
+		if err != nil {
+			return nil, fmt.Errorf("read pre-move priority_members field samples: %w", err)
+		}
+		report.ReportedFieldsDiffering = diffs
+	}
+	return report, nil
+}
+
+var requireLegacyPriorityMembersEqual = requireCensusEqual("priority_members before the boot move", censusLegacyPriorityMembers)

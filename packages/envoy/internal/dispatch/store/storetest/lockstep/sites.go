@@ -27,6 +27,12 @@ func StoreWriteCallSites() map[string]string { return maps.Clone(storeWriteCallS
 // one c-lock-order's run drives no test of, so each fails graphstore's
 // TestEveryStoreWriteCallSiteIsListed until it is put right.
 var storeWriteCallSites = map[string]string{
+	// The moved stores lock their node rows before the graph writer appends their tuples. A copy
+	// batch holds no owner row and writes projections before tuples, under the swap's locks when
+	// it runs as part of the swap. Each uses the graph writer's already-proved lock order.
+	"prioritystore/write.go#Write":   "graphstore#TestEveryStoreWriteTakesOneLockOrder",
+	"workflowstore/write.go#putNode": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
+	"storesmove/copy.go#writeBatch":  "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	// The follow of an ask, which records the following session's node in the caller's
 	// transaction or write phase, and each site that moves that node onto the event it appends
 	// after the follow, and appends the node's base attributes under it, through QueueCaused:

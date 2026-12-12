@@ -175,7 +175,7 @@ func prioritiesReadStatements(sent []speedStatement) []prioritiesReadStatement {
 			name = "the full statement"
 		case statement.sql == prioritySummaryQuery:
 			name = "the summary statement"
-		case place == 0 && strings.Contains(statement.sql, "from priority_nodes"):
+		case place == 0 && strings.Contains(statement.sql, "from graph_nodes"):
 			name = "the live priorities"
 		}
 		named = append(named, prioritiesReadStatement{name: name, speedStatement: statement})

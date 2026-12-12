@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "storesmove",
+    srcs = [
+        "census.go",
+        "copy.go",
+        "storesmove.go",
+        "swap.go",
+    ],
+    embedsrcs = ["priority_members.sql"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/storesmove",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/prioritystore",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/pgmigrate",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "storesmove_test",
+    srcs = ["storesmove_test.go"],
+    embed = [":storesmove"],
+    deps = [
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/storesmove/storesmovetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
