@@ -362,9 +362,10 @@ func ownerFaults(files map[string]*ast.File) (faults []string, counts map[string
 }
 
 // Each row sits in its owner's file, rows_<owner key in lower case>.go, with that key as its
-// Owner, and every row of the table, and each fixed declaration its owner keeps outside the table
-// until it supplies the store's capacity (MailboxFixedSettings, TransfersFixedSettings), is one
-// such literal. The control moves one row's owner, and the check names its file.
+// Owner, and every row of the table, each fixed declaration its owner keeps outside the table
+// until it supplies the store's capacity (MailboxFixedSettings, TransfersFixedSettings), and each
+// row the table does not hold until it refuses an unresolved row (rowsINFRA8632), is one such
+// literal. The control moves one row's owner, and the check names its file.
 func TestEachRowSitsInItsOwnersFile(t *testing.T) {
 	t.Parallel()
 	files := map[string]*ast.File{}
@@ -388,7 +389,8 @@ func TestEachRowSitsInItsOwnersFile(t *testing.T) {
 		t.Fatalf("rows outside their owners' files: %v", faults)
 	}
 	declared := map[string]int{}
-	for _, store := range append(topology.Declared(), topology.MailboxFixedSettings(), topology.TransfersFixedSettings()) {
+	outside := append([]topology.Store{topology.MailboxFixedSettings(), topology.TransfersFixedSettings()}, topology.RowsINFRA8632()...)
+	for _, store := range append(topology.Declared(), outside...) {
 		declared[store.Owner]++
 	}
 	if len(declared) != len(counts) {
