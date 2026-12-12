@@ -78,7 +78,6 @@ func RelayFrameHeader(subject string, seq uint64, streamID string, delivered uin
 	header.Set(RelayHeaderStreamSeq, strconv.FormatUint(seq, 10))
 	header.Set(RelayHeaderStreamID, streamID)
 	header.Set(RelayHeaderDelivered, strconv.FormatUint(delivered, 10))
-	header.Set(RelayHeaderStoredAt, storedAt.UTC().Format(time.RFC3339Nano))
 	if gap {
 		header.Set(RelayHeaderGap, "true")
 		if name := gapReason.Name(); name != "" {
