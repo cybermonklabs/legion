@@ -106,7 +106,6 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 2, RPC: time.Second, Probe: bootRigProbe, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
 		WakePace:       wakePaceOf(wakepace.New(testWakeRate, testWakeBurst, nil), clock),
 	}
 	r.pacer = r.sup.deps.WakePace.Pacer
@@ -118,7 +117,7 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 	if len(unfinished) != n {
 		t.Fatalf("the unfinished launches = %v, want all %d claims", unfinished, n)
 	}
-	r.s = &supervision{log: quietLogger(), supervisor: r.sup, refreshGate: supervise.NewRefreshGate(0)}
+	r.s = &supervision{log: quietLogger(), supervisor: r.sup}
 	return r
 }
 

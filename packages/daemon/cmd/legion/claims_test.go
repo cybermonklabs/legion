@@ -342,7 +342,6 @@ func newOperatorDaemon(t *testing.T) *operatorDaemon {
 			Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second, Stop: 10 * time.Second, LaunchBackoff: time.Millisecond,
 		},
 		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	// The server reads a record of its own: the operator's spawn reads the claim of the agent on the
 	// role's step (api's workerToken) before it reaches a claim machine.

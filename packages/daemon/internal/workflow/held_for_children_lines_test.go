@@ -518,7 +518,6 @@ func (h heldParent) operatorsRetries(t *testing.T, roles []claim.Role) []string 
 		Timeouts: supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second,
 			Stop: 10 * time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	claims := retriedClaims{store: st, machines: map[claim.Token]*supervise.Machine{}}
 	generation := h.issue(t).Generation

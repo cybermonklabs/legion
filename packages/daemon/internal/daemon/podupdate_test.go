@@ -328,7 +328,6 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 			enqueue: w.enqueueOutbox, recordedRepository: recordedRepositoryOf(w.recordedIssue), phaseHolds: w.phaseHolds},
 		runtime: swept, supervisor: sup,
 		applySweepFacts: w.applySweepFacts,
-		refreshGate:     supervise.NewRefreshGate(0),
 	}
 	// The runtime's launches read the update round over a pod they would keep through the
 	// supervision, bound once it exists and before any machine is restored, as the daemon's boot
@@ -357,7 +356,6 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// whatever the rest of the rule says.
 		PluginRelaunchable: true,
 		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(s.cfg, c) },
-		RefreshGate:        supervise.NewRefreshGate(0),
 		WakePace:           pace,
 		Paused:             opts.paused,
 		PauseStopped:       opts.pauseStopped,
@@ -2069,7 +2067,6 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	s := &supervision{
 		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: swept, supervisor: sup,
 		applySweepFacts: r.s.applySweepFacts,
-		refreshGate:     supervise.NewRefreshGate(0),
 	}
 	// The second daemon binds its own reading of the round over a pod to its runtime before it
 	// restores a machine, as the first did (newPodUpdateRigWith).

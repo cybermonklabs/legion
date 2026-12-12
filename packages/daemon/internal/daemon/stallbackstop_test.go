@@ -82,7 +82,6 @@ func newBackstopRig(t *testing.T) *backstopRig {
 			rig.rows[issue] = append(rig.rows[issue], payloads...)
 			return true, nil
 		}},
-		refreshGate: supervise.NewRefreshGate(0),
 	}
 	// The machines tell supervision what each stall backstop ended, as the daemon's own boot
 	// wires them (openSupervision): nothing else writes the owner's notice. The rig counts each

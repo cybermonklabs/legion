@@ -3,8 +3,8 @@ package supervise
 // The task a stale claim is owed waits for the process the refresh lane's relaunch starts
 // (sendPending's staleRefusesClaim, dispatch://INFRA-2712 R2). The window these tests drive is
 // the one a plugin wave leaves the whole fleet in: every live claim records the contract of the
-// daemon before this one, the gate lets the lane relaunch only K of them a minute, and until a
-// claim's own relaunch has run the daemon answers that claim's every `legion` route 409
+// daemon before this one, and until a claim's own relaunch has run the daemon answers that claim's
+// every `legion` route 409
 // (internal/api's staleClaim). A task sent into that window reaches an agent that can read it
 // and do nothing with it, and the turn it starts is what postpones the relaunch the claim is
 // waiting for (refreshPlugin's holdStaleRelaunch).
@@ -23,8 +23,8 @@ package supervise
 
 import "testing"
 
-// A stale claim with no wake parked over it yet — the gate has admitted it nothing, which at a
-// fleet's worth of claims is most of them for most of a wave — holds the task it is handed, and
+// A stale claim with no wake parked over it yet — no pass has posted it, or its relaunch was
+// refused and left to the next sweep — holds the task it is handed, and
 // is sent it once the process its relaunch starts has registered on this daemon's contract and
 // said it is ready. Nothing new carries it there: the ready of every launch sends the task the
 // claim was holding (finishReady, sendPending), which is where a task held back for a waiting
@@ -57,9 +57,9 @@ func TestAStaleClaimHoldsItsTaskUntilItsReplacementRegistersOnThisDaemonsContrac
 			p, next)
 	}
 
-	// The lane's credit comes, the relaunch waits its paced turn, and the turn replaces the
-	// process. The task is still the claim's own through all of it.
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep", Credit: h.m.deps.RefreshGate.Admit()})
+	// The lane's pass posts the claim, the relaunch waits its paced turn, and the turn replaces
+	// the process. The task is still the claim's own through all of it.
+	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 	h.advance(waiting.At.Sub(h.clock.Now()))
 

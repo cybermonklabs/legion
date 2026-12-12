@@ -59,7 +59,6 @@ func newPluginSupervisor(t *testing.T, contract int, relaunchable bool) (*superv
 		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:     contract,
 		PluginRelaunchable: relaunchable,
-		RefreshGate:        supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)
 	return sup, rt
@@ -320,8 +319,7 @@ func TestBootLeavesALaunchingClaimToItsRegistration(t *testing.T) {
 	if _, err := sup.restore(context.Background(), []supervise.Claim{c}); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
-	s := &supervision{log: quietLogger(), supervisor: sup, claims: []supervise.Claim{c}, plan: plan{pluginRelaunchable: true},
-		refreshGate: supervise.NewRefreshGate(0)}
+	s := &supervision{log: quietLogger(), supervisor: sup, claims: []supervise.Claim{c}, plan: plan{pluginRelaunchable: true}}
 
 	s.refreshStalePlugins(s.claims, "boot")
 
@@ -404,8 +402,7 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 		t.Fatalf("restore: %v", err)
 	}
 	logs := &syncBuffer{}
-	s := &supervision{log: jsonLogger(logs), supervisor: sup, claims: claims, plan: plan{pluginRelaunchable: true},
-		refreshGate: supervise.NewRefreshGate(0)}
+	s := &supervision{log: jsonLogger(logs), supervisor: sup, claims: claims, plan: plan{pluginRelaunchable: true}}
 
 	s.endPluginRounds(s.claims)
 	s.refreshStalePlugins(s.claims, "boot")
@@ -479,8 +476,7 @@ func TestBootSuspendsAStaleClaimWhoseSuspensionIsHeldAtItsTurnsEnd(t *testing.T)
 	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}); !errors.Is(err, supervise.ErrSuspendHeld) {
 		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
 	}
-	s := &supervision{log: quietLogger(), supervisor: sup, claims: []supervise.Claim{c}, plan: plan{pluginRelaunchable: true},
-		refreshGate: supervise.NewRefreshGate(0)}
+	s := &supervision{log: quietLogger(), supervisor: sup, claims: []supervise.Claim{c}, plan: plan{pluginRelaunchable: true}}
 
 	s.refreshStalePlugins(s.claims, "boot")
 

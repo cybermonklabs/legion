@@ -57,7 +57,7 @@ func pacedDeps(rate int) func(*Deps) {
 // pacedHarness is a harness whose machines take their places in one such pacer (pacedDeps), which
 // a restart builds afresh (harness.pace). tune is whatever else the test's own Deps need, set
 // before the first machine exists, as the daemon sets them (openSupervision, then the machines it
-// builds): the stale-plugin refresh gate is set that way (plugin_refresh_gate_test.go).
+// builds).
 func pacedHarness(t *testing.T, rate int, tune ...func(*Deps)) *harness {
 	t.Helper()
 	h := newBareHarness(t)

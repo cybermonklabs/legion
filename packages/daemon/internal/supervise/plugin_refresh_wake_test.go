@@ -10,8 +10,9 @@ package supervise
 //
 // So these tests come in two halves. The first two say which lane parks which kind: the refresh
 // pass's relaunch parks the lane's own, and the relaunch a stale registration raises keeps the
-// launch kind, because that is one claim's own launch rather than the lane the gate bounds. The
-// rest hold every decision that reads a waiting wake to answering of a parked refresh exactly
+// launch kind, because that is one claim's own launch rather than the lane's work through a
+// fleet. The rest hold every decision that reads a waiting wake to answering of a parked refresh
+// exactly
 // what the test beside it holds that decision to for a parked launch (StartsProcess,
 // launchWaits): the suspension its turn ends (wakeNow, endHeld), the compaction refused
 // (TestACompactionAskedOverALaunchWaitingItsTurnIsNotTaken), the observation and the probe that
@@ -27,14 +28,20 @@ package supervise
 // — the suspension is not ended at its turn, the compaction is taken, the observation and the
 // probe are acted on, and an operator's task waits out a paced turn — which is what each test
 // below reads.
+//
+// The last two hold the re-read the lane's wake makes at its turn (refreshOverturned, runWake): a
+// claim that started a turn inside the wait, or registered on this daemon's contract, is
+// relaunched by that wake not at all.
 
 import (
+	"context"
 	"errors"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // staleContract is the plugin contract a claim of the release before this daemon's records, and
@@ -69,7 +76,7 @@ func refreshParked(t *testing.T) (*harness, WakeWaiting) {
 
 // refreshParkedIdle is that same window over a claim whose turn has ended, which is the state
 // the lane's own pass finds most of a fleet in: a claim in a turn is held back for its end
-// (holdStaleRelaunch), so what a sweep posts and the gate admits is mostly idle claims.
+// (holdStaleRelaunch), so what a sweep relaunches is mostly idle claims.
 func refreshParkedIdle(t *testing.T) (*harness, WakeWaiting) {
 	t.Helper()
 	return refreshParkedAt(t, wakeRate, StateIdle)
@@ -120,9 +127,9 @@ func TestTheRefreshLanesRelaunchWaitsUnderTheLanesOwnWakeKind(t *testing.T) {
 
 // The other caller of relaunchStale keeps the launch kind. A registration whose contract still
 // differs from the daemon's is this claim's own launch, raised to answer the registration in
-// front of it rather than to work through a fleet, and it is outside the lane the gate bounds
-// (staleRegistration, RefreshGate): a reader counting what the refresh has left to do must not
-// count it. Everything else about it is the lane's relaunch — it waits its paced turn over the
+// front of it rather than to work through a fleet (staleRegistration): a reader counting what the
+// refresh has left to do must not count it. Everything else about it is the lane's relaunch — it
+// waits its paced turn over the
 // process it replaces and marks the claim where it starts the replacement.
 func TestAStaleRegistrationsRelaunchWaitsUnderTheLaunchKind(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
@@ -463,7 +470,7 @@ func TestTheRetryOfARefreshWhoseLaunchWriteFailedWaitsUnderTheLanesOwnKind(t *te
 
 // And when that retry's own lifecycle recheck refuses, the machine is left holding no intent at
 // all: the retry put it back for the launch it was raising, and the decision that met the
-// refusal ended with it, which is the rule every decision of a machine ends on (endRefreshLane,
+// refusal ended with it, which is the rule every decision of a machine ends on (dropPluginIntent,
 // Machine.unlock). So the next launch of this claim is counted as the launch it is, and not as
 // one of the lane's. An intent left standing would mark that launch for a contract no relaunch
 // of it was made for and count it into the lane an operator reads the wave by
@@ -477,9 +484,9 @@ func TestTheRetryOfARefreshWhoseLaunchWriteFailedWaitsUnderTheLanesOwnKind(t *te
 // it parks a wake, and this case reads the kind of that wake as well as the kind of the line
 // its turn writes.
 //
-// The negative control is the intent left standing at the end of the decision (endRefreshLane's
-// last line removed): the resume's wake then parks under `plugin-refresh` and its line says the
-// lane ran a refresh it never raised.
+// The negative control is the intent left standing at the end of the decision (dropPluginIntent
+// removed from Machine.unlock): the resume's wake then parks under `plugin-refresh` and its line
+// says the lane ran a refresh it never raised.
 func TestTheLaunchAfterARefreshRetryTheLifecycleRefusedIsCountedAsNoRefresh(t *testing.T) {
 	h, _ := refreshRetryArmed(t)
 	// The tree's cleanup is reserved by the time the retry rechecks the lifecycle, which is the
@@ -521,7 +528,7 @@ func TestTheLaunchAfterARefreshRetryTheLifecycleRefusedIsCountedAsNoRefresh(t *t
 // (relaunchRefused's last branch, relaunchLater). That second retry carries the intent the
 // first one put back, inside a closure of its own, which is the only way an intent crosses a
 // decision at all: the decision that met the refusal dropped whatever the machine held
-// (retryHolding, endRefreshLane).
+// (retryHolding, dropPluginIntent).
 //
 // The road is the one the case above drives: the refresh's turn runs, the claim write that
 // records StateLaunching fails, and the retry that failure arms puts the intent back and raises
@@ -530,10 +537,7 @@ func TestTheLaunchAfterARefreshRetryTheLifecycleRefusedIsCountedAsNoRefresh(t *t
 //
 // A refresh that lost its wake to `launch` at this second refusal is lost to the operator
 // twice over: the line that wake writes and the kind a reader counts the lane by both say
-// `launch`, while the lane's own count still names the claim, and the correction the sweep
-// makes of the gate is taken from the refresh wakes the machines publish, so a wake parked
-// under `launch` is never counted against the gate either (dispatch://INFRA-2712 R4,
-// api.State.ClaimsToRefresh, refreshStalePlugins in internal/daemon).
+// `launch`, while the lane's own count still names the claim (api.State.ClaimsToRefresh).
 //
 // The negative control is the wrapping reverted (relaunchRefused arming the bare relaunch it
 // was handed): the second retry then parks under `launch`, which this case reads at the kind of
@@ -570,7 +574,7 @@ func TestTheRetryOfARefreshRefusedASecondTimeWaitsUnderTheLanesOwnKind(t *testin
 // that write left recording no process, the store cannot answer the lifecycle check that wake's
 // turn makes, and the retry that refusal arms is refused in its turn at the launch it raises
 // (runWake, relaunchRefused, launchAfter). The second retry carries the intent in a closure of
-// its own, as the case above states (retryHolding, endRefreshLane).
+// its own, as the case above states (retryHolding, dropPluginIntent).
 //
 // What both cases hold is that a retry of this lane refused again is this lane's still,
 // whichever refusal armed the retry that met the second one — and a refresh that lost its wake
@@ -626,4 +630,148 @@ func TestTheRetryOfARefusedRefreshTurnRefusedAgainWaitsUnderTheLanesOwnKind(t *t
 	// (wantRetryRunsUnderTheLanesKind).
 	store.failing = false
 	h.wantRetryRunsUnderTheLanesKind("the second retry that ran")
+}
+
+// A claim posted while it is idle and in a turn when that relaunch's wake runs is relaunched not
+// at all. The wake is spent, the claim keeps the turn and the task that turn is working, and the
+// next sweep posts the claim again once it is idle — which is the whole of what the wait for a
+// turn protects, carried into a wake that can be tens of minutes late (refreshOverturned,
+// runWake).
+//
+// The negative control is the re-read taken out of runWake: the turn is then cut by a relaunch
+// raised while the claim was idle, and this test reads it at the state, at the starts and at the
+// task the claim no longer holds.
+func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndIsPostedAgainWhenIdle(t *testing.T) {
+	const next = "review the pull request"
+	h := pacedHarness(t, wakeRate)
+	h.reach(StateIdle)
+	h.m.deps.PluginContract = refreshContract
+	kept := h.locator()
+
+	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+	waiting := h.wantWaitingWake(WakePluginRefresh)
+
+	// The claim takes a task and starts a turn inside the wait. The task waits for the process
+	// the relaunch would start, as every task delivered over a waiting launch does (sendPending),
+	// so the turn is one of the worker's own.
+	h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+
+	h.advance(waiting.At.Sub(h.clock.Now()))
+
+	h.wantState(StateWorking)
+	h.wantStarts(h.token, 1)
+	h.wantCalls("Resume", 0)
+	if got := h.claim(); got.Locator == nil || *got.Locator != kept {
+		t.Fatalf("the claim whose refresh met its turn records %+v, want the process it is working on, %+v", got.Locator, kept)
+	}
+	if p := h.pending(); p.Task != next {
+		t.Fatalf("the claim holds %+v, want the task %q it still has to work: the aborted wake takes nothing", p, next)
+	}
+	if lines := h.logs.lines("supervise: the fact this claim's plugin refresh was raised for is gone"); len(lines) != 1 {
+		t.Fatalf("the aborted refresh logged %v, want one line saying why it relaunched nothing", lines)
+	}
+
+	// The turn ends, and the next sweep finds the claim idle and still stale: it is posted
+	// again, and this relaunch waits its own turn.
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.wantState(StateIdle)
+
+	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+
+	h.wantWaitingWake(WakePluginRefresh)
+}
+
+// A claim that registered on this daemon's own contract while its relaunch waited is relaunched
+// by that wake not at all: there is nothing left to replace, and replacing it would cost the claim
+// its process and the task it holds for a fact that is already fixed. The claim is left watched
+// exactly as the lifecycle refusal beside it leaves one (watchAgain): the bound the acknowledged
+// prompt waits for its turn on, which the park disarmed, is armed again, so a prompt the agent
+// read and never turned on still fails rather than waiting for ever.
+//
+// The negative control is the re-read taken out of runWake: the claim's process is then replaced
+// for a contract it already speaks, which this test reads at the starts and at the mark the
+// relaunch would have written.
+func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *testing.T) {
+	h := pacedHarness(t, wakeRate)
+	h.reach(StateReady)
+	h.m.deps.PluginContract = refreshContract
+	kept := h.locator()
+
+	// The task is sent and the agent acknowledges it, which is what arms the bound the park
+	// takes away (acked, waitOnMachine).
+	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
+	acked := h.wantPrompts(1)[0].DeliveryID
+
+	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+	waiting := h.wantWaitingWake(WakePluginRefresh)
+	if _, awaiting := h.m.timers[TimerTurn]; awaiting {
+		t.Fatal("the park left the turn bound of the process the refresh replaces armed, want it disarmed")
+	}
+
+	// The shim reconnects inside the wait and the agent registers on this daemon's own contract.
+	h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
+		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: refreshContract})
+
+	h.advance(waiting.At.Sub(h.clock.Now()))
+
+	h.wantStarts(h.token, 1)
+	h.wantCalls("Resume", 0)
+	if got := h.claim(); got.Locator == nil || *got.Locator != kept || got.PluginRelaunchFor != 0 {
+		t.Fatalf("the claim whose refresh found it current records %+v marked for %d, want the process it still runs, %+v, marked for 0",
+			got.Locator, got.PluginRelaunchFor, kept)
+	}
+	if p := h.pending(); p.ID != acked {
+		t.Fatalf("the claim holds %+v, want the task %s it was already working", p, acked)
+	}
+	if _, awaiting := h.m.timers[TimerTurn]; !awaiting {
+		t.Fatal("the acknowledged prompt the aborted refresh kept waits for its turn on nothing, want the bound armed again")
+	}
+}
+
+// cleanupReservedAfterFirstCheckStore answers one lifecycle recheck and refuses every one after
+// it with a reserved tree cleanup, which is the launch path's second check refusing where the
+// first passed: an operator's close reserves the tree's cleanup between the two.
+type cleanupReservedAfterFirstCheckStore struct {
+	*memStore
+	answered int
+}
+
+func (s *cleanupReservedAfterFirstCheckStore) CheckLaunch(ctx context.Context, c Claim) error {
+	s.answered++
+	if s.answered > 1 {
+		return treelifecycle.ErrCleanupReserved
+	}
+	return s.memStore.CheckLaunch(ctx, c)
+}
+
+// taskTheAgentTook hands the claim a task and reads back the delivery its agent was prompted
+// with: a task that was never prompted is settled by the turn that ends rather than left in the
+// worker's hands (acked, resultPending).
+func (h *harness) taskTheAgentTook() string {
+	h.t.Helper()
+	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request", ID: "outbox:42", Row: 42, Generation: 7})
+	p := h.pending()
+	if p.DeliveredAt.IsZero() {
+		h.t.Fatalf("the task is %+v, want it prompted and acknowledged: a task the daemon held back is settled by the turn that ends", p)
+	}
+	return p.ID
+}
+
+// turnEndsWithItsResultToCome leaves the claim idle holding sent confirmed: the agent's turn on
+// the task it was handed starts and ends before Oh My Pi says which turn that prompt's was, so
+// settle retires nothing (turnEnded's resultPending branch, turnOver). The start names the
+// delivery, as a reconnecting shim's replay of a start it already saw does (turnStarted): a bare
+// start inside a parked wake's wait is attributed to no delivery at all, because the park
+// disarmed the wait for the prompt (waitOnMachine).
+func (h *harness) turnEndsWithItsResultToCome(sent string) {
+	h.t.Helper()
+	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
+	h.wantState(StateWorking)
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.wantState(StateIdle)
+	if p := h.pending(); p.ID != sent || p.ConfirmedAt.IsZero() {
+		h.t.Fatalf("the task after the turn ended is %+v, want %s still confirmed: the prompt's result decides whose turn that was", p, sent)
+	}
 }

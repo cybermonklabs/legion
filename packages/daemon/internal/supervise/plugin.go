@@ -128,47 +128,12 @@ const PodUpdateContract = 46
 // that kind alone (dispatch://INFRA-2712 R4). The other caller of relaunchStale passes the
 // launch kind instead, because it is one claim's own launch (staleRegistration).
 //
-// credit is the credit of the refresh gate taken for this claim, or nil, before this decision
-// was asked for (RefreshGate, dispatch://INFRA-2712 R1): the daemon's pass takes one for each
-// claim it posts and hands it over on the event (StalePlugin.Credit). The machine holds it from
-// here while the launch of the relaunch this raises is owed on the claim — its wake in the
-// pacing, held by the pause's gate or parked at its issue pod's start gate, or its retry on
-// TimerRelaunch — and the end of the first decision that leaves none owed gives it back, which
-// is where every credit of this lane goes back (refreshCredit, laneLaunchOwed, endRefreshLane).
-// Every return below that raises no relaunch is such an end, because the lane gave up nothing by
-// it and the next sweep will decide this claim again: the contract already current, a wake
-// already held, no process to replace, and the turn this relaunch waits out, whose own end runs
-// the relaunch back through here.
-//
-// A post that arrives carrying a credit over a machine that already holds one gives the new
-// credit straight back to the gate, keeping the one held for the launch it was taken for. The pass
-// reads the views the machines last published, so a wake parked a moment before it counted is
-// one its reading misses (internal/daemon's parkedWakes), and the post that reading raises
-// reaches a machine whose refresh is already waiting. A machine holds one credit, so taking the
-// second in place of the first would leave the first held by nothing: the decision would return
-// at the guard below over the wake already waiting, that wake's turn would give back one credit
-// for two admissions, and the other would wait for a sweep's correction to take it back
-// (reclaimCredit).
-//
-// A decision reached with no credit asks the gate itself, at the guard below, which is the
-// machine's one ask of it (admitRefresh). Three roads reach that guard holding none, and the
-// last of them is no post at all. The controller's claim is posted uncredited because its wake
-// is outside the pacing (reserveWake), and the guard spares it rather than asking for it. A
-// claim the pass read in a turn is posted uncredited because its relaunch takes no wake now
-// (holdStaleRelaunch, R2); the credit such a post does carry is the window where the claim the
-// pass read (Machine.Published) and this machine disagree — a claim read idle that has started a
-// turn since — and the end of this decision gives it back (endRefreshLane). And the relaunch that
-// hold left waiting comes back through here at the turn's end, with no credit of its own and the
-// claim in whatever state that end left it (afterTurn).
-func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *RefreshCredit) error {
-	if credit != nil {
-		if m.refreshCredit != nil {
-			// This machine already holds a credit: the post's own goes back.
-			credit.Release()
-		} else {
-			m.holdCredit(credit)
-		}
-	}
+// Every relaunch this raises takes its wake as any launch does: it waits in the wake pacing where
+// a rate is set, and the controller's is exempt from the pacing (reserveWake). Two roads reach
+// it: the daemon's pass posts a stale claim (StalePlugin, refreshStalePlugins in internal/daemon),
+// and the relaunch a turn held comes back through here at that turn's end, with the claim in
+// whatever state that end left it (afterTurn).
+func (m *Machine) refreshPlugin(ctx context.Context, trigger string) error {
 	if m.claim.PluginContract == m.deps.PluginContract {
 		return nil
 	}
@@ -183,15 +148,6 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
 		m.holdStaleRelaunch(trigger)
 		return nil
 	}
-	if !controller && m.refreshCredit == nil {
-		c := m.admitRefresh()
-		if c == nil {
-			m.log.Info("supervise: this claim's stale-plugin relaunch reached the refresh gate with no credit of its own and the gate is full; its relaunch waits for the next sweep",
-				"state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract, "trigger", trigger)
-			return nil
-		}
-		m.holdCredit(c)
-	}
 	return m.relaunchStale(ctx, WakePluginRefresh, trigger)
 }
 
@@ -203,21 +159,6 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
 // the line the relaunch logs names the pass that asked for it. A sweep finds the same claim every
 // tick while its turn runs, so only the first of them logs; the rest replace the trigger and say
 // nothing.
-//
-// A claim in a turn takes no admission of the refresh gate, and the relaunch its turn's end
-// runs asks for one where every uncredited relaunch of this lane asks, at refreshPlugin's own
-// guard (afterTurn, dispatch://INFRA-2712 R2). A wait of a turn is minutes, and a credit held
-// through it is one of the K the lane has spent on a claim that raises nothing with it: at a
-// fleet whose stale claims are mostly working, the lane would admit its whole minute of the
-// pacing and relaunch nobody.
-//
-// The daemon's own pass posts such a claim with no credit at all, reading the state the claim's
-// machine last published (Machine.Published, refreshStalePlugins in internal/daemon). That read and
-// this decision can disagree — a decision that lands between them can start the turn of a claim
-// read idle, or end the turn of one read working — so a post that reaches this call carrying a
-// credit is exactly that window, and the end of this decision gives the credit straight back,
-// since it leaves no launch of the lane owed (endRefreshLane). The window costs the claim one
-// sweep, which is what an imperfect skip costs the pass everywhere else it makes one.
 func (m *Machine) holdStaleRelaunch(trigger string) {
 	if m.staleRelaunch == nil {
 		m.log.Info("supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end",
@@ -236,8 +177,8 @@ func (m *Machine) holdStaleRelaunch(trigger string) {
 //
 // kind is which of those two callers raised this relaunch, and it is the wake kind the launch
 // waits under: WakePluginRefresh for the lane's own pass over a fleet, WakeLaunch for the
-// registration, which is one claim's own launch and outside the lane the gate bounds
-// (dispatch://INFRA-2712 R4, RefreshGate). It is carried on the relaunch's intent rather than
+// registration, which is one claim's own launch rather than the lane's work through a fleet. It
+// is carried on the relaunch's intent rather than
 // passed down the launch path, because the launch path is every launch's and knows nothing of
 // the lane that raised this one (relaunchMarked, markPluginRelaunch, reserveWake).
 //
@@ -250,10 +191,8 @@ func (m *Machine) holdStaleRelaunch(trigger string) {
 func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger string) error {
 	if m.held == nil {
 		if err := m.checkLaunch(ctx); err != nil {
-			// The relaunch reserves nothing, so the credit it was admitted on goes back at the
-			// end of this decision, which raised no wake (endRefreshLane): this return is as far
-			// as it gets, and the next sweep raises it again once the refusal clears
-			// (refreshStalePlugins in internal/daemon).
+			// The relaunch reserves nothing: this return is as far as it gets, and the next sweep
+			// raises it again once the refusal clears (refreshStalePlugins in internal/daemon).
 			return err
 		}
 	}
@@ -288,7 +227,7 @@ func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger stri
 // else, marks nothing for this relaunch. The launch that took it holds it by then — the gate
 // takes it onto the wake it parks, and launchNow consumes it where no gate held it
 // (takePluginRelaunch) — and an intent no launch took is dropped where every decision ends, so
-// this function drops none of its own (endRefreshLane).
+// this function drops none of its own (dropPluginIntent).
 //
 // One relaunch ends with no mark: the one a held suspension ends in a suspension (endHeld). The
 // resume of that claim raises a launch of its own from the top, where the operator or the rule
@@ -313,11 +252,10 @@ func (m *Machine) relaunchMarked(ctx context.Context, kind WakeKind, interruptio
 // launch writes to PluginRelaunchFor as it starts the process replacing the stale one
 // (commitPluginRelaunch), and the wake kind that launch is reserved under, which is the lane
 // that raised it (relaunchStale, reserveWake). That kind is also the one a held try of the launch
-// waits under, and the one the retries relaunchAtProbe and relaunchRefused arm are recorded under,
-// so it is what keeps the refresh credit the launch was admitted on while the launch is owed
-// (waitsUnder, laneLaunchOwed). The retries of a start that waits for the session store or for
-// its pod's update round are the exception: they wait under the launch kind and keep no credit
-// (relaunchLater lists each caller and what it records).
+// waits under, and the one the retries relaunchAtProbe and relaunchRefused arm wait under, since
+// each restores the intent where it runs (waitsUnder, retryHolding). The retries of a start that
+// waits for the session store or for its pod's update round are the exception: they restore no
+// intent, so they wait under the launch kind (startWaitsForStore, startWaitsForPodRound).
 //
 // The two are one value rather than two fields of the machine because they are one fact — this
 // launch is a stale-plugin relaunch of this lane, for this contract — and because they travel
@@ -332,14 +270,9 @@ type pluginIntent struct {
 
 // waitsUnder is the wake kind the launch this intent names waits under: the kind of the lane that
 // raised it (relaunchStale), and WakeLaunch for a nil intent, which is every launch no
-// stale-plugin relaunch raised. It is the one read of that kind: by the wake gate (reserveWake),
-// by a try a gate holds (heldTryWake), and where a retry is armed to be recorded under it
-// (launchAfter, relaunchAfterFailure, relaunchAtProbe). A wake's kind is read here off the intent
-// of the launch it holds as the wake is made, but nothing ties the kind a retry is recorded under
-// to the intent its closure restores (retryHolding): the two agree, and with them the kind a
-// launch waits under and the kind its refresh credit is held for (laneLaunchOwed), only because
-// each caller of relaunchLater passes the kind of the intent its retry restores, which
-// relaunchLater states with the list of those callers.
+// stale-plugin relaunch raised. It is the one read of that kind: by the wake gate (reserveWake)
+// and by a try a gate holds (heldTryWake). A retry waits under it because its closure restores
+// the intent where it runs (retryHolding).
 func (i *pluginIntent) waitsUnder() WakeKind {
 	if i == nil {
 		return WakeLaunch
@@ -378,6 +311,14 @@ func (m *Machine) holdPluginRelaunch(intent *pluginIntent) {
 	m.pluginRelaunch = intent
 }
 
+// dropPluginIntent drops the intent no launch of this decision took, at the line every decision
+// of a machine ends on (Machine.unlock): the intent names one launch and no other, so a later
+// launch raised by something else marks nothing for it, and a retry that still owes one carries
+// it in its own closure (retryHolding).
+func (m *Machine) dropPluginIntent() {
+	m.pluginRelaunch = nil
+}
+
 // commitPluginRelaunch writes the mark of the stale-plugin relaunch whose launch is starting now:
 // PluginRelaunchFor names the contract that relaunch was made for, which is what lets
 // staleRegistration read the next registration that still differs as the second stale one in a
@@ -396,12 +337,10 @@ func (m *Machine) commitPluginRelaunch() {
 }
 
 // refreshStalePlugin is the StalePlugin event's row, for the four states a claim's relaunched
-// process can run in: the event's own Trigger (boot or sweep) names the pass that posted it, and
-// its Credit is the credit of the refresh gate that pass took for this claim, or nil, which the
-// machine then holds for the relaunch it is about to raise (refreshPlugin, refreshCredit).
+// process can run in: the event's own Trigger (boot or sweep) names the pass that posted it
+// (refreshPlugin).
 func refreshStalePlugin(m *Machine, ctx context.Context, ev Event) error {
-	stale := ev.(StalePlugin)
-	return m.refreshPlugin(ctx, stale.Trigger, stale.Credit)
+	return m.refreshPlugin(ctx, ev.(StalePlugin).Trigger)
 }
 
 // refreshOverturned is the fact the lane's relaunch was raised for, read again at the wake's own

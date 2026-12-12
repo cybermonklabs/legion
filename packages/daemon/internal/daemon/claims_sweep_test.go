@@ -7,10 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -19,17 +21,20 @@ import (
 // and retried while the sweep's reconciliation runs is refreshed by that same sweep, as main's
 // read of every claim made it: the retired claim's entry is in the list, and the plugin refresh
 // judges the token by its machine as it stands when it runs (refreshStalePlugins), now registered
-// on a stale contract, and posts its StalePlugin. A refresh handed the live claims alone posts
-// nothing for it. The list's read is one read of the project's live claims, which returns no row
-// of the fixture's retired history, poisoned.
+// on a stale contract, and posts its StalePlugin, which relaunches it. A refresh handed the live
+// claims alone posts nothing for it. The list's read is one read of the project's live claims,
+// which returns no row of the fixture's retired history, poisoned.
 func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	seedHistory(t, pool, true)
-	// The deployment ships the plugin of contract 24, below the daemon's own: a claim registered on
-	// it is one the plugin refresh relaunches (staleForTheLane).
-	sup, _ := newPluginSupervisor(t, 24, true)
+	// The claim's agent registers on contract 24, below the daemon's own: a claim the plugin
+	// refresh relaunches (staleForTheLane). The machine's registration path is told it can
+	// relaunch onto no plugin, so that registration stands where it lands rather than relaunching
+	// the claim at once (staleRegistration), and the StalePlugin the sweep's refresh posts is what
+	// relaunches it (refreshPlugin).
+	sup, rt := newPluginSupervisor(t, api.DaemonAPIVersion(), false)
 	trace := &claimsTrace{}
 	sup.store = tracedStore(t, pool.Config().ConnString(), trace)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
@@ -41,14 +46,7 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	if _, err := sup.restore(ctx, []supervise.Claim{retired}); err != nil {
 		t.Fatalf("restore the retired claim: %v", err)
 	}
-	var mu sync.Mutex
-	var admitted []claim.Token
-	s := &supervision{log: quietLogger(), supervisor: sup, plan: plan{pluginRelaunchable: true}, refreshGate: supervise.NewRefreshGate(4),
-		afterRefreshAdmit: func(token claim.Token, _ *supervise.RefreshCredit) {
-			mu.Lock()
-			defer mu.Unlock()
-			admitted = append(admitted, token)
-		}}
+	s := &supervision{log: quietLogger(), supervisor: sup, plan: plan{pluginRelaunchable: true}}
 
 	mark := trace.mark()
 	claims, err := s.sweepClaims(ctx)
@@ -76,20 +74,25 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	machine.Wait()
+	resumed := len(resumesOf(rt, token))
+	// decided returns once the claim's machine has decided every event posted to it before.
+	decided := func(what string) {
+		done := make(chan struct{})
+		sup.drained(token, done)
+		testwait.Receive(t, what, done)
+	}
 
 	live := slices.DeleteFunc(slices.Clone(claims), func(c supervise.Claim) bool { return c.Token == token })
 	s.refreshStalePlugins(live, "sweep")
-	mu.Lock()
-	if len(admitted) != 0 {
-		t.Errorf("a refresh handed the live claims alone admitted %v, want nothing: this case proves nothing", admitted)
+	decided("the claim's machine to decide what a refresh handed the live claims alone posted it")
+	if got := len(resumesOf(rt, token)); got != resumed {
+		t.Errorf("a refresh handed the live claims alone relaunched the retried claim (%d resumes, want %d): this case proves nothing", got, resumed)
 	}
-	mu.Unlock()
 	s.refreshStalePlugins(claims, "sweep")
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(admitted, []claim.Token{token}) {
-		t.Errorf("the sweep's refresh admitted %v, want the claim retried during its reconciliation, %s", admitted, token)
-	}
+	decided("the claim's machine to decide what the sweep's refresh posted it")
+	testwait.Eventually(t, "the sweep's refresh to relaunch the claim retried during its reconciliation", func() bool {
+		return len(resumesOf(rt, token)) == resumed+1
+	})
 }
 
 // After a restart, a start row of a retired role retries its claim through the machine the boot's

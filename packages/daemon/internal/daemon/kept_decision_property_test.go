@@ -1190,7 +1190,6 @@ func (r *keptRun) restart() {
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 24,
-		RefreshGate:    supervise.NewRefreshGate(0),
 		// The supervisor runs on the run's own mark (r.ctx), and each goroutine a machine starts —
 		// a timer's firing, a prompt's send, whose outcome is a delivery write — takes a mark of its
 		// own, as the daemon gives it (daemon.go's supervise.Deps). Without it every such goroutine
@@ -1215,7 +1214,7 @@ func (r *keptRun) restart() {
 		},
 	}
 	if len(unfinished) > 0 {
-		boot := &supervision{log: quietLogger(), supervisor: sup, refreshGate: supervise.NewRefreshGate(0)}
+		boot := &supervision{log: quietLogger(), supervisor: sup}
 		refused := boot.launchUnfinished(r.ctx, waitingLaunches(unfinished))
 		r.waitMachines()
 		r.tracef("restart relaunched the unfinished launches %v, the store refusing the release of %d", unfinished, len(refused))

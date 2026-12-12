@@ -275,17 +275,6 @@ type Timer struct {
 type StalePlugin struct {
 	Claim   claim.Token
 	Trigger string
-	// Credit is the credit of the stale-plugin refresh gate the pass that posted this took for
-	// this claim, or nil: the pass posts the controller's claim and a claim it read in a turn
-	// with none (internal/daemon's refreshStalePlugins). The decision of this post gives the
-	// credit back unless the machine takes it as its own (Machine.Handle, settleUntakenCredit,
-	// refreshPlugin): a row that ignores the post, a settle or fence that returns first, and a
-	// post over a credit already held all give it back as that decision ends. A credit the
-	// machine takes goes back at the end of the first decision that ends with no launch of the
-	// relaunch it raised still owed on this claim — no wake of the lane's kind, in the pacing or
-	// held by a gate, and no retry of that launch (laneLaunchOwed, endRefreshLane) — and so at
-	// once where its decision raises none.
-	Credit *RefreshCredit
 }
 
 // RecordedDeath is a restored claim whose stored record says the end of the process it records is
@@ -2954,25 +2943,18 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 // result whose turn ended in a provider error (providerErrored). After a busy answer the claim is
 // recorded working, and the end of the turn it names comes here through turnEnded. After any
 // other, a stale-plugin relaunch held for the turn waits for its lane: the next sweep posts
-// StalePlugin for the claim, idle by then (refreshStalePlugin), as it does for a relaunch the
-// refresh gate refuses below, except for a claim in a pod round, which the lane leaves until that
+// StalePlugin for the claim, idle by then (refreshStalePlugin), except for a claim in a pod round,
+// which the lane leaves until that
 // round ends (staleForTheLane in internal/daemon). Meanwhile sendPending hands no task to a claim
 // whose calls this daemon refuses for its plugin (staleRefusesClaim), which is every claim such a
 // relaunch is held for unless it is in an update round; a claim in an update round is served on
 // its old contract (StaleRefusesCalls), so a task can reach its stale process.
 //
-// The held relaunch is the refresh gate's second asker (RefreshGate, dispatch://INFRA-2712 R1):
-// the claim took no credit while its turn ran (holdStaleRelaunch), so the relaunch run here
-// reaches refreshPlugin with none and asks the gate at that guard, which is where every
-// uncredited relaunch of this lane asks: refreshPlugin's doc names the three roads that reach it
-// holding none, this one among them. The claim here is never the controller's, which that guard
-// spares: m.staleRelaunch is written by holdStaleRelaunch alone, and that is reached under
-// StateWorking and no controller.
-// Refused, the relaunch is left to the next sweep, which posts StalePlugin for a claim that is
-// idle by then and relaunches it on the first credit that comes free — a minute at the rate the
-// lane is held to, against the hours a lane with no gate costs every other wake of the daemon.
-// The mark is not re-armed for that: it waits for a turn, and this turn has ended. The pending
-// send does not wait on the answer either: it runs whichever way the gate answered.
+// The held relaunch runs here through refreshPlugin, which reads the claim again as the turn's
+// end left it, and takes its wake as any relaunch does, paced where a rate is set (reserveWake).
+// The claim here is never the controller's: m.staleRelaunch is written by holdStaleRelaunch
+// alone, and that is reached under StateWorking and no controller. The mark is not re-armed: it
+// waits for a turn, and this turn has ended.
 //
 // A stale address held for the turn (holdRepoint) runs here too, before the send, as repoint over
 // the process it was observed of while the claim still records that process and no turn of it
@@ -2989,7 +2971,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 func (m *Machine) afterTurn(ctx context.Context) error {
 	if held := m.staleRelaunch; held != nil {
 		m.staleRelaunch = nil
-		if err := m.refreshPlugin(ctx, *held, nil); err != nil {
+		if err := m.refreshPlugin(ctx, *held); err != nil {
 			return err
 		}
 	}

@@ -195,7 +195,6 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 			client:   &cipher.Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile, Log: quietLogger()},
 			renewals: renewals,
 		},
-		RefreshGate: supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)
 	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: project, Tree: "LEGION-840", Issue: "LEGION-840",

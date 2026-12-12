@@ -449,7 +449,6 @@ func (r *owedWriteRig) boot() {
 		// production path: the write bound counted from the connection, the queue's apart.
 		BoundWrite:     store.BoundAfterAcquire,
 		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	if r.extend != nil {
 		r.extend(&sup.deps)

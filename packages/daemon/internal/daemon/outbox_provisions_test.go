@@ -291,7 +291,7 @@ func TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed(t *testing.T) {
 	var r *outbox
 	r = &outbox{
 		stateDir: stateDir, tokens: outboxTokens{}, log: quietLogger(),
-		supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime(), RefreshGate: supervise.NewRefreshGate(0)}},
+		supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime()}},
 		provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 			provisions++
 			// The registration makes the workspace's directory and its .jj, with no checkout marker
@@ -368,7 +368,7 @@ func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(
 	provisions := 0
 	r := &outbox{
 		stateDir: stateDir, tokens: outboxTokens{}, log: quietLogger(),
-		supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime(), RefreshGate: supervise.NewRefreshGate(0)}},
+		supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime()}},
 		provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
 			provisions++
 			return workspace.Provision(ctx, run, request)

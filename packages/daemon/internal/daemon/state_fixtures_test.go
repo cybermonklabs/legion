@@ -257,8 +257,7 @@ func (s *seeding) served(c composition) []byte {
 	}
 	// The supervision the boot builds over them (newSupervision, as openSupervision builds it),
 	// with no runtime: the composition runs none, and gives the repository caches and the Dispatch
-	// token counts by hand. It holds no refresh gate, which openSupervision adds for the run path and
-	// the state route never reads. The image probe's report is set after, as run sets it.
+	// token counts by hand. The image probe's report is set after, as run sets it.
 	var machines *supervisor
 	if c.armed {
 		machines = supervisorOn(s.t, supervise.Deps{Clock: clock, Runtime: fake.NewRuntime()}, claims...)

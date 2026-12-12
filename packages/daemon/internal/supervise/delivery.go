@@ -1109,10 +1109,9 @@ func (c Claim) openRoundHoldsTask() bool {
 // PodUpdateEnded releases the round's held task once the round is over (endPodUpdate), and the
 // wake's turn is where the launch takes the other back.
 //
-// The fourth is the same waste a wake earlier: a stale claim's relaunch is often not even
-// reserved yet — the refresh gate holds the lane to one minute of the pacing, so a fleet's
-// worth of claims wait sweeps for their credit (dispatch://INFRA-2712 R1, R2) — and through
-// all of it the daemon answers that claim's own routes 409 (internal/api's staleClaim). A task
+// The fourth is the same waste a wake earlier: a stale claim's relaunch can wait its turn in the
+// pacing, or for the next sweep's post, and through all of it the daemon answers that claim's own
+// routes 409 (internal/api's staleClaim). A task
 // sent there buys a model turn the worker can finish nothing in, and worse, it puts the claim
 // in a turn, which is exactly what postpones the relaunch it is waiting for (refreshPlugin's
 // holdStaleRelaunch). So the task waits, and it goes when the replacement process registers on
@@ -1130,11 +1129,11 @@ func (c Claim) openRoundHoldsTask() bool {
 // this refusal makes first reaches the hold with the launch still waiting, so the task the claim
 // is holding stays for that turn.
 //
-// It waits on the fourth all the same, and that is the spec as written (dispatch://INFRA-2712
-// P6): a stale claim whose credit the gate has not granted holds no parked launch for that task
-// to run, and the process it would reach refuses the operator's task every `legion` call it
-// could be worked with. So such a task waits for the credit and then for the replacement
-// process's ready, which is the same wait every other task of that claim is already in.
+// It waits on the fourth all the same: a stale claim whose relaunch is not raised yet holds no
+// parked launch for that task to run, and the process it would reach refuses the operator's task
+// every `legion` call it could be worked with. So such a task waits for that relaunch and then for
+// the replacement process's ready, which is the same wait every other task of that claim is
+// already in.
 //
 // This daemon queues no ask of an update round as a task: it publishes the ask to the role's
 // Envoy topic (record.UpdateAsk). A task under an `update:` delivery id (updateTaskPrefix) is one

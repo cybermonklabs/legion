@@ -251,7 +251,7 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool
 	found := m.claim.State
 	m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",
 		"request", request, "state", found, "writesWaitUntil", until)
-	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
+	m.relaunchLater(until.Sub(m.deps.Clock.Now()), func(ctx context.Context) error {
 		m.claim.State = found
 		switch err := m.startHolds(ctx, start); {
 		case errors.Is(err, ErrStartLeft):
@@ -276,9 +276,7 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 }
 
 // relaunchRefused is a relaunch checkLaunch refused, relaunch the call that made it
-// (relaunchAfterFailure, launchAfter, runWake) and so the one to try again, and kind the wake kind
-// the refused launch waits under, which the retry records with it (relaunchLater): the lane's own
-// kind for a launch of the stale-plugin lane, WakeLaunch for every other. A claim that records
+// (relaunchAfterFailure, launchAfter, runWake) and so the one to try again. A claim that records
 // its process, or runs none — a spawn, a resume, a retry — is left as it was: the error goes back
 // to whoever asked for it, and this arms nothing and starts nothing, and writes nothing but the end
 // of the start it was owed (below).
@@ -290,31 +288,11 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // the report that raised the relaunch made it, and the next report of the same process, the
 // one that raises the relaunch again, is what changes it.
 //
-// The credit of the refresh gate a machine may hold goes back at the end of the decision this
-// refusal belongs to, which is where every credit of this lane goes back (endRefreshLane,
-// dispatch://INFRA-2712 R1), unless a launch of the lane is still owed there (laneLaunchOwed).
-// This is the refusal of every launch there is, wherever it came from — the launch path's own
-// pre-check, the recheck the wake's turn makes and the relaunch a failure raises (launchAfter,
-// runWake, relaunchAfterFailure) — and a refused launch raises no wake. So a refused launch of
-// the stale-plugin lane keeps its credit only through the retry this arms, which records the
-// lane's kind and owes the launch that credit was admitted on; a refusal that arms no retry, or
-// that suspends the claim, owes the lane nothing, and the credit goes back as the decision ends.
-//
-// No refresh wake can be waiting on the machine when this runs, and the refusal parks none, so
-// the retry is the one thing the credit of a refused launch of this lane can be held for: a
-// credit is taken over a claim that holds no wake at all (refreshPlugin's own guard), the turn of
-// a parked wake takes it off the machine before anything is rechecked (wakeNow,
-// runParkedLaunchNow), and no decision of this package raises a launch over one still waiting
-// (endRefreshLane lists them).
-//
-// Why the retry such a refusal may arm carries the intent, and what holding the credit through
-// it costs the gate, is where retryHolding and the gate state it (retryHolding, RefreshGate): the
+// Why the retry such a refusal may arm carries the intent is where retryHolding states it: the
 // launch that retry makes then waits under the lane that raised it rather than under the launch
-// kind every other launch takes (reserveWake, dispatch://INFRA-2712 R4). A retry armed here with
-// the bare relaunch would park under `launch`, where the reader this kind exists for counts no
-// refresh of a claim the lane is still working through, and where the machine holds no credit for
-// it, so a relaunch of the lane would wait in the pacing outside the gate's bound
-// (api.State.ClaimsToRefresh, laneLaunchOwed).
+// kind every other launch takes (reserveWake). A retry armed here with the bare relaunch would
+// park under `launch`, where the reader this kind exists for counts no refresh of a claim the
+// lane is still working through (api.State.ClaimsToRefresh).
 //
 // Two roads reach this line with an intent on the machine, and each is a retry of this lane
 // refused a second time: the retry a failed write of StateLaunching or an unanswered hold of the
@@ -355,7 +333,7 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // start it was owed: reserved cleanup, a stale epoch, a closed lifecycle or an absent lifecycle.
 // That cancellation is written alone (persistSpentStart), so no restart restores its queue time
 // for unrelated work. A store that did not answer leaves the start owed for the next report.
-func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
+func (m *Machine) relaunchRefused(ctx context.Context, relaunch func(context.Context) error, err error) error {
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
 		if (errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrEpochStale) ||
 			errors.Is(err, treelifecycle.ErrLifecycleClosed) || errors.Is(err, treelifecycle.ErrLifecycleAbsent)) && m.spendStart() {
@@ -368,18 +346,18 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 		return errors.Join(err, m.suspended(ctx, SuspendedByDaemon, nil, stopOwed))
 	}
 	m.log.Warn("supervise: the lifecycle check of the retired process's relaunch failed; trying it again at the probe interval", "error", err)
-	return m.retryLaunchAtProbe(ctx, kind, relaunch, err)
+	return m.retryLaunchAtProbe(ctx, relaunch, err)
 }
 
 // retryLaunchAtProbe is the end of a launch a check before its start could not make — the
 // lifecycle recheck (relaunchRefused), a read of the start's work or of the task the claim holds
 // (startReadFailed) — over a claim with no process whose launch is the machine's to make, once its
 // caller has written its own line: the launch is tried again at the probe interval with relaunch,
-// recorded under kind, holding the intent the launch carried (retryHolding), and the claim is
+// holding the intent the launch carried (retryHolding), and the claim is
 // written launching (relaunchLater). It answers the decision that raised the launch err, with
 // whatever that write answered.
-func (m *Machine) retryLaunchAtProbe(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
-	m.relaunchLater(m.deps.Timeouts.Probe, kind, m.retryHolding(m.pluginRelaunch, relaunch))
+func (m *Machine) retryLaunchAtProbe(ctx context.Context, relaunch func(context.Context) error, err error) error {
+	m.relaunchLater(m.deps.Timeouts.Probe, m.retryHolding(m.pluginRelaunch, relaunch))
 	return errors.Join(err, m.persist(ctx))
 }
 
@@ -439,15 +417,9 @@ func (m *Machine) watchAgain() {
 }
 
 // waitingRelaunch is the relaunch relaunchLater left waiting (Machine.relaunch): retry is the
-// call TimerRelaunch makes again, and kind the wake kind relaunchLater's caller recorded for the
-// launch it retries, which is the stale-plugin lane's own for a retry of that lane's launch and
-// WakeLaunch for every other. The two are one value so that one assignment sets both and one
-// clears both, and neither is left standing without the other. kind is the caller's argument, not
-// read off the intent retry restores, so the two agree only because each caller of relaunchLater
-// passes that intent's kind (relaunchLater).
+// call TimerRelaunch makes again.
 type waitingRelaunch struct {
 	retry func(context.Context) error
-	kind  WakeKind
 	// until is the moment a launch held for its claim's failed launches may run
 	// (waitOutLaunchFailures), which a retry a person or the controller asks puts the hold back
 	// at where it launched nothing (retryHeldLaunch); the zero time for every other retry.
@@ -465,41 +437,9 @@ type waitingRelaunch struct {
 // window's end (reviveAfterWindow), and a launch held for its claim's failed launches, at the
 // moment the oldest of them is an hour old (waitOutLaunchFailures). Nothing else would relaunch
 // such a claim before a restart, which takes it up from what the store last holds.
-//
-// kind is the wake kind of the launch relaunch retries, recorded with it. A retry of a launch of
-// the stale-plugin lane is that lane's launch still owed, so the machine keeps the credit of the
-// refresh gate that launch was admitted on until the retry is dropped, or runs and leaves nothing
-// of that launch owed (laneLaunchOwed, endRefreshLane). Nothing here reads kind off relaunch, and
-// the intent relaunch restores is what decides the kind the launch it retries parks under
-// (retryHolding, reserveWake), so each caller must pass the kind of that intent: the kind it
-// waits under (pluginIntent.waitsUnder), which is WakeLaunch for a relaunch that restores none. A
-// caller that passed another would park a wake of the lane with its credit given back, or hold a
-// credit for a launch that is not the lane's. These are the callers, and what each passes:
-//
-//   - relaunchRefused records the kind its own callers hand it: launchAfter and
-//     relaunchAfterFailure read it off the machine's intent, which the retry relaunchRefused arms
-//     restores, and runWake passes its wake's kind, read where that wake was made off the intent
-//     the wake's retry restores (reserveWake, heldTryWake, retryHolding).
-//   - startReadFailed, a judge of a start's work whose read failed (startLeftWhileParked), records
-//     the kind its caller hands it: launchAfter's, read off the machine's intent
-//     (pluginIntent.waitsUnder); runWake's and podStartDue's, their wake's kind, read where that
-//     wake was made as above (podStartDue's wake is always heldTryWake's, whose retry,
-//     launchFromTop, restores the intent); and launchTries', the intent of the try's launch, which
-//     its retry (launchFromTop) restores.
-//   - reviveAfterWindow, whose read of the start's work at the window's end failed, arms itself
-//     again under WakeLaunch, as below.
-//   - relaunchAtProbe reads it off the intent of the try's launch, the one its retry restores
-//     (launchFromTop).
-//   - startWaitsForStore, startWaitsForPodRound and waitOutLaunchFailures pass WakeLaunch whatever
-//     launch they retry, and their retries restore no intent: each waits on a fault outside the
-//     daemon, on a pod's round or on the hour of a claim's failed launches, which can take hours or
-//     takes one, and a credit held that long would stop the lane.
-//   - rebuild and reviveAfterWindow pass WakeLaunch: the rebuild has given back the plugin intent
-//     with everything else the refused decision held (giveBackHeld), and a request's revive
-//     restores none.
-func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, relaunch func(context.Context) error) {
+func (m *Machine) relaunchLater(wait time.Duration, relaunch func(context.Context) error) {
 	m.claim.State = StateLaunching
-	m.relaunch = &waitingRelaunch{retry: relaunch, kind: kind}
+	m.relaunch = &waitingRelaunch{retry: relaunch}
 	m.arm(TimerRelaunch, wait, "")
 }
 
@@ -507,9 +447,7 @@ func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, relaunch func
 // meanwhile ends here, with no process left to stop, rather than in a relaunch — a stop that meets
 // the relaunch it ends, which a project pause's stop owes the role (suspendedFor); otherwise the
 // relaunch is tried again as it was first made, charged as that call charges it. Either way the
-// retry is taken off the machine first, so the end of this decision holds the credit of a launch
-// of the stale-plugin lane only for what this retry leaves owed: the wake its launch leaves on the
-// machine, in the pacing or held by a gate, or a retry of its own (laneLaunchOwed).
+// retry is taken off the machine first.
 func relaunchAgain(m *Machine, ctx context.Context, _ Event) error {
 	relaunch := m.relaunch
 	m.relaunch = nil
