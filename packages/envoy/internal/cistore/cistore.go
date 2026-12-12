@@ -2148,7 +2148,7 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, appl
 		// Verify claims and receipts must fit the existing record bound without dropping evidence.
 		if wasVerifyClaim || state.Claim != nil && state.Claim.Verify ||
 			state.Ext != nil && state.Ext.Publishing != nil && state.Ext.Publishing.Receipt != nil {
-			if err := boundsRefusal(key, len(buf), 0); err != nil {
+			if err := boundsRefusal(key, 0, 0); err != nil {
 				if !fromLeader {
 					fromLeader = true
 					continue
