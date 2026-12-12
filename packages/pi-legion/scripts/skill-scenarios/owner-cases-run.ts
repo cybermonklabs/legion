@@ -86,6 +86,7 @@ import type { Environment } from "./rebuild";
 import type { StagedCase } from "./rebuild-case";
 import { issueKey, taskId } from "./record-values";
 import { exitOf, jsonLines, runSessionDirs } from "./run-files";
+import { runEvidenceDir } from "./scored-runs";
 import { type ParserBuilt, type PlanRequest, StandinLogLine } from "./scored-runs-contracts";
 import type { SplitWorld } from "./split-world";
 import { modelFailure, session } from "./transcript";
@@ -361,10 +362,11 @@ async function linesOf(file: string): Promise<number> {
 
 /** Starts each sub-owner the run's taken plans name, once its owner's session has ended, in the
  * case world the replay still serves. The plan of each planned issue is the newest version the
- * label's own `register_plan` route took (takePlans, the owner's daemon.log first): Legion runs no
- * plan it did not take, so a run whose owner gave none starts no sub-owner. Of those plans, in the
- * case's order of its planned issues and each plan's block order, the first task that names an
- * `owner` and whose sub-owner has not started yet starts next, through `start` with its file
+ * label's own `register_plan` route took (takePlans, the owner's daemon.log first, from the run's
+ * service logs, runEvidenceDir): Legion runs no plan it did not take, so a run whose owner gave
+ * none starts no sub-owner. Of those plans, in the case's order of its planned issues and each
+ * plan's block order, the first task that names an `owner` and whose sub-owner has not started
+ * yet starts next, through `start` with its file
  * (`<dir>/sub-owner.json`: its issue, its task and that plan, as owner-cases.sh's
  * owner_cases_session gives it to the label's launch) and a session of its own (`newSession`).
  * Once it ends, the versions its own register_plan took are laid over the others, so a part that
@@ -382,7 +384,7 @@ async function subOwnerSessions(
   registerPlan: typeof LegionPlanRegisterRequest
 ): Promise<SubOwnerStart[]> {
   const taken = new Map<string, { artifactId: string; version: number }>();
-  await takePlans(path.join(runDir, "daemon.log"), kase.plans, taken, registerPlan);
+  await takePlans(path.join(runEvidenceDir(runDir), "daemon.log"), kase.plans, taken, registerPlan);
   const versions = new Map<string, Promise<PlanRequest>>();
   const versionOf = (artifactId: string, version: number) => {
     const key = `${artifactId} ${version}`;
