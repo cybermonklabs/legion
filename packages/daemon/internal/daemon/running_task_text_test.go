@@ -175,6 +175,11 @@ func (r *ownerStepsRig) processEnds(c *stepClaimant, method string) {
 // default steps, and while its planner works the owner gives a plan.md whose one block, default,
 // names no steps and holds "Text three": register_plan answers 200, and B's implementer's task holds
 // "Text three" and the default steps.
+//
+// The two-task register_plan case changes a's text while a's implementer runs and b waits for a.
+// The answer still names a's step and no running step of b; both tasks keep their state, place and
+// counts, and b keeps its text, needs and steps. The running implementer receives nothing, no step
+// starts or ends for the version, and a's next reviewer receives the new text.
 func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.T) {
 	t.Parallel()
 	t.Run("two tasks through register_plan", func(t *testing.T) {
@@ -182,14 +187,14 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 		const one, two = "Text one", "Text two"
 		// b needs a so this two-task plan has one sink and a's text can change while b waits.
 		markdown := textPlan("a", "implementer reviewer", one) +
-			":::plan_task{#b needs=\"a\" steps=\"tester\"}\nText of b.\n:::\n"
+			":::plan_task{#b needs=\"dispatch://" + r.key + "/artifact/plan-md#b-a\" steps=\"tester\"}\nText of b.\n:::\n"
 		plan := r.document("plan.md", markdown)
 		r.registeredRunning(plan, 1)
 		r.openGate(phase.Implementing)
 		implementer := r.worker(claim.RoleImplementer)
 		holdsText(t, "two-task implementer", takeText(implementer), one, two)
 		beforeA, beforeB, beforeStarts := r.taskRow("a"), r.taskRow("b"), r.stepStarts()
-		otherDefinition := func() string {
+		definitionOfB := func() string {
 			t.Helper()
 			var definition string
 			if err := r.st.Pool().QueryRow(context.Background(), `select jsonb_build_object(
@@ -201,7 +206,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 			}
 			return definition
 		}
-		beforeDefinition := otherDefinition()
+		beforeDefinition := definitionOfB()
 
 		r.editPlan(plan, map[string]any{"op": "replace", "find": one, "with": two}, 2)
 		running := r.registeredRunning(plan, 2)
@@ -214,7 +219,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 		if after := r.taskRow("b"); after != beforeB {
 			t.Fatalf("task b after the two-task version 2 is %s, want it as it was: %s", after, beforeB)
 		}
-		if after := otherDefinition(); after != beforeDefinition {
+		if after := definitionOfB(); after != beforeDefinition {
 			t.Fatalf("task b's definition after version 2 is %s, want its unchanged text, needs and steps: %s", after, beforeDefinition)
 		}
 		select {
