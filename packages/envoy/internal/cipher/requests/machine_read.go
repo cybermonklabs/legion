@@ -2114,10 +2114,15 @@ const recordDeadlineSQL = `coalesce(req.pending_expires_at, cr.expires_at)`
 // pendingCurrentCredentialColumns, credentialsProjects): an adoption moves a session's rows only to
 // another enrollment of the same session id (the carry pair enroll.Create matches on), so that id
 // is the one the enrollment holding the request names too, but the projects the two credentials
-// name can differ. cur is joined only for a request that moved: on one still on the enrollment
-// that asked, nullif gives the primary-key scan a null key, which reads no index page, and enr,
-// the same row, is read in cur's stead. Which records are pending comes from the requests rows,
-// which move, so a moved card is listed once and the box it moved off lists it no more. A request
+// name can differ. cur's lateral gates its scan on distinct enrollment ids; `offset 0` keeps the
+// planner from pulling it up into a join that scans enrollments even for an unmoved request.
+// This matches cur.id = nullif(req.enrollment_id, cr.enrollment_id): equal ids leave cur null,
+// and only equal ids use enr for the current fields. Distinct ids look up req.enrollment_id;
+// a null cr.enrollment_id still permits that lookup, while a null req.enrollment_id (including
+// a machine login or missing request row) matches nothing. A missing current enrollment leaves
+// cur null too, preserving each field's null or default rather than falling back to enr.
+// Which records are pending comes from the requests rows, which move, so a moved card is listed
+// once and the box it moved off lists it no more. A request
 // the model judge holds (judge_until ahead) is no person's yet: recordStateSQL reads it as neither
 // pending nor expired while its deadline has not passed, so neither statement lists it until its
 // hold has ended (handed over, or run out), and past its deadline it reads expired, as every
@@ -2137,7 +2142,7 @@ const pendingListFrom = `select cr.id, cr.kind, cr.approver, cr.body, cr.created
 	from credential_requests cr
 	left join requests req on req.record_id = cr.id
 	left join enrollments enr on enr.id = cr.enrollment_id
-	left join enrollments cur on cur.id = nullif(req.enrollment_id, cr.enrollment_id)
+	left join lateral (select e.* from enrollments e where req.enrollment_id is distinct from cr.enrollment_id and e.id = req.enrollment_id offset 0) cur on true
 	cross join lateral (select ` + recordStateSQL + ` as state offset 0) s
 	where (cr.approver = $1 or cr.approver = $2 or cr.approver = any($3::text[])) and `
 

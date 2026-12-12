@@ -174,9 +174,12 @@ func readObserverConfig(config *pgx.ConnConfig) *pgx.ConnConfig {
 func openReadCollection(t testing.TB, config *pgx.ConnConfig, relations []string) (*readCollection, error) {
 	config = readObserverConfig(config)
 	ctx, cancel := context.WithCancel(t.Context())
+	connectStart := time.Now()
 	conn, err := pgx.ConnectConfig(ctx, config)
+	connected := time.Since(connectStart)
 	if err != nil {
 		cancel()
+		t.Logf("collection observer setup failed phase=connect elapsed=%s class=%s", connected, readObservationError(err))
 		return nil, err
 	}
 	c := &readCollection{t: t, conn: conn, ctx: ctx, cancel: cancel,
@@ -184,23 +187,30 @@ func openReadCollection(t testing.TB, config *pgx.ConnConfig, relations []string
 	t.Logf("collection observer setup pid=%d inventory_sql=%s sample_sql=%s", c.observerPID, readObserverInventorySQL, readObserverSampleSQL)
 	var raw []byte
 	inventoryCtx, inventoryCancel := context.WithTimeout(ctx, readObserverLost)
+	inventoryStart := time.Now()
 	err = conn.QueryRow(inventoryCtx, readObserverInventorySQL, relations).Scan(&raw)
+	inventoryElapsed := time.Since(inventoryStart)
 	inventoryCancel()
+	failedPhase := "inventory_read"
 	if err == nil {
+		failedPhase = "inventory_decode"
 		err = json.Unmarshal(raw, &c.inventory)
 	}
 	if err == nil && (c.observerPID == 0 || c.inventory.Database == 0 || len(c.inventory.Relations) != len(relations)) {
+		failedPhase = "inventory_shape"
 		err = errors.New("incomplete observer identity or inventory")
 	}
 	if err == nil {
 		for _, r := range c.inventory.Relations {
 			if r.OID == 0 {
+				failedPhase = "inventory_relation"
 				err = fmt.Errorf("missing declared relation %s", r.Name)
 				break
 			}
 		}
 	}
 	if err != nil {
+		t.Logf("collection observer setup failed phase=%s connect_elapsed=%s inventory_elapsed=%s lost_interval=%s class=%s", failedPhase, connected, inventoryElapsed, readObserverLost, readObservationError(err))
 		cancel()
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer closeCancel()

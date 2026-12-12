@@ -397,6 +397,9 @@ func (l *captureLedger) client(c *relayConn, kind byte, body []byte) {
 			return
 		}
 		d := &descriptor{sql: m.Query, oids: append([]uint32(nil), m.ParameterOIDs...)}
+		if c.matchStatement != nil && c.cutStatement == nil && c.cutExecution == nil && c.matchStatement(m.Query) {
+			c.cutStatement = d
+		}
 		// Replacement takes effect only on ParseComplete; queued Bind can refer to it.
 		s.queue = append(s.queue, &protocolRequest{kind: kind, name: m.Name, statement: d})
 	case 'B':
@@ -477,6 +480,10 @@ func (l *captureLedger) client(c *relayConn, kind byte, body []byte) {
 			e.Parameters = cloneBytes(p.params)
 			e.ParameterFormats = append([]int16(nil), p.formats...)
 			e.ResultFormats = append([]int16(nil), p.results...)
+			if c.matchStatement != nil && c.cutExecution == nil &&
+				(c.cutStatement == p.statement || c.cutStatement == nil && c.matchStatement(p.statement.sql)) {
+				c.cutExecution = e
+			}
 		}
 		l.executions = append(l.executions, e)
 		s.cycleExecutions = append(s.cycleExecutions, e)
@@ -495,6 +502,9 @@ func (l *captureLedger) client(c *relayConn, kind byte, body []byte) {
 			Start:      seq,
 			SQL:        m.String,
 			Simple:     true,
+		}
+		if c.matchStatement != nil && c.cutStatement == nil && c.cutExecution == nil && c.matchStatement(m.String) {
+			c.cutExecution = e
 		}
 		l.executions = append(l.executions, e)
 		s.cycleExecutions = append(s.cycleExecutions, e)

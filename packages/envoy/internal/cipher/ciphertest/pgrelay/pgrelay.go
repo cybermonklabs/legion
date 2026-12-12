@@ -103,6 +103,11 @@ type relayConn struct {
 	commits          int
 	afterCommitReady bool
 	ledger           *connectionLedger
+
+	// Statement cuts use capture's existing Parse/Query and execution associations.
+	matchStatement func(string) bool
+	cutStatement   *descriptor
+	cutExecution   *Execution
 }
 
 // Start listens on a loopback address of its own at a port the kernel picks and forwards every
@@ -161,9 +166,28 @@ func (r *Relay) Arm(pid uint32, kind CutKind) (<-chan Cut, error) {
 
 // ArmAfterCommits forwards commits whole before activating the one-response
 // fault, counting CommandComplete COMMIT and its ReadyForQuery, not parsing SQL.
-// A test can arm during a held transaction and target its owner's later unlock
-// without racing that unlock or dropping the COMMIT answer instead.
+// A test can arm during a held transaction and skip a known number of commits.
 func (r *Relay) ArmAfterCommits(pid uint32, kind CutKind, commits int) (<-chan Cut, error) {
+	return r.arm(pid, kind, commits, nil)
+}
+
+// ArmOnStatement requires StartCapture and selects the first statement matched
+// on this backend's client Parse/Query frames, before forwarding them. Cached
+// statements are also matched on Execute. Only the selected execution activates
+// the cut. With NextDataRows, earlier and later executions keep their rows, even
+// in a pipeline.
+// match runs under the relay mutex and must not call back into the relay.
+func (r *Relay) ArmOnStatement(pid uint32, kind CutKind, match func(string) bool) (<-chan Cut, error) {
+	if r.capture == nil {
+		return nil, fmt.Errorf("pgrelay: statement cuts require StartCapture")
+	}
+	if match == nil {
+		return nil, fmt.Errorf("pgrelay: statement cut requires a matcher")
+	}
+	return r.arm(pid, kind, 0, match)
+}
+
+func (r *Relay) arm(pid uint32, kind CutKind, commits int, match func(string) bool) (<-chan Cut, error) {
 	if kind != CommitAnswer && kind != NextAnswer && kind != NextDataRows {
 		return nil, fmt.Errorf("pgrelay: no cut %q", kind)
 	}
@@ -180,6 +204,7 @@ func (r *Relay) ArmAfterCommits(pid uint32, kind CutKind, commits int) (<-chan C
 			return nil, fmt.Errorf("pgrelay: backend %d already has a %s cut armed", pid, c.armed)
 		}
 		c.armed, c.cut, c.commits = kind, make(chan Cut, 1), commits
+		c.matchStatement = match
 		return c.cut, nil
 	}
 	return nil, fmt.Errorf("pgrelay: no open connection of the relay has backend %d", pid)
@@ -358,6 +383,10 @@ func (r *Relay) forwardServer(c *relayConn) {
 		if kind == 'K' && len(payload) >= 4 {
 			c.pid = binary.BigEndian.Uint32(payload[:4])
 		}
+		var responding *Execution
+		if c.matchStatement != nil && len(c.ledger.queue) > 0 {
+			responding = c.ledger.queue[0].execution
+		}
 		if r.capture != nil {
 			r.capture.server(c, kind, payload)
 		}
@@ -365,6 +394,12 @@ func (r *Relay) forwardServer(c *relayConn) {
 			r.rows = append(r.rows, DataRow{PID: c.pid, Bytes: 1 + length})
 		}
 		armed, report := c.armed, c.cut
+		if c.matchStatement != nil && !dropping {
+			target := c.cutExecution
+			if target == nil || responding != target && (kind != 'Z' || target.Ready != r.capture.seq) {
+				armed = ""
+			}
+		}
 		if c.commits > 0 {
 			armed = ""
 			if kind == 'C' && string(payload) == "COMMIT\x00" {
@@ -428,6 +463,7 @@ func (r *Relay) forwardServer(c *relayConn) {
 		if kind == 'Z' && armed == NextDataRows && suppressingRows {
 			r.mu.Lock()
 			c.armed, c.cut = "", nil
+			c.matchStatement, c.cutStatement, c.cutExecution = nil, nil, nil
 			r.mu.Unlock()
 			report <- Cut{PID: c.pid, Kind: armed, Dropped: dropped}
 			close(report)

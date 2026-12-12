@@ -167,13 +167,53 @@ build_mode() (
 	printf 'AUDIT_BINARIES=%s\nAUDIT_DRIVER=%s\nAUDIT_PREVIOUS_BROKER=%s\nAUDIT_CONTROLS=%s\n' "$out/head" "$driver" "$previous" "$controls"
 )
 
+# A child run whose native verdict is fail or unknown keeps failure.json, read from its full
+# test2json stream and its driver's progress rows before the private capture is deleted: the
+# first failed test, the file.go:LINE of that test's first Error or Fatal line, and the stage of
+# the last progress row. Each is null unless it has its one safe shape, so no Output text,
+# stderr, environment, DSN or credential enters the file. The stages are auditStages in
+# cmd/cipherd/audit_runtime_maintenance_test.go, and the two lists must stay the same. When jq
+# fails, all three are null and filter_exit holds jq's status unless the event filter failed first;
+# jq's own message is dropped, since it could quote the stream.
+failure_record() { # <full test2json file> <evidence file> <label> <driver exit> <converter exit> <filter exit>
+	local rows="$2" record status=0 filter_exit="$6"
+	[[ -f "$rows" ]] || rows=/dev/null
+	record="$(jq -cn --slurpfile rows "$rows" --arg label "$3" --argjson exit "$4" --argjson converter_exit "$5" --argjson filter_exit "$6" '
+		["maintenance-started", "migration-history-target-tests", "serving-boot-target-tests",
+		 "failed-concurrent-target-tests", "maintenance-broker-build", "serving-boot-process",
+		 "runner-target-build", "two-commands-process", "interrupt-repair-process",
+		 "long-build-broker-build", "long-build-process", "disposal-started", "disposal-target-compiled",
+		 "disposal-relay-started", "disposal-blocker-held", "disposal-target-started",
+		 "disposal-target-blocked", "disposal-relay-armed", "disposal-blocker-released",
+		 "disposal-unlock-rows-dropped", "disposal-writer-reached", "disposal-backend-observed",
+		 "disposal-outer-cleanup-released", "disposal-runner-exited", "disposal-observed",
+		 "work-pool-capacity", "work-pool-redial-target-tests"] as $stages |
+		reduce inputs as $event ({test: null, sites: {}};
+			if .test != null then .
+			elif $event.Action == "fail" and ($event.Test | type) == "string" and $event.Test != "" then .test = $event.Test
+			elif $event.Action == "output" and $event.OutputType == "error" and ($event.Test | type) == "string" and
+			     ($event.Output | type) == "string" and (.sites | has($event.Test) | not)
+			then .sites[$event.Test] = ([$event.Output | capture("^ +(?<token>\\S+?):(\\s|$)") | .token] | first)
+			else . end) |
+		(.test | if type == "string" and test("^[A-Za-z0-9_]+(/[A-Za-z0-9_.#-]+)*$") then . else null end) as $test |
+		{first_failed_test: $test,
+		 source_site: (if $test == null then null else .sites[$test] end |
+			if type == "string" and test("^[A-Za-z0-9_./-]+\\.go:[0-9]+$") then . else null end),
+		 stage: ([$rows[] | select(.label == $label and .property == "" and .case == "progress" and .status == "PASS") |
+			.observed | if type == "object" then .stage else null end] | last | if IN($stages[]) then . else null end),
+		 exit: $exit, converter_exit: $converter_exit, filter_exit: $filter_exit}' "$1" 2>/dev/null)" || status=$?
+	if [[ "$status" == 0 ]]; then printf '%s\n' "$record"; return; fi
+	[[ "$filter_exit" != 0 ]] || filter_exit="$status"
+	printf '{"first_failed_test":null,"source_site":null,"stage":null,"exit":%d,"converter_exit":%d,"filter_exit":%d}\n' "$4" "$5" "$filter_exit"
+}
+
 # All scenario and control runs use this same event/property runner. A control
 # requests only its declared causal/must-pass properties, avoiding repeated 305s
 # old-boot runs for unrelated mutants. Head must judge every property of its mode.
 run_child() { # <broker> <client> <driver> <label> <out> <source> <test> <properties> <previous broker or "">
 	local broker="$1" client="$2" driver="$3" label="$4" out="$5" source="$6" test="$7" properties="$8" previous="$9" work filter_status=0 native line cleanup_failed=false start=$SECONDS
 	local -a pipeline_status
-	mkdir -p "$out" || return 1
+	mkdir -p "$out" && rm -f -- "$out/failure.json" || return 1
 	work="$(mktemp -d "${TMPDIR:-/tmp}/audit-child.XXXXXX")" || return 1
 	(cd "$SCRIPT_DIR/../cmd/cipherd" && AUDIT_CHILD=1 AUDIT_BROKER="$broker" AUDIT_AGENT_SECRETS="$client" \
 		AUDIT_EVIDENCE_FILE="$out/evidence.jsonl" AUDIT_LABEL="$label" AUDIT_SCRIPTS="$SCRIPT_DIR" \
@@ -195,6 +235,11 @@ run_child() { # <broker> <client> <driver> <label> <out> <source> <test> <proper
 		'any(inputs; .Action == "output" and ((.Output // "") | startswith($prefix)))' "$work/events.jsonl")" || CHILD_VERDICT=unknown
 	if [[ "$cleanup_output" == true ]]; then cleanup_failed=true; fi
 	if [[ "$cleanup_failed" == true ]]; then CHILD_VERDICT=unknown; fi
+	case "$native" in
+	fail | unknown)
+		failure_record "$work/events.jsonl" "$out/evidence.jsonl" "$label" "${pipeline_status[0]}" "${pipeline_status[1]}" "$filter_status" >"$out/failure.json" ||
+			echo 'audit-check: failure.json was not written' >&2 ;;
+	esac
 	jq -n --arg test "$CHILD_VERDICT" --arg native "$native" --argjson exit "${pipeline_status[0]}" \
 		--argjson converter_exit "${pipeline_status[1]}" --argjson filter_exit "$filter_status" --argjson cleanup_failed "$cleanup_failed" --argjson seconds "$((SECONDS-start))" \
 		'{test:$test,native_test:$native,exit:$exit,converter_exit:$converter_exit,filter_exit:$filter_exit,cleanup_failed:$cleanup_failed,seconds:$seconds}' >"$out/run.json" || { rm -rf "$work"; return 1; }
