@@ -80,10 +80,13 @@ type ReadersDaemonSettlementStep struct {
 
 // ReadersDaemonState holds real SQL observations from the daemon's database.
 type ReadersDaemonState struct {
-	ProcessedEventCount      int                           `json:"processed_event_count"`
-	ProcessedAt              *time.Time                    `json:"processed_at,omitempty"`
-	Repo                     string                        `json:"repo"`
-	Number                   int                           `json:"number"`
+	ProcessedEventCount int        `json:"processed_event_count"`
+	ProcessedAt         *time.Time `json:"processed_at,omitempty"`
+	Repo                string     `json:"repo"`
+	Number              int        `json:"number"`
+	// IssueGitHubRepo is the repository the daemon records for the pull request's issue: the
+	// daemon applies a settlement only where it is the settlement's (workflow ownPullRequest).
+	IssueGitHubRepo          string                        `json:"issue_github_repo"`
 	HeadSHA                  string                        `json:"head_sha"`
 	CheckedHead              string                        `json:"checked_head"`
 	Generation               int64                         `json:"generation"`
@@ -942,12 +945,12 @@ func (r *Readers) ReadDaemon(repo string, number int, eventID, sha string, gener
 	}
 	var checkRunsRaw, failingRaw, cancelledRaw, headRunRaw []byte
 	if err := r.daemonPool.QueryRow(ctx, `
-		SELECT repo, number, head_sha, checked_head, generation, snapshot,
-		       check_runs, failing, cancelled, head_run
-		FROM pull_requests
-		WHERE lower(repo) = lower($1) AND number = $2`, repo, number).Scan(
+		SELECT p.repo, p.number, p.head_sha, p.checked_head, p.generation, p.snapshot,
+		       p.check_runs, p.failing, p.cancelled, p.head_run, coalesce(i.github_repo, '')
+		FROM pull_requests p LEFT JOIN issues i ON i.key = p.issue
+		WHERE lower(p.repo) = lower($1) AND p.number = $2`, repo, number).Scan(
 		&state.Repo, &state.Number, &state.HeadSHA, &state.CheckedHead,
-		&state.Generation, &state.Snapshot, &checkRunsRaw, &failingRaw, &cancelledRaw, &headRunRaw,
+		&state.Generation, &state.Snapshot, &checkRunsRaw, &failingRaw, &cancelledRaw, &headRunRaw, &state.IssueGitHubRepo,
 	); err != nil {
 		return state, fmt.Errorf("read daemon pull_requests %s#%d: %w", repo, number, err)
 	}

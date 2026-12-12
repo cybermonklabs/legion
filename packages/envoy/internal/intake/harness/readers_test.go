@@ -123,8 +123,8 @@ func TestIntakeReadersNative(t *testing.T) {
 		t.Fatal(err)
 	}
 	verdict.Assert(t, "prerequisites-readers-ready",
-		initDaemonA.HeadSHA == sharedSHA && initDaemonA.CheckedHead == "" &&
-			initDaemonB.HeadSHA == sharedSHA && initDaemonB.CheckedHead == "" &&
+		initDaemonA.HeadSHA == sharedSHA && initDaemonA.CheckedHead == "" && strings.EqualFold(initDaemonA.IssueGitHubRepo, repo) &&
+			initDaemonB.HeadSHA == sharedSHA && initDaemonB.CheckedHead == "" && strings.EqualFold(initDaemonB.IssueGitHubRepo, repo) &&
 			!initWindowA.Present && !initWindowB.Present,
 		map[string]any{
 			"readiness":   readers.readiness,
@@ -217,7 +217,10 @@ func TestIntakeReadersNative(t *testing.T) {
 	verdict.Assert(t, "settlement-1-topic", s1TopicOK, map[string]any{
 		"sequence": s1Msg.Sequence, "subject": s1Msg.Subject, "topic": s1Env.Topic, "want_topic": wantTopicA,
 	})
-	s1GenOK := s1HasGen && s1Sum.Generation == 1
+	// A head's generation advances with each write that changes its record (cistore's sealRecord),
+	// so its first settlement carries whatever its earlier observations reached; the check asks
+	// that the field be present, which the missing-generation control removes.
+	s1GenOK := s1HasGen && s1Sum.Generation > 0
 	verdict.Assert(t, "settlement-1-generation-present", s1GenOK, map[string]any{
 		"sequence": s1Msg.Sequence, "has_generation": s1HasGen, "generation": s1Sum.Generation, "snapshot": s1Sum.Snapshot,
 	})
@@ -373,7 +376,7 @@ func TestIntakeReadersNative(t *testing.T) {
 	verdict.Assert(t, "settlement-3-second-pr-published",
 		s3Msg.Sequence > s2Msg.Sequence &&
 			s3Msg.Subject == wantTopicB && s3Env.Topic == wantTopicB &&
-			s3HasGen && s3Sum.Generation == 1 &&
+			s3HasGen && s3Sum.Generation > 0 &&
 			s3Sum.Repo == repo && s3Sum.Number == strconv.Itoa(prB) && s3Sum.SHA == sharedSHA &&
 			slices.Equal(s3Sum.Failed.Checks, []string{"build"}),
 		map[string]any{
