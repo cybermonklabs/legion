@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -3148,7 +3149,7 @@ func holdSlot(t *testing.T, pool *store.Pool, issues ...string) {
 // the claim token of it, as every claim and runtime key is.
 func openTree(t *testing.T, pool *store.Pool, project, tree string) {
 	t.Helper()
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return openTreeTx(context.Background(), tx, project, tree)
 	}); err != nil {
 		t.Fatalf("open the tree lifecycle of %s: %v", tree, err)

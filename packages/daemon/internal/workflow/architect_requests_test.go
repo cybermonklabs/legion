@@ -74,7 +74,7 @@ func personsTodoOnChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, p
 	t.Helper()
 	todo := intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
 		Title: key, Parent: parent, Rank: "V"}
-	if _, err := intake.ApplyFact(t.Context(), pool, "dispatch", "todo-"+key, todo, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "todo-"+key, todo, engine, admissionStub{}); err != nil {
 		t.Fatalf("the person's todo on %s: %v", key, err)
 	}
 }

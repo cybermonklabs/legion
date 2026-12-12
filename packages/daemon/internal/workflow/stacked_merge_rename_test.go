@@ -26,7 +26,7 @@ func stackedBaseAcrossRepositoryRename(t *testing.T, name string) {
 		ProductionCheckBound: checkBound, RepositoryRenames: ghrepo.MustRenames(ghrepo.MustRename(oldName, newName))}, nil)
 	apply := func(id string, fact intake.Fact) {
 		t.Helper()
-		if result, err := intake.ApplyFact(t.Context(), pool, "renamed", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+		if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "renamed", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
 			t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 		}
 	}

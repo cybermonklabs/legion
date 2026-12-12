@@ -195,7 +195,7 @@ func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 			}
 			done := intake.DispatchIssue{Key: heldParentChild, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "done",
 				Title: heldParentChild, Parent: "LEGION-208", Rank: "V"}
-			if _, err := intake.ApplyFact(t.Context(), pool, "dispatch", "child-done", done, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "child-done", done, engine, admissionStub{}); err != nil {
 				t.Fatalf("the last child's done fails its fact: %v", err)
 			}
 			parent := issueOf(t, pool, engine, root.Key)

@@ -65,7 +65,7 @@ func ownerSilence(key string, generation uint64) intake.WorkerSilent {
 // applyOwned applies fact under id through engine, failing the test on an error.
 func applyOwned(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), pool, "supervise", id, fact, engine, admissionStub{})
+	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", id, fact, engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
 	}

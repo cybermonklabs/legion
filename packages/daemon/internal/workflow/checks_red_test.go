@@ -187,7 +187,7 @@ func TestARedeliveredSettlementWhoseCheckNameHoldsNULAddsNoStepToTheHeadRun(t *t
 	// The head arrives before the push that moved it, which opens a head run the settlement is a
 	// step of.
 	for i, fact := range []intake.Fact{namedSync("head-c", "head-d", dev, lateApplied.Add(time.Minute)), settlement} {
-		if result, err := intake.ApplyFact(context.Background(), facts, "github", "delivery-"+strconv.Itoa(i), fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+		if result, err := intake.ApplyFact(context.Background(), countedFixturePool(facts), "github", "delivery-"+strconv.Itoa(i), fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
 			t.Fatalf("apply %T = %+v, %v; want it applied", fact, result.Refusal, err)
 		}
 	}
@@ -195,7 +195,7 @@ func TestARedeliveredSettlementWhoseCheckNameHoldsNULAddsNoStepToTheHeadRun(t *t
 	if last := settled[len(settled)-1]; last.Settlement == nil || len(last.Settlement.CheckRuns) != 1 || last.Settlement.CheckRuns[0].Name != "unit\uFFFDtests" {
 		t.Fatalf("the head run's last step is %+v, want the settlement of %q, as the store keeps its name", last, "unit\uFFFDtests")
 	}
-	if result, err := intake.ApplyFact(context.Background(), facts, "github", "redelivery", settlement, engine, admissionStub{}); err != nil || result.Refusal != nil {
+	if result, err := intake.ApplyFact(context.Background(), countedFixturePool(facts), "github", "redelivery", settlement, engine, admissionStub{}); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the redelivered settlement = %+v, %v; want it applied", result.Refusal, err)
 	}
 	if redelivered := steps("the redelivery"); len(redelivered) != len(settled) {

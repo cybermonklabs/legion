@@ -63,7 +63,7 @@ func TestALateSynchronizeOnlyNamesTheMoveAWaitingArrivalTook(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := appliedEvents(t, record.PullRequestOpen, tc.facts...)
 			before := testdb.TableRows(t, pool)
-			if _, err := intake.ApplyFact(context.Background(), pool, "github", "late", tc.late, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", "late", tc.late, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the late synchronize: %v", err)
 			}
 			after := testdb.TableRows(t, pool)
@@ -230,7 +230,7 @@ func TestALateSynchronizeKeepsTheNewerBase(t *testing.T) {
 			newer.Base, newer.HeadSHA, newer.Run != nil)
 	}
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "github", "late", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
+	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", "late", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/LEGION-208", Base: "main", Before: "head-c", Sender: dev, HeadSHA: "head-x", UpdatedAt: skipped},
 		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the late synchronize: %v", err)

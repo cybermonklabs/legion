@@ -124,7 +124,7 @@ func refusedWith(t *testing.T, result intake.Result, code string, names ...strin
 // closeRootNow applies the architect's close_root of key and answers what the daemon made of it.
 func closeRootNow(t *testing.T, pool *pgxpool.Pool, id, key string) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), pool, "api", id, intake.CloseRoot{Issue: key, Reason: "moot"},
+	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, intake.CloseRoot{Issue: key, Reason: "moot"},
 		testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
