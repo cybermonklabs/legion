@@ -28,6 +28,8 @@ body: |-
   The copy scan recognizes `z.looseObject` parameter builders and reads finite caller shapes
   through chained object methods. Caller matches retain the builder's own members and optional
   literal members; opaque arguments and unknown spreads still fail by declaration.
+  The `/api/v1` report keeps `closed-objects` and `closed-sets` off until `dispatch-v1-end`
+  removes the routes and emitted document.
 time: 2026-12-11T09:38:33Z
 custom:
   Issue: contracts-command

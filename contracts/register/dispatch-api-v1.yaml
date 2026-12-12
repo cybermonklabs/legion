@@ -55,7 +55,8 @@ readers:
   - {repository: deployment, path: linux-sched, releases: []}
   - {repository: deployment, path: superfans, releases: []}
 report_off:
-  closed-sets: "the released /api/v1 document keeps its sets until the v1 consumer cut (dispatch-v1-consumer-cut) moves its readers off /api/v1"
+  closed-objects: "the released /api/v1 negotiated write_recipients value wrapper remains closed until dispatch-v1-end removes the /api/v1 routes and emitted document"
+  closed-sets: "the released /api/v1 document keeps its sets until dispatch-v1-end removes the /api/v1 routes and emitted document"
   unbounded-integers: "dispatch-api-rules bounds the 64-bit integers the Dispatch documents emit"
 compatibility: oasdiff
 copies:
