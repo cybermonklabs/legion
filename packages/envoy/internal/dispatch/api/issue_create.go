@@ -168,7 +168,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// respondWithExistingExternalIssue would also record a related-check outcome on. A key that is
 	// empty or not a project key is left to its 400 below. callerProject is empty for a credential
 	// that names none, which is answered as before. The dependency lock step, the parent's read
-	// and writeBlockedBy below read it again, because neither a blocked_by target's project nor
+	// and validateIssueWaits below read it again, because neither a blocked_by target's project nor
 	// the parent's is part of this address.
 	callerProject := caller.callerProject
 	if callerProject != "" && projectKeyPattern.MatchString(input.Project) {
@@ -469,6 +469,16 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The new issue holds no needs tuple, so the write of its blockers' tuples states each target
+	// and retracts none, dated as its node is and signed by its writer, and waits for the
+	// issue.created event below, which causes it (planIssueNeeds). The list the create answers and
+	// announces is read here, in the read phase, in the order an issue read lists it.
+	needs := planIssueNeeds(key, nil, blockers, actor, createdAt)
+	listedBlockers, err := listedLikeIssueReads(r.Context(), tx, blockers)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var markdown string
 	if input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
 		markdown = *input.Spec
@@ -609,7 +619,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := writeBlockedBy(r.Context(), tx, key, input.Project, callerProject, waits); err != nil {
+	// The blockers are checked after the issue's row, so the walk sees the parent the row names.
+	// Their rows wait for the issue.created event and the needs tuples it causes
+	// (queueIssueBlockedBy, below).
+	if err := validateIssueWaits(r.Context(), tx, key, input.Project, callerProject, waits); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -663,6 +676,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	issue.LastSeq++
+	// The blocked_by rows are queued after the event below, so the row read here holds none of
+	// them: the issue the create answers, and its event, hold the list the create writes.
+	issue.BlockedBy = listedBlockers
+	model.NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
 	// A new issue's blocked_by edges move each blocker's count, beside what its spec cites.
 	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, issue, false)
 	if err != nil {
@@ -685,12 +702,17 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// What the spec's block index stated, and what the issue's and the spec's node write stated,
-	// wait for the issue's own event, queued right after it: that event is the cause every node
-	// and tuple of both writes carries (graphstore.QueueCaused).
+	// What the spec's block index stated, what the issue's and the spec's node write stated, and
+	// the needs tuples of the issue's blockers wait for the issue's own event, queued right after
+	// it: that event is the cause every node and tuple of those writes carries
+	// (graphstore.QueueCaused). The blocked_by rows that project the tuples follow them.
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, issueNodes, graphstore.LatestEvent)
 		graphstore.QueueCaused(b, specBlocks, graphstore.LatestEvent)
+		graphstore.QueueCaused(b, needs, graphstore.LatestEvent)
+		if len(blockers) > 0 {
+			queueIssueBlockedBy(b, key, blockers)
+		}
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)

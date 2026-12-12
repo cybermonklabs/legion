@@ -381,7 +381,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// key are refused at the same step whatever else the body holds. The read takes the
 	// credential's own project as the issue's, which is not read yet: that project only decides
 	// which keys the answer calls foreign, and this call does not use the answer. The lock step
-	// asks again before any lock, against the issue's project, and writeBlockedBy or
+	// asks again before any lock, against the issue's project, and validateIssueWaits or
 	// validateIssueParent under them. A status change asks the same about each issue a step of it
 	// writes, before its first step (planStatusChangeUnderLocks).
 	callerProject := call.writer.callerProject
@@ -438,9 +438,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// document work runs before the patch's first write, holding no transaction id; its
 	// writes, the asks' and every event this patch appends are queued on the ledger and run, in the
 	// order made, after the patch's own row writes, which stay off the ledger because their results
-	// steer it (a component or blocker refusal, a URL another issue took after the read phase read
-	// the links' owners) or the issue it reads back before the commit holds them (its external
-	// links, one batch of their own: writeExternalLinks).
+	// steer it (a component refusal, a URL another issue took after the read phase read the links'
+	// owners) or the issue it reads back before the commit holds them (its external links, one
+	// batch of their own: writeExternalLinks). The blocked_by rows are queued: the needs tuples they
+	// project wait for the patch's own event, and the rows follow those tuples
+	// (queueIssueBlockedBy).
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 
@@ -688,6 +690,24 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 	}
+	// The needs tuples a dependency write replaces are read here, under the dependency locks every
+	// writer of them takes, and before the first row is written, so the read holds no transaction
+	// id. The write states the difference between the tuples that stand and the list it sends,
+	// signed by its writer at this moment (planIssueNeeds); the blocked_by rows decide nothing of it.
+	// The list the write answers and announces is read here too, in the order an issue read lists
+	// it (listedLikeIssueReads). A write that sends no list reads and states none.
+	var needs graphstore.Uncaused
+	var listedBlockers []string
+	if waitsProvided {
+		held, err := heldIssueNeeds(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		needs = planIssueNeeds(key, held, blockers, actor, s.clock().Now().UTC())
+		if listedBlockers, err = listedLikeIssueReads(ctx, tx, blockers); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	// The default assignee of the issue's project, for an assignee move that leaves one side
 	// holding nobody: a question with no explicit recipient on an unassigned issue reaches its
 	// project's default, the chain's last step (askedOfPersonExpression), so that side names the default
@@ -863,7 +883,10 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 	if waitsProvided {
-		if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, waits); err != nil {
+		// The list is checked after the issue's row, so the walk sees the parent this write gives
+		// the issue. Its rows wait for the write's own event and the needs tuples it causes
+		// (queueIssueBlockedBy, below).
+		if err := validateIssueWaits(ctx, tx, key, before.Project, callerProject, waits); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -873,7 +896,13 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 	if parentProvided && parent != nil {
-		if err := assertParentLeavesNoDependencyCycle(ctx, tx, key, *parent); err != nil {
+		// A reparent that also sends a dependency list is judged with the list it leaves, not
+		// with the rows that still hold the one it replaces.
+		var replacing waitsReplacement
+		if waitsProvided {
+			replacing = waitsReplacement{issue: key, targets: blockers}
+		}
+		if err := assertParentLeavesNoDependencyCycle(ctx, tx, key, *parent, replacing); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -947,6 +976,14 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	after, err := s.loadIssue(ctx, tx, key)
 	if err != nil {
 		return issueWriteResult{}, err
+	}
+	// A dependency write's blocked_by rows are queued after its event (below), so the row read
+	// here still holds the list the write replaces: the issue the write answers, measures and
+	// announces holds the list it writes, in the order an issue read lists it, so an equal list
+	// changes no field.
+	if waitsProvided {
+		after.BlockedBy = listedBlockers
+		model.NormalizeIssueDependencies(&after.BlockedBy, &after.Needs)
 	}
 	eventType := "issue.updated"
 	if statusChanged && after.Status == "done" {
@@ -1090,8 +1127,16 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 	}
+	// What the issue's node write states, and a dependency write's needs tuples, wait for the
+	// issue's own event, queued right after it: that event, never one appended beside it, is the
+	// cause every tuple of those writes carries (graphstore.QueueCaused). The blocked_by rows that
+	// project the needs tuples follow them, a list equal to the one the store holds included.
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, issueNode, graphstore.LatestEvent)
+		if waitsProvided {
+			graphstore.QueueCaused(b, needs, graphstore.LatestEvent)
+			queueIssueBlockedBy(b, key, blockers)
+		}
 		return nil
 	}); err != nil {
 		return issueWriteResult{}, err

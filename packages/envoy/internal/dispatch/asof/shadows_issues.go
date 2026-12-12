@@ -311,7 +311,7 @@ func IssuesNamingBlocker(target string) string {
 
 // issueLinksShadow is each blocked_by link the issue's newest payload at the cut names (the
 // table's one kind, issue_links_kind_check). A write of blocked_by deletes the issue's links and
-// inserts the new set (writeBlockedBy, api/issue_parent.go), each with the write's now(); so a
+// inserts the new set (queueIssueBlockedBy, api/issue_parent.go), each with the write's now(); so a
 // present row whose created_at is at or before the cut is the row as it stood, and a link whose
 // row was written again since takes the time of the payload's own event, at which it stood.
 func issueLinksShadow(cut string) string {

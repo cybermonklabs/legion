@@ -8,11 +8,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -165,7 +168,7 @@ func legionManagedStatusOfRow(ctx context.Context, tx pgx.Tx, key, project strin
 // exclusively whatever they said. Reading a target's or the parent's project unlocked is sound
 // because no route moves an issue between projects (project_scope.go's file doc), and a key
 // created between that read and the lock is still refused by the write's own read inside the
-// transaction (writeBlockedBy's, validateIssueParent's and the create's read of its parent).
+// transaction (validateIssueWaits', validateIssueParent's and the create's read of its parent).
 //
 // A caller whose credential names one project links a target, and puts its issue under a parent,
 // of every project that access.CredentialCovers covers. The one exception is a private project
@@ -178,7 +181,7 @@ func legionManagedStatusOfRow(ctx context.Context, tx pgx.Tx, key, project strin
 // (writeIssue). For such a caller each step refuses a key that no issue holds and a key of a
 // private project that the credential does not name with one answer, the answer of a key that
 // does not exist (parentNotFound, issueWaitsInput.notFound). The write reads each key again under the
-// locks, which is the final check: writeBlockedBy for a target, and validateIssueParent or the
+// locks, which is the final check: validateIssueWaits for a target, and validateIssueParent or the
 // create's own read for the parent.
 func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller string, waits issueWaitsInput, parent string) error {
 	foreign, err := foreignDependencyTargets(ctx, tx, project, caller, waits, parent)
@@ -258,7 +261,7 @@ type dependencyKey struct {
 // readDependencyKeys reads each key of keys, in the order of keys, with the project of the issue
 // that holds it and whether that project is private, in one statement: a key that no issue holds
 // reads with no project. A dependency list is in key order (resolveIssueWaits), which is the
-// order writeBlockedBy reads its targets in.
+// order validateIssueWaits reads its targets in.
 func readDependencyKeys(ctx context.Context, q queryer, keys []string) ([]dependencyKey, error) {
 	if len(keys) == 0 {
 		return nil, nil
@@ -550,25 +553,44 @@ type waitNode struct {
 
 // assertParentLeavesNoDependencyCycle checks a parent link already written in tx. The link adds
 // two waits: the parent's done waits on the child's done, and the child's start waits on the
-// parent's start.
-func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, parent string) error {
-	if err := assertNoWaitPath(ctx, tx, []waitNode{{key: child, done: true}}, waitNode{key: parent, done: true}); err != nil {
+// parent's start. replacing is the dependency list the same write gives the child, whose rows it
+// has not written yet (waitsReplacement): a reparent that also replaces or clears the child's
+// list is judged with the list it leaves, not with the one it replaces.
+func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, parent string, replacing waitsReplacement) error {
+	if err := assertNoWaitPath(ctx, tx, []waitNode{{key: child, done: true}}, waitNode{key: parent, done: true}, replacing); err != nil {
 		return err
 	}
-	return assertNoWaitPath(ctx, tx, []waitNode{{key: parent}}, waitNode{key: child})
+	return assertNoWaitPath(ctx, tx, []waitNode{{key: parent}}, waitNode{key: child}, replacing)
 }
 
-// writeBlockedBy validates and replaces the normalized target list. A target may be an issue of
-// another project: an issue that waits on work tracked elsewhere has to be able to record that
-// wait, and the walk below is what refuses a ring, between projects as inside one.
+// waitsReplacement is a dependency list a write has checked and not yet projected: issue's
+// blocked_by rows still hold the list the write replaces, because the write queues their
+// replacement after its own event and the needs tuples those rows project (queueIssueBlockedBy).
+// Each walk of the write reads targets as issue's blocked_by in place of those rows
+// (assertNoWaitPath), so an empty targets leaves issue waiting on nothing. The zero value replaces
+// nothing.
+type waitsReplacement struct {
+	issue   string
+	targets []string
+}
+
+// validateIssueWaits checks the normalized target list a write gives issue, under the write's
+// dependency locks and after it wrote the issue's row, so the walk sees the parent the same write
+// gives the issue. A target may be an issue of another project: an issue that waits on work
+// tracked elsewhere has to be able to record that wait, and the walk below is what refuses a
+// ring, between projects as inside one. A target is read from its issue row alone, and needs no
+// node in the store.
 //
 // caller is the one project the request's credential names, empty for a credential that names
 // none (callerProject). A credential that names one project links a target of every project
 // that access.CredentialCovers covers. The one exception is a private project it does not name:
-// such a target answers as a target that does not exist (issueWaitsInput.notFound). writeBlockedBy asks
-// about each target of another project here, under the locks, and this is the final check.
+// such a target answers as a target that does not exist (issueWaitsInput.notFound). validateIssueWaits
+// asks about each target of another project here, under the locks, and this is the final check.
 // lockIssueDependencyWrite asks the same before any lock is taken, and refuses in the same words.
-func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller string, waits issueWaitsInput) error {
+//
+// It writes nothing. The write states its targets as needs tuples and replaces the blocked_by rows
+// that project them after its own event (planIssueNeeds, queueIssueBlockedBy).
+func validateIssueWaits(ctx context.Context, tx pgx.Tx, issue, project, caller string, waits issueWaitsInput) error {
 	targets := waits.targets
 	if slices.Contains(targets, issue) {
 		return waits.selfRefused(issue)
@@ -590,25 +612,97 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 	for index, target := range targets {
 		from[index] = waitNode{key: target, done: true}
 	}
-	if err := assertNoWaitPath(ctx, tx, from, waitNode{key: issue}); err != nil {
-		return err
+	return assertNoWaitPath(ctx, tx, from, waitNode{key: issue}, waitsReplacement{issue: issue, targets: targets})
+}
+
+// heldIssueNeeds is the target of each needs tuple out of issue that stands, in key order: the
+// newest tuple of each (issue, issue, needs, issue, target), where it asserts
+// (graphstore.CurrentTupleRead), so a retraction hides every older assertion of its target. Both
+// ends are bound to the issue kind, so a needs tuple of other ends is none of them. A write of
+// issue's dependency list reads it under the dependency locks, which every writer of these tuples
+// takes, before its first write, and states the difference between it and the list it writes
+// (planIssueNeeds): the blocked_by rows, which project the tuples, decide nothing of it.
+func heldIssueNeeds(ctx context.Context, q queryer, issue string) ([]string, error) {
+	rows, err := q.Query(ctx, `
+		select to_id from (
+			`+graphstore.CurrentTupleRead(`t.to_id`, `t.to_id, t.asserted`,
+		`t.from_kind = '`+graphstore.KindIssue+`' and t.from_id = $1 and t.kind = '`+graphstore.TupleNeeds+`'
+				and t.to_kind = '`+graphstore.KindIssue+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
+		) held
+		where asserted
+		order by to_id collate "C"
+	`, issue)
+	if err != nil {
+		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `delete from issue_links where issue_key = $1 and kind = 'blocked_by'`, issue); err != nil {
-		return err
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// planIssueNeeds is the write of issue's needs tuples that takes held, the targets that stand
+// (heldIssueNeeds; none for an issue the write creates), to targets, the list the write sends: a
+// retraction of each target of held that targets leaves out, then an assertion of each target of
+// targets that held lacks, each signed by who at at. Equal lists state nothing. It is held for the
+// write's own issue event, which causes every tuple of it (graphstore.QueueCaused under
+// graphstore.LatestEvent, queued right after that event), and the blocked_by rows the tuples
+// project follow it (queueIssueBlockedBy).
+func planIssueNeeds(issue string, held, targets []string, who model.Actor, at time.Time) graphstore.Uncaused {
+	var stated []graphstore.Tuple
+	state := func(target string, asserted bool) {
+		stated = append(stated, graphstore.Tuple{
+			FromKind: graphstore.KindIssue, FromID: issue, Kind: graphstore.TupleNeeds,
+			ToKind: graphstore.KindIssue, ToID: target, At: at, Who: who, Asserted: asserted,
+		})
 	}
+	for _, target := range held {
+		if !slices.Contains(targets, target) {
+			state(target, false)
+		}
+	}
+	for _, target := range targets {
+		if !slices.Contains(held, target) {
+			state(target, true)
+		}
+	}
+	return graphstore.PlanUncaused(nil, stated)
+}
+
+// queueIssueBlockedBy queues on b the replacement of issue's blocked_by rows with targets: the
+// delete of every row issue holds, then one insert of targets. A write queues it right after the
+// needs tuples the rows project (planIssueNeeds), which follow the write's own event, so the rows
+// are written after the store states them, in the same transaction. A list equal to the one the
+// store holds states no tuple and still rewrites the rows.
+func queueIssueBlockedBy(b *store.WriteBatch, issue string, targets []string) {
+	b.Queue("", `delete from issue_links where issue_key = $1 and kind = 'blocked_by'`, issue)
 	if len(targets) == 0 {
-		return nil
+		return
 	}
-	_, err := tx.Exec(ctx, `
+	b.Queue("", `
 		insert into issue_links (issue_key, kind, target_key)
 		select $1, 'blocked_by', target_key from unnest($2::text[]) as target_key
 	`, issue, targets)
-	return err
+}
+
+// listedLikeIssueReads is targets in the order an issue read lists its blocked_by rows: the
+// database's own order of target_key (issueRowSelect's array_agg), which a deployment's collation
+// decides and Go's byte order of the keys can differ from. A dependency write's rows are queued
+// after its event, so the issue it answers and announces takes its list from here, read before
+// the write's first row: the answer and the event then list the keys as every later read of the
+// issue does, and an equal list reads as no change. An empty list reads nothing.
+func listedLikeIssueReads(ctx context.Context, q queryer, targets []string) ([]string, error) {
+	if len(targets) == 0 {
+		return []string{}, nil
+	}
+	var listed []string
+	err := q.QueryRow(ctx, `select array_agg(target_key order by target_key) from unnest($1::text[]) as target_key`, targets).Scan(&listed)
+	return listed, err
 }
 
 // assertNoWaitPath refuses a wait whose head reaches its tail, stopping at parentDepthCap.
-// The caller serializes blocker and parent changes, so traversal needs only plain reads.
-func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal waitNode) error {
+// The caller serializes blocker and parent changes, so traversal needs only plain reads. It reads
+// replacing.targets as replacing.issue's blocked_by in place of that issue's rows
+// (waitsReplacement), and every other wait as tx holds it, the parent row this write wrote among
+// them.
+func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal waitNode, replacing waitsReplacement) error {
 	seen := map[waitNode]bool{}
 	frontier := from
 	for depth := 0; len(frontier) > 0; depth++ {
@@ -639,10 +733,12 @@ func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal wait
 		rows, err := tx.Query(ctx, `
 			select parent_key, false from issues where key = any($1) and parent_key is not null
 			union
-			select target_key, true from issue_links where issue_key = any($1) and kind = 'blocked_by'
+			select target_key, true from issue_links where issue_key = any($1) and issue_key <> $3 and kind = 'blocked_by'
+			union
+			select target_key, true from unnest($4::text[]) as target_key where $3 = any($1)
 			union
 			select key, true from issues where parent_key = any($2)
-		`, starts, dones)
+		`, starts, dones, replacing.issue, replacing.targets)
 		if err != nil {
 			return err
 		}
