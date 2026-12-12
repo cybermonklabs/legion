@@ -357,6 +357,25 @@ func TestAnOSSVFindTokenGetsItsKindsGrant(t *testing.T) {
 	}
 }
 
+// The topology service's platform token, from the account its topology entry lists, sent with the
+// CONNECT user service (natscred.ServiceUser), is answered with exactly natsgrant.Topology(),
+// named topology/<account>, expiring with its token. The entry is listed beside exampleServices'
+// own, as config.ParseNATSServices reads topology/-/*=<account>: no machine id, every project.
+func TestATopologyServiceIsAnsweredWithTheTopologyGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const topologyAccount = "system:serviceaccount:envoy:topology"
+	services := append(slices.Clone(exampleServices),
+		config.NATSService{Kind: config.NATSTopology, Account: inCluster(topologyAccount), AllProjects: true},
+	)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"topology-token": {account: topologyAccount, issued: now, expiry: now.Add(50 * time.Minute)},
+	})}
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("topology-token"))
+	require.NoError(t, err)
+	require.Equal(t, Decision{Name: "topology/" + topologyAccount, Grant: natsgrant.Topology(), Expires: now.Add(50 * time.Minute)}, decision)
+}
+
 // One account named in a jsread entry and in a stepdown entry, as the deployment names each
 // account its Legion pods run under, is answered by the CONNECT user its connection sends, one
 // entry's grant on each connection: the user stepdown with natsgrant.StepDown as

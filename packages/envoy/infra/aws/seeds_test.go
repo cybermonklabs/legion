@@ -293,6 +293,24 @@ func natsSeedRows() []seedRow[envoyaws.NatsServiceArgs] {
 			a.SecurityGroupId = pulumi.String(v)
 			return v
 		}},
+		{input: "clients[0].securityGroupId", set: func(a *A, s bool) string {
+			v := "sg-" + pick(s, lowerSeed, "client")
+			a.SecurityGroupId = nil
+			a.Clients = []envoyaws.TaskClientArgs{{Key: "client", SecurityGroupId: pulumi.String(v)}}
+			return v
+		}},
+		{input: "clients[0].key", set: func(a *A, s bool) string {
+			v := pick(s, lowerSeed, "client")
+			a.SecurityGroupId = nil
+			a.Clients = []envoyaws.TaskClientArgs{{Key: v, SecurityGroupId: pulumi.String("sg-client")}}
+			return v
+		}},
+		{input: "ingressCidrBlocks[0]", set: func(a *A, s bool) string {
+			v := pick(s, testSeed, "192.0.2.0/24")
+			a.SecurityGroupId = nil
+			a.IngressCidrBlocks = []string{v}
+			return v
+		}},
 		{input: "clusterArn", set: func(a *A, s bool) string {
 			v := "example-cluster-" + pick(s, testSeed, "other")
 			a.ClusterArn = pulumi.String(v)
@@ -453,6 +471,24 @@ func listenerSeedRows() []seedRow[envoyaws.WebhookListenerArgs] {
 			a.SecurityGroupId = pulumi.String(v)
 			return v
 		}},
+		{input: "clients[0].securityGroupId", set: func(a *A, s bool) string {
+			v := "sg-" + pick(s, lowerSeed, "client")
+			a.SecurityGroupId = nil
+			a.Clients = []envoyaws.TaskClientArgs{{Key: "client", SecurityGroupId: pulumi.String(v)}}
+			return v
+		}},
+		{input: "clients[0].key", set: func(a *A, s bool) string {
+			v := pick(s, lowerSeed, "client")
+			a.SecurityGroupId = nil
+			a.Clients = []envoyaws.TaskClientArgs{{Key: v, SecurityGroupId: pulumi.String("sg-client")}}
+			return v
+		}},
+		{input: "ingressCidrBlocks[0]", set: func(a *A, s bool) string {
+			v := pick(s, testSeed, "192.0.2.0/24")
+			a.SecurityGroupId = nil
+			a.IngressCidrBlocks = []string{v}
+			return v
+		}},
 		{input: "targetGroupArn", set: func(a *A, s bool) string {
 			v := "example-target-group-" + pick(s, testSeed, "other")
 			a.TargetGroupArn = pulumi.String(v)
@@ -524,7 +560,7 @@ func TestWebhookListenerRefusesASeedInAnyInput(t *testing.T) {
 	requireNameRefused(t, webhookListenerType, func(t *testing.T) map[string]property.Value { return listenerInputs(t, fromUpstream) })
 }
 
-// Every input of both components' schemas that can carry a string has a row in the tables above,
+// Every input of each component's schema that can carry a string has a row in the tables above,
 // so a new input cannot go unchecked: each table's top-level names are exactly those fields'
 // pulumi names.
 func TestEveryStringInputHasASeedRow(t *testing.T) {
@@ -532,7 +568,7 @@ func TestEveryStringInputHasASeedRow(t *testing.T) {
 		var names []string
 		for i := range typ.NumField() {
 			f := typ.Field(i)
-			if k := f.Type.Kind(); k == reflect.Bool || k == reflect.Int || f.Type == reflect.TypeFor[*bool]() || f.Type == reflect.TypeFor[*int]() {
+			if k := f.Type.Kind(); k == reflect.Bool || k == reflect.Int || f.Type == reflect.TypeFor[*bool]() || f.Type == reflect.TypeFor[*int]() || f.Type == reflect.TypeFor[*float64]() {
 				continue
 			}
 			name, _, _ := strings.Cut(f.Tag.Get("pulumi"), ",")
@@ -553,7 +589,11 @@ func TestEveryStringInputHasASeedRow(t *testing.T) {
 		slices.Sort(names)
 		return slices.Compact(names)
 	}
-	var nats, listener []string
+	var nats, listener, dispatch []string
+	for _, row := range dispatchSeedRows() {
+		dispatch = append(dispatch, row.input)
+	}
+	require.Equal(t, stringFields(reflect.TypeFor[envoyaws.DispatchArgs]()), topLevel(dispatch))
 	for _, row := range natsSeedRows() {
 		nats = append(nats, row.input)
 	}

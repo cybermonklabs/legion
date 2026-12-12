@@ -26,6 +26,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -62,9 +63,7 @@ const statementTimeout = 3 * time.Second
 // wait, the flush and the acknowledgement alike, and once it ends sends nothing. The bus client
 // bounds its own publish too, but a client that is still dialling or reconnecting must not hold the
 // publishing transaction, and with it every other process's publish, for longer than this: the
-// next pass tries again. New defaults every Announcer's publishTimeout to it, and only this
-// package's tests set that field, each on an Announcer of its own, so no test shortens another's
-// (docs/testing.md).
+// next pass tries again.
 const defaultPublishTimeout = 10 * time.Second
 
 // publishPassTimeout bounds a pass's publishing transaction as a whole, its statements and its
@@ -117,13 +116,14 @@ type Deps struct {
 type Announcer struct {
 	deps  Deps
 	fleet atomic.Pointer[string]
-	// publishTimeout bounds each of this Announcer's publishes (defaultPublishTimeout).
-	publishTimeout time.Duration
+	// publishClock is what each publish's bound (defaultPublishTimeout) is armed on: clock.Real()
+	// (New), or the clocktest.Fake this package's test of the bound moves to it.
+	publishClock clock.Clock
 }
 
 // New returns an Announcer over deps; nothing runs until Run.
 func New(deps Deps) *Announcer {
-	return &Announcer{deps: deps, publishTimeout: defaultPublishTimeout}
+	return &Announcer{deps: deps, publishClock: clock.Real()}
 }
 
 // FleetCommit is the commit of the latest announcement as of this process's last pass, nil when
@@ -301,7 +301,7 @@ func (a *Announcer) publish(ctx context.Context) error {
 			failed = err
 			break
 		}
-		publishCtx, cancelPublish := context.WithTimeout(ctx, a.publishTimeout)
+		publishCtx, cancelPublish := a.publishClock.WithTimeout(ctx, defaultPublishTimeout)
 		duplicate, err := a.deps.Publisher.PublishReportingDuplicateWithin(publishCtx, item)
 		cancelPublish()
 		if err != nil {
