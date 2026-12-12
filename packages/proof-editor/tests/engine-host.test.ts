@@ -250,3 +250,28 @@ test("a strict read the reader refuses answers the refusal", async () => {
     "doc"
   );
 });
+
+test("a live read draws what the read-only read draws and keeps the server's attributes", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const markdown = readFileSync(new URL("typed-block-with-a-server-attribute.md", corpus), "utf8");
+  const askOf = (typedBlocks: "readOnly" | "live") => {
+    const read = answered(
+      host.call({ op: "read", markdown, policy: { ...strict, typedBlocks } }),
+      "doc"
+    );
+    const ask = (read.doc as DocumentJSON).content?.[0];
+    expect(ask?.type).toBe("ask");
+    return ask?.attrs ?? {};
+  };
+  expect(askOf("live").state).toBe("resolved");
+  expect(askOf("readOnly").state).not.toBe("resolved");
+
+  const unknown = ":::nothing{}\ntext\n:::\n";
+  const [live, readOnly] = (["live", "readOnly"] as const).map(
+    (typedBlocks) =>
+      answered(host.call({ op: "read", markdown: unknown, policy: { ...strict, typedBlocks } }), "doc")
+        .doc
+  );
+  expect(live).toEqual(readOnly);
+});

@@ -21,9 +21,9 @@ type displayFixture struct {
 // displayCorpusDocuments are the documents the display read is held to: every one of
 // testdata/corpus-display, which holds the shapes a reader must still be shown and no writer
 // stores, the documents of testdata/corpus written to carry a U+0000 (nulCorpusDocuments), and
-// the documents of testdata/corpus this change added. Their fixture is a golden of
-// what Go reads, not of what a browser reads: that the two agree is what the differential's
-// cross-reader gate answers, over the whole corpus (gen/differential.sh).
+// the documents of testdata/corpus this change added. Their fixture is a golden of the trees a
+// reader is shown, read through the editor's engine with each mode's policy and steps
+// (readForDisplay), so a change to any of them shows in its diff.
 func displayCorpusDocuments(t *testing.T) []string {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join("testdata", "corpus-display", "*.md"))
@@ -182,31 +182,49 @@ func TestReadForDisplayShowsADocumentPastTheElementLimitAsItsText(t *testing.T) 
 	}
 }
 
-// TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers holds the per-block answer: a
-// fenced code block whose language holds a backslash escape, which the browser's parser decodes
-// and goldmark keeps as written so no writer stores it, is shown as its own text, and the blocks
-// around it keep their formatting.
-func TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers(t *testing.T) {
+// TestReadForDisplayShowsATextTheEngineRefusesAsItsLiteralText holds the fallback that keeps the
+// display read from refusing: a span whose `data-dispatch` names no mark the schema carries is a
+// source the engine's parser has no node for, so the engine refuses the text, and the reader is
+// shown each part between blank lines as one paragraph of its literal characters.
+func TestReadForDisplayShowsATextTheEngineRefusesAsItsLiteralText(t *testing.T) {
+	t.Parallel()
+	span := `see <span data-dispatch="bogus">this</span> now`
+	markdown := "Lead **bold**\n\n" + span + "\nnext line\n"
+	for _, mode := range []DisplayMode{DisplayLatest, DisplayVersion, DisplayBody} {
+		doc := ReadForDisplay(markdown, mode)
+		if err := doc.Validate(); err != nil {
+			t.Fatalf("mode %d: the display read is outside the schema: %v", mode, err)
+		}
+		if got := BlockNames(doc.Children); got != "two paragraphs" {
+			t.Fatalf("mode %d: the display read holds %s, want the two parts as paragraphs", mode, got)
+		}
+		lead, part := doc.Children[0].Children, doc.Children[1].Children
+		if len(lead) != 1 || lead[0].Text != "Lead **bold**" || len(lead[0].Marks) != 0 {
+			t.Errorf("mode %d: the first part reads as %+v, want its literal text", mode, lead)
+		}
+		if len(part) != 3 || part[0].Text != span || part[1].Type != "hardbreak" || part[2].Text != "next line" {
+			t.Errorf("mode %d: the second part reads as %+v, want its two lines with a hard break between", mode, part)
+		}
+	}
+}
+
+// TestReadForDisplayDrawsACodeBlockAsTheEditorReadsItsLanguage holds the display read to the
+// editor's reading of a fence's info string, which decodes a character reference: the block is a
+// code block of language `go&x`, and the blocks around it keep their formatting.
+func TestReadForDisplayDrawsACodeBlockAsTheEditorReadsItsLanguage(t *testing.T) {
 	t.Parallel()
 	fence := "```"
 	markdown := "# A heading\n\n" + fence + "go&amp;x\nx := 1\n" + fence + "\n\n*emphasis* after\n"
-	if _, err := Parse(markdown); err == nil {
-		t.Fatal("Parse() stored the document; this test wants one it refuses")
-	}
 	doc := ReadForDisplay(markdown, DisplayLatest)
 	if err := doc.Validate(); err != nil {
 		t.Fatalf("the display read is outside the schema: %v", err)
 	}
-	if got := BlockNames(doc.Children); got != "a heading and two paragraphs" {
+	if got := BlockNames(doc.Children); got != "a heading, a code block and a paragraph" {
 		t.Fatalf("the display read holds %s", got)
 	}
 	code := doc.Children[1]
-	want := []string{fence + "go&amp;x", "x := 1", fence}
-	for index, line := range want {
-		node := code.Children[2*index]
-		if code.Type != "paragraph" || len(code.Children) != 5 || node.Text != line {
-			t.Fatalf("the refused block reads as %s holding %d nodes, want one paragraph of its three lines", code.Type, len(code.Children))
-		}
+	if language := attrsOf[CodeBlockAttrs](code.Attrs.Core).Language.Value(); language != "go&x" || len(code.Children) != 1 || code.Children[0].Text != "x := 1" {
+		t.Fatalf("the code block reads as language %q holding %+v, want go&x holding x := 1", language, code.Children)
 	}
 	last := doc.Children[2]
 	if len(last.Children) != 2 || len(last.Children[0].Marks) != 1 || last.Children[0].Marks[0].Type != "emphasis" {

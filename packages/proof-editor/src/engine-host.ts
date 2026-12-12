@@ -27,9 +27,10 @@ import {
 import type { MarkdownParsedSpec } from "./proof-schema.js";
 
 /** How a read reads typed blocks: `'strict'` refuses what the document service refuses,
- *  `'readOnly'` draws a refused directive as its lines, and `'none'` reads with no block schema
- *  (`HeadlessProofOptions.readOnly` of ./lib-headless.ts says what each reads as). */
-export type TypedBlocks = "strict" | "readOnly" | "none";
+ *  `'readOnly'` draws a refused directive as its lines and drops server attributes, `'live'`
+ *  makes the same drawing with those attributes kept, and `'none'` reads with no block schema
+ *  (`HeadlessProofOptions` of ./lib-headless.ts says what each reads as). */
+export type TypedBlocks = "strict" | "readOnly" | "live" | "none";
 
 /** What a read reads a document as. `mintIds: false` mints no block id, so a block keeps only the
  *  id its Markdown names. */
@@ -83,12 +84,14 @@ export interface EngineHost {
 }
 
 /** One assembly of the engine for each option set a request can name, by `assemblyKey`. A write
- *  goes through the strict assembly that mints ids, whose schema holds every typed block. */
+ *  goes through the strict assembly that mints ids, whose schema holds every typed block. The live
+ *  reading is the display of a stored version, which mints no id, so it has that one assembly. */
 const ASSEMBLIES: readonly (readonly [TypedBlocks, boolean])[] = [
   ["strict", true],
   ["strict", false],
   ["readOnly", true],
   ["readOnly", false],
+  ["live", false],
   ["none", true],
   ["none", false],
 ];
@@ -122,6 +125,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           blockId: mintIds ? undefined : null,
           blockSchema: typedBlocks === "none" ? undefined : schema,
           readOnly: typedBlocks === "readOnly",
+          typedBlocks: typedBlocks === "live" ? "live" : undefined,
           wrapSpec: tracer.wrapSpec,
           wrapHandlers: tracer.wrapHandlers,
         });
@@ -143,7 +147,9 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     }
     const engine = assemblies.get(assemblyKey(typedBlocks, mintIds));
     if (engine === undefined) {
-      throw new Error(`no engine reads typed blocks as ${JSON.stringify(typedBlocks)}`);
+      throw new Error(
+        `no engine reads typed blocks as ${JSON.stringify(typedBlocks)} with mintIds ${mintIds}`
+      );
     }
     return engine;
   };

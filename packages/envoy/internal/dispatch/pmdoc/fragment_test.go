@@ -406,12 +406,12 @@ func TestASearchSnippetReadsAsTheSourceItQuotes(t *testing.T) {
 // document's in DisplayLatest, and a body's, a comment's or a message's, in DisplayBody
 // (texttrees.ModeOfKind). Each row holds the snippet of a document's hit and of a body's. In the
 // first the headline starts in a quote's paragraph and ends in an indented code block after an
-// HTML comment, which the headline holds as the space ts_headline writes for it. The document read
-// of the source draws the block's lines as code, so a document's snippet is the cut, which draws
-// them as code too. The body read of the source drops the comment (drawDisplayHTML) and draws
-// those lines as a paragraph, while the body read of the cut draws them as code, so a body's
-// snippet is the run of the source's top-level blocks that holds the cut, with the quote's `>` in
-// it, which draws no code. In the second the match stands inside an HTML comment that nothing
+// HTML comment, which the headline holds as the space ts_headline writes for it. The comment opens
+// a block of HTML that ends the quote, and the indented lines after it are a code block in either
+// mode: a body drops the comment's node after the parser placed every block. Both reads of the
+// source draw the block's lines as code, so both snippets are the cut, which draws them as code
+// too, and a body's tree reads the quote's paragraph and the code with no html node. In the second
+// the match stands inside an HTML comment that nothing
 // closes, where the text-search parser reads no tag (headlineTagReader), so ts_headline marks a
 // word inside it; the headline is a window of the source's words with the match marked, and both
 // modes answer it whole. The comment opens a block of HTML that runs to the body's end, of which a
@@ -439,8 +439,8 @@ func TestASearchSnippetReadsAHitInTheModeItsTextIsShownIn(t *testing.T) {
 			source:   "Before" + words.String() + "\n\n> a\n<!-- comment -->\n    code1\n    last zqai" + words.String() + "\n\nAfter.",
 			headline: "a\n \n    code1\n    last " + marked + words.String(),
 			document: "a\n<!-- comment -->\n    code1\n    last " + marked + words.String(),
-			body:     "> a\n<!-- comment -->\n    code1\n    last " + marked + words.String(),
-			check:    readsAsABody("a"+"code1 last zqai"+words.String(), []string{"zqai"}),
+			body:     "a\n<!-- comment -->\n    code1\n    last " + marked + words.String(),
+			check:    readsAsABody("a"+"code1\nlast zqai"+words.String(), []string{"zqai"}),
 		},
 		{
 			name:     "a match inside an HTML comment nothing closes",
@@ -496,26 +496,27 @@ func TestASearchSnippetsTreeMarksEachMatchItsHitsTreeMarks(t *testing.T) {
 	}
 }
 
-// The run of blocks an answer falls back to marks each match the whole hit's tree marks too. A
-// display read that refuses one of a text's blocks reads each top-level block on its own
-// (displayBlockByBlock): below, the fenced block whose language holds a character reference,
-// `&amp;`, which the browser editor's parser decodes. So the whole hit reads `![zqai][r]` without
-// its definition, as text that marks zqai. The cut, from the definition `[r]: /p.png` on, reads an
-// image whose alt text is zqai, which marks nothing, and so does the run of blocks that holds the
-// cut, which holds no refused block and is read whole: the snippet is the whole source, whose tree
-// marks zqai.
-func TestASearchSnippetsRunMarksEachMatchItsHitsTreeMarks(t *testing.T) {
+// A match the whole hit's tree marks none of asks nothing of the answer. Below, the whole hit
+// reads `![zqai][r]` with its definition, as an image whose alt text is zqai, which no tree marks,
+// beside a fenced block whose language holds a character reference, `&amp;`, which the editor's
+// parser decodes. The cut, from the definition `[r]: /p.png` on, reads the same image, so its tree
+// marks as many matches as the whole hit's, none, and the snippet is the cut.
+func TestASearchSnippetsMatchInAnImagesAltTextAsksNothingOfTheAnswer(t *testing.T) {
 	t.Parallel()
 	marked := snippetStart + "zqai" + snippetStop
 	source := "Before" + short + "\n\n[r]: /p.png\n\n![zqai][r]" + short + "\n\n```&amp;\nx\n```"
 	headline := "r]: /p.png\n\n![" + marked + "][r]" + short[:strings.Index(short, " w21")]
 	got := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest)
-	if want := strings.Replace(source, "![zqai]", "!["+marked+"]", 1); got != want {
+	if want := "[" + headline; got != want {
 		t.Errorf("SearchSnippet(%q, %q) = %q, want %q", headline, source, got, want)
 	}
+	whole := DisplaySnippetJSON(strings.Replace(source, "![zqai]", "!["+marked+"]", 1), snippetStart, snippetStop, DisplayLatest)
+	if _, highlighted := readHTMLSnippet(t, whole); len(highlighted) != 0 {
+		t.Errorf("the whole hit's tree %s marks %q, want none", whole, highlighted)
+	}
 	tree := DisplaySnippetJSON(got, snippetStart, snippetStop, DisplayLatest)
-	if _, highlighted := readHTMLSnippet(t, tree); !slices.Equal(highlighted, []string{"zqai"}) {
-		t.Errorf("SearchSnippet(%q, %q) = %q, whose tree %s marks %q, want zqai", headline, source, got, tree, highlighted)
+	if text, highlighted := readHTMLSnippet(t, tree); len(highlighted) != 0 || strings.Contains(text, "zqai") {
+		t.Errorf("SearchSnippet(%q, %q) = %q, whose tree %s reads %q marking %q, want the image and no mark", headline, source, got, tree, text, highlighted)
 	}
 }
 

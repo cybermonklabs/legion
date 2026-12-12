@@ -332,7 +332,6 @@ func TestNoReaderRegistersGoldmarksTableASTTransformer(t *testing.T) {
 		})
 	}
 	check("blockReader", blockReader.md.Parser())
-	check("displayReader", displayReader.md.Parser())
 	for _, entry := range []struct {
 		name string
 		read inlineReader
@@ -622,11 +621,11 @@ func searchSnippetShapes() []countedShape {
 
 // Search snippet readings (Go 1.27.3).
 var searchSnippetReadings = map[string]linearReading{
-	"a comment over blank-line paragraphs/SearchSnippet":                         {500, countedReading{past: 152.2462857142857, most: 151.1905, scanMost: 1.312, pastMost: 605.9341707142856, bytesPastMost: 1343.6287085714284, targetC: 0.1120217, bytesTargetC: 0.2614448}},
-	"a fenced code block under a block of HTML, in lines of \"c\"/SearchSnippet": {500, countedReading{past: 164.00714285714287, most: 163.42475, scanMost: 1.19, pastMost: 656.0285714285715, bytesPastMost: 1271.1758171428573, targetC: 0.1257856, bytesTargetC: 0.2532936}},
-	"a fenced code block under a block of HTML, in lines of \"€\"/SearchSnippet": {500, countedReading{past: 167.49971428571428, most: 166.80675, scanMost: 1.8695, pastMost: 669.9988571428571, bytesPastMost: 1288.73504, targetC: 0.1275624, bytesTargetC: 0.2542664}},
-	"a fenced code block under a block of HTML, in lines of \"😀\"/SearchSnippet": {500, countedReading{past: 169.68257142857144, most: 168.9205, scanMost: 2.29225, pastMost: 678.7302857142857, bytesPastMost: 1314.1782400000002, targetC: 0.1286729, bytesTargetC: 0.2613784}},
-	"a token of code spans with a leftover after each/SearchSnippet":             {2000, countedReading{past: 590.2031428571429, most: 587.1616875, scanMost: 1.7954375, pastMost: 2360.8125714285716, bytesPastMost: 2740.5133142857144, targetC: 0.1108575, bytesTargetC: 0.13455025}},
+	"a comment over blank-line paragraphs/SearchSnippet":                         {500, countedReading{past: 40.976571428571425, most: 40.90925, pastMost: 163.9062857142857, bytesPastMost: 115.85828571428571, targetC: 0.1120217, bytesTargetC: 0.2614448}},
+	"a fenced code block under a block of HTML, in lines of \"c\"/SearchSnippet": {500, countedReading{past: 59.17771428571429, most: 58.82075, pastMost: 236.71085714285715, bytesPastMost: 95.70742857142857, targetC: 0.1257856, bytesTargetC: 0.2532936}},
+	"a fenced code block under a block of HTML, in lines of \"€\"/SearchSnippet": {500, countedReading{past: 64.41657142857143, most: 63.89375, pastMost: 257.6662857142857, bytesPastMost: 141.38514285714285, targetC: 0.1275624, bytesTargetC: 0.2542664}},
+	"a fenced code block under a block of HTML, in lines of \"😀\"/SearchSnippet": {500, countedReading{past: 67.47257142857143, most: 66.853, pastMost: 269.8902857142857, bytesPastMost: 170.38628571428572, targetC: 0.1286729, bytesTargetC: 0.2613784}},
+	"a token of code spans with a leftover after each/SearchSnippet":             {2000, countedReading{past: 188, most: 186.902375, pastMost: 752, bytesPastMost: 3434.2938857142863, targetC: 0.1108575, bytesTargetC: 0.13455025}},
 }
 
 // searchSnippetCostRow is a shape of a search hit: its name, the display reads SearchSnippet makes

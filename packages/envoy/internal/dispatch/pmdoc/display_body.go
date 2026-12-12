@@ -143,11 +143,10 @@ func indexHTMLComment(value, needle string) int {
 
 // readAsBody rewrites doc's raw HTML in place as a body shows it, the step DisplayBody adds to
 // DisplayLatest (ReadForDisplay): every `html` node holds what a body shows for its value
-// (bodyRawHTML), and one that shows nothing is dropped. A block of HTML that shows nothing was
-// dropped already, where the drawing met it (drawDisplayHTML), so what this reaches is the raw
-// HTML inside a paragraph, a heading or a table cell, and the value a kept block's paragraph
-// holds, which reads the same again. It is the browser's rewrite (raw-html.ts) over the
-// converted tree rather than over remark's.
+// (bodyRawHTML), and one that shows nothing is dropped. The engine's body reading (its `rawHtml:
+// text` policy, displayPolicy) runs the browser's rewrite (raw-html.ts) over remark's tree before
+// the tree is built, so a block of HTML that shows nothing is gone already and every value this
+// reaches reads the same again: the step keeps a body's tree to the rule whatever reading it took.
 //
 // The text on either side of a dropped node is left as it was written: `with an <!-- c -->
 // comment` reads `with an  comment`, two spaces, as it does in the browser. Two runs of text the

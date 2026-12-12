@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -1079,4 +1080,10 @@ func classifyFragmentCharacter(char rune) fragmentGroup {
 	default:
 		return fragmentWord
 	}
+}
+
+// directivePunctuation reports whether char is what micromark reads as punctuation: Unicode
+// punctuation or a Unicode symbol (micromark-util-character's unicodePunctuation, `\p{P}|\p{S}`).
+func directivePunctuation(char rune) bool {
+	return unicode.IsPunct(char) || unicode.IsSymbol(char)
 }

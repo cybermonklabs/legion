@@ -1,12 +1,9 @@
 package pmdoc
 
 import (
-	"bytes"
 	"cmp"
 	"slices"
 	"strings"
-
-	"github.com/yuin/goldmark/ast"
 )
 
 // displayPlaces is where the display read of a text draws code, where the text's top-level blocks
@@ -15,10 +12,10 @@ import (
 type displayPlaces struct {
 	// code is the bytes the read draws as code text, in order, with ranges that touch merged: each
 	// byte of the text that a code span's text or a code block's text is copied from, and none the
-	// read leaves out of it (appendCodeSpan, appendCode).
+	// read leaves out of it (inlineCodePieces, codeBlockPieces).
 	code []textRange
 	// skipped is the bytes the read leaves out between two bytes of one code text it draws, in
-	// order (skip), such as the containers' prefixes before its later lines (a block quote's `>`
+	// order (appendCode), such as the containers' prefixes before its later lines (a block quote's `>`
 	// markers, a list item's indentation, an indented code block's own four columns) and a table
 	// cell's backslash before `|`.
 	skipped []textRange
@@ -27,7 +24,7 @@ type displayPlaces struct {
 	fences []textRange
 	// blocks is the text's top-level blocks, in order, every byte of the text in one of them:
 	// the front matter, and each block of the body from where it opens to where the next one
-	// opens (displaySpans).
+	// opens (syntaxBlocks).
 	blocks []textRange
 	// marks is how many matches the tree the reader is shown marks (highlightSnippet).
 	marks int
@@ -40,128 +37,39 @@ func (places displayPlaces) drawsCode() bool {
 }
 
 // readDisplayPlaces is the places of markdown's display read in mode, read by ReadForDisplay's own
-// driver (readForDisplay), which hands placesRead each tree it draws, and the matches the tree
-// ReadForDisplay answers marks, start and stop being the sentinels each match opens and closes
-// with: the drawn tree is finished with the mode's steps (displayModeSteps) and its matches are
-// counted by the walk that marks them for DisplaySnippetJSON (highlightSnippet), which rewrites
-// this tree, read for nothing else. A read that leaves no tree, markdown displayRoot refuses as a
-// whole or a panic, is literal text: it draws no code and is one block, and its marks are the
-// literal text's. Each offset of the read is mapped back to the byte of markdown it stands for
-// (offsetsBack).
+// driver (readForDisplay) with the parser's syntax tree, and the matches the tree ReadForDisplay
+// answers marks, start and stop being the sentinels each match opens and closes with: its matches
+// are counted by the walk that marks them for DisplaySnippetJSON (highlightSnippet), which
+// rewrites this tree, read for nothing else. A read the engine could not answer is literal text:
+// it draws no code and is one block, and its marks are the literal text's. Each offset of the
+// read is mapped back to the byte of markdown it stands for (offsetsBack).
 func readDisplayPlaces(markdown string, mode DisplayMode, start, stop string) displayPlaces {
-	var read placesRead
-	_, marks := highlightSnippet(displayModeSteps(readForDisplay(markdown, mode, &read), mode), start, stop, false)
-	if read.noTree {
+	read := readForDisplay(markdown, mode, true)
+	_, marks := highlightSnippet(read.doc, start, stop, false)
+	if read.syntax == nil {
 		return displayPlaces{blocks: []textRange{{0, len(markdown)}}, marks: marks}
 	}
+	places := syntaxPlaces(read.syntax, read.text)
 	back := offsetsBack(markdown)
 	return displayPlaces{
-		code:    mergedRanges(mappedBack(read.code, back)),
-		skipped: mergedRanges(mappedBack(read.skipped, back)),
-		fences:  mergedRanges(mappedBack(read.fences, back)),
-		blocks:  mappedBack(read.blocks, back),
+		code:    mergedRanges(mappedBack(places.code, back)),
+		skipped: mergedRanges(mappedBack(places.skipped, back)),
+		fences:  mergedRanges(mappedBack(places.fences, back)),
+		blocks:  mappedBack(places.blocks, back),
 		marks:   marks,
 	}
 }
 
-// placesRead is readDisplayPlaces's visitor of the display read (displayVisitor): the places of the
-// text the read reads, at its offsets.
-type placesRead struct {
-	// body is where the body starts, past the front matter.
-	body                          int
-	code, skipped, fences, blocks []textRange
-	// pieces is the pieces of the code text read last (sourcePiece), its array reused for the next.
-	pieces []sourcePiece
-	// noTree says the read left no tree, and the places are none.
-	noTree bool
-}
-
-func (read *placesRead) spans(body int, spans []textRange) {
-	read.body = body
-	read.blocks = make([]textRange, 0, len(spans)+1)
-	if body > 0 {
-		read.blocks = append(read.blocks, textRange{0, body})
-	}
-	for _, span := range spans {
-		read.blocks = append(read.blocks, textRange{body + span.start, body + span.stop})
-	}
-}
-
-func (read *placesRead) drawn(root ast.Node, body []byte, offset int) {
-	read.appendDisplayCode(root, body, read.body+offset)
-}
-
-func (read *placesRead) literal() {
-	read.noTree = true
-}
-
-// appendDisplayCode adds where root, body's tree as displayChildren drew it, draws code, each range
-// moved by shift: to code, the bytes the text of each code span is copied from (appendCodeSpan),
-// but not of a span in an image's alt text, which the read draws as words, and the bytes the text
-// of each code block is copied from (fencedCodeTextPieces, codeBlockTextPieces); to skipped, the
-// bytes the read leaves out between them (appendCode); and to fences, each fenced block's opening
-// line, its info string among it, which the read draws as no text.
-func (read *placesRead) appendDisplayCode(root ast.Node, body []byte, shift int) {
-	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		if !entering {
-			return ast.WalkContinue, nil
-		}
-		switch node := node.(type) {
-		case *ast.CodeSpan:
-			if !insideImage(node) {
-				read.appendCodeSpan(node, body, shift)
-			}
-			return ast.WalkSkipChildren, nil
-		case *ast.FencedCodeBlock:
-			if start := node.Pos(); start >= 0 && start < len(body) {
-				end := len(body)
-				if feed := bytes.IndexByte(body[start:], '\n'); feed >= 0 {
-					end = start + feed
-				}
-				read.fences = append(read.fences, textRange{shift + start, shift + end})
-			}
-			fencedCodeTextPieces(node, body, &read.pieces)
-			read.appendCode(read.pieces, shift)
-			return ast.WalkSkipChildren, nil
-		case *ast.CodeBlock:
-			codeBlockTextPieces(node.Lines(), body, &read.pieces)
-			read.appendCode(read.pieces, shift)
-			return ast.WalkSkipChildren, nil
-		}
-		return ast.WalkContinue, nil
-	})
-}
-
-// appendCodeSpan adds to code the bytes of body span's text is copied from, each range moved by
-// shift: a span on one line is its one text, which goldmark took a space off each end of where both
-// held one; a span over lines, or one a table cell's escaped pipes split, is the pieces of the text
-// multilineCodeSpanText writes (multilineCodeSpanTextPieces).
-func (read *placesRead) appendCodeSpan(span *ast.CodeSpan, body []byte, shift int) {
-	if _, multiline := multilineCodeSpanTextPieces(span, body, &read.pieces); multiline {
-		read.appendCode(read.pieces, shift)
-		return
-	}
-	if text, _ := span.FirstChild().(*ast.Text); text != nil && text == span.LastChild() && text.Segment.Start < text.Segment.Stop {
-		read.code = append(read.code, textRange{shift + text.Segment.Start, shift + text.Segment.Stop})
-	}
-}
-
-// appendCode adds to code the bytes of the source that pieces, the pieces of a code text, copy,
-// each range moved by shift, and to skipped the bytes between them (skip).
-func (read *placesRead) appendCode(pieces []sourcePiece, shift int) {
-	opened := len(read.code)
+// appendCode adds to code the bytes of the text that pieces, the pieces of a code text, copy, and
+// to skipped the bytes between each two of them.
+func (places *displayPlaces) appendCode(pieces []sourcePiece) {
+	opened := len(places.code)
 	for _, piece := range pieces {
-		read.code = append(read.code, textRange{shift + piece.at, shift + piece.at + piece.to - piece.from})
+		places.code = append(places.code, textRange{piece.at, piece.at + piece.to - piece.from})
 	}
-	read.skip(opened)
-}
-
-// skip adds to skipped the bytes between each two ranges of code from opened on, the ranges of
-// one code text.
-func (read *placesRead) skip(opened int) {
-	for index := opened + 1; index < len(read.code); index++ {
-		if previous := read.code[index-1]; previous.stop < read.code[index].start {
-			read.skipped = append(read.skipped, textRange{previous.stop, read.code[index].start})
+	for index := opened + 1; index < len(places.code); index++ {
+		if previous := places.code[index-1]; previous.stop < places.code[index].start {
+			places.skipped = append(places.skipped, textRange{previous.stop, places.code[index].start})
 		}
 	}
 }

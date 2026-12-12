@@ -284,7 +284,7 @@ func displayBodyCommentShapes() []countedShape {
 }
 
 // The same body at its full size draws as nothing: the scan answers no text, and the body reading
-// draws the one empty paragraph a document holding nothing is (displayDocument).
+// draws the one empty paragraph the engine reads a document holding nothing as.
 func TestDisplayBodyDrawsCommentsWrittenAgainstEachOtherAsNothing(t *testing.T) {
 	t.Parallel()
 	body := commentsAgainstEachOther(commentsAgainstEachOtherFull)
