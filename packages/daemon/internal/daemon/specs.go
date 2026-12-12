@@ -69,6 +69,10 @@ type specs struct {
 	// name (resolveClaimRole). Boot always sets it; it is nil only in a test whose specs literal
 	// leaves it out, and such a specs knows no role of the deployment.
 	roleOf func(name claim.Role) (config.Role, bool)
+	// roles are the roles the deployment defines (config.Config.Roles), in the file's order, which
+	// the owner's addressing lists in this order (DeploymentRolesFragment). Nil is a deployment that
+	// defines none.
+	roles []config.Role
 	// rolePromptFiles names the built-in step roles whose launches read a configured prompt copy.
 	rolePromptFiles map[claim.Role]config.RolePromptFile
 	// models are the models a role of an owner's plan can name (config.Config.ListedModels), in
@@ -324,10 +328,12 @@ func (s specs) resolveRole(ctx context.Context, c supervise.Claim) (claimRole, e
 }
 
 // OwnsPlan is whether the claim's launch is an owner's, which claim.OwnsPlan decides from its
-// role. It is the one test of an owner's launch: the deployment's plan guidance reaches an owner's
-// prompt and no other. A release whose owner is no longer told by its role alone (an owner that
-// takes a step of its own plan keeps its owner's claim) changes this body; a release that changes
-// which role owns a plan changes claim.OwnsPlan, whose comment names everything that reads it.
+// role. It is the one test of an owner's launch: three things reach an owner's prompt and no
+// other, the roles a step of its plan may name (DeploymentRolesFragment), the models a role of its
+// plan may name (ModelsFragment) and the deployment's plan guidance. A release whose owner is no
+// longer told by its role alone (an owner that takes a step
+// of its own plan keeps its owner's claim) changes this body; a release that changes which role
+// owns a plan changes claim.OwnsPlan, whose comment names everything that reads it.
 func OwnsPlan(c supervise.Claim) bool {
 	return claim.OwnsPlan(c.Role)
 }
@@ -416,11 +422,12 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		return runtime.SpawnSpec{}, fmt.Errorf("the addressing of %s: %w", c.Token, err)
 	}
 	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, s.ownersOf(resolved.app, c.Role), corrected)
-	// Every architect owns a plan, whose roles name the listed models this sentence gives; it stands
-	// before the tree architect's design-gate line, and the production check line ends every
-	// architect's addressing.
-	if c.Role == claim.RoleArchitect {
-		addressing += " " + ModelsFragment(s.models)
+	// An owner writes a plan, whose steps name the roles this sentence lists (OwnsPlan), and whose
+	// own roles name the listed models the next sentence gives; both stand before the tree
+	// architect's design-gate line, and the production check line ends every architect's
+	// addressing.
+	if OwnsPlan(c) {
+		addressing += " " + DeploymentRolesFragment(s.roles) + " " + ModelsFragment(s.models)
 	}
 	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		addressing += " " + DesignGateFragment(s.designSteps)
@@ -728,11 +735,11 @@ var stallLimitVariables = []string{
 //
 // backend is the launch's, as its resolution of the claim's role named it (resolveClaimRole). A
 // Claude Code launch gets nothing: that install is `@sjawhar/pi-legion` and `@sjawhar/pi-envoy`
-// from npm (runtime/sandbox's plugins.go), no workflow releases claude-envoy, and a Claude
-// worker's plugin is the image's — so a plugin-contract change for such a role is answered by a
-// new image, not by an install. The stale-plugin lane relaunches no such claim under Kubernetes
-// (noPluginInstall): its registration stands, and the update round over its pod brings the new
-// image, whose plugin the image probe holds to the contract. The daemon-launched
+// from npm (runtime/sandbox's plugins.go), no npm install reaches the image's own claude-envoy,
+// and a Claude worker's plugin is the image's — so a plugin-contract change for such a role is
+// answered by a new image, not by an install. The stale-plugin lane relaunches no such claim under
+// Kubernetes (noPluginInstall): its registration stands, and the update round over its pod brings
+// the new image, whose plugin the image probe holds to the contract. The daemon-launched
 // controller runs on Oh My Pi (runtime.Backends runs Claude Code for phase workers alone), so its
 // launch is covered here exactly as before.
 func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *runtime.PluginInstall {
@@ -1125,10 +1132,33 @@ func ProductionCheckFragment(check claim.Role) string {
 	return "Production check: " + config.Project{ProductionCheck: check}.ProductionCheckWord() + "."
 }
 
-// ModelsFragment is the sentence every architect is told after its addressing, before the design
-// gate's line and the production check's (workerSpawnSpec): the models a role of its plan can
-// name, the deployment's listed models (config.Config.ListedModels) in their order, or, where it
-// lists none, that a role of its plan names none and starts on the default model.
+// DeploymentRolesFragment is the sentence an owner is told after its addressing (OwnsPlan): the roles
+// a step of its plan may name, each with the type of its step — Legion's five in the order of the
+// line (BuiltinRolesInOrder), then each role the deployment defines (roles, config.Config.Roles) in
+// the file's order, `<name> (<type>)`, with ` with the model <model>` where the role's settings give
+// one, the model its agent starts with. It is exported for the rigs under packages/pi-legion,
+// which restate it, as AddressingFragment is.
+func DeploymentRolesFragment(roles []config.Role) string {
+	builtin := stepplan.BuiltinRolesInOrder()
+	entries := make([]string, 0, len(builtin)+len(roles))
+	for _, role := range builtin {
+		entries = append(entries, fmt.Sprintf("%s (%s)", role.Name, role.Type))
+	}
+	for _, role := range roles {
+		entry := fmt.Sprintf("%s (%s)", role.Name, role.Type)
+		if role.Model != "" {
+			entry += " with the model " + role.Model
+		}
+		entries = append(entries, entry)
+	}
+	return "The roles of this deployment, each with the type of its step: " + strings.Join(entries, ", ") + "."
+}
+
+// ModelsFragment is the sentence an owner is told after the roles of its deployment
+// (DeploymentRolesFragment), before the design gate's line and the production check's
+// (workerSpawnSpec): the models a role of its plan can name, the deployment's listed models
+// (config.Config.ListedModels) in their order, or, where it lists none, that a role of its plan
+// names none and starts on the default model.
 func ModelsFragment(models []string) string {
 	if len(models) == 0 {
 		return "This deployment lists no model, so a role of your plan names none and starts on the default model."

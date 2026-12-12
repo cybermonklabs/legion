@@ -235,21 +235,24 @@ func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload
 // for the reviewer and a role of the deployment or of the plan (NamesTheRound), name the review
 // round in its task when the text does not already name it. The reviewer's task ends with the
 // daemon's two sentences of the review round (namingTheReviewRound) in each phase, and a review
-// step of a role of the deployment or of the plan with its sentence of the commit, so a kind of
-// task added later cannot be queued without them.
+// step of a role of the deployment or of the plan with the one sentence of the commit it read
+// last, or of the commit another agent's review read, so a kind of task added later cannot be
+// queued without them.
 //
-// Only a start of such a role that carries a task and does not hold the sentences already is
-// named, so no other row reads the record for them. Such a start reads the phase its issue stands
-// in and the role's row as tx holds them (RoundTask), which is the row's commit and entry at the
-// moment the task is queued, and it then carries the typed fact that its task ends with the
+// Only a start of the reviewer or of a role of the deployment or of the plan (NamesTheRound) that
+// carries a task and does not hold the sentences already is named, so no other row reads the
+// record for them. Such a start reads the phase its issue stands
+// in and the starting role's row as tx holds them (RoundTask), which is the row's commit and entry
+// at the moment the task is queued, and it then carries the typed fact that its task ends with the
 // daemon's sentences (record.SuperviseRequest.RoundNamed), which the claim's send reads, so it
 // adds none. A start whose task holds the sentences already comes with that fact, and is queued as
 // it is before any read. Two kinds do: the stored task of its entry - the start of the transition
 // that raised the entry, whose task enter stored through namingTheReviewRound in the same
-// transaction, the promoted worker's and the owed entry's - and the resume task that a ready
-// worker's catch-up and the send of an owed entry whose row stores no task name from the role's
-// row their caller read (readyWorkerTask, sendOwedEntry). That is a fact the start carries and
-// never a reading of the task's text, which can quote either sentence, a retry's reason among it.
+// transaction, the promoted worker's and the owed entry's - and the resume task of such a role
+// that a ready worker's catch-up and the send of an owed entry whose row stores no task name from
+// the role's row their caller read (readyWorkerTask, sendOwedEntry). That is a fact the start
+// carries and never a reading of the task's text, which can quote either sentence, a retry's
+// reason among it.
 func queuedRow(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.OutboxPayload, at time.Time) (record.OutboxRow, error) {
 	start, ok := payload.(record.SuperviseRequest)
 	if !ok {
@@ -285,14 +288,14 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 
 // RoundTask is task as role, the reviewer or a role of the deployment or of the plan
 // (NamesTheRound), is given it now on issue: task followed by the daemon's sentences of its review
-// round (namingTheReviewRound), read from the phase the issue stands in, the role's phases row and
+// round (namingTheReviewRound), read from the phase the issue stands in, role's own phases row and
 // stored, the plan in force of the issue's run, as tx holds them, with the issue's other rows,
 // which the commit of another agent's review on the task is read from. A caller that holds no plan
 // passes nil, and the plan is read here, only where the step's type decides a sentence
-// (stepTypeNamesTheRound). The queue names each such start it queues through it
-// (queuedRow, with the plan of the start's scope where its caller read one), and the daemon's start
-// executor names such a start queued for news alone through it, which carries no task for the queue
-// to name and is composed only when it runs (the daemon's newsForStart).
+// (stepTypeNamesTheRound). The queue names each such start it queues through it (queuedRow, with
+// the plan of the start's scope where its caller read one), and the daemon's start executor names
+// such a start queued for news alone through it, which carries no task for the queue to name and
+// is composed only when it runs (the daemon's newsForStart).
 func RoundTask(ctx context.Context, tx pgx.Tx, store record.Store, issue string, role claim.Role, task string, stored *record.StoredPlan) (string, error) {
 	standing, err := store.Issue(ctx, tx, issue)
 	if err != nil {
@@ -353,19 +356,20 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, stat
 // Envoy. Every other move is recorded on Dispatch by the act that makes it, a tester's or a
 // reviewer's hand-off, so it posts nothing: transition also carries a review's whole body, which
 // does not go on the issue a second time. A person reads this text on the issue, so a backward
-// move's names the role that asked and gives its words.
-func moveReason(trigger TriggerKind, from, to phase.Phase, reason string) string {
+// move's names the role that asked, by, and gives its words.
+func moveReason(trigger TriggerKind, from, to phase.Phase, by claim.Role, reason string) string {
 	if trigger != TriggerBackward {
 		return ""
 	}
-	return backwardMoveReason(from, to, reason)
+	return backwardMoveReason(from, to, by, reason)
 }
 
 // backwardMoveReason is a worker's backward move as the issue shows it: the phase it left, the one
-// it went to, the role that asked (the role running the phase left, which backward holds the
-// requester to) and that role's own words, or that it gave none.
-func backwardMoveReason(from, to phase.Phase, reason string) string {
-	asked := fmt.Sprintf("Legion moved this issue from %s back to %s at the %s's request", from, to, phase.RoleFor(from))
+// it went to, the role that asked, by (the role running the step left, which backward holds the
+// requester to: at step the role the deployment defines) and that role's own words, or that it
+// gave none.
+func backwardMoveReason(from, to phase.Phase, by claim.Role, reason string) string {
+	asked := fmt.Sprintf("Legion moved this issue from %s back to %s at the %s's request", from, to, by)
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		return asked + ", which gave no reason."
@@ -384,8 +388,8 @@ func backwardMoveReason(from, to phase.Phase, reason string) string {
 // close's reason (api's closeRoot). The text measured is the post the outbox makes, this move's
 // sentence under its marker (record.LongestPost), read by the server's own reader
 // (dispatchbody.Check), so the daemon refuses exactly what Dispatch refuses.
-func backwardReasonRefusal(from, to phase.Phase, reason string) (string, string) {
-	over := dispatchbody.Check(record.LongestPost(backwardMoveReason(from, to, reason)))
+func backwardReasonRefusal(from, to phase.Phase, by claim.Role, reason string) (string, string) {
+	over := dispatchbody.Check(record.LongestPost(backwardMoveReason(from, to, by, reason)))
 	if over == nil {
 		return "", ""
 	}
@@ -1204,12 +1208,9 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 // of its issue. The zero value marks none of them, which is a start of the work of an entry the
 // claim is behind, resuming the session the claim records, and news of the issue.
 type startMarks struct {
-	// resend says the start hands the role the work of the entry its phases row already names
-	// rather than a new entry, so the claim's given entry does not decline the task
-	// (record.SuperviseRequest.ResendEntry). The held phase's retry sets it (restart), because
-	// the claim it reaches may hold that very entry as its given one; sendOwedEntry sends the
-	// entry its row names too and sets it not, because the claim it reaches is behind that entry
-	// and the entry test passes the task on its own. It is the entry fence's mark alone.
+	// resend marks work of the entry the role's row already names: a held phase's retry or
+	// a level-entry resume. The latter uses that entry to fence its start row and queues its
+	// delivery at entry zero. An owed-entry send needs no mark: its claim is behind the entry.
 	resend bool
 	// resumeTask says the task is the phase's resume task (ResumeTask), so a claim that
 	// already holds a task of this generation and phase is given it once it is ready and the
@@ -1218,16 +1219,17 @@ type startMarks struct {
 	// repair and the silence repair of a claim level with the entry its phases row names
 	// (startSuspendedOwner, which booted and cutoverMergerRepair share, and repairSilence).
 	resumeTask bool
-	// roundNamed says the stored task already carries the daemon's applicable review-round
-	// sentences (record.SuperviseRequest.RoundNamed), so the queue adds none (queuedRow).
-	// The three starts that send the stored task of the entry they carry (record.PhaseRow.EntryTask), as enter
+	// roundNamed says the task ends with the daemon's sentences of the round already
+	// (record.SuperviseRequest.RoundNamed), so the queue adds none (queuedRow). The three starts
+	// that send the stored task of the entry they carry (record.PhaseRow.EntryTask), as enter
 	// stored it with the sentences, word for word as the record holds it, set it: a transition's
 	// start and the promotion's start of a mid-phase worker, each sending what enter answers
 	// (start, StartPromotedWorker), and the send of an owed entry whose row stores a task
 	// (sendOwedEntry). The send of an owed entry whose row stores none sets it too, on the
-	// reviewer's resume task it names from that row itself. A task composed for the start is
-	// given the sentences whatever its text holds. The reviewer and custom review steps can
-	// carry sentences; started keeps this mark for NamesTheRound roles alone.
+	// resume task it names from that row itself. A task composed for the start is given the
+	// sentences whatever its text holds. Only the tasks of the reviewer and of a role of the
+	// deployment or of the plan hold them (NamesTheRound), so only their starts carry the fact the
+	// mark makes (started): the stored task of any other role names no review round.
 	roundNamed bool
 	// ruleResume says the start is the boot's start of a claim the daemon itself suspended, so the
 	// outbox finishes the row rather than retrying the claim it resumed when that claim spends its
@@ -1278,11 +1280,9 @@ type startMarks struct {
 }
 
 // started enqueues the start each of its six callers makes, each of which has held role to one
-// that works a phase and composed the task itself, at the entry that task is of — 0 for a
-// resume that hands the role no new work, which is the boot's resume, the cutover's repair and
-// the silence repair of a claim level with the entry its phases row names (startSuspendedOwner,
-// which booted and cutoverMergerRepair share, and repairSilence) — and each of which names its
-// own marks. It is the one place a start of a phase worker is built, so a reader
+// that works a phase and composed the task itself. A level resume carries the existing entry as
+// its row's fence; its delivery carries entry zero. Each caller names its own marks. This is the
+// one place a start of a phase worker is built, so a reader
 // asking what such a row carries reads this request and no other, and a field added here
 // reaches every one of those starts. The agent of the step the start is a run of
 // (record.SuperviseRequest.Agent, plan.AgentID) is worked out by its builder (startRequest) from
@@ -1838,13 +1838,16 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 // on the step it names. Before an entry replaces the claim or number, a reused row folds its
 // legacy head under its stored worker. Every entering worker takes its newest review on this
 // task and role, even on a reused row; every other worker's history stays. A new place inherits
-// no map from now. Empty and explicit own claims compare as one (record.WorkerClaimOfRow).
+// no map from now. Empty and explicit own claims compare as one (record.WorkerClaimOfRow). A role
+// the deployment defines keeps the one commit its row holds (keepsOneCommit): its row folds no
+// history and is raised with its commit as it stands.
 func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, rows []record.PhaseRow, now record.PhaseRow,
 	role claim.Role, token claim.Token,
 ) (record.PhaseRow, error) {
 	row, place, found := roleRowIn(rows, issue, w, role)
+	perAgent := recordsSteps(issue) && !e.keepsOneCommit(w, role)
 	var project string
-	if recordsSteps(issue) {
+	if perAgent {
 		var err error
 		if project, err = claim.ProjectToken(issue.Project); err != nil {
 			return record.PhaseRow{}, err
@@ -1868,7 +1871,7 @@ func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		row.StepTask, row.StepPlace = w.Task, place.Position
 		row.Reviews = nil
 	}
-	if token != "" && w.Stored {
+	if perAgent && token != "" && w.Stored {
 		row.Issue, row.Role = issue.Key, role
 		own, err := record.LatestReview(project, rows, row, token)
 		if err != nil {

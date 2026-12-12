@@ -22,9 +22,12 @@ package api
 // role of the deployment or of the issue's plan, as a role that reports its step: its completion
 // gives the verdict `pass` or `fail` with the commit it read, and no handoff record; one with no
 // verdict is refused 400 `STEP_VERDICT_REQUIRED`, one with no commit 400 `MISSING_FIELD`, and a
-// verdict of a role of Legion's but the tester's is still refused `VERDICT_ROLE_FORBIDDEN`. No
-// other code, status or key changes, and `models` is a key a plugin's loose settings object passes
-// over, so every contract is served the same answers.
+// verdict of a role of Legion's but the tester's is still refused `VERDICT_ROLE_FORBIDDEN`, whose
+// text, `only a tester or a role of the deployment reports a verdict` since the entry
+// 20261203034101 deployment-role-steps, now reads `only a tester, a role of the deployment or a
+// role of the issue's plan reports a verdict`. No other code, status or key changes, and `models`
+// is a key a plugin's loose settings object passes over, so every contract is served the same
+// answers.
 // Kubernetes boot and `legion config check` also refuse a deployment role whose physical slot
 // name cannot end a volume name or annotation key (sandbox.CheckPod). The refusal names the role;
 // tmux keeps the shared role grammar, which permits a final hyphen.

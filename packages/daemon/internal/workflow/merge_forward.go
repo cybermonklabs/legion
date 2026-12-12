@@ -1023,9 +1023,9 @@ func (e *Engine) pushedMerge(ctx context.Context, tx pgx.Tx, s TaskScope, at pha
 // work of the issue's, and a message held for its released claim would bring that claim back (the
 // daemon's deliverHeld). The messages a merge forward sends the step's role all read it: its hold
 // when the ask is made (mergeForward) and at each start (holdSentWorker, and holdStartedWorker
-// through the same lostRole, which the hold decision reads: holdOf, lostOn), and its landed
-// (mergeForwardLanded). A row of such a message already queued ends undelivered
-// (leftMergeForwardAt).
+// through the same lostRole, which the hold decision reads with the plan's roles where the
+// deployment alone loses the role: holdOf, lostOn), and its landed (mergeForwardLanded); a row of
+// any of them queued before a restart that dropped the role is ended by leftMergeForwardAt.
 func (e *Engine) mergeForwardWorker(issue record.Issue, at phase.Phase, step record.MergeForwardStep, d plan.Deployment) (claim.Role, bool) {
 	worker, reaches := record.MergeForwardWorker(step, issue, at)
 	if !reaches || lostRole(worker, d) {
@@ -1034,16 +1034,11 @@ func (e *Engine) mergeForwardWorker(issue record.Issue, at phase.Phase, step rec
 	return worker, true
 }
 
-// lostRole says whether deployment lost role: whether role is a role of a deployment's own
-// (claim.IsDeploymentRole) that deployment does not define, so no role may start a step of it and
-// no message may wake its claim. It is the one rule of a lost role, for a step and a message
-// alike. Legion's six roles (claim.Roles) are never lost, whatever deployment is read: the merger
-// and the architect, which a merge forward can tell, name no step, so no deployment's table holds
-// them, and the other four are in every deployment an engine holds (config.Config.Deployment, and
-// New's default). acceptance, the step of Legion's own that the architect works, has the shape of
-// a role of a deployment's own, and every such deployment defines it too. A caller that reads a
-// role of an issue's plan passes the deployment with the plan's roles (Walk.deployment,
-// deploymentOf, deploymentOfPlan), since a role the plan in force defines is no lost role.
+// lostRole says whether role is a role of the deployment that deployment no longer defines: one
+// a daemon restarted without, whose task is stopped (stopLostRole) and whose claim no message of a
+// merge forward reaches. Legion's own roles are never lost. A caller that reads a role of an
+// issue's plan passes the deployment with the plan's roles (Walk.deployment, deploymentOf,
+// deploymentOfPlan), since a role the plan in force defines is no lost role.
 func lostRole(role claim.Role, deployment plan.Deployment) bool {
 	return claim.IsDeploymentRole(role) && !deployment.Defines(string(role))
 }
@@ -1466,7 +1461,9 @@ func mergedForwardHead(pr record.PullRequest) bool {
 // completion names that commit: neither the replaced head nor the head the pull request stands at,
 // it passes. Refusing it would take the commit's ancestry, which the daemon does not hold: the
 // record keeps each merge forward's replaced head and the head it left, not a commit graph, and a
-// commit the role did not push is on no remote that GitHub could be asked about.
+// commit the role did not push is on no remote that GitHub could be asked about. Such a
+// completion is taken, and the troubleshooting guide's "The work loops or stops" says how an
+// operator finds it and sends the task back to the step.
 //
 // It answers false where it does not refuse.
 func mergedForwardRefusal(issue record.Issue, role claim.Role, reported phase.Phase, commit string, pr *record.PullRequest) (mergedForwardFence, bool) {

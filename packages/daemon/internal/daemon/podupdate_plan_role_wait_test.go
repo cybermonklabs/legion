@@ -191,8 +191,10 @@ func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.
 // reads the plan, the start dates the oldest wait, so the decline holds the round back. While the
 // walk cannot read whether the plan defines the checker, that start is dated nowhere, so the walk
 // reads no decline against the waits and decides nothing: no round opens and nobody is told. Once
-// the read answers, the sweep decides on the decline as usual. The walk tells the controller of no
-// wait: the start's own try tells it (outbox's podlessWaitNotice), which this rig does not run.
+// the read answers, the sweep decides on the decline as usual: no round opens, and the walk tells
+// the controller once of the waits the decline holds back (tellWaitHeld). The checker's claim
+// records the pod, so the walk owns it, and the start's own try tells nothing of the wait (outbox's
+// podlessWaitNotice), which this rig does not run.
 //
 // The fault it guards: a failed read leaves the start out of the waits the decline is read
 // against, so the claim's later wait reads as the oldest, the decline as read before every wait,
@@ -219,8 +221,8 @@ func TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead(t *testing.T) {
 	rig.s.planRole = read
 	rig.sweepsSettled(2)
 	rig.noRoundOver("while a decline read after the start's wait began stands", claim.RoleImplementer)
-	if notices := rig.podWaitHeldReasons(); len(notices) != 0 {
-		t.Errorf("once the plan reads, the sweeps told the controller %q, want nothing: the walk tells of no wait", notices)
+	if notices := rig.podWaitHeldReasons(); len(notices) != 1 {
+		t.Errorf("once the plan reads, the sweeps told the controller %q, want one notice: the walk tells once of the waits the decline holds back", notices)
 	}
 }
 

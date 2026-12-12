@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -14,35 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
-
-const (
-	// stepCommitW is the commit the implementer's first run pushes.
-	stepCommitW = "1111111111111111111111111111111111111111"
-	// stepCommitX is the commit a review step's first round reads.
-	stepCommitX = "2222222222222222222222222222222222222222"
-	// stepCommitY is the commit the implementer pushes after the review step's fail.
-	stepCommitY = "3333333333333333333333333333333333333333"
-)
-
-// reportsAtEntry applies role's completion of key at generation with verdict and commit, carrying
-// entry as the route carries the entry the claim serves, under id, from the claim the role's row
-// names (the claim the start of its step wrote there), else role's own claim, and fails the test on
-// a refusal. An implementer's completion names the handoff record id.
-func reportsAtEntry(t *testing.T, pool *pgxpool.Pool, engine *Engine, id, key string, generation uint64, role claim.Role, verdict, commit string, entry int64) {
-	t.Helper()
-	worker := claim.Token(treeRoleToken(t, key, role))
-	if row := roleRowOf(t, pool, engine, key, role); row.Claim != "" {
-		worker = row.Claim
-	}
-	fact := intake.HandoffComplete{Generation: generation, Issue: key, Role: role, Claim: worker, Summary: "reported",
-		Commit: commit, Verdict: verdict, Entry: entry}
-	if role == claim.RoleImplementer {
-		fact.HandoffRecord, fact.HandoffVersion = id, 1
-	}
-	if result := applyFacts(t, pool, engine)(id, fact); result.Refusal != nil {
-		t.Fatalf("the %s's completion %s of %s was refused: %+v", role, id, key, result.Refusal)
-	}
-}
 
 // A step of the type review whose role the owner's plan defines gets the commit its run before
 // read, as a reviewer and a role of the deployment's do: the plan defines

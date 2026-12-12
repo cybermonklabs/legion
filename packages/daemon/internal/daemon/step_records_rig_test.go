@@ -1312,10 +1312,10 @@ type stepClaimant struct {
 	bootToken string
 	prompts   chan shimwire.Prompt
 	mu        sync.Mutex
-	// model is the model the agent's answers name, `<provider>/<model>`: the model its launch's
-	// spec named (runtime.SpawnSpec.Model: a role of the deployment's own model, or the model a role
-	// of the issue's plan names), and stepRecordsModel for a launch that named none, until its test
-	// gives the agent another.
+	// model is the model the agent's answers name, as Oh My Pi's message_end names it: the model
+	// its launch's spec named (runtime.SpawnSpec.Model: a role of the deployment's own model, or the
+	// model a role of the issue's plan names), and stepRecordsModel for a launch that named none,
+	// until its test gives the agent another.
 	model string
 	// sh is the shim's connection to the daemon now running, which a restart replaces.
 	sh *shim
@@ -1797,10 +1797,11 @@ func (c *stepClaimant) waitState(state supervise.ClaimState) {
 	}
 }
 
-// answer is the agent's model (c.model, `<provider>/<model>`) answering, which Oh My Pi's
-// message_end names as message.provider and message.model. A model that names no provider, as a
-// role's `model` setting may (prober-model), is message.model alone, which the daemon records as
-// it is. It counts the call first, as the shim counts each frame before the daemon reads it.
+// answer is the agent's model answering, as Oh My Pi's message_end names it: c.model, the model its
+// launch's spec named, as message.provider and message.model. A model that names no provider, as a
+// role's `model` setting may (checker-model) and a role of the issue's plan may (prober-model), is
+// message.model alone, which the daemon records as it is (superviseEvent).
+// It counts the call first, as the shim counts each frame before the daemon reads it.
 func (c *stepClaimant) answer() {
 	t := c.r.t
 	t.Helper()
@@ -1833,7 +1834,7 @@ func (c *stepClaimant) endTurn() {
 	c.mu.Unlock()
 	c.send(shimwire.AgentEnd{})
 	for _, id := range ended {
-		c.send(shimwire.PromptResult{ID: id, AgentInvoked: true})
+		c.send(shimwire.PromptResult{ID: id, AgentInvoked: true, Status: "completed"})
 	}
 }
 

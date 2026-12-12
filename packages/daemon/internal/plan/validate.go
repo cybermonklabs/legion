@@ -808,17 +808,19 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // Supported is what this release does not carry out yet: more than one task, more than one
 // task that no task needs (Sinks), more than one task that merges (Merging), and, for each task,
 // `needs`, `owner`, a task that is a part of another (Places), the key owner on a role but
-// acceptance, acceptance with a key but owner or with none, a role named at two steps, no implementer, each step of a
-// role that reads the implementer's pull request with no implementer step before it, and each step
-// after the implementer's whose role is of the type implementation as the steps of p name it
-// (RolesOf: the deployment's or p's own), since Legion's retro is done by the implementer. A role
-// block is taken: a step can name a role p defines. Its steps stand in any other order: the
+// acceptance, acceptance with a key but owner or with none, a role named at two steps, no
+// implementer, each step of a role that reads the implementer's pull request with no implementer
+// step before it, and each step after the implementer's whose role is of the type implementation
+// as the steps of p name it (RolesOf: the deployment's or p's own), since Legion's retro is done by
+// the implementer. A role block is taken: a step can name a role p defines. Any other key is
+// taken: it names the agent of its steps (AgentOf). Its steps stand in any other order: the
 // planner at any place, the tester, the reviewer and the acceptance in any order after the
 // implementer, a role of the deployment or of p of the type implementation before the
 // implementer, and a role of the deployment or of p of another type at any place. A task that
 // names no steps runs the project's default steps, which the configuration loader holds to these
 // same checks, so none of its step causes apply. Its reasons are bounded as reasons bounds each
-// kind.
+// kind. The role each write of an issue records of the step it stands at (pods.StepRoleSQL) and
+// the read of an issue's running steps (pods.RunningColumn) each read every task of its run.
 func Supported(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) > 1 {
