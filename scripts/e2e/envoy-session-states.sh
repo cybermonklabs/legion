@@ -88,8 +88,14 @@
 # move that record's revision inside the window. At ENVOY_HEARTBEAT_MS=5000 a session heartbeats
 # about 132 times in it, and the check asks for 100 unchanged registrations of each session: the
 # margin is for a host's own timer, never for a heartbeat that took the full path, which the full
-# count shows by itself. It runs at whatever maximum age the session bucket carries when it starts,
-# 5m once check 8 has run, because each heartbeat writes the session's entry far inside either age.
+# count shows by itself. The registration counter has no session label, so each session's own
+# count is the writes of its entry that a watcher of $KV.envoy_sessions.<session id> sees inside
+# the window. An unchanged registration is one compare-and-swap of that entry, and no other write
+# is among them while the full count and both records' revisions stand still and the writes of the
+# two sessions together pass the counter's unchanged rise by no more than the heartbeats that
+# straddle its two reads. It runs at whatever maximum age the session bucket carries when it
+# starts, 5m once check 8 has run, because each heartbeat writes the session's entry far inside
+# either age.
 #
 # ---- the named checks ---------------------------------------------------------------------------
 # Each prints `PASS <name>` or `FAIL <name>: <reason>`, every selected check runs whatever the one
@@ -293,6 +299,7 @@ shortlistener_pid=
 dispatch_pid=
 exceptions_pid=
 role_forwards_pid=
+entry_writes_pid=
 omp_pid=
 omp_fd=
 claude_pid=
@@ -405,6 +412,7 @@ cleanup() {
   stop_agent "$claude_pid"
   stop_pid "$exceptions_pid"
   stop_pid "$role_forwards_pid"
+  stop_pid "$entry_writes_pid"
   stop_pid "$dispatch_pid"
   stop_pid "$shortlistener_pid"
   stop_pid "$maxage_pid"
@@ -1949,14 +1957,23 @@ check_max_age_change_reaches_both_listeners() {
 # the run's own NATS server. A plugin whose registration changed from one heartbeat to the next
 # would show as a full registration. The counter has no session label and both hosts register
 # through listener A, so its counts are the two sessions' together; an agent an earlier check left
-# running is stopped first, so that no third session heartbeats into them. Both reads are kept as
-# JSON under answers/, each value beside the time it was read at.
+# running is stopped first, so that no third session heartbeats into them. Each session's own count
+# is read off its entry instead (watch_entry_writes): an unchanged registration is one
+# compare-and-swap of the session's entry (SessionRegistry.PutAt), so the puts of each session's
+# entry inside the window, at least unchanged_per_session of them, are its unchanged registrations
+# as long as nothing else wrote either entry. Nothing else did when the full count stood still and
+# the puts of both sessions together pass the counter's unchanged rise by no more than the
+# heartbeats that straddle its two reads, each put inside the window and counted outside it: at
+# most one of each session at each read. Both reads, the watcher's lines and their tally are kept
+# as JSON under answers/, each value beside the time it was read or arrived at.
 check_unchanged_heartbeats() {
   local status=0
   omp_stop
   claude_stop
   unchanged_heartbeats_window || status=$?
-  # Whatever the window came to, both sessions end here, and a later check starts its own.
+  # Whatever the window came to, both sessions and the watcher of their entries end here, and a
+  # later check starts its own.
+  stop_entry_writes
   omp_stop
   claude_stop
   return "$status"
@@ -1966,8 +1983,9 @@ check_unchanged_heartbeats() {
 # check_unchanged_heartbeats wraps so that a refusal at any step still stops both sessions.
 unchanged_heartbeats_window() {
   local before start=$evidence/answers/$check.start.json end=$evidence/answers/$check.end.json
+  local writes=$evidence/answers/$check.entry-writes.jsonl tally=$evidence/answers/$check.entry-writes.json
   local full_start full_end unchanged_start unchanged_end want host session record was now
-  local seen seen_at age joined settle_note failed=()
+  local seen seen_at age joined settle_note watching= delta=null puts total straddle failed=()
   # Each session's first registration takes the full path, so the full count before either session
   # starts is what tells the wait below that both have made theirs. A listener that has registered
   # nothing yet has no series, which is none made.
@@ -1996,6 +2014,14 @@ unchanged_heartbeats_window() {
     reason=
     note "$settle_note: its last read was full ${reg_full:-none}, unchanged ${reg_unchanged:-none}"
   fi
+  # The watcher of both sessions' entries subscribes before the start read and is stopped after the
+  # end read, so every write of either entry inside the window is in its file. One that does not
+  # subscribe is a failure among the rest, and leaves no count of the window to judge.
+  if watch_entry_writes "$writes" "$omp_session" "$claude_session"; then
+    watching=1
+  else
+    failed+=("$reason")
+  fi
   # A read either observation could not make is one failure among the rest. The window is held
   # whatever the start read found, and the verdict judges every condition its values allow: a
   # series a listener has never counted, as the unchanged path's is where no heartbeat takes it, is
@@ -2008,9 +2034,10 @@ unchanged_heartbeats_window() {
     return 1
   fi
   observe_heartbeats end "$end" || failed+=("$reason")
-  # The verdict is read out of the two files the evidence keeps, so what was judged and what a
-  # reader finds are one thing. Every condition is judged, and the refusal names each that failed.
-  # A value a read could not make is null in its file, which no condition below compares.
+  stop_entry_writes
+  # The verdict is read out of the files the evidence keeps, so what was judged and what a reader
+  # finds are one thing. Every condition is judged, and the refusal names each that failed. A value
+  # a read could not make is null in its file, which no condition below compares.
   full_start=$(jq -r .registrations.full "$start")
   full_end=$(jq -r .registrations.full "$end")
   unchanged_start=$(jq -r .registrations.unchanged "$start")
@@ -2040,9 +2067,32 @@ unchanged_heartbeats_window() {
       fi
     done
   done
+  # Each session's own unchanged registrations, which the counter cannot tell apart, are the puts
+  # of its entry inside the window, as entry_writes_tally counts them. With no full registration in
+  # the window, a put the counter did not count is a heartbeat that straddles one of its two reads:
+  # at most one of each of the two sessions at each read.
+  if counted "$unchanged_start" && counted "$unchanged_end"; then
+    delta=$((unchanged_end - unchanged_start))
+  fi
+  entry_writes_tally "$writes" "$start" "$end" "$delta" "$tally" || failed+=("$reason")
+  if [ -n "$watching" ]; then
+    for host in omp claude; do
+      session=$(observed "$tally" "$host" session_id)
+      puts=$(observed "$tally" "$host" entry_puts)
+      if counted "$puts" && [ "$puts" -lt "$unchanged_per_session" ]; then
+        failed+=("the $host session $session's entry in envoy_sessions was written $puts times over the ${quiet_window}s window, under the $unchanged_per_session unchanged registrations asked of each session")
+      fi
+    done
+    straddle=$((2 * 2))
+    total=$(jq -r .entry_puts_total "$tally")
+    if counted "$total" && counted "$delta" && counted "$full_start" && counted "$full_end" &&
+      [ "$full_end" -eq "$full_start" ] && [ "$total" -gt "$((delta + straddle))" ]; then
+      failed+=("the two sessions' entries in envoy_sessions were written $total times over the ${quiet_window}s window, more often than the $delta unchanged registrations listener A counted and the $straddle heartbeats that may straddle its two reads: a write other than an unchanged registration reached them")
+    fi
+  fi
   joined=$(printf '%s; ' "${failed[@]}")
   [ "${#failed[@]}" -eq 0 ] || refuse "${joined%; }" || return 1
-  note "over ${quiet_window}s: no full registration, $((unchanged_end - unchanged_start)) unchanged ones, both sessions fresh at the end read, and neither session's interest row nor known record written"
+  note "over ${quiet_window}s: no full registration, $delta unchanged ones, the omp session's entry written $(observed "$tally" omp entry_puts) times and the claude session's $(observed "$tally" claude entry_puts), both sessions fresh at the end read, and neither session's interest row nor known record written"
 }
 
 # counted VALUE: VALUE is a whole number, not the null an observation writes for a read it could
@@ -2124,7 +2174,8 @@ observe_heartbeats() {
   [ "${#missing[@]}" -eq 0 ] || refuse "the $label read is missing ${joined%; }; see $out" || return 1
 }
 
-# observed FILE HOST FIELD prints FIELD of HOST's session out of one of observe_heartbeats' files.
+# observed FILE HOST FIELD prints FIELD of HOST's session out of one of observe_heartbeats' files or
+# entry_writes_tally's.
 observed() { jq -r --arg host "$2" --arg field "$3" '.sessions[] | select(.host == $host) | .[$field]' "$1"; }
 
 # record_name RECORD names the record whose revision observe_heartbeats keeps as RECORD_revision.
@@ -2133,6 +2184,108 @@ record_name() {
     interest) echo "interest row (envoy_interests)" ;;
     known) echo "known record (envoy_known_sessions)" ;;
   esac
+}
+
+# watch_entry_writes FILE SESSION… starts check 9's watcher of $KV.envoy_sessions.<SESSION>, the
+# subject every write of that session's entry in the session bucket is published on, for each
+# SESSION, and waits up to a minute for it to subscribe, failing the check with the end of its log
+# when it has not. It appends to FILE one JSON line for each message: the epoch milliseconds it
+# arrived at, the key, and the operation, the KV-Operation header's DEL or PURGE, else PUT. It
+# subscribes over core NATS and answers nothing, so it sees each write as it is sent, as the
+# unchanged count counts it, a compare-and-swap the stream refused among them. It reports that it
+# has subscribed only once the server has answered a flush behind every subscription, so no write
+# after that report is missed.
+watch_entry_writes() {
+  local out=$1 prefix="\$KV.envoy_sessions." key subjects=()
+  shift
+  for key in "$@"; do subjects+=("$prefix$key"); done
+  : >"$out"
+  # The watcher leads a process group of its own, as start_process starts each service (lib/rig.sh):
+  # stop_pid stops it with SIGSTOP before it ends it, and a stopped member of this shell's own group
+  # has the kernel hang up every member of that group, this script among them, once the group is
+  # orphaned, as it is under a supervisor. Its stdin is /dev/null, which monitor mode would
+  # otherwise not give it.
+  set -m
+  # shellcheck disable=SC2016 # the bun program is passed verbatim; ${…} inside it is JavaScript's
+  (cd "$root" && ESS_NATS_URL=$nats_url ESS_PREFIX=$prefix ESS_SUBJECTS="${subjects[*]}" \
+    ESS_OUT=$out exec bun -e '
+    import { appendFileSync } from "node:fs";
+    import { connect } from "nats";
+    const prefix = process.env.ESS_PREFIX;
+    const subjects = process.env.ESS_SUBJECTS.split(" ");
+    const nc = await connect({ servers: process.env.ESS_NATS_URL });
+    for (const subject of subjects) {
+      nc.subscribe(subject, {
+        callback: (error, message) => {
+          const received = Date.now();
+          if (error) {
+            console.error(`${subject}: ${error.message}`);
+            return;
+          }
+          const line = {
+            received_at_ms: received,
+            key: message.subject.slice(prefix.length),
+            operation: message.headers?.get("KV-Operation") || "PUT",
+          };
+          appendFileSync(process.env.ESS_OUT, `${JSON.stringify(line)}\n`);
+        },
+      });
+    }
+    await nc.flush();
+    console.log(`subscribed ${subjects.join(" ")}`);
+    await nc.closed();
+  ') </dev/null >>"$evidence/logs/entry-writes.log" 2>&1 &
+  entry_writes_pid=$!
+  set +m
+  record_start "$entry_writes_pid" || true
+  wait_until 60 "the watcher of ${subjects[*]} to subscribe" \
+    grep -qxF "subscribed ${subjects[*]}" "$evidence/logs/entry-writes.log" ||
+    refuse "$reason; its log ends: $(tail -c 300 "$evidence/logs/entry-writes.log" 2>/dev/null)"
+}
+
+# stop_entry_writes ends check 9's watcher of the two sessions' entries, if one runs.
+stop_entry_writes() {
+  stop_pid "$entry_writes_pid"
+  entry_writes_pid=
+}
+
+# entry_writes_tally WRITES START END DELTA OUT writes to OUT, as JSON, what check 9 judges of the
+# watcher's file WRITES (watch_entry_writes): the window, from the read_at_ms of the start read in
+# START to that of the end read in END, the moments listener A's registration counts were read at;
+# for each session, the PUT lines of its key that arrived inside that window, both bounds included;
+# their total; and DELTA, the unchanged count's rise between the two reads, null when either read
+# could not count it. A window bound that is not a number, or a file that is not there or that jq
+# cannot read, leaves every count null and refuses the check naming it: no line read is no count
+# of 0.
+entry_writes_tally() {
+  local writes=$1 start=$2 end=$3 delta=$4 out=$5 from to sessions= missing=
+  from=$(jq -r .registrations.read_at_ms "$start" 2>/dev/null) || from=
+  to=$(jq -r .registrations.read_at_ms "$end" 2>/dev/null) || to=
+  counted "$from" || from=null
+  counted "$to" || to=null
+  if [ "$from" = null ] || [ "$to" = null ]; then
+    missing="the window's bounds, the start read's read_at_ms ($from) and the end read's ($to)"
+  elif [ ! -f "$writes" ]; then
+    missing="the watcher's file $writes, which is not there"
+  elif ! sessions=$(jq -cn --arg omp "$omp_session" --arg claude "$claude_session" \
+    --argjson from "$from" --argjson to "$to" '
+      [inputs] as $lines
+      | [{host: "omp", session_id: $omp}, {host: "claude", session_id: $claude}]
+      | map(. as $s | . + {entry_puts: ([$lines[] | select(.key == $s.session_id
+          and .operation == "PUT" and .received_at_ms >= $from and .received_at_ms <= $to)] | length)})' \
+    "$writes" 2>&1); then
+    missing="a count of the watcher's file $writes, which jq could not read: $(head -c 200 <<<"$sessions")"
+    sessions=
+  fi
+  [ -n "$sessions" ] || sessions=$(jq -cn --arg omp "$omp_session" --arg claude "$claude_session" \
+    '[{host: "omp", session_id: $omp, entry_puts: null}, {host: "claude", session_id: $claude, entry_puts: null}]')
+  jq -n --arg file "$writes" --argjson from "$from" --argjson to "$to" --argjson sessions "$sessions" \
+    --argjson delta "$delta" \
+    '($sessions | map(.entry_puts)) as $puts
+     | {file:$file,window:{from_ms:$from,to_ms:$to},sessions:$sessions,
+        entry_puts_total:(if ($puts | map(select(. == null)) | length) > 0 then null else ($puts | add) end),
+        unchanged_delta:$delta}' >"$out"
+  [ -z "$missing" ] || refuse "the entry-write tally is missing $missing; see $out" || return 1
 }
 
 # hold_quiet_window SECONDS is check 9's one wait: a single sleep, under which the script starts,
