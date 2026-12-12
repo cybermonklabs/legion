@@ -844,10 +844,16 @@ module workflow {
     TEXTS.size() == 1,
     initSetup(planSetup(p, onlyElement(TEXTS)))
   }
-  action initSetup(r) = {
+  // initSetup reads each value of its setup once. When TLC enumerates an action to build the initial states, it
+  // evaluates each `val` of the action again at each reference, while it evaluates a `val` inside an expression
+  // once. So the values live in these two pure definitions, and initSetup binds them through `nondet` over
+  // one-element sets, which TLC evaluates as expressions.
+  pure def setupPlan(r: Setup): { reserved: Plan, versioned: bool } = {
+    val versioned = r.bounds.versions > 0 and r.proposals != []
+    { reserved: if (versioned) reservedPlan(r) else r.plan, versioned: versioned }
+  }
+  pure def setupInitial(r: Setup, reserved: Plan, versioned: bool): WorkflowState = {
     val b = r.bounds
-    val versioned = b.versions > 0 and r.proposals != []
-    val reserved = if (versioned) reservedPlan(r) else r.plan
     val issues = issueDefs(reserved, r.composition).keys()
     // Only a genuinely absent plan gets original default work. A selected empty/all-cancelled plan does not.
     val absent = issues.mapBy(i => countIf(r.composition.unplanned.contains(i) and
@@ -875,7 +881,7 @@ module workflow {
       else extendFacts(facts(withNext.with("plan", slots)), facts(withNext.with("plan", accepted)))
     val ts = taskIds(slots)
     val ss = stepIds(slots)
-    val initial = {
+    {
       info: i, graph: initialGraph(slots, withNext.composition)
         .with("definition", restrict(accepted, taskIds(accepted).exclude(allNextWork(accepted, withNext.composition))))
         .with("commissioned", issueDefs(slots, withNext.composition).keys().mapBy(j =>
@@ -911,18 +917,28 @@ module workflow {
       generation: issueDefs(slots, withNext.composition).keys().mapBy(_ => 0),
       mergers: Set(), retroAgent: ts.mapBy(_ => -1), retroRunning: Set()
     }
-    // An earlier personal close can already invalidate a selected route in the initial state. Preserve its source
-    // cause and diagnose it now, rather than waiting for some unrelated first action to tell the owner.
-    val diagnosed = diagnose(initial)
-    all {
-      setups.contains(r),
-      taskIds(reserved).exclude(taskIds(r.plan)).size() <= 1,
-      not(versioned) or taskIds(reserved).forall(t => {
-        val parent = reserved.tasks.get(t).parent
-        parent == -1 or (taskIds(reserved).contains(parent) and reserved.tasks.get(parent).sub)
-      }),
-      state' = diagnosed.with("measured", measure(diagnosed)),
-      viol' = Set()
+  }
+  action initSetup(r) = all {
+    setups.contains(r),
+    {
+      nondet start = Set(setupPlan(r)).oneOf()
+      all {
+        taskIds(start.reserved).exclude(taskIds(r.plan)).size() <= 1,
+        not(start.versioned) or taskIds(start.reserved).forall(t => {
+          val parent = start.reserved.tasks.get(t).parent
+          parent == -1 or (taskIds(start.reserved).contains(parent) and start.reserved.tasks.get(parent).sub)
+        }),
+        {
+          nondet initial = Set(setupInitial(r, start.reserved, start.versioned)).oneOf()
+          // An earlier personal close can already invalidate a selected route in the initial state. Preserve its
+          // source cause and diagnose it now, rather than waiting for some unrelated first action to tell the owner.
+          nondet diagnosed = Set(diagnose(initial)).oneOf()
+          all {
+            state' = diagnosed.with("measured", measure(diagnosed)),
+            viol' = Set()
+          }
+        }
+      }
     }
   }
 
