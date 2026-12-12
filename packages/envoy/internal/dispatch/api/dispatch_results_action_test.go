@@ -1178,6 +1178,59 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		wrote(t, rig, run, "merge_group", repo.queue, legs("leg 3"))
 	})
 
+	// GitHub runs a step of a composite action only where its if: holds, and inputs.<name> of an
+	// input the action does not declare reads null there, so a term that wants it to equal a
+	// string never holds: a leg that ran its Go tests then keeps no events, and its results step
+	// writes nothing. A test leg of a caller gives job, workflow, unit and leg, and each other
+	// input its default; the subtest below runs the step's run: alone, so this reads its if:.
+	t.Run("the step that keeps each Go test target's events runs on a test leg", func(t *testing.T) {
+		text, err := os.ReadFile(resultsActionBazelTestPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var bazelAction resultsAction
+		if err := yaml.Unmarshal(text, &bazelAction); err != nil {
+			t.Fatal(err)
+		}
+		const keepName = "Keep each Go test target's test2json events"
+		var keep *resultsActionStep
+		for i := range bazelAction.Runs.Steps {
+			if bazelAction.Runs.Steps[i].Name == keepName {
+				keep = &bazelAction.Runs.Steps[i]
+			}
+		}
+		if keep == nil {
+			t.Fatalf("%s holds no step %q", resultsActionBazelTestPath, keepName)
+		}
+		given := map[string]string{"job": "envoy-go", "workflow": ".github/workflows/ci-job-envoy-go.yaml", "unit": "legs", "leg": "3"}
+		term := regexp.MustCompile(`^inputs\.([A-Za-z0-9_-]+) (==|!=) '([^']*)'$`)
+		for part := range strings.SplitSeq(keep.If, "&&") {
+			part = strings.TrimSpace(part)
+			if part == "always()" {
+				continue
+			}
+			m := term.FindStringSubmatch(part)
+			if m == nil {
+				t.Fatalf("the step %q runs if: %s, whose term %q this test does not read", keepName, keep.If, part)
+			}
+			declared, ok := bazelAction.Inputs[m[1]]
+			if !ok {
+				// null differs from every string.
+				if m[2] == "==" {
+					t.Errorf("the step %q runs if: %s, and on a test leg its term %q never holds: %s declares no input %s, so inputs.%s reads null", keepName, keep.If, part, resultsActionBazelTestPath, m[1], m[1])
+				}
+				continue
+			}
+			value, isGiven := given[m[1]]
+			if !isGiven {
+				value = declared.Default
+			}
+			if (value == m[3]) != (m[2] == "==") {
+				t.Errorf("the step %q runs if: %s, and on a test leg its term %q is false: inputs.%s reads %q", keepName, keep.If, part, m[1], value)
+			}
+		}
+	})
+
 	// A result Bazel reused from cache counts as a run of its test at the commit, and no work of
 	// this invocation: the results step reads it, but the execution stream does not hold it. The
 	// executed timeout is the control; a reused result whose log is not on disk only warns.
