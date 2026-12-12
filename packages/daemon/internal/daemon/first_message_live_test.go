@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	testplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -54,6 +55,16 @@ func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
 	seedFirstMessagePlan(t, r, issue, implementer)
 	assertFirstMessageClaimVisible(t, r, implementer)
 	assertNoFirstMessageClaim(t, r, tester)
+	// A reviewer waits for a recorded pull request (INFRA-8837 R1). The GitHub stand-in answers
+	// GET /pulls/<number> for the PR the reviewer step records, and the repository-role ref read
+	// every launch makes.
+	const prNumber = 86
+	const prHead = "1111111111111111111111111111111111111111"
+	const prBase = "2222222222222222222222222222222222222222"
+	github := &liveGitHub{t: t, base: "main", sha: prHead, key: issue, number: prNumber,
+		also: map[string]any{}}
+	github.url = githubtest.Server(t, githubtest.Spec{Handle: github.ServeHTTP})
+	r.githubAPI = github.url
 	assertNoFirstMessageClaim(t, r, reviewer)
 	r.boot()
 	r.awaitReady(implementer)
@@ -83,6 +94,14 @@ func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
 		assertOneFirstMessageProcess(t, r, tester)
 	})
 	r.step("a-real-dispatch-mention-starts-the-future-reviewer", func() {
+		// The reviewer waits for a recorded pull request (INFRA-8837 R1); seed one so the
+		// first message can start it. The GitHub stand-in already answers GET /pulls/86.
+		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: liveRepo, Number: prNumber, Branch: "legion/" + issue,
+				HeadSHA: prHead, State: record.PullRequestOpen, Failing: []string{}})
+		}); err != nil {
+			t.Fatal(err)
+		}
 		r.front.blockRole(reviewer)
 		text := "FIRST-DISPATCH-INPUT-" + issue
 		postFirstMessageComment(t, r.scratch.base, issue, reviewer, text)

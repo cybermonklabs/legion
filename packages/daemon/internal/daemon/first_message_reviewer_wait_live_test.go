@@ -17,6 +17,7 @@
 //     letter — the fix this PR makes to keptDropStep (role_keep.go:1790-1799).
 //   - The control (daemon-go-tddtl): on the pre-fix code, subtest "m" failed because stale
 //     copies returned keptCopyEnd and sent no dead letter.
+//
 // Both subtests run with -race in the integration race farm Job at this head.
 package daemon
 
@@ -30,6 +31,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -62,6 +64,14 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 	reviewer := r.token(issue, claim.RoleReviewer)
 	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
 	seedFirstMessagePlan(t, r, issue, implementer)
+	// The GitHub stand-in answers GET /pulls/86 for the PR the in-keep step records, and the
+	// repository-role ref read every launch makes.
+	const prNumber = 86
+	const prHead = "1111111111111111111111111111111111111111"
+	github := &liveGitHub{t: t, base: "main", sha: prHead, key: issue, number: prNumber,
+		also: map[string]any{}}
+	github.url = githubtest.Server(t, githubtest.Spec{Handle: github.ServeHTTP})
+	r.githubAPI = github.url
 
 	// No pull request is recorded yet.
 	assertNoFirstMessageClaim(t, r, reviewer)
@@ -90,11 +100,10 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 			t.Fatalf("the reviewer has a process before its PR: pid %d", pane.pid)
 		}
 
-		// Record the pull request. The bounded retry fires within 30s and launches the reviewer.
-		const head = "1111111111111111111111111111111111111111"
+		// Record the pull request. The GitHub stand-in already answers GET /pulls/86.
 		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: liveRepo, Number: 86, Branch: "legion/" + issue,
-				HeadSHA: head, State: record.PullRequestOpen, Failing: []string{}})
+			return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: liveRepo, Number: prNumber, Branch: "legion/" + issue,
+				HeadSHA: prHead, State: record.PullRequestOpen, Failing: []string{}})
 		}); err != nil {
 			t.Fatal(err)
 		}
