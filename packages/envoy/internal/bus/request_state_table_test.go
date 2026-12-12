@@ -70,7 +70,7 @@ func TestEachRequestFormAnswersEachConnectionEvent(t *testing.T) {
 				client.replyWaitBegins.Store(&replyWait)
 				t.Cleanup(func() { client.replyWaitBegins.Store(nil) })
 
-				reqCtx, cancelReq := context.WithCancel(testwait.Context(t))
+				reqCtx, cancelReq := context.WithCancel(flushCtx)
 				call := runCall(func() (*nats.Msg, error) {
 					return form.call(reqCtx, client, subject)
 				})
