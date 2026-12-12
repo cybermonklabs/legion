@@ -816,11 +816,12 @@ type goingPrepared struct {
 // remove_external_link is CLI-only: that command reads, filters and fences the remaining set.
 // The catalogue refuses it with 400 before any request instead of forwarding an ignored field;
 // prepare, which a plan's rows and the agent's calls go through, refuses it as a call the bar can
-// never send (goingUnsendable).
+// never send, in the words of the person reading the bar's panel (goingUnsendable).
 func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string]any) (*http.Response, error) {
 	if _, named := arguments["remove_external_link"]; action == "dispatch_issue_update" && named {
 		response := httptest.NewRecorder()
-		writeVersionedError(response, c.Catalogue.version, apicode.GoingInput, 0, goingLinkRemovalCLIOnly)
+		writeVersionedError(response, c.Catalogue.version, apicode.GoingInput, 0,
+			"remove_external_link is CLI-only. Use dispatch issue-update --remove-external-link.")
 		return response.Result(), nil
 	}
 	prepared, err := c.prepare(ctx, action, arguments)
@@ -830,11 +831,6 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 	response, _, err := c.send(ctx, prepared, nil)
 	return response, err
 }
-
-// goingLinkRemovalCLIOnly is why a dispatch_issue_update naming remove_external_link is never
-// sent (Do, goingUnsendable): only the dispatch command reads the issue's links, filters the one
-// out and writes the rest fenced on what it read, and the route takes no such field.
-const goingLinkRemovalCLIOnly = "the bar cannot remove one link of an issue, since only the dispatch command reads, filters and fences the links that stay. Remove it with dispatch issue-update --remove-external-link."
 
 // prepare holds a call to the catalogue and the action's schema, reads a write's `ref` as the
 // place it names (goingRefPlace), refuses a call the bar can never send (goingUnsendable), in the

@@ -1056,7 +1056,7 @@ export const dispatchRouteToolSpecs = [
         .optional(),
       compare_to: z
         .string()
-        .describe("A second window's end, in RFC 3339; given with compare_from.")
+        .describe("A second window's end, in RFC 3339; given with compare_from, and not before it.")
         .optional(),
       issue: z
         .string()
@@ -2206,6 +2206,7 @@ export const dispatchRouteToolSpecs = [
     example: { comment: "0190c7d2-1111-7222-8333-444444444444" },
     description:
       "List the sessions a person's later reply in a comment's thread reaches, each with how: explicit for one that follows the thread, writer for one that wrote in it, document for one the thread's document credits, and spec for one the issue's spec credits while the issue has no route and no session claimant. " +
+      "On an issue a session claims, a person's comment does not reach a session the document alone credits, which the list still names. " +
       "A comment in an ask's thread is refused (409 ASK_THREAD): dispatch list-ask-followers lists an ask's followers.",
     arguments: (z) => ({ comment: z.string().describe(COMMENT_ID) }),
     strict: true,

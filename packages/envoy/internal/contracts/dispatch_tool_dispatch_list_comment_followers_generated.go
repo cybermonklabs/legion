@@ -9,7 +9,7 @@ var tool_dispatch_list_comment_followers = dispatchToolEntry{
 	next: &tool_dispatch_decline_ask,
 	tool: DispatchTool{
 		Name:        "dispatch_list_comment_followers",
-		Description: "List the sessions a person's later reply in a comment's thread reaches, each with how: explicit for one that follows the thread, writer for one that wrote in it, document for one the thread's document credits, and spec for one the issue's spec credits while the issue has no route and no session claimant. A comment in an ask's thread is refused (409 ASK_THREAD): dispatch_list_ask_followers lists an ask's followers.",
+		Description: "List the sessions a person's later reply in a comment's thread reaches, each with how: explicit for one that follows the thread, writer for one that wrote in it, document for one the thread's document credits, and spec for one the issue's spec credits while the issue has no route and no session claimant. A comment in an ask's thread is refused (409 ASK_THREAD): dispatch list-ask-followers lists an ask's followers.",
 		Arguments: []ToolField{
 			{Name: "comment", Kind: ToolFieldString, Required: true, Description: "The comment's id, or a unique prefix of it of 8 characters or more."},
 		},

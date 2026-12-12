@@ -169,8 +169,11 @@ func (e goingUntranslatable) Error() string { return string(e) }
 // whose route writes several issues, each in a transaction of its own, which no landing of one
 // request records and no Undo walks. A plan call never reaches this: it writes such a change out
 // as one update row for each issue the option reaches (expandStatusOptions), so no row of a plan
-// carries an option, and this refusal is the backstop for a call that reaches a row with one; and
-// a sync's source repository not written as owner/name, the two segments its route's path takes.
+// carries an option, and this refusal is the backstop for a call that reaches a row with one; an
+// update that names remove_external_link at all, whose removal the `dispatch` command alone makes,
+// from its own fenced read of the links, and whose route takes no such field (a plan's option rows
+// never carry it either, since the options' rule refuses it beside an option); and a sync's source
+// repository not written as owner/name, the two segments its route's path takes.
 // An ask's `ref` is none of these: the question carries it as a line of its own (goingAskBody).
 // None needs a read or a row, so GoingCaller refuses such a call before it holds the call to the
 // tool's rule and chooses its row (prepare), with words neither the rule nor a translator
@@ -214,7 +217,7 @@ func goingUnsendable(action string, arguments map[string]any) string {
 		}
 	case "dispatch_issue_update":
 		if _, removing := arguments["remove_external_link"]; removing {
-			return goingLinkRemovalCLIOnly
+			return "the bar cannot take one link off an issue, since taking one off means reading the issue's links and writing back the rest, which the bar does not do. Ask again without taking the link off."
 		}
 		for _, option := range goingStatusOptions {
 			if arguments[option] == true {
