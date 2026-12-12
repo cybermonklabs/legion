@@ -244,3 +244,48 @@ func TestExecutedTargetsPermanentRefusalsDenyEvidenceWithoutAStall(t *testing.T)
 		})
 	}
 }
+
+func TestExecutedTargetsRequiresExplicitCacheHitEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, field string
+		spawns      int
+	}{
+		{"omitted", "", 0},
+		{"null", `,"cache_hit":null`, 0},
+		{"explicit_false", `,"cache_hit":false`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := strings.Repeat("a", 64)
+			data := []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:x_test","status":"PASSED","spawns":[{"key":"` + key + `"` + tc.field + `}]}]}`)
+			zipped := stagingZip(t, "executed-targets.json", data)
+			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs":
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []any{map[string]any{"name": "shard", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "success"}}})
+				case "/repos/" + repo + "/actions/runs/100/artifacts":
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 1, "name": "bazel-executed-501", "size_in_bytes": len(zipped), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(zipped))}}})
+				case "/repos/" + repo + "/actions/artifacts/1/zip":
+					w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+					w.WriteHeader(http.StatusFound)
+				case "/storage/1":
+					_, _ = w.Write(zipped)
+				default:
+					t.Errorf("unexpected execution evidence read %s", r.URL)
+					http.NotFound(w, r)
+				}
+			})
+			targets, err := reads.ExecutedTargets(t.Context(), repo, 100)
+			spawns := 0
+			for _, target := range targets {
+				spawns += len(target.Spawns)
+			}
+			if err != nil || spawns != tc.spawns {
+				t.Fatalf("cache_hit %s supplied %d spawns, want %d: %+v %v", tc.name, spawns, tc.spawns, targets, err)
+			}
+			if tc.spawns == 1 && (len(targets) != 1 || targets[0].Label != "//pkg:x_test" || targets[0].Status != "PASSED" || targets[0].Spawns[0].Key != key || targets[0].Spawns[0].CacheHit) {
+				t.Fatalf("explicit non-cache execution was lost: %+v", targets)
+			}
+		})
+	}
+}
