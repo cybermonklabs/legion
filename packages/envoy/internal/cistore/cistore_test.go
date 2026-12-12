@@ -611,6 +611,29 @@ func TestDottedRepositoriesRecordUnderTheirOwnKeys(t *testing.T) {
 	}
 }
 
+// The marks' repository spellings use Key's lossless segments but compare letter case aside.
+// A dotted name stays separate from the name with an underscore, and each match keeps the case
+// actually stored so a caller can read the bucket under that spelling.
+func TestTheMarksKeepCaseAndDottedRepositorySpellings(t *testing.T) {
+	var spellings KeySpellings
+	for _, repo := range []string{".GitHub..v2.", ".github..V2.", "_GitHub__v2_"} {
+		spellings.add(Key("Example-Org", repo, "42", "abc"))
+	}
+	found := map[string]bool{}
+	for owner, repo := range spellings.Of("example-org", ".GITHUB..V2.") {
+		if Key(owner, repo, "42", "abc") != owner+"."+repo+".pr42.abc" {
+			t.Fatalf("the stored spelling %s/%s is rewritten by Key", owner, repo)
+		}
+		found[owner+"/"+repo] = true
+	}
+	if len(found) != 2 || !found["Example-Org/=GitHub==v2="] || !found["Example-Org/=github==V2="] {
+		t.Fatalf("the dotted repository's spellings are %v, want both stored letter cases and no underscore spelling", found)
+	}
+	for range spellings.Of("another-org", ".github..v2.") {
+		t.Fatal("the spellings of another owner matched")
+	}
+}
+
 // A record written before a dot in a key segment became `=` sits under its old key until the TTL,
 // and the summary loop addresses every cached record by the key its identity builds now: the cache
 // holds a record only under that key, so an old-key record is never cached, claimed or published,

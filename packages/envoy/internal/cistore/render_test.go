@@ -75,19 +75,19 @@ func TestThePassedGroupCarriesItsCountAndNoNames(t *testing.T) {
 		t.Fatalf("decode the settlement: %v", err)
 	}
 	for group, want := range map[string]string{
-		"passed":    `{"count":3,"checks":[]}`,
+		"passed":    `{"count":2,"checks":[]}`,
 		"failed":    `{"count":2,"checks":["lint","typecheck"]}`,
 		"running":   `{"count":1,"checks":["image"]}`,
 		"queued":    `{"count":1,"checks":["e2e"]}`,
 		"cancelled": `{"count":1,"checks":["deploy"]}`,
-		"skipped":   `{"count":2,"checks":["bench","docs"]}`,
+		"skipped":   `{"count":3,"checks":["bench","docs","review"]}`,
 	} {
 		if got := string(payload[group]); got != want {
 			t.Errorf("the settlement's %s group is %s, want %s", group, got, want)
 		}
 	}
-	if !strings.HasPrefix(env.PayloadSummary, "checks settled on example-org/example-repo#42 @ abcdef: 3 passed, 2 failed, 1 cancelled, 2 skipped") {
-		t.Errorf("the settlement's line %q does not count the 3 passed checks", env.PayloadSummary)
+	if !strings.HasPrefix(env.PayloadSummary, "checks settled on example-org/example-repo#42 @ abcdef: 2 passed, 2 failed, 1 cancelled, 3 skipped") {
+		t.Errorf("the settlement's line %q does not count the 2 passed checks", env.PayloadSummary)
 	}
 }
 
@@ -128,9 +128,9 @@ func TestRenderSummaryJSON(t *testing.T) {
 	}
 	assertGroup(t, "failed", sum.Failed, []string{"infra-tests"})
 	assertGroup(t, "running", sum.Running, []string{"build-image", "snapshots"})
-	assertCounted(t, "passed", sum.Passed, 2)
+	assertCounted(t, "passed", sum.Passed, 1)
 	assertGroup(t, "queued", sum.Queued, []string{"task-tests"})
-	assertGroup(t, "skipped", sum.Skipped, []string{"docs", "lint"})
+	assertGroup(t, "skipped", sum.Skipped, []string{"docs", "lint", "review"})
 }
 
 func TestRenderSummaryCarriesTheAttemptSetSortedByName(t *testing.T) {
@@ -286,6 +286,10 @@ func TestRenderSummaryIncludesReviewerVerdicts(t *testing.T) {
 	assertGroup(t, "failed", sum.Failed, []string{"architect"})
 }
 
+// TestClassify holds each conclusion of a completed check to its class's group in the one table
+// (cievidence.Conclusion.Class): neutral, like skipped, is no result and so skipped, and a completed
+// check whose conclusion has not completed (none, pending, waiting) is running, so it holds its
+// head.
 func TestClassify(t *testing.T) {
 	cases := []struct {
 		status, conclusion string
@@ -298,9 +302,12 @@ func TestClassify(t *testing.T) {
 		{"completed", "startup_failure", catFailed},
 		{"completed", "stale", catFailed},
 		{"completed", "success", catPassed},
-		{"completed", "neutral", catPassed},
+		{"completed", "neutral", catSkipped},
 		{"completed", "skipped", catSkipped},
 		{"completed", "some_future_conclusion", catFailed},
+		{"completed", "", catRunning},
+		{"completed", "pending", catRunning},
+		{"completed", "waiting", catRunning},
 		{"in_progress", "", catRunning},
 		{"queued", "", catQueued},
 		{"waiting", "", catQueued},
