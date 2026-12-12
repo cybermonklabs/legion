@@ -11,8 +11,363 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
+
+// Every writer of a row an issue's record is read from (issueColumns: its row of issues, its
+// hold's row of issue_holds and its plan's rows in issue_plans, plan_tasks and plan_steps) names
+// exactly the issues its statement wrote (IssueRecordsSince), so a read by key of the issues a
+// pass's writes named reads every record those writes changed (admit's refreshIssues). A writer
+// whose statement selects its rows by tree or by project names each key the statement matched:
+// its case seeds two issues the statement matches and one it does not, and wants the two named and
+// not the third. The controls are statements that match no row, which name nothing. Each case runs
+// in a transaction of its own, rolled back, after a seed of its own made in a ctx that keeps no
+// writes; the mark is taken after the seed, in the ctx the write runs in.
+func TestEachWriterOfAnIssueRecordNamesTheIssuesItWrote(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	// key is every case's issue, the root of its own tree; member is a second issue of key's tree,
+	// and other an issue of a tree of its own, which the cases that need an issue the write must
+	// not name seed (treeAndOther).
+	const key, member, other, generation = "LEGION-340", "LEGION-341", "LEGION-343", 3
+	at := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	merge := Merge{Number: 1340, Head: "h1", SHA: "m1", Base: "main", Repo: "acme/widgets", MergedAt: at}
+	slot := Slot{Issue: key, Index: 7, AdmittedAt: at}
+	type step func(t *testing.T, ctx context.Context, tx pgx.Tx)
+	steps := func(all ...step) step {
+		return func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			for _, s := range all {
+				s(t, ctx, tx)
+			}
+		}
+	}
+	sql := func(statement string, args ...any) step {
+		return func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := tx.Exec(ctx, statement, args...)
+			must(t, err)
+		}
+	}
+	// treeAndOther seeds member in key's tree and other in a tree of its own.
+	treeAndOther := func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+		inTree := issueFixture(member)
+		inTree.Tree = key
+		must(t, records.PutIssue(ctx, tx, inTree))
+		must(t, records.PutIssue(ctx, tx, issueFixture(other)))
+	}
+	permits := func(keys ...string) step {
+		return func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			for _, k := range keys {
+				granted, err := records.GrantRunPermit(ctx, tx, k, RunPermit{Generation: generation, GrantedAt: at, Source: RunPermitAdmission})
+				must(t, err)
+				if !granted {
+					t.Fatalf("the seed granted %s no run permit", k)
+				}
+			}
+		}
+	}
+	bindings := func(keys ...string) step {
+		return func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			for _, k := range keys {
+				must(t, records.BindSlot(ctx, tx, k, SlotBinding{Tree: key, Generation: generation, Task: "a", PullRequest: 1340,
+					ReviewEntry: 1, Head: "h1", ApprovedAt: at}))
+			}
+		}
+	}
+	confirmations := func(keys ...string) step {
+		return func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			for _, k := range keys {
+				must(t, records.ConfirmNeverMerged(ctx, tx, k))
+			}
+		}
+	}
+	releaseMarks := func(keys ...string) step {
+		return sql("update issues set released_for_wait_at = $2 where key = any($1)", keys, at)
+	}
+	seedPlan := func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+		v, tasks, planSteps := ownersPlan(key, generation, 1, "architect-340", planGivenAt)
+		must(t, records.PutPlan(ctx, tx, v, tasks, planSteps))
+	}
+	running := steps(seedPlan, func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+		must(t, records.MoveTask(ctx, tx, key, generation, "a", TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+	})
+	waitingForItsAgent := steps(running, func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+		must(t, records.SetStepWait(ctx, tx, key, generation, "a", StepWaitAgent, &at))
+	})
+	clearTree := func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+		_, err := records.ClearTreeGeneration(ctx, tx, key, generation, forgetNothing)
+		must(t, err)
+	}
+	clearIssue := func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+		_, err := records.ClearGeneration(ctx, tx, issueFixture(key), forgetNothing)
+		must(t, err)
+	}
+	for _, tc := range []struct {
+		name        string
+		seed, write step
+		// named is the issues IssueRecordsSince wants named after the write, in key order.
+		named []string
+	}{
+		{name: "PutIssue", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.PutIssue(ctx, tx, issueFixture(key)))
+		}, named: []string{key}},
+		{name: "MarkIssueMoved", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.MarkIssueMoved(ctx, tx, key, at))
+		}, named: []string{key}},
+		{name: "control: MarkIssueMoved of an issue with no record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.MarkIssueMoved(ctx, tx, "LEGION-999", at))
+		}},
+		{name: "MarkHoldBegan", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.MarkHoldBegan(ctx, tx, key, at))
+		}, named: []string{key}},
+		{name: "MarkTreeStalledTold", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.MarkTreeStalledTold(ctx, tx, key, at))
+		}, named: []string{key}},
+		{name: "FillIssueRepository", seed: sql("update issues set repo = '', default_branch = '', github_repo = '' where key = $1", key),
+			write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+				must(t, records.FillIssueRepository(ctx, tx, key, "acme/widgets", "main", "Acme/Widgets"))
+			}, named: []string{key}},
+		{name: "NameIssueRepository", seed: sql("update issues set github_repo = '' where key = $1", key),
+			write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+				must(t, records.NameIssueRepository(ctx, tx, key, "acme/widgets", "Acme/Widgets"))
+			}, named: []string{key}},
+		{name: "CorrectIssueRepository", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := records.CorrectIssueRepository(ctx, tx, key, "acme/tools", "main", "Acme/Tools", at)
+			must(t, err)
+		}, named: []string{key}},
+		{name: "control: CorrectIssueRepository onto the repository the record holds", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := records.CorrectIssueRepository(ctx, tx, key, "acme/widgets", "main", "Acme/Widgets", at)
+			must(t, err)
+		}},
+		{name: "NoteIssueRepositoryChange", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.NoteIssueRepositoryChange(ctx, tx, key, &RepositoryChange{Pending: "acme/tools", Reason: "not installed"}))
+		}, named: []string{key}},
+		{name: "RenameIssueRepository", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := RenameIssueRepository(ctx, tx, key, "acme/widgets", "acme/gadgets")
+			must(t, err)
+		}, named: []string{key}},
+		{name: "control: RenameIssueRepository of a repository the record is not on", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := RenameIssueRepository(ctx, tx, key, "acme/tools", "acme/gadgets")
+			must(t, err)
+		}},
+		{name: "PutMergeSnapshot", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := records.PutMergeSnapshot(ctx, tx, key, merge)
+			must(t, err)
+		}, named: []string{key}},
+		{name: "control: PutMergeSnapshot older than the one recorded", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := records.PutMergeSnapshot(ctx, tx, key, merge)
+			must(t, err)
+		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := records.PutMergeSnapshot(ctx, tx, key, Merge{Number: 1339, SHA: "m0", MergedAt: at.Add(-time.Hour)})
+			must(t, err)
+		}},
+		{name: "CompleteMergeSnapshot", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, _, err := records.CompleteMergeSnapshot(ctx, tx, key, merge)
+			must(t, err)
+		}, named: []string{key}},
+		{name: "PutNextChangeStart", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.PutNextChangeStart(ctx, tx, key, Merge{Number: 1340, Base: "main", Head: "h1"}))
+		}, named: []string{key}},
+		{name: "FillNextChangeStartHead", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.PutNextChangeStart(ctx, tx, key, Merge{Number: 1340, Base: "main"}))
+		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := records.FillNextChangeStartHead(ctx, tx, key, 1340, "h1")
+			must(t, err)
+		}, named: []string{key}},
+		{name: "ConfirmNeverMerged", write: confirmations(key), named: []string{key}},
+		{name: "ConsumeNeverMergedConfirmation", seed: confirmations(key), write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := records.ConsumeNeverMergedConfirmation(ctx, tx, key)
+			must(t, err)
+		}, named: []string{key}},
+		{name: "control: ConsumeNeverMergedConfirmation with none standing", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := records.ConsumeNeverMergedConfirmation(ctx, tx, key)
+			must(t, err)
+		}},
+		{name: "GrantRunPermit", write: permits(key), named: []string{key}},
+		{name: "ClearRunPermit", seed: permits(key), write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.ClearRunPermit(ctx, tx, key, generation))
+		}, named: []string{key}},
+		{name: "CutOverRunPermits", seed: steps(treeAndOther, func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			// other stands at admitted with no slot and no release: no run in flight.
+			admitted := issueFixture(other)
+			admitted.Phase = phase.Admitted
+			must(t, records.PutIssue(ctx, tx, admitted))
+		}), write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			if _, cut, err := records.CutOverRunPermits(ctx, tx, "LEGION", at); err != nil || !cut {
+				t.Fatalf("CutOverRunPermits = %t, %v; want the project's cutover taken", cut, err)
+			}
+		}, named: []string{key, member}},
+		{name: "BindSlot", write: bindings(key), named: []string{key}},
+		{name: "ClearSlotBinding", seed: steps(treeAndOther, bindings(key, other)), write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.ClearSlotBinding(ctx, tx, key))
+		}, named: []string{key}},
+		{name: "StartHandout", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.StartHandout(ctx, tx, key))
+		}, named: []string{key}},
+		{name: "RestartCaughtUp", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.RestartCaughtUp(ctx, tx, key))
+		}, named: []string{key}},
+		{name: "Declare", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.Declare(ctx, tx, key, EventMark{Seq: 50, At: at}))
+		}, named: []string{key}},
+		{name: "TakeInThrough", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.TakeInThrough(ctx, tx, key, 50))
+		}, named: []string{key}},
+		{name: "ClearDeclared", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.ClearDeclared(ctx, tx, key))
+		}, named: []string{key}},
+		{name: "SetCaughtUp", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.SetCaughtUp(ctx, tx, key, 50))
+		}, named: []string{key}},
+		{name: "PutSlot that grants the run its permit", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.PutSlot(ctx, tx, slot))
+		}, named: []string{key}},
+		{name: "control: PutSlot that moves the slot of a run it already permitted", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.PutSlot(ctx, tx, slot))
+		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.PutSlot(ctx, tx, Slot{Issue: key, Index: 8, AdmittedAt: at}))
+		}},
+		{name: "ReleaseSlotForWait", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.PutSlot(ctx, tx, slot))
+		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.ReleaseSlotForWait(ctx, tx, key, at))
+		}, named: []string{key}},
+		{name: "control: ReleaseSlotForWait of an issue holding no slot", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.ReleaseSlotForWait(ctx, tx, key, at))
+		}},
+		{name: "ClearReleasedForWait", seed: releaseMarks(key), write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.ClearReleasedForWait(ctx, tx, key))
+		}, named: []string{key}},
+		{name: "ReleaseTreeSlots", seed: steps(treeAndOther, releaseMarks(key, member, other)), write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := records.ReleaseTreeSlots(ctx, tx, key)
+			must(t, err)
+		}, named: []string{key, member}},
+		{name: "control: ReleaseTreeSlots of a tree with no release", seed: steps(treeAndOther, releaseMarks(other)), write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := records.ReleaseTreeSlots(ctx, tx, key)
+			must(t, err)
+		}},
+		{name: "OweMembers", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.OweMembers(ctx, tx, key))
+		}, named: []string{key}},
+		{name: "ClearMembersOwed", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.ClearMembersOwed(ctx, tx, key))
+		}, named: []string{key}},
+		{name: "RecordClaimLeft", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.RecordClaimLeft(ctx, tx, key, &ClaimLeft{Holder: "user:alice", Reason: ClaimLeftPerson, At: at}))
+		}, named: []string{key}},
+		{name: "MarkBranchStarted", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.MarkBranchStarted(ctx, tx, key, generation))
+		}, named: []string{key}},
+		{name: "ClearWaitWithdrawals", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			encoded, err := json.Marshal(StoredWait{Entered: at, Withdrawn: []WaitWithdrawal{{ID: 1, Text: "a defect", Reason: "the architect withdrew it", At: at}}})
+			must(t, err)
+			sql("update issues set close_wait = $2 where key = $1", key, encoded)(t, ctx, tx)
+		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.ClearWaitWithdrawals(ctx, tx, key, []WaitWithdrawal{{ID: 1, At: at}}))
+		}, named: []string{key}},
+		{name: "ClearGeneration of a run permit", seed: steps(treeAndOther, permits(key, other)), write: clearIssue, named: []string{key}},
+		{name: "ClearGeneration of a slot binding", seed: steps(treeAndOther, bindings(key, other)), write: clearIssue, named: []string{key}},
+		{name: "ClearGeneration of a never-merged confirmation", seed: steps(treeAndOther, confirmations(key, other)), write: clearIssue,
+			named: []string{key}},
+		{name: "control: ClearGeneration of a generation that holds nothing of the record", write: clearIssue},
+		{name: "ClearChangeGeneration", seed: steps(treeAndOther, permits(key, other), confirmations(key, other)),
+			write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+				must(t, records.ClearChangeGeneration(ctx, tx, key, generation))
+			}, named: []string{key}},
+		{name: "ClearTreeGeneration of run permits", seed: steps(treeAndOther, permits(key, member, other)), write: clearTree,
+			named: []string{key, member}},
+		{name: "ClearTreeGeneration of slot bindings", seed: steps(treeAndOther, bindings(key, member, other)), write: clearTree,
+			named: []string{key, member}},
+		{name: "ClearTreeGeneration of never-merged confirmations", seed: steps(treeAndOther, confirmations(key, member, other)), write: clearTree,
+			named: []string{key, member}},
+		{name: "control: ClearTreeGeneration of the tree of an issue with no record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := records.ClearTreeGeneration(ctx, tx, "LEGION-999", 1, forgetNothing)
+			must(t, err)
+		}},
+		{name: "PutPlan", write: seedPlan, named: []string{key}},
+		{name: "CarryPlan", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.CarryPlan(ctx, tx, key, generation, generation+1, false))
+		}, named: []string{key}},
+		{name: "DeletePlan", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.DeletePlan(ctx, tx, key, generation))
+		}, named: []string{key}},
+		{name: "control: DeletePlan of a plan nobody gave", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.DeletePlan(ctx, tx, key, generation))
+		}},
+		{name: "AddPlanGiver", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := records.AddPlanGiver(ctx, tx, key, generation, 1, "architect-341", at)
+			must(t, err)
+		}, named: []string{key}},
+		{name: "control: AddPlanGiver of the giver the version names already", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := records.AddPlanGiver(ctx, tx, key, generation, 1, "architect-340", at)
+			must(t, err)
+		}},
+		{name: "DeleteTasks", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.DeleteTasks(ctx, tx, key, generation, []string{"a"}))
+		}, named: []string{key}},
+		{name: "MoveTask", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.MoveTask(ctx, tx, key, generation, "a", TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+		}, named: []string{key}},
+		{name: "StopTask", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.StopTask(ctx, tx, key, generation, "a", "its owner stopped it"))
+		}, named: []string{key}},
+		{name: "PutReturnCounts", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.PutReturnCounts(ctx, tx, key, generation, "a", ReturnCounts{Pass: 1}))
+		}, named: []string{key}},
+		{name: "AssignTaskBranch", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := records.AssignTaskBranch(ctx, tx, key, generation, "a")
+			must(t, err)
+		}, named: []string{key}},
+		{name: "control: AssignTaskBranch of a task its branch named already", seed: steps(seedPlan, func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := records.AssignTaskBranch(ctx, tx, key, generation, "a")
+			must(t, err)
+		}), write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			_, err := records.AssignTaskBranch(ctx, tx, key, generation, "a")
+			must(t, err)
+		}},
+		{name: "SetJoinConflicts", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.SetJoinConflicts(ctx, tx, key, generation, "a", []string{"b"}))
+		}, named: []string{key}},
+		{name: "HoldTask", seed: running, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.HoldTask(ctx, tx, key, generation, "a", HoldEscalated))
+		}, named: []string{key}},
+		{name: "ReleaseTask", seed: steps(running, func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.HoldTask(ctx, tx, key, generation, "a", HoldEscalated))
+		}), write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.ReleaseTask(ctx, tx, key, generation, "a"))
+		}, named: []string{key}},
+		{name: "SetStepWait", seed: running, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.SetStepWait(ctx, tx, key, generation, "a", StepWaitAgent, &at))
+		}, named: []string{key}},
+		{name: "KeepWaitedStart", seed: waitingForItsAgent, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.KeepWaitedStart(ctx, tx, key, generation, "a", WaitedStart{StepWaitFrom: phase.Implementing,
+				StartReport: "the report", StartReason: "the reason", StartTask: "Build the widget."}))
+		}, named: []string{key}},
+		{name: "SetStartReadmission", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.SetStartReadmission(ctx, tx, key, generation, "a", &Readmission{Issue: key, Seq: 50}))
+		}, named: []string{key}},
+		{name: "SetHeldStart", seed: running, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, records.SetHeldStart(ctx, tx, key, generation, "a", HeldStart{Start: phase.Implementing, Task: "Build the widget.",
+				Reason: "its children are open"}))
+		}, named: []string{key}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inRolledBackTx(t, st, func(ctx context.Context, tx pgx.Tx) {
+				must(t, records.PutIssue(ctx, tx, issueFixture(key)))
+				if tc.seed != nil {
+					tc.seed(t, ctx, tx)
+				}
+				kept := WithIssueWrites(ctx)
+				mark := IssueRecordsMark(kept)
+				tc.write(t, kept, tx)
+				got, ok := IssueRecordsSince(kept, mark)
+				if !ok || !slices.Equal(got, tc.named) {
+					t.Fatalf("IssueRecordsSince after %s = %v, %t; want %v, true", tc.name, got, ok, tc.named)
+				}
+			})
+		})
+	}
+}
 
 // The end rule of a step's run reads three inputs the store writes - the issue's record, its pull
 // request and its hand-over fence - and the fact's settle reads the runs of each issue its
@@ -49,6 +404,61 @@ func TestEachWriterOfAnEndInputKeepsItsIssue(t *testing.T) {
 		write(plain, tx)
 		if got := IssuesWritten(plain); got != nil {
 			t.Fatalf("a ctx that keeps no writes kept %v, want nothing", got)
+		}
+	})
+}
+
+// IssueRecordsSince names each issue whose record a write after the mark named, in key order: a
+// write by key names its key, and a write by tree names each key its statement matched (the
+// releases for a wait ReleaseTreeSlots clears). An issue written before the mark is named only by a
+// later write. The controls: a write that matches no row names nothing; and the zero mark, a ctx
+// that keeps no writes and a ctx that keeps other writes than the mark's answer false.
+func TestIssueRecordsSinceNamesTheIssuesWrittenAfterTheMark(t *testing.T) {
+	st := migratedStore(t)
+	store := NewStore()
+	const before, moved, released, tree = "LEGION-321", "LEGION-322", "LEGION-323", "LEGION-320"
+	at := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, key := range []string{tree, before, moved, released} {
+			issue := issueFixture(key)
+			issue.Tree = tree
+			must(t, store.PutIssue(t.Context(), tx, issue))
+		}
+		_, err := tx.Exec(t.Context(), "update issues set released_for_wait_at = $2 where key = $1", released, at)
+		must(t, err)
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		ctx := WithIssueWrites(t.Context())
+		must(t, store.MarkIssueMoved(ctx, tx, before, at))
+		mark := IssueRecordsMark(ctx)
+		if got, ok := IssueRecordsSince(ctx, mark); !ok || len(got) != 0 {
+			t.Fatalf("the issues named after a mark no write follows = %v, %t; want none, true", got, ok)
+		}
+		must(t, store.MarkIssueMoved(ctx, tx, moved, at))
+		if _, err := store.ReleaseTreeSlots(ctx, tx, tree); err != nil {
+			t.Fatal(err)
+		}
+		must(t, store.MarkIssueMoved(ctx, tx, "LEGION-999", at))
+		if got, ok := IssueRecordsSince(ctx, mark); !ok || !slices.Equal(got, []string{moved, released}) {
+			t.Fatalf("the issues named after the mark = %v, %t; want %v, true: the write by key and the tree's release", got, ok, []string{moved, released})
+		}
+		rewritten := issueFixture(before)
+		rewritten.Tree = tree
+		must(t, store.PutIssue(ctx, tx, rewritten))
+		if got, ok := IssueRecordsSince(ctx, mark); !ok || !slices.Equal(got, []string{before, moved, released}) {
+			t.Fatalf("the issues named after a later write of %s = %v, %t; want %v, true", before, got, ok, []string{before, moved, released})
+		}
+		for name, control := range map[string]struct {
+			ctx  context.Context
+			mark IssueRecordMark
+		}{
+			"the zero mark":                 {ctx, IssueRecordMark{}},
+			"a ctx that keeps no writes":    {t.Context(), mark},
+			"a ctx that keeps other writes": {WithIssueWrites(t.Context()), mark},
+		} {
+			if got, ok := IssueRecordsSince(control.ctx, control.mark); ok || got != nil {
+				t.Errorf("%s: IssueRecordsSince = %v, %t; want nothing, false", name, got, ok)
+			}
 		}
 	})
 }

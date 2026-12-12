@@ -44,6 +44,7 @@ func (s *Postgres) BindSlot(ctx context.Context, tx pgx.Tx, issue string, b Slot
 		return fmt.Errorf("bind the admission slot of %s: %w", issue, err)
 	}
 	noteRowsWritten(ctx, tag)
+	noteIssueRecordRows(ctx, tag, issue)
 	return nil
 }
 
@@ -55,13 +56,20 @@ func (s *Postgres) ClearSlotBinding(ctx context.Context, tx pgx.Tx, issue string
 
 // clearSlotBindings ends the bindings selected by key or tree.
 func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) error {
-	tag, err := tx.Exec(ctx, `update issues set slot_binding_tree = null, slot_binding_generation = null,
+	rows, err := tx.Query(ctx, `update issues set slot_binding_tree = null, slot_binding_generation = null,
 		slot_binding_task = null, slot_binding_pr = null, slot_binding_entry = null, slot_binding_head = null,
 		slot_binding_at = null, slot_binding_owed = null
-		where `+string(by)+` = $1 and slot_binding_tree is not null`, key)
+		where `+string(by)+` = $1 and slot_binding_tree is not null returning key`, key)
 	if err != nil {
 		return fmt.Errorf("clear admission slot bindings for %s: %w", key, err)
 	}
-	noteRowsWritten(ctx, tag)
+	cleared, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("clear admission slot bindings for %s: %w", key, err)
+	}
+	if len(cleared) > 0 {
+		noteRecordWrite(ctx)
+		noteIssueRecords(ctx, cleared...)
+	}
 	return nil
 }

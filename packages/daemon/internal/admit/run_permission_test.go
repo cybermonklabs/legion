@@ -53,7 +53,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		}
 		// No seedFixtureRank: the old rank is no permission to delay this continuation.
 		// The close's own pass reads the project once: its first read, then the waiter it gave a
-		// row back read again by key (refreshRestored). main's pass over the same close, which
+		// row back read again by key (refreshWritten). main's pass over the same close, which
 		// gives the held waiter its row in the promotion, reads it twice: its first read and the
 		// re-read after that return.
 		reads := countReads(admission)
@@ -105,7 +105,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		held := slots(t, pool)[0]
 		// The completion's own pass reads the project twice: its first read and the re-read after
 		// childrenWaits takes the parent back, then the parent it gave a row back read again by key
-		// (refreshRestored). main's pass over the same completion reads it twice at those two
+		// (refreshWritten). main's pass over the same completion reads it twice at those two
 		// steps, and gives the parent its row in a later rank answer's pass.
 		reads := countReads(admission)
 		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "child-done", intake.DispatchIssue{
@@ -332,7 +332,7 @@ func TestTheCeilingCountsRunnableRunsOnce(t *testing.T) {
 		// The completion's own pass reads the project three times: its first read, the re-read
 		// after childrenWaits takes the parent back and the re-read after the fence repair ends a
 		// start of the closed child (finishFencedStarts), then the parent it gave a row back read
-		// again by key (refreshRestored). main's pass over the same completion reads it three times
+		// again by key (refreshWritten). main's pass over the same completion reads it three times
 		// at those steps, and gives the parent its row in a later rank answer's pass.
 		reads := countReads(admission)
 		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "child-finishes", intake.DispatchIssue{

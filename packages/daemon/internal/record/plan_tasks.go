@@ -105,6 +105,7 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, issue string
 		return "", fmt.Errorf("%s: %w", describe, err)
 	}
 	noteRecordWrite(ctx)
+	noteIssueRecords(ctx, issue)
 	return branch, nil
 }
 
@@ -126,6 +127,7 @@ func (s *Postgres) SetJoinConflicts(ctx context.Context, tx pgx.Tx, issue string
 		return fmt.Errorf("%s: the plan holds no such task", describe)
 	}
 	noteRecordWrite(ctx)
+	noteIssueRecords(ctx, issue)
 	return nil
 }
 
@@ -153,6 +155,7 @@ func (s *Postgres) HoldTask(ctx context.Context, tx pgx.Tx, issue string, genera
 		return fmt.Errorf("%s: the plan holds no such task that is running or held", describe)
 	}
 	noteRecordWrite(ctx)
+	noteIssueRecords(ctx, issue)
 	return nil
 }
 
@@ -170,6 +173,7 @@ func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, issue string, gen
 		return fmt.Errorf("%s: the plan holds no such task that is held", describe)
 	}
 	noteRecordWrite(ctx)
+	noteIssueRecords(ctx, issue)
 	return nil
 }
 
@@ -196,6 +200,7 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 		return fmt.Errorf("%s: the plan holds no such task that is running", describe)
 	}
 	noteRecordWrite(ctx)
+	noteIssueRecords(ctx, issue)
 	return nil
 }
 
@@ -221,6 +226,7 @@ func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string,
 		return fmt.Errorf("%s: the plan holds no such task that is running with a step that waits for its agent", describe)
 	}
 	noteRecordWrite(ctx)
+	noteIssueRecords(ctx, issue)
 	return nil
 }
 
@@ -244,6 +250,7 @@ func (s *Postgres) SetStartReadmission(ctx context.Context, tx pgx.Tx, issue str
 		return fmt.Errorf("%s: the plan holds no such task that waits at no act", describe)
 	}
 	noteRecordWrite(ctx)
+	noteIssueRecords(ctx, issue)
 	return nil
 }
 
@@ -276,5 +283,6 @@ func (s *Postgres) SetHeldStart(ctx context.Context, tx pgx.Tx, issue string, ge
 		return fmt.Errorf("%s: the plan holds no such task", describe)
 	}
 	noteRecordWrite(ctx)
+	noteIssueRecords(ctx, issue)
 	return nil
 }

@@ -825,6 +825,7 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		}
 	}
 	noteRecordWrite(ctx)
+	noteIssueRecords(ctx, v.Issue)
 	return nil
 }
 
@@ -849,6 +850,7 @@ func (s *Postgres) AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, ge
 		return false, fmt.Errorf("add %s to the givers of version %d of the plan of %s at generation %d: %w", giver, version, issue, generation, err)
 	}
 	noteRowsWritten(ctx, tag)
+	noteIssueRecordRows(ctx, tag, issue)
 	return tag.RowsAffected() > 0, nil
 }
 
@@ -1308,6 +1310,7 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		}
 	}
 	noteRecordWrite(ctx)
+	noteIssueRecords(ctx, issue)
 	return nil
 }
 
@@ -1319,6 +1322,7 @@ func (s *Postgres) DeletePlan(ctx context.Context, tx pgx.Tx, issue string, gene
 		return fmt.Errorf("delete the plan of %s at generation %d: %w", issue, generation, err)
 	}
 	noteRowsWritten(ctx, tag)
+	noteIssueRecordRows(ctx, tag, issue)
 	return nil
 }
 
@@ -1348,6 +1352,7 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 	}
 	if len(deleted) > 0 {
 		noteRecordWrite(ctx)
+		noteIssueRecords(ctx, issue)
 	}
 	return nil
 }
@@ -1391,6 +1396,7 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, issue string, genera
 		return fmt.Errorf("%s: the plan holds no such task that is in the workflow, or the task no such step", describe)
 	}
 	noteRecordWrite(ctx)
+	noteIssueRecords(ctx, issue)
 	return nil
 }
 
@@ -1417,6 +1423,7 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, issue string, genera
 		return fmt.Errorf("%s: the plan holds no such task that is not done and in the workflow", describe)
 	}
 	noteRecordWrite(ctx)
+	noteIssueRecords(ctx, issue)
 	return nil
 }
 
@@ -1558,6 +1565,7 @@ func (s *Postgres) PutReturnCounts(ctx context.Context, tx pgx.Tx, issue string,
 		return fmt.Errorf("%s: the plan holds no such task", describe)
 	}
 	noteRecordWrite(ctx)
+	noteIssueRecords(ctx, issue)
 	return nil
 }
 

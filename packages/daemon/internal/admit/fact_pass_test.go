@@ -432,7 +432,7 @@ func TestPromotionRefreshMatchesTheFinalSnapshot(t *testing.T) {
 
 // A pass that gives a permitted run its row back after its wait (restoreContinuations) reads the
 // project once: the restore writes only that row and the run's release mark, so the read after it
-// is the read the line was judged from with the run read again by key (refreshRestored), and the
+// is the read the line was judged from with the run read again by key (refreshWritten), and the
 // pass's final judgement is the judgement of a fresh read of the transaction.
 func TestARestoredRowsRefreshMatchesTheFinalSnapshot(t *testing.T) {
 	t.Parallel()
@@ -556,7 +556,14 @@ func TestAdmissionOutputsKeepOnlyAStandingJudgement(t *testing.T) {
 	}
 }
 
-func TestPromotionRefreshFallsBackOutsideItsProvenScope(t *testing.T) {
+// A promotion of each of these kinds refreshes by key: a first phase's start, a queued root with
+// another member of its tree, and a queued root past admitted. Every write of an issue's record
+// names its issue (record.IssueRecordsSince), so the read after the round is the round's first read
+// with the promoted issues and every issue its writes named read again by key (refreshWritten), and
+// the pass's final judgement is the judgement of a fresh read of the transaction. A holder's slot
+// wait marked before the round (markSlotWaits) is a write after the pass's read, so that read no
+// longer stands when the round begins, and that pass reads the project in full after its round.
+func TestAPromotionRefreshesByKeyUnlessItsReadNoLongerStands(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-100"
 	for _, boundary := range []string{"first phase", "queued root with a member", "queued root past admitted", "slot wait mark"} {
@@ -624,16 +631,88 @@ func TestPromotionRefreshFallsBackOutsideItsProvenScope(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if reads.live != 2 {
-				t.Fatalf("%s read the project %d times, want the initial snapshot and one full refresh", boundary, reads.live)
+			want, why := 1, "the initial snapshot and a refresh by key"
+			if boundary == "slot wait mark" {
+				want, why = 2, "the initial snapshot and one full refresh"
+			}
+			if reads.live != want {
+				t.Fatalf("%s read the project %d times, want %d: %s", boundary, reads.live, want, why)
 			}
 			if !holdsSlot(t, pool, root) {
-				t.Fatal("the fallback prevented the root's promotion")
+				t.Fatal("the refresh prevented the root's promotion")
 			}
 			if boundary == "first phase" && issue(t, pool, root).Phase == phase.Admitted {
 				t.Fatal("the first phase never started")
 			}
 		})
+	}
+}
+
+// A queued root of a re-admitted tree brings its members back in its promotion (returnOwedMembers),
+// so the promotion writes the records of issues other than the one it promotes: the member a person
+// reopened at done re-enters at admitted on a new generation. Each of those writes names its issue
+// (record.IssueRecordsSince), so the read after the round reads those issues again by key with the
+// root (refreshWritten): the pass reads the project once, and its final judgement is the judgement
+// of a fresh read of the transaction.
+func TestARefreshAfterAReadmittedTreesPromotionReadsItsMembersByKey(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	a, reads := passCounted(t, 1)
+	readmittedTree(t, pool, a, false)
+	reopened := issue(t, pool, rmReopened)
+	// The run that holds the cap's one slot ends before the pass under test reads the project, so
+	// the pass finds the slot free and promotes the re-admitted root with nothing written before
+	// its round.
+	active := issue(t, pool, rmActive)
+	active.Phase, active.Status, active.DispatchStatus = phase.Done, "done", "done"
+	inTx(t, pool, func(tx pgx.Tx) {
+		records := record.NewStore()
+		if err := records.PutIssue(t.Context(), tx, active); err != nil {
+			t.Fatal(err)
+		}
+		if err := records.ReleaseSlot(t.Context(), tx, rmActive); err != nil {
+			t.Fatal(err)
+		}
+	})
+	seedFixtureRank(t, pool, a)
+	reads.live = 0
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
+		ctx = record.WithIssueWrites(ctx)
+		handlers := Handlers(reads, testProject, a.engine, a)
+		ctx, settle := intake.OpenSettlers(ctx, handlers...)
+		before := freshPass(t, ctx, tx, a)
+		if !slices.ContainsFunc(before.line, func(entry record.LineEntry) bool {
+			return entry.Issue.Key == rmRoot && entry.Kind == record.LineQueuedRoot
+		}) {
+			t.Fatalf("fixture line = %+v, want %s as a queued root", before.line, rmRoot)
+		}
+		if _, err := intake.ApplyHandlers(ctx, tx, intake.ControllerTick{}, handlers); err != nil {
+			return err
+		}
+		if err := settle(ctx, tx); err != nil {
+			return err
+		}
+		final, err := a.finalJudgement(ctx, tx)
+		if err != nil {
+			return err
+		}
+		assertFreshPass(t, ctx, tx, a, final)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if reads.live != 1 {
+		t.Fatalf("the re-admitted root's promotion read the project %d times, want the initial snapshot and a refresh by key", reads.live)
+	}
+	if !holdsSlot(t, pool, rmRoot) {
+		t.Fatalf("the slots = %#v, want the re-admitted %s promoted onto the free one", slots(t, pool), rmRoot)
+	}
+	if got := issue(t, pool, rmReopened); got.Phase != phase.Admitted || got.Generation <= reopened.Generation {
+		t.Fatalf("the reopened %s = phase %s at generation %d, want it re-entered at admitted on a generation after %d: the premise that the promotion writes another issue's record",
+			rmReopened, got.Phase, got.Generation, reopened.Generation)
 	}
 }
 
@@ -693,7 +772,7 @@ func TestPromotionRefreshRejectsAnIncompleteSnapshot(t *testing.T) {
 				case "unknown key":
 					keys = append(keys, "LEGION-199")
 				}
-				refreshed, err := a.refreshPromoted(ctx, tx, read, keys, trusted)
+				refreshed, err := a.refreshWritten(ctx, tx, read, keys, trusted)
 				if err != nil {
 					return err
 				}

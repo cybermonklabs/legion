@@ -3372,10 +3372,10 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	decided := facts.RankCurrent
 	// Restore all runnable permitted rows before counting the ceiling for new runs. A legacy
 	// post-review issue may owe no start, so the line alone is not a complete holder inventory.
-	// The restore writes only the rows it gives back and the release marks of their issues
-	// (grantSlot), so where the read the line was judged from still stood before it (lastStands),
-	// the read after it is that read with the restored issues read again by key (refreshRestored)
-	// rather than a second read of the project; otherwise it is the project's full read.
+	// Where the read the line was judged from still stood before the restore (lastStands), the
+	// read after it is that read with the restored issues, and every issue the restore's writes
+	// named, read again by key (refreshWritten), rather than a second read of the project;
+	// otherwise it is the project's full read.
 	stood, err := a.lastStands(ctx, tx)
 	if err != nil {
 		return 0, released, err
@@ -3389,7 +3389,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		for _, slot := range slots[restoredFrom:] {
 			restored = append(restored, slot.Issue)
 		}
-		if read, err = a.refreshRestored(ctx, tx, read, restored, stood); err != nil {
+		if read, err = a.refreshWritten(ctx, tx, read, restored, stood); err != nil {
 			return 0, released, err
 		}
 		issues, slots = read.issues, read.slots
@@ -3442,8 +3442,9 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// The new runs the rank read or the ceiling holds are not reached; their waits have not ended.
 	waits.stop(heldNew)
 	for {
-		// Only a read that still stands before this round can be refreshed by its proven
-		// promotion keys. Earlier slot-wait marks or repairs require the full read instead.
+		// Only a read that still stands before this round can be refreshed by key: the round's
+		// promotions and every issue its writes named (refreshWritten). Earlier slot-wait marks or
+		// repairs require the full read instead.
 		refreshable, err := a.lastStands(ctx, tx)
 		if err != nil {
 			return admitted, released, err
@@ -3452,12 +3453,9 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if refreshable {
 			roundRead = a.last.passRead
 		}
-		// The keys the round promotes, and their entries, from which the round decides once its
-		// loop has ended whether the keyed refresh reads everything it wrote
-		// (promotionsRefreshSafe). Only a refreshable round asks, so only it keeps the entries;
-		// any other round takes the project's full read (refreshPromoted).
+		// The keys the round promotes, which the refresh after the round reads again by key with
+		// every issue the round's writes named.
 		var promoted []string
-		var promotedEntries []record.LineEntry
 		// The holders as the ceiling counts them (record.HoldersOf, record.SlotRule.CapCounted):
 		// the project's slot rows, each holder once whatever its level, which grow with each grant.
 		held := record.HoldersOf(issues, slots)
@@ -3747,16 +3745,12 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 			admitted++
 			promoted = append(promoted, issue.Key)
-			if refreshable {
-				promotedEntries = append(promotedEntries, candidate)
-			}
 		}
 		if len(promoted) != 0 {
-			// The refresh scope is decided from the round's promotions alone: a candidate the
-			// round passes over writes no issue row (a queued root that its tree's cleanup or the
-			// tree's other authority holds back among them, since treelifecycle.Open refuses
-			// before it writes), so it never turns the keyed refresh off.
-			read, err = a.refreshPromoted(ctx, tx, roundRead, promoted, refreshable && promotionsRefreshSafe(issues, promotedEntries))
+			// A candidate the round passes over and one it promotes are alike to the refresh: every
+			// write of an issue's record names its issue (record.IssueRecordsSince), whatever the
+			// promotion's kind, a first phase's start and a re-admitted tree's members among them.
+			read, err = a.refreshWritten(ctx, tx, roundRead, promoted, refreshable)
 			if err != nil {
 				return admitted, released, err
 			}
