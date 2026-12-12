@@ -195,8 +195,9 @@ const (
 )
 
 // observationPoint is what a barrier is reached for, and what a hold selects reaches by: the
-// session, the relay and its run, the binding and the ordinal of the acquisition of it, each zero
-// where the call site knows none.
+// session, the relay and its run, the binding and the ordinal of the acquisition of it, and for a
+// JetStream API boundary its family, origin, caller, page offset and the request's source (the
+// inbox prefix of the connection whose trace counted it), each zero where the call site knows none.
 type observationPoint struct {
 	SessionID   string `json:"session_id,omitempty"`
 	RelayID     string `json:"relay_id,omitempty"`
@@ -207,6 +208,7 @@ type observationPoint struct {
 	Origin      string `json:"origin,omitempty"`
 	Caller      string `json:"caller,omitempty"`
 	Offset      string `json:"offset,omitempty"`
+	Source      string `json:"source,omitempty"`
 }
 
 // selects reports whether a hold whose selector is s catches a reach for point: each field s sets
@@ -220,7 +222,8 @@ func (s observationPoint) selects(point observationPoint) bool {
 		(s.Family == "" || s.Family == point.Family) &&
 		(s.Origin == "" || s.Origin == point.Origin) &&
 		(s.Caller == "" || s.Caller == point.Caller) &&
-		(s.Offset == "" || s.Offset == point.Offset)
+		(s.Offset == "" || s.Offset == point.Offset) &&
+		(s.Source == "" || s.Source == point.Source)
 }
 
 // observedBoundary is what a relay's consumer start read, as relay-after-restart-before-pull's

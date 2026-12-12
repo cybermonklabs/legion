@@ -143,8 +143,11 @@ func TestAHoldOfALiveRecordWritesNothingAndIsAcknowledged(t *testing.T) {
 	rig.send(t, id, body)
 	_, _, registry, _, _ := rig.running(t, rig.server.URL(), clocktest.New(time.Now()), refused)
 	rig.awaitHeld(t, 1)
+	testwait.Until(t, "the copy of the live record counted held", func() (int64, bool) {
+		n := intaketest.Count(registry, processor.ProcessedMetric, map[string]string{"outcome": processor.Held})
+		return n, n == 1
+	})
 	require.Equal(t, before, rig.revision(t, id), "a live hold was written again")
-	require.Equal(t, int64(1), intaketest.Count(registry, processor.ProcessedMetric, map[string]string{"outcome": processor.Held}))
 }
 
 func TestAHoldOfADeletedRecordWritesItAgain(t *testing.T) {
@@ -215,8 +218,11 @@ func TestADeliveryRefusedForGoodIsHeldBeforeItsAcknowledgement(t *testing.T) {
 			beforeLogs := rig.Logs.String()
 			_, _, registry, stop2, _ := rig.running(t, rig.server.URL(), clk, publisher)
 			rig.awaitHeld(t, 1)
+			testwait.Until(t, "the redelivered copy counted held", func() (int64, bool) {
+				n := intaketest.Count(registry, processor.ProcessedMetric, map[string]string{"outcome": processor.Held})
+				return n, n == 1
+			})
 			require.Equal(t, before, rig.revision(t, id))
-			require.Equal(t, int64(1), intaketest.Count(registry, processor.ProcessedMetric, map[string]string{"outcome": processor.Held}))
 			require.NotEmpty(t, rig.records(t)[0].Reason)
 			afterLogs := strings.TrimPrefix(rig.Logs.String(), beforeLogs)
 			require.Contains(t, afterLogs, `"msg":"github publish refused"`, "processor log must record the publish refusal")
@@ -292,7 +298,10 @@ func TestTheCapOfHeldDeliveriesThenAHealthyOneIsProcessed(t *testing.T) {
 	rig.awaitHeld(t, 1100)
 	for _, route := range delivery.Routes() {
 		require.True(t, seen["healthy-"+string(route)])
-		require.Equal(t, int64(1), intaketest.Count(running.Metrics, processor.ProcessedMetric, map[string]string{"route": string(route), "outcome": processor.Processed}))
+		testwait.Until(t, fmt.Sprintf("the healthy %s delivery counted processed", route), func() (int64, bool) {
+			n := intaketest.Count(running.Metrics, processor.ProcessedMetric, map[string]string{"route": string(route), "outcome": processor.Processed})
+			return n, n == 1
+		})
 	}
 }
 

@@ -28,11 +28,18 @@ func observeAPIEvent(api bus.APIObservation) {
 	if api.Bank != nil {
 		observationAPIBank.CompareAndSwap(nil, api.Bank)
 	}
-	point := observationPoint{Family: api.Family, Origin: api.Origin, Caller: api.Caller}
+	point := observationPoint{Family: api.Family, Origin: api.Origin, Caller: api.Caller, Source: api.Source}
 	if api.Offset != nil {
 		point.Offset = strconv.Itoa(*api.Offset)
 	}
-	report := observedAPI{Family: api.Family, Origin: api.Origin, Caller: api.Caller, Code: api.Code, Kind: api.Kind, Outcome: api.Outcome, Offset: api.Offset, Error: api.Error, CallbackID: api.CallbackID, DeliverSubject: api.DeliverSubject}
+	report := observedAPI{Family: api.Family, Origin: api.Origin, Caller: api.Caller, Code: api.Code, Kind: api.Kind, Outcome: api.Outcome, Offset: api.Offset, Error: api.Error, CallbackID: api.CallbackID, DeliverSubject: api.DeliverSubject,
+		Source: api.Source, Subject: api.Subject, CutAt: api.CutAt}
+	if len(api.Owned) > 0 {
+		report.Owned = make([]observedAPIOwned, len(api.Owned))
+		for i, owned := range api.Owned {
+			report.Owned[i] = observedAPIOwned(owned)
+		}
+	}
 	describe := func(event *observationEvent) { event.API = &report }
 	switch api.Boundary {
 	case barrierAPIResetRequestParked:

@@ -116,8 +116,18 @@ const WriteBound = 5 * time.Second
 // object name of the stored delivery with the copy's own id added.
 const BodyHeader = "Envoy-Intake-Pending-Body"
 
-// The pending durable's pull: one copy at a time, so the copies publish in their stored order and
-// a copy waiting for the probe holds no other copy past its acknowledgement wait.
+// DrainBatch caps the number of copies held by one pull, independently of the durable's
+// unacknowledged ceiling. Publication and confirmed acknowledgement remain serial.
+const DrainBatch = 32
+
+// DrainBytes is the pull's max_bytes budget: eight copies at the pending stream's
+// stores.LargestMessage limit (1 MiB of headers and data), each with 8 KiB for its subject and
+// acknowledgement subject. Those subjects fit within NATS's 4 KiB control-line limit each, so
+// even a stream-maximum copy fits. The server counts both subjects, headers and data against
+// max_bytes and ends the request before a copy would exceed its remaining budget.
+const DrainBytes = 8 * (stores.LargestMessage + (8 << 10))
+
+// The pending durable's pull and consumer-info read bounds.
 const (
 	pullWait     = 5 * time.Second
 	consumerRead = 2 * time.Second

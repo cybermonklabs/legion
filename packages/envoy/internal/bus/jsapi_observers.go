@@ -48,15 +48,13 @@ func JetStreamAPIBankOn(conn *nats.Conn) *JetStreamAPIBank {
 	return clientOwning(conn).apiBank()
 }
 
-// observedBy is opts with bank's trace as the legacy context's ClientTrace: each RequestSent an SDK
-// attempt and each ResponseReceived an SDK answer by its code. nats.go keeps one trace per context,
-// the last among its options, so the trace is put last and calls the last trace opts carry first,
-// which hears each request as it would alone: stampedRead's keeps the answer it reads its time
-// from. opts itself is left as it is, and returned as it is when bank is nil.
-func observedBy(bank *JetStreamAPIBank, opts []nats.JSOpt) []nats.JSOpt {
-	if bank == nil {
-		return opts
-	}
+// observedBy is opts with tb's trace as the legacy context's ClientTrace: each RequestSent an SDK
+// attempt and each ResponseReceived an SDK answer by its code, each named by tb's owner in the
+// observation build (apiTraceBank). nats.go keeps one trace per context, the last among its
+// options, so the trace is put last and calls the last trace opts carry first, which hears each
+// request as it would alone: stampedRead's keeps the answer it reads its time from. opts itself is
+// left as it is.
+func observedBy(tb apiTraceBank, opts []nats.JSOpt) []nats.JSOpt {
 	var own nats.ClientTrace
 	for _, opt := range opts {
 		switch trace := opt.(type) {
@@ -73,24 +71,27 @@ func observedBy(bank *JetStreamAPIBank, opts []nats.JSOpt) []nats.JSOpt {
 			if own.RequestSent != nil {
 				own.RequestSent(subject, payload)
 			}
-			token := observeSDKRequestBeforeAccounting(bank, subject, payload)
-			bank.SDKAttempt(subject)
-			observeSDKRequestHookReturned(bank, subject, payload, token)
+			token := observeSDKRequestBeforeAccounting(tb, subject, payload)
+			tb.SDKAttempt(subject)
+			observeSDKRequestHookReturned(tb, subject, payload, token)
 		},
 		ResponseReceived: func(subject string, payload []byte, header nats.Header) {
 			if own.ResponseReceived != nil {
 				own.ResponseReceived(subject, payload, header)
 			}
-			bank.SDKAnswer(subject, payload, header)
+			tb.SDKAnswer(subject, payload, header)
 		},
 	})
 }
 
-// tracedJetStream is conn's legacy JetStream context, built with opts and bank's trace
+// tracedJetStream is conn's legacy JetStream context, built with opts and the trace of bank
 // (observedBy), with nothing else around it: for a reader that needs nats.go's own answers, a
-// handle's stream message reads (newStreamMessageReads).
+// handle's stream message reads (newStreamMessageReads). A nil bank adds no trace.
 func tracedJetStream(bank *JetStreamAPIBank, conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
-	return conn.JetStream(observedBy(bank, opts)...)
+	if bank == nil {
+		return conn.JetStream(opts...)
+	}
+	return conn.JetStream(observedBy(traceBank(bank, conn), opts)...)
 }
 
 // jetStreamObservedBy is JetStreamOn with the bank named: the client's own contexts, which a
@@ -115,9 +116,10 @@ func NewJetStreamOn(conn *nats.Conn) (jetstream.JetStream, error) {
 	if bank == nil {
 		return jetstream.New(conn)
 	}
+	tb := traceBank(bank, conn)
 	return jetstream.New(conn, jetstream.WithClientTrace(&jetstream.ClientTrace{
-		RequestSent:      func(subject string, _ []byte) { bank.SDKAttempt(subject) },
-		ResponseReceived: bank.SDKAnswer,
+		RequestSent:      func(subject string, _ []byte) { tb.SDKAttempt(subject) },
+		ResponseReceived: tb.SDKAnswer,
 	}))
 }
 

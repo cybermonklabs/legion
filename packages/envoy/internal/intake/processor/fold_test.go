@@ -50,6 +50,11 @@ func (h head) topic() string {
 	return contracts.GithubSubject(h.owner, h.repo, "pr."+h.number+".checks")
 }
 
+// revisionSubject reports whether subject is one of the head's revision subjects.
+func (h head) revisionSubject(subject string) bool {
+	return strings.HasPrefix(subject, bus.CIRevisionSubjectPrefix) && strings.Contains(subject, h.sha)
+}
+
 // settlementsOf is each settled checks envelope of h the notification stream holds, in order.
 func settlementsOf(t testing.TB, rig *proctest.Rig, h head) []contracts.Envelope {
 	t.Helper()
@@ -114,7 +119,7 @@ func requireRevisions(t testing.TB, rig *proctest.Rig, h head, n uint64) {
 	require.NoError(t, err, "read the fold's revisions of %s/%s#%s: the fold publishes each change of a head's record on %s", h.owner, h.repo, h.number, revisionsStream)
 	var held uint64
 	for subject, count := range info.State.Subjects {
-		if strings.Contains(subject, h.sha) {
+		if h.revisionSubject(subject) {
 			held += count
 		}
 	}
@@ -273,28 +278,141 @@ func TestTheSettlementStateTable(t *testing.T) {
 	})
 }
 
-// After a restart, the processor finds each record that owes a revision or a settlement, with no
-// new delivery (R9): a processor records a check run and is killed before its summary loop settles
-// the head; the next processor, given no delivery, publishes the head's settlement and its
-// revision.
-func TestTheProcessorFindsOwedRevisionsAfterARestart(t *testing.T) {
-	t.Parallel()
-	rig := stateRig(t)
-	d := githubDelivery{event: ciEvent, id: "a1d2c3e4-0000-4000-8000-000000000501", body: intaketest.GitHubFixture(t, ciFixture)}
+type revisionWire struct {
+	mu       sync.Mutex
+	sent     []*natsgo.Msg
+	answered []revisionAnswer
+}
+
+type revisionAnswer struct {
+	request *natsgo.Msg
+	ack     natsgo.PubAck
+}
+
+func watchRevisions(proxy *proctest.WireProxy, h head, drop bool) *revisionWire {
+	w := &revisionWire{}
+	proxy.Set(func(msg *natsgo.Msg) bool {
+		if !h.revisionSubject(msg.Subject) {
+			return true
+		}
+		w.mu.Lock()
+		w.sent = append(w.sent, msg)
+		w.mu.Unlock()
+		return !drop
+	}, func(request *natsgo.Msg, reply []byte) {
+		var ack natsgo.PubAck
+		if !h.revisionSubject(request.Subject) || json.Unmarshal(reply, &ack) != nil {
+			return
+		}
+		w.mu.Lock()
+		w.answered = append(w.answered, revisionAnswer{request: request, ack: ack})
+		w.mu.Unlock()
+	})
+	return w
+}
+
+func (w *revisionWire) awaitSent(t testing.TB, what string) *natsgo.Msg {
+	t.Helper()
+	return testwait.Until(t, what, func() (*natsgo.Msg, bool) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if len(w.sent) == 0 {
+			return nil, false
+		}
+		return w.sent[0], true
+	})
+}
+
+func (w *revisionWire) stored() []revisionAnswer {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var stored []revisionAnswer
+	for _, answer := range w.answered {
+		if answer.ack.Stream == revisionsStream && answer.ack.Sequence > 0 {
+			stored = append(stored, answer)
+		}
+	}
+	return stored
+}
+
+func (w *revisionWire) awaitStored(t testing.TB, what string) revisionAnswer {
+	t.Helper()
+	return testwait.Until(t, what, func() (revisionAnswer, bool) {
+		stored := w.stored()
+		if len(stored) == 0 {
+			return revisionAnswer{}, false
+		}
+		return stored[0], true
+	})
+}
+
+func killAfterARevisionSend(t *testing.T, rig *proctest.Rig, id string, drop bool) (head, *natsgo.Msg) {
+	t.Helper()
+	d := githubDelivery{event: ciEvent, id: id, body: intaketest.GitHubFixture(t, ciFixture)}
 	h := ciHead(t, d)
 	requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the check run")
-	recorded := rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "recorded", Fold: true})
+	proxy := proctest.StartWireProxy(t, rig.URL)
+	wire := watchRevisions(proxy, h, drop)
+	recorded := rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "recorded", Fold: true, URL: proxy.URL()})
 	awaitAcknowledged(t, rig)
+	var sent *natsgo.Msg
+	if drop {
+		sent = wire.awaitSent(t, "the recorded processor's send of the head's revision, dropped at its proxy")
+	} else {
+		sent = wire.awaitStored(t, "the recorded processor's send of the head's revision, stored in "+revisionsStream).request
+	}
 	recorded.Kill(t)
 	state, _ := record(t, rig, h)
 	require.NotNil(t, state, "the killed processor recorded nothing")
 	require.False(t, state.SettledEmitted, "the head settled before the kill, so the restart owes nothing")
 	require.Empty(t, settlementsOf(t, rig, h))
+	return h, sent
+}
 
-	rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "restarted", Fold: true})
+func restartWithNoDelivery(t *testing.T, rig *proctest.Rig, h head, drop bool) (*revisionWire, *proctest.Processor) {
+	t.Helper()
+	proxy := proctest.StartWireProxy(t, rig.URL)
+	wire := watchRevisions(proxy, h, drop)
+	restarted := rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "restarted", Fold: true, URL: proxy.URL()})
 	awaitSettlements(t, rig, h, 1)
 	awaitRecordSettled(t, rig, h)
-	requireRevisions(t, rig, h, 1)
+	return wire, restarted
+}
+
+// A stream count alone accepts a predecessor's copy even when restart recovery publishes nothing.
+func TestTheProcessorFindsOwedRevisionsAfterARestart(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a revision owed at the kill: the restarted processor stores it itself", func(t *testing.T) {
+		t.Parallel()
+		rig := stateRig(t)
+		h, owed := killAfterARevisionSend(t, rig, "a1d2c3e4-0000-4000-8000-000000000501", true)
+		requireRevisions(t, rig, h, 0)
+
+		wire, restarted := restartWithNoDelivery(t, rig, h, false)
+		own := wire.awaitStored(t, "the restarted processor's own send of the owed revision, stored in "+revisionsStream)
+		require.NotEmpty(t, owed.Header.Get(natsgo.MsgIdHdr), "the killed processor's send of the revision carries no message id")
+		require.Equal(t, owed.Header.Get(natsgo.MsgIdHdr), own.request.Header.Get(natsgo.MsgIdHdr), "the restarted processor's first stored revision is not the one the killed processor owed")
+		require.Equal(t, owed.Data, own.request.Data, "the restarted processor sent the owed revision with other text")
+		require.False(t, own.ack.Duplicate, "the stream answered the restarted processor's send as a copy of a revision it already held")
+		requireRevisions(t, rig, h, 1)
+		last, err := rig.JS.GetLastMsg(revisionsStream, own.request.Subject)
+		require.NoError(t, err)
+		require.Equal(t, own.ack.Sequence, last.Sequence, "the head's one revision on the stream is not the one the restarted processor stored")
+		require.Zero(t, intaketest.Count(restarted.Metrics, processor.ProcessedMetric, nil), "the restarted processor processed a delivery")
+	})
+
+	t.Run("control: a restarted processor that stores no revision of its own is caught", func(t *testing.T) {
+		t.Parallel()
+		rig := stateRig(t)
+		h, _ := killAfterARevisionSend(t, rig, "a1d2c3e4-0000-4000-8000-000000000502", false)
+		requireRevisions(t, rig, h, 1)
+
+		wire, _ := restartWithNoDelivery(t, rig, h, true)
+		// The predecessor's copy satisfies the old count without any successor publish.
+		requireRevisions(t, rig, h, 1)
+		require.Empty(t, wire.stored(), "the wire counted a revision its proxy never passed on")
+	})
 }
 
 // A held delivery may map to CI after a restart. Both recorder methods must use the

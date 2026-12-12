@@ -58,7 +58,7 @@ func TestAMalformedBodyIsAcknowledgedAndCountedApart(t *testing.T) {
 	requireStored(t, send(t, at, healthy), "the healthy delivery")
 	awaitPublished(t, rig, healthy.publicationIDs(t))
 	awaitAcknowledged(t, rig)
-	require.Equal(t, int64(1), intaketest.Count(running.Metrics, processor.ProcessedMetric, map[string]string{"route": "github", "outcome": processor.Processed}))
+	awaitCount(t, running.Metrics, processor.ProcessedMetric, map[string]string{"route": "github", "outcome": processor.Processed}, 1)
 	require.Equal(t, int64(3), intaketest.Count(running.Metrics, processor.ProcessedMetric, map[string]string{"outcome": processor.Malformed}))
 	t.Run("direct-stored Slack non-objects and malformed JSON", malformedSlackReceipts)
 }
@@ -295,7 +295,7 @@ func TestAFullStoreWriteOfTheProcessorIsCountedByStore(t *testing.T) {
 			require.Len(t, lines, 1, "the full store %s was logged %d times, want once", c.store, len(lines))
 			require.Equal(t, c.store, lines[0]["store"])
 			require.Equal(t, "ERROR", lines[0]["level"])
-			require.Equal(t, int64(1), intaketest.Count(running.Metrics, processor.ProcessedMetric, map[string]string{"outcome": processor.Processed}))
+			awaitCount(t, running.Metrics, processor.ProcessedMetric, map[string]string{"outcome": processor.Processed}, 1)
 		})
 	}
 }

@@ -3,8 +3,15 @@
 package processor_test
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,7 +20,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/intake/bodies"
+	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/handover"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/pending"
@@ -183,16 +192,9 @@ func laneFailsAndDrains(t *testing.T, fault laneFault) {
 	awaitCopies(t, rig, 0)
 	awaitCount(t, p.Metrics, pending.PublishedMetric, map[string]string{"kind": cilaneKind(sent[0])}, int64(len(guids)))
 	awaitCount(t, p.Metrics, pending.PendingCopiesMetric, nil, 0)
-	for guid, n := range ciPublicationsOf(t, rig, guids) {
+	counts, order := ciPublicationSnapshot(t, rig, guids)
+	for guid, n := range counts {
 		require.Equal(t, 1, n, "the copy of %s published %d times", guid, n)
-	}
-	var order []string
-	for _, msg := range rig.CIPublished(t) {
-		for _, guid := range guids {
-			if strings.Contains(string(msg.Data), `"source_event_id":"`+guid+`"`) {
-				order = append(order, guid)
-			}
-		}
 	}
 	require.Equal(t, guids, order, "the copies did not publish in their stored order")
 	awaitPendingBodies(t, rig, 0)
@@ -409,4 +411,789 @@ func fullPendingBodies(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before.State.Bytes, after.State.Bytes, "the body store holds more than before the run")
 	require.Equal(t, before.State.Msgs, after.State.Msgs)
+}
+
+// TestPendingDrainProtectsAnArrivalDuringAnEmptyPull injects prepared, valid copies into a real
+// initially-empty waiting batch fetch that holds most of its fetch's lifetime. An overlong fetch
+// can redeliver those arrivals before takeBatch starts progress; CI message-id deduplication must
+// not hide a second publication attempt or let it disturb the copies' order.
+func TestPendingDrainProtectsAnArrivalDuringAnEmptyPull(t *testing.T) {
+	t.Parallel()
+	// A batch fetch first sends no_wait with expires. On an empty consumer nats-server v2.15.1
+	// holds that request until it expires, and only then does nats.go v1.55.0 send its ordinary
+	// no_wait=false request, with 90% of what remains of the fetch context: about a tenth of it.
+	// Once Run has opened its fold and started its pulls, the proxy rewrites only this durable's
+	// next no_wait request without expires, on the processor's original connection after its SUB.
+	// Earlier pulls pass unchanged and cannot open the arrival window. The
+	// server answers that at once with 404 No Messages (consumer.go, a no_wait request without
+	// expires on an empty consumer), so the unmodified SDK sends its waiting request with 90% of a
+	// fetch context that is still whole. Under the AckWait/3 cap that request lasts about 600 ms
+	// of the 2 s AckWait; a five-second fetch would hold an arrival for about 4.5 s, past AckWait,
+	// before progress starts. The wire observations below measure the first reports.
+	const ackWait = 2 * time.Second
+	rig := stateRig(t, intaketest.AckWait(ackWait))
+	repair := fillCIEvents(t, rig)
+	clk := clocktest.New(time.Now())
+	tries := &ciTries{clock: clk}
+	guids := ciGUIDs("empty-pull-arrival", 3)
+	sent := make([]githubDelivery, len(guids))
+	copies := make([]*natsgo.Msg, len(guids))
+	for i, guid := range guids {
+		sent[i] = ciDelivery(t, guid)
+		d := intaketest.Delivery(delivery.GitHub, guid, sent[i].body)
+		d.Event, d.Hook = sent[i].event, intaketest.FirstAppHookID
+		copies[i] = copyMessageOf(t, d, fmt.Sprintf("arrival-%02d", i), "")
+		// Reuse the pending-copy fixture's encoding, with the producer's inline-body and
+		// publication headers. Prepare everything before any expiring pull is outstanding.
+		copies[i].Header.Del(pending.BodyHeader)
+		copies[i].Header.Set(natsgo.MsgIdHdr, strings.TrimPrefix(copies[i].Subject, bus.IntakeCIPendingSubjects+"."))
+		copies[i].Header.Set(natsgo.ExpectedStreamHdr, bus.IntakeCIPendingStream)
+	}
+	// Observe only this durable's first report per copy, bounded by the three prepared copies.
+	// The origin is before publishing the first copy, earlier than any delivery or keeper start;
+	// observing on the broker's ACK subject includes the report's trip and observer dispatch.
+	var reportMu sync.Mutex
+	var reportFrom time.Time
+	firstReports := make(map[uint64]time.Duration, len(copies))
+	signals, watchErr := rig.Conn.Subscribe("$JS.ACK."+bus.IntakeCIPendingStream+"."+bus.IntakeCIPendingDurable+".>", func(signal *natsgo.Msg) {
+		if string(signal.Data) != "+WPI" {
+			return
+		}
+		parts := strings.Split(signal.Subject, ".")
+		seq, err := strconv.ParseUint(parts[len(parts)-4], 10, 64)
+		if err != nil {
+			t.Errorf("read the arrival's progress acknowledgement stream sequence: %v", err)
+			return
+		}
+		observedAt := time.Now()
+		reportMu.Lock()
+		defer reportMu.Unlock()
+		if _, seen := firstReports[seq]; !seen && len(firstReports) < len(copies) && !reportFrom.IsZero() {
+			firstReports[seq] = observedAt.Sub(reportFrom)
+		}
+	})
+	require.NoError(t, watchErr)
+	t.Cleanup(func() { _ = signals.Unsubscribe() })
+	require.NoError(t, rig.Conn.Flush())
+	proxy := proctest.StartWireProxy(t, rig.URL)
+	type pendingPull struct {
+		serial  int
+		batch   int
+		noWait  bool
+		expires time.Duration
+		sentAt  time.Time
+	}
+	var pullMu sync.Mutex
+	var lastPull, rewritten pendingPull
+	var armed bool // Protected by pullMu; set only after the processor's Started channel closes.
+	waiting := make(chan struct{})
+	var waitingOnce sync.Once
+	arrivals := make(chan pendingPull, 1)
+	proxy.SetRequestDataRewrite(func(msg *natsgo.Msg) []byte {
+		if msg.Subject != "$JS.API.CONSUMER.MSG.NEXT."+bus.IntakeCIPendingStream+"."+bus.IntakeCIPendingDurable {
+			return nil
+		}
+		var request struct {
+			Batch   int           `json:"batch"`
+			NoWait  bool          `json:"no_wait"`
+			Expires time.Duration `json:"expires"`
+		}
+		if err := json.Unmarshal(msg.Data, &request); err != nil {
+			t.Errorf("decode the pending pull request: %v", err)
+			return nil
+		}
+		pullMu.Lock()
+		lastPull = pendingPull{
+			serial: lastPull.serial + 1, batch: request.Batch, noWait: request.NoWait,
+			expires: request.Expires, sentAt: time.Now(),
+		}
+		rewrite := armed && request.NoWait && rewritten.serial == 0
+		if rewrite {
+			rewritten = lastPull
+		}
+		openedWaiting := armed && rewritten.serial != 0 && lastPull.serial == rewritten.serial+1 &&
+			request.Batch == pending.DrainBatch && !request.NoWait
+		pullMu.Unlock()
+		if rewrite {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(msg.Data, &fields); err != nil || msg.Reply == "" {
+				t.Errorf("rewrite the first armed empty no_wait pull %q with reply %q: %v", msg.Data, msg.Reply, err)
+				return nil
+			}
+			delete(fields, "expires")
+			data, err := json.Marshal(fields)
+			if err != nil {
+				t.Errorf("rewrite the first armed empty no_wait pull without expires: %v", err)
+				return nil
+			}
+			return data
+		}
+		if openedWaiting {
+			waitingOnce.Do(func() { close(waiting) })
+		}
+		return nil
+	})
+	headEntered, releaseHead := make(chan struct{}), make(chan struct{})
+	releaseInitial := make(chan struct{})
+	var headOnce sync.Once
+	wrap := func(under pending.Publisher) pending.Publisher {
+		recorded := tries.wrap(under)
+		return ciPublisherFunc(func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			if item.SourceEventID == guids[0] {
+				if tries.of(guids[0]) == 0 {
+					pullMu.Lock()
+					arrivals <- lastPull
+					pullMu.Unlock()
+					select {
+					case <-releaseInitial:
+					case <-ctx.Done():
+					}
+				} else {
+					headOnce.Do(func() {
+						close(headEntered)
+						select {
+						case <-releaseHead:
+						case <-ctx.Done():
+						}
+					})
+				}
+			}
+			return recorded.PublishCIObservation(ctx, item)
+		})
+	}
+	publishing := testwait.Context(t)
+	p := rig.StartProcessor(t, proctest.ProcessorSetup{URL: proxy.URL(), Clock: clk, CIPublisher: wrap})
+	testwait.Receive(t, "the processor fold to open and its pulls to start", p.Started())
+	pullMu.Lock()
+	armed = true
+	pullMu.Unlock()
+	testwait.Receive(t, "the armed empty pending batch fetch to switch to a waiting request", waiting)
+	before := testwait.Until(t, "the empty batch request to wait on the actual consumer", func() (*natsgo.ConsumerInfo, bool) {
+		info, err := rig.JS.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable)
+		require.NoError(t, err)
+		return info, info.NumWaiting == 1 && info.NumAckPending == 0 && info.NumPending == 0
+	})
+	pullMu.Lock()
+	request, opened := lastPull, rewritten
+	pullMu.Unlock()
+	require.True(t, opened.noWait, "the first armed empty no_wait pull was not rewritten without expires")
+	require.Equal(t, opened.serial+1, request.serial, "the waiting request is not the fetch's answer to the rewritten empty no_wait pull")
+	require.Greater(t, request.expires, opened.expires/2, "the rewritten empty no_wait pull was not answered at once, so the waiting request lacks most of its fetch")
+	require.Equal(t, pending.DrainBatch, request.batch)
+	require.False(t, request.noWait, "the first copy must arrive during the waiting request")
+
+	// The admin connection is already warm and the copies are already encoded. No receiver,
+	// live-delivery processing or CI preparation lies between the empty-wait check and arrival.
+	reportMu.Lock()
+	reportFrom = time.Now()
+	injectedAt := reportFrom
+	reportMu.Unlock()
+	_, err := rig.JS.PublishMsg(copies[0], natsgo.Context(publishing))
+	require.NoError(t, err)
+	firstStoredAt := time.Now()
+	for _, copy := range copies[1:] {
+		_, err := rig.JS.PublishMsg(copy, natsgo.Context(publishing))
+		require.NoError(t, err)
+	}
+	arrived := testwait.Receive(t, "the first copy's waiting-window observation", arrivals)
+	require.Equal(t, request.serial, arrived.serial, "the first copy was taken by a later fetch, not the observed empty waiting fetch")
+	require.Equal(t, pending.DrainBatch, arrived.batch, "the first copy missed the waiting batch fetch")
+	require.False(t, arrived.noWait)
+	require.Less(t, firstStoredAt.Sub(request.sentAt), request.expires, "the first copy was not stored before the observed waiting request expired")
+	t.Logf("pending waiting-arrival precondition: rewritten_pull=%d original_expires=%s pull=%d batch=%d no_wait=%t num_waiting=%d ack_pending=%d pending=%d request_expires=%s injection_age=%s first_store_ack_age=%s",
+		opened.serial, opened.expires, request.serial, request.batch, request.noWait, before.NumWaiting, before.NumAckPending, before.NumPending,
+		request.expires, injectedAt.Sub(request.sentAt), firstStoredAt.Sub(request.sentAt))
+	require.Len(t, pendingCopies(t, rig), len(guids), "a copy was acknowledged while its initial publication was held")
+	reports := testwait.Until(t, "every arrived copy's first progress acknowledgement on the wire", func() ([]time.Duration, bool) {
+		reportMu.Lock()
+		defer reportMu.Unlock()
+		var elapsed []time.Duration
+		for _, first := range firstReports {
+			elapsed = append(elapsed, first)
+		}
+		return elapsed, len(elapsed) == len(copies)
+	})
+	slices.Sort(reports)
+	firstReportMax := reports[len(reports)-1]
+	t.Logf("pending arrival first-report observation: test=%s pid=%d go=%s os=%s arch=%s gomaxprocs=%d nats=%s stream=%s consumer=%s ack_wait=%s period=%s copies=%d pull_batch=%d max_bytes=%d waiting_expires=%s origin=before-first-copy-publish origin_at=%s reports=%d samples=%v p50=%s p95=%s max=%s; this run only, not a scheduler or host bound",
+		t.Name(), os.Getpid(), runtime.Version(), runtime.GOOS, runtime.GOARCH, runtime.GOMAXPROCS(0), rig.Conn.ConnectedServerVersion(),
+		bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable, ackWait, max(ackWait/3, time.Millisecond),
+		len(copies), request.batch, pending.DrainBytes, request.expires, injectedAt.Format(time.RFC3339Nano), len(reports), reports,
+		reports[(len(reports)-1)/2], reports[(len(reports)-1)*95/100], firstReportMax)
+	close(releaseInitial)
+	tries.awaitTries(t, 1)
+	firstTry, firstGUID := tries.try(0)
+	require.Equal(t, guids[0], firstGUID)
+	clk.AwaitArmedAt(t, "the arrival's failed-lane probe pace", firstTry.Add(pending.ProbeInterval))
+	info, err := rig.JS.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable)
+	require.NoError(t, err)
+	// The 2s delivery-count window uses 20 gVisor linux/amd64 runs at GOMAXPROCS=2
+	// (Go 1.27.3, NATS 2.15.1): 60 first-progress reports, measured from before the
+	// first prepared copy's publication through the broker observer, had a maximum
+	// of 1.268896275s, inside the 2s AckWait. This already includes the fetch,
+	// transport and observer interval; the fetch window is not added again.
+	// This sizes this test, not a host, scheduler or CI timing guarantee.
+	require.Zero(t, info.NumRedelivered, "an arrival expired inside the still-open batch fetch before progress started")
+	require.Less(t, firstReportMax, ackWait, "the first-report observation does not fit this row's acknowledgement window")
+
+	repair()
+	clk.Advance(pending.ProbeInterval)
+	testwait.Receive(t, "the arrived head copy to start publication", headEntered)
+	require.Len(t, pendingCopies(t, rig), len(guids), "a copy was acknowledged while its head publication was held")
+	close(releaseHead)
+	awaitCopies(t, rig, 0)
+	awaitCount(t, p.Metrics, pending.PublishedMetric, map[string]string{"kind": sent[0].event}, int64(len(guids)))
+	counts, order := ciPublicationSnapshot(t, rig, guids)
+	for _, guid := range guids {
+		require.Equal(t, 1, counts[guid], "the arrival %s did not leave exactly one CI publication", guid)
+		wantTries := 1
+		if guid == guids[0] {
+			wantTries++ // The first pending publication failed while the CI stream was full.
+		}
+		require.Equal(t, wantTries, tries.of(guid), "CI message-id deduplication hid a repeated publication of %s", guid)
+	}
+	require.Equal(t, guids, order, "arrivals during the empty fetch did not publish in stored order")
+	require.Zero(t, intaketest.Count(p.Metrics, pending.GapsMetric, nil))
+}
+
+// TestPendingDrainFetchHonorsItsByteBudget queues near-InlineLimit stored copies so max_bytes,
+// not DrainBatch, ends the fetch. The held head exposes the real durable's in-hand/pending split;
+// after its acknowledgement the next held copy exposes serial publication and acknowledgement.
+func TestPendingDrainFetchHonorsItsByteBudget(t *testing.T) {
+	t.Parallel()
+	rig := stateRig(t)
+	repair := fillCIEvents(t, rig)
+	clk := clocktest.New(time.Now())
+	tries := &ciTries{clock: clk}
+	guids := ciGUIDs("byte-budget", pending.DrainBatch+2)
+	headGUID, secondGUID := guids[1], guids[2]
+	proxy := proctest.StartWireProxy(t, rig.URL)
+	probeProgress := make(chan string, 1)
+	proxy.Set(func(msg *natsgo.Msg) bool {
+		if string(msg.Data) == "+WPI" && strings.HasPrefix(msg.Subject, "$JS.ACK."+bus.IntakeCIPendingStream+"."+bus.IntakeCIPendingDurable+".") {
+			select {
+			case probeProgress <- msg.Subject:
+			default:
+			}
+		}
+		return true
+	}, nil)
+	headEntered, releaseHead := make(chan struct{}), make(chan struct{})
+	secondEntered, releaseSecond := make(chan struct{}), make(chan struct{})
+	var headOnce, secondOnce sync.Once
+	wrap := func(under pending.Publisher) pending.Publisher {
+		recorded := tries.wrap(under)
+		return ciPublisherFunc(func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			switch item.SourceEventID {
+			case headGUID:
+				headOnce.Do(func() {
+					close(headEntered)
+					select {
+					case <-releaseHead:
+					case <-ctx.Done():
+					}
+				})
+			case secondGUID:
+				secondOnce.Do(func() {
+					close(secondEntered)
+					select {
+					case <-releaseSecond:
+					case <-ctx.Done():
+					}
+				})
+			}
+			return recorded.PublishCIObservation(ctx, item)
+		})
+	}
+	p := rig.StartProcessor(t, proctest.ProcessorSetup{URL: proxy.URL(), Clock: clk, CIPublisher: wrap})
+	at := rig.StartReceiver(t, intaketest.ReceiverSetup{})
+	probe := ciDelivery(t, guids[0])
+	sendAndAwait(t, rig, at, probe)
+	firstTry, _ := tries.try(0)
+	clk.AwaitArmedAt(t, "the byte-budget probe's pace", firstTry.Add(pending.ProbeInterval))
+	info, err := rig.JS.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable)
+	require.NoError(t, err)
+	require.Equal(t, 1, info.NumAckPending)
+	baseDelivered := info.Delivered.Consumer
+
+	// Use an actual ACK subject's prefix, then substitute the stored copy's sequence/time and
+	// its first delivery's consumer sequence/pending count. nats.go Msg.Size and the server's
+	// max_bytes accounting both sum subject, reply, encoded headers and data, not just the body.
+	ack := testwait.Receive(t, "the real pending probe's progress acknowledgement", probeProgress)
+	parts := strings.Split(ack, ".")
+	ackPrefix := strings.Join(parts[:len(parts)-5], ".")
+	copySize := func(copy *natsgo.RawStreamMsg, consumerSeq, remaining uint64) int {
+		reply := fmt.Sprintf("%s.1.%d.%d.%d.%d", ackPrefix, copy.Sequence, consumerSeq, copy.Time.UnixNano(), remaining)
+		return (&natsgo.Msg{Subject: copy.Subject, Reply: reply, Header: copy.Header, Data: copy.Data}).Size()
+	}
+	sendAndAwait(t, rig, at, sized(t, ciDelivery(t, headGUID), delivery.InlineLimit))
+	copies := awaitCopies(t, rig, 2)
+	predicted := pending.DrainBytes / copySize(copies[1], baseDelivered+1, uint64(pending.DrainBatch))
+	require.Greater(t, predicted, 1)
+	require.Less(t, predicted+1, pending.DrainBatch, "DrainBatch would bind before bytes")
+	guids = guids[:predicted+2] // The probe, one byte-limited batch and its +1 copy.
+	for _, guid := range guids[2:] {
+		sendAndAwait(t, rig, at, sized(t, ciDelivery(t, guid), delivery.InlineLimit))
+	}
+	copies = awaitCopies(t, rig, len(guids))
+	testwait.Until(t, "the durable to observe the byte-limited batch plus one", func() ([2]int, bool) {
+		info, err := rig.JS.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable)
+		require.NoError(t, err)
+		got := [2]int{info.NumAckPending, int(info.NumPending)}
+		return got, info.NumAckPending == 1 && info.NumPending == uint64(len(guids)-1)
+	})
+	used, expected := 0, 0
+	for i, copy := range copies[1:] {
+		require.GreaterOrEqual(t, len(copy.Data), delivery.InlineLimit, "copy %d is a small object reference, not a near-limit inline copy", i)
+		require.Empty(t, copy.Header.Get(pending.BodyHeader), "copy %d unexpectedly names an object", i)
+		size := copySize(copy, baseDelivered+uint64(i+1), uint64(len(copies)-i-2))
+		// Once a copy does not fit, count no later one even if its size would fit the remainder.
+		if expected == i && used+size <= pending.DrainBytes {
+			used += size
+			expected++
+		}
+	}
+	require.Equal(t, predicted, expected, "the actual stored copies and protocol overhead changed the predicted batch size")
+	require.Len(t, copies, expected+2, "the byte-limited batch must leave exactly one queued copy after the probe")
+	nextSize := copySize(copies[expected+1], baseDelivered+uint64(expected+1), 0)
+	require.LessOrEqual(t, used, pending.DrainBytes)
+	require.Greater(t, used+nextSize, pending.DrainBytes)
+	t.Logf("pending byte budget: budget=%d stored_head_data=%d head_with_subject_reply_headers=%d batch_bytes=%d next_copy_bytes=%d in_hand=%d pending=1 batch_limit=%d",
+		pending.DrainBytes, len(copies[1].Data), copySize(copies[1], baseDelivered+1, uint64(len(copies)-2)), used, nextSize, expected, pending.DrainBatch)
+	awaitPendingBodies(t, rig, 0)
+	repair()
+	clk.Advance(pending.ProbeInterval)
+	testwait.Receive(t, "the byte-limited batch head to start publication", headEntered)
+	info, err = rig.JS.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable)
+	require.NoError(t, err)
+	require.Equal(t, expected, info.NumAckPending, "the fetch did not stop at its byte budget")
+	require.Equal(t, uint64(1), info.NumPending, "the fetch did not preserve the +1 pending copy")
+	require.Equal(t, uint64(len(guids)-1), pendingCopyCount(t, rig), "an unpublished copy was acknowledged")
+	counts, order := ciPublicationSnapshot(t, rig, guids)
+	for _, guid := range guids[1:] {
+		require.Zero(t, counts[guid], "a copy published while the batch head was held")
+	}
+	require.Equal(t, guids[:1], order)
+
+	close(releaseHead)
+	testwait.Receive(t, "the byte-limited batch's second copy to start publication", secondEntered)
+	_, err = rig.JS.GetMsg(bus.IntakeCIPendingStream, copies[1].Sequence)
+	require.ErrorIs(t, err, natsgo.ErrMsgNotFound, "the head was not acknowledged before the second publication")
+	second, err := rig.JS.GetMsg(bus.IntakeCIPendingStream, copies[2].Sequence)
+	require.NoError(t, err, "the held second copy was acknowledged before publication")
+	require.Equal(t, copies[2].Data, second.Data, "the queued inline body changed before acknowledgement")
+	counts, order = ciPublicationSnapshot(t, rig, guids)
+	require.Equal(t, 1, counts[guids[1]])
+	for _, guid := range guids[2:] {
+		require.Zero(t, counts[guid], "a later copy published before the held second copy")
+	}
+	require.Equal(t, guids[:2], order)
+	close(releaseSecond)
+	testwait.Until(t, "the pending stream to hold no copies", func() (uint64, bool) {
+		count := pendingCopyCount(t, rig)
+		return count, count == 0
+	})
+	awaitPendingBodies(t, rig, 0)
+	awaitCount(t, p.Metrics, pending.PublishedMetric, map[string]string{"kind": probe.event}, int64(len(guids)))
+	counts, order = ciPublicationSnapshot(t, rig, guids)
+	for _, guid := range guids {
+		require.Equal(t, 1, counts[guid], "the copy of %s did not publish once", guid)
+	}
+	require.Equal(t, guids, order, "the byte-limited batches did not preserve stored publication order")
+	require.Zero(t, intaketest.Count(p.Metrics, pending.GapsMetric, nil))
+}
+
+// TestPendingDrainProtectsQueuedBatchCopiesPastAckWait holds one more copy than DrainBatch in the
+// pending stream under a short acknowledgement wait, and delays the batch head's publication past
+// that wait. Every queued tail stays protected with zero redeliveries, every copy publishes once
+// in stored order with zero gaps, and each pending body is deleted only after its copy's
+// acknowledgement.
+func TestPendingDrainProtectsQueuedBatchCopiesPastAckWait(t *testing.T) {
+	t.Parallel()
+	pendingDrainBatchCase(t, false)
+}
+
+// TestPendingDrainHeadOnlyHeartbeatsRedeliverQueuedTail is the negative control for batch
+// heartbeat protection: protecting only the head copy of a batch lets a queued tail expire past
+// the acknowledgement wait and redeliver to a waiting pull.
+func TestPendingDrainHeadOnlyHeartbeatsRedeliverQueuedTail(t *testing.T) {
+	t.Parallel()
+	pendingDrainBatchCase(t, true)
+}
+
+// pendingDrainBatchCase runs the batch-plus-one delayed-head drain scenario against real NATS.
+// When headOnly is false, queued tails stay protected and the witness waiting pull receives the
+// pending copy after the batch on its first delivery; when headOnly is true, the witness receives
+// a redelivered queued tail.
+func pendingDrainBatchCase(t *testing.T, headOnly bool) {
+	const ackWait = 2 * time.Second
+	rig := stateRig(t, intaketest.AckWait(ackWait))
+	repair := fillCIEvents(t, rig)
+	clk := clocktest.New(time.Now())
+	tries := &ciTries{clock: clk}
+	// The wire observer retains only the first +WPI for each copy in the held batch. Its origin
+	// is before the repaired probe is released, hence earlier than batch delivery or keeper start.
+	// Observing on the server's ACK subject includes the report's trip and observer dispatch.
+	var reportMu sync.Mutex
+	var reportFrom time.Time
+	firstReports := make(map[uint64]time.Duration, pending.DrainBatch)
+	signals, err := rig.Conn.Subscribe("$JS.ACK."+bus.IntakeCIPendingStream+"."+bus.IntakeCIPendingDurable+".>", func(signal *natsgo.Msg) {
+		if string(signal.Data) != "+WPI" {
+			return
+		}
+		parts := strings.Split(signal.Subject, ".")
+		seq, err := strconv.ParseUint(parts[len(parts)-4], 10, 64)
+		if err != nil {
+			t.Errorf("read the progress acknowledgement's stream sequence: %v", err)
+			return
+		}
+		observedAt := time.Now()
+		reportMu.Lock()
+		defer reportMu.Unlock()
+		if elapsed, tracked := firstReports[seq]; tracked && elapsed == 0 && !reportFrom.IsZero() {
+			firstReports[seq] = observedAt.Sub(reportFrom)
+		}
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = signals.Unsubscribe() })
+	require.NoError(t, rig.Conn.Flush())
+
+	name := "batch-protected"
+	if headOnly {
+		name = "batch-head-only"
+	}
+	// guids[0] is the probe copy taken while failed; guids[1..DrainBatch] form one full batch
+	// once draining; guids[DrainBatch+1] is the +1 copy left pending in the stream.
+	guids := ciGUIDs(name, pending.DrainBatch+2)
+	headGUID := guids[1]
+	secondGUID := guids[2]
+	lastBatchGUID := guids[pending.DrainBatch]
+
+	headEntered, releaseHead := make(chan struct{}), make(chan struct{})
+	secondEntered, releaseSecond := make(chan struct{}), make(chan struct{})
+	var headOnce, secondOnce sync.Once
+	wrap := func(under pending.Publisher) pending.Publisher {
+		recorded := tries.wrap(under)
+		return ciPublisherFunc(func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			switch item.SourceEventID {
+			case headGUID:
+				headOnce.Do(func() {
+					close(headEntered)
+					select {
+					case <-releaseHead:
+					case <-ctx.Done():
+					}
+				})
+			case secondGUID:
+				if !headOnly {
+					secondOnce.Do(func() {
+						close(secondEntered)
+						select {
+						case <-releaseSecond:
+						case <-ctx.Done():
+						}
+					})
+				}
+			}
+			return recorded.PublishCIObservation(ctx, item)
+		})
+	}
+
+	setup := proctest.ProcessorSetup{Clock: clk, CIPublisher: wrap}
+	var proxy *proctest.WireProxy
+	if headOnly {
+		proxy = proctest.StartWireProxy(t, rig.URL)
+		setup.URL = proxy.URL()
+	}
+	p := rig.StartProcessor(t, setup)
+	at := rig.StartReceiver(t, intaketest.ReceiverSetup{})
+
+	probeDelivery := ciDelivery(t, guids[0])
+	sendAndAwait(t, rig, at, probeDelivery)
+	firstTry, firstGUID := tries.try(0)
+	require.Equal(t, guids[0], firstGUID)
+	clk.AwaitArmedAt(t, "the probe's pace", firstTry.Add(pending.ProbeInterval))
+
+	for i := 1; i < len(guids); i++ {
+		d := ciDelivery(t, guids[i])
+		if guids[i] == headGUID || guids[i] == lastBatchGUID {
+			d = large(t, d)
+		}
+		sendAndAwait(t, rig, at, d)
+	}
+	// Wait on the consumer's own pending count, not just publish acks, so NATS has signalled the
+	// durable for every stored copy before the drain begins.
+	testwait.Until(t, "pending durable to observe batch plus one pending copies", func() ([2]int, bool) {
+		info, err := rig.JS.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable)
+		require.NoError(t, err)
+		got := [2]int{info.NumAckPending, int(info.NumPending)}
+		return got, info.NumAckPending == 1 && info.NumPending == uint64(pending.DrainBatch+1)
+	})
+	copies := pendingCopies(t, rig)
+	require.Len(t, copies, len(guids))
+	for i, guid := range guids {
+		require.True(t, strings.HasPrefix(copies[i].Subject, bus.IntakeCIPendingSubjects+".github."+bus.SenderToken(guid)+"."),
+			"copy %d is not in stored order: %s", i, copies[i].Subject)
+	}
+	tailFirstSeq := copies[2].Sequence
+	tailLastSeq := copies[pending.DrainBatch].Sequence
+	plusOneSeq := copies[pending.DrainBatch+1].Sequence
+	reportMu.Lock()
+	for _, copy := range copies[1 : pending.DrainBatch+1] {
+		firstReports[copy.Sequence] = 0
+	}
+	reportMu.Unlock()
+	if headOnly {
+		// Arm only after the stored copies identify the held head and its queued tails.
+		// The existing broker observer sees head progress but no queued-tail progress
+		// until releaseHead closes; setup, probe and unrelated traffic pass unchanged.
+		headSeq := copies[1].Sequence
+		proxy.Set(func(msg *natsgo.Msg) bool {
+			if string(msg.Data) != "+WPI" || !strings.HasPrefix(msg.Subject, "$JS.ACK."+bus.IntakeCIPendingStream+"."+bus.IntakeCIPendingDurable+".") {
+				return true
+			}
+			select {
+			case <-releaseHead:
+				return true
+			default:
+			}
+			parts := strings.Split(msg.Subject, ".")
+			seq, err := strconv.ParseUint(parts[len(parts)-4], 10, 64)
+			if err != nil {
+				t.Errorf("read the controlled progress acknowledgement's stream sequence: %v", err)
+				return true
+			}
+			reportMu.Lock()
+			_, inBatch := firstReports[seq]
+			reportMu.Unlock()
+			return !inBatch || seq == headSeq
+		}, nil)
+	}
+
+	bodiesBefore := awaitPendingBodies(t, rig, 2)
+	repair()
+	reportMu.Lock()
+	reportFrom = time.Now()
+	reportMu.Unlock()
+	clk.Advance(pending.ProbeInterval)
+
+	testwait.Receive(t, "the batch head publication to start", headEntered)
+	testwait.Until(t, "pending durable to deliver one full batch leaving one copy pending", func() ([2]int, bool) {
+		info, err := rig.JS.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable)
+		require.NoError(t, err)
+		got := [2]int{info.NumAckPending, int(info.NumPending)}
+		return got, info.NumAckPending == pending.DrainBatch && info.NumPending == 1
+	})
+	require.Equal(t, bodiesBefore, objectNames(t, rig, bus.IntakeCIPendingBodiesBucket),
+		"a pending body was deleted before its copy was acknowledged")
+
+	// No fake-clock state or later acknowledgement proves the absence of a server redelivery:
+	// only a span of the broker's wall clock followed by a waiting pull can expose an expired tail.
+	testwait.Span(t, 2*ackWait, "the broker's acknowledgement timer uses wall time; state and later acknowledgements cannot prove that a held queued copy did not become due for redelivery")
+
+	wantReports := pending.DrainBatch
+	if headOnly {
+		wantReports = 1
+	}
+	reports := testwait.Until(t, "the held batch's first progress acknowledgements on the wire", func() ([]time.Duration, bool) {
+		reportMu.Lock()
+		defer reportMu.Unlock()
+		var elapsed []time.Duration
+		for _, first := range firstReports {
+			if first > 0 {
+				elapsed = append(elapsed, first)
+			}
+		}
+		return elapsed, len(elapsed) == wantReports
+	})
+	slices.Sort(reports)
+	t.Logf("pending first-report observation: test=%s pid=%d go=%s os=%s arch=%s gomaxprocs=%d nats=%s stream=%s consumer=%s ack_wait=%s period=%s batch=%d max_bytes=%d head_only=%t origin=before-probe-release origin_at=%s reports=%d samples=%v p50=%s p95=%s max=%s; this run only, not a scheduler or host bound",
+		t.Name(), os.Getpid(), runtime.Version(), runtime.GOOS, runtime.GOARCH, runtime.GOMAXPROCS(0), rig.Conn.ConnectedServerVersion(),
+		bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable, ackWait, max(ackWait/3, time.Millisecond),
+		pending.DrainBatch, pending.DrainBytes, headOnly, reportFrom.Format(time.RFC3339Nano), len(reports), reports,
+		reports[(len(reports)-1)/2], reports[(len(reports)-1)*95/100], reports[len(reports)-1])
+
+	witnessSub, err := rig.JS.PullSubscribe(
+		bus.IntakeCIPendingSubjects+".github.>",
+		bus.IntakeCIPendingDurable,
+		natsgo.Bind(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable),
+	)
+	require.NoError(t, err)
+	defer func() { _ = witnessSub.Unsubscribe() }()
+	witnessMsgs, err := witnessSub.Fetch(1, natsgo.Context(testwait.Context(t)))
+	require.NoError(t, err)
+	require.Len(t, witnessMsgs, 1)
+	meta, err := witnessMsgs[0].Metadata()
+	require.NoError(t, err)
+	info, err := rig.JS.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable)
+	require.NoError(t, err)
+
+	if headOnly {
+		require.GreaterOrEqual(t, info.NumRedelivered, 1, "head-only heartbeats did not redeliver a queued tail")
+		require.GreaterOrEqual(t, meta.NumDelivered, uint64(2), "witness pull did not observe a redelivery")
+		require.GreaterOrEqual(t, meta.Sequence.Stream, tailFirstSeq, "witness pull got the head or an earlier copy instead of a queued tail")
+		require.LessOrEqual(t, meta.Sequence.Stream, tailLastSeq, "witness pull got the +1 copy instead of a redelivered queued tail")
+	} else {
+		// The 2s delivery-count window uses 20 gVisor linux/amd64 runs at GOMAXPROCS=2
+		// (Go 1.27.3, NATS 2.15.1): 640 per-copy first reports, measured from before probe
+		// release through transport and observer dispatch, had a maximum of 673.157020ms.
+		// Even adding the full 666.666666ms fetch window fits inside 2s. This sizes this
+		// test; it is not a scheduler, host or GitHub-CI timing bound.
+		require.Zero(t, info.NumRedelivered, "a queued tail was redelivered while the head publication was held")
+		require.Equal(t, uint64(1), meta.NumDelivered, "witness pull saw a redelivery")
+		require.Equal(t, plusOneSeq, meta.Sequence.Stream, "witness pull did not receive the +1 copy after the protected batch")
+		require.Equal(t, bodiesBefore, objectNames(t, rig, bus.IntakeCIPendingBodiesBucket),
+			"a pending body was deleted while the head copy was still unacknowledged")
+	}
+	require.NoError(t, witnessMsgs[0].Nak())
+	require.NoError(t, witnessSub.Unsubscribe())
+
+	close(releaseHead)
+	if !headOnly {
+		testwait.Receive(t, "the second copy in the batch to start", secondEntered)
+		remainingBodies := objectNames(t, rig, bus.IntakeCIPendingBodiesBucket)
+		require.Len(t, remainingBodies, 1, "head pending body was not deleted after acknowledgement, or tail body was deleted early")
+		require.True(t, strings.HasPrefix(remainingBodies[0], "github."+bus.SenderToken(lastBatchGUID)+"."),
+			"remaining pending body %s is not the unacknowledged tail copy's", remainingBodies[0])
+		close(releaseSecond)
+	}
+
+	awaitCopies(t, rig, 0)
+	awaitPendingBodies(t, rig, 0)
+	if headOnly {
+		return
+	}
+	awaitCount(t, p.Metrics, pending.PublishedMetric, map[string]string{"kind": cilaneKind(probeDelivery)}, int64(len(guids)))
+	awaitCount(t, p.Metrics, pending.PendingCopiesMetric, nil, 0)
+	counts, order := ciPublicationSnapshot(t, rig, guids)
+	for guid, n := range counts {
+		require.Equal(t, 1, n, "the copy of %s published %d times", guid, n)
+	}
+	require.Equal(t, guids, order, "the drained copies did not publish in their stored order")
+	require.Zero(t, intaketest.Count(p.Metrics, pending.GapsMetric, nil))
+}
+
+// TestPendingDrainFailureMidBatchKeepsOrderAndProbePace breaks ENVOY_CI_EVENTS mid-batch after
+// earlier copies have been published and acknowledged. Later copies in the same batch never
+// publish before the failed copy, the failed copy's next try waits ProbeInterval on the
+// processor's clock, and once the lane is repaired every copy drains in stored order.
+func TestPendingDrainFailureMidBatchKeepsOrderAndProbePace(t *testing.T) {
+	t.Parallel()
+	rig := stateRig(t)
+	repairFirst := fillCIEvents(t, rig)
+	clk := clocktest.New(time.Now())
+	tries := &ciTries{clock: clk}
+
+	// guids[0] is the initial probe copy; guids[1..5] are fetched in one batch after repairFirst;
+	// guids[3] meets a full ENVOY_CI_EVENTS mid-batch while guids[4..5] sit behind it.
+	guids := ciGUIDs("batch-mid-failure", 6)
+	failGUID := guids[3]
+	failEntered, failRelease := make(chan struct{}), make(chan struct{})
+	var failOnce sync.Once
+	wrap := func(under pending.Publisher) pending.Publisher {
+		recorded := tries.wrap(under)
+		return ciPublisherFunc(func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			if item.SourceEventID == failGUID {
+				failOnce.Do(func() {
+					close(failEntered)
+					select {
+					case <-failRelease:
+					case <-ctx.Done():
+					}
+				})
+			}
+			return recorded.PublishCIObservation(ctx, item)
+		})
+	}
+
+	p := rig.StartProcessor(t, proctest.ProcessorSetup{Clock: clk, CIPublisher: wrap})
+	at := rig.StartReceiver(t, intaketest.ReceiverSetup{})
+
+	probeDelivery := ciDelivery(t, guids[0])
+	sendAndAwait(t, rig, at, probeDelivery)
+	firstTry, firstGUID := tries.try(0)
+	require.Equal(t, guids[0], firstGUID)
+	clk.AwaitArmedAt(t, "the probe's pace", firstTry.Add(pending.ProbeInterval))
+
+	for i := 1; i < len(guids); i++ {
+		d := ciDelivery(t, guids[i])
+		if guids[i] == failGUID {
+			d = large(t, d)
+		}
+		sendAndAwait(t, rig, at, d)
+	}
+	testwait.Until(t, "pending durable to observe all queued copies", func() ([2]int, bool) {
+		info, err := rig.JS.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable)
+		require.NoError(t, err)
+		got := [2]int{info.NumAckPending, int(info.NumPending)}
+		return got, info.NumAckPending == 1 && info.NumPending == uint64(len(guids)-1)
+	})
+
+	repairFirst()
+	clk.Advance(pending.ProbeInterval)
+
+	testwait.Receive(t, "the mid-batch copy to start publishing", failEntered)
+	testwait.Until(t, "earlier batch copies acknowledged leaving the failed copy and its tails in hand", func() ([2]int, bool) {
+		info, err := rig.JS.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable)
+		require.NoError(t, err)
+		got := [2]int{info.NumAckPending, int(info.NumPending)}
+		return got, info.NumAckPending == 3 && info.NumPending == 0
+	})
+
+	// Earlier copies (guids[0..2]) are already acknowledged and published once; failGUID and its
+	// tails (guids[3..5]) remain stored in order.
+	remaining := pendingCopies(t, rig)
+	require.Len(t, remaining, 3)
+	for i, guid := range guids[3:] {
+		require.True(t, strings.HasPrefix(remaining[i].Subject, bus.IntakeCIPendingSubjects+".github."+bus.SenderToken(guid)+"."),
+			"remaining copy %d is not %s: %s", i, guid, remaining[i].Subject)
+	}
+	require.Equal(t, map[string]int{
+		guids[0]: 1, guids[1]: 1, guids[2]: 1,
+		guids[3]: 0, guids[4]: 0, guids[5]: 0,
+	}, ciPublicationsOf(t, rig, guids))
+
+	repairSecond := fillCIEvents(t, rig)
+	close(failRelease)
+
+	tries.awaitTries(t, 5)
+	failedAt, failedGUID := tries.try(4)
+	require.Equal(t, failGUID, failedGUID)
+	clk.AwaitArmedAt(t, "the probe's pace after mid-batch failure", failedAt.Add(pending.ProbeInterval))
+	require.Equal(t, 5, tries.count(), "a later copy was tried before the failed copy recovered")
+	require.Zero(t, tries.of(guids[4]))
+	require.Zero(t, tries.of(guids[5]))
+	awaitPendingBodies(t, rig, 1)
+
+	// Stepping short of ProbeInterval does not retry the failed copy or publish its tails.
+	clk.Advance(pending.ProbeInterval - time.Second)
+	require.Equal(t, 5, tries.count(), "the failed copy retried before ProbeInterval elapsed")
+
+	// At ProbeInterval, only the failed copy is probed again while the lane is still full.
+	clk.Advance(time.Second)
+	tries.awaitTries(t, 6)
+	retryAt, retryGUID := tries.try(5)
+	require.Equal(t, failedAt.Add(pending.ProbeInterval), retryAt)
+	require.Equal(t, failGUID, retryGUID, "the probe did not retry the failed copy before its tails")
+	clk.AwaitArmedAt(t, "the next probe after repeated mid-batch failure", retryAt.Add(pending.ProbeInterval))
+	require.Zero(t, tries.of(guids[4]))
+	require.Zero(t, tries.of(guids[5]))
+
+	// Once repaired, the failed copy and every tail behind it drain in stored order.
+	repairSecond()
+	clk.Advance(pending.ProbeInterval)
+	awaitCopies(t, rig, 0)
+	awaitPendingBodies(t, rig, 0)
+	awaitCount(t, p.Metrics, pending.PublishedMetric, map[string]string{"kind": cilaneKind(probeDelivery)}, int64(len(guids)))
+	awaitCount(t, p.Metrics, pending.PendingCopiesMetric, nil, 0)
+	counts, order := ciPublicationSnapshot(t, rig, guids)
+	for guid, n := range counts {
+		require.Equal(t, 1, n, "the copy of %s published %d times", guid, n)
+	}
+	require.Equal(t, guids, order, "the copies did not drain in stored order after mid-batch failure")
+	require.Zero(t, intaketest.Count(p.Metrics, pending.GapsMetric, nil))
+	testwait.Until(t, "the lane restored after mid-batch failure", func() (int, bool) {
+		n := len(intaketest.LinesOf(t, rig.Logs, pending.LaneRestoredLine))
+		return n, n >= 1
+	})
 }

@@ -81,6 +81,8 @@ func (r *heldRig) revision(t *testing.T, id string) uint64 {
 }
 
 // awaitHeld waits until the held bucket holds n records and the delivery stream no delivery.
+// Processed and held counters can advance after the stream empties;
+// awaitHeld does not wait for them.
 func (r *heldRig) awaitHeld(t *testing.T, n int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%d held records and every delivery acknowledged", n), func() (string, bool) {
@@ -142,7 +144,10 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 		require.NotEmpty(t, records[0].Reason)
 		require.Zero(t, records[0].Tries)
 		require.True(t, records[0].NextTry.After(now), "the record's next try %s is not after it was written", records[0].NextTry)
-		require.Equal(t, int64(1), intaketest.Count(running.Metrics, processor.ProcessedMetric, map[string]string{"route": "github", "outcome": processor.Held}))
+		testwait.Until(t, "the refused delivery counted held", func() (int64, bool) {
+			n := intaketest.Count(running.Metrics, processor.ProcessedMetric, map[string]string{"route": "github", "outcome": processor.Held})
+			return n, n == 1
+		})
 		require.Equal(t, int64(1), intaketest.Count(running.Metrics, held.HeldMetric, map[string]string{"route": "github"}))
 	})
 
