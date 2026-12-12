@@ -740,6 +740,23 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	// At a cut the request carries no pinned filter (refuseCutElements), and the listing walks the
 	// relations at the cut, which priority_members does not hold, as GET /api/v1/issues does.
 	_, atCut := asof.CutFrom(r.Context())
+	// The project route carries its project in the path, and ref= supplies keys outside the
+	// query's membership filter. Neither can use the single-priority statement, and neither can a
+	// read at a cut, whose rows priority_members does not hold.
+	if !atCut && inSQL && len(projects) == 0 && keys == nil && len(advances) == 1 && !noAdvances && !anyAdvances {
+		// The decoder records only the keys the request gave, including false and empty values.
+		decoded, _ := decodedV2(r)
+		if priority, onePriority := priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances); onePriority {
+			if source, served := s.priorityPageSource(r.Context()); served {
+				issues, total, _, ok := s.readPriorityPage(w, r, source, priority, open, &issuePage{limit: filters.Limit, offset: filters.Offset}, "/items")
+				if !ok {
+					return
+				}
+				WriteJSON(w, http.StatusOK, newPage(newIssueSummariesV2(issues), total, filters.pageQuery))
+				return
+			}
+		}
+	}
 	listQuery := listIssuesV2PageQueryAtCut
 	if !atCut {
 		source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)

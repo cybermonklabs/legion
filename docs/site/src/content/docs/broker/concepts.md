@@ -627,7 +627,9 @@ marked with tags or annotations:
   `github-installations` for GitHub installation tokens a minter outside the broker stores
   ([Requests and grants](#requests-and-grants)),
   `google-login` for a Google authorized-user login, `azure-login` for the Entra tenant and client
-  ids of the one secret the deployment names in `BROKER_AZURE_LOGIN_SECRET`, released with the
+  ids of an Azure identity, released with a one-hour token of the secret's own Kubernetes
+  ServiceAccount (`system:serviceaccount:cipher-azure:<secret name>`, while `BROKER_AZURE_ISSUER`
+  is set), or, for the one secret the deployment names in `BROKER_AZURE_LOGIN_SECRET`, with the
   broker's own projected Azure token at human tier alone, `google-service-account` for one Google
   service account the broker mints a token as, or `anthropic-federation` for an Anthropic token
   the broker gets by federation as one Google service account. For each of the last two, the
@@ -2827,8 +2829,10 @@ Three things the log does not say, which a reviewer has to be told:
 - A grant that reaches its own `expires_at` writes no row at all. What says when it ended is its
   `request.granted` row and that row's `lifetime_seconds`.
 - A minted token — `github-app`, `google-login` and `google-service-account` alike — lives its own
-  hour from the moment it was minted, an `azure-login` token until the broker's projected token it
-  carries ends, an `anthropic-federation` token as long as Anthropic's answer gave it, and a
+  hour from the moment it was minted, an `azure-login` token until the token it carries ends (an
+  hour after its mint, or the end of the broker's projected token for the one secret
+  `BROKER_AZURE_LOGIN_SECRET` names), an `anthropic-federation` token as long as Anthropic's
+  answer gave it, and a
   `github-installations` token until the `expires_at` its minter stored, the broker handing it over
   only while more than 20 minutes of that are left.
   Revoking the grant stops the next release; it does not revoke a token the broker
