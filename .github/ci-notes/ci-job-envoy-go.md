@@ -159,8 +159,9 @@ No obsolete graph-selected `envoy-go/legs` unit replaces those native legs.
 
 The outer `envoy-go` caller retains main's native admission policy, including its event, lane and draft rules.
 Inside it, the job runs when `bazel_units` lists `envoy-go/check-states`, as each modelled job of the file runs on its own units.
-`.github/ci/configurations.json` marks the unit `whole_once_selected`.
-Reach selects it as it selects any unit, and once selected it runs all three declared targets, not the reached subset.
+`.github/ci/configurations.json` marks the unit `whole_once_selected`, and it is the only unit so marked in this executor job.
+The plan selects such units together by executor job, so with no other such unit beside it, reach selects this one as it selects any unit.
+Once selected, it runs all three declared targets, not the reached subset.
 A head that reaches none of them skips the job.
 A skipped job or a pass at an earlier head proves nothing at the current head.
 Its setup omits only what none of these tests reads: test images, Quint and the connections sampler.

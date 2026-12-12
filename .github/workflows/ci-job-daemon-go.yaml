@@ -11,8 +11,8 @@ name: CI job daemon-go
 # `.github/actions/bazel-test` runs each leg's configured plan labels, or fails when `changes`
 # wrote no plan
 # (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
-# The catalog marks both check-state units `whole_once_selected`: reach selects each as it does
-# any unit, and a selected one runs every target it declares, never its reached subset.
+# The catalog marks both check-state units `whole_once_selected`, and the plan selects them
+# together: once reach selects either, both run every target they declare, never a reached subset.
 #
 # What runs here is the Go daemon's own tests — the plain step over every package of
 # packages/daemon but the five concurrent ones and the text checks, less the two pure table
@@ -623,8 +623,8 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # A ci_check names this job. Reach selects each of its two units as it selects any unit, and the
-  # catalog's whole_once_selected runs a selected unit's every target, not its reached subset.
+  # A ci_check names this job. The catalog's whole_once_selected selects its two units together:
+  # once reach selects either, both run every target they declare, not their reached subsets.
   # Package targets still run these tests in their ordinary plain and race legs.
   # why: .github/ci-notes/ci-job-daemon-go.md#why-the-check-states-tests-run-in-a-job-of-their-own
   # The setup's 1.7 minutes, ceiling's 0.3, plain step's 10 and race step's 25 total 37.

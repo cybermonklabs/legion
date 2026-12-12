@@ -196,9 +196,9 @@ Each target therefore belongs to one unit.
 The graph, fail-open term and lane terms still select the outer `daemon-go` caller in `.github/workflows/ci.yaml`.
 Inside it, the job runs when `bazel_units` lists either of its units, or when `changes` did not succeed, as every sub-job of the file does.
 Each proof step tests its own unit the same way.
-`.github/ci/configurations.json` marks both units `whole_once_selected`.
-Reach selects each of them as it selects any unit, and a selected unit runs every target it declares, not the reached subset.
-A change that reaches one unit alone runs that unit's step, and the other step skips.
+`.github/ci/configurations.json` marks both units `whole_once_selected`, and both run in this one executor job.
+Reach selects each of them as it selects any unit, and the plan then selects them together: once reach selects either unit, both run every target they declare, not the reached subset.
+A change that reaches one unit alone therefore runs both steps, the plain step and the race step.
 A head that reaches neither unit skips the job.
 A skipped job or a pass at an earlier head proves nothing at the current head.
 The job always prepares the Postgres ceiling, tmux, jj, Oh My Pi and NATS images that its daemon boot tests need.

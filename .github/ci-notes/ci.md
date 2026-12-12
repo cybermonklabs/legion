@@ -62,13 +62,16 @@ wrong-head, wrong-run or missing-group manifest fails, as does an invalid or fut
 A failed-only rerun may consume a retained plan from an earlier attempt of the same run; the action never reconstructs
 targets from workflow declarations or treats a missing plan as an empty pass.
 
-A configuration marked `whole_once_selected` is selected by reach as any other configuration is.
-Once a reached label of it survives selection on a leg, every leg takes its whole share of the configuration's labels, not the reached subset.
-No other unit of its caller selects it, and a query that yields it no labels fails planning, as for every configuration.
+The configurations marked `whole_once_selected` are selected by executor job, the workflow and job that run them, not one by one.
+Reach selects such a configuration as it selects any other: a reached label of it survives the leg filters, or a missing base, a changed workflow or a reached `_steps` target runs it whole.
+Once reach selects one of them, every `whole_once_selected` configuration of the same executor job runs whole: every leg takes its whole share of the configuration's labels, not the reached subset.
+When reach selects none of them, none of them runs.
+A configuration not so marked keeps its own selection even in the same executor job, and no configuration of another executor job selects a marked one.
+A query that yields a configuration no labels fails planning, as for every configuration.
 The fixed-name proof jobs `daemon-go (check states)` and `envoy-go (check states)` run such units.
-A check's `ci_check` reads the job's check run under one name at every head, and a selected unit of it runs every target it declares.
+A check's `ci_check` reads the job's check run under one name at every head, and a selected job runs every target its units declare.
 Each job tests its units' presence in `bazel_units` as every modelled sub-job does, and `daemon-go (check states)` carries its caller's fail-open term.
-A change that reaches one of that job's two units runs that unit alone.
+A change that reaches either of that job's two units runs both, in its plain step and its race step.
 Each job's note explains its bundle: [ci-job-daemon-go.md](ci-job-daemon-go.md#why-the-check-states-tests-run-in-a-job-of-their-own) and [ci-job-envoy-go.md](ci-job-envoy-go.md#why-the-check-states-tests-run-in-a-job-of-their-own).
 
 `ci_ok_classes.native_fallbacks` identifies native callers whose outputs do not read their own

@@ -36,9 +36,14 @@ type Configuration struct {
 	RunUnder     string   `json:"run_under,omitempty"`
 	Execution    string   `json:"execution"`
 	Profile      string   `json:"profile,omitempty"`
-	// WholeOnceSelected keeps the configuration's selection by reach but not its reached subset:
-	// once a reached label of it survives selection on any leg, every leg takes its whole share.
-	// A fixed-name proof job uses it so that, once selected, it runs every target it declares.
+	// WholeOnceSelected selects by executor job (workflow and job), not by configuration. Reach
+	// selects a flagged configuration as it selects any configuration: a reached label of it
+	// survives the leg filters, or its population runs whole (no base, a changed workflow, a
+	// reached steps target). Once reach selects one, every flagged configuration of the same
+	// executor job takes its whole share on every leg, not its reached subset; once it selects
+	// none, none of them runs. An unflagged configuration of the job keeps its own selection.
+	// A fixed-name proof job uses it so that, once selected, it runs every target it declares in
+	// every mode.
 	WholeOnceSelected bool         `json:"whole_once_selected,omitempty"`
 	Executor          Executor     `json:"executor"`
 	PatternSets       []PatternSet `json:"pattern_sets"`

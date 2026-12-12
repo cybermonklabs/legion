@@ -264,6 +264,17 @@ func share(labels []string, legs, leg int) []string {
 	return labels[start : start+count]
 }
 
+// configured is a catalog configuration with its labels and the inputs of its selection. plan
+// reads every configuration before it builds any leg, because reach of one whole_once_selected
+// configuration selects every whole_once_selected configuration of its executor job.
+type configured struct {
+	configurations.Configuration
+	caller, unit    string
+	eligible, whole bool
+	labels          []string
+	qualityLabels   map[string]bool
+}
+
 func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPlan, error) {
 	p := &shardPlan{Schema: planSchema, Head: opts.head, Event: opts.event, RunID: os.Getenv("GITHUB_RUN_ID"), Attempt: os.Getenv("GITHUB_RUN_ATTEMPT"), CIBaseSHA: opts.base, RegistryMode: opts.mode, Entries: []entry{}, Outputs: map[string]string{}}
 	p.Profile = "full"
@@ -282,6 +293,10 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 	queried := map[string][]target{}
 	units := map[string]map[string][]int{}
 	qualityMarked := false
+	configs := make([]configured, 0, len(file.Configurations))
+	// wholeJobs holds each executor job, by workflow and job, of which reach selects a
+	// whole_once_selected configuration.
+	wholeJobs := map[[2]string]bool{}
 	for _, c := range file.Configurations {
 		if opts.deep {
 			continue
@@ -316,6 +331,22 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 		if len(labels) == 0 {
 			return nil, fmt.Errorf("%s: catalog query produced no targets", c.Name)
 		}
+		whole := opts.reached == nil || opts.changedWorkflows[".github/workflows/ci.yaml"] || opts.changedWorkflows[c.Executor.Workflow]
+		if opts.reached["//.github/ci/jobs:"+caller+"_steps"] || opts.reached["//.github/ci/jobs:"+unit+"_steps"] {
+			whole = true
+		}
+		if c.WholeOnceSelected && eligible && slices.ContainsFunc(labels, func(label string) bool {
+			return (whole || opts.reached[label]) && (!opts.quality || c.Command != "test" || qualityLabels[label])
+		}) {
+			// Reach selects it as it selects any configuration: a label that the leg filters below
+			// keep is reached, or its population runs whole (no base, a changed workflow, a reached
+			// steps target). That selects every whole_once_selected configuration of its executor job.
+			wholeJobs[[2]string{c.Executor.Workflow, c.Executor.Job}] = true
+		}
+		configs = append(configs, configured{c, caller, unit, eligible, whole, labels, qualityLabels})
+	}
+	for _, c := range configs {
+		caller, unit, eligible, labels, qualityLabels := c.caller, c.unit, c.eligible, c.labels, c.qualityLabels
 		flags := slices.Clone(nonNil(c.Flags))
 		if opts.quality && c.Command == "test" {
 			flags = append(flags, "--config=quality")
@@ -341,17 +372,9 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 			}
 			flags = append(flags, "--test_filter="+filter)
 		}
-		whole := opts.reached == nil || opts.changedWorkflows[".github/workflows/ci.yaml"] || opts.changedWorkflows[c.Executor.Workflow]
-		if opts.reached["//.github/ci/jobs:"+caller+"_steps"] || opts.reached["//.github/ci/jobs:"+unit+"_steps"] {
-			whole = true
-		}
-		if c.WholeOnceSelected && !whole {
-			// Reach selects it as it selects any configuration: a reached label that the leg filters
-			// below keep. Once one does, every leg takes its whole share, not its reached subset.
-			whole = slices.ContainsFunc(labels, func(label string) bool {
-				return opts.reached[label] && (!opts.quality || c.Command != "test" || qualityLabels[label])
-			})
-		}
+		// Once reach selects a whole_once_selected configuration of this executor job, every leg of
+		// each such configuration takes its whole share, not its reached subset.
+		whole := c.whole || c.WholeOnceSelected && wholeJobs[[2]string{c.Executor.Workflow, c.Executor.Job}]
 		for i, matrix := range c.Executor.Matrix {
 			mine := slices.Clone(share(labels, len(c.Executor.Matrix), i+1))
 			if !whole {
