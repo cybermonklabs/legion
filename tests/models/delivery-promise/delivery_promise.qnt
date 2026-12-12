@@ -580,7 +580,9 @@ module promise {
   action absenceRetire(t: int, c: str, named: int): bool = all {
     allowed("retire"), profile == "absence", proc(t).role == "active",
     client(c).st == "off", now > client(c).offAt,
-    named == 0 or (named <= stream.length() and src(named).ctx == c and isContextRecord(src(named))),
+    // TLC expands every disjunct of an action, also after an earlier one holds, so this guard reads
+    // src(named) only behind an if, never as the second operand of an or.
+    if (named == 0) true else (named <= stream.length() and src(named).ctx == c and isContextRecord(src(named))),
     if (fanout.copyFence.term == t) all {
       stream' = stream.append({ ...NO_SRC, kind: "retire", ctx: c, named: named, term: t, at: now }),
       fanout' = fanout,
