@@ -116,6 +116,7 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 	for _, class := range advisory.Classes() {
 		if class.Name != "migration-runner" && !seen[class.Name] {
 			t.Errorf("no real cross-release flow for %s", class.Name)
+			complete = false
 		}
 	}
 	if !complete {
