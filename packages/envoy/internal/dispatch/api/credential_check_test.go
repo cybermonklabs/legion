@@ -1584,10 +1584,14 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		// the socket's first check falls one check after that verification returned, where it
 		// reads that kept answer and asks the broker nothing.
 		awaitSocketKeptEnd(t, socket, answeredAt.Add(ciphertoken.AffirmativeCacheTTL), "the kept answer the upgrade's verification left")
+		// The socket's age (liveSocketAge) runs on the same clock. It is armed as the upgrade
+		// returns, often before the first check, and falls at least contracts.LiveSocketMinAge after
+		// answeredAt, so the row waits for a deadline before it; Armed lists deadlines earliest first.
 		first := answeredAt.Add(check)
-		armed := testwait.Until(t, "the socket's first check armed", func() ([]time.Time, bool) {
+		aged := answeredAt.Add(contracts.LiveSocketMinAge)
+		armed := testwait.Until(t, "the socket's first check armed, before its age at "+aged.Format(time.RFC3339Nano), func() ([]time.Time, bool) {
 			armed := fake.Armed()
-			return armed, len(armed) > 0
+			return armed, len(armed) > 0 && armed[0].Before(aged)
 		})
 		if !armed[0].Equal(first) {
 			t.Fatalf("the socket's first check is armed for %s, want %s, one check after the upgrade's verification returned (deadlines armed: %v)",
