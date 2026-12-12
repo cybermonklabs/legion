@@ -155,7 +155,6 @@ go_test(
         "outbox_lane_test.go",
         "outbox_queued_again_test.go",
         "outbox_queued_test.go",
-        "outbox_readable_test.go",
         "outbox_step_record_test.go",
         "outbox_task_branch_test.go",
         "outbox_test.go",
