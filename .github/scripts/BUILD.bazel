@@ -30,7 +30,6 @@ _WORKFLOW_CHECK_MODULES = [
     "postgres_service_steps.py",
     "workflow_paths.py",
     "//:github_workflows",
-    "//bazel:cache-fill.sh",
     "//bazel:bazel_patterns.py",
     "//:.github/ci/configurations.json",
     "//:.github/ci/pull-request-held-back.json",
