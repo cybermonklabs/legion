@@ -358,12 +358,13 @@ happy_page() {
     "20|dispatch-browser-pr / merge|null"
 }
 
-# outer_page models a jobs-API response when ci.yaml is a reusable workflow called by an outer
-# job named approval. Its jobs have the outer caller's `approval / ` prefix: ci.yaml's own as
-# `approval / <job>` or `approval / <job> / <its job>`, and this workflow's as
-# `approval / <caller> / <job>`. Beside this lane's jobs it holds sibling callers' legs and the
-# pull-request lane's ask-card job under the same outer name. Those jobs hold the filter to the
-# caller's whole segment even when another caller's name starts with this lane's.
+# outer_page: one attempt of a run in which ci.yaml is itself a called workflow, as the jobs API
+# named run 46163941895's when the approval job of the Large PR lanes workflow called ci.yaml, so
+# every job of the run was named under `approval / `, ci.yaml's own as `approval / <job>` or
+# `approval / <job> / <its job>` and this workflow's as `approval / <caller> / <job>`. Beside this
+# lane's jobs it holds sibling callers' legs and the pull-request lane's ask-card job under the
+# same outer name. Those jobs hold the filter to the caller's whole segment even when another
+# caller's name starts with this lane's.
 # One leg has two outer names, deeper than the filter reads, as a separate isolation control.
 outer_page() {
   page "30|approval / dispatch-browser / binaries|success" \

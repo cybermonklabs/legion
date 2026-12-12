@@ -66,7 +66,7 @@ and 2 for usage or configuration errors.
 SIGINT and SIGTERM cancel the run.
 
 New migration files take the UTC time of their creation as a 14-digit `YYYYMMDDHHMMSS` id;
-the 58 numbered files keep their ids, names and identities.
+the numbered prefix keeps its ids, names and identities.
 The runner widens `broker_schema_migrations.version` to `bigint` in the short, boot-compatible
 version-table transaction, without changing applied history.
 Serving boot still applies transactional migrations, but stops at the first pending file marked
@@ -83,7 +83,7 @@ PostgreSQL: a waiting command keeps no statement, transaction, snapshot or advis
 The holder keeps the class through every concurrent build and version record, then explicitly
 unlocks before resetting its dedicated connection.
 An ambiguous acquisition or failed unlock discards that backend instead of returning it to the pool.
-The eight deployed classes keep their exact keys and scopes in `internal/cipher/store/advisory`;
+The deployed classes keep their exact keys and scopes in `internal/cipher/store/advisory`;
 the storetest template still uses blocking `Hold` on the server's `postgres` database.
 
 Serving also opens one Store-owned work pool, capped at four connections, alongside its request
@@ -272,8 +272,12 @@ Run it by name on the external disposable PostgreSQL worker, never in an issue p
 It uses the existing compiled-broker lifecycle, synthetic issuer, signed-request helpers,
 source-copy builder and file-copy database clones.
 Its PostgreSQL observer gates actual Bind messages before the server fixes a snapshot.
-The observer records statement classes and fingerprints, backend PIDs, SQLSTATEs and
-the cursors of all three reconciliation loops, not request bodies or authentication traffic.
+The private observer records statement classes and fingerprints, backend PIDs, SQLSTATEs,
+the cursors of all three reconciliation loops and validated opaque record/request IDs from
+recognized native source-write Binds.
+It publishes no SQL text, arbitrary Bind values, request bodies or authentication traffic;
+exact SQL and selector arguments remain private in memory.
+Unrecognized statements and failed identity decodes publish no source ID.
 It labels each statement with the isolation level and access mode its transaction's `BEGIN`
 named, and clears the label at `COMMIT` or `ROLLBACK`.
 A bare `BEGIN` is labelled `default`, since the observer does not read the session default.
@@ -354,14 +358,66 @@ backfill, all three reconciliation loops, the readiness commit and the unlock.
 They must run in that order, with the active install after the last migration file's
 commit and every reconciliation page inside one `REPEATABLE READ`, read-only transaction
 that commits.
-The second-pool-acquisition control's five-second window without progress starts at the
-last version record, not at process start.
+The second-pool-acquisition control observes the same live owned backend without phase
+progress for five seconds after independent readback confirms that every file committed,
+not five seconds from process start or an uncommitted version-record Bind.
 
 The row inventory is `membershipRows`, and its source-writer inventory is
 `membershipWriterRows`, in `membership_process_test.go`.
 Each run appends payload-free observations and a terminal summary to `evidence.jsonl`.
 Missing rows, setup failures, unrelated errors and failed teardown classify the run as
 `UNKNOWN`, not a passing assertion or a caught causal control.
+
+For the fourteen legacy controls, exact equality with the registered failed-row set is
+necessary but does not establish the cause.
+Each failed row must also pass its call site's intended-cause gate.
+A generic failed row, an observation/query failure, missing data, an invalid native report
+or a failed recovery cannot supply that qualification.
+Those control outcomes remain `UNKNOWN`/`UNJUDGED`; head assertions still report ordinary
+`FAIL` when their original predicates fail.
+The fresh-boot and historical gates keep their separate contracts.
+
+| Legacy label | Independent observation required before its failed rows can qualify |
+| --- | --- |
+| `early-checkpoint` | The second seed gate retains the committed 1,000-row cursor/count, a successful anchor count below it, the interrupted seed failure, and a coherent recovery result rather than a query or recovery error. |
+| `early-ready` | The interrupted reconciliation already has committed readiness without reconciliation; a coherent ready fast path skips restarted reconciliation and leaves the staged corrupt interval or multiple source requests in place for the corresponding row. |
+| `stale-backfill` | The newer source writer commits before the held update, then an unconditional record-scoped legacy oracle reads the resulting source/anchor mismatch and reconciliation refuses it. |
+| `missing-old-trigger` | Each actual image completes its 100 native request/cancel pairs; successful before/after source and anchor reads identify missing active membership or revision advancement on those records. |
+| `second-pool-acquisition` | All file identities are committed, one idle live runner remains owned throughout the full five-second window, and neither initialization statements nor committed phase progress occur. |
+| `boot-backfill` | A coherent head preparation leaves backfill incomplete; the serving start itself issues backfill and all reconciliation loops, advances the same generation and commits completion. |
+| `ignored-cancellation` | SIGTERM and gate release precede observed runner work; the process completes despite cancellation or remains live through ten seconds with committed progress before the owned forced stop. |
+| `early-seed-trigger` | The enabled seed trigger is identified before phase/grants; the restricted native INSERT receives `42501` without its source record committing, and the seed trigger remains visible at the pre-phase boundary. |
+| `long-source-lock` | Samples inside delayed native writes link the exact target record/request's current wire statement and backend PID to the migrate PID's granted source-relation lock during genuine backfill; committed source results and enough distinct attributed slow operations cross the unchanged p95 0.5-second or p99 2-second bound. |
+| `waiting-backfill` | The actual backfill PID waits behind the known two-anchor source-holder PID, with two uncomputed anchors, the expected interrupted backfill report and no unrelated native error or deadlock. |
+| `explicit-unready-page` | Independent unready state accompanies a successful explicit page instead of the `503 PENDING_GENERATION_NOT_READY` refusal, after a selection that executed an active-entry scan or produced candidates or a load; no legacy statement, no WARN and no metric increment. |
+| `silent-fallback` | The `503 PENDING_GENERATION_NOT_READY` refusal with `Retry-After` stands, with its guarded empty selection, no candidate, load, legacy statement or active-entry scan, and the expected generation metric increments exactly once, but the WARN alone is absent. |
+| `false-success` | At the original 1,800-second seed deadline, exit zero contradicts the native seed error and structurally valid incomplete/unready seven-field report; head recovery completes. |
+| `phase-local-deadline-reset` | The retained preparatory hold precedes phase entry; after the original end and signal, attributed native work continues and commits progress through the unchanged grace, or finishes late, before a successful head recovery. |
+
+The trust boundary is the retained native process identity, wire history and independent
+database observations, not a failed boolean or the control label.
+The shared seven-field report parser checks structure separately from exit/completion
+consistency: false success, premature readiness, no phase entry and an owned forced stop
+have different expected output contracts.
+The source oracle reuses the legacy predicates; absent rows and failed reads remain
+distinct from a successfully observed stale anchor.
+Writer brokers use that same proxy, with their ordinary pools and settings unchanged.
+A pool's application name alone cannot identify an HTTP operation's backend.
+Source-lock observations must match the current recognized source-write statement, its
+validated target ID and its backend while the operation runs, then the independently read
+committed source result.
+Missing or ambiguous provenance remains `UNKNOWN`; an unrelated background writer cannot
+qualify a delayed operation.
+The shared metric fetch/parser preserves existing callers' label-text keys and absent-target
+behavior.
+Legacy absence evidence additionally requires a successful complete text exposition with
+the target counter's own HELP/TYPE declarations, valid samples and no duplicate target samples; empty or
+arbitrary HTTP content is not evidence that a metric was absent.
+Focused semantic regressions drive these distinctions through the same evidence writer
+and terminal judgment, including generic failed-row matches, malformed/incomplete reports,
+query errors, wrong ownership, unrelated slowness and failed metric observations.
+They do not establish any native legacy-control, whole-M4 or deployment result.
+
 The current serving identity remains the schema owner before the identity split.
 Each compatibility writer class executes its source INSERT/UPDATE statements over
 an independently authenticated restricted login, with only its inventoried grants.

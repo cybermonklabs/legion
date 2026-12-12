@@ -58,9 +58,9 @@ the image `testdata/audit-previous-broker-image` pins, records the image and dig
 `previous/manifest.json`, and the scenario takes it as `--previous-broker`.
 Without it, `old-boot-during-index` and `old-boot-lock-observations` are UNKNOWN, never a pass.
 
-`locks` drives each release's actual flow for all eight legacy advisory classes and proves
-`TryHold` is nonblocking on real PostgreSQL.
+`locks` drives each release's actual flow for every deployed advisory class and proves `TryHold` is nonblocking on real PostgreSQL.
 The storetest-template row runs that release's real bootstrap on `postgres` under a fresh login.
+The onepassword-budget row runs that release's own `onepassword.NewBudget` spend over that release's real store, in a test executable.
 `schema` runs the merge-base broker's health, enrollment, request and renewal on the head schema.
 Both use the one `internal/testbaseline.Commit`/`releases_multiprocess_test.go` builder.
 CI selects `BASELINE_SHA` through `.github/scripts/edited-migrations-base.sh`.

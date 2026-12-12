@@ -127,6 +127,7 @@ go_test(
         "main_test.go",
         "marked_log_helpers_test.go",
         "membership_process_actor_test.go",
+        "membership_process_control_test.go",
         "membership_process_database_test.go",
         "membership_process_fixture_test.go",
         "membership_process_freshboot_test.go",

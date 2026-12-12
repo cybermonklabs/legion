@@ -199,27 +199,36 @@ func membershipCollectReadback(output string) (readback, nativeErrors []string) 
 	return readback, nativeErrors
 }
 
+// membershipReport validates only the existing seven-field protocol, independently
+// of exit status, native errors or completion. The strict reader below still
+// enforces the original success/failure contract.
+func membershipReport(a membershipAttempt) ([]string, bool) {
+	lines := a.Readback
+	if len(lines) > 0 && lines[0] == "migrate: all migrations applied" {
+		lines = lines[1:]
+	}
+	if len(lines) != len(membershipReadbackPatterns) {
+		return nil, false
+	}
+	for i, pattern := range membershipReadbackPatterns {
+		if !pattern.MatchString(lines[i]) {
+			return nil, false
+		}
+	}
+	return lines, lines[0] == fmt.Sprintf("migrate: pending membership generation=%d", a.Progress.Generation)
+}
+
 func membershipReadbackValid(a membershipAttempt) bool {
 	if len(a.NativeErrors) > 1 || a.Exit == 0 && len(a.NativeErrors) != 0 {
 		return false
 	}
 	prefix := "migrate: pending membership "
-	lines := a.Readback
-	if a.Exit == 0 {
-		if len(lines) == 0 || lines[0] != "migrate: all migrations applied" {
-			return false
-		}
-		lines = lines[1:]
-	}
-	if len(lines) != len(membershipReadbackPatterns) {
+	if a.Exit == 0 && (len(a.Readback) == 0 || a.Readback[0] != "migrate: all migrations applied") ||
+		a.Exit != 0 && len(a.Readback) != len(membershipReadbackPatterns) {
 		return false
 	}
-	for i, pattern := range membershipReadbackPatterns {
-		if !pattern.MatchString(lines[i]) {
-			return false
-		}
-	}
-	if lines[0] != fmt.Sprintf("%sgeneration=%d", prefix, a.Progress.Generation) {
+	lines, valid := membershipReport(a)
+	if !valid {
 		return false
 	}
 	if a.Exit != 0 {

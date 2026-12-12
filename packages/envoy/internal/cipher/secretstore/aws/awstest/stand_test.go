@@ -52,7 +52,7 @@ func standRig(t *testing.T, local *Local) (*ReadStand, awsstore.Store, *secretsm
 	if err != nil {
 		t.Fatal(err)
 	}
-	opened, err := (awsstore.Backend{}).OpenStore(t.Context(), cfg)
+	opened, err := (awsstore.Backend{}).OpenStore(t.Context(), cfg, secretstore.OpenEnv{})
 	if err != nil {
 		t.Fatal(err)
 	}

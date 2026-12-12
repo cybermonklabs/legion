@@ -57,6 +57,7 @@ go_test(
     srcs = [
         "backend_test.go",
         "budget_error_test.go",
+        "budget_lock_test.go",
         "budget_test.go",
         "build_test.go",
         "ceiling_isolation_test.go",
