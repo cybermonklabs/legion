@@ -30,7 +30,15 @@ type eventPagesV2 struct {
 type issueEventPageV2 struct {
 	IssueKey string                  `json:"issue_key"`
 	Events   []projectedIssueEventV2 `json:"events"`
-	Error    *errorBody              `json:"error"`
+	Error    *issueEventPageErrorV2  `json:"error"`
+}
+
+// issueEventPageErrorV2 is one named issue's refusal inside a 200 answer: the code and message
+// the per-issue route refuses that issue with. It is not errorBody, which only
+// writeVersionedError builds, for a refusal of the whole request.
+type issueEventPageErrorV2 struct {
+	Code  string `json:"code"`
+	Error string `json:"error"`
 }
 
 // Keep the actor's existing type: the per-issue route decodes its stored JSON into model.Actor,
@@ -142,7 +150,7 @@ func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 		}
 		page := &pages[ordinal-1]
 		if !held {
-			page.Error = &errorBody{Code: apicode.IssueNotFound.Name(), Error: "no issue " + page.IssueKey}
+			page.Error = &issueEventPageErrorV2{Code: apicode.IssueNotFound.Name(), Error: "no issue " + page.IssueKey}
 			continue
 		}
 		if !seq.Valid {

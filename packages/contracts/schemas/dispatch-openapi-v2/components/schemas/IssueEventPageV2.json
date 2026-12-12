@@ -4,7 +4,7 @@
     "error": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/ErrorBody"
+          "$ref": "#/components/schemas/IssueEventPageErrorV2"
         },
         {
           "type": "null"
