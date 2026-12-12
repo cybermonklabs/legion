@@ -1086,12 +1086,10 @@ func lostOn(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Iss
 
 // MergeForwardAt reads in tx what a merge-forward message msg (record.MergeForwardMessage) of issue
 // key is judged by: the issue, whether its tree lingers (record.TreeLingers) and the pull request
-// the message is about (messagePullRequest; for a message that names its number, the issue's row
-// of the repository and number the message names, mergeForwardNamedPullRequest, which the end of
-// its ask reads too, recordAskEnd), and, for a withdrawal of an ask that pull request no longer
-// holds, where its task stands on the plan of the issue's generation (withdrawnAtOf). It returns
-// the issue and that pull request, with why a message of msg's step to its role about the merge
-// forward asked of its head is no longer to be delivered (leftMergeForwardAt), "" while it is.
+// the message is about (messagePullRequest), and, for a withdrawal of an ask that pull request no
+// longer holds, where its task stands on the plan of the issue's generation (withdrawnAtOf). It
+// returns the issue and that pull request, with why a message of msg's step to its role about the
+// merge forward asked of its head is no longer to be delivered (leftMergeForwardAt), "" while it is.
 // deployment is the roles of a step the running engine holds (Engine.Deployment), which the
 // daemon's outbox takes from that engine, so a row a daemon wrote before a restart is judged by the
 // deployment of the daemon that runs now, and the roles the plan of the issue's generation defines
