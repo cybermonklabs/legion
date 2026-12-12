@@ -227,15 +227,21 @@ type DispatchCardActor = {
   readonly id: string;
 };
 
-/** A Dispatch comment delivery frame addressed to ses_delivery, on issue CORE-1, written by
- *  `actor` (a person by default). `bodyTruncated` says the event carries the body's first part
- *  alone, so the session reads the comment whole before it renders it (`wholeCarriedBody`). */
+/** A Dispatch comment delivery frame addressed to `sessionID` (ses_delivery unless given), on
+ *  issue CORE-1, written by `actor` (a person by default). `bodyTruncated` says the event carries
+ *  the body's first part alone, so the session reads the comment whole before it renders it
+ *  (`wholeCarriedBody`). */
 function targetedCommentEnvelope(
   mode: "aside" | "btw" | "steer",
   dedupeKey: string,
-  frame: { readonly actor?: DispatchCardActor; readonly bodyTruncated?: boolean } = {}
+  frame: {
+    readonly actor?: DispatchCardActor;
+    readonly bodyTruncated?: boolean;
+    readonly sessionID?: string;
+  } = {}
 ): string {
   const actor = frame.actor ?? { id: "alice", kind: "user" };
+  const sessionID = frame.sessionID ?? "ses_delivery";
   return JSON.stringify({
     dedupe_key: dedupeKey,
     event_id: `dispatch-${dedupeKey}`,
@@ -266,13 +272,13 @@ function targetedCommentEnvelope(
         attempt: 1,
         mode,
         comment_id: "33333333-3333-4333-8333-333333333333",
-        target: "session:ses_delivery",
+        target: `session:${sessionID}`,
       },
     }),
     payload_summary: `Comment ${dedupeKey}`,
     source: "dispatch",
     source_event_id: "1",
-    topic: "notifications.agent.ses_delivery",
+    topic: `notifications.agent.${sessionID}`,
     trace_id: dedupeKey,
   });
 }
@@ -10824,12 +10830,15 @@ console.log(JSON.stringify(args));
     expect(left).not.toContain(mention);
   });
 
-  // A Legion controller receives daemon wakes, escalations and requests from people.
-  // A peer's message and a GitHub event pushed
-  // first are dropped before any card, and the daemon's wake pushed after them is the first card
-  // the session is shown. A person's Dispatch message is shown too, as the next card. The control
-  // is the same frames to a session whose process is no controller: the peer's message is its
-  // first card.
+  // A Legion controller receives daemon wakes, escalations, requests from people and the requests
+  // other agents address to it. A peer's message sent to the controller's session, pushed first,
+  // is its first card; a GitHub event and a hint the daemon answers no notice for, pushed after
+  // it, are dropped before any card, and the daemon's wake pushed last is the next card the session
+  // is shown, as the daemon read it back. An agent's message on a topic not addressed to the
+  // controller is dropped, and one on its role topic pushed after it is the next card. An agent's
+  // comment that mentions the controller is shown and refused to nobody, and a person's Dispatch
+  // message is shown too. The control is the same frames to a session whose process is no
+  // controller: the peer's message is its first card.
   const controllerFrames = {
     peer: JSON.stringify({
       event_id: "evt-peer",
@@ -10922,16 +10931,64 @@ console.log(JSON.stringify(args));
       }),
       trace_id: "trace-person",
     }),
+    // An agent's comment that mentions the controller, as Dispatch delivers it to the controller's
+    // session: a targeted comment whose actor is the agent's session.
+    mention: targetedCommentEnvelope("aside", "controller-agent-mention", {
+      actor: { kind: "session", id: "ses_peer" },
+      sessionID: "ses_controller",
+    }),
+    // An agent's message on the controller's role topic, as the listener forwards it to the
+    // role's holder.
+    rolePeer: JSON.stringify({
+      event_id: "evt-role-peer",
+      source: "agent",
+      source_event_id: "agent.ses_peer.2",
+      source_session: "ses_peer",
+      topic: "notifications.role.legion-acme-controller",
+      dedupe_key: "envoy.role.forward.publish.role-peer",
+      issued_at: 1,
+      payload_summary: "ACME-7 waits on your order",
+      payload: "ACME-7 waits on your order",
+      trace_id: "trace-role-peer",
+    }),
+    // An agent's message on a topic that is not addressed to the controller.
+    elsewhere: JSON.stringify({
+      event_id: "evt-elsewhere",
+      source: "agent",
+      source_event_id: "agent.ses_peer.3",
+      source_session: "ses_peer",
+      topic: "notifications.legion.acme.ACME-7",
+      dedupe_key: "envoy.forward.publish.elsewhere",
+      issued_at: 1,
+      payload_summary: "ACME-7 tests pass",
+      payload: "ACME-7 tests pass",
+      trace_id: "trace-elsewhere",
+    }),
   };
   for (const controller of [true, false]) {
     test(
       controller
-        ? "a controller process shows its session a daemon wake and a person's request, and drops a peer's message and a GitHub event"
+        ? "a controller process shows its session a peer's message, a daemon wake it read back, a message on its role topic, an agent's mention and a person's request, and drops a GitHub event and a message addressed elsewhere"
         : "control: a process that is no controller shows its session a peer's message first",
       async () => {
-        globalThis.fetch = standInFetch(async (input, init) =>
-          responseWithRegistration(input, init, {})
-        );
+        const role = "legion-acme-controller";
+        // Every reply the session posts on a Dispatch delivery, a refusal among them.
+        const replies: unknown[] = [];
+        globalThis.fetch = standInFetch(async (input, init) => {
+          const path = new URL(input.toString()).pathname;
+          if (path === "/v1/roles/set") {
+            return response({
+              session_id: "ses_controller",
+              machine_id: "test",
+              dir: "/tmp/envoy-omp-test",
+              topics: [`notifications.role.${role}`],
+            });
+          }
+          if ((init?.method ?? "GET") === "POST" && path.endsWith("/reply")) {
+            replies.push(JSON.parse(init?.body?.toString() ?? "null"));
+          }
+          return responseWithRegistration(input, init, {});
+        });
         const { default: envoyExtension }: EnvoyModule = await import(
           `./envoy.ts?controller-inbound-${controller}`
         );
@@ -10944,6 +11001,12 @@ console.log(JSON.stringify(args));
             shown.resolve();
           },
         });
+        const shownCards = async (count: number): Promise<void> => {
+          while (fixture.messages.length < count) {
+            shown = Promise.withResolvers<void>();
+            await shown.promise;
+          }
+        };
         envoyPluginInterface().roleClaim.controllerProcess = controller;
         // The daemon's read-back with the controller's grant (pi-legion's controller session sets
         // it): it answers the one notice it published, under legion-outbox:1, whose reason is the
@@ -10965,28 +11028,36 @@ console.log(JSON.stringify(args));
               }
             : { kind: "none" };
         };
-        await fixture.handlers.get("session_start")?.({}, sessionContext("ses_controller"));
+        const context = sessionContext("ses_controller");
+        await fixture.handlers.get("session_start")?.({}, context);
+        await claimEnvoyRole("ses_controller", role, context);
         const agent = natsState.controls.get("notifications.agent.ses_controller");
         if (agent === undefined) throw new Error("agent subject was not subscribed");
         agent.push(controllerFrames.peer);
         agent.push(controllerFrames.github);
         agent.push(controllerFrames.forged);
         agent.push(controllerFrames.wake);
-        await shown.promise;
+        await shownCards(1);
         const first = decode(fixture.messages[0] ?? "") as { envoy?: { id?: string } };
-        if (!controller) {
-          expect(first.envoy?.id).toBe("evt-peer");
-          return;
-        }
+        expect(first.envoy?.id).toBe("evt-peer");
+        if (!controller) return;
+        await shownCards(2);
         expect(read).toEqual(["legion-outbox:999", "legion-outbox:1"]);
-        expect(fixture.messages).toHaveLength(1);
-        expect(fixture.messages[0]).toContain("read back from the daemon");
-        expect(fixture.messages[0]).toContain("legion-outbox:1");
-        shown = Promise.withResolvers<void>();
+        expect(fixture.messages[1]).toContain("read back from the daemon");
+        expect(fixture.messages[1]).toContain("legion-outbox:1");
+        agent.push(controllerFrames.elsewhere);
+        agent.push(controllerFrames.rolePeer);
+        await shownCards(3);
+        const third = decode(fixture.messages[2] ?? "") as { envoy?: { id?: string } };
+        expect(third.envoy?.id).toBe("evt-role-peer");
+        agent.push(controllerFrames.mention);
+        await shownCards(4);
+        expect(fixture.messages[3]).toContain("Comment controller-agent-mention");
         agent.push(controllerFrames.person);
-        await shown.promise;
-        expect(fixture.messages).toHaveLength(2);
-        expect(fixture.messages[1]).toContain("Raise ACME-7 to P1.");
+        await shownCards(5);
+        expect(fixture.messages).toHaveLength(5);
+        expect(fixture.messages[4]).toContain("Raise ACME-7 to P1.");
+        expect(replies).toEqual([]);
       }
     );
   }

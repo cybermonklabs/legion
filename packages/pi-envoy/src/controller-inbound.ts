@@ -1,14 +1,16 @@
-import { LEGION_NOTICE_TOPIC_PREFIX, ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import { LEGION_NOTICE_TOPIC_PREFIX, ROLE_TOPIC_PREFIX, topicForms } from "@legion/contracts";
 import type { RenderInboundResult } from "@legion/envoy-client/delivery";
 
 /**
- * Classify an inbound event delivered to a Legion controller. The
- * controller is told daemon wakes, escalations and a person's input, and nothing else. A daemon
- * notice reaches it only as the notice the daemon answers on read-back, and never one the daemon
- * answers as an alert (`readBackTold`): alerts go to the deployment's alert route. Other agents'
- * messages, other controllers' messages and GitHub events, a watched workflow's runs among them,
- * stop here, before the event is recorded in the inbox, before any card, turn or side turn, so no
- * path of delivery shows the model what this drops.
+ * Classify an inbound event delivered to a Legion controller. The controller is told daemon
+ * wakes and escalations, a person's input, and a request another agent addressed to it: a direct
+ * Envoy message to its session, a message on its role topic, and a Dispatch event that mentions
+ * its role or its session. A daemon notice reaches it only as the notice the daemon answers on
+ * read-back, and never one the daemon answers as an alert (`readBackTold`): alerts go to the
+ * deployment's alert route. GitHub events, a watched workflow's runs among them, a bot's Slack
+ * post, Envoy's own notices, and every other agent's message or Dispatch event that is not
+ * addressed to the controller stop here, before the event is recorded in the inbox, before any
+ * card, turn or side turn, so no path of delivery shows the model what this drops.
  *
  * - `daemon`: a hint that the daemon published a notice to the controller under `key`, the outbox
  *   key its payload names (`origin: "daemon"`, `key: "legion-outbox:<id>"`, written by the
@@ -26,19 +28,39 @@ import type { RenderInboundResult } from "@legion/envoy-client/delivery";
  * - `person`: input a person wrote, a status change among them, which reaches the controller as
  *   context. The Envoy entry checks a targeted Dispatch message or comment against the copy that
  *   Dispatch stored before it hands it on.
+ * - `agent`: a request another agent addressed to the controller (`ControllerAddress`): a
+ *   session's Envoy message on the controller's own session subject or on its role topic, and a
+ *   Dispatch event no person wrote that targets or mentions the controller's role or session. It
+ *   reaches the controller as it reaches any other session, on a card that names who sent it; a
+ *   session's message that copies the daemon's mark is one of these, never a hint.
  * - `drop`: anything else, with why.
  */
 export type ControllerInbound =
   | { readonly kind: "daemon"; readonly key: string }
   | { readonly kind: "unmarked" }
   | { readonly kind: "person" }
+  | { readonly kind: "agent" }
   | { readonly kind: "drop"; readonly why: string };
+
+/** Who a request must name to be addressed to the controller. */
+export interface ControllerAddress {
+  /** The controller's session id. */
+  readonly session: string;
+  /** The controller role the session holds, in either form (`legion-<project>-controller` or
+   *  `<PROJECT>.legion-<project>-controller`); undefined while it holds none. */
+  readonly role: string | undefined;
+}
 
 /** The outbox key a daemon notice is published under (the daemon's record.OutboxKey). */
 const DAEMON_NOTICE_KEY = /^legion-outbox:[1-9][0-9]*$/;
 
 /** A project's controller role (`controllerToken` of `@legion/contracts`). */
 const CONTROLLER_ROLE = /^legion-[a-z0-9]+-controller$/;
+
+/** A role's name without the project the new form puts before it. */
+function roleName(role: string): string {
+  return role.split(".").at(-1) ?? "";
+}
 
 /**
  * Whether `topic` is a lane a daemon publishes controller notices on: a controller's role topic,
@@ -48,12 +70,55 @@ const CONTROLLER_ROLE = /^legion-[a-z0-9]+-controller$/;
  */
 function controllerNoticeLane(topic: string): boolean {
   if (topic.startsWith(ROLE_TOPIC_PREFIX)) {
-    return CONTROLLER_ROLE.test(topic.slice(ROLE_TOPIC_PREFIX.length).split(".").at(-1) ?? "");
+    return CONTROLLER_ROLE.test(roleName(topic.slice(ROLE_TOPIC_PREFIX.length)));
   }
   const rest = topic.startsWith(LEGION_NOTICE_TOPIC_PREFIX)
     ? topic.slice(LEGION_NOTICE_TOPIC_PREFIX.length).split(".")
     : [];
   return rest.length === 2 && rest[1] === "controller";
+}
+
+/** Whether `topic` is the controller's own session subject, or its role's topic, in any form. */
+function addressedTopic(topic: string, address: ControllerAddress): boolean {
+  const forms = topicForms(topic);
+  if (forms.includes(`notifications.agent.${address.session}`)) return true;
+  return (
+    address.role !== undefined && forms.includes(`${ROLE_TOPIC_PREFIX}${roleName(address.role)}`)
+  );
+}
+
+/** Whether a Dispatch target (`session:<id>`, `role:<role>`) names the controller. */
+function addressedTarget(target: string, address: ControllerAddress): boolean {
+  if (target === `session:${address.session}`) return true;
+  return (
+    address.role !== undefined &&
+    target.startsWith("role:") &&
+    roleName(target.slice("role:".length)) === roleName(address.role)
+  );
+}
+
+/**
+ * Whether a Dispatch frame (`{event, delivery}` or an outbox event) targets or mentions the
+ * controller: a targeted delivery to its session, a message aimed at it or a reply in a thread
+ * aimed at it, or a comment that mentions its role or its session.
+ */
+function mentionsController(
+  rendered: RenderInboundResult,
+  frame: Record<string, unknown> | undefined,
+  address: ControllerAddress
+): boolean {
+  // Dispatch relays a targeted delivery only to the session it targets or its role's holder.
+  if (rendered.delivery !== undefined) return true;
+  const event = record(frame?.event) ?? frame;
+  const payload = record(event?.payload);
+  const targets = [text(record(frame?.delivery)?.target), text(payload?.target)];
+  targets.push(text(payload?.thread_target));
+  for (const mention of Array.isArray(payload?.mentions) ? payload.mentions : []) {
+    const named = record(mention);
+    targets.push(text(named?.target));
+    if (text(named?.session_id) === address.session) return true;
+  }
+  return targets.some((target) => addressedTarget(target, address));
 }
 
 /** The Envoy sources only a person writes through. */
@@ -71,13 +136,16 @@ const PERSON_SLACK_SUBTYPES: Readonly<Record<string, true>> = {
   file_share: true,
 };
 
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
 function parsed(text: string | undefined): Record<string, unknown> | undefined {
   if (text === undefined) return undefined;
   try {
-    const value: unknown = JSON.parse(text);
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : undefined;
+    return record(JSON.parse(text));
   } catch {
     return undefined;
   }
@@ -88,19 +156,26 @@ function text(value: unknown): string {
 }
 
 /**
- * What `rendered`, one inbound event delivered to a Legion controller's session, is to that
- * session (`ControllerInbound`).
+ * What `rendered`, one inbound event delivered to the Legion controller `address` names, is to
+ * that session (`ControllerInbound`).
  */
-export function controllerInbound(rendered: RenderInboundResult): ControllerInbound {
+export function controllerInbound(
+  rendered: RenderInboundResult,
+  address: ControllerAddress
+): ControllerInbound {
   const envelope = rendered.envelope;
   if (envelope === undefined) return { kind: "drop", why: "an event with no envelope" };
   switch (envelope.source) {
     case "dispatch": {
       const actor = rendered.dispatchActor;
-      if (actor?.kind !== "user" || actor.act !== undefined) {
-        return { kind: "drop", why: "a Dispatch event no person wrote" };
+      if (actor?.kind === "user" && actor.act === undefined) return { kind: "person" };
+      if (mentionsController(rendered, parsed(envelope.payload), address)) {
+        return { kind: "agent" };
       }
-      return { kind: "person" };
+      return {
+        kind: "drop",
+        why: "a Dispatch event no person wrote that does not name this controller",
+      };
     }
     case "slack": {
       const payload = parsed(envelope.payload);
@@ -129,7 +204,11 @@ export function controllerInbound(rendered: RenderInboundResult): ControllerInbo
       if (payload?.origin !== "daemon" && unsourced && controllerNoticeLane(envelope.topic ?? "")) {
         return { kind: "unmarked" };
       }
-      return { kind: "drop", why: "another agent's message, or a daemon notice that names no key" };
+      if (!unsourced && addressedTopic(envelope.topic ?? "", address)) return { kind: "agent" };
+      return {
+        kind: "drop",
+        why: "a message not addressed to this controller, or a daemon notice that names no key",
+      };
     }
   }
 }
