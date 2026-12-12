@@ -2464,19 +2464,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The page (`web/src/api/client.ts`) and the `dispatch` command (`packages/envoy-client/src/dispatch-http.ts`) send that request again, with the same body, after 1, 2 and 4 seconds, each wait jittered by a quarter:
   no handler ran, and the next attempt can reach the other build.
   After the last attempt they say that the action is not offered yet because a release is in progress.
-  The Inbox page's reads of `GET /api/v1/me/inbox` and `dispatch inbox`'s are sent once, and fall back instead (below).
   A route is removed only in the release after the one that stops calling it, so no page or command still serving calls a route that is gone.
-  The Inbox page (`getMeInboxPage` and `inboxOfTheReleaseBefore` in `web/src/api/client.ts`) and `dispatch inbox` call `GET /api/v1/me/inbox`, which this release adds, so each asks it once, and where the server answers it with the no-route `404` (`isNoRoute`), falls back to `GET /api/v1/inbox` and `GET /api/v1/me/replies`, the reads it replaces; any other answer is the read's own.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it.
   A reader that meets a value it does not know answers without it where it can:
   `GET /api/v1/references?kind=` answers no edges of a kind this build does not emit and lists that kind in `unknown_kinds`.
-  This release both reads and sends the scopeless `GET /api/v1/asks/open`, with neither `author_session` nor `project`, and its `thread=1` full-card form.
-  The default response stays compact and keeps the earlier build's field order and values.
-  A process of the release before refuses the scopeless form with `400 AUTHOR_SESSION_OR_PROJECT_REQUIRED`, and ignores `thread=1` on scoped requests, returning compact rows without `thread`.
-  The page falls back to `GET /api/v1/inbox` under the same project on that refusal or on a nonempty compact answer, so every cached project scope still holds full card rows.
-  An empty answer needs no fallback, and neither case retries the open-asks request.
 
 - **Socket frames.**
   A new member is additive: the delivery socket (`/ws/delivery`) ignores a member a frame does not declare (`decodeSocketClientFrame`).
@@ -2970,13 +2963,13 @@ A process that finds it held tries again
   Sampled usage and limits are never caller charges or caller budgets, and old reading-only inputs remain UNKNOWN.
   `packages/envoy/githubrate/native-cost.md` and its adjacent JSON schemas publish the full contract, result fields and shared behavioral fixtures.
 
-- The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) deletes the `Idempotency-Key` rows past their 24 hours, ends the answer runs the going routes leave behind, states gone each run asked more than an hour ago and removes its rows (Answering a question, below), settles the Agent roots a restore of the release before left in `user_agent_thread_dismissed_owed` (migration `20261125053125`), skipping any root another transaction holds, deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below), and then sends every delivery a process that died left owed (Keyed writes, below), once a minute across the processes:
+- The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) deletes the `Idempotency-Key` rows past their 24 hours, ends the answer runs the going routes leave behind, states gone each run asked more than an hour ago and removes its rows (Answering a question, below), deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below), and then sends every delivery a process that died left owed (Keyed writes, below), once a minute across the processes:
   its pass records its period in `duty_passes` like the timers above, so the other process's tick inside a period already served skips.
   Once it has ended the overdue runs, it reads the runs whose `going_requests` row is more than an hour old (`goingRunsPastTheHour`), and the `interaction` nodes of the source `going_requests`, not gone and more than an hour old, whose row a process of the release before deleted (`goingRowlessRuns`, through `graph_nodes_interaction_live`, migration `20261122230407`), each read at most 200 runs a pass (`goingGoneBatch`), and states each run's node gone and removes its rows in a transaction of its own (`goRunGone`).
   It logs `dispatch: the going sweep stated the runs past the hour gone` where it did anything, with how many runs of the first read it stated gone (`runs_stated_gone`), how many runs' rows it removed (`rows_removed`) and how many nodes of the second read it stated gone (`rowless_nodes_stated_gone`).
   `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` replaces the minute for an end-to-end test, and a deployment never sets it.
   No notification replaces this timer, which is why it is the one piece of maintenance that stayed one:
-  a key passes its window by the clock alone, an answer run passes its own and a search record its 90 days by the clock too, an owed root is a row a trigger appends with no notice, and a delivery is owed because the process holding it died, which commits nothing to announce.
+  a key passes its window by the clock alone, an answer run passes its own and a search record its 90 days by the clock too, and a delivery is owed because the process holding it died, which commits nothing to announce.
   It keeps the lease name the suggestion outcome sweep carried this work under, so during a roll the earlier release's pass and this one still exclude each other on it.
 
 Outside these classes, the document compaction sweep (lease `document-compaction`) runs every hour from a tick at start whether or not NATS is configured.
@@ -3073,15 +3066,6 @@ A search at a past time reads the table only at a cut the fill has reached ("A s
   `lock_timeout` is 5 s, and `statement_timeout` is 10 s plus 1 s for each MB the batch counts.
   `idle_in_transaction_session_timeout` is 10 s, which ends the transaction of a holder frozen inside a batch and frees the cursor row.
   After each batch the holder rests for as long as the batch ran, so the fill takes at most half of the time of one backend.
-
-- Each time it takes the hold, after its first pass, the fill walks its first-body repair once, which rewrites existing rows of the keyword table (`textversions`' `repairCutFirstBodies`).
-  The walk follows the pass, so the pass reads the event log's horizon as soon as the hold is taken: a repair batch waiting at the cursor row ahead of it would put that read after every transaction that began while it waited, and the horizon waits each one out.
-  A fill of the release before this one decides a long comment's `comment.created` by its own reader of revision 1, which takes a block as the comment's own only where the block's row holds the event's `created_at`; this release dates that row by the comment's own moment, so that fill, holding the hold during a roll or after a rollback, keeps the event's cut text of a long comment this release wrote and an edit changed before that fill reached it.
-  The repair reads only the comment versions marked cut, through the partial index `search_text_versions_cut_comments`, in `(id, event_seq)` order, at most 1,000 a batch, so a hold over a table that holds none costs one read of an empty index; each batch is one transaction under the fill's locks: the cursor row `for update`, the hold's check, and the log's check against the cursor, a reset ending the walk with nothing written.
-  Of each `comment.created` version marked cut in the window it decides the first body again by this release's reader, and where revision 1 holds a text in every block and proves, block by block, the comment's own transaction (the text row's `comment_block_text_starts.transaction_started_at`, or the block row's `created_at` for a text row written before that table), it writes revision 1's body, `body_from` `blocks`, and that body's vector; a version no source holds fails the same test and stays cut.
-  A batch ends early once it has rebuilt 2 MB of bodies, and the holder pauses before each batch and rests after it as after a pass's.
-  The walk is idempotent, logs each version it rebuilds, and a walk that fails is walked again after the next pass, which runs all the same.
-  `envoy-dispatch census --store` prints `keyword_cut_first_bodies`, the versions the repair rebuilds, which reads 0 once it has run.
 
 - After each fill pass that ends without an error, the holder runs the spec vector pass, which narrows each issue version that a later version of the same issue replaced, so its row stores its spec's vector once (`textversions`' `specvectors.go`; migration `20261202072449_search_text_versions_spec`, Database migrations, below).
   Its work is the first sweep of each hold, which walks the issue rows by the primary key from a cursor in memory, and once that sweep has ended the issues whose versions the fill's batches wrote since, which the fill keeps in memory.
@@ -3490,10 +3474,7 @@ The store's test `TestTheEmbeddedMigrationsPassEveryCheckLoadMakes` holds the em
 UNIQUE indexes, a drop without `CONCURRENTLY` or without `IF EXISTS`, a drop with `CASCADE`, a drop of two or more objects or of anything but an index, multiple statements and other commands refuse the whole set there.
 A start does not repeat that parse, which compiles libpg_query's WebAssembly, for a set that cannot change after the build: a marked migration the database has not applied is parsed when its turn comes, and refused before its statement runs (`pgmigrate.ExecNonTransactional`), after the pending migrations before it have been applied.
 The loader, at a start as in that test, refuses, naming the line, a file that holds the marker as a comment of its own on any other line, as one does with a replaces line written above it: that file would run in a transaction, and its concurrent build or drop would fail on a fresh database.
-The runner takes the migration key on a pooled connection and reads there whether the marked migration is recorded.
-A migration the runner finds recorded gives the key back and the connection to the pool after resetting its session (`pgmigrate.ResetSession`), so the boot's next step reuses a warm connection rather than dialing a new one for each recorded migration.
-For a migration it owes, the runner keeps the connection in the shared pool through the statement and its separate version insert, then closes it and drops it from the pool (`freeKeyThenClose`, `closeAndDrop`), so it counts toward `ConnectionsPerProcess` until it closes.
-It holds the session-level advisory lock on the same migration key through that work, excluding transactional runners and schema-version readers too.
+The runner owns and closes that connection and holds the session-level advisory lock on the same migration key through the statement and its separate version insert, excluding transactional runners and schema-version readers too.
 Every runner takes that key by polling `pg_try_advisory_lock` as statements of its own, with nothing open between two tries, and never by a blocking call: a backend blocked on a lock keeps the snapshot its statement took, and a concurrent index build waits for every older snapshot, so a blocking wait and the build that holds the key deadlock (SQLSTATE 40P01, measured on PostgreSQL 18.6).
 That holds at each of the three places a boot waits for the key (`prepareVersionTable`, `applyMigrationOnce`, `applyNonTransactionalMigration`) and at the auto-deployer's schema read.
 If recording the version fails after a successful build or drop, the next boot safely repeats the idempotent statement.
@@ -3568,7 +3549,7 @@ The bound after `D` holds while the watch can read: where its dial or its query 
 The race: Postgres can grant the lock between the watch's read of `pg_locks` and the moment the cancel takes effect, in which case the cancel interrupts the statement's own work; a transactional attempt rolls back and the next start runs the migration again.
 So the guarantee is that every wait that holds readers, which the watch sees from `D` on, is cancelled, and no such wait outlasts `D` by more than `deadlineInterval` (100 ms) plus the cleanup — not a promise that no work is ever interrupted.
 The cleanup bound after `D` is the sum of `pgmigrate`'s own constants on that path: the cancel query's timeout (`deadlineCancelTimeout`, 1 s, covering the watch's dial too where it has none yet) + the close of the watch's connection (`watchCloseTimeout`, 1 s) + the deferred diagnosis ([`pgmigrate.LockTimeout`](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) plus `diagnosisCleanupTimeout`, 1 s) = `deadlineCleanup`, plus the rollback of the attempt's already-aborted transaction (one round trip on the attempt's open connection, which no constant bounds) and, in Dispatch, the release of the migration advisory key (`duty.FreeSessionLockThenReset`, each call under `duty`'s `LeaseCall` timeout).
-For a concurrent build or drop, `ExecNonTransactional` also restores session settings under `diagnosisCleanupTimeout` (1 s), and Dispatch's `closeAndDrop` closes its connection under `s.lockTimeout()` (`pgmigrate.LockTimeout` in every deployment).
+For a concurrent build or drop, `ExecNonTransactional` also restores session settings under `diagnosisCleanupTimeout` (1 s), and Dispatch's `closeBounded` closes its connection under `pgmigrate.LockTimeout`.
 A start that a cancel fails therefore fails by `D` + `deadlineInterval` + `deadlineCleanup` (the cut, the interval and the cleanup), plus `diagnosisCleanupTimeout` and the close of its connection for a build or a drop, plus the rollback (and, in Dispatch, the key's release): `TestARunsBudgetCutCancelsALockWait` asserts that bound for an attempt begun with none of the budget spent, the budget + `deadlineInterval` + `deadlineCleanup`.
 
 So the budget bounds the time a start spends in attempts that time out and in the pauses between them, not the start.
@@ -3645,8 +3626,7 @@ The reset runs `discard all`, which gives every setting its `reset` value, ends 
 It then runs pgx's `DeallocateAll`, because the pool runs in cache-statement mode, and pgx would otherwise name prepared statements that the server dropped (SQLSTATE `26000`).
 The reset runs after the unlock, because `discard all` also releases the session's advisory locks.
 A connection whose reset fails is closed, not given back.
-A non-transactional migration actually applied closes its connection, so that path needs no reset.
-When that path finds a version recorded after prepare, it instead unlocks, resets the pinned session and returns the connection to the pool (`unlockMigrations`).
+The non-transactional path closes its connection, so it needs no reset.
 The secrets broker's runner resets its connection the same way, after the one transaction in which it applies its whole set.
 Without the reset, a migration's `set statement_timeout = 0` without `local` stayed on the pooled connection for the service's next queries.
 
@@ -4320,21 +4300,6 @@ the release before this one reads `state = 'sent'`, and the wider index carries 
 An index build and an index drop each refuse and rewrite no row.
 A failed concurrent build leaves an INVALID index of the new name on `message_deliveries`, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot, so one failed build stops no later boot.
 
-Migration `20261116102759_delivery_attempt_attributes` gives the `delivery_attempt` supertag its nine attribute nodes, each tied to it by an `attribute_of` tuple as `20261109051232` ties a block type's: `attempt`, `state` (stored as `delivery_attempt_state`, since `state` is a base attribute of every node), `envelope_id`, `error`, `resolve_error`, `duplicate`, `claimed_at`, `accepted_at` and `accepted_as`, the values of one delivery attempt as a node of the store (`graphstore.KindDeliveryAttempt`).
-`delivery_attempt` declares no block type, so the block schema the server builds from the type nodes is unchanged and no block type's version moves; the triggers of `20261109051232` announce the write once at its commit, and every server installs the same schema again.
-It writes only `graph_nodes` and `graph_tuples`, as literal rows in four `insert ... values` statements: the nine nodes (`on conflict (kind, id) do nothing`), their 18 visibility and state tuples, their 9 `attribute_of` tuples and their 47 value tuples.
-The literal rows met the bounded-write rule of the pre-deploy migration census that has since been removed; the SQL comments retain that historical rationale.
-It refuses and rewrites no existing row, and the runner applies it once: run again by hand, it would append every tuple a second time, since no unique key of `graph_tuples` covers a row at `source_event` 0.
-`TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt` holds its nodes to that test's own copy (`storeTypeAttributes`).
-
-Migration `20261116102800_delivery_attempts_node` adds `node_kind` and `node_address` to `comment_deliveries` and `message_deliveries`, nullable `text` with no default, and a foreign key over each pair to `graph_nodes (kind, id)`, added `not valid`: the node an attempt row projects, and the row's marker that its writer states the attempt in the store (`graphstore.QueueAttempted`).
-The writers of this release set both in the insert that writes the row, after writing the node (`graphstore.AttemptOpened`); a row the release before it inserts during the roll names no node, and is answered as it was until the backfill takes it.
-Each `alter table` holds its table `ACCESS EXCLUSIVE` and then takes `SHARE ROW EXCLUSIVE` on `graph_nodes` for its key, the other order from a comment write of the earlier release, which writes its comment's node before its mentions' attempts, so the migration sets `lock_timeout` to half a second, shorter than `deadlock_timeout`, and gives up first, as `20261109022248` does over `comments`: it fails with `55P03` having applied nothing, and the runner applies it again.
-It refuses and rewrites no row, since both columns are null in every row it finds and a `MATCH SIMPLE` key holds no row with a null column.
-
-Migrations `20261116102801_comment_deliveries_node` and `20261116102802_message_deliveries_node` create `comment_deliveries_node_address` and `message_deliveries_node_address` on each table's `(node_kind, node_address)`, so a delete of a `graph_nodes` row does not read either table with no index for the key `20261116102800` added, as `20261111043200` does for `comments`.
-Each build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), and holds off no write while it scans; each carries a `.down.sql` an operator runs by hand to drop its index.
-
 Migration `20261122230407_graph_nodes_interaction_live_index` creates `graph_nodes_interaction_live` on `graph_nodes (made_at)`, partial on the `interaction` kind, on every state but `gone` and on the `source` `going_requests`, the index the maintenance sweep reads the runs past the hour whose row is gone through (`goingRowlessRuns`, Background loops, above).
 The gone nodes grow with every question asked, so without the index that read is a scan of every interaction ever written, each minute; the index holds the runs not gone, about an hour of them, and its key is the moment the run was asked, which the read bounds an hour back and orders by (`api.TestTheSweepReadsOfTheRunsPastTheHourAreBounded` holds the read to it, in the plan Postgres builds for the sweep's values and in the generic plan a prepared statement settles on).
 It is built `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), as every later index on `graph_nodes` is, and nothing depends on it; `20261122230407_graph_nodes_interaction_live_index.down.sql` is the by-hand script that drops it, after which that read scans `graph_nodes` again.
@@ -4707,7 +4672,7 @@ An ask's `block_id` is left out for the same reason it is named by the scope tri
 it keys the question map of the document the block is on (`refs.QuestionMap`) rather than the ask's own scope, so a change to it owes that document's whole scope, which re-indexes the ask with every other source of it.
 A markdown version owes its document and that document's scope, since the version declares the question blocks every `#id` in its scope resolves against, and an image's or file's version owes neither.
 An ask that gains or changes `block_id` or `block_artifact_id` is the settlement of a question block, so it owes that document's scope, and the document it left as well where its block moved.
-A write this release makes settles its own row in the write's transaction (`refs.Replacement.Queue`), so only a write of an earlier build is left owed.
+A write this release makes settles its own row in the write's transaction (`refs.replaceRefs`), so only a write of an earlier build is left owed.
 Each touches no row.
 
 Migration `20261103205042_refs_grammar_seed` owes that index to every text already stored:
@@ -4759,7 +4724,7 @@ A delete that cascades from the owner's own delete owes nothing: the owner is go
 Each holds its table's lock alone for its short transaction and touches no row.
 
 This release settles a source's row only in a transaction that indexed the source's whole text, its blocks too, after every delete that index made:
-`refs.Replacement.Queue` under `SettlingForms` after the block index the same write made before it, an ask's parts index after its question (`refs.PlanAskParts` queued with `ItemIndexing.SettlingForms`, and the question reconciled after the parts on a write that holds the parts alone, as an answer, a resolution and the block index of an owed ask do), a gone source's re-index and `refs.ForgetDocument` after their delete, and `rebuild-refs`' orphan sweep, which deletes the edges of every gone source and then what the queue holds for every gone source, in one transaction.
+`refs.replaceRefs` after the block index the same write made before it, an ask's parts index after its question (`refs.PlanAskParts` queued with `ItemIndexing.SettlingForms`, and the question reconciled after the parts on a write that holds the parts alone, as an answer, a resolution and the block index of an owed ask do), a gone source's re-index and `refs.ForgetDocument` after their delete, and `rebuild-refs`' orphan sweep, which deletes the edges of every gone source and then what the queue holds for every gone source, in one transaction.
 A write that leaves the source's blocks for later settles nothing of this queue: `rebuild-refs`' re-index of each source, and a document version with no rendering, leave the source owed until this release's own block index of it, which a process of the previous release may otherwise take and write without these forms.
 So only a delete by a build that does not settle the queue, or a write of this release that left the blocks to its block index, leaves a source owed.
 The server drains the queue itself, in a duty of its own (`docs.Service.RunRefsFormsReconciliation`, lease `refs-forms-result`, `packages/envoy/AGENTS.md`), so the edges of these forms in text stored before this release, or rewritten by the release before it, appear with no edit and no command run.
@@ -5134,8 +5099,7 @@ This release also writes both again for every unpublished event a batch reads no
 Migration `20261120021308_search_text_versions` creates two new tables, which the keyword fill writes (Background loops, above) and a search at a past time reads (Search, below).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask.
 Its key is `(kind, id, event_seq)`, and a new version is a new row.
-A row is updated in four cases alone: the keyword fill's first-body repair rewrites the body, `body_from` and vector of a `comment.created` version a fill of the release before this one kept cut although revision 1 of the comment's blocks proves the comment's own transaction (Background loops, above);
-the fill's re-read, below, writes again the rows a fill of a lower rules version decided otherwise than this build's rules;
+A row is updated in three cases alone: the fill's re-read, below, writes again the rows a fill of a lower rules version decided otherwise than this build's rules;
 the fill's spec vector pass narrows an issue version once a later version of the same issue has replaced it (migration `20261202072449_search_text_versions_spec`, below);
 and `envoy-dispatch keyword-versions-restore` writes such a row whole again.
 `search_text_versions_fill` holds the fill's one cursor row, with the reach the fill stored, the holder that wrote the last batch, the version of the event rules that wrote the rows up to the cursor, and, from migration `20261202072449_search_text_versions_spec` on, the token the spec vector pass's marks carry (below).
@@ -5162,19 +5126,6 @@ Its read takes the events of the types that change a post's text through `events
 Migration `20261121160853_events_post_text_changes` creates `events_post_text_changes` on `events (id)` where the type is `comment.deleted`, `comment.edited`, `message.deleted` or `message.edited`: the events the keyword fill's re-read reads, in id order, which it took from a scan of the whole log before, 7.4 s of an 8.0 s re-read at 900,000 events.
 The re-read's statement names the same list as text, not as a bound argument, so a generic plan proves the predicate too (`textversions`' `rereadLogTypes`, held to the migration and to the plan by `TestTheReReadsLogReadUsesItsIndex`).
 It is built `concurrently` and non-transactional, as `20261111002444_events_person_words_with_declines` is, so it holds off no write to `events`.
-
-Migration `20261122075823_comment_block_text_starts` creates `comment_block_text_starts`, one row for each `comment_block_texts` row inserted after it, under that row's key `(comment_id, block_id, revision)`, whose `transaction_started_at` defaults to `now()`, the start of the transaction that inserts the text row.
-A trigger after each insert into `comment_block_texts` writes it (`comment_block_text_starts_record`), so no writer names the table, and a text row written before it has no row there.
-Its foreign key to `comment_block_texts` cascades a deleted text row's start with it, and the index's update of a text on its insert's conflict fires no insert trigger and keeps the start.
-The keyword fill takes a comment's whole first body from revision 1 of its blocks only where the comment's own transaction wrote revision 1, the transaction whose start its `comment.created` event's `created_at` holds (`textversions`' `firstRevisionBody`).
-It read that from the block row's `created_at` while that column took its default; this release writes a block row's `created_at` as the moment of the write it indexes, the moment the store dates the block's `part_of` by, which for a comment is its clock-read `created_at` and tells no transaction, so the fill reads this table, and the block row's `created_at` for a text row with no row in it.
-It is a table of its own, not a column of `comment_block_texts`, because adding a column takes `ACCESS EXCLUSIVE` on the table, and no migration of this release takes that lock on `comment_block_texts`.
-The foreign key and `create trigger` each take `SHARE ROW EXCLUSIVE` on `comment_block_texts`, which waits for the table's writers and for no reader, under a `lock_timeout` of 500 ms that the runner retries; the migration takes no `ACCESS EXCLUSIVE` lock on it.
-The release before it never reads the table, and a text row it inserts during a roll fires the trigger too.
-
-Migration `20261122100004_search_text_versions_cut_comments` builds `search_text_versions_cut_comments` on `search_text_versions (id, event_seq) where kind = 'comment' and body_from = 'cut'`, the comment versions that keep their event's cut text and nothing else, through which the keyword fill's first-body repair walks its candidates and the store census counts `keyword_cut_first_bodies`; without it both read every comment version of the table.
-The table records no event type, so the index holds a cut edit's or answer's version beside a cut `comment.created`'s, and both readers keep the `comment.created` ones by their event; each is a version the fill warned of when it kept the cut text, so the index stays small.
-The build is `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), and holds off no read or write of the table while it scans it; it carries a `.down.sql` an operator runs by hand to drop the index.
 
 Migration `20261202072449_search_text_versions_spec` lets an issue version that a later version of the same issue replaced store its spec's vector once, since the spec version's own vector is already stored in its `artifact_versions.search`.
 The fill still writes every version whole and marks none, so an issue's latest version is always whole.
@@ -5297,15 +5248,6 @@ With it, "dismissed" is what it is on the other half
 — a mark exists — so no read compares two times, and the Inbox's own reads leave a dismissed root out without reading its thread, which was 66 ms of the Inbox read's 69 at 10,000 dismissed Agent threads.
 `create function` takes no table lock and `create trigger ... after insert on messages` takes `SHARE ROW EXCLUSIVE` on `messages` for the one catalogue write, blocking that table's writers and no reader; neither reads or rewrites a row.
 None of the run refuses or rewrites a stored row, and each up-file names the lock it takes and the row count its window was judged against.
-
-Migrations `20261125052902_message_direct_roots` and `20261125053125_user_agent_thread_dismissed_root` move that mark into a side table `message_direct_roots`, so the Inbox's two states that answer every Agent row, `state=inbox` and `state=unread`, read their roots without reading the dismissed ones:
-before them each read every one-off root the person ever sent through `messages_direct_roots` and every mark they ever wrote, 10,020 rows at 5,000 dismissed Agent threads for 20 roots in the Inbox, against 520 at 250 dismissed.
-`20261125052902` creates `message_direct_roots` (`message_id` referencing `messages(id) on delete cascade`, `author_login`, `target`, and nullable `agent_dismissed_at`) and its partial index `message_direct_roots_live` over `(author_login, target) where agent_dismissed_at is null`, which the two states read their live roots through (`api/replies_agent.go`, `myAgentLiveRoot`): creating the table and index on an empty table takes `SHARE ROW EXCLUSIVE` on `messages` for the foreign key and no `ACCESS EXCLUSIVE` lock, and `messages_direct_roots` stays on `messages` since the release before reads its roots through it.
-`20261125053125` attaches `message_direct_roots_record` after each insert of a one-off direct root on `messages` (`SHARE ROW EXCLUSIVE` on `messages`, no `ACCESS EXCLUSIVE`), attaches `user_agent_thread_dismissed_root` after each insert, update and delete of `user_agent_thread_dismissed` (`SHARE ROW EXCLUSIVE` on `user_agent_thread_dismissed`), replaces the body of `user_agent_thread_dismissed_clear` so a reply of the release before takes the root `for no key update` before it deletes a mark of it, and backfills `message_direct_roots` from `messages` and `user_agent_thread_dismissed`.
-Holding both `SHARE ROW EXCLUSIVE` locks to the end ensures no direct root or mark moves between the backfill's read and its commit, and the migration bounds its lock waits at half a second, below the deadlock timeout.
-Every writer of a mark in this release takes the root message first, `for no key update` or stronger, and the mark after it: the dismissal `for update` as before, the restore `for no key update` (`inboxRestoreLockAgentRoots`), and a session's reply `for no key update` before its attempt and its insert (`inboxwrite`'s `Recording.QueueRootLock`), the order `markInboxReadThreads` writes down (`api/inbox_read.go`).
-The restore of the release before takes the mark and no root, so the trigger's delete of a mark never waits at its root: it takes the root message `for no key update skip locked`, and where another transaction holds it, leaves `message_direct_roots.agent_dismissed_at` standing and appends the root to `user_agent_thread_dismissed_owed`, which the same migration creates empty, with a plain index on `root_id` and neither a unique key nor a foreign key, so that insert waits on nothing.
-Each writer that holds a root settles it after its own delete or write of the marks (`user_agent_thread_dismissed_settle`: `message_direct_roots.agent_dismissed_at` from the author's mark as it now stands, then the root's owed rows deleted): a reply of either build and this release's restore; the maintenance sweep settles what no writer did, and the two states read an owed root with no mark of the person's as live (`myAgentOwedRoot`).
 
 Migration `20261105014808_comments_answers` gives `comments` a nullable `answers`, the comment a reply answers, and re-states `graph_edges` with one more arm, `answers` from the reply to that comment ("Reference graph" below).
 A comment write stores the thread head in `reply_to` and the comment it answers in `answers`.
@@ -5641,8 +5583,6 @@ Dispatch has no pre-deploy migration census.
 `envoy-dispatch census` with no flag exits 2, reads no database, and says that the pre-deploy migration census was removed and that `--store` is the graph store census ("The node and tuple store census" below).
 No command, flag or Job takes its place.
 `pgmigrate.Load` refuses a set that holds a `<version>_<name>.census.sql` file, naming the file and saying that the census was removed, so a branch that still adds one fails its store tests and every boot until it deletes the file.
-SQL comments about census limits and bounded literal writes describe the removed safeguard; they do not state a current admission rule.
-Literal inserts are not inherently independent of table size: constraints, triggers and conflict checks can still read or change existing rows.
 
 The standard guardrails hold each migration instead:
 
@@ -5691,7 +5631,6 @@ An argument `envoy-dispatch` does not know is refused with exit 2, never served,
 It reads `DATABASE_URL` like every other subcommand, migrates nothing and writes nothing.
 It exits 0 when nothing refuses, 1 when the report refuses, and 2 when the census could not be taken.
 It is one `repeatable read, read only` transaction on a connection of its own, so everything it reports is one snapshot.
-`--deadline <duration>` bounds that snapshot, on the census's context and as the transaction's `statement_timeout`, and the decisions census's snapshot on the same context; it is 30 minutes unless given (`graphcensus.DefaultStoreCensusDeadline`), it takes a positive duration, and without `--store` it is a usage error, as `--both-releases` is.
 It records the read sequence that snapshot saw, the highest `graph_tuples.seq` it holds, or 0 for a store that holds no tuple, as R29 of the parent change has a query, a census and an approval each record the read sequence they read.
 It reads that sequence inside its own transaction, so the sequence names the commit every count it prints answers, and not the end of the log when the census finishes.
 The summary line after the kinds prints it last, `census: store rows_checked=<rows> differences=<differences> read_seq=<seq>`, in plain digits where the counts carry thousands separators, since it is a position to hold against `graph_tuples.seq` and not a count.
@@ -5795,35 +5734,9 @@ The kinds are:
   `census: collisions issue=<KEY> block=<id>` names, once for each issue, each block id of an ask the restore owes that a block of the spec already holds, which the restore must change.
   Neither line refuses the census: the returning set counts before the restore by design, and a citation of the moved set is a finding the driver that watches it holds to zero.
 
-- The kinds of the one inbox, the projections its one read uses, each held triple by triple but the two attempt tables, which are held digest against digest over the values and relations their `delivery_attempt` node states:
-  `message` against `messages` (its pointers, its placement, who it was addressed to, who wrote it and its broadcast);
-  `comment_pointers` against `comments.reply_to`, `ask_id`, `answers` and `replies_to_block`;
-  `comment_mentions`, each row whose `tuples_stored` is set as its comment's `mentions` of the session or the role its target routes to and of the session `resolved_session_id` names, and its `delivery` value, against the `mentions` a live comment node states under the event that caused it and its newest `delivery`;
-  `comment_block`, `message_block` and `ask_block` against the item block tables, and `comment_block_ref`, `message_block_ref` and `ask_block_ref` against their link tables;
-  `comment_deliveries` and `message_deliveries`;
-  `published_destinations`, the session and role topics of each event's `events.published_destinations` against the `delivered_to` tuples the outbox appended under that event, its unmarked class the events an older build's outbox recorded that the block-index tick has not stated yet (`events_published_owed`, below);
-  `user_threads`, each marked row as the person's `participates_in` the thread's root, their `read_through` at its read mark and their `dismissed` at `dismissed_at`;
-  `user_threads_version`, R6's equation on every marked row; and the five other read-state tables, each row as the mark it stands for at its own moment.
-  Each kind counts the rows a build of the release before this one wrote that the backfill has not marked yet as its unmarked class, which reads zero once the backfill ends, and reports its marked rows as two populations on a `census: store kind=<kind> release_before_rows=<n> this_release_rows=<n>` line: the rows that release wrote, which the backfill marked, and the rows this release's writers wrote.
-  A table whose rows record their creation splits the two at the moment this release's first migration was applied; the five read-state tables split them by whether the row's mark stands at the event sentinel, which is the backfill's; and `user_threads` by whether the person's `read_through` into the thread stands at or below `marked_seq`, which only the backfill states before it marks a row.
-  An empty population refuses only under `--both-releases`, which `c-census` passes and a deployment does not: a database this release was first deployed on holds no row of the release before and never will, and a gate that refused it for that would refuse it for good.
-  `user_threads_version` holds each marked row's `version` to `marked_version` plus the `delivered_to` tuples into that person from that thread above `marked_seq` that a reply caused, and its `replied_at` and `last_reply_id` to the newest of those same tuples or the reply the mark carried.
-  A reply is a write whose event is a `comment.created`, `comment.answered`, `message.created`, `message.answered` or `ask.answered`; an ask's create, a move of who it waits on and an edit's own delivery - the delivery to a person a new mention reaches - raise no version, as today's trigger raises none for any of them.
-  A delivery with no event (`graphstore.NoEvent`, the backfill's and the seed's) is read by its near end and its moment: one from a comment or a message is a reply's, since only a reply delivers from either, and one from an ask is an answer's where that ask states an `answered_at` at the tuple's own moment.
-
-  - What a projection does not hold by design is a figure of its own on a `census: store kind=<kind> narrowing=<name> count=<n>` line and never a difference or a silence:
-    for `user_threads`, participation in a thread whose root names no project, participation in an ask that reached the person as who it waits on or that their own move of the ask onto themselves stated with no delivery (a person never sees their own event), participation stated under a mention's own event, the relations into a thread whose row the removal of its document deleted, and a session's participation, which no row of people holds;
-    for `published_destinations`, an owner's topic, which names no node, the topics of an event about no comment or message the store holds, the topics of events appended before the store existed, and three deliveries no topic of an event's array names, each projected by a row of its own: the delivery of a mention attempt the listener took, a fallback copy, and the delivery of a mention attempt a session's reply flipped to sent, which the reply's write states under its `comment.answered` and the answered attempt's `comment_deliveries` row projects (`answered_deliveries`).
-    A mark whose row a build of the release before deleted - an unsnooze, a prune of a reply read, a restore of an Agent dismissal - is one such figure too (`left_by_an_older_delete`), told apart by the evidence that release leaves: the person's log holds the event that release's deleting route appends, after the event that stated the mark, with no tuple of this release under it, as the node store's backfill tells a document an older build re-indexed by two versions and no row.
-    A mark with no row and no such event stays a difference, since no writer of this release can clear one: a writer that read the store's mark to retract it would be a reconcile, which R9 rules out.
-
 It passes only when it checked more than zero rows of every kind it covers and found zero differences in both directions, and every store-only far end resolves.
-A total over the kinds is no such proof: two empty sides of one kind agree, so a kind that checked no row prints `census: store kind=<kind> checked no row` and the verdict refuses naming it, but for a tie kind of decisions, readings and asks or a kind of the one inbox that holds no row, no node and no unmarked row, and for a kind a deployment can hold none of (a run, its frames, and each `<kind>_visibility_state`), whose line adds that it refuses nothing.
+A total over the kinds is no such proof: two empty sides of one kind agree, so a kind that checked no row prints `census: store kind=<kind> checked no row` and the verdict refuses naming it, but for a tie kind of decisions, readings and asks that holds no row, no node and no unmarked row, and for a kind a deployment can hold none of (a run, its frames, and each `<kind>_visibility_state`), whose line adds that it refuses nothing.
 A database that is not a store of this build holds no kind to read: where `graph_nodes` does not exist, or a migration this binary embeds is not yet applied (an earlier release's store, before this build migrates it), the census prints `census: store absent (<reason>)` and refuses, since it read nothing; with `--sizing` it runs the growth pass all the same and exits 0.
-
-The unmarked class of a kind, printed on a `census: store kind=<kind> unmarked_rows=<n>` line, refuses nothing of itself: during a roll a pod of the release before writes such rows by design, until the block-index tick's catch-up marks them (`graphcensus.CatchUpOwedRows`), so a census taken then counts them on a healthy database.
-A kind refuses for them only where it checked no marked row beside them.
-`c-census`, which stops the release before ahead of its backfill, reads every such line at 0 after it.
 
 Two writes can state one fact twice by design and nothing reads wrong for it — a tuple at the `source_event` sentinel is outside both repeat keys, and the backfill writes every fact it cannot date from a row's own event at that sentinel — so the census counts nodes and projection rows, and of a kind held triple by triple each relation the store states now once, never tuple rows.
 
@@ -5938,61 +5851,6 @@ The tick runs for as long as the process does.
 A tick with nothing owed and no other build live reads the live processes and the newest event, each one probe of an index, whether any document that is not retired owes its block index, which reads the owed rows through their index and past each retired document's, with one keyed probe of `artifact_retirements` for each row it reads, and every `artifact_retirements` row, with one keyed probe of each one's document, its newest version, its updates and its checkpoint (whether a retired decisions document is owed again), and no other table whole: the backfill's own probe of what it owes reads its tables to the end, so it runs at boot, on a tick that owes a catch-up and after a tick that saw another build live, and the count `/healthz` answers is read again only where it read something owed, another build was live, a phase ran, a retired decisions document is owed again, an event that can move the count was appended since it was read (an `artifact.version` counts only for an issue's spec: a count that stands at zero found no document `decisions_documents()` lists, and a document joins that list only as it is stored, under an `artifact.created` that counts of itself, or as a retired one is owed again, which the tick reads itself, since no write changes a stored document's slug or its issue or undoes its retirement, and the one write that gives a stored document a role gives the role its slug already names), or a document that is not retired owes its block index.
 `DISPATCH_TEST_HOLD_DECISIONS_STEP=1`, under `DISPATCH_TEST_HOOKS=1`, keeps a process from running any phase, so a test driver runs this command or one of the two above first; `/healthz` answers `decisions_step_owed`, one number, the total the step's last count found owed, once a tick of the step has counted, and no such member before; each count logs the three parts beside it (`decisions step counted what it owes`, with `decisions_documents`, `answers_left_spec` and `gated_steps_lists`).
 
-Last it states every kind the one inbox moves into the store but the identity mentions of a text, which no row of the release before holds, for the rows a build of the release before this one wrote during a roll or before it, which carry none of the one inbox's markers (`graphcensus/backfill_inbox.go`, `backfill_inbox_threads.go`, `backfill_published.go`).
-Each pass walks only the rows its marker test passes, writes what this release's writer of that row writes for it, dated by the row's own `created_at` (or by the moment of the mark the row stands for, where it holds none) and caused by the older write's own event, found in the log, or the sentinel where the log holds none, and sets the row's marker in the same transaction; each batch takes the writers' lock order: owner rows, then the project row an ask's waiting person is read under, then the item rows and an item's block state, then the item's own store writes, then the `user_threads` rows in ascending login, then the deliveries to them.
-Before its first pass it runs one `analyze` of every table those passes read or write: the migrations add the marker columns each pass tests, and a table holds no statistics of a column until something analyzes it, so a run straight after a deploy would plan every test at Postgres's defaults.
-The passes grow the store they probe, so the run analyzes `graph_tuples` and `graph_nodes` again whenever the store has grown by a tenth of what it held at the last analyze (and by at least a thousand rows), as autovacuum would but without waiting for its schedule.
-The command runs on the database URL the server migrates the schema with, whose login owns those tables and may analyze them; Postgres skips, with a warning, a table its login may not analyze.
-The passes, each with its `kind=` line:
-
-- `messages`: each message with no `message_nodes` row naming its node takes its pointer tuples, the page a message on no issue hangs from and its `part_of`, `authored_by`, and what it owed its thread, then its `message_nodes` row naming its node.
-
-- `comment_pointers`: each comment whose `comment_tuples_stored` row, where it has one, holds `tuples_stored` false takes `replies_to`, `answers` and its `part_of`, and what it owed its thread, then `tuples_stored` there.
-
-- `comment_mentions`: each row whose `tuples_stored` is false, of a comment whose node the store holds, takes its comment's `mentions` of the session or the role its target routes to and of the session `resolved_session_id` names, and the comment's `delivery` value once, under the event that caused the comment's node, then `tuples_stored`.
-
-- `comments_past_bound` and `messages_past_bound`: each row no pass above takes because the store keys no tuple of it - a comment left whole out of the store, or a comment or a message whose `replies_to_block` is past the store's address bound - states nothing, as this release's writer states nothing of one, and takes `threads_recorded` (on `comment_tuples_stored` or `message_nodes`) after its batch's owner rows, so the triggers' marker test passes it by.
-
-- `comment_blocks`, `message_blocks` and `ask_blocks`, then `comment_block_refs`, `message_block_refs` and `ask_block_refs`, then `comment_refs`, `message_refs` and `ask_refs`: each block row with no side-table row in `comment_block_nodes`, `message_block_nodes` or `ask_block_nodes` takes its block node, live or `gone` as the item still holds it or not, its `part_of` to the item where the store does not place it there now, and its side-table row; each link row with no side-table row in `comment_block_ref_nodes`, `message_block_ref_nodes` or `ask_block_ref_nodes` takes its tuple out of the block's node and its side-table row; each item's `refs` row with no row of `ref_tuples_stored` takes its `mentions` tuple and then that row.
-
-- `comment_deliveries` and `message_deliveries`: each attempt row naming no node takes its `delivery_attempt` node and what the row holds, as the attempt's own writer states it.
-
-- `published_destinations`: each event about a comment or a message, recorded since the store existed, whose `published_destinations` name a session or a role no `delivered_to` from that comment or message states under the event takes that tuple, as this release's outbox states it when it records the event, at the moment the event was published; and its row of `events_published_owed`, if it holds one, goes.
-  The outbox of the store's own release states no such tuple for a message's event, and a build before it states none.
-
-- `ask_tuples`: an ask with no `ask_tuples_stored` row takes its asker's `participates_in` and, while it is open, the `participates_in` and `delivered_to` of the person it waits on, under its `ask.opened` at its `created_at`; each answer an older build wrote, read from its `ask.answered` event and never from `asks.answer`, takes its answerer's `participates_in` and the deliveries it owed; then `ask_tuples_stored.tuples_stored_at` moves to the moment of the answer the ask holds, or to its `created_at`.
-
-- `ask_declines`: each `ask.resolved` decline with no `participates_in` under its event gives its decliner one.
-
-- `inbox_events`: each event of `events_inbox_owed` (below) takes what this release's writer of the same write states, under that event, at its moment and made by its actor, then its row goes.
-  A change of an issue's assignee, a hand-on, a move of a project's default and the restore of an ask (`issue.updated`, `ask.asked_of`, `settings.project_default_assignee.updated`, `ask.opened`) are each that writer's own move of who the asks wait on (`inboxwrite.QueueMoveWaiting`), held to the asks whose create the store holds the tuples of and that no later queued event moves again, so the last of an older build's moves of an ask states its arm.
-  An edit or a delete of a comment (`comment.edited`, `comment.deleted`), of a comment whose pointers the store holds, or of an issue message (`message.edited`, `message.deleted`), of a message whose row names its node, takes the mentions tuple to each identity its text names that the item's node does not mention yet, and each newly named person's `participates_in` in the item's thread, and no delivery; a delete's text is empty and names nobody.
-  Then it retracts, under the same event, each identity mention out of the item's node that the text the item holds as the pass runs no longer names, but a comment's delivery routes (its `comment_mentions` rows), as this release's edit and delete retract one (`refs.ItemUnnamedMentions`); where a later write changed the text, of that build or of this release, the mentions follow that later text, so an older write caught up late leaves standing what a later one names and retracts no participation it brought.
-  An edit of a comment in the thread of an open ask that falls through to its project's default holds that project's owner lock shared before the batch takes any `asks` row, as this release's edit holds it (`inboxwrite.AskDefaultProject`), so a move of the default reads the participation the edit states.
-
-- `user_threads`: each row whose `marked_seq` is null, of a thread whose root the store holds, takes `participates_in` where none stands, `read_through`, `dismissed` and one `delivered_to` from `last_reply_id`'s node, then `marked_version = version` and `marked_seq`; before it, under the thread's owner row, every write of the thread still unmarked is stated with what it owed.
-
-- `user_agent_read`, `user_agent_state`, `user_agent_reply_read`, `user_agent_thread_dismissed` and `user_ask_snooze`: each row whose `tuples_stored_at` is null takes its one tuple from its person's node, which every spelling of the login meets at, and its marker at that tuple's moment.
-
-- `block_identities`: each document whose `identities_stated` is false (below) and whose blocks the store states at a version is marked owed this release's block index (`store_owed_at`, at the marking rule) where a block of it names a person, an agent's session or a role in its text at that version, whatever its node mentions already, and every such row takes `identities_stated`; the block-index tick then indexes the version the row stands at and states each block's identity mentions as it states them of a version it indexes first (refs' `blockIdentityMentions`), appending none that stands already.
-  The store's own release states a document's blocks and their revision fence (`store_version`) and none of those mentions, so a document it indexed stands at its version with no mark, and no other pass of this release reads it again.
-  A retired document is no document of this pass, since it takes no new version and the block index's owed pass is to leave it as it stands: the pass marks nothing of it, leaves its `identities_stated` false, and neither `remaining=` nor the block-index tick's probe of whether it owes its catch-up counts it.
-  The pass reads the retirement again under the documents' owner locks, which `RetireDocument` takes too, so it marks nothing of a document retired while the run walks either.
-
-What a comment, a message or an answer owed its thread is the rule of the old trigger that raised its readers' rows (`inboxwrite.RecordOlder`): one `delivered_to` to each person other than its writer who had written in the thread before it, read from the store's `authored_by` and head pointer tuples, the log's `ask.answered` events and the rows the marker test still passes, never from a marked row, each under the older write's own event, so the repeat key keeps one copy beside an answer's catch-up; and those people's rows are locked before the deliveries go in and marked after them, so each delivery lands at or below the row's `marked_seq`.
-
-The `messages` and `comment_pointers` passes also read each item's body, as the item holds it when the pass runs: an older build stated no mention of a person, a session or a role and stores no row of a person's, so a comment or an issue message it wrote takes, under its own event, the `mentions` tuple to each identity its text names as this release's item index states it (`refs.ItemIdentityMentions`), and for each person among them but its writer a `delivered_to` beside the people the old trigger reached and a `participates_in` in the thread's root (`inboxwrite.Write.Names`); a direct message, a session's reply to one and a broadcast copy name nobody, as this release's writer cites none of their text.
-
-A row a build of the release before writes after the backfill is no row the backfill read, and the block-index tick runs these same passes over it, with no second run (`graphcensus.CatchUpOwedRows`, on each tick that owes the object pass, below): one batch of each kind a tick, each kind read through an index that holds the rows it owes alone - `user_threads_unmarked`, the five read-state tables' `*_unmarked`, and `comment_mentions_tuples_unstored` (migration `20261122100120`), a concurrent build of a partial index over the rows whose `tuples_stored` is false, and the primary keys of `messages_tuples_owed` (`20261116114515`), `comment_block_nodes_owed`, `message_block_nodes_owed`, `ask_block_nodes_owed`, `comment_block_ref_nodes_owed`, `message_block_ref_nodes_owed`, `ask_block_ref_nodes_owed` (`20261116140000`, also populated by the older-writer update triggers of `20261116150000` and by `refs`' item index for items holding no node yet), `refs_item_tuples_owed` (`20261122100114`) and `comments_tuples_owed` (`20261122100121`), the queues a trigger fills with each message, item block, item block-ref, refs row out of a comment, a message or an ask, and comment that build inserts - but the asks and the published fallback copies, which it reads whole; and the decline pass over the events it reads, once.
-Among them are the comment passes: the tick's read of `comment.created` and `comment.answered` (below) gives the rest of the backfill's write only to a comment whose row names no node, and the store's own release writes a comment's node itself, so the pointer pass, the pass past the store's bound and the mention pass reach such a comment, and the event that stores it makes the tick owe them.
-`published_destinations` is the one kind the tick does not read from the log: an older build's outbox adds the topics it published an event to after the event commits and appends no event, so a record that lands after the tick has read the event is never read again.
-Migration `20261122100122` creates `events_published_owed`, one row per event, and a trigger after each update of `events.published_destinations` that queues an event about a comment or a message whose array the update grew, gated as the marker triggers are on `dispatch.store_marker_writer` not being `on`, so this release's outbox, which states the tuples in the same statement, queues nothing; the tick's catch-up takes the queue one batch a tick, after each batch's events rows, which the outbox's record takes too, and its census counts the queue as `published_destinations`' unmarked rows.
-The migration's `create trigger` takes `SHARE ROW EXCLUSIVE` on `events`, which holds every writer of `events` and no reader, for its catalogue write alone, under a `lock_timeout` of 500 ms that the runner retries (`pgmigrate.LockTimeoutAttempts`); the table, the trigger and the queue's reads are kept for one release (`events-published-owed`).
-Migration `20261122100123` creates `events_inbox_owed`, one row per event, and a trigger after each insert into `events`, gated as the marker triggers are, that queues an older build's `issue.updated` naming `assignee` among the fields it changed, `ask.asked_of`, `ask.opened`, `settings.project_default_assignee.updated`, `comment.edited`, `comment.deleted`, `message.edited` and `message.deleted`: none of those writes moves a marker this release reads, so no pass over a row reaches them.
-The backfill and the tick's catch-up both read the queue (`inbox_events`), and the tick owes its catch-up while the queue holds a row; this release's own writes pay the trigger's `WHEN` test alone, and the migration takes the lock and the `lock_timeout` `20261122100122` takes; the table, the trigger and the queue's reads are kept for one release (`events-inbox-owed`).
-Migration `20261122100124` adds `document_block_versions.identities_stated`, false on every row it finds and true by default on every row inserted after it, and a trigger before each insert and update of that table, gated as the marker triggers are, that sets it false on a row a build before this release writes; migration `20261122100125` builds the partial index `document_block_versions_identities_unstated` over the rows that hold false, through which the pass and the tick's probe of whether it is owed read them.
-The pass marks at this build's marking rule, 2 (below), whose mark a build before this release lists only where the store last stated the document below its version and never clears, so that build's pass, which states no mention, leaves the mark to this release's; a write of the row by that build still writes false, and the next catch-up reads the row again and marks it only where a block still names an identity in its text; the column, the trigger and their reads are kept for one release (`block-identities-stated`).
-
 A block's parent is the one fact it does not write.
 The parent is the nesting of the rendered version, which no column of `document_blocks` holds, and the version's stored markdown cannot give it either, since a paragraph's id is no part of that text; only the server renders the document the ids belong to.
 So the run marks each document it touched, and the reconciliation's index pass writes every block's node, its `part_of` tuple and `parent_block_id`, which is that column's one writer, and clears the mark.
@@ -6062,7 +5920,6 @@ So each process that holds the lease spends one such pass every 10 minutes while
 The marking rule versions what a block-index pass and the tick owe: which documents a build marks and which comments its tick writes.
 The code declares it once as `refs.BlockIndexMarkingRule` and raises it whenever what a pass owes changes.
 `TestTheMarkingRuleNamesTheStatementsItMarksWith` compares the deciding statements with the digest recorded for that rule, so an unrecorded change fails.
-Rule 1 is the first rule this code shipped; rule 2 adds the block identity pass's mark (`block_identities`, above), so a build of rule 2 reads no cursor or horizon of rule 1 and leaves the events before its first tick's horizon to its own `backfill-graph-store` run.
 Every statement that marks a document writes its build's rule into `store_owed_rule` and keeps the higher of the stored rule and its own where a mark already stands; one that marks only a document holding no mark reads a mark of a lower rule as none and raises it (`TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States`).
 The column is `not null default 1`: the release before this one and the trigger `document_block_versions_owe` insert rows without naming it, so a mark no later rule wrote is rule 1's.
 A pass of rule r lists a document whose mark is of rule r or lower, and one marked by a higher rule only where its `store_version` is null or below its `version`, which is work of its own there; it wins the fence at the version the row stands at only where a mark stands and the same holds; and it clears the mark only where the mark's rule is r or lower, decided in the fence's own statement against the row as it then stands (`TestALowerRulesDrainLeavesAHigherRulesMark`, `TestAHigherRulesPassListsAndClearsALowerRulesMark`, `TestAHigherRulesMarkWrittenDuringALowerRulesPassSurvivesItsStand`).
@@ -6077,8 +5934,6 @@ What the run reads instead is the two versions the document's own row records: `
 A document whose `store_version` is below its `version` is one another release indexed after the store stated it, and the run marks it too.
 The reconciliation's index pass over its latest version finds the store last stated the document at a version other than the latest one any release indexed, so it reads what the store still asserts of the document beside the rows and decides from the version's render: a block the store holds live that the version does not hold is stated `gone`, as a block a version drops is, and a link the store asserts that no block of the version holds is retracted (`TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill`).
 A version of the document that this release writes before the run does the same, in its own index pass.
-Neither pass retracts a block's mention of a person, an agent's session or a role for a row the release before dropped: no `block_refs` row holds a party, so only the store holds the mention, and no pass that drops a `block_refs` row retracts one (`TestThePassOverAVersionThePreviousReleaseIndexedKeepsItsBlocksIdentityMentions`).
-The block index retracts a block's mention only where the version's text of that block no longer names it, and the next index whose text names it again states it again.
 No release deletes a comment's row: no route of either deletes one, and a document is removed only while no comment points at it, so a comment leaves nothing to state `gone`.
 
 It is no repair.
@@ -6161,11 +6016,8 @@ The tuple arm's class `store` leaves out a tuple out of such a block, so no rela
 
 The two changes are one migration because a migrate pass applies each file in its own transaction, in version order, and applies a file below a version the database already holds: a re-statement from an arm list without `20261125163553`'s would leave a database already at `20261125163553` without the `node_kind is null` tests on the two `asks` arms and the `ask_followers` arm and the tuple arm's cases for an ask's relations, which a live build reads, until a later file put them back.
 
-Migration `20261126050007_graph_edges_store_class_last` re-states the view from the arm list of `20261125163554_graph_edges_asks_and_tuple_arm_filter`, whose tuple arm keeps only the kinds it renders before its `distinct on` sorts them, with `20261126050002`'s class `store` and its `lens_block` arm.
-From empty a database runs `20261120122700_graph_edges_tuple_arm_filter`, then `20261125163553` and `20261125163554`, then `20261126050002` and then `20261126050007`, so it runs `20261126050007` after both `20261125163554` and `20261126050002` and holds the changes of both.
-
-Migration `20261126050008_graph_edges_one_inbox_and_store_class` is the view's last restatement: the arm list of `20261126045005_graph_edges_identity_and_tuple_arm_filter`, the one inbox's last statement of the view, with `20261126050002`'s class `store` in the tuple arm and its `lens_block` arm directly after the tuple arm.
-`20261126045005` and `20261126050007` each re-state the whole view from an arm list without the other's changes, and a database runs both before `20261126050008`, so it ends on this definition whichever of the two it ran last, the arm list a later migration re-states from.
+Migration `20261126050007_graph_edges_store_class_last` is the view's last restatement: the arm list of `20261125163554_graph_edges_asks_and_tuple_arm_filter`, whose tuple arm keeps only the kinds it renders before its `distinct on` sorts them, with `20261126050002`'s class `store` and its `lens_block` arm.
+From empty a database runs `20261120122700_graph_edges_tuple_arm_filter`, then `20261125163553` and `20261125163554`, then `20261126050002` and then `20261126050007`, so it runs `20261126050007` after both `20261125163554` and `20261126050002` and ends on its definition, the arm list a later migration re-states from.
 
 Each row decides which arm answers it: each of the four old arms answers only the rows of its own table whose `node_kind` is null, and the tuple arm answers an edge of those kinds only while the projection row that names it carries its node — the `document_blocks` row of the block for `in_document`, the `block_refs` row of the pair for a pointer or a mention, and the `comments` row of the comment for `anchored_to` and `owned_by`.
 One transaction writes both sides of a row — the writer that states a row's tuples names its node on the row — so the view answers each row exactly once, at every point of the backfill and not only at its end, and a row a previous release wrote during a roll, a row written after a rollback and a block past `refs.MaxBlockNodeBytes` each keep their answer from the old arm.
@@ -7234,10 +7086,9 @@ Each item below names a field of the line, then what it holds.
   How many Inbox threads the request dismissed, on a signed-in person's successful (`2xx`) request whose handler set it.
   The five `inbox_` fields come after every field above, in the order listed here; a failed, refused, aborted or client-closed (`499`) request names none of them.
   `POST /api/v1/me/inbox/dismiss` and `POST /api/v1/me/inbox/dismiss-by-type` carry it, and so do `PATCH /api/v2/me/marks` (its named items and its filter form) and `PATCH /api/v2/me/marks/{kind}/{id}` where the request dismisses or restores a thread.
-  So does a write that dismisses its writer's own ask thread: an answer, an approval review that answers an approval request, or a decline.
-  One of those own closes that dismissed none names `0`: its thread was not in the Inbox, the writer had already dismissed it (as an answer sent from the Dismissed view has), or somebody else wrote in the thread later than both the write's own time and the writer's read mark, which keeps the thread in the Inbox.
+  So does a write that dismisses its writer's own thread: an answer to an ask, an approval review that answers an approval request, and a decline of an ask; no comment or message write does, since a person's own reply dismisses nothing.
+  One of those own writes that dismissed none names `0`: its thread was not in the Inbox, the writer had already dismissed it (as an answer sent from the Dismissed view has), or somebody else wrote in the thread later than both the write's own time and the writer's read mark, which keeps the thread in the Inbox.
   An own write that waited for a restore of its thread to commit, and then dismissed the thread that restore put back, names `1`.
-  A person's own comment reply, issue message reply or reply under an Agent row dismisses nothing and names no field.
   A dismissal or a marks request that dismissed none names `0`, and so does a restore, which dismisses none whatever it put back; a marks request that only moves read marks or snoozes names none.
   A dismissal or a marks request that only moved the mark of a thread already dismissed, for example by another dismissal of it that committed first, names `0`, though its answer counts that thread as changed.
   A keyed replay names none: it runs no handler.
@@ -7420,7 +7271,7 @@ The reasons, which `asof.AbsentFields` gives for each member:
   So these four are left out at a cut where the wording of the ask's newest event at the cut is not the wording just after it by the record: the previous wording of its next edit, the wording of its next other event, or the row's (`asof.AsksWordingUnknownStatement`).
   So is each member that an answer draws from that wording: the question's tree, which an answer carries for a request that sends `Dispatch-Trees: 1` (the trees of the options go out with the options), the question of the ask that an agent's answer is on, and the snippet of an ask hit of a search, with its tree.
   An event log's ask events keep their wording, which is each event's own record.
-  The compact `GET /api/v1/asks/open` leaves out no wording: the restore writes only an ask decided before the edit that it undoes, so the record gives the wording of each ask open at the cut.
+  `GET /api/v1/asks/open` leaves out no wording: the restore writes only an ask decided before the edit that it undoes, so the record gives the wording of each ask open at the cut.
 
 - A check's version and digest, and whether a check's words moved after a result, come from the block index, which can be written after the version is saved: a write leaves it to the block-index reconciliation for a version of more than 2,000 blocks or whose tree does not render as its markdown, and the reconciliation re-indexes a version in place.
   No record gives the time of that write, so an answer at any cut leaves out each check's `version` and `sha256` and each result's `check_words_moved`, whatever the block index holds.
@@ -7544,70 +7395,6 @@ A query of excluded words alone at the copy's newest event, which matches nearly
 On the synthetic corpus, on 16 vCPUs, vacuumed and analyzed as production's tables are, with each statement at a cut in a read-only transaction of its own, a search with meaning at a cut took at most 3.4 s on its first run after a restart of PostgreSQL and at most 2.9 s warm, against at most 8.3 s and 8.0 s at the present.
 On its first run right after the build it took at most 2.9 s, and the present search at most 7.5 s.
 Random vectors spread the HNSW graph unlike production's embeddings, so that is no measure of production's meaning arms, and the copy of the events holds no document text, so the document leg was timed on empty text.
-
-## Inbox reads
-
-`GET /api/v1/me/inbox` is the one read of everything tied to the caller's own person, which the Inbox, its count and `dispatch inbox` read.
-It answers every node with a current relation to their person node, or to a session the server proved theirs, at either end, once, as `{node, relations, moment}`.
-Each relation carries `{kind, direction, at}`, with direction `inbound` or `outbound`.
-The kinds come from the store, so a relation kind a later write appends is an entry the day it is appended.
-A node the caller may not see is in no entry and no count.
-The handler runs one SQL statement, including the page's bodies and display trees.
-
-`kind`, a repeatable comma list of relation kinds, narrows to the entries of those kinds.
-`state` (`unread`, `inbox` or `dismissed`) narrows to the rows the Inbox draws in that state, the threads `GET /api/v1/me/replies` answers in it and, under `inbox`, the open asks that wait on the caller.
-With no `state`, the entries are the walk of the tuples.
-An entry whose node is a row the page draws carries exactly one of `ask` (the ask row with its thread), `thread` (a Reply row) or `agent` (an Agent row with its `conversation`).
-Both `ask` and `thread` entries of an issue carry `approval_gate` in every state.
-`project` narrows every entry by its node's own project.
-`issue` or `artifact` keeps the page's rows of that owner and drops every other entry.
-
-An absent `limit` is every entry, but under `state=dismissed` one page of 200; a named one is 1–200 from `offset`.
-`cursor`, the `next_cursor` of the page before, resumes after the last entry it answered.
-An invalid `state`, a `limit` outside 1–200, an `offset` outside 0–9223372036854775807, a `cursor` this route did not return, both `issue` and `artifact`, an `artifact` that is not a document id, or any undeclared key returns `400 INVALID_QUERY`.
-Identity keys such as `login`, `person`, `assignee`, and `session` are undeclared.
-Only `state=dismissed` also rejects an `offset` above 9223372036854775806 minus the limit.
-This keeps `offset + limit + 1` within a signed 64-bit integer.
-The read is at the event horizon notifications read at.
-It answers `{person, as_of, horizon, total, limit, offset, next_cursor, entries}`, with `total` counting every entry, but under `state=dismissed` the page it answers.
-
-`GET /api/v1/asks/open` lists open asks on open issues and project documents, by priority and then oldest first, with counts.
-`author_session` keeps one session's own asks, `project` every open ask on one project's issues and documents, and neither every open ask of every project.
-Naming both is `400 AUTHOR_SESSION_OR_PROJECT_CONFLICT`; either sent blank is `400 INVALID_QUERY` naming it.
-`waiting_on` narrows to the asks waiting on one signed-in person, by `waiting_on_person`: the person the ask was handed to, else its issue's assignee, else its project's default assignee.
-A blank value, repeated key or login nobody has signed in as is `400 INVALID_QUERY`.
-`since` is one RFC3339 time, else `400 INVALID_SINCE`.
-It sets `opened_since` to whether an ask of the scope, in any state, opened at or after it.
-`as_of` is the moment the read answers in, so a caller that sends it back as its next `since` is told of every ask opened after it.
-No row is an ask the caller may not see.
-Compact rows keep `id`, `ref`, `question`, `kind`, `urgency`, `created_at`, `age_seconds`, `priority`, `resolved_priority`, `priority_from`, `owner`, `human_replied`, `last_reply`, `waiting_on` and `waiting_on_person`.
-They carry no `question_tree`, even under the display-trees header, and read no thread, reach, backlinks or other full-card details.
-`thread=1` opts into the full card row: the ask, its issue or project document, its issue's approval gate, priority, newest reply, the caller's snooze and the thread, with `ref`, `age_seconds`, `owner` and `human_replied` beside it.
-Any other nonempty `thread` value is `400 INVALID_ASK_THREAD`.
-Both forms answer `{session_id, as_of, opened_since, count, waiting_on_human, waiting_on_agent, asks}`.
-The contracts keep `OpenAsk` and `OpenAsksResponse` compact and name the full forms `OpenAskThreadRow` and `OpenAsksThreadResponse`.
-A process of the release before refuses the scopeless form with `400 AUTHOR_SESSION_OR_PROJECT_REQUIRED` and ignores `thread=1` on a scoped request.
-The page recognizes nonempty compact rows without `thread` and reads full rows from the earlier Inbox route at that project scope (Two builds at once, above).
-At a past-time cut, the full-card read's omitted members are declared in `asof.AbsentFields`; the compact read can omit only `waiting_on_person`.
-
-`GET /api/v1/agents/{session_id}/conversation` reads one session's conversations, newest activity first, for the person the credential acts for.
-It lists each root targeted at the session or named by a delivery attempt to it, whatever that attempt's state, as `{message, replies}`, with every reply and each message's delivery attempts.
-It lists the 50 conversations that moved last and, past them, every conversation holding a reply of the session's that the caller has not read, each such root carrying `unread: true`.
-It reads `session` as every person route does: a credential that proved another session is refused `403 ACTOR_SESSION_MISMATCH`.
-
-`GET /api/v1/inbox`, `GET /api/v1/me/replies` and `GET /api/v1/agents/{session_id}/messages` keep the release-before responses for one release.
-Their in-repository callers use the new reads, except the rolling-release fallbacks described under Two builds at once.
-The legacy replies response still carries `as_of` from its snapshot, and its issue threads carry `approval_gate` only in Inbox and Dismissed states.
-The person page carries `first_line` and `first_line_tree`, with the same values under the release-before names `title` and `title_tree` for one release.
-A block of an ask, comment or message is written live or gone only by its item's index (`refs.IndexItem`); every node-state write on it remains `409 NODE_STATE_NOT_WRITABLE`.
-Route declarations in `internal/dispatch/api` and the generated HTTP API references describe the full contracts.
-
-With `DISPATCH_TEST_HOOKS=1`, `PUT /api/v1/writes/_test/fail-between/{writer}` arms one failure on the process reached, between that writer's store and projection writes.
-The failed transaction rolls both back, including its event.
-The process logs each injected failure once with `failure injected between the store write and the projection write` in the line.
-The writers are `comment`, `message`, `direct-reply`, `ask-answer`, `inbox-dismiss`, `inbox-read`, `thread-read`, `agent-state`, `ask-snooze`, `user-threads` and `agent-dismissal-clear`; any other name is `400 WRITER_INPUT`.
-One call arms one failure.
-The projection census proof drives it; no deployment mounts it.
 
 ## Dispatch topics
 
