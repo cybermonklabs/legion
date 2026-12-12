@@ -882,8 +882,8 @@ test.skipIf(skip)(
     // A Legion pane, both entries loaded: the host offers the model the `legion` tool.
     expect(toolNames(turns[0] as Request)).toContain("legion");
     // The tool text the model is offered names the report's `verdict` and its two values. The
-    // tester, the role the daemon takes it from, is not held: the text names the tester in other
-    // sentences too, so a check of it could not fail.
+    // roles the daemon takes it from, the tester and a role of the deployment, are not held: the
+    // text names them in other sentences too, so a check of them could not fail.
     const offered = legionToolDescription(turns[0] as Request);
     expect(namesMissing(offered, ["`verdict`", "pass|fail"])).toEqual([]);
     expect(userText(turns[0] as Request)).not.toContain("handoff_complete");
@@ -1472,14 +1472,13 @@ const UPDATE_ASK = [
   "",
   "If every role answers, the round can end before that moment. The round then ends when no role is in a turn. If a role does not answer, the round still ends at 2026-11-19T20:30:00Z. A turn in progress does not delay that moment.",
   "",
-  "This message can arrive while you are in a turn. Do these four steps now:",
+  "This message can arrive while you are in a turn. Do these three steps now:",
   "",
   "1. Push every commit that you want to keep to this issue's branch.",
-  "2. If you need a scratch file as evidence, put it on Dispatch.",
-  `3. Call the \`legion\` tool with op: "ready_for_update" and round: "${UPDATE_ROUND}".`,
-  "4. End your turn.",
+  `2. Call the \`legion\` tool with op: "ready_for_update" and round: "${UPDATE_ROUND}".`,
+  "3. End your turn.",
   "",
-  'If your `legion` tool has no "ready_for_update" operation, do step 1 and step 2 now. Then end your turn. The round ends at 2026-11-19T20:30:00Z whatever you do.',
+  'If your `legion` tool has no "ready_for_update" operation, do step 1 now. Then end your turn. The round ends at 2026-11-19T20:30:00Z whatever you do.',
   "",
   "These things go with the pod when the round ends:",
   "",

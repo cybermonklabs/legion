@@ -85,14 +85,21 @@ const testScale = 0.01
 // message delivered in the window, and 0.0015 passes.
 const pairScale = 0.0025
 
-// oldSchemaScale is the scale the five tests of an older schema seed at
-// (TestSeedBuildsTermStatisticsOnMainsSchema, TestSeedCommentsOnTheSchemaBeforeAnswers,
-// TestSeedOnTheSchemaBeforeTheSearchTable, TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable,
-// TestSeedOnTheSchemaBeforeTheExcerptOwedTable). At this scale every table, graph arm, size band
-// and anchor shape of the first two tests' censuses at 0.01 still holds rows, which each of them
-// asserts (assertSeedKeepsItsShapes), the third's seed writes the issues it counts, and the
-// fourth's and the fifth's the issues and the recorded mentions they count.
+// oldSchemaScale is the scale a test of an older schema seeds at: a test that makes that schema
+// from the head's (as dropBeforeSearchTable does) and seeds it once, then counts what the seed
+// wrote there. It is small enough to keep each such test short, and large enough that every table,
+// graph arm, size band and anchor shape of the census at 0.01 still holds rows where a test asserts
+// them (assertSeedKeepsItsShapes), and that the seed writes the issues and the recorded mentions a
+// test counts.
 const oldSchemaScale = 0.001
+
+// dropBeforeSearchTable makes the schema before migrations 20261201082431 and 20261201082432 from
+// the head's: their trigger functions, whose triggers go with them, and their three tables. A test
+// process has no checkout of that release to migrate from.
+const dropBeforeSearchTable = `
+	drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
+	              document_search_items_queue cascade;
+	drop table search_items_queue, search_items, search_items_fill`
 
 // TestSeedAtASmallScale seeds two fresh databases and holds the pair, and then one of them, to
 // everything the seed promises. Both runs are in one test so that the pair is seeded once: a test
@@ -353,7 +360,9 @@ func TestSeedPopulatesIssueSessionsThroughTheTrigger(t *testing.T) {
 // writeFixtureEvents writes on database, named by what in its failures, the fixture
 // TestSeedPopulatesIssueSessionsThroughTheTrigger runs the seed's event writer on: one project and
 // one issue, whose rows it inserts as newSeedLockFixture does, and a run whose plan holds them and
-// two sessions (planSessions), sized at six events, over which it calls writeEvents.
+// two sessions (planSessions), sized at six events, over which it calls writeEvents. The run's
+// Legion plan is laid out at the same sizes, as seedRun.do lays it out, and so holds no worked
+// issue and no filing: writeEvents reads it for each event's actor and type.
 func writeFixtureEvents(t *testing.T, what string, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -373,12 +382,10 @@ func writeFixtureEvents(t *testing.T, what string, database *store.Store) {
 	plan := &seedPlan{
 		sizes:    fixture,
 		projects: []projectPlan{{Key: project}},
-		// The issue's row stands in triage, the column's default, and so does its plan, so
-		// planStatusMoves draws no move into another status.
-		issues: []issuePlan{{Key: issue, Project: 0, Status: model.IssueStatusTriage}},
+		issues:   []issuePlan{{Key: issue, Project: 0, Status: model.IssueStatusTriage}},
 	}
 	plan.planSessions()
-	run := &seedRun{database: database, sizes: fixture, out: io.Discard, plan: plan}
+	run := &seedRun{database: database, sizes: fixture, out: io.Discard, plan: plan, legion: newLegionPlan(fixture)}
 	if err := run.writeEvents(ctx); err != nil {
 		t.Fatalf("write the fixture's events on %s: %v", what, err)
 	}
@@ -457,9 +464,8 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 // seeds with --no-migrate (Seed). The run reads the catalogue for the search table's queue before
 // it writes anything (seedRun.searchItems), finds none, so the step that drains that queue finds
 // nothing owed, and the seed runs to its end. As TestSeedBuildsTermStatisticsOnMainsSchema does,
-// the test drops what those migrations made from a database migrated to the head, since a test
-// process has no checkout of that release to migrate from: their trigger functions, whose
-// triggers go with them, and their three tables.
+// the test drops what those migrations made from a database migrated to the head
+// (dropBeforeSearchTable).
 //
 // Negative control: with settleOwedWork draining and counting the queue whatever the schema
 // holds, the seed fails on the search_items_queue the database does not hold.
@@ -467,10 +473,7 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `
-		drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
-		              document_search_items_queue cascade;
-		drop table search_items_queue, search_items, search_items_fill`); err != nil {
+	if _, err := database.Pool.Exec(ctx, dropBeforeSearchTable); err != nil {
 		t.Fatalf("drop what 20261201082431 and 20261201082432 made: %v", err)
 	}
 	seedAtOnce(t, oldSchemaScale, database)
@@ -480,6 +483,60 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	}
 	if issues == 0 {
 		t.Fatal("the seed wrote no issue on the schema before the search table")
+	}
+}
+
+// TestSeedWithoutMigratingBuildsNoSearchIndex holds Seed with Migrate false, as --no-migrate runs
+// it, to building none of the search indexes a server's boot builds (store.BuildSearchIndexes):
+// the measurement protocol seeds that way a database another commit migrated, whose schema may
+// carry no search_items, or carry it with none of this release's indexes. Each row is such a
+// database, made from one migrated to the head as TestSeedOnTheSchemaBeforeTheSearchTable makes
+// its own: with no search table, Seed seeds it to its end; with the search table and its indexes
+// dropped, Seed seeds it and leaves no search index on it, so the baseline holds only what its own
+// commit built.
+//
+// Negative control: with the build run whatever Migrate says, the first row fails reading
+// search_items' indexes on a database that has no such table (SQLSTATE 42P01), and the second
+// finds every search index the seed built.
+func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
+	t.Parallel()
+	names := make([]string, 0, len(store.SearchIndexes()))
+	for _, index := range store.SearchIndexes() {
+		names = append(names, index.Name)
+	}
+	for _, row := range []struct {
+		name string
+		// drop makes the row's schema from the head's.
+		drop string
+	}{
+		{"the schema before the search table", dropBeforeSearchTable},
+		{"the search table with none of its indexes", "drop index " + strings.Join(names, ", ")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			if _, err := database.Pool.Exec(ctx, row.drop); err != nil {
+				t.Fatalf("make the schema: %v", err)
+			}
+			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: oldSchemaScale, Out: io.Discard}); err != nil {
+				t.Fatalf("Seed without migrating: %v", err)
+			}
+			var issues int
+			var built []string
+			if err := database.Pool.QueryRow(ctx, `
+				select (select count(*) from issues),
+				       coalesce((select array_agg(indexname order by indexname) from pg_indexes where indexname = any($1)), '{}')
+			`, names).Scan(&issues, &built); err != nil {
+				t.Fatalf("count the seeded issues and the search indexes: %v", err)
+			}
+			if issues == 0 {
+				t.Error("Seed wrote no issue")
+			}
+			if len(built) != 0 {
+				t.Errorf("Seed without migrating left the search indexes %q; want none", built)
+			}
+		})
 	}
 }
 
@@ -580,7 +637,8 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 
 func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
 	t.Parallel()
-	plan := newPlan(newSizes(testScale))
+	s := newSizes(testScale)
+	plan := newPlan(s, newLegionPlan(s))
 	var issueBlocks, projectBlocks int
 	for index, ask := range plan.asks {
 		if ask.BlockDoc < 0 {
@@ -626,10 +684,9 @@ func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
 
 // TestSeedRefusesAFilledDatabaseWithoutMigratingIt holds the seed to refusing a database that
 // already holds rows before it has written anything to it, its migrations included. A
-// --database-url that names a database in use by mistake is the case the order decides: the
-// ten migrations this release adds (20261101182419 to 20261101182522) have been run by no
-// release, and applying them to somebody else's database is not something the refusal that
-// follows takes back.
+// --database-url that names a database in use by mistake is the case the order decides: applying
+// this release's migrations to somebody else's database is not something the refusal that follows
+// takes back.
 //
 // Each case reads schema_migrations before and after, whole and in order. A database with no
 // Dispatch schema carries no such table, so "it did not change" is "it is still not there": a
@@ -908,6 +965,23 @@ var checksums = []struct {
 	{"search_term_totals", `project_key, items`},
 	{"search_items", `kind, id, project_key, issue_key, author::text, written_at, node_kind, node_id, name,
 		md5(text), md5(search::text)`},
+	// The Legion history (write_legion.go), and the two tables the events' triggers fill from
+	// the sessions it gives the log. A tuple's seq and an observation's id are in their samples
+	// for the reason the priority tuples' seq is.
+	{"legion_settings", `project, state_url, created_by::text, updated_at`},
+	{"legion_observations", `id, project, issue_key, field, value::text, observed_at`},
+	{"legion_current", `project, issue_key, field, value::text, observed_at`},
+	{"workflow_nodes", `kind, id, supertag, visibility, state, attributes::text, made_at, made_by::text, source_event`},
+	{"workflow_tuples", `seq, from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, asserted`},
+	{"issue_facts", `project_key, issue_key, opened_at, closed_at, hours_by_phase::text, work_hours, review_rounds,
+		root_key, tree_depth, slot_hours, waiting_reason, work_first_at, work_last_at, updated_at,
+		backlog_or_icebox_hours, queued_hours, started_at, merged_at, bars::text, idle_by_role::text,
+		slot_wait_hours, sent_back, implementing_after_first_review, testing_after_first_review, children,
+		repo, as_of, growth::text, written_build, plan_tuples, run_tuples`},
+	{"issue_facts_computed", `project_key, computed_at, computed_rows, computed_build`},
+	{"issue_filings", `issue_key, project_key, filed_at, filer_role, filer_issue, filer_phase, class, root_key, written_build`},
+	{"session_titles", `session_id, title, titled_at`},
+	{"issue_sessions", `issue_key, session_id, first_at`},
 }
 
 func assertSameChecksums(t *testing.T, first, second *store.Store) {

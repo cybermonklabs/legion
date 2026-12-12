@@ -108,7 +108,7 @@ func (h *harness) unsentAsk(round string) Delivery {
 func (h *harness) olderDaemonsAsk(round string, sent bool, set ...func(*Delivery)) Delivery {
 	h.t.Helper()
 	h.markAsked(round)
-	ask := Delivery{ID: updateTaskID(round), Task: UpdateTask(claim.RoleImplementer, round, testReasons, epoch.Add(time.Hour)),
+	ask := Delivery{ID: updateTaskID(round), Task: UpdateTask(round, testReasons, epoch.Add(time.Hour)),
 		QueuedAt: h.clock.Now()}
 	if sent {
 		if err := h.conn.Prompt(h.ctx, ask.ID, ask.Task); err != nil {
@@ -881,8 +881,9 @@ func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
 // and that no answer delays it, and names what goes with the pod then, each subagent, each
 // background job and each named service that still runs included. It names the five steps in
 // their order (dispatch://INFRA-4203 R2): push every commit to keep, let each subagent and each
-// background job finish or stop it and push what it made, put a scratch file needed as evidence
-// on Dispatch, answer, and end the turn. It says the four things beside the steps: the round does
+// background job finish or stop it and push what it made, put code and scripts on the issue's
+// branch and logs and evidence files in the storage the deployment names, linked from Dispatch,
+// answer, and end the turn. It says the four things beside the steps: the round does
 // not end early while a role reports background work, a service started with a name is in no
 // report and goes with the pod, a pod the daemon replaces goes whatever runs in it, and work that
 // finishes after the answer is pushed and answered again with the same round. It says that only
@@ -897,7 +898,7 @@ func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
 // turn, or that only the background jobs of the turn in progress go with the pod.
 func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))
-	text := UpdateTask(claim.RoleImplementer, testRound, `image "sha256:1"`, endsAt)
+	text := UpdateTask(testRound, `image "sha256:1"`, endsAt)
 	for _, want := range []string{
 		"The round is " + testRound + ".",
 		`The reasons are: image "sha256:1".`,
@@ -939,7 +940,7 @@ func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 		"Do these five steps, in this order:\n",
 		"\n1. Push every commit that you want to keep to this issue's branch.\n",
 		"\n2. Let each subagent and each background job that you started finish. Stop one that cannot finish before 2026-11-13T12:30:00Z. Then commit and push what it made.\n",
-		"\n3. If you need a scratch file as evidence, put it on Dispatch.\n",
+		"\n3. Put code and scripts on this issue's branch. Put logs and evidence files in the storage that the deployment names, and link them from Dispatch.\n",
 		"\n4. Call the `legion` tool with op: \"ready_for_update\" and round: \"" + testRound + "\".\n",
 		"\n5. End your turn.\n",
 	} {
@@ -973,7 +974,7 @@ func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 // mounts keeps the work on the disk. GPT-6.1 Sol's non-blocking point on #5285 at 0259f8af.
 func TestUpdateTaskOfARoundThatBreaksThePodPromisesNoKeep(t *testing.T) {
 	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.UTC)
-	text := UpdateTask(claim.RoleImplementer, testRound, runtime.BreakingDrift+"account default, now legion-worker", endsAt)
+	text := UpdateTask(testRound, runtime.BreakingDrift+"account default, now legion-worker", endsAt)
 	for _, want := range []string{
 		"The round is " + testRound + ".",
 		"This round is over a change that stops each role from working in this pod. So when the round ends, the daemon replaces the pod whatever the workspace holds.",

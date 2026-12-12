@@ -53,6 +53,7 @@ go_test(
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/githubtest",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/githubrate",
         "@in_gopkg_yaml_v3//:yaml_v3",

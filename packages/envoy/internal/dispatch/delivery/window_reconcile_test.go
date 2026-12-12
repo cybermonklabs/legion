@@ -95,33 +95,27 @@ func recordGreenSettlement(t *testing.T, ctx context.Context, pool *store.Pool, 
 // beforeQuery, when set, is called as the fake begins to answer each GraphQL query, outside its
 // lock: the place a row's query takes its time on the reconcile's clock (windowPace.query).
 type windowTestGitHub struct {
-	mu                sync.Mutex
-	requests          atomic.Int64
-	rulesETag         string
-	restRetry         bool             // answer 502 once per pull request, then serve its payload
-	pulls             []map[string]any // The repository's open pull requests, in list order.
-	direct            map[int]map[string]any
-	rest              map[int]map[string]any
-	readers           map[string]bool
-	nextReviews       map[int][]any
-	nextHistory       map[int][]any
-	historyPages      int
-	endlessHistory    bool
-	dismissals        map[int][]any
-	dismissalsRefused bool
-	timelineReads     int // reads of a pull request's dismissal events
-	spelling          string
-	failListOf        string // A repository whose open pull request list GitHub refuses as a whole.
-	stackRefused      bool   // The list refuses its first node's stack fields.
-	directRefused     bool   // GitHub refuses every direct read as a whole
-	beforeQuery       func()
-	beforeQueue       func()
-	beforeDirect      func() // called before the fake answers a direct read, outside its lock
-	beforeREST        func() // called before the fake answers a head read, outside its lock
-	queue             []any  // the merge queue's entries; none when nil
-	directReads       int
-	queueReads        int  // reads of the merge queue
-	queueRefused      bool // GitHub refuses every read of the merge queue
+	mu            sync.Mutex
+	requests      atomic.Int64
+	rulesETag     string
+	restRetry     bool             // answer 502 once per pull request, then serve its payload
+	pulls         []map[string]any // The repository's open pull requests, in list order.
+	direct        map[int]map[string]any
+	rest          map[int]map[string]any
+	readers       map[string]bool
+	nextReviews   map[int][]any
+	spelling      string
+	failListOf    string // A repository whose open pull request list GitHub refuses as a whole.
+	stackRefused  bool   // The list refuses its first node's stack fields.
+	directRefused bool   // GitHub refuses every direct read as a whole
+	beforeQuery   func()
+	beforeQueue   func()
+	beforeDirect  func() // called before the fake answers a direct read, outside its lock
+	beforeREST    func() // called before the fake answers a head read, outside its lock
+	queue         []any  // the merge queue's entries; none when nil
+	directReads   int
+	queueReads    int  // reads of the merge queue
+	queueRefused  bool // GitHub refuses every read of the merge queue
 	// queueRateLimited answers every read of the merge queue with GitHub's spent GraphQL budget.
 	queueRateLimited bool
 	// restRateLimited answers every REST read of a pull request with GitHub's spent REST budget.
@@ -267,41 +261,6 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
 				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}
-		case strings.Contains(body.Query, "timelineItems("):
-			state.timelineReads++
-			if state.dismissalsRefused {
-				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": "dismissals refused"}}})
-				return
-			}
-			number, _ := body.Variables["number"].(float64)
-			nodes := []any{}
-			for _, item := range state.dismissals[int(number)] {
-				event := maps.Clone(item.(map[string]any))
-				if !strings.Contains(body.Query, "previousReviewState") {
-					delete(event, "previousReviewState")
-				}
-				if !strings.Contains(body.Query, "review{databaseId}") {
-					delete(event, "review")
-				}
-				nodes = append(nodes, event)
-			}
-			data["repository"] = map[string]any{"pullRequest": map[string]any{"timelineItems": map[string]any{
-				"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}}}
-		case strings.Contains(body.Query, "pullRequest(number:$number)") && strings.Contains(body.Query, "reviews(first:"):
-			state.historyPages++
-			number, _ := body.Variables["number"].(float64)
-			nodes, explicit := state.nextHistory[int(number)]
-			if !explicit {
-				nodes = state.nextReviews[int(number)]
-			}
-			page := map[string]any{"hasNextPage": state.endlessHistory, "endCursor": fmt.Sprintf("history-%d", state.historyPages)}
-			cursor, _ := body.Variables["cursor"].(string)
-			pull := map[string]any{"reviews": map[string]any{"pageInfo": page, "nodes": nodes}}
-			if strings.HasPrefix(cursor, "review-") {
-				pull = state.direct[int(number)]
-			}
-			pull = windowWritersPull(body.Query, pull, state.readers, cursor)
-			data["repository"] = map[string]any{"pullRequest": pull}
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefused:
 			state.reviewPages++
 			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}}})
@@ -328,7 +287,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			end := min(start+100, len(state.pulls))
 			nodes := make([]any, end-start)
 			for i, pull := range state.pulls[start:end] {
-				nodes[i] = windowWritersPull(body.Query, pull, state.readers, "")
+				nodes[i] = windowWritersPull(body.Query, pull, state.readers)
 			}
 			if state.stackRefused && len(nodes) > 0 {
 				refused := maps.Clone(nodes[0].(map[string]any))
@@ -348,7 +307,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			for i, n := range windowAliasNumbers(body.Variables) {
 				alias := fmt.Sprintf("p%d", i)
 				if pull, found := state.direct[n]; found {
-					repository[alias] = windowWritersPull(body.Query, pull, state.readers, "")
+					repository[alias] = windowWritersPull(body.Query, pull, state.readers)
 					continue
 				}
 				repository[alias] = nil
@@ -1479,15 +1438,14 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		case strings.Contains(body.Query, "mergeQueue"):
 			_, _ = w.Write(queue)
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
-			// The captures predate historical review selection. Treat their single
-			// opinions as this fixture's full history and project the requested authority.
+			// Project only the fields the query requests from the captured answer.
 			data := maps.Clone(lastPage["data"].(map[string]any))
 			repository := maps.Clone(data["repository"].(map[string]any))
 			list := maps.Clone(repository["pullRequests"].(map[string]any))
 			source := list["nodes"].([]any)
 			nodes := make([]any, len(source))
 			for i, node := range source {
-				nodes[i] = windowWritersPull(body.Query, node.(map[string]any), nil, "")
+				nodes[i] = windowWritersPull(body.Query, node.(map[string]any), nil)
 			}
 			list["nodes"], repository["pullRequests"], data["repository"] = nodes, list, repository
 			mustEncode(t, w, map[string]any{"data": data})

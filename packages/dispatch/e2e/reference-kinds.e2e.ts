@@ -41,7 +41,7 @@ import {
   SESSION_TITLE,
   seedReferenceWorld,
 } from "./reference-surfaces";
-import { searchPath } from "./search";
+import { searchable, searchPath } from "./search";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -142,10 +142,14 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
 }) => {
   test.setTimeout(180_000);
   const world = await seedReferenceWorld();
-  await createProjectDocument("CORE", {
-    content: "# Glossary\n\nThe cache glossary.\n",
-    name: "glossary.md",
-  });
+  const glossary = (
+    await createProjectDocument("CORE", {
+      content: "# Glossary\n\nThe cache glossary.\n",
+      name: "glossary.md",
+    })
+  ).artifact;
+  // `[[glossary` finds the document by its words, so it is searchable before the row types them.
+  await searchable("glossary", "document", glossary.id);
   await uploadAgentPicture(SESSION_ID);
   const target = world.target.key;
   const agentDocument = `dispatch://agent/${SESSION_ID}/artifact/${AGENT_SLUG}`;
@@ -566,6 +570,10 @@ test("`[[` lists a block from its holder's ArrowRight and from a whole search th
   ).artifact;
   const paragraph = await blockId(failover.id, "The failover runbook step.");
   const documentAddress = `dispatch://CORE/artifact/${failover.slug}`;
+  // `[[failover` and `[[ledger` find the two documents by their words, so each is searchable
+  // before the row types them.
+  await searchable("failover", "document", failover.id);
+  await searchable("ledger", "document", ledger.id);
   const named = Promise.withResolvers<void>();
   const alice = await asUser(browser, "alice");
 
