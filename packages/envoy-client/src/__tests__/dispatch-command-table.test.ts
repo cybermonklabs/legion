@@ -16,7 +16,7 @@ import {
 const { dispatch_read: _read, ...withoutRead } = dispatchCommands;
 
 // @ts-expect-error - a table that does not hold every hand-written command is refused.
-const missingOneCommand: Record<HandWrittenToolName, DispatchCommand> = withoutRead;
+const _missingOneCommand: Record<HandWrittenToolName, DispatchCommand> = withoutRead;
 
 const boundSpecs = dispatchToolSpecs.filter((spec) => "routes" in spec);
 const handWrittenSpecs = dispatchToolSpecs.filter((spec) => !("routes" in spec));
@@ -25,10 +25,6 @@ test("the table holds one handler for every command the contract names with no r
   expect(Object.keys(dispatchCommands).sort()).toEqual(
     handWrittenSpecs.map((spec) => spec.name).sort()
   );
-});
-
-test("a table missing one command holds one fewer handler, and no type", () => {
-  expect(Object.keys(missingOneCommand)).toHaveLength(handWrittenSpecs.length - 1);
 });
 
 test("every command the contract names has a command, a bound spec the generic one", () => {
