@@ -1,25 +1,19 @@
 package testwait
 
 import (
-	"fmt"
 	"testing"
 	"time"
+
+	shared "github.com/sjawhar/envoy/testwait"
 )
 
-// This file holds the waits and constants main had before the one wait of testwait.go, with
-// main's behaviour, for the tests of the Envoy module that have not moved to that wait yet, and
-// one wait main did not have: HoldsOnChange, Holds for a condition whose source signals its own
-// changes, which the Legion intake rig's waits use. Their callers are tests of other packages and
-// internal/testnats, whose waits on a server's own fact keep main's end through Holds at Poll's
-// pace: 30 s before the test binary's deadline, or halfway to it when less than a minute is left
-// (testnats' testDeadline), which is then later than the moment every wait of testwait.go but
-// Eventually gives up. This package's own tests hold UntilPolling to its pace
-// (TestUntilPollingAsksAtItsPace), sleep a Poll (TestSpentDeadlineChild), and hold HoldsOnChange
-// to its rules: TestHoldsOnChangeAsksAgainAtAChangeBeforeItsNextPoll,
-// TestHoldsOnChangeAsksAtItsPollAboutAChangeItsSourceDoesNotSignal and
-// TestHoldsOnChangeEndsAtItsBoundAfterItsSignalsAndAsksOnceMore.
-// The change that moves a package's tests onto the one wait moves its callers off these, and each
-// goes with its last caller.
+// This file holds waits and constants for tests of other Envoy packages not yet moved to the
+// waits of testwait.go, and for internal/testnats, and HoldsOnChange, Holds for a condition whose
+// source signals its own changes, which the Legion intake rig's waits use. Its waits on a server's
+// own fact use Holds at Poll's pace and end 30 s before the test binary's deadline, or halfway to
+// it when less than a minute is left (testnats' testDeadline). That is later than the moment every
+// wait of testwait.go but Eventually gives up.
+// Callers not yet moved still use these; each goes with its last caller.
 
 // Poll is how often a condition is asked.
 // Callers not yet moved, internal/testnats's waits on a server's own fact among them, still use
@@ -50,13 +44,14 @@ func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read fun
 	t.Helper()
 	var value T
 	end, bounded := GiveUpAt(t)
+	began := beganAt(bounded)
 	for {
 		var holds bool
 		if value, holds = read(); holds {
 			return value
 		}
 		if bounded && !currentClock().Now().Before(end) {
-			gaveUp(t, what, func() string { return fmt.Sprintf("%+v", value) })
+			gaveUp(t, what, began, end, func() string { return shared.Describe(value) })
 			return value
 		}
 		time.Sleep(poll)
@@ -65,14 +60,17 @@ func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read fun
 
 // Bounded is bound, or what is left of the test binary's own deadline less spare when that is
 // sooner, so a -timeout smaller than bound still reports the wait rather than the binary's panic.
-// spare is the caller's, not this package's margin.
+// spare is the caller's, not this package's margin. The bound it gives is watched (shared.Watch).
 // Callers not yet moved still use this; it goes with its last caller.
 func Bounded(t *testing.T, bound, spare time.Duration) time.Duration {
 	if testDeadline, ok := t.Deadline(); ok {
 		if left := time.Until(testDeadline) - spare; left < bound {
-			bound = left
+			shared.Watch(t, shared.Bound{Function: "Bounded", End: testDeadline.Add(-spare), EndDescription: shared.DeadlineLess(spare), Caller: packagePrefix})
+			return left
 		}
 	}
+	now := time.Now()
+	shared.Watch(t, shared.Bound{Function: "Bounded", Began: now, End: now.Add(bound), Span: true, EndDescription: "the wait's own span of " + bound.String(), Caller: packagePrefix})
 	return bound
 }
 
