@@ -1292,7 +1292,9 @@ func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact
 		}
 		gates, err = e.store.GatesByPendingAsk(ctx, tx, fact.Ask)
 	case intake.DispatchIssue:
-		if ancestorLeft(fact.Key, "", fact.Status, fact.HandedOver) == "" {
+		// The same predicate gives such an update the exclusive barrier (intake.ScopeOf), since the
+		// read below crosses trees.
+		if !fact.ShowsLeave() {
 			return nil
 		}
 		gates, err = e.store.GatesRestingOn(ctx, tx, fact.Key)
