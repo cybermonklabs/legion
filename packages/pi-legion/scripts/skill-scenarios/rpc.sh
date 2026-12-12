@@ -16,6 +16,10 @@
 # (`--session-id`) in place of one it makes: an owner-cases run's replay's session, whose reads of
 # itself the replay's Dispatch answers.
 # A controller sets rpc_reports_activity=0 in its run; other claims report activity.
+# rpc_part_done, empty unless the caller sets it, is a command, as a bash array, that exits 0 once
+# the planning part of a notice-started turn is done, 1 while it is not: an owner-cases owner's
+# check that each planned issue made its act (owner-cases.sh owner_cases_session, `owner-cases.ts
+# acts-made`). launch_rpc ends that turn there (rpc_part).
 
 # launch_rpc's clock: seconds between two looks at a run's end, and the bound on the claim's
 # claims/ready.
@@ -26,6 +30,7 @@ rpc_ready_bound=300
 rpc_cwd=''
 rpc_session=''
 rpc_reports_activity=1
+rpc_part_done=()
 
 # rpc_now prints the time now as `<UTC instant, microseconds> <epoch milliseconds>`.
 rpc_now() {
@@ -168,6 +173,41 @@ rpc_wait() {
   done
 }
 
+# rpc_abort sends Oh My Pi's RPC abort, which ends the turn that runs, as rpc_prompt sends a
+# prompt: through the session's stdin, recorded in rpc-sent.jsonl.
+rpc_abort() {
+  rpc_send "$(jq -cn --arg id "abort-${EPOCHREALTIME/./}" '{type: "abort", id: $id}')"
+}
+
+# rpc_part SINCE DEADLINE waits, as rpc_wait does, for the notice-started turn that began at or
+# after SINCE to settle, and runs rpc_part_done at each look: once that exits 0, the planning
+# part is done, so it aborts the turn (rpc_abort) and waits for the session to settle. It then
+# writes part-ended.txt, one line: rpc_now's time and `each act of the case was made`, or `the
+# turn ended` where the turn settled first. A check that exits otherwise than 0 or 1 fails the
+# run, naming it. Past DEADLINE (bash's SECONDS) it returns 1 and writes nothing, so its caller
+# ends the run at its bound (rpc_bound), as rpc_wait's does.
+rpc_part() {
+  local ended='the turn ended' status
+  while ! rpc_settled "$1"; do
+    status=0
+    "${rpc_part_done[@]}" || status=$?
+    case $status in
+    0)
+      rpc_abort
+      rpc_wait "$1" "$2" || return 1
+      ended='each act of the case was made'
+      break
+      ;;
+    1) ;;
+    *) fail "the check of the planning part's end, ${rpc_part_done[*]}, exited $status" ;;
+    esac
+    kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before the run ended; see $R/omp-stderr.txt"
+    [ "$SECONDS" -lt "$2" ] || return 1
+    sleep "$rpc_poll"
+  done
+  printf '%s %s\n' "$(rpc_now)" "$ended" >"$R/part-ended.txt"
+}
+
 # rpc_reminders prints how many reminders of Legion's the run's transcripts hold
 # (`legion-phase-reminder` messages).
 rpc_reminders() {
@@ -233,8 +273,9 @@ rpc_end() {
 # exports each pane line, and execs Oh My Pi with the pane's lines as its whole environment. The
 # frame loop takes TZ=UTC for itself alone. Once the stand-in's log shows claims/ready, it sends
 # each START file's text as one RPC prompt, and then each THEN file's once the turn before it ended.
-# A run with no start task waits for a notice turn. Each turn has BOUND seconds. Its last out.txt
-# line is `exit=0` once the last turn ended, or `exit=bound` (rpc_bound).
+# A run with no start task waits for a notice turn, and with rpc_part_done set ends that turn at
+# the end of its planning part (rpc_part) before the THEN files. Each turn has BOUND seconds. Its
+# last out.txt line is `exit=0` once the last turn ended, or `exit=bound` (rpc_bound).
 launch_rpc() {
   local bound=$1 starts=() thens=() omp file since launched session=''
   local -x TZ=UTC
@@ -294,6 +335,11 @@ EOF
       epoch_deadline=$((${ready_at#* } + bound * 1000))
       if ! rpc_wait "$launched" "$epoch_deadline" epoch-ms; then
         rpc_bound "$bound" "$launched" "$epoch_deadline"
+        return 0
+      fi
+    elif [ ${#rpc_part_done[@]} -gt 0 ]; then
+      if ! rpc_part "$launched" $((SECONDS + bound)); then
+        rpc_bound "$bound" "$launched"
         return 0
       fi
     elif ! rpc_wait "$launched" $((SECONDS + bound)); then

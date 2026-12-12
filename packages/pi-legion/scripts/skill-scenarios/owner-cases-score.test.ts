@@ -3200,6 +3200,49 @@ function scoreOn(list: string) {
   return { score, cellsOf };
 }
 
+// Catches: a grouped turn, one whose entry plans several issues, scored on one of its plans (its
+// first, its newest, or any that passes) rather than on each, so an item one plan fails would pass
+// for the run. The control: the same turn whose two plans both pass passes the item.
+test("a grouped turn scores each of its plans: a case whose entry plans two issues, where an item fails for one plan, fails that item for the run", () => {
+  const entry = OWNER_CASES.find((each) => each.case === "infra6215");
+  if (entry === undefined) throw new Error("the tests' case list holds no infra6215");
+  const grouped: OwnerCase = { ...entry, plans: entry.plans.slice(0, 2) };
+  const [first, second] = grouped.plans;
+  const list = path.join(fresh(), "owner-cases.json");
+  writeFileSync(list, JSON.stringify([grouped]));
+  const { score } = scoreOn(list);
+  const runs = mapRuns();
+  const good = planOf("implementer reviewer", "On Claude.");
+  /** review-step of run N of the grouped turn, whose second plan is PLAN, as score.ts scores it. */
+  const reviewStep = (n: number, plan: string) => {
+    const run = plant(runs, {
+      case: "infra6215",
+      entry: grouped,
+      n,
+      events: [{ read: plansRoute }, { issue: first, plan: good }, { issue: second, plan }],
+    });
+    const result = score("runs", runs, "--run", run.name);
+    expect({ n, code: result.code, stderr: result.stderr }).toEqual({ n, code: 0, stderr: "" });
+    const row = RunRow.parse(JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8")));
+    if (row.outcome !== "scored") throw new Error(`${run.name} holds no scored row: ${row.error}`);
+    return clauseOf(row.clauses, "review-step");
+  };
+  const failed = reviewStep(1, planOf("reviewer implementer", "On Claude."));
+  expect({ pass: failed.pass, counts: failed.counts }).toEqual({
+    pass: false,
+    counts: { plans: 2, planned: 2, passing: 1 },
+  });
+  expect(failed.evidence).toContain(`${first}'s plan.md`);
+  expect(failed.evidence).toContain(
+    `${second}'s plan.md (line 2): no reviewer after the implementer`
+  );
+  const passed = reviewStep(2, good);
+  expect({ pass: passed.pass, counts: passed.counts }).toEqual({
+    pass: true,
+    counts: { plans: 2, planned: 2, passing: 2 },
+  });
+});
+
 describe("B3", () => {
   /** The tests' list of B3 (owner-cases-fixture.ts), which each process below reads in place of
    * the tests' default list: one case of the twelve, then the five cases of B3. */

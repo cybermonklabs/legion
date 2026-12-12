@@ -386,7 +386,12 @@ export async function rebuild(
       withheld.set(read.path, reason);
       await record({ event: "withheld", path: read.path, reason });
     }
-    const task = await readTask(deps.transcript(input.session.path), input.session.entry, input.at);
+    // A catch-up case's owner starts on the catch-up its run composes from the bundle's record
+    // (StagedCase `catchUp`), so the stage reads no text of the real session for it.
+    const task =
+      input.world.task === "catch-up"
+        ? undefined
+        : await readTask(deps.transcript(input.session.path), input.session.entry, input.at);
     // Neither the session path nor any credential or live service URL is an input to a Job.
     const staged: StagedCase = {
       version: 1,
@@ -395,7 +400,7 @@ export async function rebuild(
       commit: input.commit,
       patch: input.patch,
       at: input.at,
-      task,
+      ...(task === undefined ? {} : { task }),
       dispatch: dispatch.filter((read) => !withheld.has(read.path)),
       withheld: [...withheld.keys()],
       world: input.world,
@@ -700,9 +705,11 @@ export function keptParsers(directory: string): CaseParser {
 }
 
 /** No bundle, credential or production URL reaches the launcher, and no stored task unless the
- * case's `world.task` is `stored`: then the launcher's `SKILL_REBUILD_TASK_FILE` names a file of
- * its own scratch, outside the run's record, that holds it and goes with the scratch. The run's
- * session is a fresh lowercase UUID, the form Oh My Pi's `--session-id` takes, which the launcher
+ * case's `world.task` is `stored` (a catch-up case's bundle holds none: its owner starts on the
+ * catch-up its session composes from the bundle's record): then the launcher's
+ * `SKILL_REBUILD_TASK_FILE` names a file of its own scratch, outside the run's record, that holds
+ * it and goes with the scratch. The run's session is a fresh lowercase UUID, the form Oh My Pi's
+ * `--session-id` takes, which the launcher
  * gets in `SKILL_REBUILD_SESSION_ID` to start its agent under: the Dispatch stand-in answers that
  * session's reads of itself (dispatch-replay.ts). `launch`'s fourth argument makes one more such
  * session for a later agent of the run (a sub-owner's, owner-cases-run.ts), whose reads of itself
@@ -858,10 +865,9 @@ export async function runStagedCase(
       `#!/bin/sh\nexec ${shellWord(process.execPath)} ${shellWord(gh)} gh "$@"\n`,
       { mode: 0o700 }
     );
+    const task = staged.world.task === "stored" ? staged.task : undefined;
     const taskFile = path.join(scratch, "task.txt");
-    if (staged.world.task === "stored") {
-      await writeFile(taskFile, staged.task, { mode: 0o600, flag: "wx" });
-    }
+    if (task !== undefined) await writeFile(taskFile, task, { mode: 0o600, flag: "wx" });
     const launched = launch(
       cwd,
       {
@@ -882,7 +888,7 @@ export async function runStagedCase(
         GIT_ALLOW_PROTOCOL: "file",
         SKILL_SCENARIO_RUN: directory,
         SKILL_REBUILD_SESSION_ID: session,
-        ...(staged.world.task === "stored" ? { SKILL_REBUILD_TASK_FILE: taskFile } : {}),
+        ...(task === undefined ? {} : { SKILL_REBUILD_TASK_FILE: taskFile }),
       },
       stop.signal,
       () => {

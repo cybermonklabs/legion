@@ -184,7 +184,9 @@ function standInWrite(write: RefusedReplayWrite | UncapturedReplayWrite): Refuse
  *                             the replay stand-in's reads and writes (dispatch-replay.ts)
  *   case/no-route.log         the gh stand-in's calls that no route matched, when it made one
  *   captured-reads.json       the case's captured answers (CapturedReads)
- *   task.txt                  the stored task, which each judge's input quotes
+ *   task.txt                  the task as given, the publish of the owner's catch-up as the owner
+ *                             receives it (its message and payload), which each judge's input
+ *                             quotes
  *   questions.txt             the question, for an arm asked it (ARMS)
  *   sessions/**.jsonl, out.txt, held.txt
  * and each panel's judgment-<panel>.json and each item's one judge's judgment-<item>.json, each in

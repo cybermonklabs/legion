@@ -2431,10 +2431,14 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
 });
 
 /**
- * A stand-in of Oh My Pi in RPC mode for launch_rpc: it answers `prompt` and `get_state` as the
- * real one does, runs each turn as agent_start and agent_end, and writes to the daemon stand-in's
- * log (`$SKILL_SCENARIO_RUN/daemon.log`) the claim's claims/ready and the activity reports its plan
- * (FAKE_OMP_PLAN) gives, as the label's plugin does at the claim's boot and at session_stop.
+ * A stand-in of Oh My Pi in RPC mode for launch_rpc: it answers `prompt`, `get_state` and `abort`
+ * as the real one does, runs each turn as agent_start and agent_end, and writes to the daemon
+ * stand-in's log (`$SKILL_SCENARIO_RUN/daemon.log`) the claim's claims/ready and the activity
+ * reports its plan (FAKE_OMP_PLAN) gives, as the label's plugin does at the claim's boot and at
+ * session_stop. Where the plan gives a `notice`, a turn starts once the claim is ready, as a
+ * published notice starts one: it makes the acts of its case (`$SKILL_SCENARIO_RUN/acts-made`)
+ * at `acts` tenths of a second, where the plan gives that, and ends at `ends` tenths, or at once
+ * on an abort.
  */
 const FAKE_OMP = String.raw`#!/usr/bin/env bash
 run=$SKILL_SCENARIO_RUN plan=$FAKE_OMP_PLAN
@@ -2453,8 +2457,23 @@ turn() {
   rm -f "$run/fake-omp.streaming"
   echo '{"type":"agent_end"}'
 }
+notice() {
+  local acts ends i=0
+  acts=$(jq -r '.notice.acts // -1' "$plan") ends=$(jq -r '.notice.ends' "$plan")
+  : >"$run/fake-omp.streaming"
+  echo '{"type":"agent_start"}'
+  while [ "$i" -lt "$ends" ] && [ ! -e "$run/fake-omp.aborted" ]; do
+    [ "$i" != "$acts" ] || : >"$run/acts-made"
+    sleep 0.1
+    i=$((i + 1))
+  done
+  report 0
+  rm -f "$run/fake-omp.streaming"
+  echo '{"type":"agent_end"}'
+}
 (sleep 0.5 &&
-  jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$run/daemon.log") &
+  jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$run/daemon.log" &&
+  if jq -e .notice "$plan" >/dev/null; then notice; fi) &
 while IFS= read -r line; do
   id=$(jq -r .id <<<"$line")
   case $(jq -r .type <<<"$line") in
@@ -2471,25 +2490,34 @@ while IFS= read -r line; do
     [ ! -e "$run/fake-omp.streaming" ] || streaming=true
     jq -cn --arg id "$id" --argjson s "$streaming" '{type: "response", id: $id, command: "get_state", success: true, data: {isStreaming: $s}}'
     ;;
+  abort)
+    [ ! -e "$run/fake-omp.streaming" ] || : >"$run/fake-omp.aborted"
+    jq -cn --arg id "$id" '{type: "response", id: $id, command: "abort", success: true}'
+    ;;
   esac
 done
 `;
 
 interface FakeOmpPlan {
   reports?: { running: boolean }[];
+  /** A turn a notice starts once the claim is ready: the tenth of a second it makes the case's
+   * acts at, where it makes them, and the tenth it ends at unless an abort ends it first. */
+  notice?: { acts?: number; ends: number };
 }
 
 /** FAKE_OMP's own release, made by the first rpcRun: rig_omp holds each run's copy of FAKE_OMP to
  * bin/omp of this archive, at the archive's digest. */
 let fakeOmpRelease: FakeRelease | undefined;
 
-/** launch_rpc on the fake Oh My Pi with PLAN, in a run directory of its own. PANE's lines go
- * after the run's own, and its bin goes first on the pane's PATH and on the rig's. */
+/** launch_rpc on the fake Oh My Pi with PLAN, in a run directory of its own, START's texts as its
+ * start files and THEN's as its THEN files, and, with CHECK, rpc_part_done that command. PANE's
+ * lines go after the run's own, and its bin goes first on the pane's PATH and on the rig's. */
 function rpcRun(
   name: string,
   plan: FakeOmpPlan,
   starts: string[],
-  pane: { bin?: string; lines?: string[] }
+  pane: { bin?: string; lines?: string[] },
+  { thens = [], check }: { thens?: string[]; check?: string } = {}
 ) {
   const panePath = pane.bin === undefined ? callerPath : `${pane.bin}:${callerPath}`;
   fakeOmpRelease ??= fakeRelease(FAKE_OMP, "1.2.3-4");
@@ -2524,15 +2552,20 @@ function rpcRun(
     defs("pinned_omp", "pinned_omp_sha256", "rig_omp"),
     `. ${JSON.stringify(path.join(scenarios, "rpc.sh"))}`,
     `rpc_poll=0.3 rpc_ready_bound=10 omp_pid='' rpc_fd='' pin=${fakeOmpRelease.pin} pin_sha256=${fakeOmpRelease.digest}`,
+    ...(check === undefined ? [] : [`rpc_part_done=(${check})`]),
     "bound=$3",
     "shift 3",
     'launch_rpc "$bound" "$@"',
   ].join("\n");
-  const result = bash(script, [root, R, "30", ...files("start", starts), "--"], {
-    SKILL_SCENARIOS_OMP: path.join(bin, "omp"),
-    SKILL_SCENARIOS_OMP_RELEASES: fakeOmpRelease.base,
-    ...(pane.bin === undefined ? {} : { PATH: panePath }),
-  });
+  const result = bash(
+    script,
+    [root, R, "30", ...files("start", starts), "--", ...files("then", thens)],
+    {
+      SKILL_SCENARIOS_OMP: path.join(bin, "omp"),
+      SKILL_SCENARIOS_OMP_RELEASES: fakeOmpRelease.base,
+      ...(pane.bin === undefined ? {} : { PATH: panePath }),
+    }
+  );
   return {
     ...result,
     R,
@@ -2590,6 +2623,88 @@ describe("launch_rpc", () => {
       paneUses: PANE_USES,
       stdinMode: "600",
     });
+  });
+
+  /** The commands launch_rpc sent run R's session, as rpc-sent.jsonl holds them, get_state's
+   * polls left out: each one's type, its epoch milliseconds and its message, where it has one. */
+  const sentOf = (R: string) =>
+    readFileSync(path.join(R, "rpc-sent.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { ms: number; sent: { type: string; message?: string } })
+      .filter((line) => line.sent.type !== "get_state")
+      .map((line) => ({ type: line.sent.type, ms: line.ms, message: line.sent.message }));
+  /** Run R's part-ended.txt: its epoch milliseconds (the second word of rpc_now's time) and what
+   * ended the part. */
+  const partEnded = (R: string) => {
+    const [, ms, ...why] = readFileSync(path.join(R, "part-ended.txt"), "utf8").trim().split(" ");
+    return { ms: Number(ms), why: why.join(" ") };
+  };
+  /** The epoch milliseconds of the first agent_end run R's session printed. */
+  const firstEnd = (R: string) =>
+    readFileSync(path.join(R, "rpc-events.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { ms: number; got: unknown })
+      .find((line) => (line.got as { type?: string } | null)?.type === "agent_end")?.ms;
+
+  // Catches: an owner's question sent before the planning part of its notice-started turn ended,
+  // or while that turn works on past the case's acts, so what it does after them reaches the plans
+  // scored; no abort once the acts are made, so the turn runs on; no record of how the part
+  // ended, or the wrong one; or a turn that ends with no acts made left without its question.
+  test("the question comes after the planning part: the abort and part-ended.txt before its prompt when the acts are made mid-turn, and the turn's end before it when they are not", () => {
+    const question = "The question.\n";
+    const check = 'test -e "$R/acts-made"';
+    const made = rpcRun(
+      "rpc-part-acts",
+      { notice: { acts: 5, ends: 100 } },
+      [],
+      {},
+      { thens: [question], check }
+    );
+    expect({ code: made.code, stderr: made.stderr, out: made.out }).toEqual({
+      code: 0,
+      stderr: "",
+      out: "exit=0\n",
+    });
+    const [abort, prompt, ...rest] = sentOf(made.R);
+    expect({ abort: abort?.type, prompt: prompt?.type, message: prompt?.message, rest }).toEqual({
+      abort: "abort",
+      prompt: "prompt",
+      message: question,
+      rest: [],
+    });
+    const part = partEnded(made.R);
+    expect(part.why).toBe("each act of the case was made");
+    // The abort ended the notice turn, long before its own end at 10 seconds, and part-ended.txt
+    // was written once the session settled, before the question's prompt.
+    expect(existsSync(path.join(made.R, "fake-omp.aborted"))).toBe(true);
+    const order = [abort?.ms, firstEnd(made.R), part.ms, prompt?.ms].map((ms) => ms ?? Number.NaN);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+
+    const ended = rpcRun(
+      "rpc-part-ended",
+      { notice: { ends: 5 } },
+      [],
+      {},
+      {
+        thens: [question],
+        check,
+      }
+    );
+    expect({ code: ended.code, stderr: ended.stderr, out: ended.out }).toEqual({
+      code: 0,
+      stderr: "",
+      out: "exit=0\n",
+    });
+    const sent = sentOf(ended.R);
+    expect(sent.map(({ type, message }) => ({ type, message }))).toEqual([
+      { type: "prompt", message: question },
+    ]);
+    const turnEnded = partEnded(ended.R);
+    expect(turnEnded.why).toBe("the turn ended");
+    const endMs = firstEnd(ended.R) ?? Number.NaN;
+    expect(endMs <= turnEnded.ms && turnEnded.ms <= (sent[0]?.ms ?? Number.NaN)).toBe(true);
   });
 });
 

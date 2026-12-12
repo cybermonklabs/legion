@@ -41,14 +41,22 @@
  *   owner-cases.ts parts
  *     Prints each path of OWNER_PROMPT_PARTS, one a line, the files attestation-tree.sh takes arm
  *     a's sentences out of where the label launches no sub-owner.
- * Each command exits 2 on a usage error, and 1 with the reason on a refused input.
+ *   owner-cases.ts acts-made <replay run dir> <case> [<stand-in log>]
+ *     Exits 0 when each planned issue of the case <case> (its entry's `plans`) has made its act,
+ *     1 when one has not, and 2 on an error, a usage error among them (actsMade): the check of
+ *     the end of the owner's planning part, which owner-cases.sh's owner_cases_session hands
+ *     launch_rpc (rpc.sh rpc_part_done) while the owner's notice-started turn runs. The act is a
+ *     plan write of the issue in the replay's write record, <replay run dir>/dispatch-writes.jsonl,
+ *     or, with <stand-in log>, the daemon stand-in's daemon.log, a 2xx register_plan of it there.
+ * Each other command exits 2 on a usage error, and 1 with the reason on a refused input.
  */
 import { readFileSync } from "node:fs";
+import path from "node:path";
 import { z } from "zod";
 import { parsedJson } from "./json-text";
 import { type Features, LabelFeatures } from "./label-features-contracts";
 import {
-  type AnsweredWriteLine,
+  AnsweredWriteLine,
   type CapturedRead,
   type DispatchReadLine,
   DocumentText,
@@ -63,6 +71,7 @@ import {
 } from "./owner-cases-contracts";
 import { hasJoinedSteps, storedPlanRefusal } from "./plan-refusal";
 import type { StoredText } from "./plan-tasks";
+import { registeredPlans } from "./run-files";
 import { OWNER_CASES, runFields } from "./run-names";
 import {
   APPROVAL_PATHS,
@@ -522,6 +531,47 @@ function planned(evidence: OwnerCasesEvidence) {
 export function planWrites(evidence: OwnerCasesEvidence): PlanWrite[] {
   return planned(evidence).states.filter((state) => state.planTasks.length > 0);
 }
+/** The text of `file`, a record a stand-in appends a line to at each request while the run goes
+ * on, up to its last line break: a line still being written is read at the next look. */
+function writtenLines(file: string): string {
+  const text = readFileSync(file, "utf8");
+  return text.slice(0, text.lastIndexOf("\n") + 1);
+}
+/**
+ * Whether each planned issue of `kase` (its entry's `plans`) has made its act, read while the
+ * owner's session runs from the records the replay and the daemon stand-in append to as it goes
+ * (owner-cases.sh owner_cases_session's check, rpc.sh rpc_part). With `log`, the stand-in's
+ * daemon.log, as for a label whose feature record shows sub-owners, the act is a 2xx
+ * `register_plan` of the issue there (run-files.ts registeredPlans), since the run starts
+ * its sub-owners from the plans that route took, and a plan write is none. Without it, the act is
+ * a plan write of the issue in the replay's write record, `<replayRun>/dispatch-writes.jsonl`
+ * (planWrites), so a write the replay refused, answered as not captured or answered otherwise than
+ * 2xx is none.
+ */
+export async function actsMade(replayRun: string, kase: OwnerCase, log?: string): Promise<boolean> {
+  if (log !== undefined) {
+    const { LegionPlanRegisterRequest } = await import("@legion/contracts/legion-api");
+    const registered = new Set(
+      registeredPlans(writtenLines(log), LegionPlanRegisterRequest).map((plan) => plan.issue)
+    );
+    return kase.plans.every((issue) => registered.has(issue));
+  }
+  const writes = writtenLines(path.join(replayRun, "dispatch-writes.jsonl"))
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => AnsweredWriteLine.parse(JSON.parse(line)));
+  const evidence: OwnerCasesEvidence = {
+    case: kase,
+    joinedSteps: false,
+    labelRefused: new Set<number>(),
+    reads: [],
+    writes,
+    answer: undefined,
+    families: [],
+  };
+  const written = new Set(planWrites(evidence).map((plan) => plan.issue));
+  return kase.plans.every((issue) => written.has(issue));
+}
 /** What the evidence says of uploads to planned issues that the replay stored nothing of, of
  * `issue` or every planned issue: each status or refusal reason, after "; ", or "" where none.
  * Unstored text has no canonical blocks, so diagnostics include every such text upload. */
@@ -775,7 +825,7 @@ export const shownRuns = (passes: number, against: number, control: boolean) =>
   passes + (control ? against : 0);
 
 const USAGE =
-  "usage: owner-cases.ts cases | unrun <source features> | question <arm> | arm <arm> | texts | parts";
+  "usage: owner-cases.ts cases | unrun <source features> | question <arm> | arm <arm> | texts | parts | acts-made <replay run dir> <case> [<stand-in log>]";
 
 /** The arm `name` names, or a refusal that names the arms. */
 function armOf(name: string): OwnerCasesArm {
@@ -815,11 +865,35 @@ function main(argv: string[]): void {
   }
 }
 
+/** `owner-cases.ts acts-made ARGS` (the header): whether the acts of the case ARGS name are made
+ * (actsMade), or the usage or the case's refusal, thrown. */
+async function actsMadeCommand(args: readonly string[]): Promise<boolean> {
+  const [replayRun, name, log, ...extra] = args;
+  if (replayRun === undefined || name === undefined || extra.length > 0) throw new Error(USAGE);
+  const kase = OWNER_CASES.find((each) => each.case === name);
+  if (kase === undefined)
+    throw new Error(
+      `${JSON.stringify(name)} is no case of the case list: ${OWNER_CASES.map((each) => each.case).join(", ")}`
+    );
+  return actsMade(replayRun, kase, log);
+}
+
 if (import.meta.main) {
-  try {
-    main(Bun.argv.slice(2));
-  } catch (error) {
-    console.error(`owner-cases.ts: ${error instanceof Error ? error.message : String(error)}`);
-    process.exit(1);
-  }
+  const argv = Bun.argv.slice(2);
+  // acts-made answers "not yet" with 1, so each failure of its own exits 2.
+  if (argv[0] === "acts-made")
+    actsMadeCommand(argv.slice(1)).then(
+      (made) => process.exit(made ? 0 : 1),
+      (error: unknown) => {
+        console.error(`owner-cases.ts: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(2);
+      }
+    );
+  else
+    try {
+      main(argv);
+    } catch (error) {
+      console.error(`owner-cases.ts: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
 }

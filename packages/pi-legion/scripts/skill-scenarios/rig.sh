@@ -433,7 +433,8 @@
 #   SKILL_SCENARIOS_OWNER_CASES_CASE  the run case, <case>-<arm>-<family> (required)
 #   SKILL_SCENARIOS_OWNER_CASES_BUNDLES  the directory of the cases' staged bundles, <case>.json
 #                                 each, as `rebuild.ts stage` stages one (required); each case's
-#                                 must give its owner the stored task (`world.task: "stored"`)
+#                                 must start its owner on its catch-up (`world.task: "catch-up"`,
+#                                 with its record, `catchUp`)
 #   SKILL_SCENARIOS_OWNER_CASES_GUIDANCE  arms h and d: the deployment's plan guidance file, which
 #                                 the owner's launch takes as planGuidanceFile (required for them)
 #   SKILL_SCENARIOS_OWNER_CASES_ORIGIN  a git repository the case's commit and its served commit
@@ -543,8 +544,10 @@
 # owner's claim on the case's tree, its Dispatch is the replay's (DISPATCH_TOKEN=local, no token
 # file), its workspace and Oh My Pi's directory are the case's checkout, whose owner's texts (its
 # prompt parts and skills/legion-architect) are the label's own, committed onto the case's commit
-# so the checkout's HEAD and index hold them alone (owner_cases_texts), and its one start task is
-# the stored task, <run>/task.txt; arms h and n then answer <run>/questions.txt. Once
+# so the checkout's HEAD and index hold them alone (owner_cases_texts), and its first turn starts on
+# the catch-up the label's daemon writes for the owner of the case's catch-up record, which the
+# launch publishes and <run>/task.txt records; the turn ends at the end of its planning part
+# (rpc.sh rpc_part, <run>/part-ended.txt), and arms h and n then answer <run>/questions.txt. Once
 # the session ends, owner-cases-run.ts writes <run>/case.json and <run>/captured-reads.json, which
 # the scorer reads and the agent never sees. It has no Dispatch of its own and no `seed.ts
 # capture-scored`. Its two blind panels each judge in a directory of their own (`score.ts
@@ -2977,9 +2980,9 @@ world_request() {
 # planGuidanceFile for a world with guidance
 # (owner-walk's forms A, C and D). It reads of WORLD_REQUEST its project, repository,
 # defaultBranch, subject, role and the subject's issue's tree, and of WORLD_ANSWER its notices,
-# which owner-cases gives as a claim of its own (owner_cases_session). WORKSPACE, GH and PATH take
-# the place of the run's cwd, its gh stand-in and the pane's PATH: an owner-cases run's are the
-# case's checkout and its replay's gh, first on PATH.
+# which an owner-cases sub-owner gives as a claim of its own (owner_cases_session). WORKSPACE, GH
+# and PATH take the place of the run's cwd, its gh stand-in and the pane's PATH: an owner-cases
+# run's are the case's checkout and its replay's gh, first on PATH.
 # The batch's NATS URL can carry a credential, so jq reads it from LAUNCH_NATS_URL, its environment,
 # never from argv, which every user of this machine reads.
 launch_request() {

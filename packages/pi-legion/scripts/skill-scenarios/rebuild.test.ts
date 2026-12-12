@@ -2268,6 +2268,108 @@ test("rebuild hands the stored task text to the launcher of a case that asks for
   expect(absent).toEqual({ file: undefined });
 });
 
+// Catches: a staged bundle whose task or catch-up record does not go with its world.task taken: a
+// stored case with no stored task; a catch-up case with no record, or with the real session's
+// stored text beside its record, which a run could hand its owner; a record under another
+// world.task; a record that does not hold the owner's issue; or world.task catch-up at a moment
+// other than planning. Each refusal names its member.
+test("a staged bundle holds the stored task where world.task is stored, and its catch-up record and no stored task where it is catch-up", () => {
+  const record = {
+    issues: [
+      {
+        key: "DEMO-1",
+        title: "The root",
+        parent: null,
+        tree: "DEMO-1",
+        status: "in_progress",
+        phase: "implementing",
+      },
+      {
+        key: "DEMO-20",
+        title: "The owner's issue",
+        parent: "DEMO-1",
+        tree: "DEMO-1",
+        status: "in_progress",
+        phase: "planning",
+      },
+    ],
+    gate: null,
+    generation: 2,
+  };
+  /** planningKase's staged bundle, its world.task TASK where given, with OVER over it. */
+  const bundle = (task: string | undefined, over: Record<string, unknown>) => ({
+    version: 1,
+    id: planningKase.id,
+    issue: planningKase.issue,
+    commit: planningKase.commit,
+    at: planningKase.at,
+    dispatch: [],
+    world: { ...planningKase.world, ...(task === undefined ? {} : { task }) },
+    ...over,
+  });
+  /** Each member a staged bundle VALUE is refused for, with its refusal; none where it parses. */
+  const refusals = (value: unknown) => {
+    const parsed = StagedCase.safeParse(value);
+    return parsed.success
+      ? []
+      : parsed.error.issues.map((issue) => ({ member: issue.path.join("."), why: issue.message }));
+  };
+  const refused = (member: string, named = member) => [
+    { member, why: expect.stringContaining(named) },
+  ];
+  // The controls: a catch-up bundle with its record and no stored task, and a stored one with its
+  // stored task.
+  expect(refusals(bundle("catch-up", { catchUp: record }))).toEqual([]);
+  expect(refusals(bundle("stored", { task: "The stored task." }))).toEqual([]);
+  expect({
+    "stored, no task": refusals(bundle("stored", {})),
+    "catch-up, no record": refusals(bundle("catch-up", {})),
+    "catch-up, a stored task": refusals(
+      bundle("catch-up", { catchUp: record, task: "The real session's task." })
+    ),
+    "stored, a record": refusals(bundle("stored", { task: "The stored task.", catchUp: record })),
+    "no world.task, a record": refusals(bundle(undefined, { catchUp: record })),
+    "a record without the owner's issue": refusals(
+      bundle("catch-up", { catchUp: { ...record, issues: record.issues.slice(0, 1) } })
+    ),
+    "catch-up at another moment": refusals({
+      ...bundle(undefined, { task: "The stored task." }),
+      world: { ...kase.world, task: "catch-up" },
+    }),
+  }).toEqual({
+    "stored, no task": refused("task"),
+    "catch-up, no record": refused("catchUp"),
+    "catch-up, a stored task": refused("task"),
+    "stored, a record": refused("catchUp"),
+    "no world.task, a record": refused("catchUp"),
+    "a record without the owner's issue": refused("catchUp.issues", "DEMO-20"),
+    "catch-up at another moment": refused("world.task"),
+  });
+});
+
+// Catches: the stage of a catch-up case reading the real session's stored task, or staging it,
+// so the bundle a run takes holds a message of the real session.
+test("rebuild reads no session task of a catch-up case, and stages none", async () => {
+  const { dir, deps, objects } = fixture();
+  let staged: Record<string, unknown> | undefined;
+  await rebuild(
+    RebuildCase.parse({ ...planningKase, world: { ...planningKase.world, task: "catch-up" } }),
+    dir,
+    {},
+    {
+      ...deps,
+      transcript: (): AsyncIterable<string> => {
+        throw new Error("the stage read the session of a catch-up case");
+      },
+      async runJobs(object) {
+        staged = JSON.parse(stagedObject(objects, object));
+      },
+    }
+  );
+  expect(staged?.world).toMatchObject({ task: "catch-up" });
+  expect(staged).not.toHaveProperty("task");
+});
+
 // Catches: a planning case staged without a read an owner makes at the captured turn's start (an
 // ancestor, a document, the plans read, the documents list an upload reads, a comment an event
 // carries in part), the plans read sent on the token with the cut, which Dispatch refuses, or
