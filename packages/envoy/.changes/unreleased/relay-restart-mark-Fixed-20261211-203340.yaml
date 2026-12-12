@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A session's new epoch registered just after a relay run's first restart released the session's
+  lock could be read as registered before that restart: the relay was only woken, and the restart's
+  pull then dropped that wake, so the session's consumer was not restarted at its ack floor for the
+  new epoch. The restart now records its mark before it releases the lock, so a new epoch registered
+  after the restart always restarts the session's consumer.
+time: 2026-12-11T20:33:40Z
+custom:
+  Issue: relay-restart-mark
