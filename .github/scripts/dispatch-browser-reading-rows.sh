@@ -101,7 +101,7 @@ how_ended() {
 # that both readings take. The jobs API also lists the jobs of the run's other callers and of
 # the outer workflow's own. The script therefore holds the
 # name to `<caller> / `, or `<outer> / <caller> / ` under one outer caller, and to this lane's jobs. Only shard
-# and alone matrix rows have a leg; a failed producer remains identifiable by its job name.
+# and alone matrix rows and the layout job have a leg; a failed producer remains identifiable by its job name.
 #
 # The route is `.../runs/<id>/attempts/<n>/jobs?per_page=30` and not `filter=all`.
 # `filter=all` lists every attempt's jobs, so each re-run made the read heavier:
@@ -140,7 +140,7 @@ how_ended() {
 # script's head says the rest.
 .github/scripts/dispatch-browser-run-reads.sh jobs "$jobs" "$caller"
 # The legs this lane owed, read from those jobs rather than written out a second time
-# here. A leg the lane does not run is skipped by its job's own `if:` - the alone,
+# here. A leg the lane does not run is skipped by its job's own `if:` - the alone, layout,
 # multiprocess and visual jobs on the pull-request lane - and owes nothing. A leg that failed before it
 # could upload is in the list and still owes its blob.
 # A read that fails leaves the list empty, and the check below says so: `|| true` keeps
@@ -148,7 +148,7 @@ how_ended() {
 legs=$(jq -r '.[] | select(.leg != null and .conclusion != "skipped") | .leg' "$jobs" |
   sort) || true
 if [ -z "$legs" ]; then
-  echo "::error::this run's jobs hold no shard or alone leg, so there is nothing to" \
+  echo "::error::this run's jobs hold no shard, alone or layout leg, so there is nothing to" \
     "hold the merged report against"
   exit 1
 fi

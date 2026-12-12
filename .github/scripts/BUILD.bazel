@@ -1085,6 +1085,7 @@ harness_test(
     name = "workflow_expressions_test",
     src = "workflow-expressions.test.sh",
     data = [
+        "dispatch-browser-verdict.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "workflow_expressions.py",
@@ -1236,9 +1237,13 @@ filegroup(
 
 filegroup(
     name = "reads_dispatch_harness",
-    # dispatch's e2e/reference-lane.ts reads each lane's arm: e2e/__tests__/shard-split.test.ts
-    # holds it, and the web lane's surface-lists.test.ts reads the references lane's files with it.
-    srcs = ["dispatch-browser-shard-suite.sh"],
+    # web/src/__tests__/reference-lane.ts reads the shard script's lane selections for
+    # pull-request-lane.test.ts, reading-walk.test.ts and the web lane's surface-lists.test.ts.
+    # shard-split.test.ts reads that script directly; pull-request-lane.test.ts also reads layout's.
+    srcs = [
+        "dispatch-browser-layout-suite.sh",
+        "dispatch-browser-shard-suite.sh",
+    ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
@@ -1287,6 +1292,7 @@ exports_files(
         "dispatch-browser-alone-suite.sh",
         "dispatch-browser-fetch-artifact.sh",
         "dispatch-browser-latest-blobs.sh",
+        "dispatch-browser-layout-suite.sh",
         "dispatch-browser-merge-reports.sh",
         "dispatch-browser-postgres.sh",
         "dispatch-browser-reading-flake-rate.sh",

@@ -713,17 +713,19 @@ class BrowserProducerAdmission(unittest.TestCase):
             ("full", "visual", {"dashboard", "visual"}),
             ("full", "multiprocess", {"dashboard", "multiprocess"}),
             ("full", "alone", {"binaries", "dashboard", "alone", "merge"}),
+            ("full", "layout", {"binaries", "dashboard", "layout", "merge"}),
             ("full", "shard", {"binaries", "dashboard", "shard", "merge"}),
             ("full", "embedder", {"dashboard", "embedder"}),
             ("full", "references", set()),
             ("full", "ask-card", set()),
             ("pull-request", "alone", set()),
+            ("pull-request", "layout", set()),
         ):
             with self.subTest(lane=lane, unit=unit):
                 self.assertEqual(self.admitted(self.document, self.context(lane, unit)), expected)
         for lane, expected in (
             ("pull-request", {"binaries", "dashboard", "shard", "embedder", "ask-card", "merge"}),
-            ("full", {"binaries", "dashboard", "shard", "alone", "multiprocess", "embedder", "visual", "merge"}),
+            ("full", {"binaries", "dashboard", "shard", "alone", "layout", "multiprocess", "embedder", "visual", "merge"}),
         ):
             self.assertEqual(self.admitted(self.document, self.context(lane, direct=True)), expected)
 
@@ -763,6 +765,73 @@ class BrowserProducerAdmission(unittest.TestCase):
         refs = self.context("pull-request", "references")
         self.assertNotIn("merge", self.admitted(self.document, refs))
         self.assertIn("merge", self.admitted(no_selection, refs))
+
+    def test_layout_runs_for_each_full_lane_caller(self):
+        for event in ("merge_group", "schedule", "workflow_dispatch"):
+            for direct in (False, True):
+                with self.subTest(event=event, direct=direct):
+                    ctx = self.context("full", "layout", direct=direct)
+                    ctx["github"]["event_name"] = event
+                    self.assertIn("layout", self.admitted(self.document, ctx))
+                    steps = self.document["jobs"]["layout"]["steps"]
+                    browsers = [step for step in steps if step.get("name", "").startswith(
+                        "Browser-test the complete nesting-layout specs")]
+                    admitted = [step for step in browsers if runs(step, Evaluator(ctx), "layout browser")]
+                    self.assertEqual(len(admitted), 1)
+                    if direct:
+                        self.assertIn("//packages/dispatch:e2e_layout", admitted[0]["run"])
+                    else:
+                        self.assertEqual(admitted[0]["with"]["unit"], "layout")
+
+    def test_layout_failure_cancellation_skip_and_absence_fail_the_merge_verdict(self):
+        merge = self.document["jobs"]["merge"]
+        self.assertIn("layout", merge["needs"])
+        verdict = next(step for step in merge["steps"]
+                       if step.get("name") == "Fail when a leg failed or the merged report holds a failed row")
+        for result in ("success", "failure", "cancelled", "skipped", ""):
+            for direct in (False, True):
+                with self.subTest(result=result, direct=direct):
+                    ctx = self.context("full", "layout", direct=direct)
+                    ctx["needs"]["layout"]["result"] = result
+                    for name in ("shard", "alone"):
+                        ctx["needs"][name]["result"] = "skipped"
+                    self.assertTrue(runs(merge, Evaluator(ctx), "layout-only merge"))
+                    command = interpolate(verdict["run"], Evaluator(ctx))
+                    with tempfile.TemporaryDirectory() as root:
+                        Path(root, "report.json").write_text(json.dumps({"stats": {"unexpected": 0}}))
+                        completed = subprocess.run(["bash", "-c", command], cwd=REPO,
+                                                   env={**os.environ, "RUNNER_TEMP": root},
+                                                   capture_output=True, text=True)
+                    self.assertEqual(completed.returncode, 0 if result == "success" else 1,
+                                     completed.stdout + completed.stderr)
+                    if result != "success":
+                        self.assertIn("layout job was selected but ended", completed.stdout)
+        ctx = self.context("full", "alone")
+        ctx["needs"]["layout"]["result"] = "skipped"
+        command = interpolate(verdict["run"], Evaluator(ctx))
+        with tempfile.TemporaryDirectory() as root:
+            completed = subprocess.run(["bash", "-c", command], cwd=REPO,
+                                       env={**os.environ, "RUNNER_TEMP": root},
+                                       capture_output=True, text=True)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+
+    def test_layout_download_retry_is_required_and_test_failure_is_not_ignored(self):
+        job = self.document["jobs"]["layout"]
+        self.assertNotIn("continue-on-error", job)
+        steps = job["steps"]
+        for producer in ("binaries", "dashboard"):
+            first = next(step for step in steps if step.get("id") == producer)
+            retry = next(step for step in steps
+                         if step.get("name", "").startswith(f"Download the {producer} again"))
+            self.assertTrue(first["continue-on-error"])
+            self.assertNotIn("continue-on-error", retry)
+            for outcome in ("success", "failure", "cancelled"):
+                ctx = self.context("full", "layout")
+                ctx["steps"] = {producer: {"outcome": outcome}}
+                self.assertEqual(runs(retry, Evaluator(ctx), f"{producer} retry"), outcome != "success")
+        for step in steps:
+            if step.get("name", "").startswith("Browser-test"):
+                self.assertNotIn("continue-on-error", step)
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

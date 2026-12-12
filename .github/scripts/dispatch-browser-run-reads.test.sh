@@ -354,6 +354,7 @@ happy_page() {
     "17|dispatch-multiprocess|success" \
     "18|dispatch-browser / visual|failure" \
     "21|dispatch-browser / dashboard|failure" \
+    "22|dispatch-browser / layout|failure" \
     "19|dispatch-browser-pr / shard-share (1)|failure" \
     "20|dispatch-browser-pr / merge|null"
 }
@@ -463,8 +464,8 @@ echo "case: this attempt's jobs become the four fields the readings consume"
 fixture 0
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
-check "reports exactly this lane's eight job ids, each once" \
-  "$(is "$(jq -c 'map(.id) | sort' "$work/out.json")" '[10,11,12,13,14,15,18,21]')"
+check "reports exactly this lane's nine job ids, each once" \
+  "$(is "$(jq -c 'map(.id) | sort' "$work/out.json")" '[10,11,12,13,14,15,18,21,22]')"
 check "each entry holds the four fields and no other" \
   "$(is "$(jq -r '.[0] | keys | join(",")' "$work/out.json")" "conclusion,id,leg,name")"
 check "a shard job's id, name and conclusion travel unchanged" \
@@ -487,6 +488,8 @@ check "and keeps its conclusion, so reading three can name a build that failed" 
   "$(is "$(field 10 .conclusion)" success)"
 check "a failed dashboard producer is reported by name, not as a browser leg" \
   "$(is "$(field 21 '"\(.name) \(.conclusion) \(.leg)"')" 'dispatch-browser / dashboard failure null')"
+check "layout is a blob leg and keeps its failed conclusion" \
+  "$(is "$(field 22 '"\(.name) \(.conclusion) \(.leg)"')" 'dispatch-browser / layout failure layout')"
 check "the caller's own jobs are dropped" \
   "$(is "$(jq -r '[.[] | select(.id == 16 or .id == 17)] | length' "$work/out.json")" 0)"
 check "and so are the other caller's" \
@@ -604,6 +607,17 @@ drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
 check "reads one leg" "$(is "$(entries)" 1)"
 check "holding the project whole" "$(is "$(field 21 .leg)" 'alone-Edge / 2 alone')"
+
+echo "case: the standalone layout leg under an outer caller keeps its own evidence key"
+fixture 0
+page "51|approval / dispatch-browser / layout|cancelled" \
+  "52|approval / dispatch-browser-pr / layout|failure" \
+  "53|dispatch-browser / layout extra|failure"
+drive jobs "$work/out.json" "$caller"
+check "exits 0" "$(is "$status" 0)"
+check "keeps only this caller's complete job name" "$(is "$(entries)" 1)"
+check "layout's blob key and conclusion survive" \
+  "$(is "$(field 51 '"\(.leg) \(.conclusion)"')" 'layout cancelled')"
 
 echo "case: retired names, extra suffixes and sibling caller segments are not this lane's jobs"
 fixture 0

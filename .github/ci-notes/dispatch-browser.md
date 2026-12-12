@@ -17,11 +17,11 @@ The nightly workflow calls it with the full lane, under the job id dispatch-brow
 On a pull request the full lane holds only its slow shard job; its reached fast jobs still run.
 Each caller passes its own id as `job`, which GitHub puts before every job name of this file (`dispatch-browser-pr / shard-share (1)`) and which starts every artifact name, so two callers of one run share no artifact.
 Separate jobs build the Go binaries and the dashboard.
-The rows run on the admitted shards, the three `-alone` projects, the `chromium-bus` project, and the two-process, fake-embedder, ask-card and visual jobs.
-The merge job combines the reports from the admitted shard and alone legs and publishes the run's flake rate.
+The rows run on the admitted shards, the three `-alone` projects, the `chromium-bus` project, the full lane's layout job, and the two-process, fake-embedder, ask-card and visual jobs.
+The merge job combines the reports from the admitted shard, alone and layout legs and publishes the run's flake rate.
 
 Two lanes, one input.
-`pull-request` runs the projects a pull request is held to (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the fake-embedder job, which holds a check of the pull request it is on, and the ask-card job, which runs the ask card's rows the full real-stack share of the `@pr` rows cannot hold ([its section](#ask-card)); `full` runs every parallel project, the three `-alone` ones, `chromium-bus`, the two-process job, the visual review and that same embedder job, over every row, the ask card's among them.
+`pull-request` runs the projects a pull request is held to (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the fake-embedder job, which holds a check of the pull request it is on, and the ask-card job, which runs the ask card's rows the full real-stack share of the `@pr` rows cannot hold ([its section](#ask-card)); `full` runs every parallel project, the three `-alone` ones, `chromium-bus`, the layout job's `chromium-layout` ([its section](#layout-job)), the two-process job, the visual review and that same embedder job, over every row, the ask card's among them.
 The pull-request lane stays admitted when the full lane's fast jobs run on the same pull request: those jobs do not cover the held shard rows.
 Scheduled main also runs that caller alongside the full lane for the daily target pairs.
 Its grouped pull-request-or-schedule gate is read by the central ci-ok classifier, so a selected caller that skips, fails, is cancelled or is absent fails the daily verdict too.
@@ -31,9 +31,9 @@ The reference rows are a preview on a pull request that gates nothing; the pull-
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include
 timeout-minutes, and this file needs the second, on its steps; no job of it holds `services:` since
-its two-process and embedder jobs' Postgres became the harness's own. That is also why the shard and alone jobs repeat
-their step lists rather than sharing one - they are kept textually identical where they are the
-same, so a reader can diff them.
+its two-process and embedder jobs' Postgres became the harness's own.
+The jobs keep separate step lists, while identical producer-download steps use YAML anchors.
+Those anchors keep each expanded step's command, condition and budget identical without repeating its body.
 
 That reason is a composite action's, and not a script's: a step that calls a script keeps its
 own timeout-minutes. So a body the shard and alone jobs really share is a script, written
@@ -100,6 +100,7 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
 The set-up and data-build maxima are over that job's own legs in that run (six shard legs, four alone legs, one of each other job), read from the jobs API; the browser step's longest is the most over that run, an earlier run of the same jobs, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs its own section reads.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the two Bazel steps added at their maxima; each job's head comment writes it out.
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts`: its 224 s in attempt 2 of run 48695701924 ([the alone job's budget](#alone-budget)); the other legs' bound stays 3 minutes, from 141 s.
+The layout job uses the larger of its own first reading and the alone job's cold set-up and data-build maxima: 8 s and 62 s, with a 4-minute browser step and a sum of 1,263 s under its 22-minute ceiling ([its budget](#layout-budget)).
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
 The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test`).
 The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
@@ -116,6 +117,7 @@ The lane's own rows took 155 s at most over 18 legs (155 x 1.15 = 178 s, 3 min),
 Those two steps and the 17 s of steps that upload the second run's output give the lane the sum 840 + 180 + 480 + 503 + 4 + 59 + 180 + 120 = 2,366 s, 39 min 26 s, under the same ceiling of 56; the full lane's sum is 3,369 s.
 A step cut at its bound fails by its name, which is this file's signal to derive it again; since no ceiling rises, a sum that then passes its ceiling is closed by making a step faster.
 The remote cache's drain, the post step "Set up Bazel" adds ([the remote cache](ci-caches.md#the-remote-cache)), is in no step's bound and in no sum above: it runs after the job's last step, under the bound of "Set up Bazel", which sets none, waits only while the job's uploads stay queued, at most 60 s, and then counts the job's remote hits.
+The layout job's sum counts that drain at its 60 s ([its budget](#layout-budget)).
 
 The slowest measured alone leg took 3.88 minutes.
 The embedder job took 4.00 minutes and the visual job took 4.52 minutes.
@@ -133,6 +135,10 @@ They stand in this unit and not in the first, the shard legs: those run in the C
 
 ci.yaml's call runs the legs of its job's shard unit, and of its alone unit, where the first job listed it; a caller that passes no ci-ok-changes (the nightly) lists no unit and runs every leg.
 The alone job's unit is its four projects' targets, which hold the same data, so ci.yaml's first job lists all four legs or none; each project runs the leg its target is at in the unit's sorted labels.
+
+The layout job's unit is its one target, `//packages/dispatch:e2e_layout`, from the catalog's configuration `.github/ci/configurations.json#dispatch-browser-layout` with the group `dispatch-browser/layout`.
+It reads `:e2e_data` as every leg does, so a change Bazel reaches for one leg reaches it too.
+A selection of that unit alone admits the binaries, dashboard, layout and merge jobs; a call with no ci-ok-changes runs the target by name.
 
 ## The third lane, references
 
@@ -190,7 +196,7 @@ check.
 
 The Go binaries the browser suite's stacks run: the Dispatch server, the real broker's
 three commands and natsd, the bus of the alone job's `chromium-bus` leg, built once here and
-handed to the shard and alone jobs in one artifact.
+handed to the shard, alone and layout jobs in one artifact.
 
 Why the build is a job of this file rather than of each caller: an artifact is visible only
 inside the run that uploaded it, and every caller runs this file - ci.yaml's dispatch-browser and
@@ -199,9 +205,9 @@ dispatch-browser job. A build left in one caller would hand the others' runs not
 shard and alone jobs would fail downloading an artifact their run never held. The artifact is
 `<job>-binaries`, named for the caller, so callers that share a run each download their own.
 
-Why those two jobs do not build the binaries themselves: they run inside the browser container
+Why those jobs do not build the binaries themselves: they run inside the browser container
 image, which carries Playwright and its browsers rather than Go, and building five commands once
-here keeps six shard legs and four alone legs from repeating the same Go build. The suite's own
+here keeps six shard legs, four alone legs and the layout job from repeating the same Go build. The suite's own
 scripts execute what this job built instead of building it
 (packages/dispatch/e2e/run-server.sh's DISPATCH_E2E_SERVER_BIN, run-signin-issuer.sh's
 DISPATCH_E2E_ISSUER_BIN and run-broker.sh's DISPATCH_E2E_BROKER_BIN_DIR).
@@ -270,11 +276,11 @@ must find the artifact this job uploaded on the attempt before.
 
 ## Dashboard
 
-Its thirteen consumers in the full lane are six shard legs, four alone
-legs (including `chromium-bus`), and the visual, multiprocess and embedder jobs. In the
+Its fourteen consumers in the full lane are six shard legs, four alone
+legs (including `chromium-bus`), the layout job, and the visual, multiprocess and embedder jobs. In the
 pull-request lane they are the six shard legs and the embedder and ask-card jobs.
 
-The shards and alone jobs need both; the
+The shard, alone and layout jobs need both; the
 other consumers need only the dashboard. Adding the frontend build after the Go build would
 put both on the path to every shard. A separate job leaves the Go build and the job that fills
 its cache identical. A queue wait or a slow artifact transfer can still delay a consumer.
@@ -318,7 +324,7 @@ This measurement does not guarantee future run times.
 
 ## Dashboard downloads
 
-The shard, alone, two-process, embedder, ask-card and visual jobs download the primary dashboard
+The shard, alone, layout, two-process, embedder, ask-card and visual jobs download the primary dashboard
 instead of running `bun run build:web`. The action writes to
 `packages/dispatch/out/dispatch-e2e-dashboard-1`; the fallback writes to its own sibling,
 `dispatch-e2e-dashboard-2`. The placement step moves the completed directory to
@@ -1341,6 +1347,45 @@ under the checkout, so this path needs no translation and stays as it was. A row
 fails fails the leg, and the trace it carries is of its one attempt, which the config's
 `trace: 'retain-on-first-failure'` keeps. A green run's upload is small.
 
+## Layout job
+
+The two complete nesting-layout specs, `packages/dispatch/e2e/deep-layout.e2e.ts` and `shallow-layout.e2e.ts`, on a machine of their own beside the shard legs.
+They run in the Playwright project `chromium-layout` (`packages/dispatch/e2e/playwright.config.ts#nestingLayoutProject`), which runs no other file.
+`chromium`, `iphone`, `webkit` and `firefox` ignore both files, and no lane of `.github/scripts/dispatch-browser-shard-suite.sh` names the project, so no regular shard runs one of their rows.
+The project stays in Playwright's default selection, so the duplicate-row and no-browser listings, which name no project, still read every row.
+`packages/dispatch/e2e/__tests__/pull-request-lane.test.ts` lists the full and pull-request lanes and this job's own selection and holds each row to this job alone.
+
+The steps are the alone job's, in the same container: the binaries and dashboard downloads with their second attempts, the contracts build, the Bazel set-up and data build, the PostgreSQL reading, and the blob, record and traces uploads, with the alone job's record script (`.github/scripts/dispatch-browser-alone-record.sh`).
+The browser step runs `//packages/dispatch:e2e_layout`, whose `.github/scripts/dispatch-browser-layout-suite.sh` runs the project over four workers, one stack each, and the PostgreSQL reading counts four copies.
+The project sets `retries: 0`.
+The command's two file filters also tell `packages/dispatch/e2e/harness-real-broker.ts` that the run reaches no broker row, so no real broker starts.
+No file store runs here, and no stack gets a bucket (`packages/dispatch/e2e/harness-pool.ts#stackBucket`).
+
+The job uploads its blob as `<job>-blob-layout-<attempt>`, holding `blob-report/report-layout.zip` and `rows/layout.txt`, so the merge job reads it as leg `layout`.
+`.github/scripts/dispatch-browser-run-reads.sh` maps the job `layout` to that leg.
+Reading one holds the leg's blob and row count against the merged report.
+The verdict fails the merge job when the job was selected and did not succeed, a skip or an absent result included.
+A failure or cancellation of this job also fails the called workflow, and ci-ok reads that through its caller.
+The job carries no `continue-on-error`; only each first artifact download does, and its second attempt runs, without one, whenever the first did not succeed.
+
+Every full-lane caller runs it: a merge group, the nightly, an ordinary `workflow_dispatch` and a direct call with no ci-ok-changes.
+On a pull request, the configured plan admits it when Bazel reaches its target, as it admits the alone job: `.github/ci/pull-request-held-back.json` holds it only once its measured pull-request 90th percentile passes 10 minutes.
+Its first pull-request job took 326 s, below that threshold; one run gives no estimate of variation between runs.
+
+## Layout budget
+
+The first runner reading is [job 150681838284 of run 48986818911](https://github.com/cybermonklabs/legion/actions/runs/48986818911/job/150681838284), attempt 1 at `2dcdf1acc82f8ace960cc15daa8b93ea6356c780`, on `ubuntu-24.04` in the CI container that the job pins.
+The browser step passed in 192 s; the complete job took 326 s.
+The browser bound follows the rule above: 192 × 1.15 = 220.8 s, rounded up to 4 minutes.
+Both browser steps carry that bound.
+
+For the shared steps the sum retains the alone job's cold maxima, including its 355 s image pull, rather than replacing them with this warm reading ([the alone job's budget](#alone-budget)).
+This job's install took 14 s, against 9 s in that census, so its unbudgeted remainder is 408 + 5 = 413 s.
+Its Bazel set-up took 8 s and data build 40 s; the sum uses 8 s and the larger cold data-build maximum of 62 s.
+The four download attempts retain their two-minute bounds and the remote cache's drain retains its 60 s bound.
+The sum is 240 + 4 × 120 + 413 + 8 + 62 + 60 = 1,263 s, 21 min 3 s, so the job's ceiling is 22 minutes.
+The other jobs' ceilings and the shard browser guard do not change.
+
 ## Multiprocess rows
 
 The browser target runs the [two-builds rows](#two-builds), [dashboard rows](#multiprocess-dashboard) and [sign-in row](#multiprocess-sign-in) in that order.
@@ -1955,13 +2000,14 @@ Delete it as unused and `test-results` moves to the top of the archive, off that
 
 ## Report merge
 
-What the legs together ran. It joins every shard's and every alone leg's blob report into one
+What the legs together ran. It joins every shard's, every alone leg's and the layout job's blob report into one
 report, publishes four readings of it - the rows, the flake rate, the legs that did not
 succeed and the row durations - and is the one job of this workflow that reports ci-ok, so a run gets one verdict
-and not nine.
+and not ten.
 
-When both blob-producing jobs were skipped, no blob report is owed, so the merge job skips.
+When the shard and alone jobs were skipped and the layout job was not selected, no blob report is owed, so the merge job skips.
 That includes a pull-request call whose only test job is native ask-card.
+A selected layout job keeps the merge job admitted whatever its result, so the verdict reads a skip of it.
 Standalone jobs still decide the called workflow's result directly: their failure or cancellation cannot become success because the report merge skipped.
 
 `!cancelled()` prevents the report job from surviving a cancelled run.
@@ -2159,13 +2205,17 @@ skipped, the binaries job among them, and a failed row in the merged report - an
 other two are in reading one, where they are found: a missing blob, and a row of the
 selection that no shard leg ran or that two ran.
 
-The dashboard job's result is read apart from the other five, and only `success` admits a run:
+The dashboard job's result is read apart from the other six, and only `success` admits a run:
 every job that runs rows serves what it built, so a `skipped`
 there is a producer that did not run, and it leaves every one of those jobs skipped too - which
-the other five results, written for the jobs a lane's own `if:` holds back, would read as a lane
+the other six results, written for the jobs a lane's own `if:` holds back, would read as a lane
 that ran nothing. An empty result is read the same way. The lanes keep their own reading: the
-alone, two-process and visual jobs are skipped by their `if:` on the lanes that do not run them,
+alone, layout, two-process and visual jobs are skipped by their `if:` on the lanes that do not run them,
 and that is still a pass.
+
+The layout job's result is read apart as well, beside whether the call selected it: a direct full-lane call, or a configured selection of its unit.
+A selected layout job admits only `success`, since a skip, a cancellation or an absent result means its rows did not run.
+An unselected one is read as the alone job is.
 
 ## ci-ok report
 
