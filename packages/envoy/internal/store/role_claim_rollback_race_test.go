@@ -158,3 +158,92 @@ func TestAContendedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanw
 		t.Fatalf("the contended claim's rollback removed the topic the same-session claim that stands holds")
 	}
 }
+
+// unstoredWinKeyValue is the role bucket whose next claim write first lands another claimant's
+// claim through win, so the write loses its compare-and-swap, and whose next leader read after that
+// loss answers before, the record both claimants read: the read a bucket of more than one copy can
+// answer at once after it refused a write while the write that beat it was still being replicated,
+// since its leader stores that write only once a quorum holds it
+// (testnats.Cluster.HoldReplicatingWrite). Every other call is the bucket's own; leader is the
+// bucket's handle, which every other leader read goes to.
+type unstoredWinKeyValue struct {
+	natsgo.KeyValue
+	leader    bus.KeyValue
+	win       func()
+	before    natsgo.KeyValueEntry
+	staleNext bool
+	served    int
+}
+
+func (kv *unstoredWinKeyValue) Update(key string, value []byte, revision uint64) (uint64, error) {
+	return kv.writing(func() (uint64, error) { return kv.KeyValue.Update(key, value, revision) })
+}
+
+// writing sends write, an update through this handle or its jetstream twin (unstoredWinJS), after
+// win has landed the other claim when it has not yet, and arms the stale read after a write that
+// failed.
+func (kv *unstoredWinKeyValue) writing(write func() (uint64, error)) (uint64, error) {
+	if win := kv.win; win != nil {
+		kv.win = nil
+		win()
+	}
+	revision, err := write()
+	if err != nil {
+		kv.staleNext = true
+	}
+	return revision, err
+}
+
+func (kv *unstoredWinKeyValue) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if kv.staleNext {
+		kv.staleNext = false
+		kv.served++
+		return kv.before, nil
+	}
+	return kv.leader.NewestFromLeader(ctx, key)
+}
+
+// A soft claim that loses its write to another claimant is refused naming the claim that stands,
+// the one that beat it, even where its first read after the loss answers the record both read: a
+// bucket of more than one copy refuses a write while the write that won is still being replicated,
+// before its leader stores that write. The loser reads the claim from the leader until it holds a
+// record past the one its write was conditional on, so it never names the holder both claimants
+// took the role from - here a holder the loser itself stated it may supersede.
+func TestASoftClaimThatLosesToAWriteItsLeaderHasNotStoredNamesTheWinner(t *testing.T) {
+	t.Parallel()
+	reg, _, _, _ := clockedColdRegistry(t)
+	const role, seed, winner, loser = "soft-unstored-win", "ses_unstored_seed", "ses_unstored_winner", "ses_unstored_loser"
+	if _, _, err := reg.SetRole(seed, "machine", role, false); err != nil {
+		t.Fatal(err)
+	}
+	// Both claims change the role's holder, which waits for the clock to pass the seed's epoch.
+	passHolderEpoch(t, reg, role)
+	before, err := reg.roleKV.NewestFromLeader(context.Background(), role)
+	if err != nil {
+		t.Fatalf("read the seed's claim from the leader: %v", err)
+	}
+	wrapped := &unstoredWinKeyValue{KeyValue: reg.roleKV.Legacy(), leader: reg.roleKV, before: before}
+	reg.roleKV = withTwin(wrapped, reg.roleKV)
+	wrapped.win = func() {
+		if _, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{SessionID: winner, MachineID: "machine", Role: role, ClientInstanceID: "winner"}); err != nil {
+			t.Errorf("the winner's claim: %v", err)
+		}
+	}
+
+	_, _, err = reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+		SessionID: loser, MachineID: "machine", Role: role, ClientInstanceID: "loser",
+		Soft: true, Supersedable: []string{seed},
+	})
+
+	stood := storedRoleClaim(t, reg, role)
+	if wrapped.served != 1 || stood.HolderSessionID != winner {
+		t.Fatalf("the schedule did not run: %d stale leader reads served, the claim that stands names %q, want 1 and %s", wrapped.served, stood.HolderSessionID, winner)
+	}
+	var held *ErrRoleHeld
+	if !errors.As(err, &held) || held.Holder != winner || held.HolderEpoch != stood.HolderEpoch() {
+		t.Fatalf("the losing soft claim = %v (%+v), want *ErrRoleHeld naming %s at epoch %d", err, held, winner, stood.HolderEpoch())
+	}
+	if holdsTopic(t, reg, loser, role) {
+		t.Fatalf("the losing soft claim left %s's record holding the role's topic", loser)
+	}
+}

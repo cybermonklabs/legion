@@ -245,7 +245,12 @@ a WARN naming the role, the claimant, `floor_epoch` (`E`) and `clock_epoch` (the
 the raise took). The claim route also decides a soft claim on the claim it reads from that leader
 (`decideSoftClaim`, `store.Registry.RoleClaimFromLeader`), so the holder and the epoch its 409s
 name, the grant guard's among them, are those of the claim that stands once Envoy answered a claim,
-even where the copy a direct get reaches is one write behind.
+even where the copy a direct get reaches is one write behind. A claim whose conditional write lost
+reads that leader again until it holds a record past the one the write named
+(`readRoleRecordPastFromLeader`), before an outright claim's next try and before a soft or
+conditional claim's 409 names the claim that won: the leader of the replicated bucket refuses a
+write while the write that beat it is still being replicated (error 10164), before it stores that
+write, so a read at once could still name the holder both claimants read.
 
 Where no record keeps a role's earlier epoch (a release by an earlier build, a purged marker, a
 claim an earlier build granted, a new bucket, a restore), the new epoch is above each earlier one

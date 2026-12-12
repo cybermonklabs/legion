@@ -1240,11 +1240,12 @@ func (e *ErrRoleHeld) Error() string {
 // the winning claim names the claimant itself.
 //
 // The two revisions are equal only for a claim whose write lost its compare-and-swap and whose
-// read after that (rollBackUnlessHeld, from the role bucket stream's leader, which holds the write
-// that won) found the revision the claim required: 0, when a claim landed after this claim's read
-// and was released before the read after it, so the role has no claim record again but its key a
-// newer entry than the one the write was conditional on (readRoleRecordFromLeader). Error then
-// says the write lost, rather than naming one revision twice as the one held and the one required.
+// read after that, from the role bucket stream's leader once it holds a record past the one the
+// write was conditional on (readRoleRecordPastFromLeader), found the revision the claim required:
+// 0, when a claim landed after this claim's read and was released before the read after it, so
+// the role has no claim record again but its key a newer entry than the one the write was
+// conditional on (readRoleRecordFromLeader). Error then says the write lost, rather than naming
+// one revision twice as the one held and the one required.
 type ErrRoleClaimRevisionMismatch struct {
 	Role        string
 	Expected    uint64
@@ -1328,10 +1329,18 @@ func (r *Registry) RoleClaimFromLeader(ctx context.Context, role string) (RoleCl
 // (DecodeRoleClaim), which the claim written over it carries on, and hides the
 // marker: its zero Revision is what a caller reading the role compares
 // (IfClaimRevision).
+//
+// The leader read waits within ctx itself, so when ctx ends it can answer ctx's end at the very
+// moment BoundedOn gives the read up. Either way the read was abandoned at ctx's end, and either
+// way its error is "read role <role>'s claim: " and ctx's error, the leader read's own naming of
+// that end dropped; a read BoundedOn gave up keeps BoundedOn's error, which names a reconnect or a
+// lost connection where one ended it, and a read that answered anything else keeps that answer.
 func (r *Registry) readRoleRecordFromLeader(ctx context.Context, role string) (claim RoleClaim, writeRev uint64, floorEpoch uint64, err error) {
 	roles := r.roles()
 	leader, answered, err := bus.BoundedOn(ctx, roles, func() (bus.LeaderEntry, error) { return roles.ReadFromLeader(ctx, role) })
 	switch {
+	case answered && ctx.Err() != nil && errors.Is(err, ctx.Err()):
+		return RoleClaim{}, 0, 0, fmt.Errorf("read role %s's claim: %w", role, ctx.Err())
 	case !answered, err != nil:
 		return RoleClaim{}, 0, 0, fmt.Errorf("read role %s's claim: %w", role, err)
 	case leader.Kind == bus.LeaderAbsent:
@@ -1347,6 +1356,27 @@ func (r *Registry) readRoleRecordFromLeader(ctx context.Context, role string) (c
 	}
 	claim.Revision = leader.Revision
 	return claim, leader.Revision, claim.epochFloor(), nil
+}
+
+// readRoleRecordPastFromLeader is readRoleRecordFromLeader for a claim whose conditional write at
+// writeRev lost its compare-and-swap (bus.IsCASConflict): it reads role's newest message from the
+// role bucket stream's leader until that message is another than the one at writeRev, so the
+// record it answers is the write that won or one written after it. The leader of a bucket of more
+// than one copy refuses a conditional write while another write of the same key is still being
+// replicated (JetStream's wrong last sequence, 10164), and stores that other write only once a
+// quorum holds it, so a read made at once after such a refusal can still answer the very record
+// the refused write was conditional on: a claim that lost to another claimant would then name the
+// holder both had read, which no longer stands. A refusal over a record already replaced (10071)
+// comes after the leader stored the write that won, and its first read answers that write. Each
+// read waits no longer than ctx, and the first read that fails ends the wait with its error, a ctx
+// that has ended among them.
+func (r *Registry) readRoleRecordPastFromLeader(ctx context.Context, role string, writeRev uint64) (RoleClaim, uint64, uint64, error) {
+	for {
+		claim, revision, floorEpoch, err := r.readRoleRecordFromLeader(ctx, role)
+		if err != nil || revision != writeRev {
+			return claim, revision, floorEpoch, err
+		}
+	}
 }
 
 // RoleHolder returns the authoritative session ID for role, read with no deadline of its own. Only

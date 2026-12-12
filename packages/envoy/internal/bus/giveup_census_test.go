@@ -36,7 +36,7 @@ var censusLegacyWrites = map[string]bool{
 // and send under it.
 var censusContextWrites = map[string]bool{
 	"CreateWithin": true, "UpdateWithin": true, "PutWithin": true, "DeleteWithin": true,
-	"DeleteAt": true, "DeleteAtRead": true,
+	"DeleteWithHeader": true, "DeleteAt": true, "DeleteAtRead": true,
 }
 
 // Every bucket write that a caller can give up on passes that caller's context to the write, so
@@ -58,11 +58,11 @@ var censusContextWrites = map[string]bool{
 //   - a call of Put, PutString, Create, Update, Delete or Purge is a write through a handle given
 //     no context. One whose first argument is the caller's context is a jetstream handle's, which
 //     takes its context first, and is bound: kvchunk's PurgeMarkers purges a stream subject so.
-//   - a call of CreateWithin, UpdateWithin, PutWithin, DeleteWithin, DeleteAt or DeleteAtRead,
-//     the writes of bus.KeyValue that take a context first, is bound when that context is the
-//     caller's (the same identifier or selector text), and is given another context than its
-//     caller's otherwise. DeleteAt and DeleteAtRead count by that argument because each of their
-//     deletes goes through DeleteWithin under it
+//   - a call of CreateWithin, UpdateWithin, PutWithin, DeleteWithin, DeleteWithHeader, DeleteAt
+//     or DeleteAtRead, the writes of bus.KeyValue that take a context first, is bound when that
+//     context is the caller's (the same identifier or selector text), and is given another
+//     context than its caller's otherwise. DeleteAt and DeleteAtRead count by that argument
+//     because each of their deletes goes through DeleteWithin under it
 //     (TestEveryDeleteOfDeleteAtAndDeleteAtReadGoesUnderItsCallersContext).
 //   - a call of a parameter of the function the literal is declared in, as kvchunk.Write's
 //     head(ctx, value), is read at every call of that function in the module's non-test files:
