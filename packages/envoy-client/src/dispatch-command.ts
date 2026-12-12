@@ -128,6 +128,7 @@ interface CommandSurface {
   readonly command: string;
   readonly fields: ReadonlyMap<string, FieldInfo>;
   readonly flags: ReadonlyMap<string, FlagEntry>;
+  readonly positional?: PositionalSurface;
 }
 
 interface JsonSchemaNode {
@@ -219,15 +220,33 @@ export function flagName(field: string): string {
   return field.replaceAll("_", "-");
 }
 
+interface PositionalSurface {
+  readonly fields: readonly string[];
+  readonly literalFlags: readonly string[];
+  readonly usage: readonly string[];
+  readonly refusal: string;
+  readonly introduction: string;
+}
+
+const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
+  dispatch_config: {
+    fields: ["action", "setting", "value"],
+    literalFlags: ["project"],
+    usage: [
+      "Usage: dispatch config list [--project KEY]",
+      "       dispatch config get <setting> [--project KEY]",
+      "       dispatch config set <setting> <value> [--project KEY]",
+      "       dispatch config unset <setting> [--project KEY]",
+    ],
+    refusal: "Use dispatch config set <setting> <value> --project KEY (or list, get, unset).",
+    introduction:
+      "list prints each setting and scope; without --project, project values are omitted.",
+  },
+};
+
 const toolsByCommand = new Map(
   dispatchToolSpecs.map((spec) => [commandName(spec.name), spec.name])
 );
-const CONFIG_POSITIONALS = ["action", "setting", "value"] as const;
-const CONFIG_FLAGS: Readonly<Record<string, true>> = {
-  "--project": true,
-  "--help": true,
-  "--dry-run": true,
-};
 
 /** The spec name a command runs, or undefined for a command no spec defines. */
 export function toolForCommand(command: string): string | undefined {
@@ -236,15 +255,12 @@ export function toolForCommand(command: string): string | undefined {
 
 /** Every flag spelling the command accepts, `--help` and `--dry-run` included. */
 export function commandFlags(tool: string): readonly string[] {
-  return [...surfaceFor(tool).flags.keys()].filter(
-    (flag) => tool !== "dispatch_config" || CONFIG_FLAGS[flag] === true
-  );
+  return [...surfaceFor(tool).flags.keys()];
 }
 
 /** The flag that sets `field` on the command: `--option` for `options`, `--ops-json` for `ops`. */
 export function fieldFlag(tool: string, field: string): string {
-  if (tool === "dispatch_config" && CONFIG_POSITIONALS.some((name) => name === field))
-    return `<${field}>`;
+  if (surfaceFor(tool).positional?.fields.includes(field)) return `<${field}>`;
   for (const [flag, entry] of surfaceFor(tool).flags) {
     if (entry.field === field) return flag;
   }
@@ -254,16 +270,13 @@ export function fieldFlag(tool: string, field: string): string {
 /** The command's flags with their value placeholders and what each sends, for help and docs. */
 export function commandFlagTable(tool: string): readonly CommandFlagRow[] {
   const surface = surfaceFor(tool);
-  const flags = [...surface.flags]
-    .filter(([flag]) => tool !== "dispatch_config" || CONFIG_FLAGS[flag] === true)
-    .map(([flag, entry]) => ({
-      flag: entry.value === undefined ? flag : `${flag} ${entry.value}`,
-      text: entry.text,
-    }));
-  if (tool !== "dispatch_config") return flags;
-  const positionals = CONFIG_POSITIONALS.map((field) => {
+  const flags = [...surface.flags].map(([flag, entry]) => ({
+    flag: entry.value === undefined ? flag : `${flag} ${entry.value}`,
+    text: entry.text,
+  }));
+  const positionals = (surface.positional?.fields ?? []).map((field) => {
     const info = surface.fields.get(field);
-    if (info === undefined) throw new Error(`dispatch_config has no ${field} field`);
+    if (info === undefined) throw new Error(`${tool} has no ${field} field`);
     return {
       flag: `<${field}> ${placeholder(info)}`,
       text: [info.description, info.required ? "Required." : undefined]
@@ -284,11 +297,13 @@ function surfaceFor(tool: string): CommandSurface {
   );
   if (spec === undefined) throw new Error(`Unknown Dispatch tool: ${tool}`);
   const fields = fieldKinds(spec);
+  const positional = POSITIONAL_SURFACES[tool];
   const surface: CommandSurface = {
     spec,
     command: commandName(spec.name),
     fields,
-    flags: flagTable(spec, fields),
+    flags: flagTable(spec, fields, positional),
+    positional,
   };
   surfaces.set(tool, surface);
   return surface;
@@ -427,7 +442,8 @@ export const DRY_RUN_HELP =
  *  `--dry-run`, for a command whose dry run asks Dispatch something past the argument check. */
 function flagTable(
   spec: DispatchToolSpec,
-  fields: ReadonlyMap<string, FieldInfo>
+  fields: ReadonlyMap<string, FieldInfo>,
+  positional?: PositionalSurface
 ): Map<string, FlagEntry> {
   const flags = new Map<string, FlagEntry>();
   const add = (flag: string, entry: FlagEntry): void => {
@@ -435,6 +451,7 @@ function flagTable(
     flags.set(flag, entry);
   };
   for (const [field, info] of fields) {
+    if (positional?.fields.includes(field)) continue;
     const name = flagName(field);
     const about = [info.description, info.required ? "Required." : undefined]
       .filter((part) => part !== undefined)
@@ -442,12 +459,13 @@ function flagTable(
     const { kind } = info;
     if (kind === "string") {
       add(`--${name}`, { field, action: "set", value: placeholder(info), text: about });
-      add(`--${name}-file`, {
-        field,
-        action: "file",
-        value: "<path>",
-        text: `--${name} read from a file; - reads stdin. ${FILE_BYTES_RULE}`,
-      });
+      if (!positional?.literalFlags.includes(field))
+        add(`--${name}-file`, {
+          field,
+          action: "file",
+          value: "<path>",
+          text: `--${name} read from a file; - reads stdin. ${FILE_BYTES_RULE}`,
+        });
     } else if (kind === "number") {
       add(`--${name}`, { field, action: "set", value: "<n>", text: about });
     } else if (kind === "boolean") {
@@ -525,35 +543,6 @@ export function parseCommand(
   io: { readText(path: string): string }
 ): ParsedCommand {
   const [command, ...given] = argv;
-  let rest = given;
-  if (command === "config") {
-    rest = [];
-    const usage = "Use dispatch config set <setting> <value> --project KEY (or list, get, unset).";
-    if (given.length === 1 && given[0] === "--help")
-      return { kind: "help", tool: "dispatch_config" };
-    const action = given[0];
-    const count =
-      action === "list" ? 1 : action === "get" || action === "unset" ? 2 : action === "set" ? 3 : 0;
-    if (
-      count === 0 ||
-      given.length < count ||
-      given.slice(0, count).some((word) => word.startsWith("--"))
-    ) {
-      return { kind: "refused", tool: "dispatch_config", problems: [usage] };
-    }
-    for (let i = count; i < given.length; i++) {
-      const word = given[i] as string;
-      if (word === "--project") {
-        if (i + 1 >= given.length || (given[i + 1] as string).startsWith("--"))
-          return { kind: "refused", tool: "dispatch_config", problems: [usage] };
-        i++;
-      } else if (!word.startsWith("--project=") && word !== "--help" && word !== "--dry-run") {
-        return { kind: "refused", tool: "dispatch_config", problems: [usage] };
-      }
-    }
-    for (let i = 0; i < count; i++) rest.push(`--${CONFIG_POSITIONALS[i]}`, given[i] as string);
-    rest.push(...given.slice(count));
-  }
   if (command === undefined || command === "--help") return { kind: "help" };
   const tool = toolForCommand(command);
   if (tool === undefined) {
@@ -567,6 +556,9 @@ export function parseCommand(
     };
   }
   const surface = surfaceFor(tool);
+  const rest = given;
+  let positionalIndex = 0;
+  let sawFlag = false;
 
   const args: Record<string, unknown> = {};
   const setBy = new Map<string, string>();
@@ -647,6 +639,22 @@ export function parseCommand(
   for (let index = 0; index < rest.length; index++) {
     const token = rest[index] as string;
     if (!token.startsWith("--")) {
+      if (surface.positional !== undefined) {
+        const field = surface.positional.fields[positionalIndex];
+        if (sawFlag || field === undefined) {
+          problems.push(surface.positional.refusal);
+        } else if (token === "-") {
+          bareDashes.add(`<${field}>`);
+          problems.push(
+            `<${field}> - is not accepted. Give the literal <${field}>; dispatch ${surface.command} does not read values from stdin.`
+          );
+        } else {
+          args[field] = token;
+          setBy.set(field, `<${field}>`);
+          positionalIndex++;
+        }
+        continue;
+      }
       // `dispatch read ACME-12` names an issue as plainly as `--issue ACME-12` does, so a bare
       // key is that command's --issue when it is the first argument. Later, a key-shaped word is
       // more likely a flag's unquoted value spilling over (`--body hi SHA-256`), so it is refused.
@@ -670,6 +678,9 @@ export function parseCommand(
       problems.push(`unexpected argument ${quoteWord(token)}: every value follows its flag`);
       continue;
     }
+    if (surface.positional !== undefined && positionalIndex === 0 && token !== "--help")
+      problems.push(surface.positional.refusal);
+    sawFlag = true;
     const eq = token.indexOf("=");
     const flag = eq === -1 ? token : token.slice(0, eq);
     const inline = eq === -1 ? undefined : token.slice(eq + 1);
@@ -724,8 +735,8 @@ export function parseCommand(
         if (info.kind === "string" && value === STDIN && !isLocalFile && !bareDashes.has(flag)) {
           bareDashes.add(flag);
           problems.push(
-            tool === "dispatch_config"
-              ? `${fieldFlag(tool, field)} - is not accepted. Give the literal ${fieldFlag(tool, field)}; dispatch config does not read values from stdin.`
+            surface.positional?.literalFlags.includes(field)
+              ? `${flag} - is not accepted. Give the literal ${flag}; dispatch ${surface.command} does not read values from stdin.`
               : `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`
           );
         }
@@ -924,17 +935,12 @@ function optionText(option: unknown): string | undefined {
 export function commandLine(tool: string, args: Record<string, unknown>): string {
   const surface = surfaceFor(tool);
   const words = ["dispatch", surface.command];
-  if (tool === "dispatch_config") {
-    for (const field of CONFIG_POSITIONALS) {
-      const value = args[field];
-      if (value === undefined) continue;
-      words.push(quoteWord(scalarText(value)));
-    }
-    const { project } = args;
-    if (project !== undefined) words.push(...flagWithValue("--project", scalarText(project)));
-    return words.join(" ");
+  for (const field of surface.positional?.fields ?? []) {
+    const value = args[field];
+    if (value !== undefined) words.push(quoteWord(scalarText(value)));
   }
   for (const [field, info] of surface.fields) {
+    if (surface.positional?.fields.includes(field)) continue;
     const value = args[field];
     if (value !== undefined) words.push(...fieldWords(field, info, value));
   }
@@ -949,24 +955,14 @@ export function commandLine(tool: string, args: Record<string, unknown>): string
 /** One command's help: its description, each flag, and an example. */
 export function commandHelp(tool: string): string {
   const surface = surfaceFor(tool);
-  const usage =
-    tool === "dispatch_config"
-      ? [
-          "Usage: dispatch config list [--project KEY]",
-          "       dispatch config get <setting> [--project KEY]",
-          "       dispatch config set <setting> <value> [--project KEY]",
-          "       dispatch config unset <setting> [--project KEY]",
-        ]
-      : [`Usage: dispatch ${surface.command} [flags]`];
+  const usage = surface.positional?.usage ?? [`Usage: dispatch ${surface.command} [flags]`];
   return [
     ...usage,
     "",
     surface.spec.description,
     "",
-    ...(tool === "dispatch_config"
-      ? ["list prints each setting and scope; without --project, project values are omitted.", ""]
-      : []),
-    tool === "dispatch_config" ? "Arguments and flags:" : "Flags:",
+    ...(surface.positional === undefined ? [] : [surface.positional.introduction, ""]),
+    surface.positional === undefined ? "Flags:" : "Arguments and flags:",
     ...commandFlagTable(tool).flatMap((row) =>
       row.text === ""
         ? [`  ${row.flag}`]
