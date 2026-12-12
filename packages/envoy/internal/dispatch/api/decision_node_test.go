@@ -183,6 +183,17 @@ func decisionNode(id, text string, attributes pmdoc.BlockValues) *pmdoc.Node {
 	}}
 }
 
+// The issue's inline node write opens the graph transaction before the spec's block index.
+// A decision with no author attribute still writes its creator's person node outside the spec.
+func TestCreatingAnIssueWhoseSpecHoldsAnUnauthoredDecisionPlansItsAuthorAtTheOpen(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "CORE", "A spec with an unauthored decision",
+		":::decision{#d1}\nWe chose REST.\n:::\n")
+	spec := readDecisionDocument(t, database, issue.Key, "spec")
+	requireDecidedBy(t, database, "the issue's first document", spec.address("d1"), "alice")
+}
+
 // c-decision-node. A decision is a node of kind block and of the supertag decision, which the
 // store's own supertag path declares with its values and its tuple kinds beside the types main
 // carries. One write of a decision appends its shaped, from_ask and decided_by tuples and its

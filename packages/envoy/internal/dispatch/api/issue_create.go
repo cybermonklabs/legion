@@ -596,14 +596,18 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		graphstore.Created(graphstore.IssueNode(key, input.Project, actor, createdAt)),
 		graphstore.Created(graphstore.ArtifactNode(specRef, input.Project, "", actor, createdAt)),
 	}, nil)
-	// This inline batch precedes the ledger's block-index batch. Declare the new spec
-	// exclusively now, so that batch may lock its block nodes lazily without adding a gate.
+	// This inline batch opens the graph transaction; the spec's block index writes later, on
+	// the ledger's batch at Commit. A later batch may lock lazily only a node inside a document
+	// held exclusively, so declare the spec exclusively now. Plan the index's nodes outside the
+	// spec at the open too: the person or session that introduced a decision or reading with no
+	// author attribute.
 	if err := store.EnableGraphTransaction(tx, graphWriter); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		b.RegisterGraphDocument(specRef, true)
+		graphstore.RegisterWrite(b, specBlocks)
 		graphstore.QueueNodes(b, issueNodes)
 		b.Queue("", `
 			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)

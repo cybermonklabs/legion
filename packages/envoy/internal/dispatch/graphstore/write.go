@@ -278,9 +278,9 @@ func PlanUncaused(nodes []Node, stated []Tuple) Uncaused {
 // and a node reserved for its author of a kind that takes none, are refused as the write is
 // queued (checkBaseValues, checkHeldValues), which queues the refusal alone (queueRefusal).
 //
-// It registers on b the nodes and the from-end of every tuple the write holds, which QueueCaused
-// appends later, perhaps on a later batch of the same transaction: the node write is where the
-// whole write is first known, so a graph transaction plans all of it at its open.
+// It registers on b the nodes and the from-end of every tuple the write holds (RegisterWrite),
+// which QueueCaused appends later, perhaps on a later batch of the same transaction: the node
+// write is where the whole write is first known, so a graph transaction plans all of it at its open.
 func QueueNodes(b *store.WriteBatch, write Uncaused) {
 	if err := checkBaseValues(write.Nodes, nil, nil); err != nil {
 		queueRefusal(b, err)
@@ -290,10 +290,18 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 		queueRefusal(b, err)
 		return
 	}
-	registerWrite(b, write.Nodes, len(write.Tuples), func(index int) *Tuple { return &write.Tuples[index].Tuple })
+	RegisterWrite(b, write)
 	queueNodes(b, write.Nodes, write.mark, len(write.Tuples), func(index int) Tuple {
 		return write.Tuples[index].Tuple
 	})
+}
+
+// RegisterWrite registers on b every node of write and the from-end of each tuple it holds,
+// without queuing any statements. A writer whose graph transaction opens on an earlier batch
+// than the one that writes write calls this on that earlier batch, so the open plans the whole
+// write.
+func RegisterWrite(b *store.WriteBatch, write Uncaused) {
+	registerWrite(b, write.Nodes, len(write.Tuples), func(index int) *Tuple { return &write.Tuples[index].Tuple })
 }
 
 // registerWrite registers on b each of nodes and the from-end of each of the count tuples tuple
@@ -405,7 +413,7 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 		queueRefusal(b, err)
 		return
 	}
-	registerWrite(b, write.Nodes, len(write.Tuples), func(index int) *Tuple { return &write.Tuples[index].Tuple })
+	RegisterWrite(b, write)
 	if b.Run() != "" {
 		for _, change := range write.changes {
 			b.RegisterGraphNode(change.kind, change.id)

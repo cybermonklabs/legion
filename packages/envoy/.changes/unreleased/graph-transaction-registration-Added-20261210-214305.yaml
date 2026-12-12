@@ -3,8 +3,17 @@ body: |-
   Dispatch document-ledger writes register their node and tuple from-end plan under one graph
   transaction identity. Document gates retain their strongest declared mode, and later batches
   can lock new document nodes only inside a document already held exclusively.
-  Pool transactions seal opened graph identities only after BeforeCommit and immediately before
-  commit or the prepared-transaction test helper's PREPARE. Early constraint firing, enabled
+  Issue creation plans the spec's block-index write at the graph open, including the author
+  nodes of decisions and readings with no author attribute. The index's later ledger batch
+  then stays within that plan.
+  Pool transactions and BeginOn transactions on idle pinned connections seal opened graph
+  identities immediately before commit or the prepared-transaction test helper's PREPARE.
+  After BeforeCommit and before the seal, the commit path discovers the current deferrable
+  constraint groups on locked relations from the catalog and flushes them, including groups
+  reached by cascading triggers. It excludes the graph close, quotes each schema-qualified
+  name, sends no statement for an empty list and never uses SET CONSTRAINTS ALL.
+  Discovery or flush failure rolls back the transaction. BeginOn refuses to adopt an active
+  or aborted transaction without changing it. Early constraint firing, enabled
   graph writes in savepoints, foreign graph transactions, plan expansion and batches after
   the seal are refused. Non-enabled transactions retain their existing savepoint writes.
   Foreground document transactions record the resolved person or session writer and credential

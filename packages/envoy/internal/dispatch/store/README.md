@@ -198,6 +198,11 @@ These observations prove the paths that ran, not every branch; the static reader
 
 **Document ledgers register one graph plan per transaction.**
 `Pool.Begin` and `Pool.BeginTx` wrap every transaction, including transactions `pgx.BeginFunc` and `pgx.BeginTxFunc` begin over the pool.
+`BeginOn(ctx, conn, options)` wraps a transaction it begins on a connection the caller holds pinned, such as one `Connect` opened, the same way: it takes the `BeforeCommit` step and the `as_of` cut its context carries, and its commit path flushes and seals as a pool transaction's does.
+`BeginOn` requires an idle connection and refuses an active or aborted transaction with an error wrapping `ErrGraphForeignTransaction`.
+The refusal sends no statement and leaves the existing transaction for its owner to commit or roll back, including under an `as_of` cut.
+It marks no pool hold on the context, since the caller already holds the connection.
+A transaction a raw `conn.Begin` begins on that connection stays foreign to the protocol (`ErrGraphForeignTransaction`).
 `EnableGraphTransaction(tx, writer)` opts that transaction into the protocol without sending SQL.
 Only the first batch that registers graph work opens it.
 A transaction that is never enabled, or whose batches register no graph work, opens no identity and sends no seal.
@@ -229,16 +234,26 @@ Later batches reuse the one UUID and every held gate and head.
 They may add a head only for an artifact or block inside an already-held exclusive document, through `graph_tx_lock_nodes`.
 They cannot add a gate, upgrade a shared gate, or add an undeclared document-free node.
 Issue creation declares its new spec exclusive before its inline node batch, so the ledger's later block batch needs no new gate.
+It also calls `graphstore.RegisterWrite` with the planned block-index write before the inline batch opens the transaction.
+This registers the author nodes of decisions and readings, which lie outside the spec, without writing them before the ledger's batch.
 The publisher's outcome and fallback records, and the role and session backfills, each send their arms on a batch inside one pool transaction.
 They retain their existing non-opening behavior until enabled.
 
 Only `trackedTx`'s commit path seals an opened identity, after every `BeforeCommit` statement and immediately before `COMMIT`.
+Between the `BeforeCommit` step and the seal it flushes the deferred constraint groups the transaction holds pending, so none of its deferred work runs after the seal.
+It reads the groups from the current catalog on the transaction itself: each distinct schema-qualified group of deferrable constraints with a trigger on a relation the transaction holds locked, except the graph close, `public.graph_transactions_close`.
+A constraint of that name in another schema is another group, and the flush names it.
+It sets the groups `IMMEDIATE` in one `set constraints <schema>.<name>, … immediate` statement, each name quoted as an identifier, so no `search_path` decides what a name means.
+An empty list sends no statement, and the flush never sends `SET CONSTRAINTS ALL`, which would fire the close before the seal.
+A flushed trigger can write a relation whose group was not locked yet, so the flush reads the groups again and sets only the new ones, until a read finds none.
+A discovery or a flush that fails rolls the transaction back, and `Commit` or `PrepareTransaction` returns its error, named as the seal's errors are (`ErrGraphClosedEarly` and the other refusals below), so nothing commits.
+A transaction that never opened sends no discovery and no flush.
 `PrepareTransaction(ctx, tx, gid)` is the prepared-transaction test helper: it takes those same steps immediately before `PREPARE TRANSACTION`.
 A rollback never seals.
 Ordinary batches never seal.
 The close remains inert, so these commits allocate no position, publish no head revision and link no tuple or event.
 
-`ErrGraphForeignTransaction` refuses opening or a registered graph batch on a transaction the pool did not begin.
+`ErrGraphForeignTransaction` refuses opening or a registered graph batch on a transaction neither the pool nor `BeginOn` began.
 `ErrGraphWriteInSavepoint` refuses every open in a nested transaction, and a registered graph batch there when its top-level transaction is enabled.
 A non-enabled pool transaction keeps its existing savepoint writes: it opens no graph identity and runs no close.
 For registered batches the foreign-transaction refusal precedes this legacy allowance, and the enabled-savepoint refusal follows it.
@@ -253,8 +268,12 @@ The consumer invariants are in `graphstore/transaction_plan_test.go`.
 The real-ledger identity proof is `docs#TestLedgerBatchesShareIdentity`; it stays outside graphstore's test binary so that importing the document service does not change that binary's closed read-registry fixture.
 `store#TestOnlyTheCommitPathsSealAGraphTransaction` inventories Go and SQL seal callers and rejects sender aliases; it walks packages/envoy and opens no database, so it runs with the module's tree among the store's module-wide source guards (`store_source_guards_test`), and refuses a tree in which it does not find the seal's one Go definition, Go sender and SQL definition.
 `store#TestTheCommitPathsSealLastBeforeCommitOrPrepare` traces the real driver's commit, `pgx.BeginFunc`, prepare, rollback, failed `BeforeCommit` and no-open paths against a database.
+`store#TestTheCommitFlushSelectsTheCurrentDeferrableGroups` traces which groups the flush names, in which statements and before which seal, and `store#TestACommitFlushesTheDeferredTailBeforeItsSeal` holds a commit inside its flush on a row lock while a disjoint graph transaction commits.
+`store#TestBeginOnOpensASealingGraphTransactionOnAPinnedConnection` opens, flushes and seals a graph transaction on a pinned connection, and refuses a raw `conn.Begin` and a begin query under a cut.
+Its `active raw`, `active raw under asof cut` and `aborted raw` arms prove that `BeginOn` refuses a transaction its owner already holds on the connection, and that the owner alone continues, commits or rolls back that transaction.
+`cmd/dispatch#TestAGraphTransactionTakesGatesThenNodeLocksThenItsPosition`, under the build tag `multiprocess`, runs the same two schedules against the inert close through the store's exported API alone, as its subtests `deferred-flush-actual-groups` and `deferred-tail-before-position`.
 
-`InstrumentTransactionForTest` instruments only a fresh top-level pool transaction, before any statement, raw connection escape or graph enabling.
+`InstrumentTransactionForTest` instruments only a fresh top-level transaction the pool or `BeginOn` began, before any statement, raw connection escape or graph enabling.
 It replaces only the private driver delegate; the caller keeps the same tracked transaction, graph state, `BeforeCommit` step, hold and commit-only seal.
 Its named refusal, `ErrNotInstrumentableForTest`, also rejects cuts, savepoints, foreign transactions and nil.
 Test adapters use it for synchronous statement faults and cancellation immediately after a successful driver commit; no production caller uses it.
@@ -353,6 +372,7 @@ A batch that begins its own transaction (`pgx.Batch.BeginTx`) queues a `begin`, 
 `Bind` tells a read by the first word after the statement's WITH list, so a read that calls a function that writes, such as `nextval`, passes it.
 So every statement under a cut runs in a read-only transaction, and PostgreSQL refuses that write (SQLSTATE `25006`).
 A transaction that `Begin` or `BeginTx` opens under a cut is read-only, whatever access mode its options name.
+So is a transaction that `BeginOn` begins under a cut on a pinned connection, whose statements the cut binds as well, and `BeginOn` refuses a begin query of the caller's own as `BeginTx` does.
 A statement of `Query`, `QueryRow` or `Exec`, and a batch of `SendBatch`, run in a read-only transaction of their own on one pooled connection, and the pool rolls that transaction back when the statement or the batch ends.
 That costs two round trips more for each such statement: the begin and the rollback.
 A statement that `Bind` changes holds the cut in its text, so the pool sends it with `pgx.QueryExecModeCacheDescribe`, and it leaves no prepared statement on its connection.
