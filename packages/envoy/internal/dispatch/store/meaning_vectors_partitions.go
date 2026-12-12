@@ -1,0 +1,90 @@
+package store
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// EnsureMeaningVectorPartitions creates missing project partitions outside request transactions.
+// The default partition keeps a project's rows until the attach transaction moves them.
+func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
+	rows, err := s.Pool.Query(ctx, `select p.key, public.meaning_vectors_partition_name(p.key)
+		from public.projects p
+		where not exists (
+		  select 1 from pg_inherits h join pg_class c on c.oid=h.inhrelid
+		   join pg_namespace n on n.oid=c.relnamespace
+		  where h.inhparent='public.meaning_vectors'::regclass and n.nspname='public'
+		    and c.relname=public.meaning_vectors_partition_name(p.key))
+		order by p.key`)
+	if err != nil {
+		return fmt.Errorf("list missing meaning vector partitions: %w", err)
+	}
+	type project struct{ key, table string }
+	var missing []project
+	for rows.Next() {
+		var p project
+		if err := rows.Scan(&p.key, &p.table); err != nil {
+			rows.Close()
+			return err
+		}
+		missing = append(missing, p)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, p := range missing {
+		if err := s.attachMeaningVectorPartition(ctx, p.key, p.table); err != nil {
+			return fmt.Errorf("attach meaning vector partition for %s: %w", p.key, err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) attachMeaningVectorPartition(ctx context.Context, key, table string) error {
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local lock_timeout='500ms'`); err != nil {
+			return err
+		}
+		// Serialize attach attempts without taking any lock in a project creation request.
+		var locked bool
+		if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, int64(0x4d56454350415254)).Scan(&locked); err != nil {
+			return err
+		}
+		if !locked {
+			return nil
+		}
+		var attached bool
+		if err := tx.QueryRow(ctx, `select exists(select 1 from pg_inherits h join pg_class c on c.oid=h.inhrelid
+			join pg_namespace n on n.oid=c.relnamespace where h.inhparent='public.meaning_vectors'::regclass
+			and n.nspname='public' and c.relname=$1)`, table).Scan(&attached); err != nil {
+			return err
+		}
+		if attached {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `lock table public.meaning_vectors_default in access exclusive mode`); err != nil {
+			return err
+		}
+		var literal string
+		if err := tx.QueryRow(ctx, `select quote_literal($1::text)`, key).Scan(&literal); err != nil {
+			return err
+		}
+		child := pgx.Identifier{"public", table}.Sanitize()
+		constraint := pgx.Identifier{table + "_project_check"}.Sanitize()
+		if _, err := tx.Exec(ctx, `create table `+child+` (like public.meaning_vectors including all) with (vacuum_index_cleanup=off)`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `alter table `+child+` add constraint `+constraint+` check (project_key = `+literal+`)`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `with moved as (delete from public.meaning_vectors_default where project_key=$1 returning *) insert into `+child+` select * from moved`, key); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `alter table public.meaning_vectors attach partition `+child+` for values in (`+literal+`)`)
+		return err
+	})
+}

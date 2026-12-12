@@ -65,7 +65,7 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // tells the next why their write is safe, and whoever adds an entry writes the reason the entry
 // above theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Nineteen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
+// Twenty entries take no owner lock - nine exceptions, since cmd/dispatch-seed's three loaders
 // share one, the boot rename pass's three statement builders share another, the migration
 // runners' four writers of their version tables share a third and the broker's hold store's five
 // writers share a fourth - and each says why. Everything else on the list holds the item's owner,
@@ -222,6 +222,10 @@ var itemRowWriters = map[string]map[string]string{
 	},
 	"internal/dispatch/store/cursor_fill.go": {
 		"batch": cursorFillException,
+	},
+	"internal/dispatch/store/meaning_vectors_partitions.go": {
+		"attachMeaningVectorPartition": "none, and none to take: it moves vector rows from the " +
+			"default partition into a newly created meaning_vectors partition, not item rows",
 	},
 	"internal/dispatch/store/repo_rename_pass.go": {
 		"collisionsOn": repoRenamePassException,
@@ -453,7 +457,7 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 // without taking its owner. No writer a server runs is one: the lock table holds those that open
 // their own transaction behind a held owner lock (item_row_owner_lock_test.go), those that write
 // inside a transaction their caller opened rest on the lock that caller took, which that table
-// does not drive (itemRowLockNoRow names each with why), and the nineteen entries here that take
+// does not drive (itemRowLockNoRow names each with why), and the twenty entries here that take
 // no owner lock each say why they take none. What this test keeps out is a writer arriving unnamed:
 // a `delete from comments` added tomorrow (dispatch://INFRA-1523) reds here until its function is
 // on the census with the lock it takes.
@@ -638,7 +642,8 @@ var itemRowLockNoRow = map[string]map[string]string{
 		// The drain's settle runs under the owner lock the drain took for the row it settles.
 		"settleOwedStatement": itemRowCallersTransaction,
 	},
-	"internal/dispatch/store/cursor_fill.go": {"batch": itemRowNoOwnerLock},
+	"internal/dispatch/store/cursor_fill.go":                {"batch": itemRowNoOwnerLock},
+	"internal/dispatch/store/meaning_vectors_partitions.go": {"attachMeaningVectorPartition": itemRowNoOwnerLock},
 	"internal/dispatch/store/repo_rename_pass.go": {
 		"collisionsOn": itemRowNoOwnerLock,
 		"nameWrite":    itemRowNoOwnerLock,

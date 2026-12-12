@@ -266,9 +266,9 @@ There it first tries a session-level advisory lock of its own, `store.SearchInde
 Then, one index at a time in the list's order, it skips an index the catalog reads valid, ready and live (`pg_index`), and builds any other through the migration runner's own concurrent build (`pgmigrate.Locking.ExecNonTransactional`):
 the runner's build settings (`statement_timeout` and `transaction_timeout` at 0 among them, whatever a role or database default says), each lock wait bounded at 5 minutes, and an `INVALID` index of the same name dropped first with `DROP INDEX CONCURRENTLY`, the leftover of a build that failed.
 It logs `dispatch: building a search index` and `dispatch: built a search index` with how long the build took, and frees the lock before it closes the connection.
-A process that stops in mid-build leaves the build running, as a killed one does: when its context ends once the build's `CREATE INDEX CONCURRENTLY` is sent, as the shutdown ends it, the statement reads on with no `CancelRequest` sent (`pgmigrate.Locking.ExecNonTransactionalOutlivingCancel`), and its connection leaves the pool, so the shutdown waits for none of it (`buildOutlivingContext`); it logs `dispatch: the search index build runs on past this process's stop; its backend finishes the index and then frees the build's advisory lock` with the index and the backend's pid.
+A process that stops in mid-build leaves the build running, as a killed one does: when its context ends once the build's `CREATE INDEX CONCURRENTLY` is sent, as the shutdown ends it, the statement reads on with no `CancelRequest` sent (`pgmigrate.Locking.ExecNonTransactionalOutlivingCancel`), and its connection leaves the pool, so the shutdown waits for none of it (`buildOutlivingContext`); it logs `dispatch: the index build runs on past this process's stop; its backend finishes the index and then frees the build's advisory lock` with the index and the backend's pid.
 A stop before the statement is sent, in the settings or the drop of a leftover, ends the call as any failed build does, and nothing runs on.
-An outlived build that answers an error while the process still runs reads its index's state on a connection of the pool and logs, with the error, `dispatch: the search index build that ran on past this process's stop failed, and the index is not valid; the next build builds it again` at ERROR, or, where the index is valid and the error came after the build, as a failed restore of the session's settings does, `dispatch: the search index build that ran on past this process's stop built the index, then ended with an error` at WARN (`logOutlivedBuildEnd`).
+An outlived build that answers an error while the process still runs reads its index's state on a connection of the pool and logs, with the error, `dispatch: the index build that ran on past this process's stop failed, and the index is not valid; the next build builds it again` at ERROR, or, where the index is valid and the error came after the build, as a failed restore of the session's settings does, `dispatch: the index build that ran on past this process's stop built the index, then ended with an error` at WARN (`logOutlivedBuildEnd`).
 pgx sends a `CancelRequest` whenever a statement's read breaks, at a context's end or a closed connection alike (pgconn's `asyncClose`), and that would stop the build and leave its index `INVALID`, so nothing of the process breaks that read: the process's exit closes the socket.
 Postgres learns of that close only when it reads from the client or writes to it, and a backend that finds its client gone ends `FATAL` before the build commits and leaves the index `INVALID`.
 So the build's session sets `client_connection_check_interval` to 0 whatever a default says, which stops Postgres polling the socket, and `client_min_messages` to `error`, which stops every NOTICE and WARNING the build would send (the messages pg_textsearch and pgvector send, and what each can do, are listed beside `indexBuildSettings` in `internal/pgmigrate/lock.go`): the build's first write to its client is its answer, once the index is valid.
@@ -350,3 +350,103 @@ A record an older build stored can also hold `rarest_words` and `broadened_state
 The `fallback_reason=none` filter includes records of shape `keyword-busy`.
 The access log's `search_shape` is `keyword-busy` for this fallback, including at a past time.
 The search coverage statement's timeout leaves its counts unknown, not zero.
+
+## Meaning vectors
+
+`meaning_vectors` holds current vectors for issues, ask parts, message blocks, comment blocks and
+document blocks. Each row carries its project, owner, author kind, model and a `halfvec(1536)`
+vector. The table is list-partitioned by project. A background pass creates missing project
+partitions and moves their rows from the default partition before attaching them; project creation
+does not run partition DDL. Embedding and owner writes keep the rows in step. The search arm
+must join owners for date and status filters. No search reads this table yet.
+Issue event appends update `issues.updated_at`, but that column is not copied and does not fire a
+meaning-vector trigger. On one private PostgreSQL test server with a 10,001-row HNSW graph, 200
+individual updates of one issue's `updated_at` took 525.7 ms on the earlier layout and 35.1 ms on
+this layout; the former changed the vector tuple and the latter did not. This measures the SQL
+update, not an end-to-end event append or production load.
+
+Each named project's index contains only that project's rows, so another project's rows cannot alter
+its approximate walk. The default partition can hold more than one project key and has no HNSW
+index. A search routed there must use an exact project-filtered scan. The search arm
+still applies its existing per-result access filters. The searchable document, comment, message and
+ask block kinds are registered as resolved kinds in `refs/visibility.go`; `graphstore/author.go`'s
+`CheckVisibilityAdmitted` does not admit author-only visibility for those kinds. With index cleanup
+off, dead line pointers remain until the post-rebuild vacuum cleans the indexes.
+
+The background fill walks existing embeddings in key order and records its cursor in
+`meaning_vectors_fill`. A batch that meets a locked source or owner leaves its cursor unchanged and
+retries; it does not wait while holding an earlier row. It sleeps between batches under
+`DISPATCH_MEANING_FILL_DUTY` (default `0.25`) and `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND`
+(default `2097152` bytes). WAL is measured for the whole cluster, including other writers. A fresh
+database without existing vectors starts done. A database with existing vectors starts paused.
+
+An unpaced fill of the earlier layout, which also copied timestamps, scanned 3,805,833 source rows
+and copied 350,809 vectors in 103.12 seconds without live writers or the metadata repair loop,
+writing 2.76 GB of WAL. All copied vectors had matching source and embedded hashes. After building
+the unqualified graphs and one controlled rebuild, that layout used 65.8 MB for heap, 1.46 GB for
+TOAST, 0.985 GB for HNSW and 2.61 GB in total, including its other indexes.
+**Extrapolation:** at the same per-vector rate and size, 4.25 million vectors would take about
+21 minutes unpaced, write 33.5 GB of WAL, occupy about 18.4 GB of heap and TOAST (0.8 GB heap and
+17.6 GB TOAST), and use about 11.9 GB for HNSW, or 31.6 GB including all table indexes. This is
+not a production timing or disk bound: source-row density, data, pacing, partition sizes and
+hardware differ. Check free disk for the table,
+indexes, WAL and replication retention before resuming.
+
+To run the first fill:
+
+1. Read `select done, paused, requires_backup, backup_ref, kind, id from meaning_vectors_fill;`.
+2. Take a backup after the deployment, and note its identifier and time.
+3. Record it and start the fill in one statement:
+   `update meaning_vectors_fill set backup_ref = '<backup identifier and time>', paused = false;`.
+   The table refuses an unpause when it requires a backup and no backup is recorded.
+4. Watch the `dispatch: meaning vector fill is running` log, replication lag and free storage.
+   To pause both the fill and new index builds or rebuilds, run
+   `update meaning_vectors_fill set paused = true;`. A batch stops at its next boundary; a sent
+   concurrent index build runs to completion. Set `paused = false` to resume. The partition
+   maintenance pass still runs while paused.
+
+Once the fill is done, a background task builds one unqualified HNSW index per named partition,
+smallest partition first. It indexes `subvector(embedding, 1, 1024)::halfvec(1024)` with cosine
+distance, `m = 48` and `ef_construction = 400`. A hash-only source update leaves the vector row and
+its graph entry untouched. The future search arm must join each candidate to its source
+`embeddings` row and require `embedded_hash = content_hash` before returning or re-ranking it;
+an outdated vector can still influence the approximate walk before this check. A re-embed replaces
+the stored vector. Builds run concurrently, retry failed or invalid indexes, and keep checking for
+new project partitions. The log `dispatch: meaning vector partitions awaiting indexes` names
+unready partitions before a build.
+
+Named partitions set `vacuum_index_cleanup = off`. Deletes, vector replacements and metadata
+updates append transactional deletion events without a shared counter-row lock. When a partition's
+event count reaches 10% of its estimated live row count (`pg_class.reltuples`), rounded up, the
+background builder runs
+`REINDEX INDEX CONCURRENTLY` and then one `VACUUM (INDEX_CLEANUP ON)`. It snapshots both the
+sequence cutoff and transaction visibility before the rebuild, so a late-committing deletion is
+kept rather than lost; deletions during a rebuild may be counted conservatively.
+The cutoff, visibility snapshot and old index OID are recorded before the rebuild. A rebuild that
+has been sent continues past a Dispatch shutdown on its own idle connection. A successor waits
+while it runs; once the index OID changes, it removes only events visible in the saved snapshot
+and runs the cleanup vacuum. If a rebuild ended without changing the OID, the successor drops its
+invalid concurrent-reindex leftovers and retries when the partition reaches its deletion budget.
+On that clone's 149,057-row INFRA partition, replacing 500 vectors took 29.6 seconds, the concurrent
+rebuild took 487.6 seconds, and the following cleanup vacuum took 0.71 seconds, without concurrent
+writers. The vacuum cost can rise when writes continue during a rebuild.
+Rebuild start and end logs include the cutoff; the vacuum end log includes its duration, events past the cutoff and
+all remaining events. A long rebuild under live re-embedding can leave new dead entries for that
+vacuum to repair: the observed INFRA upper bound is about 10,600 writes per hour of rebuild, not
+all necessarily vector replacements. If the vacuum fails, the next pass retries it without
+reindexing again. The builder logs partitions awaiting indexes and warns when the default partition
+contains rows. Neither the fill nor index maintenance blocks server startup.
+
+The next search arm should re-rank 3,000 candidates. On the production-count INFRA copy, one graph
+met the 0.95/0.90 recall targets at candidate counts 2,000 and 3,000, both fresh and after 182,000
+updates (about 11%). A separately rebuilt split graph reached 0.9643/0.82 at 2,000 and
+0.985/0.94 at 3,000; the larger depth covers that observed build variance. The replacements were
+small perturbations, not a sample of production re-embeddings, so the 10% budget is not a recall
+guarantee. In-place HNSW cleanup cost 0.9–2 seconds of one core per changed row on that copy.
+
+Do not ship the meaning arm until the embeddings cleanup, 104 GiB database tier and startup
+prewarming are in place. Its pull request must demonstrate that the cold path meets the search
+bound, or keep the meaning half answering by keyword when that path would exceed it. In the
+one-graph measurement, two fully cold meaning-arm queries took 59.2 and 21.8 seconds after a
+preceding query hit its 60-second statement timeout; warm runs alone do not establish the bound.
+

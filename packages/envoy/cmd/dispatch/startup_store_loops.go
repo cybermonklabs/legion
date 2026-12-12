@@ -17,6 +17,7 @@ func (startup *startupState) startStoreLoops() {
 	referenceExcerptLeases, documentCompactionLeases, editNoticesLeases := leases.referenceExcerpt, leases.documentCompaction, leases.editNotices
 	blockIndexLeases, refsFormsLeases, issueAskRepairLeases := leases.blockIndex, leases.refsForms, leases.issueAskRepair
 	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
+	meaningVectorsFillLeases := leases.meaningVectorsFill
 	textTreeFillLeases := leases.textTreeFill
 	// The block schema the store holds, read again each time a supertag write announces itself.
 	// A read that fails, and a value the install refuses, leaves the installed schema in place
@@ -60,10 +61,15 @@ func (startup *startupState) startStoreLoops() {
 	// mid-pass costs the fill that wait rather than lasting until something next boots
 	// (runLeasedFill in api/leased_fill.go, the loop this fill and the search items fill below both
 	// make their passes through, says why the retry is written there and not taken from duty's
-	// loops). It and the search items fill are the leased callers here that stop of their own
-	// accord, so each one's goroutine and its connection of the lease pool go back for good once
-	// its pass is over.
+	// loops). The fills stop of their own accord, so each one's goroutine and lease connection
+	// go back for good once its pass is over.
 	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+	// The meaning vector fill holds its own lease, independently of the embeddings fill; it may
+	// remain paused for the backup even after the embeddings fill has completed.
+	go api.RunMeaningVectorsFill(ctx, database, meaningVectorsFillLeases, boot.MeaningVectorsFillPacing)
+	// The index builder takes no lease-pool connection: it uses its own advisory locks on the
+	// database connections on which it builds the indexes.
+	go api.RunMeaningVectorIndexBuild(ctx, database)
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
 	// the five keyword arms search, and a search of the present reads it through its bm25 and
 	// GIN indexes (api/search_bm25.go) once the fill below has finished (api's searchItemsReady)

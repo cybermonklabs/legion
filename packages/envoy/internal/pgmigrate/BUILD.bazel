@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "edits.go",
         "identity.go",
+        "index_session.go",
         "lock.go",
         "nontransactional.go",
         "operating_limits.go",

@@ -196,6 +196,8 @@ func (startup *startupState) reserveLeases() {
 	// loop, and it holds its connection for the one pass of one to two hours it makes, so it
 	// reserves a caller of its own here as the loops do.
 	leases.embeddingProjectKeyFill = reserve("embeddings project key fill")
+	// The meaning vector fill can run alongside the embeddings fill and holds its own lease.
+	leases.meaningVectorsFill = reserve("meaning vectors fill")
 	// The search items fill (api.RunSearchItemsFill): leased like the embeddings fill above it,
 	// it holds its connection for the whole of its one pass over every searchable item and gives
 	// it back for good once its record reads done, so it reserves a caller of its own here. The

@@ -565,6 +565,9 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	// issue_resolved_fill, none of them projected, for the fills cursorFillTables declares alone
 	// (requireEveryCursorFillDeclared, which requireEveryWriteIsOnTheStorePath calls).
 	"packages/envoy/internal/dispatch/store/cursor_fill.go#store.*CursorFill.batch: update f.table": {},
+	// The partition attach moves rows only into the newly created meaning-vector partition,
+	// which is not a node or tuple projection.
+	"packages/envoy/internal/dispatch/store/meaning_vectors_partitions.go#store.*Store.attachMeaningVectorPartition: insert into child": {},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate records
 	// each migration it applies and fills the identity of a row an earlier runner wrote; its test

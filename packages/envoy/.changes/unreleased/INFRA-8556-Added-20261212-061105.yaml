@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Dispatch stores search vectors in project-partitioned half-precision tables, kept in step with
+  embeddings and their owners. A backup-gated background fill copies existing vectors, then
+  concurrent per-partition HNSW indexes are built in the background and rebuilt at their deletion
+  budget. No search reads these tables yet; the store runbook describes the fill, pacing,
+  maintenance and required source-hash check.
+time: 2026-12-12T06:11:05Z
+custom:
+    Issue: INFRA-8556
