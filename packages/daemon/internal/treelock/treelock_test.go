@@ -304,18 +304,23 @@ func TestUnorderedTreeKeysDeadlockControl(t *testing.T) {
 		_, err := b.Exec(ctx, `select pg_advisory_xact_lock(1208003, hashtext('tree/A'))`)
 		done <- answer{"b", err}
 	}()
-	first := <-done
-	var pgerr *pgconn.PgError
-	if !errors.As(first.err, &pgerr) || pgerr.Code != "40P01" {
-		t.Fatalf("unordered keys control: %v, want deadlock 40P01", first.err)
+	// PostgreSQL releases the victim's locks as it raises 40P01, so the survivor's answer can arrive
+	// first: both answers are read before either transaction is touched again.
+	answers := []answer{<-done, <-done}
+	var deadlocked, survived int
+	for _, got := range answers {
+		var pgerr *pgconn.PgError
+		switch {
+		case errors.As(got.err, &pgerr) && pgerr.Code == "40P01":
+			deadlocked++
+		case got.err == nil:
+			survived++
+		default:
+			t.Errorf("request %s: %v, want deadlock 40P01 or the lock", got.which, got.err)
+		}
 	}
-	if first.which == "a" {
-		_ = a.Rollback(ctx)
-	} else {
-		_ = b.Rollback(ctx)
-	}
-	if second := <-done; second.err != nil {
-		t.Fatalf("surviving request: %v", second.err)
+	if deadlocked != 1 || survived != 1 {
+		t.Fatalf("unordered keys control: %d deadlocked and %d took the lock, want one of each", deadlocked, survived)
 	}
 }
 
