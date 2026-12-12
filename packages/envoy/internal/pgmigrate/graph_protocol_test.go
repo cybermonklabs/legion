@@ -259,7 +259,7 @@ func TestTheGraphReaderRefusesAnInheritanceChildOfAGraphTable(t *testing.T) {
 func TestAnUnlistedFileBelowTheFoundationIsReadForEveryWrite(t *testing.T) {
 	t.Parallel()
 	const version, foundation = 20261201120000, 20261210183000
-	writer := "unlisted graph-writing migration predates the graph transaction protocol"
+	writer := "historical graph-writing migration is not one of the pinned legacy graph writers"
 	for _, tc := range []struct {
 		name, sql string
 		want      []string
@@ -433,9 +433,88 @@ do $outer$ begin do $inner$ begin perform h(); end $inner$; end $outer$;`, []str
 					}
 				}
 				if mode.version < foundation {
-					if !slices.Contains(refusals, "unlisted graph-writing migration predates the graph transaction protocol") {
-						t.Errorf("refusals=%q; want unlisted graph-writing refusal", refusals)
+					if !slices.Contains(refusals, "historical graph-writing migration is not one of the pinned legacy graph writers") {
+						t.Errorf("refusals=%q; want the refusal of a graph writer outside the pinned legacy writers", refusals)
 					}
+					if refusals := GraphMigrationRefusals(m, foundation, true, historical); len(refusals) != 0 {
+						t.Errorf("pinned: refusals=%q; want none", refusals)
+					}
+				}
+			})
+		}
+	}
+}
+
+// Each PL/pgSQL statement that runs SQL it computes at run time is read through its one dynamic
+// field: the query of EXECUTE and FOR … IN EXECUTE, and the dynquery of OPEN … FOR EXECUTE and
+// RETURN QUERY EXECUTE. In both version modes a constant writer in that field is refused as the
+// EXECUTE of the same literal is, and a computed query there is refused as unreadable. A USING
+// parameter and a loop's body are ordinary SQL, so a benign statement with either is admitted.
+func TestTheGraphReaderDecodesEachStatementsDynamicQueryInBothVersionModes(t *testing.T) {
+	t.Parallel()
+	const foundation = 20261210183000
+	// The constant query of every writer case: a delete of graph_tuples that returns rows, as a
+	// cursor and RETURN QUERY require of their query.
+	const writerLiteral = "'delete from graph_tuples where false returning seq'"
+	type byMode struct{ below, above []string }
+	// The refusals of a DO body, and of a function definition, whose body runs writerLiteral.
+	inDO := byMode{
+		below: []string{
+			"historical graph-writing migration is not one of the pinned legacy graph writers",
+			"statement 1: DO body hides a graph/protocol writer",
+		},
+		above: []string{
+			"statement 1: S4: raw graph/protocol DML is forbidden: graph_tuples",
+			"statement 1: DO body hides a graph/protocol writer",
+			"first statement must set the migration file marker to its own file with true",
+			"graph-writing migration requires marker, open, seal and final close firing",
+		},
+	}
+	inFunction := byMode{
+		below: []string{"statement 1: function or procedure body hides a graph/protocol writer"},
+		above: []string{
+			"statement 1: S4: raw graph/protocol DML is forbidden: graph_tuples",
+			"statement 1: function or procedure body hides a graph/protocol writer",
+		},
+	}
+	computed := byMode{
+		below: []string{"statement 1: PL/pgSQL EXECUTE computes its SQL"},
+		above: []string{"statement 1: PL/pgSQL EXECUTE computes its SQL"},
+	}
+	for _, tc := range []struct {
+		name, sql string
+		want      byMode
+	}{
+		// EXECUTE of writerLiteral gives the refusals that each other constant writer case equals.
+		{"EXECUTE of a constant writer in DO", `do $$ begin execute ` + writerLiteral + `; end $$;`, inDO},
+		{"EXECUTE of a constant writer in a function", `create function dynamic_writer() returns void language plpgsql as $$ begin execute ` + writerLiteral + `; end $$;`, inFunction},
+		// OPEN … FOR EXECUTE and RETURN QUERY EXECUTE decode their dynquery as EXECUTE decodes its query.
+		{"OPEN FOR EXECUTE of a constant writer in DO", `do $$ declare c refcursor; begin open c for execute ` + writerLiteral + `; end $$;`, inDO},
+		{"OPEN FOR EXECUTE of a constant writer in a function", `create function dynamic_writer() returns void language plpgsql as $$ declare c refcursor; begin open c for execute ` + writerLiteral + `; end $$;`, inFunction},
+		{"RETURN QUERY EXECUTE of a constant writer", `create function dynamic_rows() returns setof bigint language plpgsql as $$ begin return query execute ` + writerLiteral + `; end $$;`, inFunction},
+		// A dynquery that is not one string literal is refused, whatever SQL it would compute.
+		{"OPEN FOR EXECUTE of a computed query in DO", `do $$ declare c refcursor; begin open c for execute 'delete from ' || 'graph_tuples'; end $$;`, computed},
+		{"OPEN FOR EXECUTE of a computed query in a function", `create function dynamic_writer() returns void language plpgsql as $$ declare c refcursor; begin open c for execute 'delete from ' || 'graph_tuples'; end $$;`, computed},
+		{"RETURN QUERY EXECUTE of a computed query", `create function dynamic_rows() returns setof bigint language plpgsql as $$ begin return query execute 'delete from ' || 'graph_tuples'; end $$;`, computed},
+		// A USING parameter and a loop body are ordinary SQL, not a query to decode, so each of
+		// these benign statements is admitted.
+		{"OPEN FOR EXECUTE with USING", `do $$ declare c refcursor; v integer := 1; begin open c for execute 'select 1' using v; end $$;`, byMode{}},
+		{"RETURN QUERY EXECUTE with USING", `create function dynamic_rows(v integer) returns setof integer language plpgsql as $$ begin return query execute 'select $1' using v; end $$;`, byMode{}},
+		{"EXECUTE with USING", `do $$ declare v integer := 1; begin execute 'select 1' using v; end $$;`, byMode{}},
+		{"FOR IN EXECUTE with a loop body", `do $$ declare r record; begin for r in execute 'select 1' loop perform 1; end loop; end $$;`, byMode{}},
+	} {
+		for _, mode := range []struct {
+			name    string
+			version int
+			want    []string
+		}{{"below", foundation - 1, tc.want.below}, {"above", foundation + 1, tc.want.above}} {
+			t.Run(tc.name+"/"+mode.name, func(t *testing.T) {
+				m := Migration{Version: mode.version, Name: "dynamic_query.up.sql", SQL: tc.sql}
+				historical := map[string]string{m.Name: sha256Hex(m.SQL)}
+				if refusals := GraphMigrationRefusals(m, foundation, false, historical); !slices.Equal(refusals, mode.want) {
+					t.Errorf("refusals=%q; want %q", refusals, mode.want)
+				}
+				if mode.version < foundation {
 					if refusals := GraphMigrationRefusals(m, foundation, true, historical); len(refusals) != 0 {
 						t.Errorf("pinned: refusals=%q; want none", refusals)
 					}

@@ -55,7 +55,7 @@ func GraphMigrationRefusals(m Migration, foundation int, legacy bool, historical
 	refuse := func(format string, args ...any) { refusals = append(refusals, fmt.Sprintf(format, args...)) }
 	scope := graphSafetyScope{beforeFoundation: beforeFoundation, afterFoundation: m.Version > foundation, graphWriting: graph && m.Version > foundation}
 	if beforeFoundation && graph {
-		refuse("unlisted graph-writing migration predates the graph transaction protocol")
+		refuse("historical graph-writing migration is not one of the pinned legacy graph writers")
 	}
 	for i, s := range statements {
 		marker := i == 0 && migrationFileMarker(s, m.Name)
@@ -829,8 +829,11 @@ func protocolReplacement(f *pg_query.CreateFunctionStmt, name string) bool {
 }
 
 // executableBodies uses PostgreSQL's SQL and PL/pgSQL parsers. Alongside executable SQL it keeps
-// the PL/pgSQL parser's exception/transaction-control node kinds for S1. Dynamic SQL must itself be
-// one constant string; no unparsed body is silently treated as safe.
+// the PL/pgSQL parser's exception/transaction-control node kinds for S1. Dynamic SQL is the query
+// field of EXECUTE and FOR … IN EXECUTE and the dynquery field of OPEN … FOR EXECUTE and RETURN
+// QUERY EXECUTE: it must be one constant string, and the statements that string parses to are
+// returned. Every other expression, USING parameters and loop bodies included, is read as ordinary
+// SQL. No unparsed body is silently treated as safe.
 func executableBodies(s sqlStatement) ([]sqlStatement, string) {
 	var options []*pg_query.Node
 	if s.node == "CreateFunctionStmt" {
@@ -939,12 +942,29 @@ func executableBodies(s sqlStatement) ([]sqlStatement, string) {
 					return
 				}
 				for key, child := range node {
+					// dynamicField is the one field of key's statement kind that holds SQL the
+					// statement computes at run time; "" for every other kind.
+					dynamicField := ""
 					switch key {
 					case "PLpgSQL_exception_block", "PLpgSQL_stmt_commit", "PLpgSQL_stmt_rollback":
 						statements = append(statements, sqlStatement{node: key})
+					case "PLpgSQL_stmt_dynexecute", "PLpgSQL_stmt_dynfors":
+						dynamicField = "query"
+					case "PLpgSQL_stmt_open", "PLpgSQL_stmt_return_query":
+						dynamicField = "dynquery"
 					}
-					isDynamic := dynamic || key == "PLpgSQL_stmt_dynexecute" || key == "PLpgSQL_stmt_dynfors"
-					visit(child, isDynamic)
+					if dynamicField == "" {
+						visit(child, false)
+						continue
+					}
+					fields, ok := child.(map[string]any)
+					if !ok {
+						failure = "PL/pgSQL parser returned an unreadable body"
+						return
+					}
+					for field, value := range fields {
+						visit(value, field == dynamicField)
+					}
 				}
 			}
 		}

@@ -134,7 +134,7 @@ To generate the receipt file from the authoritative base, run this command from 
 )
 ```
 
-Only CI tests call it: no runner, boot or deployment path does.
+Only CI tests call `GraphMigrationRefusals`: no runner, boot or deployment path does.
 The marker is set by the file itself, never by its Go applier.
 The reader's sole private name constant may only compare decoded SQL setting names; the Go source census refuses using it to construct or execute a setting operation.
 
