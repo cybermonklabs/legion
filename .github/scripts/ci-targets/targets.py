@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""What each test leg of .github/workflows/ci.yaml runs, read from the Bazel graph alone.
+
+The `targets` job runs this program after .github/scripts/ci-route.sh has named the run's route
+and .github/scripts/edited-migrations-base.sh its base. Two commands:
+
+select --route <route> [--job <job>] [--impacted <file>] --out <dir>
+  1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
+     wrappers, which only their wrapper runs. The universe is the impacted targets
+     .github/scripts/ci-targets/impacted.sh wrote on the pull_request and group routes (all of
+     them, //..., where it wrote that pattern), and //... on every other route.
+  2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
+     is one test job: test-browser, test-x86_64 and test-arm64.
+  3. What the route leaves out or keeps: pull_request leaves out the tests tagged slow; group
+     leaves out the tests tagged merge-group-excluded; full keeps every test; release keeps only
+     the tests tagged release-comparison, which must all be x86_64, since the route starts
+     test-x86_64 alone; named keeps only the named job's class, slow included (a retained native
+     leg job selects nothing here).
+  4. The partition of each class across its job's legs, which decides only where a test runs,
+     never whether: with .github/ci/test-times.json, longest-processing-time packing over each
+     test's pack_s, and a test the table holds no row for refuses the partition by name; without
+     the table (the bootstrap), the sorted labels dealt to the legs in turn.
+  5. For each leg: its labels; bun_checkout, true where a test of it reaches @bun_checkout's
+     install through its data; playwright, true where one reaches //packages/dispatch:e2e_data,
+     the data of every Playwright consumer; machine_watch, true where it holds a test that needs
+     unprivileged user namespaces (USERNS_TESTS); daily, its tests tagged daily-compare.
+  6. Each leg's time limit, in minutes: its family's measured limit from the table (the pair limit
+     on the scheduled run of main, which runs the daily pair), or the default while that is
+     pending; where the leg holds a test whose own deadline (its tag deadline:<seconds>) plus the
+     family's setup is longer, that.
+  It writes, under --out: parts/<job>-<leg>.txt for every leg of every test job (one label a line,
+  empty for an empty leg); selection.json, the manifest every leg validates before it runs
+  (.github/scripts/ci-leg.sh validate); and browser-expected.json, each selected browser test's
+  identity from its tags (e2e-lane and e2e-shard, or e2e-project), which ci-ok's browser row
+  accounting reads. A browser test with neither identity, or both, refuses the selection. It
+  appends `timeouts=<JSON>` to $GITHUB_OUTPUT, the one output ci.yaml reads, and only in each
+  leg's timeout-minutes.
+
+slow
+  Holds the tag slow to the table: a test tagged slow that the table does not call slow, and a
+  test the table calls slow that lacks the tag, each refuse by name. A table row is slow when its
+  placement is pull_request and its pull-request p90 is above 600 seconds, or when its placement
+  is pre-cut and every pre-cut owner of its work was held on pull requests; the row's own `slow`
+  must agree. Without the table no test may carry the tag.
+
+Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
+GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA, GITHUB_EVENT_NAME and GITHUB_REF from the
+environment, as Actions sets them. A refusal prints an ::error:: line and exits 1.
+"""
+
+import argparse
+import json
+import math
+import os
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+# The test jobs of ci.yaml, each the class it runs and the legs of its literal matrix.
+JOBS = {"test-arm64": ("arm64", 3), "test-x86_64": ("x86_64", 2), "test-browser": ("browser", 2)}
+ROUTES = ("pull_request", "group", "full", "release", "named")
+# The retained native leg jobs a dispatch may name: they select no test of the graph.
+NATIVE_JOBS = ("envoy-go-legs", "envoy-go-race-docs")
+TIMES = Path(".github/ci/test-times.json")
+# The tests that need unprivileged user namespaces, which the leg's preparation allows with
+# `sysctl kernel.apparmor_restrict_unprivileged_userns=0` before any test runs: the machine
+# watch's two (disk_watch.test.sh and scripts/e2e/lib's mount and PID namespaces) and the
+# launcher's role-namespace tests, which today's daemon-go race job allowed them for.
+USERNS_TESTS = frozenset({
+    "//.github/scripts:disk_watch_test",
+    "//scripts/e2e/lib:bun_test",
+    "//packages/daemon/internal/launcher:launcher_test",
+})
+PLAYWRIGHT_DATA = "//packages/dispatch:e2e_data"
+# @bun_checkout's install, as a label of the module's repository: `@bun_checkout//:install`, or
+# its canonical form `@@+_repo_rules+bun_checkout//:install`, as query output prints it.
+BUN_CHECKOUT_INSTALL = "bun_checkout//:install"
+# GitHub's limit for a job that sets no timeout-minutes, and the most a hosted runner gives one.
+DEFAULT_MINUTES = 360
+MAX_MINUTES = 360
+# A family's setup, before the table measures it: checkout, restores, installs and setup-bazel.
+DEFAULT_SETUP_MINUTES = 15
+SLOW_P90_SECONDS = 600
+# How many wrappers deep a test's data is followed for bun_checkout and playwright.
+DATA_DEPTH = 4
+
+
+class Refusal(Exception):
+    pass
+
+
+def bazel():
+    return os.environ.get("BAZEL", "bazel")
+
+
+def quoted_set(labels):
+    return "set(" + " ".join(f'"{label}"' for label in sorted(labels)) + ")"
+
+
+def query_xml(expression):
+    """The rules `bazel query` answers for expression, by label: each one's kind, tags and data.
+    The expression goes through --query_file, since an impacted set can hold thousands of labels."""
+    with tempfile.NamedTemporaryFile("w", suffix=".query", delete=False) as handle:
+        handle.write(expression + "\n")
+        path = handle.name
+    try:
+        result = subprocess.run([bazel(), "query", "--output=xml", "--noxml:default_values", f"--query_file={path}"],
+                                capture_output=True, text=True)
+    finally:
+        os.unlink(path)
+    if result.returncode != 0:
+        sys.stderr.write(result.stderr)
+        raise Refusal(f"bazel query exited {result.returncode} on {one_line(expression)}")
+    rules = {}
+    for element in ET.fromstring(result.stdout):
+        if element.tag != "rule":
+            continue
+        lists = {item.get("name"): item for item in element.findall("list")}
+        tags = [value.get("value") for value in lists["tags"].findall("string")] if "tags" in lists else []
+        data = [value.get("value") for value in lists["data"].findall("label")] if "data" in lists else []
+        rules[element.get("name")] = {"kind": element.get("class"), "tags": tags, "data": data}
+    return rules
+
+
+def one_line(text, limit=200):
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def population(universe):
+    """The tests of universe (a list of labels, or None for //...) without ci-inner."""
+    if universe is not None and not universe:
+        return {}
+    pattern = "//..." if universe is None else quoted_set(universe)
+    return query_xml(f'let t = tests({pattern}) in $t except attr(tags, "\\bci-inner\\b", $t)')
+
+
+def main_repository_label(label):
+    for prefix in ("@@//", "@//"):
+        if label.startswith(prefix):
+            return label[len(prefix) - 2:]
+    return label if label.startswith("//") else None
+
+
+def read_impacted(path):
+    """The universe the impacted file names: None where it holds //..., else its labels of this
+    repository (bazel-diff also hashes external repositories' targets, which hold no test of ours)."""
+    labels = set()
+    for line in Path(path).read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line == "//...":
+            return None
+        label = main_repository_label(line)
+        if label is not None:
+            labels.add(label)
+    return sorted(labels)
+
+
+def class_of(tags):
+    if "browser" in tags:
+        return "browser"
+    return "x86_64" if "x86_64" in tags else "arm64"
+
+
+def deadline_of(label, tags):
+    values = [tag.split(":", 1)[1] for tag in tags if tag.startswith("deadline:")]
+    if not values:
+        return None
+    if len(values) > 1 or not values[0].isdigit():
+        raise Refusal(f"{label} carries the deadline tags {values}: a public test carries one, deadline:<whole seconds>")
+    return int(values[0])
+
+
+def browser_identity(label, tags):
+    lanes = [tag.split(":", 1)[1] for tag in tags if tag.startswith("e2e-lane:")]
+    shards = [tag.split(":", 1)[1] for tag in tags if tag.startswith("e2e-shard:")]
+    projects = [tag.split(":", 1)[1] for tag in tags if tag.startswith("e2e-project:")]
+    if projects and not lanes and not shards and len(projects) == 1:
+        return {"label": label, "project": projects[0]}
+    if lanes and shards and not projects and len(lanes) == 1 and len(shards) == 1 and shards[0].isdigit():
+        return {"label": label, "lane": lanes[0], "shard": int(shards[0])}
+    raise Refusal(f"browser test {label} carries no single identity: its tags must hold e2e-lane:<lane> and "
+                  f"e2e-shard:<n>, or e2e-project:<project>, and not both (it holds {sorted(lanes + shards + projects)})")
+
+
+def read_table(path=TIMES):
+    if not path.exists():
+        return None
+    try:
+        table = json.loads(path.read_text())
+    except json.JSONDecodeError as error:
+        raise Refusal(f"{path} is not JSON: {error}")
+    if not isinstance(table, dict) or not isinstance(table.get("targets"), dict):
+        raise Refusal(f"{path} holds no `targets` object")
+    return table
+
+
+def pack(labels, legs, table):
+    """Longest processing time first: each test, the longest first, onto the leg with the least
+    time so far (the lower leg on a tie). Without the table, the sorted labels dealt in turn."""
+    parts = [[] for _ in range(legs)]
+    if table is None:
+        for index, label in enumerate(sorted(labels)):
+            parts[index % legs].append(label)
+        return parts
+    rows = table["targets"]
+    missing = sorted(label for label in labels if not isinstance((rows.get(label) or {}).get("pack_s"), (int, float)))
+    if missing:
+        raise Refusal(f"{TIMES} holds no pack_s for {', '.join(missing)}: the change that adds a test adds its row "
+                      f"(bazel run //tools/bazelci/cmd/test-times -- table)")
+    loads = [0.0] * legs
+    for label in sorted(labels, key=lambda label: (-rows[label]["pack_s"], label)):
+        leg = min(range(legs), key=lambda leg: (loads[leg], leg))
+        parts[leg].append(label)
+        loads[leg] += rows[label]["pack_s"]
+    return [sorted(part) for part in parts]
+
+
+def data_reach(labels, rules):
+    """For each label, every data label it reaches through the data of this repository's rules,
+    up to DATA_DEPTH wrappers deep. It loads only labels of this repository, so no external
+    repository is fetched to answer it."""
+    known = dict(rules)
+    frontier = {data for label in labels for data in known[label]["data"]}
+    for _ in range(DATA_DEPTH):
+        load = {label for label in (main_repository_label(item) for item in frontier) if label} - set(known)
+        if not load:
+            break
+        loaded = query_xml(quoted_set(load))
+        known.update(loaded)
+        for label in load - set(loaded):
+            known[label] = {"kind": "file", "tags": [], "data": []}
+        frontier = {data for label in loaded for data in loaded[label]["data"]}
+    reach = {}
+    for label in labels:
+        seen, stack = set(), list(known[label]["data"])
+        while stack:
+            item = stack.pop()
+            if item in seen:
+                continue
+            seen.add(item)
+            inner = main_repository_label(item)
+            if inner in known:
+                stack.extend(known[inner]["data"])
+        reach[label] = seen
+    return reach
+
+
+def limit_minutes(table, job, pair):
+    limits = ((table or {}).get("limits") or {}).get(job) or {}
+    limit = limits.get("pair_minutes" if pair else "ordinary_minutes")
+    setup = limits.get("setup_minutes")
+    return (limit if isinstance(limit, int) and limit > 0 else DEFAULT_MINUTES,
+            setup if isinstance(setup, int) and setup >= 0 else DEFAULT_SETUP_MINUTES)
+
+
+def select(args):
+    if args.route not in ROUTES:
+        raise Refusal(f"route {args.route!r} is none of {', '.join(ROUTES)}")
+    if args.route == "named" and args.job not in (*JOBS, *NATIVE_JOBS):
+        raise Refusal(f"the named route names job {args.job!r}, which is no job a dispatch can name")
+    if args.route in ("pull_request", "group"):
+        if not args.impacted:
+            raise Refusal(f"the {args.route} route selects the impacted tests: pass --impacted")
+        universe = read_impacted(args.impacted)
+    elif args.route == "named" and args.job in NATIVE_JOBS:
+        universe = []
+    else:
+        universe = None
+    tests = population(universe)
+    table = read_table()
+
+    chosen = {job: [] for job in JOBS}
+    expected = []
+    for label in sorted(tests):
+        tags = tests[label]["tags"]
+        klass = class_of(tags)
+        if args.route == "pull_request" and "slow" in tags:
+            continue
+        if args.route == "group" and "merge-group-excluded" in tags:
+            continue
+        if args.route == "release":
+            if "release-comparison" not in tags:
+                continue
+            if klass != "x86_64":
+                raise Refusal(f"{label} is tagged release-comparison and runs in the {klass} class, but the release "
+                              f"route starts test-x86_64 alone: tag it x86_64 or take the tag off")
+        job = next(job for job, (name, _) in JOBS.items() if name == klass)
+        if args.route == "named" and job != args.job:
+            continue
+        chosen[job].append(label)
+        if klass == "browser":
+            expected.append(browser_identity(label, tags))
+
+    selected = [label for labels in chosen.values() for label in labels]
+    reach = data_reach(selected, tests)
+    pair = os.environ.get("GITHUB_EVENT_NAME") == "schedule" and os.environ.get("GITHUB_REF") == "refs/heads/main"
+
+    out = Path(args.out)
+    (out / "parts").mkdir(parents=True, exist_ok=True)
+    legs, timeouts = {}, {}
+    for job, (_, count) in JOBS.items():
+        limit, setup = limit_minutes(table, job, pair)
+        legs[job] = {}
+        for number, part in enumerate(pack(chosen[job], count, table), start=1):
+            (out / "parts" / f"{job}-{number}.txt").write_text("".join(f"{label}\n" for label in part))
+            reached = set().union(*(reach[label] for label in part)) if part else set()
+            legs[job][str(number)] = {
+                "labels": part,
+                "bun_checkout": any(BUN_CHECKOUT_INSTALL in item for item in reached),
+                "playwright": PLAYWRIGHT_DATA in reached,
+                "machine_watch": any(label in USERNS_TESTS for label in part),
+                "daily": [label for label in part if "daily-compare" in tests[label]["tags"]],
+            }
+            deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
+            minutes = max([limit] + [math.ceil(seconds / 60) + setup for seconds in deadlines if seconds])
+            if minutes > MAX_MINUTES:
+                print(f"::warning::{job} leg {number} would need {minutes} minutes, above the {MAX_MINUTES} a hosted "
+                      f"runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
+                minutes = MAX_MINUTES
+            timeouts[f"{job}-{number}"] = minutes
+
+    selection = {
+        "run_id": os.environ.get("GITHUB_RUN_ID", ""),
+        "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", ""),
+        "head_sha": os.environ.get("GITHUB_SHA", ""),
+        "route": args.route,
+        "complete": True,
+        "legs": legs,
+    }
+    (out / "selection.json").write_text(json.dumps(selection, indent=2, sort_keys=True) + "\n")
+    (out / "browser-expected.json").write_text(json.dumps({"targets": expected}, indent=2) + "\n")
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output:
+        with open(output, "a") as handle:
+            handle.write(f"timeouts={json.dumps(timeouts, sort_keys=True, separators=(',', ':'))}\n")
+    for job in JOBS:
+        sizes = ", ".join(f"leg {leg}: {len(entry['labels'])}" for leg, entry in legs[job].items())
+        print(f"{job}: {len(chosen[job])} tests ({sizes})", file=sys.stderr)
+    print(f"partition: {'packed by ' + str(TIMES) if table is not None else 'dealt in turn (no ' + str(TIMES) + ')'}",
+          file=sys.stderr)
+
+
+def row_slow(label, row):
+    placement = row.get("placement")
+    if placement == "pull_request":
+        p90 = row.get("pr_p90_s")
+        if not isinstance(p90, (int, float)):
+            raise Refusal(f"{TIMES}'s row {label} has placement pull_request and no pr_p90_s")
+        slow = p90 > SLOW_P90_SECONDS
+    elif placement == "pre-cut":
+        owners = row.get("owners")
+        if not isinstance(owners, list) or not owners:
+            raise Refusal(f"{TIMES}'s row {label} has placement pre-cut and names no owner")
+        slow = all(isinstance(owner, dict) and owner.get("held") is True for owner in owners)
+    else:
+        raise Refusal(f"{TIMES}'s row {label} has placement {placement!r}, neither pull_request nor pre-cut")
+    if "slow" in row and row["slow"] is not slow:
+        raise Refusal(f"{TIMES}'s row {label} says slow is {row['slow']}, but its placement makes it {slow}")
+    return slow
+
+
+def check_slow(_args):
+    table = read_table()
+    want = set() if table is None else {label for label, row in table["targets"].items() if row_slow(label, row)}
+    tagged = {label for label, rule in query_xml('attr(tags, "\\bslow\\b", tests(//...))').items()
+              if "slow" in rule["tags"]}
+    faults = [f"{label} is tagged slow, which {TIMES} does not call for" +
+              ("" if table is not None else f" (there is no {TIMES}, so no test may carry it)")
+              for label in sorted(tagged - want)]
+    faults += [f"{TIMES} calls {label} slow, and it lacks the tag" for label in sorted(want - tagged)]
+    if faults:
+        raise Refusal("; ".join(faults))
+    print(f"slow: {len(tagged)} tests carry the tag, as {TIMES if table is not None else 'the absent table'} says",
+          file=sys.stderr)
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    chooser = commands.add_parser("select")
+    chooser.add_argument("--route", required=True)
+    chooser.add_argument("--job", default="")
+    chooser.add_argument("--impacted")
+    chooser.add_argument("--out", required=True)
+    chooser.set_defaults(run=select)
+    commands.add_parser("slow").set_defaults(run=check_slow)
+    args = parser.parse_args(argv)
+    try:
+        args.run(args)
+    except Refusal as refusal:
+        print(f"::error::{refusal}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

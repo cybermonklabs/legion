@@ -1,22 +1,14 @@
 name: CI job envoy-go-race-docs
 
-# The steps of `.github/workflows/ci.yaml#envoy-go-race-docs` job, in a file of its own.
-# The caller retains the non-path event, label and draft rules. Every admitted call runs all
-# three native legs, independently of Bazel's answer.
-# Keeping the steps here keeps ci.yaml within its size cap.
-#
-# The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
-# decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
-# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
+# The steps of `.github/workflows/ci.yaml#envoy-go-race-docs` job, in a file of its own: the
+# document service's three native race legs, which stay native until their port to Bazel targets
+# lands. The caller's `if:` decides whether the call runs. A job's `if:` cannot read its matrix, so
+# the legs are two jobs over the same steps: leg 3, which every admitted call runs, and legs 1 and
+# 2, which a pull request leaves out, as before (their `if:` reads the event alone). ci-ok reads
+# both through the caller's result: a failed or cancelled leg fails the call, and legs 1 and 2
+# skipped on a pull request leave it passing.
 on:
   workflow_call:
-    inputs:
-      ci-ok-changes:
-        description: >-
-          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
-          (.github/actions/ci-ok-report), as every job of ci.yaml ends.
-        type: string
-        required: true
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -33,20 +25,17 @@ jobs:
   # newly added test to one group with a warning. Prepared Bazel targets do not select this job.
   # Each leg retains the memory sampler and the cleanup detector.
   # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#why-the-document-services-tests-run-in-three-legs
-  envoy-go-race-docs-legs:
+  envoy-go-race-docs-leg-3:
     name: envoy-go-race-docs (leg ${{ matrix.leg }})
-    if: github.event_name != 'pull_request' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request_legs || '{"envoy-go-race-docs":{"envoy-go-race-docs-legs":[3]}}')['envoy-go-race-docs']['envoy-go-race-docs-legs'] != null
     runs-on: ubuntu-24.04-arm
     strategy:
-      # One leg's failure leaves the others running, so each reports its own tests.
-      fail-fast: false
       matrix:
-        leg: ${{ github.event_name == 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request_legs || '{"envoy-go-race-docs":{"envoy-go-race-docs-legs":[3]}}')['envoy-go-race-docs']['envoy-go-race-docs-legs'] || fromJSON('[1, 2, 3]') }}
+        leg: [3]
     # The step's -timeout 60m must fire before the runner cancels the job, so a hung test prints
     # the dump that names it: about 1 minute of setup, up to 5 minutes to compile the race binary,
     # then the step's own 60 minutes, which is 66 under this limit of 70.
     timeout-minutes: 70
-    services:
+    services: &services
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
         image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
@@ -68,10 +57,10 @@ jobs:
     # opens the store when DISPATCH_TEST_DATABASE_URL is unset
     # (`packages/envoy/internal/dispatch/store/storetest/storetest.go#t.Skip(serverVariable()`). A skip is a pass, so without the
     # service this job would be green having run almost nothing.
-    env:
+    env: &env
       JOB_TIMEOUT_MINUTES: 70 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-    steps:
+    steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -104,7 +93,8 @@ jobs:
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The sampler reads the native go test -json stream, records the tests at each memory sample,
       # and fails above 8 GiB. The cleanup detector runs beside the race detector.
-      # go_legs.py lists the current package tests before assigning their anchored -run pattern.
+      # go_legs.py lists the current package tests before assigning their anchored -run pattern;
+      # the three is the legs' count, across both jobs of this file.
       # pipefail preserves a refused listing; xargs -r starts no test on empty output.
       - name: Race-test the document service
         run: |
@@ -120,10 +110,17 @@ jobs:
         with:
           check-run-id: ${{ job.check_run_id }}
 
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: envoy-go-race-docs
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
+  # Legs 1 and 2: the same steps, off pull requests.
+  envoy-go-race-docs-legs:
+    name: envoy-go-race-docs (leg ${{ matrix.leg }})
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      # One leg's failure leaves the others running, so each reports its own tests.
+      fail-fast: false
+      matrix:
+        leg: [1, 2]
+    timeout-minutes: 70
+    services: *services
+    env: *env
+    steps: *steps

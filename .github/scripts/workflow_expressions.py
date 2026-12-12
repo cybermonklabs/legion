@@ -53,6 +53,7 @@ def known(value):
 # Read only explicitly modelled contexts. An unresolved reference is never false or empty
 # selection. Callers supply their concrete workflow, job, matrix and event values.
 MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id|github\.run_attempt"
+                      r"|github\.triggering_actor"
                       r"|github\.repository|github\.event\.pull_request\.number|github\.event\.pull_request\.draft"
                       r"|github\.event\.pull_request\.base\.sha|github\.event\.pull_request\.head\.repo\.full_name"
                       r"|github\.event\.merge_group\.base_sha"
@@ -347,6 +348,8 @@ class Evaluator:
                 return json.loads(text_of(args[0]))
             except ValueError as error:
                 raise Refused(f"fromJSON({args[0]!r}) is not JSON: {error}") from error
+        if function == "startswith" and len(args) == 2:
+            return starts_with(*args)
         if function == "format":
             return formatted(args[0], args[1:])
         raise Refused(f"function {function} with {len(args)} arguments is not modelled")
@@ -398,6 +401,15 @@ def text_of(value):
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return str(value)
+
+
+def starts_with(search, prefix):
+    """startsWith() as GitHub defines it: both values are primitives cast to strings as text_of
+    writes them (null as nothing, a boolean as true or false, a whole number without a fraction),
+    compared ignoring case; an array or an object on either side is false, never an error."""
+    if isinstance(search, (dict, list)) or isinstance(prefix, (dict, list)):
+        return False
+    return text_of(search).lower().startswith(text_of(prefix).lower())
 
 
 def input_enabled(value=True):

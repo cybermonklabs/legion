@@ -1762,6 +1762,34 @@ exports_files(
     visibility = ["//packages/envoy:__pkg__"],
 )
 
+# ci.yaml's routes: ci-route.sh's one case per route and per refusal, each run through the script
+# and through every job's `if:` of ci.yaml (and of the two native leg workflows it calls) with the
+# shared evaluator, the broken copies that must disagree, and ci-ok's verdict over fixtures of its
+# needs.
+harness_test(
+    name = "ci_route_test",
+    src = "ci-route.test.sh",
+    data = [
+        "ci-route.sh",
+        "workflow_expressions.py",
+        "//:github_workflows",
+    ],
+)
+
+# The targets job's selection: each route's population, the classes, the slow and
+# merge-group-excluded exclusions, the release population, the bootstrap's dealt partition and
+# the times table's packed one, each leg's flags and time limit, the manifest and the browser rows
+# it writes, the slow tags held to the table, and bazel-diff's invocation, over a fixture graph a
+# fake `bazel query` answers and a fake bazel-diff over a scratch git repository.
+harness_test(
+    name = "ci_targets_test",
+    src = "ci-targets/targets.test.sh",
+    data = [
+        "ci-targets/impacted.sh",
+        "ci-targets/targets.py",
+    ],
+)
+
 # The library each harness sources, for the harnesses of other directories.
 exports_files(
     ["test-lib.sh"],
