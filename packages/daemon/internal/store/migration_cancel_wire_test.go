@@ -42,12 +42,12 @@ func postgresCancelPacketProxy(t *testing.T, upstream string) *cancelPacketProxy
 			p.connections.Add(1)
 			go func() {
 				defer p.connections.Done()
-				defer client.Close()
+				defer func() { _ = client.Close() }()
 				server, err := net.DialTimeout("tcp", upstream, 5*time.Second)
 				if err != nil {
 					return
 				}
-				defer server.Close()
+				defer func() { _ = server.Close() }()
 				var header [4]byte
 				if _, err := io.ReadFull(client, header[:]); err != nil {
 					return
@@ -142,7 +142,7 @@ func TestMigrationTimeoutSendsPostgresCancelRequest(t *testing.T) {
 	testwait.Eventually(t, "migration query running on PostgreSQL", func() bool {
 		return direct.Pool().QueryRow(ctx, `select pid from pg_stat_activity where datname=current_database() and query=$1 and state='active'`, query).Scan(&pid) == nil
 	})
-	defer direct.Pool().Exec(ctx, `select pg_cancel_backend($1)`, pid)
+	defer func() { _, _ = direct.Pool().Exec(ctx, `select pg_cancel_backend($1)`, pid) }()
 	select {
 	case <-proxy.cancels:
 		t.Fatal("migration sent a cancel request before its deadline")

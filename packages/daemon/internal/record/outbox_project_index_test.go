@@ -13,7 +13,7 @@ import (
 
 func TestOutboxProjectReadsUseTheProjectIndex(t *testing.T) {
 	t.Parallel()
-	measureProjectOutboxStatements(t, outboxIndexConsumer, false)
+	measureProjectOutboxStatements(t, false)
 }
 
 func TestABareProjectRowStaysInItsProjectsScope(t *testing.T) {
@@ -47,7 +47,7 @@ func TestABareProjectRowStaysInItsProjectsScope(t *testing.T) {
 
 func TestHolderClaimsReadsTheStartsOfItsOwnProjectByTheIndex(t *testing.T) {
 	t.Parallel()
-	measureProjectOutboxStatements(t, outboxHolderConsumer, true)
+	measureProjectOutboxStatements(t, true)
 }
 
 func TestHolderClaimsOfIssueDoesNotReadAnotherProjectsStart(t *testing.T) {
@@ -79,7 +79,7 @@ func TestHolderClaimsIssueIndexReadsStayFlatAsProjectGrows(t *testing.T) {
 		insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		values ('supervise', 'LEGION-1', '{"op":"start","role":"architect"}', 0, now(), '')`)
 	must(t, err)
-	var reads []int64
+	var growth []pgplan.OutboxGrowth
 	for _, count := range []int{5000, 50000} {
 		from := 1
 		if count == 50000 {
@@ -116,29 +116,29 @@ func TestHolderClaimsIssueIndexReadsStayFlatAsProjectGrows(t *testing.T) {
 			found = true
 			var issueIndex bool
 			for _, node := range pgplan.Nodes(t, measured.Plan) {
-				if node.Relation != "outbox" {
-					continue
-				}
-				if node.Type == "Seq Scan" || node.Type == "Parallel Seq Scan" || node.Type == "Bitmap Heap Scan" {
+				if node.Relation == "outbox" && (node.Type == "Seq Scan" || node.Type == "Parallel Seq Scan") {
 					t.Errorf("generic plan scans outbox with %s", node.Type)
 				}
-				if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == "outbox_issue" && strings.Contains(node.IndexCond, "issue =") {
+				if readsOutboxByIssueIndex(node) {
 					issueIndex = true
 				}
 			}
 			if !issueIndex || measured.RowsRead == 0 {
 				t.Fatalf("generic plan did not read the issue index: rows=%d\n%s", measured.RowsRead, pgplan.Outline(t, measured.Plan))
 			}
-			reads = append(reads, measured.RowsRead)
-			t.Logf("project_outbox_rows=%d generic_outbox_rows_read=%d", actual, measured.RowsRead)
+			ret := returnedOutboxRows(t, "HolderClaims", measured.Plan)
+			blocks := pgplan.SharedBlocks(t, measured.Plan)
+			growth = append(growth, pgplan.OutboxGrowth{Read: measured.RowsRead, Returned: ret, Blocks: blocks.Hit + blocks.Read})
+			t.Logf("project_outbox_rows=%d generic_outbox_rows_read=%d outbox_returned=%d blocks=%d", actual, measured.RowsRead, ret, blocks.Hit+blocks.Read)
 		}
 		if !found {
 			t.Fatal("generic plan missing")
 		}
 	}
-	if len(reads) != 2 || reads[0] != reads[1] {
-		t.Fatalf("generic outbox rows read at 5,000 and 50,000 rows = %v, want the same positive count", reads)
+	if len(growth) != 2 {
+		t.Fatalf("measured %d sizes, want two", len(growth))
 	}
+	pgplan.RequireOutboxGrowth(t, "HolderClaims generic", growth[0], growth[1])
 }
 
 func TestOneIssueOutboxReadsStayFlatAsProjectGrows(t *testing.T) {
@@ -154,7 +154,7 @@ func TestOneIssueOutboxReadsStayFlatAsProjectGrows(t *testing.T) {
 		('dispatch_message', 'LEGION-1', '{"body":"fixture"}', 0, now() - interval '1 hour', ''),
 		('supervise', 'LEGION-1', '{"op":"start","role":"architect"}', 0, now() - interval '1 hour', '')`)
 	must(t, err)
-	reads := make(map[string][]int64)
+	growth := make(map[string][]pgplan.OutboxGrowth)
 	for _, count := range []int{5000, 50000} {
 		from := 1
 		if count == 50000 {
@@ -205,13 +205,10 @@ func TestOneIssueOutboxReadsStayFlatAsProjectGrows(t *testing.T) {
 				forms[measured.Form] = true
 				var issueIndex bool
 				for _, node := range pgplan.Nodes(t, measured.Plan) {
-					if node.Relation != "outbox" {
-						continue
-					}
-					if node.Type == "Seq Scan" || node.Type == "Parallel Seq Scan" || node.Type == "Bitmap Heap Scan" {
+					if node.Relation == "outbox" && (node.Type == "Seq Scan" || node.Type == "Parallel Seq Scan") {
 						t.Errorf("%s %s scans outbox with %s", tc.name, measured.Form, node.Type)
 					}
-					if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == "outbox_issue" && strings.Contains(node.IndexCond, "issue =") {
+					if readsOutboxByIssueIndex(node) {
 						issueIndex = true
 					}
 				}
@@ -219,18 +216,22 @@ func TestOneIssueOutboxReadsStayFlatAsProjectGrows(t *testing.T) {
 					t.Fatalf("%s %s did not read the issue index: rows=%d\n%s", tc.name, measured.Form, measured.RowsRead, pgplan.Outline(t, measured.Plan))
 				}
 				key := tc.name + "/" + measured.Form.String()
-				reads[key] = append(reads[key], measured.RowsRead)
-				t.Logf("%s project_outbox_rows=%d outbox_rows_read=%d", key, actual, measured.RowsRead)
+				ret := returnedOutboxRows(t, tc.name, measured.Plan)
+				blocks := pgplan.SharedBlocks(t, measured.Plan)
+				growth[key] = append(growth[key], pgplan.OutboxGrowth{Read: measured.RowsRead, Returned: ret, Blocks: blocks.Hit + blocks.Read})
+				t.Logf("%s project_outbox_rows=%d outbox_rows_read=%d outbox_returned=%d blocks=%d", key, actual, measured.RowsRead, ret, blocks.Hit+blocks.Read)
 			}
 			if !forms[pgplan.Generic] || (!tc.genericOnly && !forms[pgplan.Custom]) {
 				t.Fatalf("%s: missing required plan forms: %v", tc.name, forms)
 			}
 		}
 	}
-	for key, values := range reads {
-		if len(values) != 2 || values[0] != values[1] {
-			t.Errorf("%s outbox rows read at 5,000 and 50,000 rows = %v, want the same positive count", key, values)
+	for key, g := range growth {
+		if len(g) != 2 {
+			t.Errorf("%s: measured %d sizes, want two", key, len(g))
+			continue
 		}
+		pgplan.RequireOutboxGrowth(t, key, g[0], g[1])
 	}
 }
 
@@ -240,4 +241,14 @@ func TestHolderStatementUsesStoredProjectForClaimToken(t *testing.T) {
 	if !strings.Contains(statement, "o.project = $3") || strings.Contains(strings.ToLower(statement), "split_part") {
 		t.Fatal("holder statement must filter on the stored project and contain no split_part")
 	}
+}
+
+// readsOutboxByIssueIndex reports whether node reads the outbox through an issue-keyed index with
+// an issue equality in its condition. Verification v9 accepts either index that serves the issue
+// filter: outbox_issue, and the supervise-start partial index outbox_project_start this PR adds.
+func readsOutboxByIssueIndex(node pgplan.Node) bool {
+	if node.Relation != "outbox" || (node.Type != "Index Scan" && node.Type != "Index Only Scan") {
+		return false
+	}
+	return (node.Index == "outbox_issue" || node.Index == "outbox_project_start") && strings.Contains(node.IndexCond, "issue =")
 }

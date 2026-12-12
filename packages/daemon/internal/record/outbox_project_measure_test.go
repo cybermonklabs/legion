@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,93 +47,12 @@ type outboxPlanCapture struct {
 	grown         *outboxPlanCapture
 }
 
-type outboxPlanCache struct {
-	mu      sync.Mutex
-	seen    uint64
-	built   bool
-	capture *outboxPlanCapture
-}
-
-// A repeated consumer begins a new go test run (-count or -cpu). Distinct consumers share one
-// capture even when -parallel=1.
-func (c *outboxPlanCache) load(consumer uint64, build func() *outboxPlanCapture) *outboxPlanCapture {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.seen&consumer != 0 {
-		c.seen, c.built, c.capture = 0, false, nil
-	}
-	c.seen |= consumer
-	if !c.built {
-		c.built = true
-		c.capture = build()
-	}
-	return c.capture
-}
-
-var sharedOutboxPlanCache outboxPlanCache
-
-const (
-	outboxIndexConsumer uint64 = 1 << iota
-	outboxMeasureConsumer
-	outboxHolderConsumer
+// captureProjectOutboxStatements is costly — it seeds and explains the 50,000-row fixture — so it
+// is measured once and shared by the three statement tests, which run in parallel.
+var (
+	outboxCaptureOnce sync.Once
+	outboxCapture     *outboxPlanCapture
 )
-
-func TestOutboxPlanCacheBuildsOnce(t *testing.T) {
-	t.Parallel()
-	var cache outboxPlanCache
-	var builds atomic.Int32
-	var wg sync.WaitGroup
-	for i := range 32 {
-		wg.Go(func() {
-			result := cache.load(uint64(1)<<i, func() *outboxPlanCapture {
-				builds.Add(1)
-				return &outboxPlanCapture{}
-			})
-			if result == nil {
-				t.Error("the plan capture is missing")
-			}
-		})
-	}
-	wg.Wait()
-	if got := builds.Load(); got != 1 {
-		t.Fatalf("built %d plan captures, want one", got)
-	}
-}
-
-func TestOutboxPlanCacheRebuildsForNextRun(t *testing.T) {
-	t.Parallel()
-	var cache outboxPlanCache
-	var builds int
-	build := func() *outboxPlanCapture {
-		builds++
-		return &outboxPlanCapture{}
-	}
-	cache.load(1, build)
-	cache.load(2, build)
-	cache.load(1, build)
-	if builds != 2 {
-		t.Fatalf("built %d plan captures over two runs, want two", builds)
-	}
-}
-
-func TestOutboxPlanCacheKeepsFailedCaptureForAllConsumers(t *testing.T) {
-	t.Parallel()
-	var cache outboxPlanCache
-	var builds int
-	failed := func() *outboxPlanCapture {
-		builds++
-		return nil
-	}
-	if cache.load(outboxIndexConsumer, failed) != nil || cache.load(outboxMeasureConsumer, failed) != nil || builds != 1 {
-		t.Fatalf("failed capture was rebuilt or replaced within one run: builds=%d", builds)
-	}
-	if cache.load(outboxIndexConsumer, func() *outboxPlanCapture {
-		builds++
-		return &outboxPlanCapture{}
-	}) == nil || builds != 2 {
-		t.Fatalf("next run did not rebuild the failed capture: builds=%d", builds)
-	}
-}
 
 type outboxPlanChoice uint8
 
@@ -253,28 +171,6 @@ func requireLaneListingScope(t *testing.T, name string, measured pgplan.Measurem
 		t.Errorf("%s %s: got %d outbox scans, want one", name, measured.Form, physical)
 	}
 }
-func TestOutboxGrowthRule(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name                    string
-		baseRead, grownRead     int64
-		baseAnswer, grownAnswer int64
-		wantGrowth              bool
-	}{
-		{"decrease within limit", 20, 10, 0, 0, false},
-		{"grown excess", 20, 100, 0, 0, true},
-		{"returned rows account for growth", 60, 160, 50, 150, false},
-		{"grown excess past limit", 60, 180, 50, 150, true},
-		{"both at limit", 128, 1028, 100, 1000, false},
-		{"base excess past limit", 129, 1002, 100, 1000, true},
-	} {
-		_, _, _, got := outboxGrowthRule(tc.baseRead, tc.grownRead, tc.baseAnswer, tc.grownAnswer)
-		if got != tc.wantGrowth {
-			t.Errorf("%s reads %d->%d, answers %d->%d: growth=%t, want %t",
-				tc.name, tc.baseRead, tc.grownRead, tc.baseAnswer, tc.grownAnswer, got, tc.wantGrowth)
-		}
-	}
-}
 
 func TestHolderGrowthCountsOnlyOutboxAnswers(t *testing.T) {
 	t.Parallel()
@@ -300,12 +196,6 @@ func TestNoticeExistsCountsOutboxRowsNotBooleanAnswer(t *testing.T) {
 	}
 }
 
-func outboxGrowthRule(baseRead, grownRead, baseAnswer, grownAnswer int64) (string, int64, int64, bool) {
-	rule := "outbox rows read beyond rows returned"
-	baseRead, grownRead = baseRead-baseAnswer, grownRead-grownAnswer
-	return rule, baseRead, grownRead, baseRead > pgplan.OutboxExcessRowsLimit || grownRead > pgplan.OutboxExcessRowsLimit
-}
-
 // requireFlatGrowth compares outbox reads beyond outbox-derived answers; for HolderClaims those
 // are the starts CTE's rows, not the unrelated claims returned by the statement. The lane listing
 // has its own scope check.
@@ -321,31 +211,13 @@ func requireFlatGrowth(t *testing.T, name string, i int, base, grown *pgplan.Sta
 			t.Errorf("%s statement=%d %s: no measurement at one size (base %t, grown %t)", name, i+1, form, okB, okG)
 			continue
 		}
-		bAnswer, gAnswer := returnedRows(t, b.Plan), returnedRows(t, g.Plan)
 		bRet, gRet := returnedOutboxRows(t, name, b.Plan), returnedOutboxRows(t, name, g.Plan)
-		if bRet > b.RowsRead || gRet > g.RowsRead || bRet < 0 || gRet < 0 {
-			t.Errorf("%s statement=%d %s: outbox answers %d->%d exceed reads %d->%d", name, i+1, form, bRet, gRet, b.RowsRead, g.RowsRead)
-			continue
-		}
 		bBlocks, gBlocks := pgplan.SharedBlocks(t, b.Plan), pgplan.SharedBlocks(t, g.Plan)
-		rule, bRead, gRead, grew := outboxGrowthRule(b.RowsRead, g.RowsRead, bRet, gRet)
-		t.Logf("growth call=%s statement=%d form=%s outbox=%d->%d rule=%q rows_read=%d->%d outbox_returned=%d->%d statement_returned=%d->%d blocks_hit+read=%d->%d",
-			name, i+1, form, baseRows, grownRows, rule, b.RowsRead, g.RowsRead, bRet, gRet, bAnswer, gAnswer, bBlocks.Hit+bBlocks.Read, gBlocks.Hit+gBlocks.Read)
-		limit, err := pgplan.OutboxBlockGrowthLimit(bBlocks.Hit+bBlocks.Read, bRet, gRet)
-		if err != nil {
-			t.Errorf("%s statement=%d %s: invalid block evidence: %v", name, i+1, form, err)
-			continue
-		}
-		grownBlocks := gBlocks.Hit + gBlocks.Read
-		if grownBlocks < 0 {
-			t.Errorf("%s statement=%d %s: negative grown block count %d", name, i+1, form, grownBlocks)
-		} else if float64(grownBlocks) > limit {
-			t.Errorf("%s statement=%d %s: whole-plan shared blocks grew to %d, above limit %.2f", name, i+1, form, grownBlocks, limit)
-		}
-		if grew {
-			t.Errorf("%s statement=%d %s: %s was %d->%d, above the limit %d",
-				name, i+1, form, rule, bRead, gRead, pgplan.OutboxExcessRowsLimit)
-		}
+		t.Logf("growth call=%s statement=%d form=%s outbox=%d->%d rows_read=%d->%d outbox_returned=%d->%d statement_returned=%d->%d blocks_hit+read=%d->%d",
+			name, i+1, form, baseRows, grownRows, b.RowsRead, g.RowsRead, bRet, gRet, returnedRows(t, b.Plan), returnedRows(t, g.Plan), bBlocks.Hit+bBlocks.Read, gBlocks.Hit+gBlocks.Read)
+		pgplan.RequireOutboxGrowth(t, fmt.Sprintf("%s statement=%d %s", name, i+1, form),
+			pgplan.OutboxGrowth{Read: b.RowsRead, Returned: bRet, Blocks: bBlocks.Hit + bBlocks.Read},
+			pgplan.OutboxGrowth{Read: g.RowsRead, Returned: gRet, Blocks: gBlocks.Hit + gBlocks.Read})
 	}
 }
 
@@ -393,17 +265,18 @@ func returnedOutboxRows(t *testing.T, name string, plan json.RawMessage) int64 {
 // fixture's cardinality can be raised to the production outbox count for the build-Job run.
 func TestMeasureProjectOutboxStatements(t *testing.T) {
 	t.Parallel()
-	measureProjectOutboxStatements(t, outboxMeasureConsumer, false)
+	measureProjectOutboxStatements(t, false)
 }
 
-func measureProjectOutboxStatements(t *testing.T, consumer uint64, holderOnly bool) {
+func measureProjectOutboxStatements(t *testing.T, holderOnly bool) {
 	t.Helper()
-	capture := sharedOutboxPlanCache.load(consumer, func() *outboxPlanCapture { return captureProjectOutboxStatements(t) })
+	outboxCaptureOnce.Do(func() { outboxCapture = captureProjectOutboxStatements(t) })
+	capture := outboxCapture
 	if capture == nil {
 		t.Fatal("the shared outbox plan capture failed")
 	}
-	if len(capture.cases) != 17 {
-		t.Fatalf("captured %d outbox cases, want 17", len(capture.cases))
+	if len(capture.cases) != 18 {
+		t.Fatalf("captured %d outbox cases, want 18", len(capture.cases))
 	}
 	if capture.singleProject && (capture.grown == nil || len(capture.grown.cases) != len(capture.cases)) {
 		t.Fatal("a single-project capture needs its tenfold capture of every case: clause 3 is unmeasured without it")
@@ -680,6 +553,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			_, e := s.ControllerNoticesPending(ctx, tx, projectKey, TickNotice, []string{issue}, "")
 			return e
 		}, []outboxStatementPlan{project}},
+		{"HeldTodoWake", func(tx pgx.Tx) error { _, _, e := HeldTodoWake(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
 		{"OwedStarts", func(tx pgx.Tx) error {
 			rows, e := s.OwedStarts(ctx, tx, projectKey)
 			if e == nil && (len(rows) != 1 || rows[0].Issue != issue) {
@@ -721,7 +595,11 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			t.Fatal(openErr)
 		}
 		method, _, _ := strings.Cut(tc.name, "/")
-		witness.Require(t, "record.(*Postgres)."+method, oracle)
+		caller := "record.(*Postgres)." + method
+		if method == "HeldTodoWake" { // a package function of record, not a store method
+			caller = "record." + method
+		}
+		witness.Require(t, caller, oracle)
 		oracle.Close()
 		capture.cases = append(capture.cases, outboxCapturedCase{
 			name: tc.name, holder: i == 0, statements: meter.Statements(), policies: tc.statements, err: err,

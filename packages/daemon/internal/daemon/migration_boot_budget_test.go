@@ -37,7 +37,7 @@ func TestDaemonCompletesAMigrationLongerThanTheOrdinaryBootBudget(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	if _, err := tx.Exec(ctx, `lock table outbox in access exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,10 @@ func TestDaemonCompletesAMigrationLongerThanTheOrdinaryBootBudget(t *testing.T) 
 		cancel()
 		if !exited {
 			select {
-			case <-done:
+			case err := <-done:
+				if err != nil {
+					t.Logf("the daemon stopped: %v", err)
+				}
 			case <-time.After(time.Minute):
 				t.Error("daemon did not stop")
 			}
@@ -94,7 +97,7 @@ func TestDaemonCompletesAMigrationLongerThanTheOrdinaryBootBudget(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("healthz = %d, want 200", resp.StatusCode)
 	}
@@ -128,7 +131,7 @@ func TestDaemonShutdownCancelsABlockedMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	if _, err := tx.Exec(ctx, `lock table outbox in access exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +144,10 @@ func TestDaemonShutdownCancelsABlockedMigration(t *testing.T) {
 		cancel()
 		if !exited {
 			select {
-			case <-done:
+			case err := <-done:
+				if err != nil {
+					t.Logf("the daemon stopped: %v", err)
+				}
 			case <-time.After(time.Minute):
 				t.Error("daemon did not stop")
 			}

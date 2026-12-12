@@ -224,7 +224,7 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		enqueue(tx, issue, record.MessagePost{Body: issue}, time.Now().Add(-time.Minute), attempts)
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
@@ -329,7 +329,7 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	now := time.Now()
 	for i := range issues {
 		issue := fmt.Sprintf("%s-%d", cfg.Project, 100000+i)

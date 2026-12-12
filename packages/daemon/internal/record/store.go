@@ -6577,7 +6577,7 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 
 // heldRowsSQL is HeldRows' statement, built once from the outbox's rules (outboxClaimable,
 // outboxLaneFree). The lifecycle-kind filter is written as an IN-list of SQL literals
-// (lifecycleKindIn), identical to the partial index predicate of outbox_project_kind_due, so the
+// (lifecycleKindInList), identical to the partial index predicate of outbox_project_kind_due, so the
 // generic plan can prove the predicate and use the index instead of a bitmap merge with
 // outbox_due. The embedded predicates (outboxClaimable, outboxLaneFree) still reference $5 as a
 // parameter: the outboxDueArgs position is unchanged.

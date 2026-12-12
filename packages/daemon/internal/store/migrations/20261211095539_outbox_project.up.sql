@@ -6,6 +6,23 @@
 -- daemon sharing the database before running the way back, and run it before
 -- starting an earlier release. The earlier release does not read the column.
 --
+-- Run every later migration's way back as well, in order, as docs/kubernetes.md says.
+-- Dropping the project column here cascades to the partial indexes that migrations
+-- 20261211232919, 20261212063940 and 20261212064021 build, but leaves their
+-- schema_version rows, so a re-upgrade would skip them and leave the indexes missing.
+--
+-- A warm synthetic fixture with a 164,077,568-byte heap, 739,659 dead tuples
+-- and 1,397 live tuples held ACCESS EXCLUSIVE for 140.702 ms through the
+-- ALTER, index build and commit, including the observer's delay. An overlapping
+-- writer waited until commit and then succeeded; an old daemon's write can
+-- instead time out or be canceled while waiting. The test used fsync=off,
+-- full_page_writes=off, synchronous_commit=off and wal_level=minimal.
+--
+-- [Inference] A cold Cloud SQL heap read may dominate the hold. If its 553 GiB
+-- disk is the relevant SSD capacity, the documented maximum is 505.44 MiB/s;
+-- at that ideal unshared rate reading this heap alone would take about 0.31 s.
+-- This is not an observed Cloud SQL rate or a bound on the lock duration.
+--
 -- begin;
 -- drop index if exists outbox_project_kind;
 -- alter table outbox drop column if exists project;

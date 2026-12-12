@@ -336,3 +336,42 @@ func TestOutboxBlockGrowthLimit(t *testing.T) {
 		}
 	}
 }
+
+// countingTB records Errorf calls instead of failing, so a test can drive RequireOutboxGrowth
+// through its breach cases and check it both returns false and reports.
+type countingTB struct {
+	testing.TB
+	errors int
+}
+
+func (c *countingTB) Errorf(string, ...any) { c.errors++ }
+func (c *countingTB) Helper()               {}
+
+func TestRequireOutboxGrowth(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		base, grown OutboxGrowth
+		wantHeld    bool
+	}{
+		{"flat within excess and blocks (DueRows 4->7)", OutboxGrowth{4, 2, 3}, OutboxGrowth{7, 2, 4}, true},
+		{"excess grows but stays within 28", OutboxGrowth{4, 2, 3}, OutboxGrowth{30, 2, 4}, true},
+		{"excess past 28 at grown", OutboxGrowth{4, 2, 3}, OutboxGrowth{31, 2, 4}, false},
+		{"excess past 28 at base", OutboxGrowth{129, 100, 3}, OutboxGrowth{130, 100, 4}, false},
+		{"returned rows account for reads", OutboxGrowth{60, 50, 3}, OutboxGrowth{160, 150, 4}, true},
+		{"blocks grow past the limit", OutboxGrowth{4, 2, 3}, OutboxGrowth{7, 2, 46}, false},
+		{"answers exceed reads", OutboxGrowth{2, 5, 3}, OutboxGrowth{7, 2, 4}, false},
+		{"negative read", OutboxGrowth{-1, 0, 3}, OutboxGrowth{7, 2, 4}, false},
+	} {
+		c := &countingTB{TB: t}
+		if held := RequireOutboxGrowth(c, tc.name, tc.base, tc.grown); held != tc.wantHeld {
+			t.Errorf("%s: held = %t, want %t (errors=%d)", tc.name, held, tc.wantHeld, c.errors)
+		}
+		if tc.wantHeld && c.errors != 0 {
+			t.Errorf("%s: held but logged %d errors", tc.name, c.errors)
+		}
+		if !tc.wantHeld && c.errors == 0 {
+			t.Errorf("%s: breached but logged no error", tc.name)
+		}
+	}
+}
