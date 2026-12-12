@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 go_library(
     name = "natscallout",
@@ -82,7 +82,9 @@ go_test(
     data = [
         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
     ],
+    deadline = 1800,  # keep
     embed = [":natscallout"],
+    race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -549,6 +551,20 @@ go_test(
     }),
 )
 
+# The tests of natscallout_test's //go:build natslive files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "natscallout_natslive_test",
+    of = "natscallout_test",
+    deadline = 600,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # The auth service's storm at its full 500 connections, alone on a runner (envoy-go's alone unit).
 # The legs' natscallout_test runs it too.
 # keep
@@ -559,6 +575,7 @@ go_test_part(
         "-test.run",
         anchored(["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]),
     ],
+    deadline = 600,
     tags = [
         "exclusive",
         "no-sandbox",

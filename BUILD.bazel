@@ -1,9 +1,8 @@
-load("@gazelle//:def.bzl", "gazelle")
+load("@gazelle//:def.bzl", "gazelle", "gazelle_test")
 load("//bazel/sh:defs.bzl", "step_test")
 
-# Gazelle writes the BUILD.bazel file of every Go package, and CI's lint job runs
-# `bazel run //:gazelle -- -mode=diff`: a Go change whose BUILD.bazel change is missing fails the
-# run, and `bazel run //:gazelle` writes it.
+# Gazelle writes the BUILD.bazel file of every Go package, and //:gazelle_test, which a test leg
+# runs, fails a Go change whose BUILD.bazel change is missing; `bazel run //:gazelle` writes it.
 #
 # The library of a package is named after its directory and its test <directory>_test. Every Go
 # rule is //bazel/go:defs.bzl's, which declares the package's all_files and context_files, and its
@@ -15,7 +14,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 #
 # Every build tag of the repository's own Go files but the platforms', so each tagged file is in
 # the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
-# --config=<tag> for each tag a unit's bazel test runs under and --config=race for race and !race;
+# --config=<tag> for each tag a bazel test runs under and --config=race for race and !race;
 # .bazelrc names the tags a go vet target or the host go sets instead.
 # gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword,e2e,farm,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,onepasswordlive,pulumilive,race,serverchange,smoke,twobuild
 #
@@ -38,6 +37,20 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:exclude scripts/red-at-base
 gazelle(name = "gazelle")
 
+# The Gazelle diff, which `bazel run --config=ci //:gazelle -- -mode=diff` gave before: gazelle
+# 0.54.0's own test rule, which runs the same Gazelle with the same configuration (update, -mode
+# diff) from the workspace's root, the directory of this file, and fails when Gazelle would change a
+# BUILD.bazel. The rule tags it no-sandbox, no-cache and external. Gazelle reads every Go file and
+# BUILD file of the tree, so the whole tree is in its data and a change to any file reaches it; it
+# ran in 4 minutes, within the moderate timeout's 5. It runs in test-arm64.
+# keep
+gazelle_test(
+    name = "gazelle_test",
+    timeout = "moderate",
+    data = [":tree"],
+    workspace = "//:BUILD.bazel",
+)
+
 # The pins no rule reads as a label: every test target holds them through its macro.
 filegroup(
     name = "bazel_pins",
@@ -51,8 +64,8 @@ filegroup(
 # What decides the install a Bun target runs on (bazel/bun/repositories.bzl reads each of
 # them): the lock, the root manifest and each workspace manifest it lists, each file: tarball a
 # manifest installs, the patches, and the Bun version. Every Bun target with the install holds
-# them, so a change to one reaches each of them; .github/scripts/ci-bazel-jobs.test.sh's
-# lock-inputs case holds this list to the root manifest.
+# them, so a change to one reaches each of them; bazel/test-inventory.sh holds every Bun test
+# target that installs to the lock inputs of the root manifest.
 filegroup(
     name = "bun_install_inputs",
     srcs = [
@@ -230,8 +243,8 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the step
-# targets of //.github/ci/jobs (the release-path and notices checks of lint).
+# Files the tests of other packages read, each named in the data of that test. The release targets
+# file is also //packages/envoy:pack_envoy_binaries's.
 # keep
 exports_files(
     [
@@ -240,20 +253,20 @@ exports_files(
         "deploy/kubernetes/daemon/legion.yaml.example",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon/cmd/legion:__pkg__",
+        "//packages/envoy:__pkg__",
     ],
 )
 
-# The step targets of //.github/ci/jobs: envoy-go-build's migration lint reads this configuration.
+# The configuration //packages/envoy:squawk_migrations reads.
 # keep
 exports_files(
     [
         ".squawk.toml",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy:__pkg__",
     ],
 )
 
@@ -341,26 +354,13 @@ exports_files(
     ],
 )
 
-# The step targets of //.github/ci/jobs: .github/scripts/check-ci-images.sh reads its image references.
-# keep
-exports_files(
-    [
-        "docs/kubernetes.md",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test, and the step
-# targets of //.github/ci/jobs (dispatch-browser-latest-blobs.sh reads the workflow).
+# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
         ".github/workflows/dispatch-browser.yaml",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
     ],
 )
@@ -390,26 +390,19 @@ exports_files(
     ],
 )
 
-# Files the harnesses of .github/scripts read, each named in the data of the harness that reads it,
-# and the step targets of //.github/ci/jobs, whose steps read the same files.
+# Files the harnesses of .github/scripts read, each named in the data of the harness that reads it;
+# the envoy-go step target (//.github/ci/jobs:envoy-go_steps), which reads ci-job-envoy-go.yaml; and
+# //packages/envoy:squawk_migrations, which reads Squawk's image from .github/ci-images.yaml.
 # keep
 exports_files(
     [
         ".github/changelog-packages",
         ".github/ci-images.yaml",
-        ".github/ci/pull-request-held-back.json",
-        ".github/ci/stable-proofs.json",
         ".github/docker/browser.Dockerfile",
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
         ".github/workflows/ci-image-build.yaml",
-        ".github/workflows/ci-job-daemon-go.yaml",
-        ".github/workflows/ci-job-dispatch-two-builds.yaml",
         ".github/workflows/ci-job-envoy-go.yaml",
-        ".github/workflows/ci-job-envoy-go-race.yaml",
-        ".github/workflows/ci-job-lint.yaml",
-        ".github/workflows/ci-job-test.yaml",
-        ".github/workflows/ci-job-text-checks.yaml",
         ".github/workflows/ci.yaml",
         ".github/workflows/main-bypass-check.yaml",
         ".github/workflows/release-envoy-listener.yaml",
@@ -418,19 +411,7 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
-    ],
-)
-
-# The configured population catalog is also read by the native coverage inventory harness and by
-# the catalog reader's test.
-# keep
-exports_files(
-    [".github/ci/configurations.json"],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-        "//.github/scripts:__pkg__",
-        "//bazel:__pkg__",
-        "//tools/bazelci/configurations:__pkg__",
+        "//packages/envoy:__pkg__",
     ],
 )
 
@@ -449,57 +430,24 @@ exports_files(
     ],
 )
 
-# Files the step targets of //.github/ci/jobs read (each named in the data of a job's _steps
-# target), the image targets' context files (.dockerignore, which shapes the root context, and
-# .omp-pin, which the worker image copies), and actionlint's configuration
-# (//.github/scripts:actionlint).
+# Files the tests of other packages read, each named in the data of that test: among them the image
+# targets' context files (.dockerignore, which shapes the root context, and .omp-pin, which the
+# worker image copies), and actionlint's configuration (//.github/scripts:actionlint).
 # keep
 exports_files(
     [
-        ".claude-code-pin",
-        ".codex-pin",
         ".dockerignore",
         ".github/actionlint.yaml",
         ".github/agent-secrets-client-targets.json",
-        ".github/ci-notes/ci-job-daemon-go.md",
         ".github/envoy-infra-targets.json",
-        ".github/workflows/ci-job-envoy-smoke.yaml",
-        ".github/workflows/ci-job-tool-fallback.yaml",
         ".github/workflows/private-names.yaml",
         ".omp-pin",
-        "docs/plans/2026-10-14-dispatch-gcp-plan.md",
-        "docs/plans/2026-10-14-envoy-infra-plan.md",
-        "docs/solutions/github/an-image-pull-that-fails-in-ci-is-this-repositorys-own-package-read-the-failure-do-not-re-run-pr2512.md",
-        "docs/solutions/testing/a-docker-run-line-is-proven-from-a-pod-with-no-container-runtime-as-a-two-container-job-whose-client-ships-in-the-image-pr2498.md",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
     ],
-)
-
-# What the dispatch-ui job's census of the Dispatch web package's guides and scripts (its step
-# "Check the web package's guides and scripts", //.github/ci/jobs:dispatch-ui_steps) reads in this
-# package where a place or a citation now stands: the workflows whose steps run a script of
-# packages/dispatch (the scripts group's first kind), docs/testing.md and its per-rule
-# guides, whose commands are places of the fourth kind, and the files that cite a section
-# of packages/dispatch/README.md (the guidance group). The daily run finds a new one.
-# keep
-filegroup(
-    name = "reads_dispatch_census",
-    srcs = [
-        ".github/workflows/ci-job-dispatch-two-builds.yaml",
-        ".github/workflows/ci-job-lint.yaml",
-        ".github/workflows/dispatch-browser.yaml",
-        ".github/workflows/dispatch-browser-nightly.yaml",
-        ".github/workflows/dispatch-unit-repeat.yaml",
-        "docs/solutions/infra/the-postgres-18-image-mounts-its-data-one-level-up-so-move-the-mount-with-the-image-pr2364.md",
-        "docs/superpowers/plans/2026-09-10-dispatch-proof-editor.md",
-        "docs/testing.md",
-    ] + glob(["docs/testing/*.md"]),
-    visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
 # deploy/kubernetes, which the docs site's generator reads whole (//docs/site:build).
@@ -517,7 +465,6 @@ filegroup(
     name = "github_docker",
     srcs = glob([".github/docker/**"]),
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
     ],
 )
@@ -528,12 +475,13 @@ filegroup(
     name = "github_pgvector_textsearch",
     srcs = glob([".github/pgvector-textsearch/**"]),
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
     ],
 )
 
-# Native CI image builds; each caller's _steps target holds its complete recipe context.
+# The CI image builds, which image-publish.yaml publishes: each holds its whole build context (a
+# Dockerfile alone, in a directory of its own), and .github/scripts/check-image-trigger-paths.sh
+# holds each image target's data to the files its build reads.
 # keep
 step_test(
     name = "browser_image",
@@ -565,6 +513,8 @@ step_test(
         "build",
         "--file",
         ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile",
+        "--platform",
+        "linux/amd64",
         "--provenance=false",
         ".github/pgvector-textsearch",
     ],
@@ -576,75 +526,59 @@ step_test(
     ],
 )
 
-# Every workflow, for the harnesses that read each of them (ci-ok's, the router's, the workflow
-# file check's and actionlint's), the catalog reader's test, and envoy-go-build's spec-check guard
-# step (//.github/ci/jobs:envoy-go-build_steps, and its target,
-# //packages/envoy/cmd/spec-check:guard_repository).
+# The same recipe on the arm64 runner; an untagged test belongs to that class.
+# keep
+step_test(
+    name = "pgvector_textsearch_image_arm64",
+    timeout = "long",
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        "--file",
+        ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile",
+        "--platform",
+        "linux/arm64",
+        "--provenance=false",
+        ".github/pgvector-textsearch",
+    ],
+    data = [".github/pgvector-textsearch/pgvector-textsearch.Dockerfile"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Every workflow, for the harnesses of .github/scripts that read each of them (the workflow file
+# check's and actionlint's among them) and the spec-check guard
+# (//packages/envoy/cmd/spec-check:guard_repository).
 # keep
 filegroup(
     name = "github_workflows",
     srcs = glob([".github/workflows/**"]),
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy/cmd/spec-check:__pkg__",
-        "//tools/bazelci/configurations:__pkg__",
     ],
 )
 
-# Each Bazel test caller hashes its own workflow, not the full github_workflows filegroup.
-# keep
-exports_files(
-    [
-        ".github/workflows/ci-job-broker-client.yaml",
-        ".github/workflows/ci-job-broker-multiprocess.yaml",
-        ".github/workflows/ci-job-ci-filters.yaml",
-        ".github/workflows/ci-job-ci-images.yaml",
-        ".github/workflows/ci-job-claude-envoy.yaml",
-        ".github/workflows/ci-job-conflicts-script.yaml",
-        ".github/workflows/ci-job-contracts.yaml",
-        ".github/workflows/ci-job-dispatch-memory.yaml",
-        ".github/workflows/ci-job-dispatch-multiprocess.yaml",
-        ".github/workflows/ci-job-dispatch-ui.yaml",
-        ".github/workflows/ci-job-envoy-client.yaml",
-        ".github/workflows/ci-job-envoy-e2e-local.yaml",
-        ".github/workflows/ci-job-envoy-go-build.yaml",
-        ".github/workflows/ci-job-envoy-go-checks.yaml",
-        ".github/workflows/ci-job-envoy-go-claim-model.yaml",
-        ".github/workflows/ci-job-envoy-go-race-api.yaml",
-        ".github/workflows/ci-job-envoy-infra-go.yaml",
-        ".github/workflows/ci-job-envoy-session-stall.yaml",
-        ".github/workflows/ci-job-listener-server-change.yaml",
-        ".github/workflows/ci-job-merge-window-image.yaml",
-        ".github/workflows/ci-job-pi-envoy.yaml",
-        ".github/workflows/ci-job-pi-legion.yaml",
-        ".github/workflows/ci-job-pi-shared.yaml",
-        ".github/workflows/ci-job-plugin-pack.yaml",
-        ".github/workflows/ci-job-private-names-port.yaml",
-        ".github/workflows/ci-job-sessions-script.yaml",
-        ".github/workflows/ci-job-test-fixtures.yaml",
-        ".github/workflows/ci-job-typecheck.yaml",
-        ".github/workflows/docs-site.yaml",
-    ],
-    visibility = ["//.github/ci/jobs:__pkg__"],
-)
-
-# Every architecture note, which envoy-go-build's architecture-check step judges whole
-# (.github/actions/architecture-check/action.yml, inputs.path.default), which lint's boundary step
-# reads the module notes among (//.github/ci/jobs:lint_boundary_steps), and which the tests of
+# Every architecture note, which //packages/envoy/cmd/architecture-check:architecture_notes judges
+# whole (.github/actions/architecture-check/action.yml, inputs.path.default), among which
+# //.github/scripts:dispatch_boundary reads the module notes, and which the tests of
 # cmd/dispatch-modules and internal/dispatch/tables read in the checkout.
 # keep
 filegroup(
     name = "dispatch_architecture",
     srcs = glob([".dispatch/architecture/**"]),
     visibility = [
-        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+        "//packages/envoy/cmd/architecture-check:__pkg__",
         "//packages/envoy/cmd/dispatch-modules:__pkg__",
         "//packages/envoy/internal/dispatch/tables:__pkg__",
     ],
 )
 
-# Every spec file, which envoy-go-build's spec-check step judges whole
+# Every spec file, which //packages/envoy/cmd/spec-check:spec_files judges whole
 # (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one),
 # and whose program checks rule 19 (m) of check-workflow-files.sh reads.
 # keep
@@ -655,14 +589,14 @@ filegroup(
         allow_empty = True,
     ),
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/cmd/spec-check:__pkg__",
     ],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",
@@ -670,15 +604,11 @@ filegroup(
         ":all_files",
         "//.github/actions:all_files",
         "//.github/actions/architecture-check:all_files",
-        "//.github/actions/bazel-test:all_files",
         "//.github/actions/bun-test-reports-upload:all_files",
-        "//.github/actions/ci-ok-report:all_files",
-        "//.github/actions/ci-unit-result:all_files",
         "//.github/actions/dispatch-results:all_files",
         "//.github/actions/go-cpu-report:all_files",
         "//.github/actions/go-cpu-start:all_files",
         "//.github/actions/go-test-events-upload:all_files",
-        "//.github/actions/harness-times-upload:all_files",
         "//.github/actions/install-changie:all_files",
         "//.github/actions/install-claude-code:all_files",
         "//.github/actions/install-codex:all_files",
@@ -1255,10 +1185,10 @@ filegroup(
         "//tools/bazelci/cmd/bazel-capture:all_files",
         "//tools/bazelci/cmd/bazel-replay:all_files",
         "//tools/bazelci/cmd/bazel-s3proxy:all_files",
-        "//tools/bazelci/cmd/bazel-shards:all_files",
         "//tools/bazelci/cmd/bazel-sweep:all_files",
         "//tools/bazelci/cmd/ci-test-results:all_files",
-        "//tools/bazelci/configurations:all_files",
+        "//tools/bazelci/cmd/tagged-tests:all_files",
+        "//tools/bazelci/cmd/test-times:all_files",
         "//tools/bazelci/execlog:all_files",
         "//tools/bazelci/github:all_files",
         "//tools/bazelci/internal/shell:all_files",
@@ -1314,7 +1244,6 @@ exports_files(
         "go.work.sum",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
         "//packages/daemon/internal/textcheck/claimwalk:__pkg__",
@@ -1322,8 +1251,9 @@ exports_files(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
-# list the harnesses of .github/scripts read, the steps of //.github/ci/jobs, whose install
-# actions read it, and fixturegit's pin of jj, which every test that runs the pinned jj reads.
+# list the harnesses of .github/scripts read, the envoy-go step target
+# (//.github/ci/jobs:envoy-go_steps), whose install action reads it, and fixturegit's pin of jj,
+# which every test that runs the pinned jj reads.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
@@ -1334,11 +1264,4 @@ exports_files(
         "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
-)
-
-# The tool-fallback step target holds it: tool-fallback-row-call-sites.sh reads its `row =` lines.
-# keep
-exports_files(
-    ["MODULE.bazel"],
-    visibility = ["//.github/ci/jobs:__pkg__"],
 )

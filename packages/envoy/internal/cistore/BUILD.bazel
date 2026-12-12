@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # The row whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
 # keep
@@ -106,6 +106,15 @@ go_test(
     ],
 )
 
+# The tests of cistore_test's //go:build memory files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "cistore_memory_test",
+    of = "cistore_test",
+    deadline = 2400,
+    tag = "memory",
+)
+
 # keep
 go_test_part(
     name = "cistore_alone_test",
@@ -115,5 +124,6 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    deadline = 600,
     tags = ["exclusive"],
 )

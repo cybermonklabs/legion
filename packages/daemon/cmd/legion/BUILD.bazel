@@ -269,7 +269,12 @@ go_test(
         # leakguard/testdata/fork-read/*.http (forkReadFixture).
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":legion_lib"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

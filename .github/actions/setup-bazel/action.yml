@@ -15,10 +15,10 @@ description: >-
   (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel says why).
   It restores both from the Actions cache: neither where `restore-cache` is 'false', and the
   shared repository cache alone where `restore-disk-cache` is 'false'. The repository cache is
-  saved by .github/workflows/ci-caches.yaml into main's shared scope, and each job's disk cache
-  there too. A pull request from this repository also saves its own per-job disk cache after the
-  job succeeds; GitHub scopes that entry to the pull request, never to main or another pull
-  request, and ci.yaml's bazel-disk-superseded deletes the entries its newer saves supersede.
+  saved by .github/workflows/ci-caches.yaml into main's shared scope; no fill saves a disk cache
+  there. A pull request from this repository saves its own per-job disk cache after the job
+  succeeds; GitHub scopes that entry to the pull request, never to main or another pull request,
+  and evicts it once no run has read it for 7 days.
   Forks and merge groups restore only. Bazel still runs on every invocation and decides which
   builds and sandboxed test results have matching inputs; external tests always execute.
 
@@ -39,7 +39,7 @@ description: >-
 inputs:
   job:
     description: >-
-      The id of the job of .github/workflows/ci.yaml this step runs in: the disk cache is kept per
+      The id of the job this step runs in, which the test jobs of .github/workflows/ci.yaml take from the job context: the disk cache is kept per
       job and per architecture, so the restore asks for this job's. Required unless
       `restore-cache` or `restore-disk-cache` is 'false'.
     required: false
@@ -65,7 +65,7 @@ inputs:
     default: ""
   bazel-diff:
     description: >-
-      'true' to install bazel-diff on PATH as well, for tools/bazelci/cmd/bazel-shards.
+      'true' to install bazel-diff on PATH as well, for `.github/scripts/ci-targets/impacted.sh`.
     required: false
     default: "false"
   export-go-env:

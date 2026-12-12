@@ -94,7 +94,9 @@ go_test(
         # TestTheComponentsBundleIsTheImagesBundle compares the embedded bundle with the image's.
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
     ],
+    deadline = 1800,  # keep
     embed = [":aws"],
+    race = "on",  # keep
     deps = [
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/infra/core",

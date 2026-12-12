@@ -98,7 +98,9 @@ go_test(
     ],
     # server_template_test.go digests every file under ../migrations, the store's.
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
+    deadline = 1800,  # keep
     embed = [":storetest"],
+    race = "on",  # keep
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
@@ -132,6 +134,7 @@ go_test_part(
     name = "storetest_alone_test",
     of = "storetest_test",
     args = [],
+    deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused. These
@@ -152,8 +155,8 @@ exports_files(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",

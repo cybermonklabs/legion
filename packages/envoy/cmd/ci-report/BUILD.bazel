@@ -39,6 +39,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specreport:testdata/cached.jsonl",  # keep
         "//packages/envoy/internal/dispatch/specreport:testdata/report.jsonl",  # keep
     ],
+    deadline = 600,  # keep
     embed = [":ci-report_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [

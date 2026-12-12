@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The two pins of the supervision table that text-checks runs (supervise_table_pins_test).
+# The two pins of the supervision table (supervise_table_pins_test).
 # keep
 TABLE_PINS = [
     "TestNoTwoEventTypesShareAKind",
@@ -235,7 +235,12 @@ go_test(
         "//packages/daemon/internal/runtime:all_files",  # keep
         "//packages/daemon/internal/stream:all_files",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":supervise"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -275,7 +280,13 @@ go_test_part(
         "-test.run",
         anchored(TABLE_PINS),
     ],
-    # Its own tags, not supervise_test's: the arm64 text-checks job runs it, so no x86_64.
+    deadline = 900,
+    # Its two tests read the table alone, neither variable supervise_test inherits: no Go file of
+    # the repository reads LEGION_E2E_PG_DSN, and only classify's fuzz tests read
+    # LEGION_RUN_FUZZ_ITERS. So its cache key does not change when either variable does from one
+    # event to the next.
+    env_inherit = [],
+    # Its own tags, not supervise_test's: no x86_64, so it runs in test-arm64.
     tags = [
         "no-sandbox",
         "requires-network",

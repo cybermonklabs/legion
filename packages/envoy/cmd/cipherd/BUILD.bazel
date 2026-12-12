@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_tagged_test", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -322,6 +322,19 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# The tests of cipherd_test's //go:build multiprocess files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "cipherd_multiprocess_test",
+    of = "cipherd_test",
+    deadline = 1200,
+    tag = "multiprocess",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # The command outage_test.go builds with the host go (cmd/cipher, through cmdtest.BuildCommand), as

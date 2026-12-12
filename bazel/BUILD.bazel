@@ -1,7 +1,6 @@
 load("//bazel/sh:defs.bzl", "harness_test")
 
-# Shared configured-population and native Bazel-query readers. They remain independent of
-# the work planner for graph, evidence, cache and database-skip inventories.
+# The native Bazel-query reader, for the graph checks and inventories, and the cache fill.
 exports_files(
     [
         "bazel_patterns.py",
@@ -16,26 +15,24 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# Job test: coverage-list.py, which compares the tests a run ran with the tests the head's targets
-# hold (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip): each
-# shape of a run's record, the lines of the first daily run's logs and records that only a log
+# Job test-arm64: coverage-list.py, which compares the tests a run ran with the tests the head's
+# targets hold (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip):
+# each shape of a run's record, the lines of the first daily run's logs and records that only a log
 # shows (testdata/coverage-list/daily: a go test without -json, forced-order.sh's odatrace runs, a
 # Lake library, a Bun file with no test case, a shell harness a step runs by its path), a run's BEP
 # files with a stand-in Bazel that answers its one query from
-# testdata/coverage-list/bep/query.jsonl, and --compare over lists and checkouts the harness writes.
+# testdata/coverage-list/bep/query.jsonl, the head's graph read into its classes' units with each
+# wrapper held as what it runs, the tests the steps of a job that runs no unit hold
+# (testdata/coverage-list-native), and --compare over lists and checkouts the harness writes.
 harness_test(
     name = "coverage_list_test",
     src = "coverage-list.test.sh",
     data = [
         "bazel_patterns.py",
         "coverage-list.py",
-        "//:.github/ci/configurations.json",
-        "//.github/scripts:ci-ok-classes.jq",
-        "//.github/scripts:ci_ok_classes.py",
         "//.github/scripts:go_build_tags.py",
         "//.github/scripts:go_legs.py",
         "//.github/scripts:test-lib.sh",
-        "//.github/scripts:workflow_conditions.py",
         "//.github/scripts:workflow_expressions.py",
     ] + glob([
         "testdata/coverage-list/**",
@@ -43,17 +40,36 @@ harness_test(
     ]),
 )
 
-# Job test: bazel/cache-fill.sh's matrix, platforms, repository and build verbs over fixture units
-# and a stand-in Bazel, holding one shared repository cache per OS and architecture and per-job
-# disk caches.
+# Job test-arm64: bazel/cache-fill.sh's platforms and repository verbs over a fixture ci.yaml and a
+# stand-in Bazel that answers the class query, holding one shared repository cache per OS and
+# architecture, each filled over its own class population.
 harness_test(
     name = "cache_fill_test",
     src = "cache-fill.test.sh",
     data = [
-        "bazel_patterns.py",
         "cache-fill.sh",
         "//.github/scripts:test-lib.sh",
-        "//.github/scripts:workflow_expressions.py",
+    ],
+)
+
+# Job test-arm64: test-inventory.sh over a scratch checkout and a stand-in Bazel. The wrappers'
+# inner tests (tag ci-inner): a wrapper and its inner pass; an inner without manual, one no test
+# holds in its data, one only another inner holds, one tagged daily-compare, and one that sets an
+# attribute its wrapper lacks (each of tags, target_compatible_with, env, env_inherit, args, data,
+# size and timeout) each fail by name; a test file no target holds and a failed query still fail.
+# The graph checks, through the real bazel_patterns.py: a Bun test target without a lock input, a
+# test target without a pin, no Bun test target, a failed query, a bazel-diff answer that lost a
+# test or whose changed file is gone, a tracked file under an ignored directory and an incomplete
+# tree aggregate (a stand-in tree-aggregates.sh) each fail by name; the rows of tree_aggregates.py's
+# nested() run on its real copy.
+harness_test(
+    name = "test_inventory_test",
+    src = "test-inventory.test.sh",
+    data = [
+        "bazel_patterns.py",
+        "test-inventory.sh",
+        "tree_aggregates.py",
+        "//.github/scripts:test-lib.sh",
     ],
 )
 

@@ -16,7 +16,12 @@ go_test(
     name = "fakegcs_test",
     srcs = ["fake_test.go"],
     data = glob(["testdata/**"]),
+    deadline = 900,  # keep
     embed = [":fakegcs"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     # Its tests start NATS containers through the runner's Docker (testnats), and run the host go
     # in the checkout (testcheckout) with the runner's module cache.
     tags = [

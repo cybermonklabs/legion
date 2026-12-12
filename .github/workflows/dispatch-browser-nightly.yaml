@@ -1,29 +1,25 @@
 name: Dispatch browser nightly
 
 # Two jobs on a schedule: the full browser lane, and the re-record of the stubbed layer's
-# recordings. ci.yaml calls the same workflow twice: its dispatch-browser-pr job runs the
-# pull-request lane on a pull request, the rows a pull request is held to, and its
-# dispatch-browser job runs the full lane - all eight parallel projects, the three `-alone` ones,
-# the three stub ones and the two-process job - in the merge queue, so the merge group runs it on
-# the tree a change lands as. This run covers a day with no such event, and is what runs the full
-# lane on main's tip (.github/workflows/dispatch-browser.yaml, which holds every step). The
-# re-record job's own head, below, says what it guards and why it is here rather than in a file
-# of its own.
+# recordings. The full lane - all eight parallel projects, the three `-alone` ones, the three stub
+# ones and the two-process job - runs on main's tip through .github/workflows/dispatch-browser.yaml,
+# which holds every step, and this workflow is that file's one caller. ci.yaml runs the browser
+# suite's tests as Bazel targets in its test-browser legs, wherever a change reaches them
+# (.github/ci-notes/dispatch-browser.md). The re-record job's own head, below, says what it guards
+# and why it is here rather than in a file of its own.
 #
 # What a red run does, and what it does not. The run fails, and its merged report, every leg's
 # blob and the failed legs' traces are artifacts of that run; GitHub's "Events that trigger
 # workflows" page says: "Notifications for scheduled workflows are sent to the user who last
-# modified the cron syntax in the workflow file." Nothing else is told: this call passes no
-# `ci-ok-changes`, so the merge job's report step does not run and the run posts no check, files
-# no issue and sends no message. dispatch://INFRA-1066's R22 owns a reader for nightly results,
-# and this workflow deliberately builds no second one: a reader written here is the thing R22
-# would then have to replace.
+# modified the cron syntax in the workflow file." Nothing else is told: the run posts no check,
+# files no issue and sends no message, and this workflow deliberately builds no reader of nightly
+# results of its own.
 #
 # GitHub starts a scheduled run from the default branch alone, so the nightly is main's copy of
 # this file and of the workflow it calls, never a pull request's (e2e.yaml's head comment states
-# the same of its own nightly). A change to either is proven before main by ci.yaml's two
-# callers of it: the pull-request lane on the pull request that makes it, and the full lane in the
-# merge group that lands it. It runs here only once it is on main.
+# the same of its own nightly). A change to either runs here only once it is on main; before that,
+# ci.yaml's test-browser legs run the suite's Bazel targets on the pull request and in the merge
+# group.
 
 on:
   schedule:
@@ -61,20 +57,18 @@ jobs:
   # jobs starts with, and the pinned tools its setup steps download; `actions: read` is the
   # merge job's "Reading one, the rows" step, which reads this run's own attempt's jobs by running
   # `.github/scripts/dispatch-browser-run-reads.sh jobs` (and its "Reading three" step reads that
-  # same file). No `checks: write`, which the ci-ok report would need: this call passes no
-  # `ci-ok-changes`, so that step does not run and this workflow posts no check.
+  # same file). No `checks: write`: this workflow posts no check.
   #
-  # The job carries the id of ci.yaml's full-lane caller and passes it as `job`, so its jobs are
-  # named `dispatch-browser / <job>` and its artifacts carry the names that caller's do:
-  # packages/dispatch/e2e/tools/shard-weights.ts reads the merged report of both, by the artifact
-  # name `dispatch-browser-report-1`.
+  # The job is named dispatch-browser and passes that id as `job`, so its jobs are named
+  # `dispatch-browser / <job>` and its artifacts carry that name:
+  # packages/dispatch/e2e/tools/shard-weights.ts reads its merged report by the artifact name
+  # `dispatch-browser-report-1`.
   dispatch-browser:
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/dispatch-browser.yaml
     with:
-      lane: full
       job: dispatch-browser
   # The guard on the stubbed layer's recordings (dispatch://INFRA-1407's R3). A recording is a
   # snapshot of a server that keeps moving: this re-records every stubbed row against the real
@@ -183,7 +177,7 @@ jobs:
         # recordings.ts), and the comparison step below refuses the committed directory.
         run: |
           # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:84d480c333749d95832098653c6e03ee5f420dbe5cd48b79df3153fe9d7d1c2c
           export DISPATCH_E2E_STUB_RECORDINGS="$RUNNER_TEMP/fresh"
           DISPATCH_E2E_STUB_RECORD=1 bunx playwright test \
             --config e2e/playwright.config.ts --project=stub --project=stub-phone --project=stub-layout

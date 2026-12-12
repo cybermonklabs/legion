@@ -17,10 +17,15 @@
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
 # gives. The step keeps its own `timeout-minutes` and its working
 # directory, packages/dispatch, which is where e2e/visual-run.sh is run from below.
-# It reads one variable the runner sets for every step, $RUNNER_TEMP, under which the stack's
-# run directory is made.
+# Where RUNNER_TEMP reaches it (dispatch-browser.yaml's visual job passes it with --test_env), the
+# stack's run directory is made under $RUNNER_TEMP, whose worker logs that job uploads. A target
+# RUNNER_TEMP does not reach makes it under its own $TEST_TMPDIR and copies the stack's logs into
+# $TEST_UNDECLARED_OUTPUTS_DIR/logs at its end, which the leg keeps with the target's log. Either
+# way Playwright writes under e2e/test-results/e2e_visual (--output, which e2e/visual-run.sh passes
+# on): a run empties its output directory when it starts, so a shared one would lose another
+# target's artifacts.
 #
-# Run from packages/dispatch, with $RUNNER_TEMP set:
+# Run from packages/dispatch:
 #   ../../.github/scripts/dispatch-browser-visual-suite.sh 100
 # CI runs it in dispatch-browser.yaml's visual job, at the step "Browser-test dispatch dashboard
 # against its baselines".
@@ -35,16 +40,21 @@ usage() {
 [ "$#" -eq 1 ] || usage "$@"
 connections=$1
 
-# $RUNNER_TEMP holds everything this step writes, the run directory of the stack
+# The run's directory holds everything this step writes, the run directory of the stack
 # e2e/visual-run.sh starts among it. TMPDIR and that stack's Postgres image are
 # exported on the command line, not in this step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets gives.
-export TMPDIR="$RUNNER_TEMP"
+if [ -n "${RUNNER_TEMP:-}" ]; then
+  work=$RUNNER_TEMP
+else
+  work=${TEST_TMPDIR:?the suite writes under TEST_TMPDIR, which Bazel sets, unless RUNNER_TEMP reaches it}
+fi
+export TMPDIR="$work"
 # e2e/harness-postgres.ts starts one pgvector image with pg_textsearch 1.5.1 preloaded per stack
 # (.github/ci-images.yaml's pgvector-textsearch row). The shard and alone jobs use PostgreSQL
 # from their own image (DISPATCH_E2E_PG_BIN). This job runs on the runner and only its Playwright
 # command is in a container.
-export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:84d480c333749d95832098653c6e03ee5f420dbe5cd48b79df3153fe9d7d1c2c
 # Read in the step above, outside this step's budget (e2e/harness-postgres.ts).
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
 # One stack, which e2e/visual-run.sh starts on the host and stops however it ends: the
@@ -53,4 +63,14 @@ export DISPATCH_E2E_PG_CONNECTIONS=$connections
 # worker (e2e/playwright.config.ts), since two comparisons drawing at once on one
 # machine is the contention that makes one read a half-drawn frame, so a second stack
 # would stand idle.
-e2e/visual-run.sh
+status=0
+e2e/visual-run.sh --output e2e/test-results/e2e_visual || status=$?
+if [ -z "${RUNNER_TEMP:-}" ] && [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
+  for log in "$work"/dispatch-e2e-run-*/worker-*/log/*.log; do
+    [ -f "$log" ] || continue
+    worker=$(basename "$(dirname "$(dirname "$log")")")
+    mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR/logs/$worker"
+    cp "$log" "$TEST_UNDECLARED_OUTPUTS_DIR/logs/$worker/" || true
+  done
+fi
+exit "$status"

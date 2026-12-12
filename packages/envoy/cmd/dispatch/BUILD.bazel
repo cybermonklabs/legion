@@ -1,6 +1,7 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
+load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test")  # keep
 
 # The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
 # keep
@@ -385,6 +386,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
     ],
+    deadline = 3600,  # keep
     embed = [":dispatch_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
@@ -509,6 +511,34 @@ go_test(
     ],
 )
 
+# The tests of dispatch_test's //go:build memory files, in its build with that tag. exclusive:
+# no other test runs beside its memory measurements.
+# keep
+go_tagged_test(
+    name = "dispatch_memory_test",
+    of = "dispatch_test",
+    deadline = 3600,
+    tag = "memory",
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The tests of dispatch_test's //go:build multiprocess files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "dispatch_multiprocess_test",
+    of = "dispatch_test",
+    deadline = 1200,
+    tag = "multiprocess",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # keep
 go_test_part(
     name = "dispatch_alone_test",
@@ -518,10 +548,117 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    deadline = 600,
     tags = [
         "exclusive",
         "no-sandbox",
         "requires-network",
+    ],
+)
+
+# The two-build scenarios: dispatch_test's tests of one build tag, each against the earlier builds
+# it prepares itself (dispatch_build_test, packages/envoy/scripts/defs.bzl). The three twobuild
+# scenarios share one inner test, the basebuild one has its own; both inners are ci-inner and
+# manual, so only these public tests run them. Each reads a Postgres at DISPATCH_TEST_DATABASE_URL,
+# which .bazelrc's test:ci list passes, and the host go (testcheckout), as dispatch_test does.
+# Their 1,800 s deadline covers the preparation (a build of a release takes about two minutes on
+# a miss) and the run. release-comparison: the release route's population (a two-builds-previous
+# dispatch runs these with the previous build that dispatch names, TWO_BUILDS_PREVIOUS); the
+# same-build scenario is not in it, since it ran only on a merge group or the schedule.
+# merge-group-placement: the four are the work the two dispatch-two-builds jobs ran, in the merge
+# group and never on a pull request, before the graph chose CI's work, and they keep that placement,
+# which is no hold: a pull request leaves them out, and every other run that reaches them runs them.
+# keep
+go_tagged_inner(
+    name = "dispatch_twobuild_inner",
+    of = "dispatch_test",
+    tag = "twobuild",
+)
+
+# keep
+go_tagged_inner(
+    name = "dispatch_basebuild_inner",
+    of = "dispatch_test",
+    tag = "basebuild",
+)
+
+# The previous release: every test the twobuild tag adds, this tree beside the newest
+# legion-envoy-v* release in main's history (or the commit a release dispatch names), with the
+# first-rollout build for the one row that reads it.
+# keep
+dispatch_build_test(
+    name = "dispatch_twobuild_previous_test",
+    builds = {
+        "DISPATCH_FIRST_ROLLOUT_BUILD": "first-rollout",
+        "DISPATCH_PREVIOUS_BUILD": "previous",
+    },
+    deadline = 1800,
+    inner = ":dispatch_twobuild_inner",
+    tag = "twobuild",
+    tags = [
+        "merge-group-placement",
+        "no-sandbox",
+        "release-comparison",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# The owner lock gate's boot row beside the first-rollout build, protocol 0, as the previous
+# build: beside the newest release the row skips (skipGateRowBeside), so it runs here, and the
+# target fails unless that one test passed.
+# keep
+dispatch_build_test(
+    name = "dispatch_twobuild_first_rollout_gate_test",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "first-rollout"},
+    deadline = 1800,
+    inner = ":dispatch_twobuild_inner",
+    tags = [
+        "merge-group-placement",
+        "no-sandbox",
+        "release-comparison",
+        "requires-network",
+        "x86_64",
+    ],
+    test = "TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept",
+)
+
+# The decisions document against the base release at BASE_COMMIT
+# (packages/envoy/scripts/dispatch-build-pins.txt), linked as $TMPDIR/base-dispatch; the target
+# fails unless that one test passed.
+# keep
+dispatch_build_test(
+    name = "dispatch_basebuild_test",
+    base = True,
+    deadline = 1800,
+    inner = ":dispatch_basebuild_inner",
+    tags = [
+        "merge-group-placement",
+        "no-sandbox",
+        "release-comparison",
+        "requires-network",
+        "x86_64",
+    ],
+    test = "TestNoReadReachesTheDecisionsDocument",
+)
+
+# The same-build pairing: the twobuild tests again, with this tree's own build as the previous
+# build, so an assertion that holds only across a version boundary fails in the change that breaks
+# it rather than once a release carries that change. The first-rollout row skips here, since
+# DISPATCH_FIRST_ROLLOUT_BUILD is unset, and so do the two owner lock gate rows, by the protocol
+# this tree's build registers.
+# keep
+dispatch_build_test(
+    name = "dispatch_twobuild_same_test",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "same"},
+    deadline = 1800,
+    inner = ":dispatch_twobuild_inner",
+    tag = "twobuild",
+    tags = [
+        "merge-group-placement",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
     ],
 )
 
@@ -536,16 +673,13 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the dispatch-ui
-# job's step targets: the census of the Dispatch web package's guides holds this README's
-# citations of packages/dispatch/README.md (//.github/ci/jobs:dispatch-ui_steps).
+# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
         "README.md",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//packages/envoy/cmd/dispatch-readme-guard:__pkg__",
     ],
 )
@@ -588,13 +722,12 @@ go_srcs(
     ],
 )
 
-# Job envoy-go-build: its step "Check the OpenAPI document is generated from the route table"
-# (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it: this binary's
-# `openapi --check`, which renders both documents from the route table and compares each with its
-# committed entries, writing nothing, and exits 1 naming each entry that is stale, missing or no
-# longer emitted. harness.sh runs the binary from the root of a copy of the runfiles, which hold
-# the committed entries, and the subcommand finds them by walking up from there, as it finds them
-# from the root of the checkout in the step.
+# Job test-x86_64: "Check the OpenAPI document is generated from the route table", as the step runs
+# it: this binary's `openapi --check`, which renders both documents from the route table and
+# compares each with its committed entries, writing nothing, and exits 1 naming each entry that is
+# stale, missing or no longer emitted. harness.sh runs the binary from the root of a copy of the
+# runfiles, which hold the committed entries, and the subcommand finds them by walking up from
+# there, as it finds them from the root of the checkout in the step.
 # keep
 harness_test(
     name = "openapi_check",
@@ -608,12 +741,13 @@ harness_test(
         ":dispatch",
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
     ],
+    deadline = 600,
     tags = ["x86_64"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",

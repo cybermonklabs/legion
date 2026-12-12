@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 go_library(
     name = "natsgrant",
@@ -55,5 +55,19 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_stretchr_testify//require",
+    ],
+)
+
+# The tests of natsgrant_test's //go:build natslive files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "natsgrant_natslive_test",
+    of = "natsgrant_test",
+    deadline = 600,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )

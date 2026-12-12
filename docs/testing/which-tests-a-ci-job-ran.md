@@ -1,13 +1,11 @@
 # Which tests a CI job ran
 
-Each Bazel unit run of `ci.yaml` runs through `.github/actions/bazel-test` (`bazel test --config=ci`, which sets `GO_TEST_WRAP_TESTV=1` so `rules_go` runs Go tests with `-test.v=test2json` and writes JUnit `test.xml` for Go and Bun targets alike), and uploads `bazel-bep-<job>-<unit>-<leg>` holding the Build Event Protocol file (`bep.json`) and each target's `testlogs/` (`test.xml`, `test.log`, and undeclared outputs).
-The producer uploads `configured-plan`: `configured-plan.json` plus each group's immutable label file and digest.
-The work artifact also keeps `targets.txt`, `invocation.json` (head, run, attempt, entry and configuration) and the existing native verdict reader's `verdict.json`.
-Stable proofs compare the requested groups with their own terminal native evidence, never with whichever artifacts happened to finish.
-Missing groups, labels, terminal results or run/head identity refuse the proof; reused passes remain distinct from execution in this job.
-The same artifact's `test-results.jsonl` records each BEP result's label, run, shard, attempt, status and `execution`: `executed`, `reused-local` (`cachedLocally`) or `reused-remote` (`executionInfo.cachedRemotely`).
+Each test leg of `ci.yaml` runs its part through `.github/scripts/ci-leg.sh` (`bazel test --config=ci`, which sets `GO_TEST_WRAP_TESTV=1` so `rules_go` runs Go tests with `-test.v=test2json` and writes JUnit `test.xml` for Go and Bun targets alike), and uploads `bazel-bep-<job>-<leg>`, whose `ordinary/` directory holds the Build Event Protocol file (`bep.json`), `test-results.jsonl`, each target's `testlogs/` (`test.xml`, `test.log`, and undeclared outputs) and `go-test-events/`, as `.github/scripts/leg-evidence.sh` keeps them.
+The `targets` job uploads `ci-targets`, whose `selection.json` names each leg's labels and whose `parts/<job>-<leg>.txt` lists them, one a line; a leg reads its part from there and runs nothing else.
+`ci-ok` judges every job's result, and the browser legs' rows against the expected rows (`.github/scripts/ci-ok-browser-rows.sh`); `.github/ci-notes/ci.md`, "The verdict: ci-ok", says how.
+The leg artifact's `test-results.jsonl` records each BEP result's label, run, shard, attempt, status and `execution`: `executed`, `reused-local` (`cachedLocally`) or `reused-remote` (`executionInfo.cachedRemotely`).
 The retained `test.log` and `test.xml` of a reused result describe the earlier execution, not work done by this job.
-Only Go results executed in this invocation become test2json `*.jsonl` files under `$RUNNER_TEMP/go-test-events/`, beside `cpu/` in the CPU record jobs.
+Only Go results executed in this invocation become test2json `*.jsonl` files: the leg's step "Keep the ordinary run's evidence" (`ci-leg.sh evidence`, which runs `leg-evidence.sh`) writes one under `ordinary/go-test-events/` of `bazel-bep-<job>-<leg>` for each executed result of a `go_test`, or of a wrapper whose inner is a `go_test` (the labels of the leg's `go-tests`), named `bazel-<job>-<leg>-<package>-<target>-<run>-<shard>-<attempt>.jsonl` and listed by its BEP id in `bazel/<job>-<leg>/executed.jsonl` beside it.
 Each test's `Elapsed` is its own logged duration, while the package terminal's `Elapsed` is that result's BEP `testAttemptDurationMillis` divided by 1000.
 Bazel events have no `Time`: the log is converted after execution, so a timestamp would describe conversion, not the test.
 The CPU wrapper does not run on a cache hit, so a reused pass contributes no execution events and no CPU seconds to this run.
@@ -15,16 +13,15 @@ Where a Go job also uploads `go-test-events-<job id>` (such as `envoy-go`'s CPU 
 Without `-v`, a package that passes prints only its `ok` line, so the job's log names no test and gives no test a time;
 `test.log`, `test.xml`, and `*.jsonl` events name each test, its result, and its elapsed seconds.
 
-`.github/actions/bazel-test` hashes the calling workflow file, which each caller passes as its `job.workflow_file_path` through the required `workflow` input, plus `.github/ci-images.yaml` and `.github/ci-tools.yaml` into `LEGION_TEST_RUNTIME_ID`.
-The action refuses a missing or empty workflow file.
+The service step of `.github/scripts/ci-leg.sh` hashes `.github/workflows/ci.yaml`, `.github/ci-images.yaml` and `.github/ci-tools.yaml` into `LEGION_TEST_RUNTIME_ID`, which it writes into the leg's runtime rc file.
 `.bazelrc` passes that identity through `--test_env` in the ci configuration, so it is an input of every test action that configuration runs, and a service image or tool pin change invalidates cached results even when its connection address stays the same.
-An edit to another workflow does not change this job's runtime identity; an edit to either central pin file changes every caller's identity.
+An edit to another workflow does not change a leg's runtime identity; an edit to ci.yaml or to either central pin file changes every leg's identity.
 The identity only invalidates results: it does not make the result of a test of a server the job starts eligible for reuse, and `.github/ci-notes/ci-caches.md`, "Test-result inputs and execution evidence", says which tests carry `external` for that reason and when one may become eligible.
 
 To read one Bazel leg's logs or one job's `go-test-events` artifact:
 
 ```sh
-gh run download <run id> -R cybermonklabs/legion -n bazel-bep-<job>-<unit>-<leg> -D <directory>
+gh run download <run id> -R cybermonklabs/legion -n bazel-bep-<job>-<leg> -D <directory>
 gh run download <run id> -R cybermonklabs/legion -n go-test-events-<job id> -D <directory>
 jq -c 'select(.Test == "<TestName>" and (.Action == "pass" or .Action == "fail" or .Action == "skip"))' <directory>/*.jsonl
 ```

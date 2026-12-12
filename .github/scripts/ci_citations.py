@@ -7,7 +7,7 @@ line a later edit moves there, and nothing reads a citation of a file the citing
 touch (.github/ci-notes/ci.md#a-citation-names-a-symbol-never-a-line). So a citation is one
 exact token on one line: a backtick, the path of a tracked file from the repository root as git
 ls-files prints it (no ./ and no leading /), a hash, a name, a backtick. This docstring's own two
-are `.github/workflows/ci.yaml#browser-image` and `.github/scripts/ci_citations.py#held`. Several
+are `.github/workflows/ci.yaml#test-browser` and `.github/scripts/ci_citations.py#held`. Several
 names are several tokens, each with its path. A token is a whole code span, paired as the rule on
 code spans below pairs one, whose text is that path, hash and name: a span of two backticks or
 more around them is one too, and the closing backtick of one span and the opening backtick of a
@@ -79,7 +79,7 @@ How the code of a cited file is read, each language by its own scanner:
   identifiers, and its text with its comments removed and its strings, templates and regular
   expressions kept. The run starts in the repository's root, and
   the scanner's import of typescript resolves from the directory the scanner stands in, this
-  repository's: in CI from the node_modules that the lint job's bun install --frozen-lockfile
+  repository's: in CI from the node_modules that the test leg's bun install --frozen-lockfile
   fills from bun.lock. Where there is no node_modules, as in a fresh checkout, the import does
   not fail: Bun installs typescript itself into its own cache, at the version the root
   package.json and bun.lock give, and only a local run meets that.

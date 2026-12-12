@@ -44,14 +44,13 @@ _LONG = [
     "src/__tests__/dispatch-write-outcomes.test.ts",
 ]
 
-# Job envoy-client (unit envoy-client/envoy-client): the test script's first run (`bun run
-# test:main`), with LEGION_E2E on, which turns on the suites that run the NATS image under the
-# runner's Docker (test/nats-server.ts): they talk to the runner's Docker daemon, so the target
-# runs outside the sandbox, as every target that uses Docker does. Its TMPDIR must be empty when
-# it ends (tmpdir_left_empty). The session-stall job's suites skip here: the two stack variables
-# are unset. test/route-answers.ts, which most suites import, reads
-# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so the copy assembles it first (GEN_API).
+# Job test-arm64: the test script's first run (`bun run test:main`), with LEGION_E2E on, which turns
+# on the suites that run the NATS image under the runner's Docker (test/nats-server.ts): they talk
+# to the runner's Docker daemon, so the target runs outside the sandbox, as every target that uses
+# Docker does. Its TMPDIR must be empty when it ends (tmpdir_left_empty). The session-stall
+# suites skip here: the two stack variables are unset. test/route-answers.ts, which most suites
+# import, reads packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall
+# assembles from the committed entries, so the copy assembles it first (GEN_API).
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -70,8 +69,8 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
-# Job envoy-client (unit envoy-client/envoy-client): the test script's second run (`bun run
-# test:long`), as bun_test, with the API document assembled as for bun_test (GEN_API).
+# Job test-arm64: the test script's second run (`bun run test:long`), as bun_test, with the API
+# document assembled as for bun_test (GEN_API).
 bun_test(
     name = "bun_test_long",
     timeout = "long",
@@ -84,8 +83,7 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
-# Job envoy-client (unit envoy-client/envoy-client): the typecheck (`bun run typecheck`:
-# contracts' gen-api.ts, then tsc).
+# Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
@@ -93,7 +91,7 @@ bun_script_test(
     ],
 )
 
-# Job envoy-client (unit envoy-client/envoy-client): the build (`bun run build`).
+# Job test-arm64: the build (`bun run build`).
 bun_script_test(
     name = "build",
     data = _PACKAGE + [
@@ -102,16 +100,15 @@ bun_script_test(
     ],
 )
 
-# The session-stall job's suites (.github/workflows/ci-job-envoy-session-stall.yaml), one target
-# each. They run against real stacks the test files start: the host go builds each stack's
-# commands in packages/envoy (test/envoy-stack.ts,
+# The session-stall suites, one target each. They run against real stacks the test files start:
+# the host go builds each stack's commands in packages/envoy (test/envoy-stack.ts,
 # test/dispatch-stack.ts, test/ci-results-stack.ts), so each holds the go_srcs of what its stack
-# builds (//packages/envoy:<stack>_go_srcs) and //:go_work, and runs outside the sandbox,
-# reading the job's Go caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE
-# and GOPROXY); the Dispatch stack reads the job's Postgres service through
-# DISPATCH_TEST_DATABASE_URL, which --config=ci passes. In the job, test/envoy-stack.ts starts the
-# natsd and listener the job links before Bazel runs (LEGION_ENVOY_STACK_BIN, which the job's
-# step passes with --test_env) and builds neither.
+# builds (//packages/envoy:<stack>_go_srcs) and //:go_work, and runs outside the sandbox, reading
+# the leg's Go caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE and
+# GOPROXY); the Dispatch stack reads the leg's Postgres service through DISPATCH_TEST_DATABASE_URL,
+# which --config=ci passes. Where LEGION_ENVOY_STACK_BIN names prebuilt natsd and listener
+# binaries, which each target inherits from the run, test/envoy-stack.ts starts those and builds
+# neither.
 _STALL_ENV = {
     "LEGION_E2E_DISPATCH_STACK": "1",
     "LEGION_E2E_ENVOY_STACK": "1",
@@ -122,9 +119,9 @@ _STALL_TAGS = [
     "requires-network",
 ]
 
-# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the stall test of
-# envoy-client's NATS connection options, through the package's test:stall:nats, whose --timeout
-# is the suite's one guard (package.json's "//" says how it was sized).
+# Job test-arm64: the stall test of envoy-client's NATS connection options, through the package's
+# test:stall:nats, whose --timeout is the suite's one guard (package.json's "//" says how it was
+# sized).
 bun_test(
     name = "bun_test_nats_stall",
     srcs = ["src/__tests__/nats-stall.test.ts"],
@@ -132,14 +129,16 @@ bun_test(
         "//:go_work",
         "//packages/envoy:envoy_stack_go_srcs",
     ],
+    deadline = 900,
     env = _STALL_ENV,
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:stall:nats",
     tags = _STALL_TAGS,
 )
 
-# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the session state rig of
-# a stalled session, through the package's test:stall:session, whose --timeout is the suite's one
-# guard (its name holds no .test, so the script runs it by path).
+# Job test-arm64: the session state rig of a stalled session, through the package's
+# test:stall:session, whose --timeout is the suite's one guard (its name holds no .test, so the
+# script runs it by path).
 bun_test(
     name = "bun_test_session_stall",
     srcs = ["test/session-stall.ts"],
@@ -147,13 +146,14 @@ bun_test(
         "//:go_work",
         "//packages/envoy:envoy_stack_go_srcs",
     ],
+    deadline = 900,
     env = _STALL_ENV,
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:stall:session",
     tags = _STALL_TAGS,
 )
 
-# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): a CI job's result
-# through the real broker and a real Dispatch.
+# Job test-arm64: a CI job's result through the real broker and a real Dispatch.
 bun_test(
     name = "bun_test_ci_results",
     srcs = ["src/__tests__/ci-results.live.test.ts"],
@@ -162,14 +162,15 @@ bun_test(
         "//:go_work",
         "//packages/envoy:ci_results_stack_go_srcs",
     ],
+    deadline = 900,
     env = _STALL_ENV,
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = None,
     tags = _STALL_TAGS,
 )
 
-# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the broker credential
-# test on a hub behind the auth service (one test, by name), which builds the auth callout service
-# beside the hub.
+# Job test-arm64: the broker credential test on a hub behind the auth service (one test, by name),
+# which builds the auth callout service beside the hub.
 bun_test(
     name = "bun_test_nats_credential",
     srcs = ["src/__tests__/nats-credential.test.ts"],
@@ -182,15 +183,16 @@ bun_test(
         "//:go_work",
         "//packages/envoy:nats_credential_go_srcs",
     ],
+    deadline = 900,
     env = _STALL_ENV,
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = None,
     tags = _STALL_TAGS,
 )
 
-# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the fixture CI job's
-# results through ci-report, the two files below, which build ci-report and spec-check beside the
-# broker's stack. ci-report.live.test.ts imports test/route-answers.ts, so the copy assembles the
-# API document first (GEN_API).
+# Job test-arm64: the fixture CI job's results through ci-report, the two files below, which build
+# ci-report and spec-check beside the broker's stack. ci-report.live.test.ts imports
+# test/route-answers.ts, so the copy assembles the API document first (GEN_API).
 bun_test(
     name = "bun_test_ci_report",
     srcs = [
@@ -208,15 +210,16 @@ bun_test(
         "//:go_work",
         "//packages/envoy:ci_report_go_srcs",
     ],
+    deadline = 900,
     env = _STALL_ENV,
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = None,
     tags = _STALL_TAGS,
 )
 
-# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the delivery of a topic
-# only a newer build's stream subject captures, through the package's test:newer-subject, whose
-# --timeout is the suite's one guard (package.json's "//" says how it was sized); its stack is
-# test/envoy-stack.ts's natsd and listener.
+# Job test-arm64: the delivery of a topic only a newer build's stream subject captures, through the
+# package's test:newer-subject, whose --timeout is the suite's one guard (package.json's "//" says
+# how it was sized); its stack is test/envoy-stack.ts's natsd and listener.
 bun_test(
     name = "bun_test_newer_subject_delivery",
     srcs = ["src/__tests__/newer-subject-delivery.test.ts"],
@@ -224,13 +227,15 @@ bun_test(
         "//:go_work",
         "//packages/envoy:envoy_stack_go_srcs",
     ],
+    deadline = 900,
     env = _STALL_ENV,
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:newer-subject",
     tags = _STALL_TAGS,
 )
 
-# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the live suites against
-# a real Dispatch, one target each, bun_test_<lane> for each lane below.
+# Job test-arm64: the live suites against a real Dispatch, one target each, bun_test_<lane> for each
+# lane below.
 [
     bun_test(
         name = "bun_test_" + lane,
@@ -240,7 +245,9 @@ bun_test(
             stack,
             "//:go_work",
         ],
+        deadline = 900,
         env = _STALL_ENV,
+        env_inherit = ["LEGION_ENVOY_STACK_BIN"],
         script = None,
         tags = _STALL_TAGS,
     )
@@ -348,8 +355,8 @@ filegroup(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",
@@ -357,16 +364,4 @@ filegroup(
         ":all_files",
     ],
     visibility = ["//visibility:public"],
-)
-
-# A file .github/scripts/check-ci-images.sh reads an image reference out of, for the step targets
-# of //.github/ci/jobs.
-# keep
-exports_files(
-    [
-        "test/nats-server.ts",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-    ],
 )

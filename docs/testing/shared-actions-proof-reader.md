@@ -214,6 +214,8 @@ Declare both members and their actual lengths/hashes in `sources`.
 `data` must equal that `log` reference for `test-log` conversion.
 Use the actual result id and output URI; the example target is not a target selector.
 The shared `bep.ReadFile` parser must find a complete invocation, configured Go test, completed target and the full result id.
+A configured Go test is a `go_test`, or an `sh_test` that is a wrapped `go_test`'s public test (`bazel/go/defs.bzl`), which runs its inner test `<label>_inner` under the public label.
+The BEP names no inner, and a shell harness is an `sh_test` too, so an `sh_test` result is read only with `format: "test-log"`, and its converted log must hold at least one test's result of the declared package; a log that is no Go test output is refused, naming the report and the label.
 For BEP reports, the declared full import path must match the target's package in the provider's known `packages/daemon`, `packages/envoy`, `packages/envoy/infra` or `tools` module layout.
 Other historical or moved module layouts need their own explicit source binding rather than a guessed `test2json -p` value.
 Aborted, missing, locally cached and remotely cached results are refused, as are BEP statuses other than `PASSED`, `FLAKY` and `FAILED`.
@@ -233,7 +235,8 @@ A repeated result cannot supply independent evidence twice.
 ### API race model
 
 Use `profile: "race-api-976"`, no `base_sha`, `options: {}`, and head-only individual passing executed API reports (`PASSED` or `FLAKY` BEP status, package terminal `pass` and zero failed tests).
-Each report must have its own BEP binding and an exact `envoy-go-race-api` job-family name: the standalone job or a numbered `share` or `leg`, optionally inside a called-workflow prefix.
+Each report must have its own BEP binding, read from the artifact of a leg of `ci.yaml`'s `test-arm64` job, whose legs run the API's race tests: the job named `test-arm64 (<leg>)` and its artifact `bazel-bep-test-arm64-<leg>`, the one that leg uploads (`ordinary/bep.json`, and `fresh/bep.json` where the leg ran the daily pair, each with its logs under `testlogs/` beside it).
+A report from any other job, or from another leg's artifact, is refused.
 All API results in the supplied BEP streams need individual report bindings.
 Include this top-level `race` field in the manifest, with each referenced artifact member declared and hash-bound:
 

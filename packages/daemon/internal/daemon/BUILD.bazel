@@ -1,5 +1,6 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/sh:defs.bzl", "deadline_test", "harness_test", "test_tags")  # keep
 load(":test_groups.bzl", "GROUPS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
 
 go_library(
@@ -968,13 +969,16 @@ go_test(
         "workspace_release_confirmation_test.go",
     ],
     # The race legs' last group, and every test no group names (test_groups.bzl); the plugin-pack
-    # job's tests are daemon_plugin_pack_test's.
+    # tests are daemon_plugin_pack_test's.
     args = [
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK),
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
+    deadline = 1800,  # keep
     embed = [":daemon"],
+    env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],  # keep
+    race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -1142,6 +1146,9 @@ go_test_part(
         "//packages/daemon:tree",
         "//packages/envoy:tree",
     ],
+    deadline = 1800,
+    env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
+    race = "on",
 )
 
 # keep
@@ -1152,6 +1159,9 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[1]),
     ],
+    deadline = 1800,
+    env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
+    race = "on",
 )
 
 _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
@@ -1172,10 +1182,10 @@ _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
     "//skills:tree",
 ]
 
-# The plugin-pack job's tests (ci-job-plugin-pack.yaml, plugin-pack): the real Oh My Pi over the
-# packed plugins (`packedRelease` in promptreferences_omp_test.go, shared with the shipped-prompts
-# cases in agentmodels_omp_test.go). Kept off daemon_test so Bun/plugin/skill edits do not start
-# daemon-go's three 75-minute race legs.
+# The plugin-pack tests: the real Oh My Pi over the packed plugins (`packedRelease` in
+# promptreferences_omp_test.go, shared with the shipped-prompts cases in agentmodels_omp_test.go).
+# Kept off daemon_test, so a Bun, plugin or skill edit does not select daemon_test's long race
+# runs.
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",
@@ -1185,28 +1195,80 @@ go_test_part(
         anchored(PLUGIN_PACK),
     ],
     data = _PLUGIN_PACK_DATA,
+    deadline = 900,
+    env_inherit = ["HOME"],
 )
 
-# The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`,
-# `late_completion_live_test.go` and `live_agent_proof_test.go`'s `installProofPlugins`). Kept off
-# daemon_test for the same reason.
+# The step-models chain's live tests, which only the e2e build tag compiles
+# (`step_models_live_test.go`, `late_completion_live_test.go` and `live_agent_proof_test.go`'s
+# `installProofPlugins`). The inner is the package's go_test compiled with the tag, and
+# everything it links with it (go_tagged_inner), taken from daemon_plugin_pack_test's inner: the
+# chain reads the plugin-pack files too, and holds no more of daemon_test's data than that, so a
+# change to that data alone does not select this run. Kept off daemon_test for the same reason as
+# the plugin-pack tests.
 # keep
-go_test_part(
+go_tagged_inner(
+    name = "daemon_step_models_chain_test_inner",
+    of = "daemon_plugin_pack_test",
+    tag = "e2e",
+)
+
+_STEP_MODELS_CHAIN_DEADLINE = 2400
+
+# The public test runs the inner through step-models-chain-run.sh, under the deadline: the runner
+# gives the chain an evidence directory of its own in the test's undeclared outputs, which the leg
+# keeps (LEGION_E2E_STEP_MODELS_EVIDENCE, with the daemon's log in it, LEGION_E2E_DAEMON_LOG), and
+# fails the target unless the chain wrote a nonempty passed.txt there, which it writes only where
+# it neither failed nor skipped. It carries every attribute of the run, daemon_test's tags among
+# them (no-sandbox and requires-network for the host go its tests run in the checkout, x86_64 for
+# the pinned Oh My Pi, built for linux-x64 alone), and the inner's data
+# (bazel/test-inventory.sh); GO_TEST_RUN_FROM_BAZEL=1 is what rules_go gives a go_test so that it
+# changes to its package's directory. The inner's -test.timeout is a minute inside the deadline,
+# for the goroutine dump Go prints at it, as bazel/go/defs.bzl gives a wrapper's inner.
+# keep
+deadline_test(
     name = "daemon_step_models_chain_test",
-    of = "daemon_test",
+    src = "step-models-chain-run.sh",
     args = [
+        "$(rootpath :daemon_step_models_chain_test_inner)",
+        "-test.timeout=%ds" % (_STEP_MODELS_CHAIN_DEADLINE - 60),
         "-test.run",
         anchored(STEP_MODELS_CHAIN),
         "-test.v",
     ],
     data = _PLUGIN_PACK_DATA + [
+        ":all_files",
         ":commands_go_srcs",
+        ":daemon_step_models_chain_test_inner",
         "//:.bun-version",
+        "//:bazel_pins",
         "//packages/claude-envoy:tree",
         "//scripts:e2e/step-models-check.sh",
         "//scripts/e2e/lib:dispatch-read.sh",
         "//scripts/e2e/lib:step-models-check.ts",
     ],
+    deadline = _STEP_MODELS_CHAIN_DEADLINE,
+    env = {"GO_TEST_RUN_FROM_BAZEL": "1"},
+    env_inherit = [
+        "HOME",
+        "TESTCONTAINERS_RYUK_DISABLED",
+    ],
+    tags = test_tags([
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ]),
+)
+
+# step-models-chain-run.sh over a stand-in inner test: a nonempty passed.txt passes, a missing or
+# empty one fails naming the file, an evidence directory the caller names does not count, an
+# inner that fails fails with its status and nothing checked, and evidence already in the outputs
+# fails before the inner runs.
+# keep
+harness_test(
+    name = "step_models_chain_run_test",
+    src = "step-models-chain-run.test.sh",
+    data = ["step-models-chain-run.sh"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

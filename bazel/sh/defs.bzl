@@ -25,6 +25,13 @@ job_steps_test: //.github/ci/jobs:<job>_steps, the files a job's own steps read:
 actions it uses, the scripts its steps run and the files those read in turn, each in data.
 job-steps.sh checks each of them: an action parses and names files that exist, a shell script
 passes bash -n, a Python script compiles.
+
+deadline: each macro here, and those of bazel/go/defs.bzl and bazel/bun/defs.bzl, takes a hard
+outer deadline in whole seconds. Bazel's timeout attribute takes only its four categories, so with
+a deadline the test's src is deadline.sh, which runs the test's own runner, setup and cleanup
+included, under coreutils timeout and names the deadline it hit (deadline_test). The label stays;
+the test is tagged deadline:<seconds>, which a reader of the graph takes the deadline from, and its
+timeout is the shortest category that covers the deadline (deadline_timeout).
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -37,7 +44,89 @@ def test_tags(tags):
         return tags + ["external"]
     return tags
 
-def harness_test(name, src, data = [], checkout = False, parts = None, deadline = None, args = [], tags = [], **kwargs):
+# Bazel's four timeout categories with their seconds (--test_timeout's defaults), shortest first,
+# and the category each size implies when a test gives no timeout.
+_TIMEOUTS = [("short", 60), ("moderate", 300), ("long", 900), ("eternal", 3600)]
+_SIZE_TIMEOUTS = {"small": "short", "medium": "moderate", "large": "long", "enormous": "eternal"}
+
+_DEADLINE_TAG = "deadline:"
+
+def deadline_timeout(deadline, timeout = None, size = None):
+    """The Bazel timeout of a test with a hard deadline of `deadline` seconds.
+
+    The category the test gives (its timeout, or else the one its size implies) when its seconds
+    cover the deadline, and otherwise the shortest category whose seconds do. A deadline above
+    3,600 s takes eternal, whose seconds .bazelrc's --test_timeout raises to cover it.
+
+    Args:
+      deadline: the deadline, in whole seconds above 0.
+      timeout: the timeout the test gives, if any.
+      size: the size the test gives, if any.
+    """
+    if type(deadline) != "int" or deadline <= 0:
+        fail("deadline %r: a deadline is a whole number of seconds above 0" % (deadline,))
+    seconds = dict(_TIMEOUTS)
+    given = timeout or _SIZE_TIMEOUTS.get(size)
+    if given and given not in seconds:
+        fail("timeout %r is none of Bazel's categories %s" % (given, ", ".join(seconds.keys())))
+    needed = "eternal"
+    for category, limit in _TIMEOUTS:
+        if limit >= deadline:
+            needed = category
+            break
+    if given and seconds[given] >= seconds[needed]:
+        return given
+    return needed
+
+def deadline_of(rule):
+    """The deadline, in seconds, of a test written earlier in this package with one (its
+    native.existing_rule), from its deadline:<seconds> tag; None for a test with none."""
+    for tag in rule.get("tags") or []:
+        if tag.startswith(_DEADLINE_TAG):
+            return int(tag[len(_DEADLINE_TAG):])
+    return None
+
+def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], timeout = None, size = None, **kwargs):
+    """An sh_test of src, run under //bazel/sh:deadline.sh when deadline is given.
+
+    With a deadline, the test's src is deadline.sh, which runs src (put in data) with args,
+    setup and cleanup included, and fails naming the deadline when the run passes it. The test is
+    tagged deadline:<seconds>, and its timeout is deadline_timeout's. Without one, src is the
+    test's src. Either way a deadline:<seconds> tag the test inherited (from a go_test_part's or a
+    go_tagged_test's `of`) is dropped, so the tag always names the test's own deadline. Every
+    other attribute is the test's own.
+
+    Args:
+      name: the test's name.
+      src: the label of what the test runs: a script, or a test whose executable runs.
+      deadline: the hard outer deadline, in whole seconds; None for none.
+      data: the test's data.
+      args: src's arguments.
+      tags: the test's tags, as the test gives them (test_tags is the caller's).
+      timeout: the test's timeout, if it gives one.
+      size: the test's size, if it gives one.
+      **kwargs: passed to sh_test.
+    """
+    tags = [tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)]
+    if deadline == None:
+        sh_test(name = name, srcs = [src], data = data, args = args, tags = tags, timeout = timeout, size = size, **kwargs)
+        return
+    if type(data) == "tuple":
+        data = list(data)
+    if type(data) != "list" or src not in data:
+        data = [src] + data
+    sh_test(
+        name = name,
+        srcs = ["//bazel/sh:deadline.sh"],
+        data = data,
+        args = [str(deadline), "$(rootpath %s)" % src] + list(args),
+        tags = tags + [_DEADLINE_TAG + str(deadline)],
+        timeout = deadline_timeout(deadline, timeout, size),
+        size = size,
+        **kwargs
+    )
+
+def harness_test(name, src, data = [], checkout = False, parts = None, deadline_variable = None, deadline = None, args = [], tags = [], **kwargs):
     """The harness src.
 
     Args:
@@ -48,23 +137,26 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
       checkout: run the checkout's copy of src from the checkout's root (checkout.sh); the
         target must be tagged no-sandbox.
       parts: the flag that makes src list its parts, one a line; each part is one call of src.
-      deadline: with parts, the variable each part reads its deadline from (harness.sh --deadline).
+      deadline_variable: with parts, the variable each part reads its deadline from
+        (harness.sh --deadline).
+      deadline: the hard outer deadline of the whole run, in seconds (deadline_test).
       args: the harness's arguments.
       tags: the target's tags.
       **kwargs: passed to sh_test.
     """
     if checkout and parts:
         fail("%s: checkout and parts are two runners; a harness takes one" % name)
-    if deadline and not parts:
-        fail("%s: deadline is a part's, so it takes parts" % name)
+    if deadline_variable and not parts:
+        fail("%s: deadline_variable is a part's, so it takes parts" % name)
     if parts and args:
         fail("%s: a harness run in parts takes no argument but its part" % name)
     if src.startswith("//"):
         if checkout or parts:
             fail("%s: checkout and parts take src as a file of this package" % name)
-        sh_test(
+        deadline_test(
             name = name,
-            srcs = [src],
+            src = src,
+            deadline = deadline,
             data = data + ["//:bazel_pins"],
             args = args,
             tags = test_tags(tags),
@@ -80,17 +172,18 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
         runner_args = [path]
     else:
         runner = "//bazel/sh:harness.sh"
-        runner_args = (["--parts", parts] if parts else []) + (["--deadline", deadline] if deadline else []) + [path]
-    sh_test(
+        runner_args = (["--parts", parts] if parts else []) + (["--deadline", deadline_variable] if deadline_variable else []) + [path]
+    deadline_test(
         name = name,
-        srcs = [runner],
+        src = runner,
+        deadline = deadline,
         data = [src] + data + ["//:bazel_pins"],
         args = runner_args + args,
         tags = test_tags(tags),
         **kwargs
     )
 
-def step_test(name, command, directory = ".", data = [], tags = [], **kwargs):
+def step_test(name, command, directory = ".", data = [], tags = [], deadline = None, **kwargs):
     """A job's step, run from the checkout outside the sandbox.
 
     Args:
@@ -104,31 +197,35 @@ def step_test(name, command, directory = ".", data = [], tags = [], **kwargs):
       directory: the step's working-directory, from the root.
       data: every file the command reads or runs.
       tags: the target's tags; no-sandbox among them.
+      deadline: the hard outer deadline of the step, in seconds (deadline_test).
       **kwargs: passed to sh_test.
     """
     if "no-sandbox" not in tags:
         fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
-    sh_test(
+    deadline_test(
         name = name,
-        srcs = ["//bazel/sh:checkout.sh"],
+        src = "//bazel/sh:checkout.sh",
+        deadline = deadline,
         data = data + ["//:bazel_pins"],
         args = ["--in", directory, "--"] + [shell.quote(word) for word in command],
         tags = test_tags(tags),
         **kwargs
     )
 
-def job_steps_test(name, data, **kwargs):
+def job_steps_test(name, data, deadline = None, **kwargs):
     """//.github/ci/jobs:<job>_steps: the step files of the job of ci.yaml named <job>.
 
     Args:
       name: <ci.yaml job id>_steps, the id as ci.yaml writes it.
       data: each local action the job's steps use (its filegroup of what it reads), each script
         the steps run, and each file those read in turn.
+      deadline: the hard outer deadline of the check, in seconds (deadline_test).
       **kwargs: passed to sh_test.
     """
-    sh_test(
+    deadline_test(
         name = name,
-        srcs = ["//bazel/sh:job-steps.sh"],
+        src = "//bazel/sh:job-steps.sh",
+        deadline = deadline,
         data = data + ["//:bazel_pins"],
         **kwargs
     )

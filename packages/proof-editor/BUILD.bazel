@@ -1,12 +1,12 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
-# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the package's test script
-# (`bun run test`: src/tests and tests). tests/biome-coverage.test.ts asks git which files of src/
-# it tracks (git ls-files), so the copy is a repository whose index holds what the checkout's does,
-# and runs the root's Biome over them with biome.json; tests/check-copies.test.ts copies biome.json
-# and .gitignore into the trees it checks; tests/patched-dependencies.test.ts reads the root
-# manifest and bun.lock (//:bun_install_inputs, which every target with the install holds);
-# tests/entries.test.ts draws the dashboard's display-tree fixture.
+# Job test-arm64: the package's test script (`bun run test`: src/tests and tests).
+# tests/biome-coverage.test.ts asks git which files of src/ it tracks (git ls-files), so the copy is
+# a repository whose index holds what the checkout's does, and runs the root's Biome over them with
+# biome.json; tests/check-copies.test.ts copies biome.json and .gitignore into the trees it checks;
+# tests/patched-dependencies.test.ts reads the root manifest and bun.lock (//:bun_install_inputs,
+# which every target with the install holds); tests/entries.test.ts draws the dashboard's
+# display-tree fixture.
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
@@ -26,8 +26,8 @@ bun_test(
     git_index = True,
 )
 
-# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the package's typecheck (`bun run typecheck`:
-# contracts' gen-api.ts, then tsc over tsconfig.json, which takes src/, tests/ and scripts/).
+# Job test-arm64: the package's typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc over
+# tsconfig.json, which takes src/, tests/ and scripts/).
 bun_script_test(
     name = "typecheck",
     data = glob(["**"]) + [
@@ -38,10 +38,9 @@ bun_script_test(
     ],
 )
 
-# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the copies' check (`bun run check:copies`):
-# each file of src/ copied from another project against its snapshot and its record under
-# copies/ (docs/copied-files.md), both sides formatted by the root's Biome with biome.json and
-# the .gitignore its vcs block names.
+# Job test-arm64: the copies' check (`bun run check:copies`): each file of src/ copied from another
+# project against its snapshot and its record under copies/ (docs/copied-files.md), both sides
+# formatted by the root's Biome with biome.json and the .gitignore its vcs block names.
 bun_script_test(
     name = "check_copies",
     data = glob(["**"]) + ["//:biome_config"],
@@ -118,8 +117,8 @@ filegroup(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",

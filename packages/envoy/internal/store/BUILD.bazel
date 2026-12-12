@@ -90,7 +90,9 @@ go_test(
     data = [
         "//packages/contracts:fixtures/subject-project.json",  # keep
     ],
+    deadline = 1800,  # keep
     embed = [":store"],
+    race = "on",  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

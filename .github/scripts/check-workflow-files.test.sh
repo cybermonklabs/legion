@@ -83,6 +83,49 @@ check "names GitHub's cap and what it does to the run" \
   "$(contains "$out" 'is 500,001 bytes, above GitHub.s own cap of 500,000 bytes (500 KB): GitHub starts no run at all')"
 check "reports it once, not twice" "$(is "$(errors "$out")" 1)"
 
+echo "case: the size limit's boundary: a file of exactly 64,000 bytes passes, one of 64,001 is refused"
+root=$(fixture size-at-limit)
+workflow "$root/.github/workflows/ci.yaml"
+pad_to "$root/.github/workflows/ci.yaml" 64000
+run_check "$root"
+check "the file is 64,000 bytes" "$(is "$(wc -c < "$root/.github/workflows/ci.yaml")" 64000)"
+check "64,000 bytes: exits 0" "$(is "$status" 0)"
+root=$(fixture size-over-limit)
+workflow "$root/.github/workflows/ci.yaml"
+pad_to "$root/.github/workflows/ci.yaml" 64001
+run_check "$root"
+check "64,001 bytes: exits 1" "$(is "$status" 1)"
+check "names the limit and GitHub's cap" \
+  "$(contains "$out" 'is 64,001 bytes, above this check.s limit of 64,000 bytes. GitHub starts no run at all for a workflow file above its own cap of 500,000 bytes')"
+check "reports it once" "$(is "$(errors "$out")" 1)"
+
+# calls_fixture <name> <count>: a workflow, calls.yaml, with one job for each of <count> reusable
+# workflows of this repository, r1.yaml to r<count>.yaml, which it calls. Echoes the fixture root.
+calls_fixture() {
+  local root n
+  root=$(fixture "$1")
+  {
+    printf 'name: Calls\non: push\njobs:\n'
+    for n in $(seq 1 "$2"); do
+      reusable "$root/.github/workflows/r$n.yaml"
+      printf '  call-%s:\n    uses: ./.github/workflows/r%s.yaml\n' "$n" "$n"
+    done
+  } > "$root/.github/workflows/calls.yaml"
+  echo "$root"
+}
+
+echo "case: the call limit's boundary: 45 unique reusable workflows pass, 46 are refused"
+root=$(calls_fixture calls-at-limit 45)
+run_check "$root"
+check "45 calls: exits 0" "$(is "$status" 0)"
+check "and says the limit it held" "$(contains "$out" 'call at most 45 unique reusable workflows')"
+root=$(calls_fixture calls-over-limit 46)
+run_check "$root"
+check "46 calls: exits 1" "$(is "$status" 1)"
+check "names the count, the limit and GitHub's cap" \
+  "$(contains "$out" 'calls.yaml calls 46 unique reusable workflows, above this check.s limit of 45: .*GitHub allows 50 from a single workflow file')"
+check "reports it once" "$(is "$(errors "$out")" 1)"
+
 echo "case: a workflow file holding one key twice"
 root=$(fixture repeated-key)
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
@@ -655,20 +698,19 @@ check "names the file and says it is not valid YAML" \
 check "and that rule 11 could not read it" "$(has_text "$out" "rule 11 cannot read its text for an expression")"
 
 # The shared loader refuses what the runner's own action reader refuses (a repeated key, a merge
-# key written as an alias). The router rules read an action only where ci.yaml holds the router
-# job, so the fixture's workflow does, and fails on its own.
+# key written as an alias). The fixture holds a ci.yaml and a ci-caches.yaml, as the repository
+# does, so the rules over ci.yaml run too; its ci.yaml fails on its own (a push condition).
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: CI
 on: pull_request
 jobs:
-  changes:
+  build:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
-      - run: echo changes
+      - run: echo build
 YAML
 printf 'name: Caches\non: push\njobs: {}\n' > "$root/.github/workflows/ci-caches.yaml"
-ln -s "$script_dir/ci-ok-classes.jq" "$root/.github/scripts/ci-ok-classes.jq"
 
 echo "case: an action that repeats a key, or writes a merge key as an alias, is refused as that action"
 for fault in repeated-key aliased-merge-key; do

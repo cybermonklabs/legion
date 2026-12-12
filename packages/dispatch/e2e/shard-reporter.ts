@@ -164,12 +164,15 @@ export function rowOf(projectSuite: Suite, fileSuite: Suite, test: TestCase): Ro
  *
  *  Where DISPATCH_E2E_LEG_ROWS_DIR names a directory - the shard job's, which the leg uploads
  *  beside its blob report - it writes two lists there, one row a line (`rowId`, e2e/leg-rows.ts):
- *  `shard-N.selection.jsonl`, every row of the selection as `preprocess` reads it before any
- *  exclusion, and `shard-N.ran.jsonl`, the rows `onBegin` is handed, which is what Playwright
- *  schedules on this leg after every filter. The merge job's reading one holds the legs'
- *  lists against each other (e2e/tools/leg-rows.ts): a row of the selection that no leg ran, or
- *  that two ran, fails it by name. The second list is read from Playwright and not from this
- *  hook's own choice, so a fault in the choice cannot hide in both. */
+ *  `<leg>.selection.jsonl`, every row of the selection as `preprocess` reads it before any
+ *  exclusion, and `<leg>.ran.jsonl`, the rows `onBegin` is handed, which is what Playwright
+ *  schedules on this leg after every filter. `<leg>` is DISPATCH_E2E_LEG_NAME where it is set
+ *  (`<lane>-shard-N`, which a shard target that writes beside other lanes' targets names its files
+ *  with, .github/scripts/dispatch-browser-shard-suite.sh), else `shard-N`. The merge job's reading
+ *  one holds the legs' lists against each other (e2e/tools/leg-rows.ts), as the browser row reader
+ *  of ci-ok does per lane (e2e/tools/dispatch-browser-target-rows.ts): a row of the selection that
+ *  no leg ran, or that two ran, fails it by name. The second list is read from Playwright and not
+ *  from this hook's own choice, so a fault in the choice cannot hide in both. */
 export default class ShardReporter implements Reporter {
   /** Where this leg writes its lists, and which leg and setup projects they are of; unset where
    *  the run is not sharded or names no directory. */
@@ -197,7 +200,8 @@ export default class ShardReporter implements Reporter {
     );
     const dir = process.env.DISPATCH_E2E_LEG_ROWS_DIR;
     if (dir) {
-      this.lists = { dir, leg: `shard-${shard.current}`, setups };
+      const leg = process.env.DISPATCH_E2E_LEG_NAME || `shard-${shard.current}`;
+      this.lists = { dir, leg, setups };
       this.writeList("selection", suite);
     }
     // One unit for each holder `groupOf` names, each carrying its own rows, so the rows a leg
@@ -269,7 +273,7 @@ export default class ShardReporter implements Reporter {
     if (this.lists) this.writeList("ran", suite);
   }
 
-  /** Writes `<dir>/shard-N.<kind>.jsonl`: every row of `suite` outside the setup projects,
+  /** Writes `<dir>/<leg>.<kind>.jsonl`: every row of `suite` outside the setup projects,
    *  sorted, one a line. */
   private writeList(kind: "selection" | "ran", suite: Suite): void {
     if (!this.lists) return;

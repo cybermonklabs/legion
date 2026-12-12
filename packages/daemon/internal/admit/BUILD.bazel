@@ -208,7 +208,12 @@ go_test(
         "//packages/daemon/internal/record:all_files",  # keep
         "//packages/daemon/internal/workflow:all_files",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":admit"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -264,6 +269,9 @@ go_test_part(
         "-test.run",
         anchored(OPERATION_RACE_TESTS),
     ],
+    deadline = 900,
+    env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
+    race = "on",
 )
 
 # Files the tests of other packages read, each named in the data of that test.

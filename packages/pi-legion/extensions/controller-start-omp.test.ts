@@ -82,7 +82,10 @@ import { REQUEST_LABEL, REREAD_MARKER, SUMMARY_LIMIT } from "../src/controller-o
 // Oh My Pi in RPC mode and gets its start message as the daemon's prompt, runs against the same
 // stand-in (`startDaemonController`). LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the
 // NATS server, as in pi-envoy's real-binary tests. A run without both skips, except on GitHub
-// Actions, where the pi-legion job supplies both (`ompNatsGuard`).
+// Actions, where it fails instead (`ompNatsGuard`): there ci.yaml's test-x86_64 leg, which runs
+// //packages/pi-legion:bun_test, installs Oh My Pi (LEGION_TEST_OMP) and starts the NATS service
+// (LEGION_TEST_NATS_URL), which .bazelrc's test:ci passes to the test, and the target's own env
+// sets LEGION_E2E_DISPATCH_STACK=1 for the cases on a real Dispatch, whose Postgres the leg starts.
 const { skip, setup, onActions } = ompNatsGuard();
 /** The NATS server alone, for the one case below that needs no Oh My Pi binary. */
 const natsUrl = process.env.LEGION_TEST_NATS_URL;

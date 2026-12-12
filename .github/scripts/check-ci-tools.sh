@@ -6,11 +6,12 @@
 # manifest is the one place a row's version, its pinned digest and both of its addresses are
 # written.
 #
-# IT READS THE TREE ALONE AND MAKES NO NETWORK READ, so ci.yaml's lint job runs it beside
-# `.github/scripts/check-ci-images.sh tree`, and lint runs on every non-draft run.
+# IT READS THE TREE ALONE AND MAKES NO NETWORK READ, so it is a Bazel test,
+# //.github/scripts:check_ci_tools, beside `.github/scripts/check-ci-images.sh tree`, whose data is
+# the whole tree, so a test leg of ci.yaml runs it on every change.
 # It has no mode that reads the package.
-# .github/scripts/mirror-ci-tools.sh already reads the package on every run of the ci-images job,
-# and it is the only judge of a copy's state.
+# .github/scripts/mirror-ci-tools.sh already reads the package on every run of the ci-images job of
+# .github/workflows/image-publish.yaml, and it is the only judge of a copy's state.
 # A second reader with a rule of its own is how one row could be allowed and refused inside one
 # job: a cold row — one whose asset did not answer and whose blob is absent — is green to the
 # filler, and nothing else may redden it during the outage the copy exists to survive.
@@ -43,11 +44,11 @@
 #      that install fetches the right bytes and then fails to find the tool inside them. Where
 #      that is found depends on the side the member is written on. A stale `primary_member`
 #      breaks the install that reads the primary, which for the one row that names one, uv, is
-#      .github/actions/install-uv in the `daemon-go` job (.github/workflows/ci-job-daemon-go.yaml),
-#      on every pull request that selects it; a stale member on the second side is read only
-#      where that source is, which is the `tool-fallback` job
-#      (.github/workflows/ci-job-tool-fallback.yaml), a job of about five minutes (129885098900
-#      ran 14:15:38Z to 14:20:22Z, 284 s). This gate says it in lint, in a second.
+#      .github/actions/install-uv in the test-x86_64 legs of ci.yaml, on every pull request; a
+#      stale member on the second side is read only where that source is, which is the
+#      `tool-fallback` job (.github/workflows/tool-fallback.yaml), a job of about five minutes
+#      (129885098900 ran 14:15:38Z to 14:20:22Z, 284 s) that runs on a schedule. This gate says it
+#      at once, in a second.
 #      A version-shaped token is a dotted run of digits — 1.2, 0.13.5, 2026.8.12 — so a member
 #      that holds none is left alone, which is what keeps `./jj`, `package/bin/bun` and
 #      `uv-x86_64-unknown-linux-gnu/uv` right, and an empty member is left alone too.
@@ -204,8 +205,8 @@
 #      are images and not tools. It is the same pass rule 3 makes.
 #
 # Run from anywhere: .github/scripts/check-ci-tools.sh
-# CI runs it in ci.yaml's lint job, beside the tree mode of .github/scripts/check-ci-images.sh.
-# Its tests run in ci.yaml's test job.
+# CI runs it as the Bazel test //.github/scripts:check_ci_tools, beside the tree mode of
+# .github/scripts/check-ci-images.sh; its tests are //.github/scripts:check_ci_tools_test.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

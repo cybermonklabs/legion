@@ -77,7 +77,9 @@ go_test(
         "state_test.go",
         "stopwatch_test.go",
     ],
+    deadline = 1800,  # keep
     embed = [":session"],
+    race = "on",  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

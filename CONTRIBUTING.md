@@ -8,17 +8,19 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Write the pull request's title as a conventional commit subject:
   `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
 
-- A pull request runs graph-reached work admitted by the measured policy in `.github/ci/pull-request-held-back.json`, including fast siblings of held producers.
-  `bazel-shards plan` reads target membership only from `.github/ci/configurations.json`.
-  Merge groups, scheduled runs and ordinary `workflow_dispatch` trains request the full eligible configured population; labels do not override placement.
-  Specialized two-build and deep-model dispatches retain their explicit scope.
+- CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`:
+  a pull request runs the tests its change reaches, less those tagged `slow` or `merge-group-placement`; a merge group runs the tests its change reaches, those included; a scheduled run and a dispatch of `main` run every test.
+  Labels do not change what runs.
 
-- Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: `lint / lint` refuses an unclassified path in the merge group and the daily run.
-  In the merge group it also refuses a ShellCheck error in a shell file the change adds or edits.
-  A pull request skips this job and has no `quality-report` check.
-  `.github/ci-notes/ci.md` describes the lint checks.
+- Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`.
+  Each lint check is a Bazel test target, which a leg of a test job of `.github/workflows/ci.yaml` runs wherever the change reaches it: on a pull request, in the merge group and in the daily run.
+  `//.github/scripts:quality_class_census` refuses an unclassified path, and `//.github/scripts:shellcheck_changed` refuses a ShellCheck error in a shell file the change adds or edits.
+  The checks that ask Bazel about the whole graph are steps of the `targets` job instead.
+  On a pull request, `targets` also runs the quality report, which never fails the job; after the run, `.github/workflows/quality-report-post.yaml` posts the report as the `quality-report` check on the pull request's head.
+  No ruleset requires that check, and a pull request from a fork gets none.
+  `.github/ci-notes/ci.md` describes the lint checks and the quality report.
 
-- A pull request labelled `priority` merges first: the `priority-conflicts` check fails any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue.
+- A pull request labelled `priority` merges first: the `priority-conflicts` step of the `targets` job fails on any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue, and its failure fails `targets` and so `ci-ok`.
   When it names one, wait for that pull request to merge.
   Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and resolve it.
 

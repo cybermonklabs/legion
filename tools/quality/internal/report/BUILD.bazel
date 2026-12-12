@@ -16,6 +16,7 @@ go_library(
 go_test(
     name = "report_test",
     srcs = ["report_test.go"],
+    deadline = 900,  # keep
     embed = [":report"],
     deps = [
         "//tools/quality/internal/census",

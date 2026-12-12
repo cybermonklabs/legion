@@ -16,5 +16,6 @@ go_test(
         "capture_test.go",
         "server_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":checker"],
 )

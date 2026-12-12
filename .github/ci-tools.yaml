@@ -33,7 +33,7 @@
 # Bun's own assets do, and answer to .bun-version each.
 # .github/scripts/check-ci-tools.sh is the gate that holds a row to its pin and to this file's
 # shape, and .github/scripts/mirror-ci-tools.sh fills the copy of each ghcr-mirror row from
-# `.github/workflows/ci.yaml#ci-images` job, the one copy path this repository has.
+# `.github/workflows/image-publish.yaml#ci-images` job, the one copy path this repository has.
 #
 # Raising a tool is one commit: the row, its `-aarch64` row where it has one, and the pin they
 # answer to move together.
@@ -50,11 +50,11 @@
 # has no name a call site could use, and this file's gate refuses two rows of one name for that
 # reason.
 #
-# One commit races nothing: `.github/workflows/ci.yaml#tool-fallback` and
-# `.github/workflows/ci.yaml#tool-fallback-arm` jobs each declare
-# `needs: [changes, ci-images]`, so the copy of the new row is filled before either reads it, and
-# no other job waits on that copy, because an install reaches the copy only where its primary did
-# not serve the bytes.
+# One commit races nothing: `.github/workflows/image-publish.yaml#ci-images` job copies the new row
+# on the push to main that lands it, `.github/workflows/tool-fallback.yaml#tool-fallback` job, the
+# one job that reads every copy, runs on a schedule after that push or on a dispatch, and no other
+# job waits on that copy, because an install reaches the copy only where its primary did not serve
+# the bytes.
 # The one window it leaves, said out loud: a raise merged while that tool's release asset is
 # down and its copy is not yet filled. In that window the tool has exactly the single source it
 # has today, which is what every install of it had before this file existed.
@@ -85,7 +85,7 @@
 # package and no vendor host serving this archive. That is what that search found and not a fact
 # about the world, which is why the claim a copy makes is the narrower one: that the package
 # holds these exact bytes, which .github/scripts/mirror-ci-tools.sh's read-back after the push
-# and the `tool-fallback` job's blob check (.github/workflows/ci-job-tool-fallback.yaml) are what
+# and the `tool-fallback` job's blob check (.github/workflows/tool-fallback.yaml) are what
 # decide.
 # helm takes a copy for the same reason, and its primary is the vendor's own host and not a
 # GitHub release: get.helm.sh is the one publisher of helm's release tarballs. Helm's GitHub
@@ -116,7 +116,7 @@
 # able to state that rather than force a fiction (dispatch://INFRA-1974).
 # A `tools:` row cannot carry it, and the reason is what a row says rather than any field of it:
 # a row is the statement that two sources serve these bytes, which is the one thing a decline
-# denies. The gate reads that statement as a shape — `.github/workflows/ci.yaml#tool-fallback` job fails for a
+# denies. The gate reads that statement as a shape — `.github/workflows/tool-fallback.yaml#tool-fallback` job fails for a
 # row no install reads, and .github/scripts/check-ci-tools.sh refuses a `second_source` that is
 # none of the six words .github/scripts/ci-tools.sh reads a source with, before the row is read
 # at all — so a row of one source is refused whichever way it is written.
@@ -607,9 +607,10 @@ tools:
   # otherwise, so this row's version is that line's.
   # get.helm.sh is the one publisher of these bytes, so the second source is a copy, filled from
   # the primary itself; the digest is the one get.helm.sh publishes in the .sha256sum file beside
-  # this tarball, and the tarball holds the binary at linux-amd64/helm. The envoy-go-checks job
-  # and the `tool-fallback` job, which proves this row's two sources, both run on ubuntu-24.04,
-  # so no job installs an arm64 build and this row has no -aarch64 row beside it.
+  # this tarball, and the tarball holds the binary at linux-amd64/helm. The test-x86_64 legs of
+  # ci.yaml, which install it, and the `tool-fallback` job, which proves this row's two sources,
+  # both run on ubuntu-24.04, so no job installs an arm64 build and this row has no -aarch64 row
+  # beside it.
   - name: helm
     version: 3.20.2
     digest: 258e830a9e613c8a7a302d6059b4bb3b9758f2f3e1bb8ea0d707ce10a9a72fea
@@ -692,7 +693,7 @@ tools:
     mirror_from: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-arm64
     mirror_member: ""
 
-  # bazel-diff, which tools/bazelci/cmd/bazel-shards runs in ci.yaml's first job to ask which
+  # bazel-diff, which .github/scripts/ci-targets/impacted.sh runs in the targets job of ci.yaml to ask which
   # targets a pull-request change reaches: the Rust binary of Tinder/bazel-diff's release.
   # .github/actions/setup-bazel installs it where a job asks for it. The digest is the one GitHub
   # records for this release asset.
@@ -710,7 +711,7 @@ tools:
     mirror_from: https://github.com/Tinder/bazel-diff/releases/download/v81.1.0/bazel-diff-rust-linux-amd64
     mirror_member: ""
 
-  # bazel-diff for an arm64 runner, which ci.yaml's first job runs on: the release of the row
+  # bazel-diff for an arm64 runner, which the targets job of ci.yaml runs on: the release of the row
   # above, built for arm64. The digest is the one GitHub records for this release asset.
   - name: bazel-diff-aarch64
     version: 81.1.0

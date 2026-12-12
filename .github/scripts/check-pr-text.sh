@@ -60,7 +60,7 @@
 # where it runs over every pull request the group lands, which find-pr-payload.sh finds; that
 # job's own check run carries the verdict as pr-title on each. It runs in pr-title.yaml when a pull
 # request is edited, the event ci.yaml does not run on
-# (.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says why it runs on no
+# (.github/ci-notes/ci.md#why-ci-runs-on-these-events-and-no-others says why it runs on no
 # other); its tests are in check-private-names.test.sh, those of the term list in
 # check-private-names-terms.test.sh, and those of the issue-key rule in
 # check-private-names-keys.test.sh.

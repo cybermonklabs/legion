@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/sh:defs.bzl", "step_test")  # keep
 
 go_library(
     name = "fixturelock",
@@ -19,9 +20,77 @@ go_test(
     ],
 )
 
+# Job test-arm64: the fixture model's run as tests/models/matrix-leg.sh runs it: `models run fixture
+# --depth ci --enforce-limit` with the settings `models select` gives (Java among them), from the
+# root: Quint's tests, simulation and exhaustive check, the replay of the model against this
+# package's lock, and the fault patch, which must break its property, in a copy of the tree. Its
+# data are fixturelock_test, the manifest and models under tests/models and the models command;
+# exclusive, so it runs alone, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_fixture",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "fixture",
+    ],
+    data = [
+        ":fixturelock_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: "Run the fixture simulation as in a pod", as the step runs it from the root:
+# `models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12`, with the tools in a
+# directory of the test's own (MODELS_TOOLS_DIR). `env` runs the command by its runfiles path, which
+# checkout.sh expands.
+# keep
+step_test(
+    name = "formal_model_fixture_sim",
+    timeout = "long",
+    command = [
+        "env",
+        "MODELS_TOOLS_DIR=$${TEST_TMPDIR}/model-tools",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "run",
+        "fixture",
+        "--depth",
+        "sim",
+        "--seed",
+        "0x51a7",
+        "--samples",
+        "10000",
+        "--steps",
+        "12",
+    ],
+    data = [
+        ":fixturelock_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",

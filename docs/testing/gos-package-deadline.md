@@ -10,8 +10,8 @@ go test -timeout 20m ./internal/dispatch/api
 
 A Legion issue pod does not run that whole package: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
-CI runs that package under `-race` in `envoy-go-race-api`, the job that runs it by itself, which gives it 70 minutes (`.github/workflows/ci-job-envoy-go-race-api.yaml`, which holds that job's steps);
-`envoy-go` leaves it out of its unit legs, and `text-checks` runs its nineteen source-guard tests by name.
+CI runs that package under `-race` as three test targets in the `test-arm64` legs, `api_test`, `api_group1_test` and `api_group2_test`, each with a hard deadline of 4,200 seconds (`deadline = 4200` in `packages/envoy/internal/dispatch/api/BUILD.bazel`);
+its source-guard tests run by name as targets of their own in the same legs.
 `docs` runs under `-race` in `envoy-go-race-docs`, which gives it 60.
 A command that runs one of its tests by name (`-run`) needs no deadline of its own.
 Run it alone rather than beside the module's other Postgres-backed packages:
@@ -88,11 +88,8 @@ A Legion issue pod does not run that whole package either: the shared issue prom
 
 When you add, remove, rename or move a package of `packages/daemon` or `packages/envoy`, run `bazel run //:gazelle` in the same change to update its `BUILD.bazel`.
 
-Daemon packages run in CI as the `go_test` targets Gazelle writes, in the configurations whose patterns hold them in `.github/ci/configurations.json`.
-A new daemon package needs no native partition edit:
-`daemon-go/legs` holds `//packages/daemon/...`, less its ordered subtractions, and `bazel-shards plan` assigns the full sorted population to contiguous source legs before graph reach or PR placement.
-A daemon package you rename or move changes each pattern that names it by its label in the same change.
-`.github/ci-notes/ci-job-daemon-go.md` says why the daemon units have their legs.
+Daemon packages run in CI as the `go_test` targets Gazelle writes.
+The `targets` job of `.github/workflows/ci.yaml` selects them from the graph, each in the test job of its class, so a new, renamed or moved daemon package needs no CI edit beyond its `BUILD.bazel`.
 
 Envoy's five unit legs are native, not an `envoy-go/legs` Bazel unit.
 Their package assignments are the `packages/envoy` entry of `.github/go-legs.yaml`.
@@ -103,20 +100,20 @@ The document-service race job also uses native assignments: its three groups are
 Update the group file's path and manifest assignment if you move or rename the split package.
 `.github/ci-notes/ci-job-envoy-go.md`, "How the native package assignments are validated", and `.github/ci-notes/ci-job-envoy-go-race-docs.md`, "How the native test groups are validated", give the native errors and warnings.
 
-For Envoy's modelled jobs, keep each moved package in the appropriate patterns of `.github/ci/configurations.json` as well.
-A package under `internal/dispatch/delivery` or `internal/dispatch/store` runs under the race detector alone: `envoy-go-race/packages` holds both trees with `/...`, and the native plain partition leaves them out.
-`internal/cipher/natscallout` runs in a native plain leg and in `envoy-go-race/packages` under the detector.
-The `lint` job's `.github/scripts/ci-bazel-jobs.test.sh` (its case `every-test-target-in-a-unit`) checks test-target coverage, and `python3 bazel/bazel_patterns.py inventory` prints the configured patterns and executors, not the native assignments.
+Envoy's other Go tests run as their Bazel targets, selected from the graph as the daemon's are.
+A package under `internal/dispatch/delivery` or `internal/dispatch/store` runs under the race detector alone: its targets set `race = "on"`, and the native plain partition leaves both trees out.
+`internal/cipher/natscallout` runs in a native plain leg, and its `natscallout_test` sets `race = "on"`.
+`bazel/test-inventory.sh`, which the `targets` job runs, checks that every test file is in a test target; it does not read the native assignments.
 `.github/ci-notes/ci.md`, "Why envoy's Go tests run in legs", describes the Envoy runner shapes.
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
-CI runs it only under the race detector, once per run, over the three legs of the `daemon-go/race-daemon` unit, whose step is "Test internal/daemon under the race detector" (`.github/workflows/ci-job-daemon-go.yaml`, job `daemon-go-race-legs`).
-The plain unit `daemon-go/legs` ("Test the Go daemon") subtracts the package, and `go vet -tags e2e ./...` in the `typecheck` job (`//packages/daemon:go_vet_e2e`) still compiles it without the detector.
-The unit's three targets split the package's tests by name:
+CI runs its tests under the race detector, the plugin-pack and step-models parts apart: `daemon_test`, `daemon_group1_test` and `daemon_group2_test` set `race = "on"`, and the test job of their class runs each.
+`//packages/daemon:go_vet_e2e` still compiles it without the detector.
+Those three targets split the package's tests by name:
 `daemon_group1_test` and `daemon_group2_test` each run one group of `packages/daemon/internal/daemon/test_groups.bzl` by its `-test.run`, and `daemon_test` skips those two groups, so it runs the last group and every test no group names.
 A test you add needs no edit of that file, since `daemon_test` runs it.
 A test you rename or delete that a group names needs the same edit in `test_groups.bzl`:
-rule 1 of `.github/scripts/go_name_lists.py`, which the `lint` job runs, fails on a name the package does not declare.
+rule 1 of `.github/scripts/go_name_lists.py`, which the `targets` job runs, fails on a name the package does not declare.
 `.github/ci-notes/ci-job-daemon-go.md`, "Why internal/daemon's tests run in three legs", says how the groups are balanced.
 The figures below were measured while these steps were the `test` job's.
 On CI's runners, while the plain step still ran it, it took at most 625 s there over the 49 green main `test` jobs of 2026-11-01 to 2026-11-03, and up to 733.581 s in the jobs whose race step timed out (job 125688799071).

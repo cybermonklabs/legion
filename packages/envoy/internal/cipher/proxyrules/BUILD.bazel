@@ -22,8 +22,8 @@ go_test(
 
 # The airlock model's comparison rows over the Lean model's binary, which AIRLOCK_MODEL names;
 # without it they skip, as proxyrules_test's run of them does. They hold the model's build in their
-# data, so a change to the Lean sources reaches them. They are targets of formal-models' unit, whose
-# job runs them through the models command (`models run airlock`), not through bazel test.
+# data, so a change to the Lean sources reaches them. They are in the data of :formal_model_airlock,
+# which runs them through the models command (`models run airlock`).
 # keep
 go_test_part(
     name = "proxyrules_airlock_test",
@@ -40,7 +40,7 @@ go_test_part(
     data = glob(["testdata/**"]) + [":airlock_model"],
 )
 
-# The airlock model's 120 s fuzz of the model, a target of formal-models' unit as the rows above
+# The airlock model's 120 s fuzz of the model, in :formal_model_airlock's data as the rows above
 # are. go test names the fuzz cache itself; a test binary needs
 # -test.fuzzcachedir, here under the sandbox's own /tmp.
 # keep
@@ -66,8 +66,8 @@ go_test_part(
 # sandbox, with the elan and the toolchain install-elan put on PATH (lake downloads the toolchain
 # lean-toolchain names when the cache missed it), and leaves the binary in lean/.lake, which
 # REPO.bazel keeps out of this package. Its data are the Lean project: the sources, lakefile.toml,
-# lean-toolchain, and Axioms.lean. It is a target of formal-models' unit, whose job builds the model
-# and prints its theorems' axioms through the models command (`models run airlock`).
+# lean-toolchain, and Axioms.lean. It is in :formal_model_airlock's data, which builds the model and
+# prints its theorems' axioms through the models command (`models run airlock`).
 # keep
 step_test(
     name = "airlock_model",
@@ -88,9 +88,47 @@ step_test(
     ],
 )
 
+# Job test-arm64: the airlock model's run as tests/models/matrix-leg.sh runs it: `models run airlock
+# --depth ci --enforce-limit` with the settings `models select` gives, from the root: the Lean
+# build, the proofs and their axioms (packages/envoy/scripts/airlock-lean-axioms.sh), the Go
+# comparison rows and FuzzAirlock's 120 s, and each mutant patch, which must break its property, in
+# copies of the tree. It needs elan on PATH (.github/actions/install-elan). Its data are the
+# comparison rows, the fuzz and the model's build, this package's tree (the Lean project and the
+# mutants), the manifest and the models command; exclusive, so it runs alone, with a 25-minute
+# deadline.
+# keep
+step_test(
+    name = "formal_model_airlock",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "airlock",
+    ],
+    data = [
+        ":airlock_model",
+        ":proxyrules_airlock_test",
+        ":proxyrules_fuzz_test",
+        ":tree",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/scripts:airlock-lean-axioms.sh",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",

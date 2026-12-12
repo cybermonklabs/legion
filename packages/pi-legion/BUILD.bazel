@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
 _PACKAGE = glob(
     ["**"],
@@ -64,10 +65,10 @@ _SUITE_GO = [
     "//packages/envoy:pi_legion_go_srcs",
 ]
 
-# Job pi-legion (unit pi-legion/pi-legion): the package's test script, two `bun run`s, each a lane
-# below: `test:main` (bun_test) and `test:score` (bun_test_score). Each lane's `before` holds the
-# script to those two, so a command the script gains fails here rather than running in no target;
-# then it commits its copy (below).
+# Job test-arm64: the package's test script, two `bun run`s, each a lane below: `test:main`
+# (bun_test) and `test:score` (bun_test_score). Each lane's `before` holds the script to those two,
+# so a command the script gains fails here rather than running in no target; then it commits its
+# copy (below).
 _LANES_BEFORE = same_test_script(
     "packages/pi-legion",
     "bun run test:main && bun run test:score",
@@ -110,6 +111,14 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
 # (packages/contracts/schemas/dispatch-openapi*.json), which the install's postinstall assembles
 # from the committed entries, so the copy assembles them after its commit (GEN_API; git ignores
 # both).
+# The four rows of extensions/controller-start-omp.test.ts that run on a real Dispatch server build
+# it with the host go and make its database on the Postgres DISPATCH_TEST_DATABASE_URL names, and
+# run only where LEGION_E2E_DISPATCH_STACK is 1 (`dispatchStackEnabled`): the target sets it, since
+# every leg that runs the target (test-x86_64) starts that Postgres and the NATS server and names
+# them in DISPATCH_TEST_DATABASE_URL and LEGION_TEST_NATS_URL, which .bazelrc's test:ci passes. Bun
+# passes a run whose rows skipped, so the check reads the run's report and fails, naming each, when
+# one of the four is absent, failed or, in CI, did not run (scripts/dispatch-stack-rows-check.py);
+# it is spelt as _PACKAGE's glob spells it, so data names the file once.
 bun_test(
     name = "bun_test",
     timeout = "eternal",
@@ -119,7 +128,10 @@ bun_test(
     ),
     before = _LANES_BEFORE + "\n" + GEN_API + "\n",
     bun_args = ["--update-timings"],
+    check = "scripts/dispatch-stack-rows-check.py",
     data = _LANE_DATA,
+    deadline = 3600,
+    env = {"LEGION_E2E_DISPATCH_STACK": "1"},
     git_index = True,
     output_files = ["test-timings.json"],
     script = "test:main",
@@ -140,6 +152,7 @@ bun_test(
     srcs = ["scripts/skill-scenarios/score.test.ts"],
     before = _LANES_BEFORE,
     data = _LANE_DATA,
+    deadline = 3600,
     git_index = True,
     script = "test:score",
     tags = [
@@ -149,8 +162,21 @@ bun_test(
     ],
 )
 
-# Job pi-legion-build (unit pi-legion-build/pi-legion-build): the typecheck (`bun run typecheck`:
-# contracts' gen-api.ts, then tsc).
+# Job test-arm64: the harness of bun_test's check (scripts/dispatch-stack-rows-check.py), over Bun
+# reports it writes: a report whose four rows all ran passes, and one where a row skipped (in CI),
+# is to do, failed, is absent or is written twice fails, naming it; and through
+# //bazel/bun:runner.sh --check with a stand-in command, a passing command whose check fails fails
+# with the check's status, a failing command runs no check, and a run with no check is unchanged.
+harness_test(
+    name = "dispatch_stack_rows_check_test",
+    src = "scripts/dispatch-stack-rows-check.test.sh",
+    data = [
+        "scripts/dispatch-stack-rows-check.py",
+        "//bazel/bun:runner.sh",
+    ],
+)
+
+# Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
     data = _PACK_DATA + _COMPILED + glob(["**/*.test.ts"]) + [
@@ -160,8 +186,8 @@ bun_script_test(
     ],
 )
 
-# Job pi-legion-build (unit pi-legion-build/pi-legion-build): the skills' guard (`bun test
-# src/skills-guard.test.ts`, under Bun's own per-test guard: no --parallel worker).
+# Job test-arm64: the skills' guard (`bun test src/skills-guard.test.ts`, under Bun's own per-test
+# guard: no --parallel worker).
 bun_test(
     name = "bun_test_skills_guard",
     srcs = ["src/skills-guard.test.ts"],
@@ -170,9 +196,8 @@ bun_test(
     script = None,
 )
 
-# Job pi-legion-build (unit pi-legion-build/pi-legion-build): the release's pack
-# (scripts/pack-check.sh): the tarball goes to the target's undeclared outputs, from which the job
-# uploads pi-legion-pr.
+# Job test-arm64: the release's pack (scripts/pack-check.sh): the tarball goes to the target's
+# undeclared outputs, from which the job uploads pi-legion-pr.
 bun_script_test(
     name = "pack",
     command = [
@@ -252,12 +277,30 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+# Job test-arm64: "Check the Go daemon's formatting", for the skill-scenario rig's standalone Go
+# files, which belong to no module (daemon-pane.go and its testdata test run through an overlay in
+# packages/daemon, dispatch-blocks*.go through one in packages/envoy, and label-features.go with go
+# run): gofmt -l over the files the step names, scripts/skill-scenarios/*.go and
+# testdata/daemon-pane_test.go, failing when it lists one (.github/scripts/gofmt-check.sh). In the
+# sandbox, where the directory holds those files alone, so gofmt's walk of it reads exactly them;
+# //:go_work holds go.work's Go version, which is the gofmt's on PATH.
+# keep
+harness_test(
+    name = "gofmt_skill_scenarios",
+    src = "//.github/scripts:gofmt-check.sh",
+    args = ["packages/pi-legion/scripts/skill-scenarios"],
+    data = glob(["scripts/skill-scenarios/*.go"]) + [
+        "scripts/skill-scenarios/testdata/daemon-pane_test.go",
+        "//:go_work",
+    ],
+)
+
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",
@@ -268,8 +311,8 @@ filegroup(
 )
 
 # The context_files of every package under this directory, for the image targets whose builds copy
-# it whole: bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# it whole: bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the
+# packages under this directory.
 # keep
 filegroup(
     name = "context_tree",
@@ -277,18 +320,6 @@ filegroup(
         ":context_files",
     ],
     visibility = ["//visibility:public"],
-)
-
-# A file .github/scripts/check-ci-images.sh reads an image reference out of, for the step targets
-# of //.github/ci/jobs.
-# keep
-exports_files(
-    [
-        "scripts/skill-scenarios/rig.sh",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-    ],
 )
 
 # The guides' layout target reads this package's architecture.

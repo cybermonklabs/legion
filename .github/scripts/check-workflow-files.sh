@@ -19,13 +19,13 @@
 #      Probes with @actions/workflow-parser 0.3.61 refused the env http_proxy/HTTP_PROXY pair.
 #      Alias-key probes with that version, directly in env, at workflow level, at job level and
 #      in a step's `with:`, each reported "Unexpected value 'undefined'" at the alias key.
-#   5. a file calling more than 46 unique reusable workflows. GitHub allows 50 from a single
+#   5. a file calling more than 45 unique reusable workflows. GitHub allows 50 from a single
 #      workflow file, counting every tree of nested calls. This check follows only the calls to
 #      this repository's own workflows (`./.github/workflows/…`) and counts a call to another
-#      repository's workflow as one call. That limit keeps four below GitHub's cap for a surprise;
+#      repository's workflow as one call. That limit keeps five below GitHub's cap for a surprise;
 #      a job split in two calls the file it was split from, and a new job calls the file of a job
 #      like it
-#      (.github/ci-notes/ci.md#two-jobs-that-call-one-file);
+#      (.github/ci-notes/ci.md#the-reusable-workflow-call-limit-and-the-two-files-ciyaml-calls);
 #   6. a job whose `env:`, or one of whose steps' `env:`, sets JOB_TIMEOUT_MINUTES to anything but
 #      the job's timeout-minutes (GitHub's default of 360 where the job sets none), and a step whose
 #      `env:` sets STEP_TIMEOUT_MINUTES to anything but that step's own timeout-minutes.
@@ -75,8 +75,7 @@
 #      workflow) is evaluated wherever its job runs, and
 #      a skipped one posts the expression's text, so it is held to nothing here. A job named for a
 #      check only on a merge group's first attempt (workflow_paths.MERGE_GROUP_CHECK_IF, its first
-#      condition, `.github/workflows/ci.yaml#private-names`) is held to its `if:` as any other is
-#      but sets no condition for the other jobs of its
+#      condition) is held to its `if:` as any other is but sets no condition for the other jobs of its
 #      file, since such a check holds no pull request out of the queue. A job that can carry such a
 #      check's name, plainly or as a literal of its name expression, is refused unless it is that
 #      check's job in the workflow workflow_paths.MERGE_GROUP_CHECKS maps it to (private-names.yaml
@@ -118,31 +117,19 @@
 #      a local action's file for the inputs a step passes it, and reports nothing of this. A
 #      refusal names the file, the line of the `${{` and the field's keys.
 #
-# Rules 12 to 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each in full, and
-# whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a change
-# touched. Rules 12, 13, 14, 16 and 17 hold the router: ci.yaml where it holds its `changes` job,
-# and every workflow its jobs call. A ci.yaml without that job (a fixture of another rule) is held
-# to none of them.
-#  12. a job or step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event or on
-#      github.ref being a branch ref: ci.yaml runs on no push; on a pull request and in the queue
-#      github.ref is never the branch a comparison names; and on a dispatch and the daily run, the
-#      changes job's ref step says whether the run is of main;
-#  13. a job of ci.yaml whose `if:` lacks the term that skips it on a re-run attempt of a
-#      merge-group run, and a job named for a required check that carries one;
+# Rules 12, 14 and 17 to 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each in
+# full, and whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a
+# change touched. Rules 12 and 14 hold ci.yaml, where the tree holds one, and every workflow its
+# jobs call. The numbers 13, 15 and 16 are not used.
+#  12. a job or step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event:
+#      ci.yaml runs on no push;
 #  14. a cache family the fill workflow (ci-caches.yaml) saves under
-#      another key or other paths than its restores name, one nothing in ci.yaml's run restores
-#      (a composite action's restore counts), a restore of a family no save writes, a fill's
-#      own restore of the wrong shape, a path under runner.temp, github.workspace or ~ of a
+#      another key or other paths than its restores name, one no workflow but a fill workflow
+#      restores (a composite action's restore counts), a restore of a family no save writes, a
+#      fill's own restore of the wrong shape, a path under runner.temp, github.workspace or ~ of a
 #      family a bare job saves and a `container:` job restores, which the container sees
 #      elsewhere, and a save of the Bazel disk cache outside the fill workflows whose condition
 #      admits more than a pull request from this repository;
-#  15. a workflow other than ci.yaml that runs on merge_group;
-#  16. the job shapes ci-ok's accounting reads: no job ci-ok-classes.jq leaves unclassified, no
-#      old class list in the env, the report step last in every job but `changes` and the
-#      CI_OK_EXEMPT ones, the required checks' names and `if:`s, the reconcile step's `if:`,
-#      `ref_is_main` and its ref step, ci-ok's `needs:`, and an `always()` call in the job-level
-#      `if:` of a job that can carry ci-ok, which is true on a cancelled run too (step conditions
-#      are not read);
 #  17. ci-caches.yaml's browser-binaries fill and dispatch-browser.yaml's binaries job running
 #      the texts of the table BINARIES_FILLS, in its directory, on the same Go;
 #  18. a job that runs ./.github/actions/dispatch-results running go test other than as a line of
@@ -160,7 +147,7 @@
 # so an unsnapshotted change cannot read green locally.
 #
 # Run from anywhere: .github/scripts/check-workflow-files.sh
-# CI runs it in ci.yaml's ci-filters job and in .github/workflows/workflow-files.yaml.
+# CI runs it as //.github/scripts:check_workflow_files and in .github/workflows/workflow-files.yaml.
 set -euo pipefail
 
 # Rule 4 uses workflow_paths.KeyMarkLoader, key_mark and repeated_keys to inspect written keys.
@@ -196,7 +183,7 @@ LIMIT = 64_000
 GITHUB_CAP = 500_000
 # Calls counted as fault 5 of the header says: a call to this repository's own workflow is
 # followed, and a call to another repository's workflow counts as one.
-CALL_LIMIT = 46
+CALL_LIMIT = 45
 GITHUB_CALL_CAP = 50
 # Where the rule the two size refusals enforce is written down: what a workflow file holds, and
 # where the rest goes.
@@ -895,7 +882,7 @@ for path in actions:
 if census.jobs:
     check_upload_action(problem)
 
-# Rules 12 to 19, ci_workflow_rules.py's, over the tree at the working directory: each refusal
+# Rules 12, 14 and 17 to 19, ci_workflow_rules.py's, over the tree at the working directory: each refusal
 # names the file it is about, as every refusal above does. Reuse the already-parsed workflow
 # documents only when every workflow parsed and constructed cleanly, with no refused keys.
 # check() also gets the workflow files rules 3 and 4 refused and the action files rule 11
@@ -908,12 +895,12 @@ preloaded = (
     and not any(p.is_dir() and p.suffix in SUFFIXES for p in WORKFLOWS.iterdir())
     else None
 )
-router_problems, router_report = ci_workflow_rules.check(
+rule_problems, rule_report = ci_workflow_rules.check(
     documents=preloaded,
     reported_inputs={path.as_posix() for path in actions if nodes[path][1] is not None},
     refused_workflows=refused_workflows,
 )
-for annotation in router_problems:
+for annotation in rule_problems:
     location = f" file={escape_property(annotation.file)}" if annotation.file else ""
     problems.append(f"::{annotation.severity}{location}::{escape_message(annotation.message)}")
 
@@ -949,12 +936,10 @@ print(
     f"action files UNKNOWN: there is no file named action.yml or action.yaml under {ACTIONS}, so "
     f"rule 11 read none"
 )
-router = os.path.join(WORKFLOWS, "ci.yaml")
 print(
-    f"{router} and the workflows it calls gate no job or step on a push, skip every job on a "
-    f"re-run attempt of a merge-group run, restore only what a fill saves under the same key and "
-    f"paths, keep the job shapes ci-ok's accounting reads and run the browser-binaries fill's "
-    f"texts; no other workflow runs on a merge group; " + "; ".join(router_report)
+    f"{ROUTER} and the workflows it calls gate no job or step on a push, and restore only what a "
+    f"fill saves under the same key and paths; ci-caches.yaml fills only what a workflow restores and "
+    f"runs the browser-binaries fill's texts; " + "; ".join(rule_report)
     + "; and the results workflows hold rule 19"
 )
 PY

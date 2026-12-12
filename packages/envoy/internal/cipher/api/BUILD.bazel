@@ -244,6 +244,8 @@ go_test(
     ],
 )
 
+# After its tests pass, envoy-go skips's store-form count over this run's log: the test must pass
+# on every store of the registry (check).
 # keep
 go_test_part(
     name = "api_backend_count_test",
@@ -252,6 +254,8 @@ go_test_part(
         "-test.run",
         anchored(["TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"]),
     ],
+    check = "//packages/envoy/scripts:backend_count_check",  # keep
+    deadline = 900,
 )
 
 # Files the tests of other packages read, each named in the data of that test, or of the

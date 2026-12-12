@@ -408,9 +408,9 @@ packages/envoy:
       - internal/dispatch/store: 1
     6:
       - internal/dispatch/store: 2
-  # envoy-go-race-api (.github/workflows/ci-job-envoy-go-race-api.yaml, job
-  # envoy-go-race-api-legs): one package, internal/dispatch/api, in three legs, a group of its
-  # tests each. The whole package took
+  # envoy-go-race-api, the record of the legs the deleted envoy-go-race-api job ran: one package,
+  # internal/dispatch/api, in three legs, a group of its tests each, now a Bazel target each.
+  # The whole package took
   # 999-1,043 s alone at main 3ebc542c, its 2,900 tests 8 at a time (run 45782644966), and the
   # groups are dealt from that run to model 357 s each.
   # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs

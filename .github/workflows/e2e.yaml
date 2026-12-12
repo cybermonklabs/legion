@@ -143,7 +143,7 @@ jobs:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch
         # row), the same image ci.yaml's daemon-go job uses.
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:84d480c333749d95832098653c6e03ee5f420dbe5cd48b79df3153fe9d7d1c2c
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -217,7 +217,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           # Only a workflow that runs on a push to main writes an Actions cache entry here, and
-          # this workflow saves none (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs, "Caches").
+          # this workflow saves none (.github/ci-notes/ci.md#the-jobs-every-check-a-pull-request-or-the-merge-queue-runs, "Caches").
           cache: false
 
       # The settings the service's command: line asks for, read back from the server; why each one

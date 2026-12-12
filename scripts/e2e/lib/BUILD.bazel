@@ -1,16 +1,15 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 
-# Job test (unit test/test): the live proofs' libraries, the root manifest's test:e2e-lib script
-# (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without
-# worker-tar.test.ts, which is lint's (bun_test_worker_tar). Eight workers. tar-pin-verdict.test.ts
-# parses the worker image's Dockerfile. unread-proc.test.ts uses sudo to make mount and PID
-# namespaces, so the target stays outside the sandbox. source-scan.ts builds its parser with the
-# host go: a `go install` of the shfmt module version it pins, which the checksum database
-# verifies. That go reads the job's module and build caches and fetches what they lack
-# (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so source-scan.test.ts and
-# start-settings.test.ts need the host go and the module proxy, which also keeps the target outside
-# the sandbox. They also read the shell libraries the e2e scripts source from other packages
-# (exec-env.sh, clients.sh).
+# Job test-arm64: the live proofs' libraries, the root manifest's test:e2e-lib script (`bun test
+# --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without worker-tar.test.ts, which
+# is a target of its own (bun_test_worker_tar). Eight workers. tar-pin-verdict.test.ts parses the
+# worker image's Dockerfile. unread-proc.test.ts uses sudo to make mount and PID namespaces, so the
+# target stays outside the sandbox. source-scan.ts builds its parser with the host go: a `go
+# install` of the shfmt module version it pins, which the checksum database verifies. That go reads
+# the leg's module and build caches and fetches what they lack (--config=ci passes GOCACHE,
+# GOMODCACHE and GOPROXY), so source-scan.test.ts and start-settings.test.ts need the host go and
+# the module proxy, which also keeps the target outside the sandbox. They also read the shell
+# libraries the e2e scripts source from other packages (exec-env.sh, clients.sh).
 # dispatch-keyed-comment.test.ts imports envoy-client's route-answers.ts, which reads
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
 # the committed entries, so the copy assembles it first (GEN_API).
@@ -51,9 +50,9 @@ bun_test(
     ],
 )
 
-# Job lint: "Test the worker image's tar patch applier and tar-check.sh" (`bun test
-# scripts/e2e/lib/worker-tar.test.ts` from the root). The test runs apply-patches.sh's header
-# check and its application of Ubuntu's series over this directory's testdata/worker-tar, and
+# Job test-arm64: "Test the worker image's tar patch applier and tar-check.sh" (`bun test
+# scripts/e2e/lib/worker-tar.test.ts` from the root). The test runs apply-patches.sh's header check
+# and its application of Ubuntu's series over this directory's testdata/worker-tar, and
 # tar-check.sh's ELF and jail checks over stand-ins and the host's tar, readelf and nm. It reads
 # those sources (//packages/daemon:reads_scripts_e2e_lib) and script-functions.ts, and imports
 # @legion/test-fixtures.
@@ -70,9 +69,8 @@ bun_test(
     script = None,
 )
 
-# Job tooling-checks (unit tooling-checks/tooling-checks): the typecheck of the e2e scripts and
-# their tests (`bunx tsc --noEmit -p scripts/e2e/lib` from the root), whose tsconfig.json
-# includes the drivers of scripts/e2e.
+# Job test-arm64: the typecheck of the e2e scripts and their tests (`bunx tsc --noEmit -p
+# scripts/e2e/lib` from the root), whose tsconfig.json includes the drivers of scripts/e2e.
 bun_script_test(
     name = "typecheck",
     before = GEN_API,
@@ -149,18 +147,14 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Files .github/scripts/check-ci-images.sh reads image references out of, for the step targets of
-# //.github/ci/jobs, and the port holder the browser legs of //packages/dispatch and the docs site's
-# build (//docs/site:build) start.
+# The port holder the browser legs of //packages/dispatch and the docs site's build
+# (//docs/site:build) start.
 # keep
 exports_files(
     [
         "held-port.py",
-        "kind-sandbox.sh",
-        "nats-image.sh",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
     ],

@@ -14,5 +14,6 @@ go_library(
 go_test(
     name = "s3record_test",
     srcs = ["s3record_test.go"],
+    deadline = 900,  # keep
     deps = [":s3record"],
 )

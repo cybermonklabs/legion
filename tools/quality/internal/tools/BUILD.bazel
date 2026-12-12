@@ -58,6 +58,7 @@ go_test(
         "//tools:quality/npm/bun.lock",  # keep
         "//tools:quality/npm/package.json",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":tools"],
     # TestDockerCancellationRemovesOnlyItsOwnedContainer starts containers through the runner's
     # Docker on GitHub Actions.
@@ -112,27 +113,14 @@ go_test(
     }),
 )
 
-# Files .github/scripts/check-ci-images.sh reads image references out of, for the step targets of
-# //.github/ci/jobs.
-# keep
-exports_files(
-    [
-        "shellcheck.go",
-        "sqruff.go",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-    ],
-)
-
-# The pin lint's boundary step reads golangci-lint's version from (GolangciVersion), for its step
-# target (//.github/ci/jobs:lint_boundary_steps).
+# The pin the boundary check reads golangci-lint's version from (GolangciVersion),
+# //.github/scripts:dispatch_boundary.
 # keep
 exports_files(
     [
         "golangci.go",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
     ],
 )

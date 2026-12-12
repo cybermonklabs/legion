@@ -43,7 +43,12 @@ go_test(
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
     ],  # keep
     data = glob(["testdata/**"]),
+    deadline = 900,  # keep
     embed = [":ompsessions"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -62,8 +67,8 @@ go_test(
     ],
 )
 
-# The session client under PostgreSQL 16's and PgBouncer's left settings (daemon-go's legs unit,
-# daemon-go/legs), with -test.v for its summary line.
+# The session client under PostgreSQL 16's and PgBouncer's left settings, with -test.v for its
+# summary line.
 # keep
 go_test_part(
     name = "ompsessions_left_settings_test",
@@ -72,5 +77,10 @@ go_test_part(
         "-test.run",
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
         "-test.v",
+    ],
+    deadline = 900,
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
     ],
 )

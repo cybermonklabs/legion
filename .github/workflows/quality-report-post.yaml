@@ -1,0 +1,75 @@
+name: Quality Report Post
+
+# Posts the quality-report check run on a pull request's head, from the `quality-report` artifact
+# the `targets` job of that pull request's CI run uploaded. No job of ci.yaml holds
+# `checks: write`, so the check is posted here, after the run, by a workflow_run job that runs from
+# main: this file and the scripts it runs are main's copies, and nothing of the pull request's
+# tree is checked out or run. The artifact is data the pull request's run wrote, so it is read and
+# never run, and it is posted only where its provenance.json names the run id, the attempt and the
+# head this event names (.github/scripts/quality-report-post.sh, whose test is
+# .github/scripts/quality-report-post.test.sh).
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  post:
+    # Only a pull request's run makes the report, and only a pull request of this repository got a
+    # check before the cut (the lint job's post was limited the same way).
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # checks: write posts the check run, actions: read lists and downloads the triggering run's
+    # artifact, and contents: read checks out main's copy of the scripts.
+    permissions:
+      checks: write
+      actions: read
+      contents: read
+    env:
+      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      # A run that ended before its report (a cancelled run, or one whose `targets` job failed
+      # first) uploads no artifact, and there is nothing to post.
+      - name: Look for the run's quality-report artifact
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          # shellcheck source=.github/scripts/gh-read.sh
+          source .github/scripts/gh-read.sh
+          names=$(gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100" --jq '.artifacts[] | select(.expired | not) | .name')
+          if grep -qx quality-report <<< "$names"; then
+            exit 0
+          fi
+          echo "absent=true" >> "$GITHUB_OUTPUT"
+          echo "Run $RUN_ID left no quality-report artifact, so no check run is posted." | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - if: steps.find.outputs.absent != 'true'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: quality-report
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/quality-report
+
+      - name: Post the quality-report check on the pull request's head
+        if: steps.find.outputs.absent != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT_DIR: ${{ runner.temp }}/quality-report
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          DETAILS_URL: ${{ github.event.workflow_run.html_url }}
+        run: .github/scripts/quality-report-post.sh

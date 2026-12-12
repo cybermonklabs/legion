@@ -1,6 +1,8 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
+load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
@@ -42,20 +44,20 @@ exports_files(
     ],
 )
 
-# The configuration of lint's boundary step, for its step target (//.github/ci/jobs:lint_boundary_steps).
+# The configuration of the boundary check (//.github/scripts:dispatch_boundary).
 # keep
 exports_files(
     [
         ".golangci-boundaries.yml",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
     ],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",
@@ -457,8 +459,8 @@ filegroup(
 )
 
 # The context_files of every package under this directory, for the image targets whose builds copy
-# it whole: bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# it whole: bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the
+# packages under this directory.
 # keep
 filegroup(
     name = "context_tree",
@@ -860,7 +862,7 @@ filegroup(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
-# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, the step
+# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, the two step
 # targets of //.github/ci/jobs, whose setup-go reads it, and bus_test of
 # //packages/envoy/internal/bus, whose give-up census reads the module path from it.
 # keep
@@ -875,52 +877,38 @@ exports_files(
     ],
 )
 
-# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl), and which the
-# architecture-check and spec-check actions read (//.github/ci/jobs).
+# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl).
 # keep
 exports_files(
     ["go.sum"],
     visibility = [
         "//:__pkg__",
-        "//.github/ci/jobs:__pkg__",
     ],
 )
 
-# Files the step targets of //.github/ci/jobs read: docker/Dockerfile, whose base images
-# envoy-smoke's steps read (envoy-smoke_steps), and the compose files and docker/Dockerfile that
-# .github/scripts/check-ci-images.sh reads image references out of (check_ci_images).
-# keep
-exports_files(
-    [
-        "deploy/compose/dispatch.acceptance.compose.yml",
-        "deploy/compose/single-node.compose.yml",
-        "docker/Dockerfile",
-    ],
-    visibility = ["//.github/ci/jobs:__pkg__"],
-)
-
-# Job merge-window-image: its step "Build the merge window worker's image"
-# (.github/workflows/ci-job-merge-window-image.yaml), its image target, which runs that
-# step's build: the root context through its .dockerignore, this Dockerfile, loaded into the
-# runner's Docker under the job's tag (--test_env=MERGE_WINDOW_IMAGE). The job publishes nothing,
-# so this target is the job's build. Its data are the Dockerfile, the .dockerignore and each COPY
-# source: the two notices scripts, go.mod and go.sum, and the directories the command's build
-# reads, which the command's go_srcs declares (the non-test Go files of each, the files the
-# .dockerignore keeps), so a test file of them reaches no image build and Bazel compiles nothing
-# of the command on the host before Docker compiles it inside the image.
-# .github/scripts/check-image-trigger-paths.sh holds the list to the Dockerfile.
+# Job test-x86_64: "Build the merge window worker's image", its image target, which runs that step's
+# build: the root context through its .dockerignore, this Dockerfile, loaded into the runner's
+# Docker under the tag MERGE_WINDOW_IMAGE, legion-merge-window:<commit>, the tag that step gave it.
+# Its job set that tag in its environment. Here the target's wrapper, merge-window-image.sh, sets it
+# from the checkout's HEAD and fails naming it when there is none. Then the wrapper runs
+# `docker buildx build --tag` with that tag and with the options, the Dockerfile and the context
+# this command names. Its data are the Dockerfile, the .dockerignore and each COPY source: the two
+# notices scripts, go.mod and go.sum, and the three directories the Dockerfile copies whole, as the
+# context_files of each package under them (every file but the test files and testdata the
+# .dockerignore drops, BUILD.bazel included), so a test file of them reaches no image build and
+# Bazel compiles nothing of the command on the host before Docker compiles it inside the image.
+# .github/scripts/check-image-trigger-paths.sh holds the list to the Dockerfile. The wrapper is in
+# its deps (merge_window_image_build), not its data: it runs the build and is not a file the build
+# reads, and that check lets the data hold only files the build reads.
 # keep
 step_test(
     name = "merge_window_image",
     timeout = "long",
     command = [
-        "docker",
-        "buildx",
-        "build",
+        "bash",
+        "packages/envoy/merge-window-image.sh",
         "--load",
         "--provenance=false",
-        "--tag",
-        "$${MERGE_WINDOW_IMAGE}",
         "--file",
         "packages/envoy/docker/merge-window.Dockerfile",
         ".",
@@ -929,8 +917,11 @@ step_test(
         "docker/merge-window.Dockerfile",
         "go.mod",
         "go.sum",
-        ":merge_window_go_srcs",
         "//:.dockerignore",
+        "//packages/envoy/cmd/merge-window:context_files",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts:context_files",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest:context_files",
+        "//packages/envoy/internal/logging:context_files",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
     ],
@@ -939,14 +930,30 @@ step_test(
         "requires-network",
         "x86_64",
     ],
+    deps = [":merge_window_image_build"],
 )
 
-# Job envoy-smoke: its step "Build the listener image the smoke test runs against"
-# (.github/workflows/ci-job-envoy-smoke.yaml), its image target, which runs that step's
-# build: loaded into the runner's Docker under the job's tag (--test_env=ENVOY_SMOKE_IMAGE), which
-# the smoke test and the held-port image read. The job publishes nothing, so this target is the
-# job's build; its unit runs it before the tests that read the image, which hold it in their data
-# (//packages/envoy/internal/smoke:smoke_test, and through the held-port image
+# The wrapper of //packages/envoy:merge_window_image, which sets the image's tag and runs its build.
+# keep
+sh_library(
+    name = "merge_window_image_build",
+    srcs = ["merge-window-image.sh"],
+)
+
+# Job test-arm64: the wrapper's harness (bash packages/envoy/merge-window-image.test.sh), over a
+# stand-in docker and scratch git checkouts of its own.
+# keep
+harness_test(
+    name = "merge_window_image_test",
+    src = "merge-window-image.test.sh",
+    data = ["merge-window-image.sh"],
+)
+
+# Job test-x86_64: "Build the listener image the smoke test runs against", its image target, which
+# runs that step's build: loaded into the runner's Docker under the tag ENVOY_SMOKE_IMAGE names,
+# which it inherits, which the smoke test, the notices check and the held-port image read. The tests
+# that read the image hold it in their data (//packages/envoy/internal/smoke:smoke_test,
+# //packages/envoy:smoke_image_notices, and through the held-port image
 # //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
 # Its data are the Dockerfile, the .dockerignore and each COPY source, a directory by its tree.
 # keep
@@ -981,6 +988,8 @@ step_test(
         "//scripts:go-third-party-notices.sh",
         "//scripts:third-party-notices.ts",
     ],
+    deadline = 1200,
+    env_inherit = ["ENVOY_SMOKE_IMAGE"],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -992,11 +1001,49 @@ step_test(
     ],
 )
 
-# Job envoy-go (unit envoy-go/skips, .github/workflows/ci-job-envoy-go.yaml): the modellive vet of
-# agentloop's live proof (no model call) and the moto vet of agent-secrets' moto run in cmd/cipher
-# (no moto), each a go vet with its analyzers in the checkout: no compile-only build stands in for
-# them, and no nogo, which would run in every Go compile of every job. The host go reads the
-# module, the workspace files and the module cache.
+# Job test-x86_64: "List the image's third-party notices", the step that ran after the listener
+# image built: smoke-image-notices.sh lists both notices files in the image and prints the section
+# of the Go notices that names ce-noslop, and fails naming a missing file or the missing ce-noslop
+# line. It reads the image ENVOY_SMOKE_IMAGE names, which it inherits, so the leg builds that image
+# (//packages/envoy:smoke_image) before the part's tests run, as it does for the smoke test
+# (.github/scripts/ci-leg.sh prepare), and the check builds no image of its own. A run of the image
+# target beside it builds the same inputs under the same tag, so either image it reads is this
+# commit's. Its data hold the image target, so a change to an input of the image reaches this check
+# too.
+# keep
+step_test(
+    name = "smoke_image_notices",
+    timeout = "moderate",
+    command = [
+        "bash",
+        "packages/envoy/smoke-image-notices.sh",
+        "$${ENVOY_SMOKE_IMAGE}",
+    ],
+    data = [
+        "smoke-image-notices.sh",
+        ":smoke_image",
+    ],
+    deadline = 120,
+    env_inherit = ["ENVOY_SMOKE_IMAGE"],
+    tags = [
+        "no-sandbox",
+        "x86_64",
+    ],
+)
+
+# Job test-arm64: the notices check's harness (bash packages/envoy/smoke-image-notices.test.sh),
+# over a stand-in docker that plays the image's files.
+# keep
+harness_test(
+    name = "smoke_image_notices_test",
+    src = "smoke-image-notices.test.sh",
+    data = ["smoke-image-notices.sh"],
+)
+
+# Job test-arm64: the modellive vet of agentloop's live proof (no model call) and the moto vet of
+# agent-secrets' moto run in cmd/cipher (no moto), each a go vet with its analyzers in the checkout:
+# no compile-only build stands in for them, and no nogo, which would run in every Go compile of
+# every job. The host go reads the module, the workspace files and the module cache.
 # keep
 step_test(
     name = "go_vet_modellive_agentloop",
@@ -1011,6 +1058,7 @@ step_test(
         ":tree",
         "//:go_work",
     ],
+    deadline = 900,
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
@@ -1032,6 +1080,7 @@ step_test(
         ":tree",
         "//:go_work",
     ],
+    deadline = 900,
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
@@ -1039,8 +1088,8 @@ step_test(
     ],
 )
 
-# Job envoy-go (unit envoy-go/skips): a vet of the build with no <kind> identity provider, one for
-# each kind a build can leave out with -tags cipher_no_<kind>, which drops that kind's file of
+# Job test-arm64: a vet of the build with no <kind> identity provider, one for each kind a build can
+# leave out with -tags cipher_no_<kind>, which drops that kind's file of
 # internal/cipher/identity/boot: each keeps every consumer of the registry compiling without it.
 # keep
 step_test(
@@ -1060,6 +1109,7 @@ step_test(
         ":tree",
         "//:go_work",
     ],
+    deadline = 900,
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
@@ -1085,6 +1135,7 @@ step_test(
         ":tree",
         "//:go_work",
     ],
+    deadline = 900,
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
@@ -1110,6 +1161,7 @@ step_test(
         ":tree",
         "//:go_work",
     ],
+    deadline = 900,
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
@@ -1117,13 +1169,159 @@ step_test(
     ],
 )
 
-# Job envoy-go-build: its step "Vet envoy for darwin, its tagged tests included"
-# (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it (bazel/go/defs.bzl,
-# go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
+# Job test-x86_64: "Vet envoy for darwin, its tagged tests included", as the step runs it
+# (bazel/go/defs.bzl, go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
+    deadline = 1800,
     tags = ["x86_64"],
+)
+
+# Job test-x86_64: "Check Go formatting", as the step runs it: `gofmt -l packages/envoy` from the
+# root, which fails naming each file gofmt would change. The host gofmt is setup-go's, the release
+# go.mod names. Its data are the module's tree, every file gofmt reads.
+# .github/ci-notes/ci-job-envoy-go-build.md names this label.
+# keep
+step_test(
+    name = "gofmt",
+    command = [
+        "bash",
+        "-c",
+        "unformatted=$$(gofmt -l packages/envoy); if [ -n \"$$unformatted\" ]; then " +
+        "echo '::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:'; " +
+        "echo \"$$unformatted\"; exit 1; fi",
+    ],
+    data = [":tree"],
+    tags = [
+        "no-sandbox",
+        "x86_64",
+    ],
+)
+
+# Job test-x86_64: "Pack envoy binaries", as the step runs it from this directory
+# (scripts/pack-envoy-binaries.sh): for each envoy target of .github/go-release-targets.json, the
+# host go's GOOS=linux build of ./cmd/listener, its THIRD_PARTY_NOTICES and the release's archive,
+# which go to the test's outputs in place of the step's out/pr-artifacts. x86_64, as the job: only
+# there does the build give the release's own pair (.github/workflows/release-envoy-listener.yaml).
+# .github/ci-notes/ci-job-envoy-go-build.md names this label.
+# keep
+step_test(
+    name = "pack_envoy_binaries",
+    timeout = "long",
+    command = [
+        "bash",
+        "scripts/pack-envoy-binaries.sh",
+        "$${TEST_UNDECLARED_OUTPUTS_DIR}/pr-artifacts",
+    ],
+    data = [
+        ":listener_go_srcs",
+        "//:.github/go-release-targets.json",
+        "//:go_work",
+        "//packages/envoy/scripts:pack-envoy-binaries.sh",
+        "//scripts:go-third-party-notices.sh",
+    ],
+    directory = "packages/envoy",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# Job test-x86_64: "Check that envoy-dispatch links every package that declares an operating limit",
+# as the step runs it from the root: .github/scripts/check-operating-limits-linked.sh, which lists
+# the tracked operating_limits.go files with git and the packages ./cmd/dispatch links with the host
+# go.
+# keep
+step_test(
+    name = "operating_limits_linked",
+    command = [
+        "bash",
+        ".github/scripts/check-operating-limits-linked.sh",
+    ],
+    data = [
+        ":tree",
+        "//.github/scripts:check-operating-limits-linked.sh",
+        "//:go_work",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# Job test-x86_64: "Lint the migrations this change adds with Squawk", as the step runs it
+# (scripts/squawk-migrations-check.sh): .github/scripts/squawk-migrations.sh over the migrations
+# added since the base, the commit the change lands onto (LEGION_BASE_SHA), with Squawk's image of
+# .github/ci-images.yaml run through Docker, and the step's 3-minute bound. x86_64, as the job: the
+# image is published for linux/amd64 alone.
+# keep
+step_test(
+    name = "squawk_migrations",
+    command = [
+        "bash",
+        "packages/envoy/scripts/squawk-migrations-check.sh",
+        "$${LEGION_BASE_SHA}",
+    ],
+    data = [
+        ":tree",
+        "//:.github/ci-images.yaml",
+        "//:.squawk.toml",
+        "//.github/scripts:squawk-migrations.sh",
+        "//packages/envoy/scripts:squawk-migrations-check.sh",
+    ],
+    deadline = 180,
+    env_inherit = ["LEGION_BASE_SHA"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# Job test-x86_64: "Check that no migration a database may have run is edited without its replaces
+# line", as the step runs it from the root: the edited-migrations command with `--base`, the commit
+# the change lands onto (LEGION_BASE_SHA), which reads the migrations at that commit and in the tree
+# through git. `env` runs the command by its runfiles path, which checkout.sh expands.
+# keep
+step_test(
+    name = "edited_migrations",
+    command = [
+        "env",
+        "$${TEST_SRCDIR}/_main/$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",
+        "--base",
+        "$${LEGION_BASE_SHA}",
+    ],
+    data = [
+        ":tree",
+        "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
+    ],
+    env_inherit = ["LEGION_BASE_SHA"],
+    tags = [
+        "no-sandbox",
+        "x86_64",
+    ],
+)
+
+# Job test-x86_64: "Build envoy services": the services, and the four envoy packages whose listener
+# calls listenerwire's clients test type-checks with go list -deps -export, each built, as a test,
+# so a leg's bazel test checks that they compile. //:bazel_pins is among them because build_test
+# takes no data, and every test target holds the pins.
+# keep
+build_test(
+    name = "services_build_test",
+    tags = ["x86_64"],
+    targets = [
+        "//:bazel_pins",
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/cipher/wake",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/testnats/cmd/refillrig",
+        "//packages/envoy/loadtest/listenerclient",
+    ],
 )
 
 # The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job
@@ -1186,16 +1384,16 @@ filegroup(
 # natsd and the listener: the Envoy stack of packages/envoy-client/test/envoy-stack.ts, which the
 # session-stall suites and the role takeover smoke start, the two commands
 # packages/daemon/internal/daemon's daemon_test builds through testbuild.EnvoyBinary besides
-# cmd/dispatch, and the two scripts/e2e-local.sh builds in envoy-e2e-local's acceptance step
-# (//.github/ci/jobs:envoy-e2e-local_steps).
+# cmd/dispatch, and the two scripts/e2e-local.sh builds in the local acceptance test
+# (//packages/envoy/scripts:e2e_local).
 # keep
 go_srcs(
     name = "envoy_stack_go_srcs",
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//packages/claude-envoy:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy-client:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
         "//packages/pi-envoy:__pkg__",
     ],
     deps = [
@@ -1292,14 +1490,6 @@ go_srcs(
     ],
 )
 
-# The merge-window command's Go sources, for :merge_window_image (docker buildx compiles it inside
-# the image, so Bazel compiles nothing of it on the host).
-# keep
-go_srcs(
-    name = "merge_window_go_srcs",
-    deps = ["//packages/envoy/cmd/merge-window"],
-)
-
 # What packages/pi-legion's skill-scenario scripts build: rig.sh's listener, connections reader,
 # loopbackhost, through packages/envoy/scripts/lib/nats-host.sh, and, through
 # packages/dispatch/e2e/run-server.sh, Dispatch server; dispatch-blocks.ts's overlaid parser, whose
@@ -1329,8 +1519,8 @@ go_srcs(
 
 # What go_tree's globs miss: the files the Go packages under this directory outside a Go module
 # of its own below it embed, and the sources of every package of this repository they import.
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to those packages' go_library targets.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to those
+# packages' go_library targets.
 # keep
 go_srcs(
     name = "go_tree_srcs",
@@ -1699,8 +1889,8 @@ go_srcs(
 
 # The go_files (bazel/go/defs.bzl) of every package under this directory outside a Go module of
 # its own below it, and go_tree_srcs, for the steps that read or type-check the directory's
-# packages: bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to those packages.
+# packages: bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to
+# those packages.
 # keep
 filegroup(
     name = "go_tree",

@@ -32,11 +32,23 @@
 # The step keeps its own `timeout-minutes` and its working directory, packages/dispatch, which
 # is the root the Playwright config path and the reporter path below are read from.
 #
-# It reads two variables the runner sets for every step: $RUNNER_TEMP, under which this leg's
-# reports, record and run directory are written, and $GITHUB_WORKSPACE, the checkout the sampler
-# and the stacks' binaries are read from.
+# Where it writes depends on whether $RUNNER_TEMP reaches it. dispatch-browser.yaml's shard job
+# passes it (--test_env=RUNNER_TEMP), and its later steps read what this leg wrote there: the
+# reports under $RUNNER_TEMP/leg-report, named after the shard alone (report-shard-<n>.zip,
+# shard-<n>.txt and the row lists e2e/shard-reporter.ts writes), the record under
+# $RUNNER_TEMP/dispatch-e2e-record, the stacks' run directory, this step's status and log. A target
+# RUNNER_TEMP does not reach, as a test job of ci.yaml runs it beside other targets on one machine,
+# writes everything under its own $TEST_TMPDIR instead and its report (the blob report, the row
+# count and the row lists) under $TEST_UNDECLARED_OUTPUTS_DIR, which the leg keeps with the
+# target's log; there every name carries the lane as well (report-<lane>-shard-<n>.zip,
+# <lane>-shard-<n>.txt, <lane>-shard-<n>.*.jsonl), the file store's bucket is the target's own
+# (dispatch-e2e-files-<lane>-shard-<n>, which each stack suffixes with its worker), the references
+# lane clears nothing, and the record is collected at the end
+# (.github/scripts/dispatch-browser-shard-record.sh <dir>) and kept beside the report. Either way
+# Playwright writes under e2e/test-results/<target> (--output), and the sampler and the stacks'
+# binaries are read from the checkout this script is in.
 #
-# Run from packages/dispatch, with $RUNNER_TEMP and $GITHUB_WORKSPACE set:
+# Run from packages/dispatch:
 #   ../../.github/scripts/dispatch-browser-shard-suite.sh 1 full 100 6
 # CI runs it in dispatch-browser.yaml's shard job, at the step "Browser-test dispatch dashboard
 # (shard ${{ matrix.shard }} of ${{ strategy.job-total }})".
@@ -61,19 +73,35 @@ legs=$4
   exit 1
 }
 
-# $RUNNER_TEMP holds everything this step writes, the run directory the stack pool
+# The leg's target, whose output directory Playwright writes under, and the leg's name in its
+# report's files.
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+target="e2e_${lane//-/_}_shard_$shard"
+if [ -n "${RUNNER_TEMP:-}" ]; then
+  work=$RUNNER_TEMP
+  report=$RUNNER_TEMP/leg-report
+  leg="shard-$shard"
+else
+  work=${TEST_TMPDIR:?the suite writes under TEST_TMPDIR, which Bazel sets, unless RUNNER_TEMP reaches it}
+  report=${TEST_UNDECLARED_OUTPUTS_DIR:?the suite writes its report under TEST_UNDECLARED_OUTPUTS_DIR, which Bazel sets, unless RUNNER_TEMP reaches it}
+  leg="$lane-shard-$shard"
+  export DISPATCH_E2E_FILE_STORE_BUCKET="dispatch-e2e-files-$leg"
+fi
+record=$work/dispatch-e2e-record
+# $work holds everything this step writes, the run directory the stack pool
 # makes (mkdtempSync in os.tmpdir(), in e2e/harness-pool.ts's startPool) among it, which is what
 # the upload steps below read. TMPDIR is exported on the command line, not in this
 # step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget gives.
-export TMPDIR="$RUNNER_TEMP"
+export TMPDIR="$work"
 # The stacks' logs stay after a green run as well as a red one (e2e/global-teardown.ts), so the
 # record step after this one keeps each stack's postgres.log, which holds every reset's own lines
 # (e2e/seed.ts) and the plan of any slow statement of one, whatever the leg did.
 export DISPATCH_E2E_KEEP_LOGS=1
-# A references run follows the pull-request run in one job, which left its output here, uploaded
-# already (the header says what), so the lane clears it before it writes any of its own.
-if [ "$lane" = references ]; then
+# A references run follows the pull-request run in one job, which left its output in $RUNNER_TEMP,
+# uploaded already (the header says what), so the lane clears it before it writes any of its own.
+# A target with directories of its own has nothing of another run to clear.
+if [ "$lane" = references ] && [ -n "${RUNNER_TEMP:-}" ]; then
   rm -rf "$RUNNER_TEMP/leg-report" "$RUNNER_TEMP/dispatch-e2e-record" "$RUNNER_TEMP"/dispatch-e2e-run-* e2e/test-results
 fi
 # The two directories this step's output is sorted into, each of them one artifact
@@ -81,12 +109,12 @@ fi
 # left behind. One directory per artifact because only the first line of a multi-line
 # `path:` is translated into the container's own filesystem - the step below says what
 # that cost when it was not done.
-mkdir -p "$RUNNER_TEMP/leg-report/rows" "$RUNNER_TEMP/dispatch-e2e-record"
+mkdir -p "$report/rows" "$record"
 # The sampler, started as a background process of this step's own shell and killed by
 # the trap below, as the alone job starts and kills it. It writes memory-samples.txt
 # and cpu-samples.txt into the directory it is given, which the record below is, and
 # the reading at the end of this step takes them from there.
-"$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-samples.sh" sample "$RUNNER_TEMP/dispatch-e2e-record" &
+"$root/.github/scripts/dispatch-browser-samples.sh" sample "$record" &
 sampler=$!
 trap 'kill "$sampler" 2>/dev/null || true' EXIT
 # This image's own PostgreSQL 18 with pgvector, through e2e/harness-postgres.ts's
@@ -98,20 +126,21 @@ export DISPATCH_E2E_PG_CONNECTIONS=$connections
 # What the binaries job built, which run-server.sh, run-signin-issuer.sh and run-broker.sh
 # execute instead of building: the server and the sign-in issuer by their paths, the broker's
 # three by the directory that holds them.
-export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
-export DISPATCH_E2E_ISSUER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dev-oidc-issuer"
-export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
+export DISPATCH_E2E_SERVER_BIN="$root/packages/envoy/out/dispatch-e2e-broker/dispatch"
+export DISPATCH_E2E_ISSUER_BIN="$root/packages/envoy/out/dispatch-e2e-broker/dev-oidc-issuer"
+export DISPATCH_E2E_BROKER_BIN_DIR="$root/packages/envoy/out/dispatch-e2e-broker"
 # The blob report this leg hands the merge job. Its name carries the leg, so the legs'
 # reports keep their own names when the merge job downloads them into one directory.
-export PLAYWRIGHT_BLOB_OUTPUT_DIR="$RUNNER_TEMP/leg-report/blob-report"
-export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-shard-$shard.zip"
-# Where e2e/shard-reporter.ts writes this leg's two row lists, shard-<N>.selection.jsonl and
-# shard-<N>.ran.jsonl: the rows/ directory the upload carries beside the blob report, as it
-# carries the row count written below. The merge job's reading one holds the legs' lists
-# against each other (packages/dispatch/e2e/tools/leg-rows.ts), which is what sees a row of the
-# selection that no leg ran or that two ran; the row count cannot, since it counts only what the
-# legs ran.
-export DISPATCH_E2E_LEG_ROWS_DIR="$RUNNER_TEMP/leg-report/rows"
+export PLAYWRIGHT_BLOB_OUTPUT_DIR="$report/blob-report"
+export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"
+# Where e2e/shard-reporter.ts writes this leg's two row lists, <leg>.selection.jsonl and
+# <leg>.ran.jsonl (DISPATCH_E2E_LEG_NAME): the rows/ directory the upload carries beside the blob
+# report, as it carries the row count written below. The merge job's reading one holds the legs'
+# lists against each other (packages/dispatch/e2e/tools/leg-rows.ts), which is what sees a row of
+# the selection that no leg ran or that two ran; the row count cannot, since it counts only what
+# the legs ran.
+export DISPATCH_E2E_LEG_ROWS_DIR="$report/rows"
+export DISPATCH_E2E_LEG_NAME="$leg"
 # The lane's projects, named rather than left to the config, and the one place each
 # lane's list is written. An unknown lane ends the step here rather than running the
 # default set under a name nobody meant, and this is the one place that refuses it now
@@ -238,21 +267,35 @@ esac
 # below are written. The `||` writes the status and lets the pipeline succeed. Each side
 # of a pipeline is its own subshell, so a variable set in the left-hand one does not
 # survive it, which is why the status goes into a file; the script exits on it at the end.
-rm -f "$RUNNER_TEMP/suite-status"
+#
+# `--output` keeps this run's traces and screenshots under e2e/test-results/<target>: a run
+# empties its output directory when it starts, so a run that shared e2e/test-results with
+# another target's would delete what that one left.
+rm -f "$work/suite-status"
 { NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" bunx playwright test --config e2e/playwright.config.ts $projects $lane_grep $lane_files --shard=$shard/$legs --workers 4 \
+    --output "e2e/test-results/$target" \
     --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts 2>&1 ||
-    echo "$?" > "$RUNNER_TEMP/suite-status"; } | tee "$RUNNER_TEMP/playwright-log.txt"
+    echo "$?" > "$work/suite-status"; } | tee "$work/playwright-log.txt"
 status=0
-[ ! -f "$RUNNER_TEMP/suite-status" ] || status=$(cat "$RUNNER_TEMP/suite-status")
+[ ! -f "$work/suite-status" ] || status=$(cat "$work/suite-status")
 kill "$sampler" 2>/dev/null || true
 # The row count this leg printed, for the merge job's first reading. It travels beside
 # the blob report, in a directory of its own so that `merge-reports` sees zips alone.
-sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$RUNNER_TEMP/playwright-log.txt" |
-  tail -n 1 > "$RUNNER_TEMP/leg-report/rows/shard-$shard.txt"
+sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$work/playwright-log.txt" |
+  tail -n 1 > "$report/rows/$leg.txt"
 # The sampler's two readings, titled with this leg so a run's notices say which
 # machine each is from. After the suite and before the exit below, so this step still
 # ends on the suite's own status.
 title="shard $shard"
 [ "$lane" != references ] || title="shard $shard references"
-"$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-samples.sh" report "$RUNNER_TEMP/dispatch-e2e-record" "$title"
+"$root/.github/scripts/dispatch-browser-samples.sh" report "$record" "$title"
+# A target with directories of its own collects what its run left behind itself, as the shard
+# job's step after this one does, and keeps the record beside its report. Neither changes how
+# the leg ends.
+if [ -z "${RUNNER_TEMP:-}" ]; then
+  "$root/.github/scripts/dispatch-browser-shard-record.sh" "$work" ||
+    echo "dispatch-browser-shard-suite: the record of what the run left behind is incomplete"
+  cp -R "$record" "$report/record" ||
+    echo "dispatch-browser-shard-suite: could not keep the record beside the report"
+fi
 exit "$status"

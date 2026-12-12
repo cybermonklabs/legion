@@ -1,8 +1,8 @@
-# Notes for the envoy-go-race job's steps
+# Notes for the forced-order targets
 
 ## The forced-order execution and time budget
 
-The `envoy-go-race/forced-order` unit runs four targets from `packages/envoy/scripts/BUILD.bazel`.
+Four targets of `packages/envoy/scripts/BUILD.bazel` run the forced-order proofs, which a test leg of `.github/workflows/ci.yaml` runs wherever a change reaches them (.github/ci-notes/ci.md#how-targets-selects-each-legs-tests-from-the-graph).
 `forced_order_test` runs the refusal harness.
 `forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/` and `./internal/dispatch/legion/` against the nats-server version the workspace links.
 `forced_order_v2_15_3_test` runs hooktest, `./internal/bus/`, `./consumernames/` and listener against v2.15.3.
@@ -22,9 +22,9 @@ It fails a package whose forced-order tests all skip.
 
 The linked target declares the Legion package's `all_files` so its tagged test source is an input even when the default Go configuration excludes it.
 `forced_order_linked_go_srcs` also depends on `legion_test`, whose visibility admits the scripts package, to declare the tests' transitive Go sources and embedded files.
-The rig opens its database through `storetest.Open`, so the forced-order job starts the same pinned Postgres image, settings, shared memory and health check as the other jobs in this workflow.
-It sets `DISPATCH_TEST_DATABASE_URL`, which the `test:ci` configuration in `.bazelrc` supplies to Bazel's tests.
-The job reads the service settings back and checks the connection ceiling before the tests run.
+The rig opens its database through `storetest.Open`, so it uses the test leg's Postgres service, with the pinned image, settings, shared memory and health check every leg's service has.
+It reads `DISPATCH_TEST_DATABASE_URL`, which the `test:ci` configuration in `.bazelrc` supplies to Bazel's tests.
+The leg reads the service settings back and checks the connection ceiling before the tests run.
 An absent database must not turn this proof into skipped tests.
 
 The linked and v2.15.3 targets set Go's timeout with `-timeout 12m`.
@@ -34,6 +34,5 @@ A 12-minute package deadline fits the target's 900-second bound if compilation a
 Bazel can end a slower target before Go prints its timeout dump.
 Bazel keeps a 900-second timeout for each complete target, including host Go compilation, test listing and package execution inside that target.
 A target's package deadlines are not extra steps outside that 900-second bound.
-The three non-exclusive targets can overlap, followed by the exclusive v2.10.29 target.
-If all three fit concurrently, those are two execution waves of at most 900 seconds each: 30 minutes of test actions.
-Service initialization, tool and cache setup, the service checks and Bazel analysis are outside those actions and share the unchanged 45-minute job ceiling.
+The three non-exclusive targets can overlap with each other and with the leg's other tests, and the exclusive v2.10.29 target runs alone.
+Service initialization, tool and cache setup, the service checks and Bazel analysis are outside those actions and share the leg's `timeout-minutes`, which `targets` writes from the leg's measured time and its tests' deadlines.

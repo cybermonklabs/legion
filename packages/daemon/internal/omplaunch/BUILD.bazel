@@ -18,7 +18,12 @@ go_test(
         "childenv_test.go",
         "omplaunch_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":omplaunch"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/envlisting",

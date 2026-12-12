@@ -4,8 +4,11 @@
 # artifact holds (a go test without -json, a Bun file with no test case, a Lake library, a harness
 # a step runs by its path), a Go run keeps every tag it ran under, a record it cannot read fails the
 # list and names it, a BEP file of a run under Bazel lists the tests of the targets its legs ran
-# under the race flag and tags they ran with, and --compare passes when every test is held, fails
-# naming a test no target of a unit holds, and lists a test the head deleted with its reason.
+# under the race flag and tags they ran with (a wrapper's as its inner's), the head's graph puts
+# each test in the unit of its class and holds what each wrapper runs (a deadline's src, a Go
+# wrapper's inner test), each job of ci.yaml a merge group runs that runs no unit holds the tests
+# its own steps run, and --compare passes when every test is held, fails naming a test no target
+# of a unit holds, and lists a test the head deleted with its reason.
 #
 # The fixtures under testdata/coverage-list/ (not testdata/coverage/, a name .gitignore leaves out)
 # are captured from the real systems and trimmed (no file over 100 KB; each file's lines are the
@@ -42,13 +45,15 @@
 #   bep/  a pull-request run (`gh run download 47158748266 -p 'bazel-bep-text-checks-*'`): the
 #         two legs of text-checks, each bep.json cut to its started event, its
 #         canonical command line and its testResult events (the text-checks leg's for six of its
-#         targets); units.json, text-checks' units as `bazel/bazel-select.sh units` printed them;
-#         query.jsonl, `bazel query --output=streamed_jsonproto` of those targets at the head, each
-#         rule cut to its name, rule class, srcs, data and args.
+#         targets), each placed where a test leg's artifact holds its ordinary run
+#         (bazel-bep-<job>-<leg>/ordinary/bep.json, .github/scripts/ci-leg.sh): the text-checks leg
+#         as test-arm64's leg 1, the repository-walks leg (run under --config=race) as
+#         test-x86_64's leg 1; query.jsonl, `bazel query --output=streamed_jsonproto` of those
+#         targets at the head, each rule cut to its name, rule class, srcs, data and args.
 # The checkouts each case reads (go.mod files, Go and Python test files, .bazelrc, ci.yaml) are
-# written here by hand, under $TMPDIR (mktemp -d honours it), never /tmp by name. A stand-in Bazel
-# answers the one query --from-bep asks from query.jsonl, so nothing here reaches Bazel or the
-# network.
+# written here by hand, under $TMPDIR (mktemp -d honours it), never /tmp by name, and so are the
+# graphs of the wrapper and native cases. A stand-in Bazel answers each query from a fixture, so
+# nothing here reaches Bazel or the network.
 #
 # Run from anywhere: bazel/coverage-list.test.sh
 set -euo pipefail
@@ -308,36 +313,54 @@ check "names the log, the job and the reports" \
 
 # --------------------------------------------------------------------------------- --from-bep
 
-# The checkout the head's jobs are read from: lint and changes run on every change, ci-ok is
-# exempt, text-checks is selected by its output; lint runs a test file in a step of its own.
+# The checkout the head's jobs are read from, in ci.yaml's shape: each job's if: reads the event
+# alone. targets runs a test file in a step of its own; pr-title runs only on a pull request; the
+# three test jobs run their classes' units; ci-ok runs always.
 root="$work/root-bep"
 mkdir -p "$root/.github/workflows" "$root/scripts"
 echo 'test("own", () => {});' > "$root/scripts/own.test.ts"
+echo 'test("pr", () => {});' > "$root/scripts/pr-only.test.ts"
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: CI
-on: [merge_group]
-env:
-  CI_OK_EXEMPT: '["ci-ok"]'
+on:
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+    inputs:
+      job:
+        type: string
+        default: ''
 jobs:
-  changes:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: echo
-  lint:
-    needs: changes
-    if: ${{ !cancelled() }}
+  targets:
     runs-on: ubuntu-24.04
     steps:
       - name: Test the repository's own scripts
         run: bun test scripts/own.test.ts
-  text-checks:
-    needs: changes
-    if: ${{ needs.changes.outputs.text_checks == 'true' }}
+  pr-title:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: bun test scripts/pr-only.test.ts
+  test-arm64:
+    needs: targets
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.job == 'test-arm64' }}
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - run: echo
+  test-x86_64:
+    needs: targets
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.job == 'test-x86_64' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo
+  test-browser:
+    needs: targets
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.job == 'test-browser' }}
     runs-on: ubuntu-24.04
     steps:
       - run: echo
   ci-ok:
-    needs: [changes, lint, text-checks]
+    needs: [targets, pr-title, test-arm64, test-x86_64, test-browser]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
@@ -345,7 +368,7 @@ jobs:
 YAML
 
 # The stand-in Bazel: `query --output=streamed_jsonproto --query_file=<file>`, answered from
-# query.jsonl; each query's text is logged.
+# $STUB_QUERY; each query's text is logged.
 cat > "$work/bazel" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -360,37 +383,159 @@ cat "$STUB_QUERY"
 STUB
 chmod +x "$work/bazel"
 
-echo "case: a run's BEP files list the tests of the targets its legs ran"
+echo "case: a run's BEP files list the tests of the targets its legs ran, each leg's job's class its unit"
 status=0
 list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
-  python3 "$tool" --from-bep "$data/bep" --root "$root" --units "$data/bep/units.json" 2> "$work/err") || status=$?
+  python3 "$tool" --from-bep "$data/bep" --root "$root" 2> "$work/err") || status=$?
 check "exits 0" "$(is "$status" 0)"
 check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
 check "a leg run under --config=race lists its package with race on (the canonical command line)" \
-  "$(has "$list" "go${tab}packages/envoy/internal/dispatch/api tags=- race=on${tab}text-checks/repository-walks${tab}//packages/envoy/internal/dispatch/api:api_repository_walk_test (leg 1)")"
+  "$(has "$list" "go${tab}packages/envoy/internal/dispatch/api tags=- race=on${tab}test-x86_64/x86_64${tab}//packages/envoy/internal/dispatch/api:api_repository_walk_test (leg 1)")"
 check "a plain leg lists its packages with race off" \
-  "$(has "$list" "go${tab}packages/daemon/internal/textcheck tags=- race=off${tab}text-checks/text-checks${tab}//packages/daemon/internal/textcheck:textcheck_go_list_test (leg 1)")"
+  "$(has "$list" "go${tab}packages/daemon/internal/textcheck tags=- race=off${tab}test-arm64/arm64${tab}//packages/daemon/internal/textcheck:textcheck_go_list_test (leg 1)")"
 check "each Go target's package once: five" "$(is "$(count "$list" "^go${tab}")" 5)"
 check "the job's step files hold no test" "$(lacks "$list" "text-checks_steps")"
-check "the selected job has a job line with its units" \
-  "$(has "$list" "job${tab}text-checks${tab}text-checks${tab}units repository-walks, text-checks")"
-check "a job that runs on every change has one" \
-  "$(has "$list" "job${tab}lint${tab}lint${tab}always_run, which runs in every merge group")"
-check "an exempt job has one" "$(has "$list" "job${tab}ci-ok${tab}ci-ok${tab}CI_OK_EXEMPT, which runs in every merge group")"
-check "a test file a step of a job that runs on every change names is that job's" \
-  "$(has "$list" "bun${tab}scripts/own.test.ts${tab}lint${tab}its step \"Test the repository's own scripts\" of .github/workflows/ci.yaml")"
+check "each test job has a job line with its class's unit" \
+  "$(is "$(count "$list" "^job${tab}test-\(arm64\|x86_64\|browser\)${tab}test-[a-z0-9_]*${tab}units \(arm64\|x86_64\|browser\)$")" 3)"
+check "a job that runs no unit has one naming its own steps" \
+  "$(has "$list" "job${tab}targets${tab}targets${tab}its own steps; it runs in every merge group")"
+check "so does ci-ok, whose always() holds in a merge group" \
+  "$(has "$list" "job${tab}ci-ok${tab}ci-ok${tab}its own steps; it runs in every merge group")"
+check "a test file a step of such a job names is that job's" \
+  "$(has "$list" "bun${tab}scripts/own.test.ts${tab}targets${tab}its step \"Test the repository's own scripts\" of .github/workflows/ci.yaml")"
+check "a job a merge group does not run has no line, and its steps hold nothing" \
+  "$(lacks "$list" "pr-title\|pr-only")"
 check "one query, of the seven targets the legs ran" \
   "$(is "$(grep -o '//[^ )]*' "$work/stub.log" | sort -u | wc -l | tr -d ' ')" 7)"
+check "and of the inner tests in their data" "$(contains "$(cat "$work/stub.log")" 'labels(data, $ran)')"
 
-echo "case: a BEP directory that names no unit of the head is refused"
+echo "case: a leg's fresh run is read beside its ordinary one"
+mkdir -p "$work/bep-fresh"
+cp -r "$data/bep/bazel-bep-test-arm64-1" "$work/bep-fresh/"
+mkdir -p "$work/bep-fresh/bazel-bep-test-arm64-1/fresh"
+cp "$data/bep/bazel-bep-test-x86_64-1/ordinary/bep.json" "$work/bep-fresh/bazel-bep-test-arm64-1/fresh/bep.json"
+status=0
+list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub-fresh.log" STUB_QUERY="$data/bep/query.jsonl" \
+  python3 "$tool" --from-bep "$work/bep-fresh" --root "$root" 2> "$work/err") || status=$?
+check "exits 0" "$(is "$status" 0)"
+check "the fresh run's target is the leg's, under the race flag its command line gave" \
+  "$(has "$list" "go${tab}packages/envoy/internal/dispatch/api tags=- race=on${tab}test-arm64/arm64${tab}//packages/envoy/internal/dispatch/api:api_repository_walk_test (leg 1)")"
+check "and the ordinary run's targets are still listed" \
+  "$(has "$list" "go${tab}packages/daemon/internal/textcheck tags=- race=off${tab}test-arm64/arm64${tab}//packages/daemon/internal/textcheck:textcheck_go_list_test (leg 1)")"
+
+echo "case: a BEP directory that names no job of the head is refused"
 mkdir -p "$work/bep-odd"
-cp -r "$data/bep/bazel-bep-text-checks-text-checks-1" "$work/bep-odd/bazel-bep-text-checks-gone-1"
+cp -r "$data/bep/bazel-bep-test-arm64-1" "$work/bep-odd/bazel-bep-text-checks-1"
 status=0
 BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
-  python3 "$tool" --from-bep "$work/bep-odd" --root "$root" --units "$data/bep/units.json" > /dev/null 2> "$work/err" || status=$?
+  python3 "$tool" --from-bep "$work/bep-odd" --root "$root" > /dev/null 2> "$work/err" || status=$?
 check "exits 2" "$(is "$status" 2)"
 check "names the directory" \
-  "$(contains "$(cat "$work/err")" "bazel-bep-text-checks-gone-1: no unit of the head is bazel-bep-<job>-<unit>-<leg> of it")"
+  "$(contains "$(cat "$work/err")" "bazel-bep-text-checks-1: no job of the head is bazel-bep-<job>-<leg> of it")"
+
+# --------------------------------------------------------------------- --from-graph, the wrappers
+
+# A head whose test targets are wrapped as bazel/go/defs.bzl, bazel/sh/defs.bzl and
+# packages/envoy/scripts/defs.bzl write them, each public test an sh_test: race_test, a Go test
+# given a deadline (deadline.sh runs its inner, a race build); smoke_test, a tagged Go wrapper
+# given a deadline (deadline.sh runs wrapper.sh, which runs its inner, built with the smoke tag);
+# scenario_test, a two-build scenario (deadline.sh runs dispatch-build-test.sh, which runs one
+# test of its inner, built with the twobuild tag); checked_test, a checked Go wrapper with no
+# deadline (wrapper.sh is its src and runs its inner, a plain build); walk_test, a harness given a
+# deadline; and, unwrapped, plain_test, a go_test, and e2e_test, a step_test tagged browser and
+# x86_64. Each inner is tagged ci-inner and manual.
+root="$work/root-wrap"
+mkdir -p "$root/.github/workflows" "$root/pkg"
+touch "$root/pkg/walk.test.sh" "$root/pkg/e2e.test.sh"
+cp "$work/root-bep/.github/workflows/ci.yaml" "$root/.github/workflows/ci.yaml"
+# rule <label> <rule class> <tags> <srcs> <data> <race> <gotags> [<arg>...]: one rule as bazel
+# query --output=streamed_jsonproto prints it; each list is comma-separated, - for none (and, for
+# race, an attribute the rule does not have).
+rule() {
+  python3 - "$@" <<'PY'
+import json
+import sys
+
+label, kind, tags, srcs, data, race, gotags, *args = sys.argv[1:]
+listed = lambda text: [] if text == "-" else text.split(",")
+attributes = [{"name": name, "stringListValue": value} for name, value in
+              (("tags", listed(tags)), ("srcs", listed(srcs)), ("data", listed(data)), ("gotags", listed(gotags)),
+               ("args", args))]
+if race != "-":
+    attributes.append({"name": "race", "stringValue": race})
+print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
+PY
+}
+{
+  rule //pkg:plain_test go_test - //pkg:plain_test.go //pkg:all_files auto -
+  rule //pkg:race_test sh_test x86_64,deadline:900 //bazel/sh:deadline.sh //pkg:race_test_inner,//:bazel_pins - - \
+    900 '$(rootpath :race_test_inner)' -test.timeout=840s
+  rule //pkg:race_test_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files on -
+  rule //pkg:smoke_test sh_test deadline:300 //bazel/sh:deadline.sh \
+    //bazel/go:wrapper.sh,//pkg:smoke_test_inner,//tools/bazelci/cmd/tagged-tests:tagged-tests - - \
+    300 '$(rootpath //bazel/go:wrapper.sh)' --tagged '$(rootpath //tools/bazelci/cmd/tagged-tests)' smoke pkg \
+    '$(rootpath :smoke_test_inner)' -test.timeout=240s
+  rule //pkg:smoke_test_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files auto smoke
+  rule //pkg:scenario_test sh_test x86_64,deadline:1800 //bazel/sh:deadline.sh \
+    //packages/envoy/scripts:dispatch-build-test.sh,//bazel/go:wrapper.sh,//pkg:scenario_inner - - \
+    1800 '$(rootpath //packages/envoy/scripts:dispatch-build-test.sh)' --build DISPATCH_PREVIOUS_BUILD=previous \
+    --wrapper '$(rootpath //bazel/go:wrapper.sh)' --check '$(rootpath //packages/envoy/scripts:require-one-go-test-pass.sh)' \
+    --test TestOne '$(rootpath :scenario_inner)' -test.v=test2json -test.timeout=1740s
+  rule //pkg:scenario_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files auto twobuild
+  rule //pkg:checked_test sh_test x86_64 //bazel/go:wrapper.sh //pkg:checked_test_inner,//pkg:check.sh - - \
+    --check '$(rootpath :check.sh)' '$(rootpath :checked_test_inner)'
+  rule //pkg:checked_test_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files off -
+  rule //pkg:walk_test sh_test deadline:600 //bazel/sh:deadline.sh //bazel/sh:harness.sh,//pkg:walk.test.sh - - \
+    600 '$(rootpath //bazel/sh:harness.sh)' pkg/walk.test.sh
+  rule //pkg:e2e_test sh_test browser,x86_64,no-sandbox //bazel/sh:checkout.sh //pkg:e2e.test.sh - - \
+    --in pkg -- bash e2e.test.sh
+} > "$work/wrap.jsonl"
+
+echo "case: the head's graph puts each test in its class's unit and holds what each wrapper runs"
+status=0
+list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub-wrap.log" STUB_QUERY="$work/wrap.jsonl" \
+  python3 "$tool" --from-graph --root "$root" 2> "$work/err") || status=$?
+check "exits 0" "$(is "$status" 0)"
+check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "one query, of every test" "$(is "$(cat "$work/stub-wrap.log")" 'tests("//...")')"
+check "a go_test with no class tag is arm64's, its package under no tag and no race" \
+  "$(has "$list" "go${tab}pkg tags=- race=off${tab}test-arm64/arm64${tab}//pkg:plain_test")"
+check "a Go test given a deadline is its inner, a race build, under its own label and class" \
+  "$(has "$list" "go${tab}pkg tags=- race=on${tab}test-x86_64/x86_64${tab}//pkg:race_test")"
+check "a tagged Go wrapper given a deadline is its inner, under the inner's tag" \
+  "$(has "$list" "go${tab}pkg tags=smoke race=off${tab}test-arm64/arm64${tab}//pkg:smoke_test")"
+check "a two-build scenario is its inner, under the inner's tag" \
+  "$(has "$list" "go${tab}pkg tags=twobuild race=off${tab}test-x86_64/x86_64${tab}//pkg:scenario_test")"
+check "a checked Go wrapper with no deadline is its inner" \
+  "$(has "$list" "go${tab}pkg tags=- race=off${tab}test-x86_64/x86_64${tab}//pkg:checked_test")"
+check "a harness given a deadline holds its harness" \
+  "$(has "$list" "harness${tab}pkg/walk.test.sh${tab}test-arm64/arm64${tab}//pkg:walk_test")"
+check "a test tagged browser and x86_64 is browser's" \
+  "$(has "$list" "harness${tab}pkg/e2e.test.sh${tab}test-browser/browser${tab}//pkg:e2e_test")"
+check "no runner is held as a harness" "$(lacks "$list" "deadline.sh\|wrapper.sh\|dispatch-build-test.sh")"
+check "no inner test is a target of its own, and every test is in a unit" \
+  "$(lacks "$list" "_inner\|^target${tab}\|${tab}no-unit${tab}")"
+check "seven tests in all" "$(is "$(count "$list" "^\(go\|harness\)${tab}")" 7)"
+
+echo "case: a leg's BEP names a Go wrapper's public test, and its inner's package is listed under it"
+# The BEP names the public test alone, an sh_test: Bazel posts no event of an inner, which no
+# pattern names and which is manual.
+mkdir -p "$work/bep-wrap/bazel-bep-test-x86_64-1/ordinary"
+for label in //pkg:race_test //pkg:checked_test; do
+  printf '{"id":{"testResult":{"label":"%s","run":1,"shard":1,"attempt":1}},"testResult":{"status":"PASSED"}}\n' "$label"
+done > "$work/bep-wrap/bazel-bep-test-x86_64-1/ordinary/bep.json"
+status=0
+list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub-wrap-bep.log" STUB_QUERY="$work/wrap.jsonl" \
+  python3 "$tool" --from-bep "$work/bep-wrap" --root "$root" 2> "$work/err") || status=$?
+check "exits 0" "$(is "$status" 0)"
+check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "one query, of the public tests the leg ran and the inner tests in their data" \
+  "$(is "$(grep -c 'set(//pkg:checked_test //pkg:race_test) in $ran + attr(tags, "\\bci-inner\\b", labels(data, $ran))' "$work/stub-wrap-bep.log")" 1)"
+check "a Go test given a deadline is its inner, a race build, under the public label" \
+  "$(has "$list" "go${tab}pkg tags=- race=on${tab}test-x86_64/x86_64${tab}//pkg:race_test (leg 1)")"
+check "a checked Go wrapper is its inner, a plain build" \
+  "$(has "$list" "go${tab}pkg tags=- race=off${tab}test-x86_64/x86_64${tab}//pkg:checked_test (leg 1)")"
+check "no inner test is listed of its own" "$(lacks "$list" "_inner")"
 
 # --------------------------------------------------------------------------------- --compare
 
@@ -405,7 +550,7 @@ printf 'import unittest\n\n\nclass C(unittest.TestCase):\n    def test_kept(self
 printf '[[lean_exe]]\nname = "model"\nroot = "Main"\n' > "$root/lean/lakefile.toml"
 
 cat > "$work/head.list" <<LIST
-job${tab}lint${tab}lint${tab}always_run, which runs in every merge group
+job${tab}lint${tab}lint${tab}its own steps; it runs in every merge group
 go${tab}packages/p tags=- race=off${tab}gojob/legs${tab}//packages/p:p_test
 go-run${tab}packages/q${tab}gojob/forced${tab}//scripts:forced_test
 bun${tab}scripts/held.test.ts${tab}test/test${tab}//scripts:bun_test
@@ -429,7 +574,7 @@ echo "case: --compare passes when every test of the run is held"
 status=0
 out=$(python3 "$tool" --compare "$work/run.list" "$work/head.list" --root "$root") || status=$?
 check "exits 0" "$(is "$status" 0)"
-check "a step is held by its job" "$(has "$out" "held${tab}step${tab}Check things${tab}lint${tab}job lint (always_run, which runs in every merge group)")"
+check "a step is held by its job" "$(has "$out" "held${tab}step${tab}Check things${tab}lint${tab}job lint (its own steps; it runs in every merge group)")"
 check "a Go package by a go_test of a unit under the same tags and race" \
   "$(has "$out" "held${tab}go${tab}packages/p tags=- race=off${tab}gojob${tab}gojob/legs //packages/p:p_test")"
 check "a Go package no go_test runs so by a harness that tests it with its own flags" \
@@ -493,60 +638,13 @@ python3 "$tool" --compare "$work/bad.list" "$work/head.list" --root "$root" > /d
 check "exits 2" "$(is "$status" 2)"
 check "names the line" "$(contains "$(cat "$work/err")" "bad.list:1: a list line is four tab-separated fields, this one has 2")"
 
-echo "case: native-output jobs need no unit, while graph-backed jobs still do"
+echo "case: each job a merge group runs that runs no unit holds the tests its own steps run"
 root="$work/root-native"
 cp -R "$script_dir/testdata/coverage-list-native" "$root"
 mkdir -p "$root/.github/scripts" "$root/scripts" "$work/native-bin"
 cp "$script_dir/../.github/scripts/"{go_legs,go_build_tags}.py "$root/.github/scripts/"
-touch "$root/scripts/own.test.sh" "$root/scripts/modelled.test.sh" "$root/scripts/full.test.sh"
-
-echo "case: native declarations retain manifest identities with a projected matrix and dynamic leg count"
-status=0
-declarations=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$tool" "$root" <<'PY'
-import importlib.util
-import json
-from pathlib import Path
-import sys
-import yaml
-
-spec = importlib.util.spec_from_file_location("coverage_list", sys.argv[1])
-coverage = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(coverage)
-checkout = coverage.Checkout(Path(sys.argv[2]))
-document = yaml.safe_load((checkout.root / ".github/workflows/ci.yaml").read_text())
-# The real envoy-go-race-docs command has this combination: projected matrix.leg with
-# strategy.job-total passed to go_legs.py before the race_memory.py/go test pipeline.
-document["jobs"]["race"]["strategy"]["matrix"]["leg"] = document["jobs"]["projected"]["strategy"]["matrix"]["leg"]
-steps = [step for _, step in coverage.job_steps(
-    checkout, document, "race", ".github/workflows/ci.yaml", set(), native_only=True)]
-
-def unexpected_inventory(*args):
-    raise AssertionError("declaration inventory must not execute a projected leg")
-
-coverage.native_command = unexpected_inventory
-rows = set()
-for step in steps:
-    rows |= coverage.native_step_tests(checkout, step, list_live=False)
-assert rows == {("go-lister", ("mod", "race", ()))}, rows
-step = steps[0]
-for flag in ("--skip", "-skip"):
-    skipped = dict(step, run=step["run"] + f" {flag} '^TestOne$'")
-    assert coverage.native_step_tests(checkout, skipped, list_live=False) == {
-        ("go-lister", ("mod", "race", ("^TestOne$",)))}
-unresolved = dict(step, run=step["run"].replace("mod race", "mod ${{ inputs.job }}"))
-try:
-    coverage.native_step_tests(checkout, unresolved, list_live=False)
-except coverage.Failed:
-    pass
-else:
-    raise AssertionError("an unresolved manifest identity must not declare native coverage")
-print(json.dumps(sorted(rows), separators=(",", ":")))
-PY
-) || status=$?
-check "the declaration path accepts the real dynamic-count shape without running Go" "$(is "$status" 0)"
-check "the declaration retains the manifest module/job identity" \
-  "$(is "$declarations" '[["go-lister",["mod","race",[]]]]')"
-touch "$root/scripts/helper.py"
+touch "$root/scripts/own.test.sh" "$root/scripts/modelled.test.sh" "$root/scripts/full.test.sh" \
+  "$root/scripts/pr-only.test.sh" "$root/scripts/helper.py"
 cat > "$work/native-bin/bazel" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -622,16 +720,16 @@ native_list() {
 }
 status=0
 list=$(native_list "$root/units.json" 2> "$work/err") || status=$?
-check "native callers without units exit 0" "$(is "$status" 0)"
-check "native listing says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "exits 0" "$(is "$status" 0)"
+check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
 check "both plain legs' packages are held" "$(is "$(count "$list" "^go${tab}mod/[ab] tags=- race=off${tab}plain${tab}")" 2)"
 check "the real lister's last leg includes a package absent from its assignment file" \
   "$(contains "$list" "^go${tab}mod/fresh tags=- race=off${tab}plain${tab}")"
 check "the split race pipeline preserves its build mode" \
   "$(contains "$list" "^go${tab}mod/docs tags=- race=on${tab}race${tab}")"
-check "a projected PR matrix inventories both full-manifest legs" \
+check "a projected matrix inventories both full-manifest legs" \
   "$(is "$(count "$list" "^go${tab}mod/[ab] tags=- race=off${tab}projected${tab}")" 2)"
-check "a projected PR matrix retains the package assigned dynamically to the last full leg" \
+check "a projected matrix retains the package assigned dynamically to the last full leg" \
   "$(contains "$list" "^go${tab}mod/fresh tags=- race=off${tab}projected${tab}")"
 check "a native Bun script expands to its files" "$(contains "$list" "^bun${tab}lib/kept.test.ts${tab}plain${tab}")"
 check "its native exclusion remains an exclusion" "$(lacks "$list" "^bun${tab}lib/skip.test.ts${tab}")"
@@ -641,16 +739,24 @@ check "a non-Playwright checkout step still holds the shell script its quoted co
   "$(has "$list" "harness${tab}scripts/own.test.sh${tab}no-unit${tab}//scripts:checkout_test")"
 check "it still holds another file its quoted command names" \
   "$(has "$list" "harness${tab}scripts/helper.py${tab}no-unit${tab}//scripts:checkout_test")"
-check "a cross-output replacement term leaves the browser caller native and PR-only" \
-  "$(contains "$list" "^job${tab}browser${tab}browser${tab}native fallback, pull-request-only;")"
-check "Playwright lists both actual projects" "$(is "$(count "$list" "^browser${tab}web/e2e/ask.e2e.ts project=.*${tab}browser${tab}")" 2)"
-check "modelled siblings are not counted as native execution" "$(lacks "$list" "^harness${tab}scripts/modelled.test.sh${tab}browser${tab}")"
-check "a full-lane-only native job is not counted for the PR caller" "$(lacks "$list" "^harness${tab}scripts/full.test.sh${tab}browser${tab}")"
+check "a job that runs no unit has a job line naming its own steps" \
+  "$(has "$list" "job${tab}browser${tab}browser${tab}its own steps; it runs in every merge group")"
+check "the job a local call runs is its caller's, and Playwright lists both actual projects" \
+  "$(is "$(count "$list" "^browser${tab}web/e2e/ask.e2e.ts project=.*${tab}browser${tab}")" 2)"
+check "a called job its inputs leave out holds nothing" "$(lacks "$list" "^harness${tab}scripts/full.test.sh${tab}")"
+check "a job a merge group does not run has no line, and its steps hold nothing" "$(lacks "$list" "pr-only")"
+check "a job of the units is held by its units" "$(has "$list" "job${tab}graph${tab}graph${tab}units graph")"
+check "its target holds its test in the unit" \
+  "$(has "$list" "harness${tab}scripts/modelled.test.sh${tab}graph/graph${tab}//scripts:modelled_test")"
+check "and its own steps hold nothing" "$(lacks "$list" "^harness${tab}scripts/modelled.test.sh${tab}graph${tab}")"
 printf '{}\n' > "$work/no-units.json"
 status=0
-native_list "$work/no-units.json" > /dev/null 2> "$work/err" || status=$?
-check "the graph-backed caller without a unit exits 1" "$(is "$status" 1)"
-check "it names the graph-backed output and job" "$(contains "$(cat "$work/err")" "graph: graph-backed output graph has no Bazel unit")"
+list=$(native_list "$work/no-units.json" 2> "$work/err") || status=$?
+check "with no units the listing still exits 0" "$(is "$status" 0)"
+check "a job then holds its test by its own step" \
+  "$(has "$list" "harness${tab}scripts/modelled.test.sh${tab}graph${tab}its step \"scripts/modelled.test.sh\" of .github/workflows/ci.yaml")"
+check "and the target is in no unit" \
+  "$(has "$list" "target${tab}//scripts:modelled_test${tab}no-unit${tab}a test target in no job's unit")"
 
 echo "case: a failed native framework inventory cannot produce coverage"
 for framework in go bun; do
@@ -673,14 +779,12 @@ cat > "$root/packages/dispatch/package.json" <<'JSON'
 JSON
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: Graph-backed browser inventory fixture
-env:
-  CI_OK_EXEMPT: '[]'
+on:
+  merge_group:
+  pull_request:
 jobs:
-  changes:
-    outputs:
-      dispatch_browser_pr: ${{ steps.select.outputs.dispatch_browser_pr }}
   dispatch-browser-pr:
-    if: needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.dispatch_browser_pr == 'true'
+    if: ${{ github.event_name != 'workflow_dispatch' }}
     steps:
       - name: Browser-test ask cards
         working-directory: packages/dispatch
@@ -705,7 +809,7 @@ status=0
 list=$(native_list "$root/units.json" 2> "$work/err") || status=$?
 check "the graph-backed browser listing exits 0" "$(is "$status" 0)"
 check "the graph-backed browser listing says nothing on stderr" "$(is "$(cat "$work/err")" "")"
-check "the browser caller is held by its ask-card unit, not a native fallback" \
+check "the browser job is held by its ask-card unit, not by its own steps" \
   "$(has "$list" "job${tab}dispatch-browser-pr${tab}dispatch-browser-pr${tab}units ask-card")"
 for spec in rewrite define menu quote; do
   for project in chromium iphone; do

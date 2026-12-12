@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 go_library(
     name = "bus",
@@ -276,7 +276,9 @@ go_test(
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
     ],
+    deadline = 1800,  # keep
     embed = [":bus"],
+    race = "on",  # keep
     # Under --config=natslive its live tests start NATS containers through testcontainers.
     tags = [
         "no-sandbox",
@@ -323,6 +325,20 @@ go_test(
     ],
 )
 
+# The tests of bus_test's //go:build natslive files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "bus_natslive_test",
+    of = "bus_test",
+    deadline = 600,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # The one test the race build cannot run (//go:build !race), for envoy-go's race-impossible unit.
 # keep
 go_test_part(
@@ -332,6 +348,7 @@ go_test_part(
         "-test.run",
         anchored(["TestHoldsSeedAllocatesAtMostOneCopyPerDecoding"]),
     ],
+    deadline = 480,
 )
 
 # The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.

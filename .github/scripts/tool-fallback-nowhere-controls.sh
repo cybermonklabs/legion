@@ -4,7 +4,7 @@
 # `timeout-minutes`, which leaves the same outcome behind.
 #
 # Who runs it: the step "Check all nine installs with nowhere to go failed, and failed in their
-# own time" of .github/workflows/ci-job-tool-fallback.yaml's tool-fallback job;
+# own time" of .github/workflows/tool-fallback.yaml's tool-fallback job;
 # .github/ci-notes/ci-job-tool-fallback.md#why-the-control-step-reads-the-clock-as-well says
 # why the clock is read here at all. It takes no argument and reads the eighteen variables the
 # step's `env:` map sets: CRANE, CHANGIE, GOTESTSUM, JJ, BUN, ELAN, UV, PULUMI_DOCKER and
@@ -14,7 +14,7 @@
 # both in the checkout when the step runs.
 #
 # Run from the repository root: .github/scripts/tool-fallback-nowhere-controls.sh
-# CI runs it in ci-job-tool-fallback.yaml's tool-fallback job, at the step "Check all nine
+# CI runs it in tool-fallback.yaml's tool-fallback job, at the step "Check all nine
 # installs with nowhere to go failed, and failed in their own time".
 set -euo pipefail
 

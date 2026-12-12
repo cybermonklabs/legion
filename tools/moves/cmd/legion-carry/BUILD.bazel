@@ -38,7 +38,7 @@ go_test(
     ],
     # TestASignalEndsTheCommandThroughItsDeferredCalls builds this command with the host go in the
     # test's directory (its sources, and the workspace and module files that go reads), with
-    # GOPROXY=off, so from the module cache (GOMODCACHE) that text-checks' download step fills, and
+    # GOPROXY=off, so from the module cache (GOMODCACHE) that the leg's `go mod download` fills, and
     # TestSpecifiersPrintsTheFixturesResolutions copies the specifier pass's fixture from
     # ../../internal/transform/testdata/specifiers.
     data = [
@@ -46,6 +46,7 @@ go_test(
         "//:go_work",  # keep
         "//tools/moves/internal/transform:files_testdata_specifiers_all",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":legion-carry_lib"],
     # why: legion-carry_test's TestASignalEndsTheCommandThroughItsDeferredCalls runs that go build
     # in its runfiles directory, whose files are links, and cmd/go embeds a linked file (tsbridge's

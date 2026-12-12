@@ -5,8 +5,10 @@
 // incident takes in a private alert channel: a bot's message, no mention of the app, which Envoy
 // publishes on `notifications.slack.<team>.<channel>.message`. Every id in it is invented.
 //
-// The rows run only with LEGION_E2E_ENVOY_STACK=1, which the envoy-session-stall job sets
-// (`.github/workflows/ci-job-envoy-session-stall.yaml`): they build the stack with Go.
+// The rows run only with LEGION_E2E_ENVOY_STACK=1, which the env of the Bazel target
+// //packages/pi-envoy:bun_test_role_topics sets, in the test-arm64 leg: they start the natsd and
+// listener that leg's prepare step builds once (LEGION_ENVOY_STACK_BIN), or build them with Go
+// where that variable is unset.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHmac, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";

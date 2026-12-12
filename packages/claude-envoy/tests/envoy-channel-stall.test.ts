@@ -1,8 +1,9 @@
 // Run this file from packages/claude-envoy with `LEGION_E2E_ENVOY_STACK=1 bun run test:stall`.
-// That script is the command this package's target bun_test_stall runs in the envoy-session-stall
-// job, with LEGION_E2E_ENVOY_STACK set: its `--timeout` is the one guard of the file's hooks and
-// rows, and it loads the row-deadline preload (`@legion/test-fixtures/row-deadline`) their waits
-// end by.
+// That script is the command this package's target bun_test_stall runs in the test-arm64 leg,
+// with LEGION_E2E_ENVOY_STACK set by the target and LEGION_ENVOY_STACK_BIN by the leg's prepare
+// step, which builds natsd and the listener once: its `--timeout` is the one guard of the file's
+// hooks and rows, and it loads the row-deadline preload (`@legion/test-fixtures/row-deadline`)
+// their waits end by.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { mkdir, rm, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"

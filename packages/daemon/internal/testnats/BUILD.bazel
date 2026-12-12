@@ -29,7 +29,12 @@ go_test(
         "loopback_test.go",
         "nats_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":testnats"],
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     # Its tests start NATS containers through the runner's Docker.
     tags = [
         "no-sandbox",
@@ -44,17 +49,5 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
-    ],
-)
-
-# The NATS image pin the jobs' pull-test-images steps read (its consts input), for their step
-# targets (//.github/ci/jobs).
-# keep
-exports_files(
-    [
-        "nats.go",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
     ],
 )

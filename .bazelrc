@@ -1,13 +1,17 @@
 # Bazel's options for this repository. Every test target holds this file and .bazelversion in its
 # data (//:bazel_pins), so a change here reaches every test.
 #
-# `bazel test <target>` runs a test as a developer runs it. A CI job adds --config=ci, and a job
-# whose tests need a Go build tag or the race detector adds that configuration too, in the flags of
-# its .github/actions/bazel-test step: a tag is a configuration of the same go_test target, never a
-# second target.
+# `bazel test <target>` runs a test as a developer runs it, and `bazel test --config=ci <target>`
+# as CI runs it. What a test needs beyond that is an attribute of its target: race = "on" for the
+# race detector, a Go build tag's build (gotags, or go_tagged_test's tagged tests), the deadline
+# of its whole run (deadline) and each variable it reads from the run (env_inherit). So a race or
+# a tagged build CI runs is a target of its own.
 
 # No bazel-* symlinks in the workspace: the tree holds the sources only.
 build --symlink_prefix=/
+
+# The Bazel server's heap is capped at 1 GiB, the startup option the race units ran with.
+startup --host_jvm_args=-Xmx1g
 
 # The two workspaces tools/bazelci/cmd/bazel-capture copies and runs Bazel in to write the fixtures
 # of tools/bazelci/testdata, each with a MODULE.bazel of its own. --deleted_packages makes their
@@ -55,6 +59,11 @@ test:ci --experimental_ui_max_stdouterr_bytes=-1
 # that count skips (database-skips.sh --report) and store-form passes (backend-count.sh) read the
 # events go tool test2json makes of that test.log.
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
+# Each target's deadline bounds its whole run (bazel/sh/deadline.sh), and Bazel's timeout is the
+# smallest category that covers it. The longest, 4200 s (the race build of the Dispatch API's
+# tests), is past eternal's 3600 s, so eternal's ceiling is 4200 s; every other eternal target
+# gives a deadline of at most 3600 s, so none gains time.
+test:ci --test_timeout=60,300,900,4200
 # The environment the tests read to decide whether a missing tool fails or skips the test, and
 # the databases and NATS servers a job starts for its tests. A bare --test_env passes a variable
 # only where the job sets it.
@@ -83,13 +92,14 @@ test:ci --test_env=GOPROXY
 # a job whose tests type-check sources exports GOROOT=$(go env GOROOT).
 test:ci --test_env=GOROOT
 
-# The race detector: the go_test targets of the -race jobs.
+# The race detector for a whole run. A race target sets race = "on" itself.
 build:race --@rules_go//go/config:race
 
 # One configuration for each Go build tag a unit's bazel test step runs tests under; each builds
-# the files of that tag into the same go_test targets. A go vet target passes its tags in its own
-# args (modellive, moto), and forced-order.sh its own -tags odatrace to the host go, so neither
-# has a configuration here.
+# the files of that tag into the go_test targets of the run. A target of a tag's tests sets the
+# tag itself (gotags, go_tagged_test). A go vet target passes its tags in its own args (modellive,
+# moto), and forced-order.sh its own -tags odatrace to the host go, so neither has a configuration
+# here.
 build:basebuild --@rules_go//go/config:tags=basebuild
 build:e2e --@rules_go//go/config:tags=e2e
 build:memory --@rules_go//go/config:tags=memory
