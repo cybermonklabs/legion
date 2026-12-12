@@ -333,7 +333,8 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	if err != nil {
 		return nil, err
 	}
-	// A write may keep a `minutes` count outside the bound that held holds, never set one.
+	// A write keeps a `minutes` value held holds; it sets or changes one only where this build
+	// creates the attribute, and then within the bound (refuseSetMinutes).
 	if err := refuseSetMinutes([]*Node{doc}, func() *Node { return held }); err != nil {
 		return nil, err
 	}

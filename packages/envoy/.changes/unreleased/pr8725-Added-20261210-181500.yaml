@@ -8,8 +8,15 @@ body: |-
   `check.branches`. An omitted size stays absent.
   A plan an earlier build of 16 stored with a size written as its total minutes and `m`
   (`size="90m"`), any whole count from 0, still reads with that count until the raise that
-  creates `size` converts it: until then no write sets or changes a size, one that removes a
-  size is taken, and one that leaves a size unchanged writes it back as stored.
+  creates `size` converts it: until then no API or markdown write sets or changes a size,
+  one that removes a size is taken, and every size a document holds is written back as
+  stored. The document's room takes a browser's Yjs update unchecked, though, so a page
+  built at `6cece6d2` can set or change a size until it reloads, and that size is stored the
+  same way.
+  This build serves only once every Legion daemon that reads plans from it runs a release
+  that holds the daemon pull request's numeric attribute decode (cybermonklabs/legion#9125):
+  it gives a stored `size="90m"` as the JSON number 90, whose plan read an older daemon
+  fails.
   During the roll from 15 to 16, every document editor is read-only on every process
   until every process runs 16; a later roll between builds of 16 adds no such freeze.
   After a rollback to 15, a page loaded at 16 stays read-only until it is reloaded, and a

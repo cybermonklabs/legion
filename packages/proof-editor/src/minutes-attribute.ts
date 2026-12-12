@@ -53,6 +53,6 @@ export function minutesText(typeName: string, name: string, value: unknown): str
  * writes the plain count (`minutesText`), never that form.
  */
 export function parseMinutesAttribute(typeName: string, name: string, raw: string): number {
-  const digits = /^[0-9]+m?$/.test(raw) ? raw.replace(/m$/, "") : "";
-  return heldMinutesValue(typeName, name, digits === "" ? Number.NaN : Number(digits));
+  const match = /^([0-9]+)m?$/.exec(raw);
+  return heldMinutesValue(typeName, name, match === null ? Number.NaN : Number(match[1]));
 }

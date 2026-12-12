@@ -270,9 +270,7 @@ func v16StoresSizes(r *ownerStepsRig, conn *pgx.Conn, issue string) []sizeStored
 		document := &documents[index]
 		document.id = r.document(document.name, sizeMarkdown(document.tasks...))
 		for version := 2; version <= document.versions; version++ {
-			var live struct {
-				Token string `json:"token"`
-			}
+			var live sizeText
 			if err := r.personRead("/api/v1/artifacts/"+document.id+"/text", &live); err != nil {
 				t.Fatalf("the version-16 build's text read of %s: %v", document.name, err)
 			}
@@ -399,17 +397,16 @@ func ordinaryKeepsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, st
 		requireRefusedUnchanged(r, conn, write.what, sizeStaged, plan.id, held, status, body)
 	}
 
+	current := held
 	for _, spelling := range []string{a.size, sizeCount(a.size)} {
-		current := readSizeDocument(r, conn, plan.id, plan.versions)
 		written := withSize(a, spelling)
 		written.body = fmt.Sprintf("Make the change, written with the size spelled %s.", spelling)
 		what := fmt.Sprintf("the whole-document upload repeating task a's size as %q, which keeps size=%q", spelling, a.size)
 		status, body := sizeReplace(r, issue, plan.name, current.Live.Token, sizeMarkdown(written, b))
 		plan.versions = sizeWritten(r, what, http.StatusCreated, status, body)
 		a.body = written.body
-		requireWrittenSizes(r, conn, what, plan.id, plan.versions, a, b)
+		current = requireWrittenSizes(r, conn, what, plan.id, plan.versions, a, b)
 	}
-	current := readSizeDocument(r, conn, plan.id, plan.versions)
 	status, body := sizeReplace(r, issue, plan.name, current.Live.Token, sizeMarkdown(a, withSize(b, a.size)))
 	requireRefusedUnchanged(r, conn, fmt.Sprintf("the whole-document upload giving task b, which holds no size, size=%q", a.size), sizeStaged, plan.id, current, status, body)
 

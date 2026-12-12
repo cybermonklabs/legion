@@ -38,6 +38,7 @@ The package test harness's own NATS pool requires both `LEGION_TEST_NATS_URL` an
 
 The daemon's plan read (`dispatch.HTTPClient.PlanDocument`, which decodes Dispatch's answer as `versionBlockAnswer`) decodes a size only where the daemon package holds the decoder of a numeric attribute value, which the daemon's own pull request adds to `main`.
 A daemon package without it fails the driver at its first daemon read of a size, the read of the stored `size="90m"`, and fails `register_plan` of a plan holding a size.
+So build the driver from a tree whose daemon holds that decoder (cybermonklabs/legion#9125): `main` once that pull request merges, or before then a merge of this head with it, as the Job's proof merge is.
 
 ## Candidate build
 
@@ -53,6 +54,7 @@ git cat-file -e 6cece6d2631cdcae657df24b08c873a9acc6e08d^{commit} 2>/dev/null ||
   git fetch --depth 1 origin 6cece6d2631cdcae657df24b08c873a9acc6e08d
 git worktree add --detach "$scratch/v16" 6cece6d2631cdcae657df24b08c873a9acc6e08d
 go -C "$scratch/v16/packages/envoy" build -o "$scratch/v16-dispatch" ./cmd/dispatch
+git worktree remove --force "$scratch/v16"
 manifest="$PWD/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json"
 jq '.version = (.types[] | select(.name == "plan_task") | .attributes.size.creatable_since)' "$manifest" > "$scratch/blocks.json"
 jq -n --arg source "$manifest" --arg replacement "$scratch/blocks.json" \
@@ -140,10 +142,10 @@ Each names the first assertion that must fail.
 - Accept the unit form in a write: in `packages/envoy/internal/dispatch/pmdoc/refusals.go`, `typedDirectiveRefusal`, make the reader a write uses where this build creates the attribute (`read = parseTypedAttributeValue`) take `1h30m` and `90m` as 90.
   The candidate's refusal of the replacement upload holding `1h30m` must fail, and that of `90m` after it.
 
-- Read every unit spelling, as `6cece6d2631c`'s reader does: let `storedMinutes` in `packages/envoy/internal/dispatch/pmdoc/schema.go` read the grammar `^(?:([0-9]+)h)?(?:([0-9]+)m)?$` that `6cece6d2631c`'s `parseMinutesAttributeValue` reads.
+- Read every unit spelling, as `6cece6d2631c`'s reader does: let `parseStoredTypedAttributeValue` in `packages/envoy/internal/dispatch/pmdoc/schema.go`, before it trims a `minutes` value's one `m`, read the grammar `^(?:([0-9]+)h)?(?:([0-9]+)m)?$` that `6cece6d2631c`'s `parseMinutesAttributeValue` reads.
   The ordinary build's refused parse of a document holding `size="1h30m"` must fail, and that of `2h` after it.
 
-- Refuse the stored form on read: let `storedMinutes` read no value.
+- Refuse the stored form on read: let `parseStoredTypedAttributeValue` trim no `m`, so it reads a `minutes` value as `parseTypedAttributeValue` does.
   The read of `stored-plan.md`, which version 16 stored with `size="90m"`, must fail.
 
 - Return size in the API as a string: let `BlockAttributeValue.MarshalJSON` in `packages/envoy/internal/dispatch/model/model.go` write a `minutes` value as the JSON string it writes for every other kind.
