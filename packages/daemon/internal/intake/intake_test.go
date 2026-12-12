@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -2677,4 +2678,38 @@ func TestAMergeGroupEnvelopeIsNoFact(t *testing.T) {
 	if err != nil || fact.Fact != nil || len(fact.Unread) != 0 {
 		t.Fatalf("merge group became a daemon fact or unread state: %v, %v", fact, err)
 	}
+}
+
+func TestReviewIntakeSuite(t *testing.T) {
+	cmd := exec.Command("go", "test", "-race", "-timeout=90m", "-skip=^TestReviewIntakeSuite$", "-json", "./internal/intake")
+	cmd.Dir = "../.."
+	out, runErr := cmd.CombinedOutput()
+	dir := os.Getenv("LEGION_GO_JOB_ARTIFACTS")
+	if dir == "" {
+		t.Fatal("LEGION_GO_JOB_ARTIFACTS is not set")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "intake-suite.jsonl"), out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var runs int
+	var failed []string
+	for _, line := range bytes.Split(out, []byte{'\n'}) {
+		var event struct {
+			Action string
+			Test   string
+		}
+		if json.Unmarshal(line, &event) != nil {
+			continue
+		}
+		if event.Action == "run" {
+			runs++
+		}
+		if event.Action == "fail" && event.Test != "" {
+			failed = append(failed, event.Test)
+		}
+	}
+	if runErr != nil || runs == 0 {
+		t.Fatalf("intake suite: %d test starts; failures %v; error %v; complete output in intake-suite.jsonl", runs, failed, runErr)
+	}
+	t.Logf("intake suite: %d test starts, no failures", runs)
 }
