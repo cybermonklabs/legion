@@ -1,0 +1,504 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+const (
+	startHeadSHA = "1111111111111111111111111111111111111111"
+	candidate    = "2222222222222222222222222222222222222222"
+	mainHead     = "3333333333333333333333333333333333333333"
+)
+
+// result is one TestResult event of a fixture stream.
+type result struct {
+	label          string
+	shard, attempt int
+	seconds        float64
+	cached, remote bool
+	status         string
+}
+
+func (r result) line() string {
+	payload := map[string]any{
+		"status":              r.status,
+		"testAttemptDuration": fmt.Sprintf("%gs", r.seconds),
+		"cachedLocally":       r.cached,
+		"executionInfo":       map[string]any{"cachedRemotely": r.remote},
+	}
+	if r.status == "" {
+		payload["status"] = "PASSED"
+	}
+	shard := r.shard
+	if shard == 0 {
+		shard = 1
+	}
+	attempt := r.attempt
+	if attempt == 0 {
+		attempt = 1
+	}
+	event := map[string]any{
+		"id":         map[string]any{"testResult": map[string]any{"label": r.label, "run": 1, "shard": shard, "attempt": attempt, "configuration": map[string]any{"id": "k8-fastbuild"}}},
+		"testResult": payload,
+	}
+	data, _ := json.Marshal(event)
+	return string(data)
+}
+
+type fixture struct {
+	t         *testing.T
+	artifacts string
+	plan      string
+	files     map[string]string
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	dir := t.TempDir()
+	f := &fixture{t: t, artifacts: filepath.Join(dir, "runs"), plan: filepath.Join(dir, "plan", "configured-plan.json"), files: map[string]string{}}
+	// The start head's plan: lint's go-notices, daemon-go's legs 1 and 2 (leg 1 held by the
+	// policy), the always-run test job, the step-models-chain job its caller holds off pull
+	// requests, and envoy-go's alone unit, whose own job refuses pull requests.
+	f.writePlan([]planFixture{
+		{"lint", "go-notices", 1, ".github/workflows/ci-job-lint.yaml", "lint", nil, []string{"//:lint_check"}},
+		{"daemon-go", "legs", 1, ".github/workflows/ci-job-daemon-go.yaml", "daemon-go-legs", map[string]any{"leg": 1}, []string{"//d:one_test", "//d:shared_test"}},
+		{"daemon-go", "legs", 2, ".github/workflows/ci-job-daemon-go.yaml", "daemon-go-legs", map[string]any{"leg": 2}, []string{"//d:two_test", "//d:shared_test"}},
+		{"test", "test", 1, ".github/workflows/ci-job-test.yaml", "test", nil, []string{"//t:fast_test", "//t:sampled_test"}},
+		{"step-models-chain", "step-models-chain", 1, ".github/workflows/ci-job-plugin-pack.yaml", "plugin-pack", nil, []string{"//s:chain_test"}},
+		{"envoy-go", "alone", 1, ".github/workflows/ci-job-envoy-go.yaml", "envoy-go-alone", nil, []string{"//e:alone_test"}},
+		{"dispatch-two-builds", "basebuild", 1, ".github/workflows/ci-job-dispatch-two-builds.yaml", "dispatch-two-builds", nil, []string{"//p:old_test"}},
+	})
+	f.files[heldBackPath] = `{"daemon-go": {"daemon-go-legs": [1, 3]}, "lint": {"lint": null}}`
+	f.files[workflowPath] = `
+jobs:
+  lint:
+    if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    uses: ./.github/workflows/ci-job-lint.yaml
+  daemon-go:
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.daemon_go_tests == 'true') }}
+    uses: ./.github/workflows/ci-job-daemon-go.yaml
+  test:
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/ci-job-test.yaml
+  step-models-chain:
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft }}
+    uses: ./.github/workflows/ci-job-plugin-pack.yaml
+  envoy-go:
+    if: needs.changes.outputs.envoy_go == 'true'
+    uses: ./.github/workflows/ci-job-envoy-go.yaml
+  dispatch-two-builds:
+    if: github.event_name != 'pull_request' && needs.changes.outputs.dispatch_two_builds == 'true'
+    uses: ./.github/workflows/ci-job-dispatch-two-builds.yaml
+`
+	f.files[".github/workflows/ci-job-lint.yaml"] = "jobs:\n  lint:\n    if: github.event_name != 'pull_request'\n"
+	f.files[".github/workflows/ci-job-daemon-go.yaml"] = "jobs:\n  daemon-go-legs:\n    runs-on: ubuntu-24.04\n"
+	f.files[".github/workflows/ci-job-test.yaml"] = "jobs:\n  test:\n    runs-on: ubuntu-24.04-arm\n"
+	f.files[".github/workflows/ci-job-plugin-pack.yaml"] = "jobs:\n  plugin-pack:\n    runs-on: ubuntu-24.04\n"
+	f.files[".github/workflows/ci-job-envoy-go.yaml"] = "jobs:\n  envoy-go-alone:\n    if: (github.event_name == 'merge_group' || github.event_name == 'schedule')\n"
+	f.files[".github/workflows/ci-job-dispatch-two-builds.yaml"] = "jobs:\n  dispatch-two-builds:\n    runs-on: ubuntu-24.04\n"
+	return f
+}
+
+type planFixture struct {
+	caller, unit  string
+	leg           int
+	workflow, job string
+	matrix        map[string]any
+	labels        []string
+}
+
+func (f *fixture) writePlan(entries []planFixture) {
+	f.t.Helper()
+	dir := filepath.Dir(f.plan)
+	if err := os.MkdirAll(filepath.Join(dir, "configured-plan-labels"), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	plan := map[string]any{"head": startHeadSHA}
+	var list []any
+	for i, e := range entries {
+		file := fmt.Sprintf("configured-plan-labels/%d.txt", i)
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(strings.Join(e.labels, "\n")+"\n"), 0o644); err != nil {
+			f.t.Fatal(err)
+		}
+		matrix := e.matrix
+		if matrix == nil {
+			matrix = map[string]any{}
+		}
+		list = append(list, map[string]any{
+			"caller": e.caller, "unit": e.unit, "leg": e.leg, "workflow": e.workflow, "job": e.job,
+			"matrix": matrix, "selected": true, "groups": []any{map[string]any{"labels_file": file}},
+		})
+	}
+	plan["entries"] = list
+	f.writeJSON(f.plan, plan)
+}
+
+func (f *fixture) writeJSON(path string, value any) {
+	f.t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.write(path, string(data))
+}
+
+func (f *fixture) write(path, text string) {
+	f.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// run writes a run's run.json and one stream per artifact.
+func (f *fixture) run(id int64, event, head string, streams map[string][]result) {
+	f.t.Helper()
+	dir := filepath.Join(f.artifacts, fmt.Sprint(id))
+	f.writeJSON(filepath.Join(dir, "run.json"), map[string]any{"id": id, "event": event, "head_sha": head, "path": workflowPath})
+	for artifact, results := range streams {
+		var lines []string
+		for _, r := range results {
+			lines = append(lines, r.line())
+		}
+		f.write(filepath.Join(dir, artifact, "ordinary", "bep.json"), strings.Join(lines, "\n")+"\n")
+	}
+}
+
+// jobs writes a run's jobs.json as two pages of the jobs API.
+func (f *fixture) jobs(id int64, legs map[string][2]int) {
+	f.t.Helper()
+	var jobs []any
+	for name, times := range legs {
+		start := "2026-12-10T10:00:00Z"
+		end := fmt.Sprintf("2026-12-10T10:%02d:00Z", times[0])
+		test := fmt.Sprintf("2026-12-10T10:%02d:00Z", times[1])
+		jobs = append(jobs, map[string]any{
+			"name": name, "conclusion": "success", "started_at": start, "completed_at": end,
+			"steps": []any{
+				map[string]any{"name": "Set up job", "started_at": start, "completed_at": start},
+				map[string]any{"name": ordinaryStep, "started_at": start, "completed_at": test},
+			},
+		})
+	}
+	half := len(jobs) / 2
+	first, _ := json.Marshal(map[string]any{"total_count": len(jobs), "jobs": jobs[:half]})
+	second, _ := json.Marshal(map[string]any{"total_count": len(jobs), "jobs": jobs[half:]})
+	f.write(filepath.Join(f.artifacts, fmt.Sprint(id), "jobs.json"), string(first)+"\n"+string(second)+"\n")
+}
+
+func (f *fixture) deps() deps {
+	return deps{
+		resolve: func(rev string) (string, error) {
+			if rev != "start" {
+				return "", fmt.Errorf("unknown revision %s", rev)
+			}
+			return startHeadSHA, nil
+		},
+		show: func(sha, path string) ([]byte, error) {
+			if sha != startHeadSHA {
+				return nil, fmt.Errorf("show of %s", sha)
+			}
+			text, ok := f.files[path]
+			if !ok {
+				return nil, fmt.Errorf("%s: no such file at %s", path, sha)
+			}
+			return []byte(text), nil
+		},
+		plan: func(string) (string, func(), error) { return f.plan, func() {}, nil },
+	}
+}
+
+// table runs `test-times table` with the arguments, and returns the table it wrote, its status and
+// what it printed on stderr.
+func (f *fixture) table(args ...string) (*table, int, string) {
+	f.t.Helper()
+	out := filepath.Join(filepath.Dir(f.artifacts), "test-times.json")
+	var stdout, stderr bytes.Buffer
+	status := run(append([]string{"table", "--base", "start", "--artifacts", f.artifacts, "--out", out}, args...), &stdout, &stderr, f.deps())
+	if status != 0 {
+		return nil, status, stderr.String()
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var t table
+	if err := json.Unmarshal(data, &t); err != nil {
+		f.t.Fatal(err)
+	}
+	return &t, status, stderr.String()
+}
+
+// standard writes the runs of the full case: one pack run per test job at the candidate head,
+// two pull-request runs of main, three of the cut's own, one ordinary and one pair dispatch.
+func (f *fixture) standard() {
+	f.run(100, "workflow_dispatch", candidate, map[string][]result{
+		"bazel-bep-test-arm64-1": {
+			{label: "//:lint_check", seconds: 30},
+			{label: "//t:fast_test", seconds: 5},
+			{label: "//t:sampled_test", seconds: 50},
+			{label: "//e:alone_test", seconds: 400},
+			// Two shards, the first retried: 20 + 10 on shard 1 and 25 on shard 2.
+			{label: "//d:shared_test", shard: 1, attempt: 1, seconds: 20, status: "FAILED"},
+			{label: "//d:shared_test", shard: 1, attempt: 2, seconds: 10},
+			{label: "//d:shared_test", shard: 2, seconds: 25},
+		},
+	})
+	f.run(101, "workflow_dispatch", candidate, map[string][]result{
+		"bazel-bep-test-x86_64-1": {{label: "//d:one_test", seconds: 700}, {label: "//s:chain_test", seconds: 90}},
+		"bazel-bep-test-x86_64-2": {{label: "//d:two_test", seconds: 60}, {label: "//p:new_test", seconds: 120}},
+	})
+	// Main's pull-request runs: sampled_test executed in both, fast_test served from the cache in
+	// one; one_test, which pull requests held, never ran there.
+	f.run(200, "pull_request", mainHead, map[string][]result{
+		"bazel-bep-test-1": {{label: "//t:sampled_test", seconds: 610}, {label: "//t:fast_test", seconds: 4, remote: true}},
+	})
+	f.run(201, "pull_request", mainHead, map[string][]result{
+		"bazel-bep-test-2": {{label: "//t:sampled_test", seconds: 300}, {label: "//t:fast_test", seconds: 6}},
+	})
+	// The cut's own draft runs, at three heads: the lint check and a test only main's runs place.
+	for i, head := range []string{"4444444444444444444444444444444444444444", "5555555555555555555555555555555555555555", "6666666666666666666666666666666666666666"} {
+		f.run(int64(300+i), "pull_request", head, map[string][]result{
+			"bazel-bep-test-arm64-1": {{label: "//:lint_check", seconds: float64(100 * (i + 1))}, {label: "//e:alone_test", seconds: 5}},
+		})
+	}
+	f.run(400, "workflow_dispatch", candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//t:fast_test", seconds: 5, cached: true}}})
+	f.jobs(400, map[string][2]int{"test-arm64 (1)": {21, 15}, "test-arm64 (2)": {12, 9}, "test-x86_64 (1)": {40, 31}, "ci-ok": {59, 1}})
+	f.run(500, "workflow_dispatch", candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//t:fast_test", seconds: 5, cached: true}}})
+	f.jobs(500, map[string][2]int{"test-arm64 (1)": {33, 20}})
+	f.write(filepath.Join(filepath.Dir(f.artifacts), "replaces.json"), `{"//p:new_test": ["dispatch-two-builds/basebuild"]}`)
+}
+
+func (f *fixture) standardArgs() []string {
+	return []string{
+		"--pack-runs", "100,101", "--pr-runs", "200", "--pr-runs", "201", "--lint-pr-runs", "300 301 302",
+		"--ordinary-runs", "400", "--pair-runs", "500",
+		"--replaces", filepath.Join(filepath.Dir(f.artifacts), "replaces.json"),
+	}
+}
+
+func TestTableFromRuns(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	got, status, stderr := f.table(f.standardArgs()...)
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if got.Base != startHeadSHA {
+		t.Errorf("base %q", got.Base)
+	}
+	wantRuns := tableRuns{Pack: []string{"100", "101"}, PR: []string{"200", "201"}, LintPR: []string{"300", "301", "302"}, Ordinary: []string{"400"}, Pair: []string{"500"}}
+	if !reflect.DeepEqual(got.Runs, wantRuns) {
+		t.Errorf("runs %+v, want %+v", got.Runs, wantRuns)
+	}
+	if len(got.Targets) != 9 {
+		t.Fatalf("%d targets, want the 9 the pack runs executed: %v", len(got.Targets), got.Targets)
+	}
+
+	shared := got.Targets["//d:shared_test"]
+	if shared.PackS != 55 || !reflect.DeepEqual(shared.PackRuns, []string{"100"}) {
+		t.Errorf("shared_test packs %v from %v, want the sum of its shards' attempts, 55, from run 100", shared.PackS, shared.PackRuns)
+	}
+
+	// A target with pull-request samples takes the nearest-rank p90 of one sample a run.
+	sampled := got.Targets["//t:sampled_test"]
+	if sampled.Placement != "pull_request" || sampled.PRP90S == nil || *sampled.PRP90S != 610 || !sampled.Slow ||
+		sampled.PRSamples != 2 || !reflect.DeepEqual(sampled.PRRuns, []string{"200", "201"}) ||
+		!reflect.DeepEqual(sampled.PRHeads, []string{mainHead}) ||
+		!reflect.DeepEqual(sampled.PRProfiles, []string{"bazel-bep-test-1", "bazel-bep-test-2"}) {
+		t.Errorf("sampled_test %+v", *sampled)
+	}
+	// A served result is no sample.
+	fast := got.Targets["//t:fast_test"]
+	if fast.Placement != "pull_request" || fast.PRSamples != 1 || *fast.PRP90S != 6 || fast.Slow {
+		t.Errorf("fast_test %+v", *fast)
+	}
+
+	// No samples: the work before the cut decides. Leg 1 of daemon-go's legs was held, leg 2 not.
+	for label, want := range map[string]bool{
+		"//d:one_test":     true,  // its one owner, leg 1, was held
+		"//d:two_test":     false, // leg 2 ran on pull requests
+		"//d:shared_test":  false, // held in leg 1, run in leg 2
+		"//s:chain_test":   true,  // its caller's if: refuses pull_request
+		"//p:new_test":     true,  // the cut adds it; the work it replaces was refused by its caller
+		"//e:alone_test":   true,  // its job's own if: admits merge groups and schedules alone
+		"//d:nothing_test": false,
+	} {
+		r := got.Targets[label]
+		if label == "//d:nothing_test" {
+			if r != nil {
+				t.Errorf("a target no pack run executed has a row")
+			}
+			continue
+		}
+		if r.Placement != "pre-cut" || r.PRP90S != nil || r.Slow != want {
+			t.Errorf("%s: placement %s, slow %v, want pre-cut and slow %v: %+v", label, r.Placement, r.Slow, want, r.Owners)
+		}
+	}
+	if owners := got.Targets["//d:shared_test"].Owners; len(owners) != 2 || !owners[0].Held || owners[1].Held ||
+		!strings.Contains(owners[0].Why, heldBackPath) {
+		t.Errorf("shared_test owners %+v", owners)
+	}
+	if owners := got.Targets["//p:new_test"].Owners; len(owners) != 1 || owners[0].Caller != "dispatch-two-builds" || owners[0].Unit != "basebuild" {
+		t.Errorf("new_test owners %+v", owners)
+	}
+
+	// Lint's check target takes the cut's own pull-request runs; no other target does.
+	lint := got.Targets["//:lint_check"]
+	if lint.Placement != "pull_request" || *lint.PRP90S != 300 || lint.PRSamples != 3 || lint.Slow || len(lint.PRHeads) != 3 {
+		t.Errorf("lint_check %+v", *lint)
+	}
+	if alone := got.Targets["//e:alone_test"]; alone.PRSamples != 0 {
+		t.Errorf("alone_test took the cut's own runs: %+v", *alone)
+	}
+
+	// Limits: 1.5 x the longest leg, up to 5 minutes; setup is the leg outside its test step.
+	want := map[string]limit{
+		"test-arm64":   {OrdinaryMinutes: new(35), PairMinutes: new(50), SetupMinutes: new(6)},
+		"test-x86_64":  {OrdinaryMinutes: new(60), SetupMinutes: new(9)},
+		"test-browser": {},
+	}
+	for family, w := range want {
+		l := got.Limits[family]
+		if l == nil || !reflect.DeepEqual(*l, w) {
+			t.Errorf("%s limits %s, want %s", family, show(l), show(&w))
+		}
+	}
+}
+
+func show(l *limit) string {
+	data, _ := json.Marshal(l)
+	return string(data)
+}
+
+func TestLintTargetsStayPreCutWithoutTheirRuns(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	args := f.standardArgs()
+	args = append(args[:6], args[8:]...) // no --lint-pr-runs
+	got, status, stderr := f.table(args...)
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	lint := got.Targets["//:lint_check"]
+	if lint.Placement != "pre-cut" || !lint.Slow || lint.Owners[0].Why != heldBackPath+" holds lint's job lint" {
+		t.Errorf("lint_check %+v", *lint)
+	}
+}
+
+func TestTableRefuses(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		edit  func(f *fixture, args []string) []string
+		error string
+	}{
+		{"a served pack result", func(f *fixture, args []string) []string {
+			f.run(101, "workflow_dispatch", candidate, map[string][]result{
+				"bazel-bep-test-x86_64-1": {{label: "//d:one_test", seconds: 700, remote: true}, {label: "//s:chain_test", seconds: 90}},
+				"bazel-bep-test-x86_64-2": {{label: "//d:two_test", seconds: 60}, {label: "//p:new_test", seconds: 120}},
+			})
+			return args
+		}, "the pack runs reached //d:one_test and executed none of them"},
+		{"a pack run of another head", func(f *fixture, args []string) []string {
+			f.run(101, "workflow_dispatch", mainHead, map[string][]result{"bazel-bep-test-x86_64-1": {{label: "//d:one_test", seconds: 700}}})
+			return args
+		}, "the pack runs measure one candidate head"},
+		{"a merge group as a pull-request sample", func(f *fixture, args []string) []string {
+			f.run(200, "merge_group", mainHead, map[string][]result{"bazel-bep-test-1": {{label: "//t:sampled_test", seconds: 610}}})
+			return args
+		}, "run 200: a merge_group run, where this list takes pull_request runs"},
+		{"a run named twice", func(f *fixture, args []string) []string {
+			return append(args, "--pair-runs", "400")
+		}, "run 400 is in --ordinary-runs and in --pair-runs"},
+		{"lint runs at two heads", func(f *fixture, args []string) []string {
+			f.run(302, "pull_request", "4444444444444444444444444444444444444444", map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:lint_check", seconds: 1}}})
+			return args
+		}, "--lint-pr-runs tested 2 heads"},
+		{"a new target with no owner", func(f *fixture, args []string) []string {
+			f.write(filepath.Join(filepath.Dir(f.artifacts), "replaces.json"), `{}`)
+			return args
+		}, "//p:new_test have no pull-request sample and no owner at the start head"},
+		{"a replacement of unknown work", func(f *fixture, args []string) []string {
+			f.write(filepath.Join(filepath.Dir(f.artifacts), "replaces.json"), `{"//p:new_test": ["dispatch-two-builds/nothing"]}`)
+			return args
+		}, "no entry of the start head's plan is dispatch-two-builds/nothing"},
+		{"a plan of another head", func(f *fixture, args []string) []string {
+			f.writeJSON(f.plan, map[string]any{"head": candidate, "entries": []any{}})
+			return args
+		}, "not of the start head " + startHeadSHA},
+		{"a population target no pack run executed", func(f *fixture, args []string) []string {
+			path := filepath.Join(filepath.Dir(f.artifacts), "population.txt")
+			labels := "//:lint_check\n//t:fast_test\n//t:sampled_test\n//e:alone_test\n//d:shared_test\n//d:one_test\n//s:chain_test\n//d:two_test\n//p:new_test\n//x:missing_test\n"
+			f.write(path, labels)
+			return append(args, "--population", path)
+		}, "the pack runs executed no result of //x:missing_test, which the population holds"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.standard()
+			_, status, stderr := f.table(c.edit(f, f.standardArgs())...)
+			if status != 1 || !strings.Contains(stderr, c.error) {
+				t.Fatalf("status %d, stderr %q, want 1 naming %q", status, stderr, c.error)
+			}
+		})
+	}
+}
+
+func TestUsage(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if status := run([]string{"table", "--pr-runs", "1"}, &stdout, &stderr, deps{}); status != 2 {
+		t.Errorf("a table with no pack runs: status %d", status)
+	}
+	if status := run([]string{"table", "--pack-runs", "x1"}, &stdout, &stderr, deps{}); status != 2 {
+		t.Errorf("a run id that is no number: status %d", status)
+	}
+	if status := run(nil, &stdout, &stderr, deps{}); status != 2 {
+		t.Errorf("no verb: status %d", status)
+	}
+}
+
+func TestRefusesPullRequest(t *testing.T) {
+	for condition, want := range map[string]bool{
+		"github.event_name != 'pull_request'":                                                                                                          true,
+		"${{ !cancelled() && github.event_name != 'pull_request' && needs.x.outputs.y == 'true' }}":                                                    true,
+		"(github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name == 'merge_group' || github.event_name == 'schedule')": true,
+		"github.event_name == 'schedule'":                                                                                                              true,
+		"${{ !cancelled() && (needs.changes.outputs.pull_request == 'true' || github.event_name == 'schedule') }}":                                     false,
+		"github.event_name == 'pull_request' || github.event_name == 'schedule'":                                                                       false,
+		"${{ !cancelled() && !github.event.pull_request.draft }}":                                                                                      false,
+		"github.event_name != 'pull_request' || inputs.force":                                                                                          false,
+		"<nil>": false,
+		"":      false,
+	} {
+		if got := refusesPullRequest(condition); got != want {
+			t.Errorf("refusesPullRequest(%q) = %v, want %v", condition, got, want)
+		}
+	}
+}
+
+func TestNearestRankAndLimits(t *testing.T) {
+	values := []float64{9, 1, 8, 2, 7, 3, 6, 4, 5, 10}
+	if got := nearestRank(values, 0.9); got != 9 {
+		t.Errorf("p90 of 1..10 = %v, want 9", got)
+	}
+	if got := nearestRank([]float64{42}, 0.9); got != 42 {
+		t.Errorf("p90 of one sample = %v, want it", got)
+	}
+	if got := nearestRank([]float64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}, 0.9); got != 10 {
+		t.Errorf("p90 of 1..11 = %v, want 10 (rank 10)", got)
+	}
+	for seconds, want := range map[float64]int{60: 5, 1200: 30, 1201: 35, 1400: 35} {
+		if got := limitMinutes(seconds); got != want {
+			t.Errorf("limitMinutes(%v) = %d, want %d", seconds, got, want)
+		}
+	}
+}

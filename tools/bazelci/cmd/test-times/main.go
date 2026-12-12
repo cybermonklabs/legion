@@ -1,0 +1,104 @@
+// test-times writes .github/ci/test-times.json, the committed times table of the CI `targets` job:
+// it packs each test job's class population into the job's legs by each target's packing time,
+// checks every `slow` tag against the table's placement, and takes each leg's time limit from its
+// family's measured limit.
+//
+//	test-times table --pack-runs <ids> --pr-runs <ids> --base <start head> --artifacts <dir> [flags]
+//
+// It reads runs whose files are already downloaded, one directory per run under --artifacts:
+//
+//	<dir>/<run id>/run.json   the run, as GET /repos/{owner}/{repo}/actions/runs/{run id} answers
+//	<dir>/<run id>/jobs.json  its jobs, as GET .../actions/runs/{run id}/jobs answers (gh api
+//	                          --paginate pages, one after another); read for --ordinary-runs and
+//	                          --pair-runs only
+//	<dir>/<run id>/<artifact>/... its bazel-bep-* artifacts (gh run download -p 'bazel-bep-*'), each
+//	                          bep.json under them a Bazel build-event stream
+//
+// Each row of the table is a test target, with two parts that never stand in for each other:
+//
+//   - Packing (pack_s, pack_runs): the target's executed seconds in the --pack-runs, the fresh
+//     named-job dispatches at the candidate head: the sum over its shards of each shard's executed
+//     attempts, the load it puts on its leg; the largest where several pack runs executed it. A
+//     result a cache served is no time. Every target a pack run reached must have executed there.
+//   - Placement (placement, pr_p90_s, pr_samples, pr_runs, pr_heads, pr_profiles, owners, slow).
+//     A target with executed pull-request samples takes the nearest-rank 90th percentile of them,
+//     one sample a run (its longest shard, attempts summed), with placement "pull_request", and is
+//     slow when that is above 600 s. The samples are the --pr-runs, pull-request runs of main's
+//     history; for lint's check targets only (the targets every pre-cut owner of which is the lint
+//     caller) also the --lint-pr-runs, the cut's own draft pull-request runs at three heads or more.
+//     A target with none keeps the placement its work had before the cut: placement "pre-cut",
+//     slow exactly when every one of its owners at the start head was held on pull requests. Its
+//     owners are the entries of the start head's configured plan (bazel-shards plan, scheduled,
+//     over the whole catalog) that hold it, or, for a target the cut adds, the entries --replaces
+//     names for it. An owner is held where .github/ci/pull-request-held-back.json holds its caller,
+//     its job or its leg, where ci.yaml's job of its caller refuses pull_request in its `if:`, or
+//     where its own job's `if:` in its workflow does.
+//
+// The limits of each test job family (test-arm64, test-x86_64, test-browser) are 1.5 times the
+// largest measured leg of the family, from its job's start to its end (setup included, pickup
+// excluded), rounded up to 5 minutes: ordinary_minutes from the --ordinary-runs (the named-job
+// dispatches at the candidate head with fresh: false), pair_minutes from the --pair-runs (the
+// scratch rehearsal of the scheduled pair). setup_minutes is the largest time a leg of the family
+// spent outside its ordinary Bazel test step, rounded up to a minute. A limit with no measurement
+// is null, which `targets` reads as pending.
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"unicode"
+)
+
+const usage = "usage: test-times table --pack-runs <ids> --pr-runs <ids> --base <start head> --artifacts <dir> [flags]\n"
+
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, deps{})) }
+
+func run(args []string, stdout, stderr io.Writer, d deps) int {
+	if len(args) == 0 || args[0] != "table" {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	return runTable(args[1:], stdout, stderr, d)
+}
+
+// defaultRoot is the checkout `bazel run` was started in, or the working directory.
+func defaultRoot() string {
+	if root := os.Getenv("BUILD_WORKSPACE_DIRECTORY"); root != "" {
+		return root
+	}
+	root, _ := os.Getwd()
+	return root
+}
+
+// fromWorkingDirectory resolves a path the user gave against the directory `bazel run` was started
+// in, or the working directory.
+func fromWorkingDirectory(path string) string {
+	if path == "" || filepath.IsAbs(path) {
+		return path
+	}
+	if dir := os.Getenv("BUILD_WORKING_DIRECTORY"); dir != "" {
+		return filepath.Join(dir, path)
+	}
+	return path
+}
+
+var runID = regexp.MustCompile(`^[1-9][0-9]*$`)
+
+// runIDs is a flag of run ids, separated by commas or spaces, and repeatable.
+type runIDs []string
+
+func (r *runIDs) String() string { return strings.Join(*r, ",") }
+
+func (r *runIDs) Set(value string) error {
+	for _, field := range strings.FieldsFunc(value, func(c rune) bool { return c == ',' || unicode.IsSpace(c) }) {
+		if !runID.MatchString(field) {
+			return fmt.Errorf("%q is not a run id", field)
+		}
+		*r = append(*r, field)
+	}
+	return nil
+}
