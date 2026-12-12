@@ -82,9 +82,9 @@ const WindowsPerLimit = boundedReadsPerFact + 1
 // So the bounded reads never take more than three quarters of the limit.
 //
 // That one window of headroom is a judgement, and what it is a judgement about is the lock wait:
-// ApplyFact's wait on pg_advisory_xact_lock(hashtext('legion.apply_fact')) cannot be derived from
-// the window at all, because Run works three durable consumers at once and the daemon's own
-// lifecycle writes take the same lock, so what a fact waits for is what else is applying, not how
+// ApplyFact's wait on the project barrier (treelock) cannot be derived from the window at all,
+// because Run works three durable consumers at once and the daemon's own lifecycle writes take the
+// same barrier, so what a fact waits for is what else is applying, not how
 // long a read is given. The limit therefore states a share — a quarter of it left for the
 // unbounded part — instead of a duration.
 //

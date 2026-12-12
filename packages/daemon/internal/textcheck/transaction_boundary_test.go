@@ -937,7 +937,7 @@ import (
  "github.com/sjawhar/legion/daemon/internal/store"
 )
 func invalidLock(ctx context.Context, pool *store.Pool) error {
- return pg.TakeLock(ctx, pool, pg.KeyApplyFact)
+ return pg.TakeLock(ctx, pool, pg.KeyMigrate)
 }
 `
 	path := filepath.Join(dir, "internal", "daemon", "planted_invalid_lock.go")

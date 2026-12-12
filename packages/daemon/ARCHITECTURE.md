@@ -53,7 +53,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - `internal/runtime` carries process facts only: a runtime spawns, stops and observes processes.
   What the agent in a process does is the worker stream's to report.
 
-- `internal/issuelock` is taken before the fact lock every fact applies under (`intake.SerializeFacts`), and never while that lock is held.
+- `internal/issuelock` is taken before the project barrier every fact applies under (`internal/treelock`, through `store.TransactScoped`), and never while that barrier is held.
 
 - Go is the source of truth of the daemon's API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and the golden fixture in `packages/contracts/fixtures/daemon-api/` holds the two together.
 

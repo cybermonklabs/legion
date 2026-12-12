@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The lines the rename pass logs. Each line of one issue or one read names the old name and the
@@ -51,8 +52,8 @@ const (
 // issues it runs over still names the pair's `from` (run), so a pass with nothing to write has no
 // transfer to prove and reads nothing of GitHub.
 //
-// Each issue is written in one transaction of its own, under the lock every fact applies under
-// (intake.SerializeFacts), so no fact applies with a copy of the issue read before the pass wrote
+// Each issue is written in one transaction of its own, under the project barrier held exclusive
+// (serializedTx), so no fact applies with a copy of the issue read before the pass wrote
 // it. An issue whose pod may still be live is left as it is (keep), so a role launched into that
 // pod keeps the workspace the pod made under the old name; the issue's next pod starts under the
 // new one. An issue whose volume the runtime keeps for its next pod is left as it is too, since
@@ -310,7 +311,7 @@ func (p renamePass) write(ctx context.Context, issue, from, to string) (record.R
 	attempt, cancel := context.WithTimeout(ctx, bootTimeout)
 	defer cancel()
 	var written record.RenameWrite
-	err := serializedTx(attempt, p.pool, "serialize the rename of "+issue+" with every fact", func(ctx context.Context, tx pgx.Tx) error {
+	err := serializedTx(attempt, p.pool, "rename "+issue+"'s repository", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if written, err = record.RenameIssueRepository(ctx, tx, issue, from, to); err != nil {
 			return err

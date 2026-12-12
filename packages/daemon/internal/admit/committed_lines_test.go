@@ -198,7 +198,7 @@ func cutBeforeCommit(t *testing.T, pool *pgxpool.Pool, apply func(faulted *pgxpo
 		t.Fatalf("open a pool through the fault proxy: %v", err)
 	}
 	t.Cleanup(faulted.Close)
-	fired := fault.Cut("legion.apply_fact", testdb.CutBeforeCommit)
+	fired := fault.Cut("legion_take_exclusive", testdb.CutBeforeCommit)
 	err = apply(faulted)
 	testdb.Met(t, fired)
 	return err

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // idleIssueToken is the one claim of the running root the idle-release tests below release.
@@ -47,8 +46,8 @@ func releaseRows(view pods.IdleView) IdleReleaseMark {
 	}}
 }
 
-// holdTheFactLock takes treelifecycle.Serialize in a transaction of st's own and answers the
-// function that commits it.
+// holdTheFactLock takes the project barrier exclusive in a transaction of st's own and answers
+// the function that commits it.
 func holdTheFactLock(t *testing.T, st *Store) func() {
 	t.Helper()
 	ctx := context.Background()
@@ -56,7 +55,7 @@ func holdTheFactLock(t *testing.T, st *Store) func() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := treelifecycle.Serialize(ctx, tx); err != nil {
+	if err := takeExclusiveForTest(ctx, tx); err != nil {
 		t.Fatal(err)
 	}
 	var once sync.Once

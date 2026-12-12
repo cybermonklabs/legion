@@ -82,7 +82,7 @@ func TestTheBootsReplayOfAppliedTerminalFactsWaitsBehindNoLiveFact(t *testing.T)
 	// A failed assertion below must not leave the lock held: the pool's close at cleanup waits for
 	// this connection.
 	defer func() { _ = live.Rollback(context.Background()) }()
-	if err := intake.SerializeFacts(context.Background(), live); err != nil {
+	if err := testpg.TakeExclusive(context.Background(), live); err != nil {
 		t.Fatalf("take the fact lock as a live fact does: %v", err)
 	}
 	started := time.Now()

@@ -26,7 +26,7 @@ import (
 // every key project_pauses admits (^[A-Z][A-Z0-9]*$).
 
 // LockIssueForPause takes the transaction-scoped advisory lock every writer of issue's pod hold
-// takes first, after treelifecycle.Serialize where that writer takes it at all (decisions 6 and 13
+// takes first, after the project barrier where that writer takes it at all (decisions 6 and 13
 // of dispatch://INFRA-3759): two stops of one pod's roles, a resume's end of the pod's hold and
 // a role's ready then run one after another, and the later reads what the earlier wrote. The
 // lock is released when tx ends.

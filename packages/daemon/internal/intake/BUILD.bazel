@@ -41,6 +41,7 @@ go_library(
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/treelock",
         "//packages/envoy/natsversion",
         "//packages/envoy/steprecord",
         "//packages/envoy/subjectforms",

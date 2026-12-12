@@ -74,6 +74,7 @@ go_test(
         "deployment_backends_test.go",
         "deployment_role_keys_test.go",
         "experiments_test.go",
+        "fact_scope_test.go",
         "files_test.go",
         "git_origin_relative_test.go",
         "git_origin_test.go",
