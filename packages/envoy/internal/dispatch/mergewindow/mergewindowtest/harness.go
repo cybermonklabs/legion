@@ -838,15 +838,14 @@ func (h *Harness) Work() string {
 }
 
 // Commit commits files, each path with its content, on parent in the origin, and answers its SHA.
-// While the harness has no worktree and the origin holds parent, Commit writes the commit into the
-// origin alone, with no clone, under h.mu; a worktree Work makes, under h.mu too, clones the
+// While the harness has no worktree, Commit writes the commit into the origin alone
+// (commitOnOrigin), with no clone, under h.mu; a worktree Work makes, under h.mu too, clones the
 // origin, so it holds every commit Commit made before it. Once a worktree exists, Commit also
-// makes each commit in it (Origin.Commit), as it does on a parent the origin does not hold, which
-// clones the worktree first.
+// makes each commit in it (Origin.Commit).
 func (h *Harness) Commit(parent, message string, files map[string]string) string {
 	h.t.Helper()
 	h.mu.Lock()
-	if h.work == "" && h.Origin.holds(parent) {
+	if h.work == "" {
 		defer h.mu.Unlock()
 		return h.Origin.commitOnOrigin(h.t, parent, message, files)
 	}
