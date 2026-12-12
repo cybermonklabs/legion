@@ -1,6 +1,8 @@
--- Payload-free membership and serialization anchors. No source-table trigger is
--- installed here: the explicit runner waits until every migration, including any
--- later rights migration, has committed before installing either trigger set.
+-- Payload-free membership: permanent serialization anchors, the active entries
+-- that explicit pages select from, and the generation marker the page reader
+-- checks. No trigger is installed here: the explicit runner waits until every
+-- migration, including any later rights migration, has committed before it
+-- installs the active, seed and source triggers.
 create table pending_memberships (
   record_id text primary key,
   approver text not null,
@@ -11,6 +13,31 @@ create table pending_memberships (
   dismissed boolean not null default false,
   computed boolean not null default false,
   revision bigint not null default 0,
+  -- These bounds support the retained anchor indexes checked before generation
+  -- activation. Page selection uses the active-entry bounds below.
+  stored_pending_from timestamptz generated always as (
+    case when stored_pending is not null and not isempty(stored_pending)
+         then coalesce(lower(stored_pending), '-infinity'::timestamptz) end
+  ) stored,
+  pending_from timestamptz generated always as (
+    case when pending is not null and not isempty(pending)
+         then coalesce(lower(pending), '-infinity'::timestamptz) end
+  ) stored,
+  pending_until timestamptz generated always as (
+    case when pending is not null and not isempty(pending)
+         then coalesce(upper(pending), 'infinity'::timestamptz) end
+  ) stored
+);
+
+-- Exactly the anchors with at least one non-empty interval, written only by the
+-- active maintenance trigger from computed anchor INSERT and UPDATE.
+create table pending_membership_entries (
+  record_id text primary key,
+  approver text not null,
+  created_at timestamptz not null,
+  stored_pending tstzrange,
+  pending tstzrange,
+  expired tstzrange,
   -- The bounds of stored_pending and pending as timestamps, the keys the page's
   -- partial indexes hold after the creation order: a B-tree compares them with
   -- now() inside the index scan, before any heap visit. A range containment is
@@ -49,14 +76,17 @@ create table pending_membership_generations (
   completed_at timestamptz,
   failing_stage text not null default ''
 );
-insert into pending_membership_generations(generation) values (1);
+
+-- The marker and pending_membership_version() name the same incomplete current
+-- generation. Only the explicit runner's phase marks it ready.
+insert into pending_membership_generations(generation) values (2);
 
 -- A migration that changes the derivation increments this version. The explicit
 -- runner then starts a new incomplete generation, re-seeds it and reconciles it
 -- in full. The installed triggers stay in place across generations and keep
 -- maintaining anchors with the current derivation, including before that run.
 create function pending_membership_version() returns bigint
-language sql immutable security invoker as $$ select 1::bigint $$;
+language sql immutable security invoker as $$ select 2::bigint $$;
 
 -- One result per supplied id, including deleted sources. Multiplicity is not
 -- collapsed into an invented source: a record with more than one request row gets
@@ -211,6 +241,37 @@ begin
 end
 $$;
 
+-- Inserts or updates the active entry from the computed anchor's own fields, and
+-- deletes it only when all three intervals are empty. The anchor is never deleted.
+create function pending_membership_sync_entry() returns trigger
+language plpgsql volatile security invoker as $$
+begin
+  if coalesce(not isempty(new.stored_pending),false)
+      or coalesce(not isempty(new.pending),false)
+      or coalesce(not isempty(new.expired),false) then
+    insert into pending_membership_entries as entry(record_id,approver,created_at,stored_pending,pending,expired)
+      values(new.record_id,new.approver,new.created_at,new.stored_pending,new.pending,new.expired)
+      on conflict(record_id) do update set approver=excluded.approver,created_at=excluded.created_at,
+        stored_pending=excluded.stored_pending,pending=excluded.pending,expired=excluded.expired
+      where (entry.approver,entry.created_at,entry.stored_pending,entry.pending,entry.expired)
+        is distinct from (excluded.approver,excluded.created_at,excluded.stored_pending,excluded.pending,excluded.expired);
+  else
+    delete from pending_membership_entries where record_id=new.record_id;
+  end if;
+  return null;
+end
+$$;
+
+-- Source triggers can already write anchors when this runs, so the explicit
+-- runner calls it only after every pending grant migration has committed.
+create function pending_membership_install_entries() returns void
+language plpgsql volatile security invoker as $$
+begin
+  create or replace trigger pending_membership_entry after insert or update on pending_memberships
+    for each row when (new.computed) execute function pending_membership_sync_entry();
+end
+$$;
+
 -- As with the account guards, pin names/operators without elevating privileges.
 do $$
 declare
@@ -222,7 +283,8 @@ begin
     'pending_membership_require_tracking()', 'pending_membership_refresh(text)',
     'pending_membership_seed_record()', 'pending_membership_track_record()',
     'pending_membership_track_reference()', 'pending_membership_install_seed()',
-    'pending_membership_install_tracking()'
+    'pending_membership_install_tracking()', 'pending_membership_sync_entry()',
+    'pending_membership_install_entries()'
   ] loop
     execute format('alter function %I.%s set search_path = pg_catalog, %I, pg_temp',tables_schema,signature,tables_schema);
     execute format('revoke all privileges on function %I.%s from public',tables_schema,signature);

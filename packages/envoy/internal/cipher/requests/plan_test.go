@@ -457,7 +457,8 @@ func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testin
 	logServerSettings(t, st)
 	m, holder, login := hotReadFixtureOn(t, st)
 	seedNoIndexPendingVisibility(t, m)
-	for _, index := range []string{"grants_enrollment_live_expiry", "grants_request", "grants_live_expiry", "credential_requests_approver_page", "pending_memberships_stored_pending", "pending_memberships_pending", "pending_memberships_expired_stored", "pending_memberships_expired_due", "pending_memberships_uncomputed"} {
+	for _, index := range []string{"grants_enrollment_live_expiry", "grants_request", "grants_live_expiry", "credential_requests_approver_page", "pending_memberships_stored_pending", "pending_memberships_pending", "pending_memberships_expired_stored", "pending_memberships_expired_due", "pending_memberships_uncomputed",
+		"pending_membership_entries_stored_pending", "pending_membership_entries_pending", "pending_membership_entries_expired_stored", "pending_membership_entries_expired_due"} {
 		if _, err := m.Store.Pool.Exec(t.Context(), `drop index if exists `+index); err != nil {
 			t.Fatal(err)
 		}
@@ -466,6 +467,18 @@ func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testin
 			t.Fatalf("new index %s absence=%t: %v", index, !exists, err)
 		}
 		t.Logf("catalog absence: %s absent", index)
+	}
+	// Only the membership protocol's identity keys stay; none is a hot-reads performance index.
+	for _, retained := range []struct{ index, purpose string }{
+		{"pending_memberships_pkey", "one anchor per record, for its lock, revision and seed conflict"},
+		{"pending_membership_entries_pkey", "one active entry per record, for active maintenance's conflict"},
+		{"pending_membership_generations_pkey", "one marker per derivation generation"},
+	} {
+		var exists bool
+		if err := m.Store.Pool.QueryRow(t.Context(), `select to_regclass($1) is not null`, retained.index).Scan(&exists); err != nil || !exists {
+			t.Fatalf("retained protocol key %s present=%t: %v", retained.index, exists, err)
+		}
+		t.Logf("catalog retained: %s (%s)", retained.index, retained.purpose)
 	}
 	if _, err := m.Store.Pool.Exec(t.Context(), `analyze grants,requests,request_secrets,enrollments,credential_requests`); err != nil {
 		t.Fatal(err)

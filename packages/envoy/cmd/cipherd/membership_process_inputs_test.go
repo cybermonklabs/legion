@@ -77,6 +77,7 @@ DECLARE writer name;
 BEGIN
  FOR writer IN SELECT role_name FROM membership_process_roles LOOP
   EXECUTE format('grant select,insert,update on pending_memberships to %I',writer);
+  EXECUTE format('grant select,insert,update,delete on pending_membership_entries to %I',writer);
   EXECUTE format('grant select on pending_membership_generations to %I',writer);
   EXECUTE format('grant execute on function pending_membership_version(),pending_membership_require_tracking(),pending_membership_refresh(text),pending_membership_derive(text[]) to %I',writer);
  END LOOP;

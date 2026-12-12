@@ -154,7 +154,7 @@ var membershipReadbackPatterns = func() []*regexp.Regexp {
 		`backfill rows=[0-9]+ uncomputed=([0-9]+|unknown)`,
 		`reconciliation passed=(true|false) anchors=[0-9]+ records=[0-9]+`,
 		`completion ready=(true|false)`,
-		`failing_stage=(none|seed|cutover|backfill|reconciliation|index_validity)`,
+		`failing_stage=(none|active_maintenance|seed|cutover|backfill|reconciliation|index_validity)`,
 	}
 	compiled := make([]*regexp.Regexp, len(patterns))
 	for i, pattern := range patterns {
@@ -184,7 +184,8 @@ func membershipReadbackValid(a membershipAttempt) bool {
 		return false
 	}
 	if a.Exit != 0 {
-		return lines[6] != prefix+"failing_stage=none" && lines[5] == prefix+"completion ready=false"
+		return lines[6] != prefix+"failing_stage=none" &&
+			(lines[5] == prefix+"completion ready=false" || lines[6] == prefix+"failing_stage=active_maintenance")
 	}
 	return a.Progress.complete() &&
 		lines[1] == fmt.Sprintf("%sseed installed=true rows=%d complete=true", prefix, a.Progress.Seeded) &&
@@ -193,6 +194,55 @@ func membershipReadbackValid(a membershipAttempt) bool {
 		lines[4] == fmt.Sprintf("%sreconciliation passed=true anchors=%d records=%d", prefix, a.Progress.Anchors, a.Progress.Records) &&
 		lines[5] == prefix+"completion ready=true" && lines[6] == prefix+"failing_stage=none"
 }
+
+func TestMembershipReadbackPreservesReadyOnActiveMaintenanceFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, stage string
+		ready       bool
+		exit        int
+		valid       bool
+	}{
+		{"ready_active_failure", "active_maintenance", true, 1, true},
+		{"unfinished_active_failure", "active_maintenance", false, 1, true},
+		{"unfinished_seed_failure", "seed", false, 1, true},
+		{"ready_seed_failure", "seed", true, 1, false},
+		{"ready_cutover_failure", "cutover", true, 1, false},
+		{"ready_backfill_failure", "backfill", true, 1, false},
+		{"ready_reconciliation_failure", "reconciliation", true, 1, false},
+		{"ready_index_failure", "index_validity", true, 1, false},
+		{"failure_without_stage", "", false, 1, false},
+		{"unknown_failure_stage", "unknown", false, 1, false},
+		{"unknown_ready_failure_stage", "unknown", true, 1, false},
+		{"successful_active_failure", "active_maintenance", true, 0, false},
+		{"unfinished_success", "", false, 0, false},
+		{"complete_success", "", true, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := store.PendingMembershipReport{
+				Generation: 2, SeedTriggerInstalled: true, SeededRows: 1, SeedComplete: true,
+				TrackingActive: true, BackfilledRows: 1, Reconciled: true,
+				ReconciledAnchors: 1, ReconciledRecords: 1, Ready: tc.ready, FailingStage: tc.stage,
+			}
+			var out bytes.Buffer
+			if tc.exit == 0 {
+				out.WriteString("migrate: all migrations applied\n")
+			}
+			report.Write(&out)
+			attempt := membershipAttempt{
+				Exit: tc.exit, Readback: strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n"),
+				Progress: membershipProgress{
+					Generation: 2, SeedInstalled: true, Seeded: 1, SeedComplete: true,
+					Tracking: true, Backfilled: 1, Reconciled: true, Anchors: 1, Records: 1, Ready: tc.ready,
+				},
+			}
+			if valid := membershipReadbackValid(attempt); valid != tc.valid {
+				t.Fatalf("readback validity=%v, want %v: %+v", valid, tc.valid, attempt)
+			}
+		})
+	}
+}
+
 func membershipAwaitGate(t *testing.T, g *membershipGate, r *membershipRunning) membershipStatement {
 	t.Helper()
 	select {
@@ -360,12 +410,19 @@ const membershipAuthoritative = `with expected as(select cr.id,cr.approver,cr.cr
 
 func membershipLists(t *testing.T, db *pgx.Conn) bool {
 	t.Helper()
-	var mismatch int64
+	var mismatch, activeMismatch int64
 	// Independent legacy predicates, including retained empty anchors for deletions.
 	err := db.QueryRow(t.Context(), membershipAuthoritative+`
  select count(*) from expected e full join pending_memberships a on a.record_id=e.id where
  (e.id is null and(a.stored_pending is not null or a.pending is not null or a.expired is not null))or e.id is not null and(a.record_id is null or not a.computed or(a.approver,a.created_at)is distinct from(e.approver,e.created_at)or coalesce(a.stored_pending @>now(),false)is distinct from coalesce(e.stored,false)or coalesce(a.pending @>now(),false)is distinct from coalesce(e.state='pending',false)or coalesce(a.expired @>now(),false)is distinct from coalesce(e.state='expired' and not e.dismissed,false))`).Scan(&mismatch)
-	return err == nil && mismatch == 0
+	if err != nil || mismatch != 0 {
+		return false
+	}
+	// Active entries are exactly the anchors with a non-empty interval, in both directions.
+	err = db.QueryRow(t.Context(), `select count(*)from pending_memberships a full join pending_membership_entries e using(record_id)where
+ (coalesce(not isempty(a.stored_pending),false)or coalesce(not isempty(a.pending),false)or coalesce(not isempty(a.expired),false))is distinct from(e.record_id is not null)
+ or e.record_id is not null and(e.approver,e.created_at,e.stored_pending,e.pending,e.expired)is distinct from(a.approver,a.created_at,a.stored_pending,a.pending,a.expired)`).Scan(&activeMismatch)
+	return err == nil && activeMismatch == 0
 }
 func membershipJSONReader(t testing.TB, body any) io.Reader {
 	t.Helper()
@@ -381,7 +438,8 @@ func membershipJSONReader(t testing.TB, body any) io.Reader {
 func membershipIndexValidity(t *testing.T, db *pgx.Conn) bool {
 	t.Helper()
 	var valid bool
-	err := db.QueryRow(t.Context(), `select count(*)=6 and bool_and(i.indisvalid and i.indisready)from unnest(array['pending_memberships_pkey','pending_memberships_stored_pending','pending_memberships_pending','pending_memberships_expired_stored','pending_memberships_expired_due','pending_memberships_uncomputed'])n(name)join pg_index i on i.indexrelid=to_regclass(n.name)`).Scan(&valid)
+	err := db.QueryRow(t.Context(), `select count(*)=11 and bool_and(i.indisvalid and i.indisready)from unnest(array['pending_memberships_pkey','pending_memberships_stored_pending','pending_memberships_pending','pending_memberships_expired_stored','pending_memberships_expired_due','pending_memberships_uncomputed',
+ 'pending_membership_entries_pkey','pending_membership_entries_stored_pending','pending_membership_entries_pending','pending_membership_entries_expired_stored','pending_membership_entries_expired_due'])n(name)join pg_index i on i.indexrelid=to_regclass(n.name)`).Scan(&valid)
 	return err == nil && valid
 }
 
@@ -784,7 +842,7 @@ create temporary table membership_smoke_anchors as table pending_memberships`)
 			t.Cleanup(func() {
 				ctx, cancel := testdb.DropContext(t)
 				defer cancel()
-				if _, err := db.Exec(ctx, `truncate pending_memberships;insert into pending_memberships(record_id,approver,created_at,stored_pending,pending,expired,dismissed,computed,revision)select record_id,approver,created_at,stored_pending,pending,expired,dismissed,computed,revision from membership_smoke_anchors`); err != nil {
+				if _, err := db.Exec(ctx, `truncate pending_memberships,pending_membership_entries;insert into pending_memberships(record_id,approver,created_at,stored_pending,pending,expired,dismissed,computed,revision)select record_id,approver,created_at,stored_pending,pending,expired,dismissed,computed,revision from membership_smoke_anchors`); err != nil {
 					t.Fatalf("restore smoke anchors (SQLSTATE=%s)", membershipSQLState(err))
 				}
 			})

@@ -88,8 +88,9 @@ func TestBulkFixtureDerivesEveryAffectedBatchWithoutRewritingUnchangedAnchors(t 
 	snapshot := func(id string) string {
 		t.Helper()
 		var row string
-		if err := st.Pool.QueryRow(ctx, `select jsonb_build_array(to_jsonb(a),a.xmin::text,a.ctid::text)::text
-			from pending_memberships a where record_id=$1`, id).Scan(&row); err != nil {
+		if err := st.Pool.QueryRow(ctx, `select jsonb_build_array(to_jsonb(a),a.xmin::text,a.ctid::text,
+			to_jsonb(e),e.xmin::text,e.ctid::text)::text
+			from pending_memberships a left join pending_membership_entries e using(record_id) where a.record_id=$1`, id).Scan(&row); err != nil {
 			t.Fatal(err)
 		}
 		return row
@@ -134,6 +135,13 @@ func TestBulkFixtureDerivesEveryAffectedBatchWithoutRewritingUnchangedAnchors(t 
 	if !deletedRequestEmpty {
 		t.Fatal("deleted source request did not retain an empty computed anchor")
 	}
+	var active, activeMismatches int
+	if err := st.Pool.QueryRow(ctx, `select count(*),count(*) filter(where
+		(e.approver,e.created_at,e.stored_pending,e.pending,e.expired)
+			is distinct from (a.approver,a.created_at,a.stored_pending,a.pending,a.expired))
+		from pending_membership_entries e left join pending_memberships a using(record_id)`).Scan(&active, &activeMismatches); err != nil || active != records-1 || activeMismatches != 0 {
+		t.Fatalf("active population=%d mismatches=%d error=%v, want %d exact non-empty anchors", active, activeMismatches, err, records-1)
+	}
 	for _, check := range []struct{ id, before string }{
 		{"bulk-000001", unchanged},
 		{"bulk-050002", untouched},
@@ -154,4 +162,59 @@ func TestBulkFixtureDerivesEveryAffectedBatchWithoutRewritingUnchangedAnchors(t 
 	}
 	t.Logf("computed population=%d affected keys=%d derived expired=%d deleted request empty=%t unchanged physical anchors=2",
 		records, affectedKeys, expired, deletedRequestEmpty)
+}
+
+func TestBulkFixtureMaintainsActiveEntriesThroughComputedAnchorWrites(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := Open(t)
+	BulkFixture(t, st, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into launcher_credentials(id,operator,host,key_thumbprint,public_jwk,expires_at)
+			values ('00000000-0000-0000-0000-0000000000c1','approver@example.com','host','key','{}',now()+interval '1 day');
+			insert into enrollments(id,kind,runtime_id,thumbprint,launcher_credential_id,lease_expires_at)
+			values ('00000000-0000-0000-0000-0000000000e1','session','bulk-active','thumbprint',
+				'00000000-0000-0000-0000-0000000000c1',now()+interval '1 day');
+			insert into credential_requests(id,kind,approver,body,expires_at) values
+				('bulk-login','launcher_credential','approver@example.com','{}',now()+interval '1 day'),
+				('bulk-held','agent_secret','approver@example.com','{}',now()+interval '1 day'),
+				('bulk-empty','agent_secret','approver@example.com','{}',now()+interval '1 day');
+			insert into requests(id,enrollment_id,reason,state,rules_version,record_id,pending_expires_at,judge_until)
+			values (gen_random_uuid(),'00000000-0000-0000-0000-0000000000e1','held','pending','v1',
+				'bulk-held',now()+interval '1 day',now()+interval '1 hour');
+			insert into bulk_fixture_affected select id from credential_requests`)
+		return err
+	})
+	check := func(want int) {
+		t.Helper()
+		var anchors, active, mismatches int
+		if err := st.Pool.QueryRow(ctx, `select (select count(*) from pending_memberships),
+			(select count(*) from pending_membership_entries),
+			(select count(*) from pending_memberships a full join pending_membership_entries e using(record_id)
+			 where (coalesce(not isempty(a.stored_pending),false) or coalesce(not isempty(a.pending),false) or coalesce(not isempty(a.expired),false))
+			  is distinct from (e.record_id is not null)
+			 or e.record_id is not null and (e.approver,e.created_at,e.stored_pending,e.pending,e.expired)
+			  is distinct from (a.approver,a.created_at,a.stored_pending,a.pending,a.expired))`).Scan(&anchors, &active, &mismatches); err != nil || anchors != 3 || active != want || mismatches != 0 {
+			t.Fatalf("computed fixture anchors=%d active=%d mismatches=%d error=%v; want 3/%d/0", anchors, active, mismatches, err, want)
+		}
+	}
+	check(2)
+	var future bool
+	if err := st.Pool.QueryRow(ctx, `select lower(stored_pending)>now() and not (stored_pending @> now())
+		from pending_membership_entries where record_id='bulk-held'`).Scan(&future); err != nil || !future {
+		t.Fatalf("computed INSERT dropped the future held interval: future=%v error=%v", future, err)
+	}
+	BulkFixture(t, st, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into credential_request_events(record_id,event,actor) values('bulk-login','denied','broker');
+			update requests set state='denied' where record_id='bulk-held';
+			insert into bulk_fixture_affected select id from credential_requests`)
+		return err
+	})
+	check(0)
+	BulkFixture(t, st, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from credential_request_events where record_id='bulk-login';
+			update requests set state='pending' where record_id='bulk-held';
+			insert into bulk_fixture_affected select id from credential_requests`)
+		return err
+	})
+	check(2)
 }

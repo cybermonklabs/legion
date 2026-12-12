@@ -5,11 +5,15 @@ package requests
 
 import (
 	"cmp"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -33,6 +37,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -88,6 +94,10 @@ func TestPendingMembershipMatchesAuthoritativeListsAcrossWritersAndClockBoundari
 		{"direct_fixture_write", membershipDirectFixtureWrite},
 		{"restart", membershipRestart},
 		{"initialized_reader_activation", membershipInitializedReaderActivation},
+		{"active_lifetime", membershipActiveLifetime},
+		{"active_delete_rights_rollback", membershipActiveDeleteRightsRollback},
+		{"ready_missing_active_schema", membershipReadyMissingActiveSchema},
+		{"current_generation_unready", membershipCurrentGenerationUnready},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -423,21 +433,24 @@ func (r *membershipRig) snapshot(t *testing.T) string {
 	t.Helper()
 	var s string
 	if err := r.st.Pool.QueryRow(t.Context(), `select jsonb_build_array((select jsonb_agg(to_jsonb(g) order by generation) from pending_membership_generations g),
-		(select jsonb_agg(to_jsonb(a) order by record_id) from pending_memberships a))::text`).Scan(&s); err != nil {
+		(select jsonb_agg(to_jsonb(a) order by record_id) from pending_memberships a),
+		(select jsonb_agg(to_jsonb(e) order by record_id) from pending_membership_entries e))::text`).Scan(&s); err != nil {
 		t.Fatal(err)
 	}
 	return s
 }
 
 // requireActivated fails t unless the current generation is the one the new reader may activate
-// on: tracking, reconciled, ready and completed, no anchor uncomputed, and its six indexes valid.
+// on: tracking, reconciled, ready and completed, no anchor uncomputed, and its indexes valid.
 func (r *membershipRig) requireActivated(t *testing.T) {
 	t.Helper()
 	var ready bool
 	if err := r.st.Pool.QueryRow(t.Context(), `select g.tracking_active and g.reconciled and g.ready and g.completed_at is not null and g.failing_stage=''
 		and not exists (select 1 from pending_memberships where not computed)
-		and (select count(*)=6 and bool_and(i.indisvalid) from unnest(array['pending_memberships_pkey','pending_memberships_stored_pending',
-			'pending_memberships_pending','pending_memberships_expired_stored','pending_memberships_expired_due','pending_memberships_uncomputed']) n(name)
+		and (select count(*)=11 and bool_and(i.indisvalid and i.indisready) from unnest(array['pending_memberships_pkey','pending_memberships_stored_pending',
+			'pending_memberships_pending','pending_memberships_expired_stored','pending_memberships_expired_due','pending_memberships_uncomputed',
+			'pending_membership_entries_pkey','pending_membership_entries_stored_pending','pending_membership_entries_pending',
+			'pending_membership_entries_expired_stored','pending_membership_entries_expired_due']) n(name)
 			join pg_index i on i.indexrelid=to_regclass(n.name))
 		from pending_membership_generations g where g.generation=pending_membership_version()`).Scan(&ready); err != nil || !ready {
 		t.Fatalf("the current membership generation is activatable = %v (%v); want ready, reconciled, computed and indexed", ready, err)
@@ -525,11 +538,11 @@ var membershipViewers = []string{fixtureOperator, otherPerson}
 
 // membershipIndexStored and membershipIndexStates are the membership the index gives a viewer at
 // the comparison time, over PendingForApprover's approver arms, in the pages' full order.
-const membershipIndexStored = `select record_id, created_at, '' from pending_memberships
+const membershipIndexStored = `select record_id, created_at, '' from pending_membership_entries
 	where (approver=$1 or approver=$2 or approver=any($3::text[])) and stored_pending @> now()
 	order by created_at desc, record_id desc`
 
-const membershipIndexStates = `select a.record_id, a.created_at, f.state from pending_memberships a
+const membershipIndexStates = `select a.record_id, a.created_at, f.state from pending_membership_entries a
 	cross join lateral (values ('pending', a.pending, $4::boolean), ('expired', a.expired, $5::boolean)) f(state, during, asked)
 	where (a.approver=$1 or a.approver=$2 or a.approver=any($3::text[])) and f.asked and f.during @> now()
 	order by f.state='expired', a.created_at desc, a.record_id desc`
@@ -741,6 +754,13 @@ func (r *membershipRig) requireAnchorsCurrent(t *testing.T, label string) {
 		t.Fatalf("%s: %d records have no anchor, %d anchors are uncomputed, %d carry another approver or creation time, %d differ from their sources' derivation, tracking active %v; want none and tracking",
 			label, missing, uncomputed, identity, stale, tracking)
 	}
+	if n := r.count(t, `select count(*) from pending_memberships a full join pending_membership_entries e using(record_id)
+		where (coalesce(not isempty(a.stored_pending),false) or coalesce(not isempty(a.pending),false) or coalesce(not isempty(a.expired),false))
+			is distinct from (e.record_id is not null)
+		or e.record_id is not null and (a.approver,a.created_at,a.stored_pending,a.pending,a.expired)
+			is distinct from (e.approver,e.created_at,e.stored_pending,e.pending,e.expired)`); n != 0 {
+		t.Fatalf("%s: %d active entries differ from the non-empty anchors", label, n)
+	}
 }
 
 // requireEqual is requireAnchorsCurrent and requireEqualAt at every comparison time.
@@ -803,10 +823,20 @@ func membershipRecordInsert(t *testing.T, r *membershipRig) {
 	if !slices.Equal(columns, want) {
 		t.Fatalf("membership anchor columns=%v; want payload-free identity, intervals, maintenance metadata and the intervals' generated bounds %v", columns, want)
 	}
+	var activeColumns []string
+	if err := r.st.Pool.QueryRow(t.Context(), `select array_agg(attname::text order by attnum) from pg_attribute
+		where attrelid='pending_membership_entries'::regclass and attnum>0 and not attisdropped`).Scan(&activeColumns); err != nil {
+		t.Fatal(err)
+	}
+	wantActive := []string{"record_id", "approver", "created_at", "stored_pending", "pending", "expired", "stored_pending_from", "pending_from", "pending_until"}
+	if !slices.Equal(activeColumns, wantActive) {
+		t.Fatalf("active membership columns=%v; want payload-free identity, intervals and generated bounds %v", activeColumns, wantActive)
+	}
 	// pg_trigger.tgtype bits: ROW=1, BEFORE=2, INSERT=4, DELETE=8, UPDATE=16.
 	// Records are immutable: their maintenance trigger has no UPDATE event,
 	// and the existing BEFORE ROW guard must still refuse UPDATE and DELETE.
 	const (
+		afterRowInsertUpdate       = 1 | 4 | 16
 		afterRowInsertDelete       = 1 | 4 | 8
 		afterRowInsertUpdateDelete = afterRowInsertDelete | 16
 		beforeRowUpdateDelete      = 1 | 2 | 8 | 16
@@ -819,6 +849,7 @@ func membershipRecordInsert(t *testing.T, r *membershipRig) {
 		{"requests", "pending_membership_request", "pending_membership_track_reference()", afterRowInsertUpdateDelete},
 		{"credential_request_events", "pending_membership_event", "pending_membership_track_reference()", afterRowInsertUpdateDelete},
 		{"credential_request_dismissals", "pending_membership_dismissal", "pending_membership_track_reference()", afterRowInsertUpdateDelete},
+		{"pending_memberships", "pending_membership_entry", "pending_membership_sync_entry()", afterRowInsertUpdate},
 		{"credential_requests", "credential_requests_no_update", "credential_requests_refuse_update()", beforeRowUpdateDelete},
 	} {
 		var enabled string
@@ -835,6 +866,34 @@ func membershipRecordInsert(t *testing.T, r *membershipRig) {
 		}
 		t.Logf("catalog trigger %s on %s: enabled=%s tgtype=%d function=%s", trigger.name, trigger.table, enabled, kind, trigger.function)
 	}
+	// An interrupted generation may leave an uncomputed anchor with stale
+	// intervals. It must not replace the active entry's authoritative values.
+	id := *req.RecordID
+	var authoritative string
+	if err := r.st.Pool.QueryRow(t.Context(), `select to_jsonb(e)::text from pending_membership_entries e where record_id=$1`, id).Scan(&authoritative); err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, `update pending_memberships set computed=false,stored_pending=null,pending='empty'::tstzrange,
+		expired=tstzrange(null,null,'[)') where record_id=$1`, id)
+	var retained bool
+	if err := r.st.Pool.QueryRow(t.Context(), `select to_jsonb(e)::text=$2 from pending_membership_entries e where record_id=$1`, id, authoritative).Scan(&retained); err != nil || !retained {
+		t.Fatalf("uncomputed anchor overwrote its authoritative active entry: retained=%v error=%v", retained, err)
+	}
+	// Computing that same anchor must publish its actual intervals, not derive
+	// them again from the still-pending source request.
+	r.exec(t, `update pending_memberships set computed=true where record_id=$1`, id)
+	if n := r.count(t, `select count(*) from pending_memberships a join pending_membership_entries e using(record_id)
+		where a.record_id=$1 and a.computed and a.stored_pending is null and isempty(a.pending) and not isempty(a.expired)
+		and (e.approver,e.created_at,e.stored_pending,e.pending,e.expired)
+			is not distinct from (a.approver,a.created_at,a.stored_pending,a.pending,a.expired)`, id); n != 1 {
+		t.Fatal("computing the anchor did not update its active entry from the anchor's own intervals")
+	}
+	r.exec(t, `update pending_memberships set expired='empty'::tstzrange where record_id=$1`, id)
+	if n := r.count(t, `select count(*) from pending_membership_entries where record_id=$1`, id); n != 0 {
+		t.Fatal("computing all-empty intervals retained an active entry")
+	}
+	r.exec(t, `select pending_membership_refresh($1)`, id)
+	r.requireEqual(t, "after restoring the computed anchor and active entry from the source")
 }
 
 func membershipRequestInsertStateDeadlineHold(t *testing.T, r *membershipRig) {
@@ -1134,7 +1193,7 @@ func membershipBackfillDismissExpireAdopt(t *testing.T, r *membershipRig) {
 
 	// A writer holds an anchor while the backfill runs: SKIP LOCKED leaves it uncomputed, the
 	// run does not complete, and the rerun after the writer's commit does.
-	r.newGeneration(t, 2)
+	r.newGeneration(t, 3)
 	writer, err := r.st.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -1157,7 +1216,7 @@ func membershipBackfillDismissExpireAdopt(t *testing.T, r *membershipRig) {
 
 	// The backfill holds its batch's anchors, then the dismissal, the sweep's expiry and the
 	// adoption wait: each derives after the backfill's commit.
-	r.newGeneration(t, 3)
+	r.newGeneration(t, 4)
 	lock, err := r.st.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -1873,13 +1932,13 @@ func membershipDirectFixtureWrite(t *testing.T, r *membershipRig) {
 	r.requireEqual(t, "after a machine login's second terminal event")
 	// The explicit runner refuses to activate a new generation over that source multiplicity, as
 	// it refuses a record with more than one request row.
-	r.exec(t, `create or replace function pending_membership_version() returns bigint language sql immutable as 'select 2::bigint'`)
+	r.exec(t, `create or replace function pending_membership_version() returns bigint language sql immutable as 'select 3::bigint'`)
 	report, err := r.st.MigrateAll(ctx)
 	if err == nil || report.Ready || report.FailingStage != "reconciliation" || !strings.Contains(err.Error(), "and 1 machine-login terminal-event multiplicities") {
 		t.Fatalf("MigrateAll over a machine login with two terminal events = %+v, %v; want reconciliation to refuse its multiplicity", report, err)
 	}
 	var ready bool
-	if err := r.st.Pool.QueryRow(ctx, `select ready from pending_membership_generations where generation=2`).Scan(&ready); err != nil || ready {
+	if err := r.st.Pool.QueryRow(ctx, `select ready from pending_membership_generations where generation=3`).Scan(&ready); err != nil || ready {
 		t.Fatalf("the refused generation is ready=%v (%v); want not ready", ready, err)
 	}
 	// Removing the extra event repairs the source, and the rerun activates the generation.
@@ -1896,7 +1955,7 @@ func membershipRestart(t *testing.T, r *membershipRig) {
 	overdue := r.ask(t, pastDeadlineAt())
 	login, _ := r.login(t, time.Time{})
 	r.requireEqual(t, "before the interrupted migrate")
-	r.newGeneration(t, 2)
+	r.newGeneration(t, 3)
 	// The serving boot leaves the incomplete generation as it is.
 	before := r.snapshot(t)
 	if err := r.st.Migrate(ctx); err != nil {
@@ -1945,9 +2004,9 @@ func membershipInitializedReaderActivation(t *testing.T, r *membershipRig) {
 	r.login(t, time.Time{})
 	r.requireEqual(t, "on the initialized generation")
 	// A new generation is not activatable until its run completes.
-	r.newGeneration(t, 2)
+	r.newGeneration(t, 3)
 	var ready bool
-	if err := r.st.Pool.QueryRow(ctx, `select ready from pending_membership_generations where generation=2`).Scan(&ready); err != nil || ready {
+	if err := r.st.Pool.QueryRow(ctx, `select ready from pending_membership_generations where generation=3`).Scan(&ready); err != nil || ready {
 		t.Fatalf("the interrupted generation is ready=%v (%v); want not ready", ready, err)
 	}
 	r.dismiss(t, r.m, *r.ask(t, pastDeadlineAt()).RecordID)
@@ -1957,4 +2016,276 @@ func membershipInitializedReaderActivation(t *testing.T, r *membershipRig) {
 	r.migrate(t)
 	r.requireActivated(t)
 	r.requireEqual(t, "at the new generation's activation")
+}
+
+func membershipActiveLifetime(t *testing.T, r *membershipRig) {
+	ctx := t.Context()
+	held := r.askJudged(t)
+	if n := r.count(t, `select count(*) from pending_membership_entries
+		where record_id=$1 and lower(stored_pending)>now() and not isempty(stored_pending)`, *held.RecordID); n != 1 {
+		t.Fatal("a future judge-held interval must remain active before it is eligible")
+	}
+	r.requireEqual(t, "with a future held interval")
+	req := r.ask(t, time.Time{})
+	id := *req.RecordID
+	revision := r.revision(t, id)
+	before := r.snapshot(t)
+	tx, err := r.st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `update requests set state='denied' where id=$1`, req.ID); err != nil {
+		t.Fatal(err)
+	}
+	var active bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from pending_membership_entries where record_id=$1)`, id).Scan(&active); err != nil || active {
+		t.Fatalf("all-empty anchor retained an active entry inside the ending transaction: active=%v error=%v", active, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if after := r.snapshot(t); after != before || r.requestState(t, req.ID) != "pending" {
+		t.Fatal("rollback did not restore the source, anchor and active entry together")
+	}
+	r.exec(t, `update requests set state='denied' where id=$1`, req.ID)
+	if n := r.count(t, `select count(*) from pending_memberships a where record_id=$1 and computed
+		and revision>$2 and stored_pending is null and pending is null and expired is null
+		and not exists(select 1 from pending_membership_entries e where e.record_id=a.record_id)`, id, revision); n != 1 {
+		t.Fatal("ending the final family must remove only the active entry, retaining its versioned anchor")
+	}
+	r.requireEqual(t, "after active deletion")
+	r.exec(t, `update requests set state='pending' where id=$1`, req.ID)
+	r.requireEqual(t, "after active reinsertion")
+	if n := r.count(t, `select count(*) from pending_membership_entries where record_id=$1`, id); n != 1 {
+		t.Fatal("a reappearing family did not reinsert exactly one active entry")
+	}
+}
+
+func membershipActiveDeleteRightsRollback(t *testing.T, r *membershipRig) {
+	ctx := t.Context()
+	req := r.ask(t, time.Time{})
+	role := "membership_writer_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	r.exec(t, `create role `+role+`; grant `+role+` to current_user`)
+	t.Cleanup(func() {
+		if _, err := r.st.Pool.Exec(context.Background(), `drop owned by `+role+`; drop role `+role); err != nil {
+			t.Errorf("drop restricted test role %s: %v", role, err)
+		}
+	})
+	var schema string
+	if err := r.st.Pool.QueryRow(ctx, `select current_schema()`).Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, `grant usage on schema `+pgx.Identifier{schema}.Sanitize()+` to `+role+`;
+		grant select on credential_requests,requests,credential_request_events,credential_request_dismissals,pending_membership_generations to `+role+`;
+		grant update on requests to `+role+`;
+		grant select,insert,update on pending_memberships,pending_membership_entries to `+role+`;
+		grant execute on function pending_membership_require_tracking(),pending_membership_refresh(text),pending_membership_derive(text[]) to `+role)
+	var anchorDelete, activeDelete, markerWrite bool
+	if err := r.st.Pool.QueryRow(ctx, `select has_table_privilege($1,'pending_memberships','DELETE'),
+		has_table_privilege($1,'pending_membership_entries','DELETE'),
+		has_table_privilege($1,'pending_membership_generations','UPDATE')`, role).Scan(&anchorDelete, &activeDelete, &markerWrite); err != nil || anchorDelete || activeDelete || markerWrite {
+		t.Fatalf("restricted writer rights: anchor DELETE=%v active DELETE=%v marker UPDATE=%v error=%v", anchorDelete, activeDelete, markerWrite, err)
+	}
+	end := func() error {
+		return pgx.BeginTxFunc(ctx, r.st.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local role `+role); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `update requests set state='denied' where id=$1`, req.ID)
+			return err
+		})
+	}
+	before := r.snapshot(t)
+	var refused *pgconn.PgError
+	if err := end(); !errors.As(err, &refused) || refused.Code != "42501" || !strings.Contains(refused.Message, "pending_membership_entries") {
+		t.Fatalf("ending without active DELETE returned %v, want SQLSTATE 42501 on pending_membership_entries", err)
+	}
+	if after := r.snapshot(t); after != before || r.requestState(t, req.ID) != "pending" {
+		t.Fatal("missing active DELETE did not roll back source, anchor and active changes together")
+	}
+	r.exec(t, `grant delete on pending_membership_entries to `+role)
+	if err := end(); err != nil {
+		t.Fatalf("ending with only the missing inventoried active DELETE restored: %v", err)
+	}
+	if n := r.count(t, `select count(*) from pending_membership_entries where record_id=$1`, *req.RecordID); n != 0 {
+		t.Fatal("the authorized ending retained an all-empty active entry")
+	}
+	r.requireEqual(t, "after the restricted writer's committed ending")
+}
+
+func TestPendingMembershipFreshBootAnswersCompleteUntilSplitActivation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, err := store.Open(ctx, storetest.DatabaseURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var bootstrapped bool
+	if err := st.Pool.QueryRow(ctx, `select to_regclass('pending_memberships') is not null and to_regclass('pending_membership_entries') is not null
+		and exists(select 1 from pending_membership_generations where generation=pending_membership_version() and not ready)`).Scan(&bootstrapped); err != nil || !bootstrapped {
+		t.Fatalf("fresh boot must create both membership relations and the incomplete current generation before its first concurrent-index file: created=%v error=%v", bootstrapped, err)
+	}
+	m, _, _, _ := newAppFixtureOn(t, st)
+	first := newSecretRequest(t, m, "fresh-split-request")
+	want := storetest.ClonePendingRecords(t, st, *first.RecordID, 251)
+	logged, registry := &logtest.Recorder{}, metrics.New()
+	m.Log = slog.New(logged)
+	m.PendingGenerationUnready = NewPendingGenerationUnready(registry)
+	for attempt := range 2 {
+		// A second serving boot before explicit migrate leaves the generation unready.
+		if attempt != 0 {
+			if err := st.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		complete, next, err := m.PendingPageForApprover(ctx, fixtureOperator, PendingStates{}, 100, "")
+		if err != nil || next != nil || len(complete) != len(want) {
+			t.Fatalf("unready attempt %d: rows=%d next=%v error=%v, want complete 251 rows and nil continuation", attempt, len(complete), next, err)
+		}
+		got := make([]string, len(complete))
+		for i, row := range complete {
+			got[i] = row.RecordID
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, slices.Sorted(slices.Values(want))) {
+			t.Fatal("unready fallback changed complete membership")
+		}
+	}
+	if records := logged.Records(); len(records) != 2 || records[0].Level != slog.LevelWarn || records[1].Level != slog.LevelWarn {
+		t.Fatalf("unready fallback WARN records=%v, want one per call", records)
+	}
+	scrape := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if !strings.Contains(scrape.Body.String(), "broker_pending_generation_unready_total{generation=\"2\"} 2\n") {
+		t.Fatalf("unready fallback did not count the reader's unready generation: %s", scrape.Body.String())
+	}
+	if report, err := st.MigrateAll(ctx); err != nil || !report.Ready || report.Generation != 2 {
+		t.Fatalf("split initialization report=%+v error=%v", report, err)
+	}
+	page, next, err := m.PendingPageForApprover(ctx, fixtureOperator, PendingStates{}, 100, "")
+	if err != nil || len(page) != 100 || next == nil || *next == "" {
+		t.Fatalf("same machine after activation: rows=%d next=%v error=%v", len(page), next, err)
+	}
+	for i, row := range page {
+		if row.RecordID != want[i] {
+			t.Fatalf("activated row %d=%s, want %s", i, row.RecordID, want[i])
+		}
+	}
+	if len(logged.Records()) != 2 {
+		t.Fatal("the initialized reader logged another fallback")
+	}
+}
+
+// A fresh serving boot's explicit read of an empty list sends only its read-only transaction, the one
+// selection that reads the generation guard, and the unchanged legacy complete statement: no
+// readiness or schema query and no loading. After the explicit phase the same Machine's read sends
+// that selection alone and ends the empty list with an empty continuation.
+func TestPendingMembershipFreshBootEmptyAnswersSendNoExtraStatement(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, err := store.Open(ctx, storetest.DatabaseURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	m, _, _, _ := newAppFixtureOn(t, st)
+	m.Log = slog.New(&logtest.Recorder{})
+	read := func(label string, states PendingStates, then ...string) ([]PendingSummary, *string) {
+		t.Helper()
+		trace := &accountingTracer{active: map[uint32]bool{}}
+		restore := accountingTracePool(t, m, "default", trace)
+		rows, next, err := m.PendingPageForApprover(ctx, fixtureOperator, states, 100, "")
+		sent := trace.take()
+		restore()
+		if err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+		got := make([]string, len(sent))
+		for i, s := range sent {
+			got[i] = s.SQL
+		}
+		want := append([]string{"begin", pendingSelections[pendingSelectionShape{states: states}], "commit"}, then...)
+		same := len(got) == len(want)
+		for i := 0; same && i < len(want); i++ {
+			same = got[i] == want[i] || i == 0 && strings.HasPrefix(got[i], "begin ")
+		}
+		if !same {
+			t.Fatalf("%s sent %q, want %q", label, got, want)
+		}
+		return rows, next
+	}
+	for _, list := range accountingLists {
+		legacy := pendingForApproverQuery
+		if list.states != (PendingStates{}) {
+			legacy = pendingOrExpiredForApproverQuery
+		}
+		if rows, next := read(list.name+" before activation", list.states, legacy); len(rows) != 0 || next != nil {
+			t.Fatalf("%s before activation: rows=%d next=%v, want the empty legacy complete answer", list.name, len(rows), next)
+		}
+	}
+	if report, err := st.MigrateAll(ctx); err != nil || !report.Ready || report.Generation != 2 {
+		t.Fatalf("split initialization report=%+v error=%v", report, err)
+	}
+	for _, list := range accountingLists {
+		if rows, next := read(list.name+" after activation", list.states); len(rows) != 0 || next == nil || *next != "" {
+			t.Fatalf("%s after activation: rows=%d next=%v, want an empty terminal page", list.name, len(rows), next)
+		}
+	}
+}
+
+func membershipReadyMissingActiveSchema(t *testing.T, r *membershipRig) {
+	ctx := t.Context()
+	req := r.ask(t, time.Time{})
+	logged := &logtest.Recorder{}
+	r.m.Log = slog.New(logged)
+	r.exec(t, `alter table pending_membership_entries rename to missing_active_entries`)
+	page, next, err := r.m.PendingPageForApprover(ctx, fixtureOperator, PendingStates{}, 100, "")
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "42P01" || page != nil || next != nil {
+		t.Fatalf("ready generation with missing active schema returned rows=%d next=%v error=%v; want SQLSTATE 42P01 with no page, cursor or legacy fallback", len(page), next, err)
+	}
+	if len(logged.Records()) != 0 {
+		t.Fatal("missing schema in a completed generation was mislabeled as an unready fallback")
+	}
+	r.exec(t, `alter table missing_active_entries rename to pending_membership_entries`)
+	page, next, err = r.m.PendingPageForApprover(ctx, fixtureOperator, PendingStates{}, 100, "")
+	if err != nil || len(page) != 1 || page[0].RecordID != *req.RecordID || next == nil || *next != "" {
+		t.Fatalf("restored ready generation returned rows=%d next=%v error=%v", len(page), next, err)
+	}
+}
+
+func membershipCurrentGenerationUnready(t *testing.T, r *membershipRig) {
+	ctx := t.Context()
+	req := r.ask(t, time.Time{})
+	logged := &logtest.Recorder{}
+	r.m.Log = slog.New(logged)
+	r.exec(t, `insert into pending_membership_generations(generation,seed_trigger_installed,seed_complete,tracking_active,reconciled,ready,completed_at)
+			values(1,true,true,true,true,true,now());
+		update pending_membership_generations set ready=false where generation=2;
+		update pending_membership_entries set stored_pending=null`)
+	complete, next, err := r.m.PendingPageForApprover(ctx, fixtureOperator, PendingStates{}, 100, "")
+	if err != nil || next != nil || len(complete) != 1 || complete[0].RecordID != *req.RecordID {
+		t.Fatalf("current generation 2 unready with old ready 1 returned rows=%d next=%v error=%v; want the complete legacy answer", len(complete), next, err)
+	}
+	records := logged.Records()
+	if len(records) != 1 || records[0].Level != slog.LevelWarn {
+		t.Fatalf("current-generation fallback WARN records=%v", records)
+	}
+	r.exec(t, `select pending_membership_refresh($1)`, *req.RecordID)
+	r.migrate(t)
+	page, next, err := r.m.PendingPageForApprover(ctx, fixtureOperator, PendingStates{}, 100, "")
+	if err != nil || len(page) != 1 || page[0].RecordID != *req.RecordID || next == nil || *next != "" {
+		t.Fatalf("same machine after real generation 2 activation returned rows=%d next=%v error=%v", len(page), next, err)
+	}
+	if len(logged.Records()) != 1 {
+		t.Fatal("real generation 2 activation kept using the legacy fallback")
+	}
 }

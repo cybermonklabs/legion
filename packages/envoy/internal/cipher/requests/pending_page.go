@@ -86,11 +86,11 @@ func encodePendingCursor(key pendingKey, login string, states PendingStates) str
 	return base64.RawURLEncoding.EncodeToString(encoded)
 }
 
-// pendingAnchorArm selects one family's newest candidates per distinct approver.
+// pendingEntryArm selects one family's newest active entries per distinct approver.
 // Separate cursor shapes keep the range predicate reachable in generic plans.
 // A family's range holds now() when its bounds, the key columns its partial
 // index ends with, compare so: the B-tree checks them before any heap visit.
-func pendingAnchorArm(column string, after bool) string {
+func pendingEntryArm(column string, after bool) string {
 	family, active := column, "x.pending is not null and x.pending_from <= now() and x.pending_until > now()"
 	if column == "stored_pending" {
 		family, active = "stored-pending", "x.stored_pending is not null and x.stored_pending_from <= now()"
@@ -101,15 +101,15 @@ func pendingAnchorArm(column string, after bool) string {
 	}
 	return `select m.record_id,m.created_at,m.family from unnest($1::text[]) a(approver)
 	cross join lateral (
-		select x.record_id,x.created_at,'` + family + `'::text as family from pending_memberships x
+		select x.record_id,x.created_at,'` + family + `'::text as family from pending_membership_entries x
 		where x.approver=a.approver and ` + active + rangeSQL + `
 		order by x.created_at desc,x.record_id desc limit $2
 	) m order by m.created_at desc,m.record_id desc limit $2`
 }
 
-// pendingAnchorSplitExpiredArm merges stored expiries in creation order with due
-// deadlines. The due arm's index condition excludes every future deadline.
-func pendingAnchorSplitExpiredArm(after, gated bool) string {
+// pendingEntrySplitExpiredArm merges active entries for stored expiries in creation
+// order with due deadlines. The due arm's index condition excludes every future deadline.
+func pendingEntrySplitExpiredArm(after, gated bool) string {
 	rangeSQL, gateSQL := "", ""
 	if after {
 		rangeSQL = " and (x.created_at,x.record_id) < ($3::timestamptz,$4::text)"
@@ -120,34 +120,34 @@ func pendingAnchorSplitExpiredArm(after, gated bool) string {
 	return `select m.record_id,m.created_at,m.family from unnest($1::text[]) a(approver)
 	cross join lateral (
 		select s.record_id,s.created_at,s.family from (
-			(select x.record_id,x.created_at,'expired'::text as family from pending_memberships x
+			(select x.record_id,x.created_at,'expired'::text as family from pending_membership_entries x
 			where x.approver=a.approver and x.expired is not null and lower_inf(x.expired)` + rangeSQL + gateSQL + `
 			order by x.created_at desc,x.record_id desc limit $2)
 			union all
-			(select x.record_id,x.created_at,'expired'::text as family from pending_memberships x
+			(select x.record_id,x.created_at,'expired'::text as family from pending_membership_entries x
 			where x.approver=a.approver and x.expired is not null and not lower_inf(x.expired) and lower(x.expired) <= now()` + rangeSQL + gateSQL + `
 			order by x.created_at desc,x.record_id desc limit $2)
 		) s order by s.created_at desc,s.record_id desc limit $2
 	) m order by m.created_at desc,m.record_id desc limit $2`
 }
 
-// pendingAnchorSelectionSQL selects at most $2 candidates. Both-state lists take
+// pendingEntrySelectionSQL selects at most $2 active-entry candidates. Both-state lists take
 // pending first and enter the expired arms only while that first family is short.
 // The generation read belongs to this statement, even when no candidate exists;
 // OFFSET 0 keeps its readiness guard inside the lateral, before any index read.
-func pendingAnchorSelectionSQL(states PendingStates, after, expired bool) string {
+func pendingEntrySelectionSQL(states PendingStates, after, expired bool) string {
 	var selection string
 	switch {
 	case states == (PendingStates{}):
-		selection = pendingAnchorArm("stored_pending", after)
+		selection = pendingEntryArm("stored_pending", after)
 	case !states.Pending || states.Expired && expired:
-		selection = pendingAnchorSplitExpiredArm(after, false)
+		selection = pendingEntrySplitExpiredArm(after, false)
 	case !states.Expired:
-		selection = pendingAnchorArm("pending", after)
+		selection = pendingEntryArm("pending", after)
 	default:
-		selection = `with pending_selected as materialized (` + pendingAnchorArm("pending", after) + `),
+		selection = `with pending_selected as materialized (` + pendingEntryArm("pending", after) + `),
 		expired_selected as materialized (
-			select e.* from (` + pendingAnchorSplitExpiredArm(false, true) + `) e
+			select e.* from (` + pendingEntrySplitExpiredArm(false, true) + `) e
 			where (select count(*) from pending_selected) < $2
 			limit greatest(0,$2-(select count(*) from pending_selected))
 		)
@@ -177,7 +177,7 @@ var pendingSelections = func() map[pendingSelectionShape]string {
 	for _, states := range []PendingStates{{}, {Pending: true}, {Expired: true}, {Pending: true, Expired: true}} {
 		for _, after := range []bool{false, true} {
 			for _, expired := range []bool{false, true} {
-				out[pendingSelectionShape{states: states, after: after, expired: expired}] = pendingAnchorSelectionSQL(states, after, expired)
+				out[pendingSelectionShape{states: states, after: after, expired: expired}] = pendingEntrySelectionSQL(states, after, expired)
 			}
 		}
 	}

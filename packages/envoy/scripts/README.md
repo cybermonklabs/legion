@@ -191,7 +191,7 @@ The export retains:
 - `deployment`: the producer validator adapter above.
 - `build_commit` and `sql_commit`: the merge being checked.
 - `indexes`: catalog rows with `name`, boolean `indisvalid` and boolean `indisready`.
-  The exact required names are `grants_enrollment_live_expiry`, `grants_request`, `grants_live_expiry`, `pending_memberships_stored_pending`, `pending_memberships_pending`, `pending_memberships_expired_stored`, `pending_memberships_expired_due` and `pending_memberships_uncomputed`.
+  The exact required names are `grants_enrollment_live_expiry`, `grants_request`, `grants_live_expiry`, `pending_memberships_stored_pending`, `pending_memberships_pending`, `pending_memberships_expired_stored`, `pending_memberships_expired_due`, `pending_memberships_uncomputed`, `pending_membership_entries_stored_pending`, `pending_membership_entries_pending`, `pending_membership_entries_expired_stored` and `pending_membership_entries_expired_due`.
 - `statements`: the producer's merge-SQL statement-name to fingerprint map.
 - `observations`: nonempty records for `reuse`, `legacy` and `pending`.
 

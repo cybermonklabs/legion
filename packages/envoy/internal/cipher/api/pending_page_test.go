@@ -393,10 +393,11 @@ func TestAnUnreadyPendingGenerationAnswersLegacyComplete(t *testing.T) {
 		want := pendingCorpus(t, ts, 251)
 		logged := &logtest.Recorder{}
 		ts.machine.Log = slog.New(logged)
-		// A new derivation has no committed marker yet, and its anchors must not
-		// be read until the explicit phase reconciles them.
-		if _, err := ts.Store.Pool.Exec(t.Context(), `create or replace function pending_membership_version() returns bigint language sql immutable as 'select 2::bigint';
-			update pending_memberships set stored_pending=null,computed=false`); err != nil {
+		// A new derivation has no committed marker yet. Corrupt both derived
+		// relations: the fallback must read the authoritative complete list.
+		if _, err := ts.Store.Pool.Exec(t.Context(), `create or replace function pending_membership_version() returns bigint language sql immutable as 'select 3::bigint';
+			update pending_memberships set stored_pending=null,computed=false;
+			delete from pending_membership_entries`); err != nil {
 			t.Fatal(err)
 		}
 		page := pendingPage(t, ts, "&limit=100")
@@ -408,21 +409,21 @@ func TestAnUnreadyPendingGenerationAnswersLegacyComplete(t *testing.T) {
 		}
 		records := logged.Records()
 		if len(records) != 1 || records[0].Level != slog.LevelWarn {
-			t.Fatalf("unready fallback WARN records=%v; want one WARN naming generation 2", records)
+			t.Fatalf("unready fallback WARN records=%v; want one WARN naming generation 3", records)
 		}
 		attrs := map[string]any{}
 		records[0].Attrs(func(a slog.Attr) bool { attrs[a.Key] = a.Value.Any(); return true })
-		if attrs["generation"] != int64(2) || len(attrs) != 1 {
-			t.Fatalf("unready fallback WARN attributes=%v; want only generation=2", attrs)
+		if attrs["generation"] != int64(3) || len(attrs) != 1 {
+			t.Fatalf("unready fallback WARN attributes=%v; want only generation=3", attrs)
 		}
 		scrape := httptest.NewRecorder()
 		ts.registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-		const sample = "broker_pending_generation_unready_total{generation=\"2\"} 1\n"
+		const sample = "broker_pending_generation_unready_total{generation=\"3\"} 1\n"
 		if !strings.Contains(scrape.Body.String(), sample) {
 			t.Fatalf("unready fallback metric missing %q:\n%s", sample, scrape.Body.String())
 		}
 		report, err := ts.Store.MigrateAll(t.Context())
-		if err != nil || !report.Ready || report.Generation != 2 {
+		if err != nil || !report.Ready || report.Generation != 3 {
 			t.Fatalf("initialization report=%+v error=%v", report, err)
 		}
 		ready := pendingPage(t, ts, "&limit=100")

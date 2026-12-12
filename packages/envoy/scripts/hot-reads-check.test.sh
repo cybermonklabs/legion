@@ -208,7 +208,9 @@ PRODUCTION = dict(collection_commands=[["synthetic-capacity-reader", "--export"]
                   indexes=[dict(name=name, indisvalid=True, indisready=True) for name in
                            ("grants_enrollment_live_expiry", "grants_request", "grants_live_expiry",
                             "pending_memberships_stored_pending", "pending_memberships_pending",
-                            "pending_memberships_expired_stored", "pending_memberships_expired_due", "pending_memberships_uncomputed")],
+                            "pending_memberships_expired_stored", "pending_memberships_expired_due", "pending_memberships_uncomputed",
+                            "pending_membership_entries_stored_pending", "pending_membership_entries_pending",
+                            "pending_membership_entries_expired_stored", "pending_membership_entries_expired_due")],
                   statements={row["statement"]: row["statement_fingerprint"] for row in OBSERVATIONS}, observations=OBSERVATIONS)
 
 
@@ -255,6 +257,9 @@ check("production refuses unready index", lambda: production_change(
     lambda x: x["indexes"][0].update(indisready=False), detail="invalid or unready index"))
 check("production refuses missing exact index", lambda: production_change(
     lambda x: x["indexes"].pop(0), detail="invalid or unready index"))
+check("production refuses missing active-entry expired-due index", lambda: production_change(
+    lambda x: x.update(indexes=[index for index in x["indexes"] if index["name"] != "pending_membership_entries_expired_due"]),
+    detail="missing, duplicate, invalid or unready index: pending_membership_entries_expired_due"))
 check("production refuses missing raw plan", lambda: production_change(
     lambda x: x["observations"][0].pop("explain"), 3, "missing complete raw EXPLAIN"))
 check("production refuses absent SERIALIZE counters", lambda: production_change(

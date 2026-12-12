@@ -484,7 +484,7 @@ func (p *lockProbe) reset(t *testing.T) {
 }
 
 // stalledPendingList is GET /v1/pending with limit=100, as Dispatch's client asks for it,
-// with the pending_memberships selection table locked for the row's whole run.
+// with the pending_membership_entries selection table locked for the row's whole run.
 // The current membership generation must already be ready: a lock wait alone does not
 // prove that the explicit page reader was selected.
 func stalledPendingList(t *testing.T) stalledCall {
@@ -500,7 +500,7 @@ func stalledPendingList(t *testing.T) stalledCall {
 	if !ready {
 		t.Fatalf("pending membership generation %d is not ready; the stalled pending-list fixture requires the explicit page reader", generation)
 	}
-	probe := newLockProbe(t, ts, "pending_memberships")
+	probe := newLockProbe(t, ts, "pending_membership_entries")
 	dispatch := ts.dispatchClient(t)
 	if dispatch.HTTP.Transport != nil {
 		t.Fatalf("dispatch.HTTP.Transport = %T, want nil before wrapping with startedTransport", dispatch.HTTP.Transport)

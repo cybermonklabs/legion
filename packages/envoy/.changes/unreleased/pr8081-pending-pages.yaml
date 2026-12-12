@@ -3,11 +3,19 @@ custom:
   Issue: pr8081
 body: |-
   The broker serves opt-in keyset pages of GET /v1/pending through limit, after and
-  next_after. Each page reads one batch of at most limit+1 candidates from pending-membership
-  anchors that triggers keep current, so a page can be short or empty and still carry a
+  next_after. Each page reads one batch of at most limit+1 candidates from active membership
+  entries that database triggers keep equal to the permanent anchors' non-empty intervals.
+  Future judge-held intervals stay active. A page can be short or empty and still carry a
   nonempty next_after; an empty next_after ends the list, even after a full page.
-  envoy-broker migrate builds the anchors' indexes concurrently and initializes the membership
-  generation without blocking serving boot. Until a run commits that generation ready,
+  Serving boot's transactional migrations create the anchors, the active entries and the
+  incomplete current generation, and install no trigger. envoy-broker migrate builds the
+  indexes concurrently, installs active maintenance only after every pending grant migration,
+  also where source tracking is already on, and initializes the generation without blocking
+  serving boot. It reconciles source coverage and active entries in both directions before
+  activation. The permanent anchors' primary key serializes writers, and their uncomputed
+  index drives initialization. The four anchor-family indexes remain in the schema;
+  supported rollback binaries do not read them.
+  Until a run commits the current generation ready,
   explicit pages answer the complete legacy list without next_after, log a WARN and count
   broker_pending_generation_unready_total; the first request after the commit is served as
   a page, with no restart. Unmarked and in-process reads remain complete. Dispatch follows

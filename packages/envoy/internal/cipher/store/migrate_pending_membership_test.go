@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -22,6 +23,8 @@ func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T
 		"reconciliation_restart", "cancel", "unready_boot", "completed_activation", "unready_generation_answers_legacy_complete",
 		"seed_trigger_after_pending_grant", "seed_trigger_contention",
 		"readback_reports_generation_progress_completion_failure_stage", "new_generation_requires_reconciliation",
+		"active_missing", "active_extra_empty", "active_orphan", "active_stale_identity", "active_stale_order", "active_stale_interval",
+		"active_index_wrong_table", "active_index_wrong_definition",
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := testwait.Context(t)
@@ -30,8 +33,9 @@ func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T
 				t.Fatal(err)
 			}
 			var exists bool
-			if err := s.Pool.QueryRow(ctx, `select to_regclass('pending_membership_generations') is not null`).Scan(&exists); err != nil || !exists {
-				t.Fatalf("serving boot must create an incomplete membership generation without initializing it: exists=%v error=%v", exists, err)
+			if err := s.Pool.QueryRow(ctx, `select to_regclass('pending_memberships') is not null and to_regclass('pending_membership_entries') is not null
+				and exists(select 1 from pending_membership_generations where generation=pending_membership_version() and not ready)`).Scan(&exists); err != nil || !exists {
+				t.Fatalf("serving boot must create both membership relations and an incomplete current generation without initializing it: exists=%v error=%v", exists, err)
 			}
 			membershipExec(t, s, `insert into credential_requests(id,kind,approver,body,expires_at)
     select lpad(n::text,8,'0'),'launcher_credential','approver@example.com','{}',now()+interval '1 day' from generate_series(1,2001) n`)
@@ -53,11 +57,11 @@ func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T
 				if err := run(); err == nil || !strings.Contains(err.Error(), stage) {
 					t.Fatalf("checkpoint error = %v, want %s", err, stage)
 				}
-				if report.Ready || report.Generation != 1 || report.FailingStage != stage {
+				if report.Ready || report.Generation != 2 || report.FailingStage != stage {
 					t.Fatalf("checkpoint readback = %+v", report)
 				}
 				var count int
-				if err := s.Pool.QueryRow(ctx, `select `+field+` from pending_membership_generations where generation=1`).Scan(&count); err != nil || count != 1000 {
+				if err := s.Pool.QueryRow(ctx, `select `+field+` from pending_membership_generations where generation=pending_membership_version()`).Scan(&count); err != nil || count != 1000 {
 					t.Fatalf("checkpoint=%d, %v; want 1000", count, err)
 				}
 				if name == "unready_generation_answers_legacy_complete" {
@@ -122,7 +126,7 @@ func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T
 					}
 				}
 				var active, ready bool
-				if err := holder.QueryRow(ctx, `select tracking_active,ready from pending_membership_generations where generation=1`).Scan(&active, &ready); err != nil || active || ready {
+				if err := holder.QueryRow(ctx, `select tracking_active,ready from pending_membership_generations where generation=pending_membership_version()`).Scan(&active, &ready); err != nil || active || ready {
 					t.Fatalf("held %s: active=%v ready=%v error=%v", stage, active, ready, err)
 				}
 				// A refused NOWAIT cutover must have released even the first
@@ -174,15 +178,17 @@ func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T
 				// old writer only the rights needed by SECURITY INVOKER maintenance.
 				set := membershipSet(t)
 				role := "membership_writer_" + randomSuffix(t)
-				membershipExec(t, s, `create role `+role)
+				membershipExec(t, s, `create role `+role+`; grant `+role+` to current_user`)
 				defer membershipExec(t, s, `drop owned by `+role+`; drop role `+role)
 				set["migrations/20991231000000_grant.up.sql"] = &fstest.MapFile{Data: []byte(`do $$ begin
      if exists(select 1 from pg_trigger where tgrelid='credential_requests'::regclass and tgname like 'pending_membership_%') then raise exception 'seed installed before grant';end if;
+     if exists(select 1 from pg_trigger where tgrelid='pending_memberships'::regclass and tgname='pending_membership_entry') then raise exception 'active trigger installed before grant';end if;
      end $$;
      grant usage on schema broker_migrate_test to ` + role + `;
      grant insert on credential_requests to ` + role + `;
      grant select on credential_requests,requests,credential_request_events,credential_request_dismissals,pending_membership_generations to ` + role + `;
      grant select,insert,update on pending_memberships to ` + role + `;
+     grant select,insert,update,delete on pending_membership_entries to ` + role + `;
      set local role ` + role + `;
      do $$ begin
        begin
@@ -190,6 +196,11 @@ func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T
          raise exception 'restricted writer executed the seed installer';
        exception when insufficient_privilege then null;
        end;
+      begin
+        perform pending_membership_install_entries();
+        raise exception 'restricted writer executed the active installer';
+      exception when insufficient_privilege then null;
+      end;
        begin
          perform pending_membership_refresh(null);
          raise exception 'restricted writer executed an ungranted helper';
@@ -209,7 +220,7 @@ func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T
     count(*) filter(where has_function_privilege($1,p.oid,'execute') is distinct from
       (p.proname in ('pending_membership_require_tracking','pending_membership_refresh','pending_membership_derive')))
     from pg_proc p join pg_namespace n on n.oid=p.pronamespace
-    where n.nspname=current_schema() and p.proname like 'pending_membership_%'`, role).Scan(&functions, &publicPrivileges, &writerPrivilegeMismatches); err != nil || functions != 9 || publicPrivileges != 0 || writerPrivilegeMismatches != 0 {
+    where n.nspname=current_schema() and p.proname like 'pending_membership_%'`, role).Scan(&functions, &publicPrivileges, &writerPrivilegeMismatches); err != nil || functions != 11 || publicPrivileges != 0 || writerPrivilegeMismatches != 0 {
 					t.Fatalf("membership function privileges: functions=%d public=%d writer_mismatches=%d error=%v", functions, publicPrivileges, writerPrivilegeMismatches, err)
 				}
 				membershipExec(t, s, `set role `+role+`; insert into credential_requests(id,kind,approver,body,expires_at) values ('restricted-after','launcher_credential','approver@example.com','{}',now()+interval '1 day'); reset role`)
@@ -226,14 +237,14 @@ func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T
 				if name == "readback_reports_generation_progress_completion_failure_stage" {
 					var out bytes.Buffer
 					report.Write(&out)
-					for _, want := range []string{"generation=1", "seed installed=true rows=2002 complete=true", "backfill rows=2002 uncomputed=0", "reconciliation passed=false", "completion ready=false", "failing_stage=reconciliation"} {
+					for _, want := range []string{"generation=2", "seed installed=true rows=2002 complete=true", "backfill rows=2002 uncomputed=0", "reconciliation passed=false", "completion ready=false", "failing_stage=reconciliation"} {
 						if !strings.Contains(out.String(), want) {
 							t.Fatalf("readback missing %q: %s", want, out.String())
 						}
 					}
 					t.Log(out.String())
 				}
-				if err := s.Pool.QueryRow(ctx, `select ready from pending_membership_generations where generation=1`).Scan(&ready); err != nil || ready {
+				if err := s.Pool.QueryRow(ctx, `select ready from pending_membership_generations where generation=pending_membership_version()`).Scan(&ready); err != nil || ready {
 					t.Fatalf("incomplete ready=%v error=%v", ready, err)
 				}
 				membershipExec(t, s, `delete from requests where reason='duplicate'`)
@@ -258,7 +269,7 @@ func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T
 				if name == "readback_reports_generation_progress_completion_failure_stage" {
 					var out bytes.Buffer
 					report.Write(&out)
-					want := "migrate: pending membership generation=1\n" +
+					want := "migrate: pending membership generation=2\n" +
 						"migrate: pending membership seed installed=true rows=2002 complete=true\n" +
 						"migrate: pending membership tracking active=true\n" +
 						"migrate: pending membership backfill rows=2002 uncomputed=0\n" +
@@ -274,7 +285,7 @@ func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T
 					// A later transactional migration bumps the derivation version.
 					// Serving boot applies such a file, so the installed triggers
 					// must keep accepting source writes before the phase runs.
-					membershipExec(t, s, `create or replace function pending_membership_version() returns bigint language sql immutable as 'select 2::bigint'`)
+					membershipExec(t, s, `create or replace function pending_membership_version() returns bigint language sql immutable as 'select 3::bigint'`)
 					membershipExec(t, s, `insert into requests(id,enrollment_id,reason,state,rules_version,record_id) select gen_random_uuid(),enrollment_id,'duplicate','pending','v1',record_id from requests where record_id='secret'`)
 					membershipExec(t, s, `insert into credential_requests(id,kind,approver,body,expires_at) values ('after-version-bump','launcher_credential','approver@example.com','{}',now()+interval '1 day')`)
 					var computed bool
@@ -285,7 +296,7 @@ func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T
 						t.Fatalf("new generation reconciliation error=%v", err)
 					}
 					var generation int
-					if err := s.Pool.QueryRow(ctx, `select generation from pending_membership_generations where not ready`).Scan(&generation); err != nil || generation != 2 {
+					if err := s.Pool.QueryRow(ctx, `select generation from pending_membership_generations where generation=pending_membership_version() and not ready`).Scan(&generation); err != nil || generation != 3 {
 						t.Fatalf("new generation=%d error=%v", generation, err)
 					}
 					membershipExec(t, s, `delete from requests where reason='duplicate'`)
@@ -294,6 +305,55 @@ func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T
 					}
 					membershipComplete(t, s)
 				}
+			case "active_missing", "active_extra_empty", "active_orphan", "active_stale_identity", "active_stale_order", "active_stale_interval",
+				"active_index_wrong_table", "active_index_wrong_definition":
+				if err := run(); err != nil {
+					t.Fatal(err)
+				}
+				membershipExec(t, s, `update pending_membership_generations set ready=false where generation=pending_membership_version()`)
+				switch name {
+				case "active_missing":
+					membershipExec(t, s, `delete from pending_membership_entries where record_id='00000001'`)
+				case "active_extra_empty":
+					membershipExec(t, s, `insert into credential_request_events(record_id,event,actor) values('00000001','denied','broker');
+						insert into pending_membership_entries(record_id,approver,created_at)
+						select record_id,approver,created_at from pending_memberships where record_id='00000001'`)
+				case "active_orphan":
+					membershipExec(t, s, `insert into pending_membership_entries(record_id,approver,created_at) values('orphan','approver@example.com',now())`)
+				case "active_stale_identity":
+					membershipExec(t, s, `update pending_membership_entries set approver='other@example.com' where record_id='00000001'`)
+				case "active_stale_order":
+					membershipExec(t, s, `update pending_membership_entries set created_at=created_at+interval '1 second' where record_id='00000001'`)
+				case "active_stale_interval":
+					membershipExec(t, s, `update pending_membership_entries set pending=null where record_id='00000001'`)
+				case "active_index_wrong_table":
+					membershipExec(t, s, `drop index pending_membership_entries_expired_due;
+						create index pending_membership_entries_expired_due on pending_memberships(approver,lower(expired))
+						include(created_at,record_id) where expired is not null and not lower_inf(expired)`)
+				case "active_index_wrong_definition":
+					membershipExec(t, s, `drop index pending_membership_entries_expired_due;
+						create index pending_membership_entries_expired_due on pending_membership_entries(approver,created_at)`)
+				}
+				stage := "reconciliation"
+				if strings.HasPrefix(name, "active_index_") {
+					stage = "index_validity"
+				}
+				if err := run(); err == nil || report.Ready || report.FailingStage != stage {
+					t.Fatalf("corruption %s returned report=%+v error=%v, want refusal at %s", name, report, err, stage)
+				}
+				if strings.HasPrefix(name, "active_index_") {
+					membershipExec(t, s, `drop index pending_membership_entries_expired_due;
+						create index pending_membership_entries_expired_due on pending_membership_entries(approver,lower(expired))
+						include(created_at,record_id) where expired is not null and not lower_inf(expired)`)
+				} else if name == "active_orphan" {
+					membershipExec(t, s, `delete from pending_membership_entries where record_id='orphan'`)
+				} else {
+					membershipExec(t, s, `select pending_membership_refresh('00000001')`)
+				}
+				if err := run(); err != nil {
+					t.Fatal(err)
+				}
+				membershipComplete(t, s)
 			}
 		})
 	}
@@ -309,7 +369,9 @@ func membershipExec(t *testing.T, s *Store, sql string) {
 func membershipSnapshot(t *testing.T, s *Store) string {
 	t.Helper()
 	var snapshot string
-	if err := s.Pool.QueryRow(testwait.Context(t), `select jsonb_build_array((select jsonb_agg(to_jsonb(g) order by generation) from pending_membership_generations g),(select jsonb_agg(to_jsonb(a) order by record_id) from pending_memberships a))::text`).Scan(&snapshot); err != nil {
+	if err := s.Pool.QueryRow(testwait.Context(t), `select jsonb_build_array((select jsonb_agg(to_jsonb(g) order by generation) from pending_membership_generations g),
+		(select jsonb_agg(to_jsonb(a) order by record_id) from pending_memberships a),
+		(select jsonb_agg(to_jsonb(e) order by record_id) from pending_membership_entries e))::text`).Scan(&snapshot); err != nil {
 		t.Fatal(err)
 	}
 	return snapshot
@@ -359,6 +421,13 @@ func membershipComplete(t *testing.T, s *Store) {
  coalesce(a.expired @> now(),false) is distinct from coalesce(e.state='expired' and not e.dismissed,false)`).Scan(&mismatches); err != nil || mismatches != 0 {
 		t.Fatalf("authoritative membership mismatches=%d error=%v", mismatches, err)
 	}
+	if err := s.Pool.QueryRow(testwait.Context(t), `select count(*) from pending_memberships a full join pending_membership_entries e using(record_id)
+		where (coalesce(not isempty(a.stored_pending),false) or coalesce(not isempty(a.pending),false) or coalesce(not isempty(a.expired),false))
+			is distinct from (e.record_id is not null)
+		or e.record_id is not null and (e.approver,e.created_at,e.stored_pending,e.pending,e.expired)
+			is distinct from (a.approver,a.created_at,a.stored_pending,a.pending,a.expired)`).Scan(&mismatches); err != nil || mismatches != 0 {
+		t.Fatalf("bidirectional active membership mismatches=%d error=%v", mismatches, err)
+	}
 }
 
 // The phase's frozen source corpus includes each authority branch. It is made
@@ -382,4 +451,235 @@ func membershipAuthorityCases(t *testing.T, s *Store) {
 	 from unnest(array['approved','denied','expired','cancelled','revoked']) event;
 	 insert into credential_request_events(record_id,event,actor)
 	 select 'machine-'||event,event,'broker' from unnest(array['approved','denied','expired','cancelled','revoked']) event`)
+}
+
+// TestPendingMembershipInstallsActiveMaintenanceOnlyAfterLaterGrants starts from a split-schema
+// database whose source tracking is already active, with a later per-object grant migration still
+// pending, and a restricted old writer that holds every inventoried right except the active entries'
+// rights that grant carries. The explicit phase installs active maintenance only after that grant has
+// committed, so the writer's source writes succeed before, inside and after it. A first migration
+// that installs the active trigger itself is the causal control: the same writer's source write
+// reaches that trigger through its anchor write and fails with 42501.
+func TestPendingMembershipInstallsActiveMaintenanceOnlyAfterLaterGrants(t *testing.T) {
+	t.Run("phase_after_grant", func(t *testing.T) {
+		ctx := testwait.Context(t)
+		s := emptySchemaStore(t, "pool_max_conns=1")
+		set := membershipSet(t)
+		role := membershipTrackingSplit(t, s, set)
+		if err := membershipWriteAs(ctx, s, role, "old-writer-before-boot"); err != nil {
+			t.Fatalf("restricted source write on the tracking split schema before boot: %v", err)
+		}
+		if err := s.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var priorReady, currentReady, tracking, installed bool
+		if err := s.Pool.QueryRow(ctx, `select
+			(select ready from pending_membership_generations where generation=1),
+			(select ready from pending_membership_generations where generation=pending_membership_version()),
+			(select tracking_active from pending_membership_generations where generation=pending_membership_version()),
+			exists(select 1 from pg_trigger where tgrelid='pending_memberships'::regclass and tgname='pending_membership_entry')`).
+			Scan(&priorReady, &currentReady, &tracking, &installed); err != nil || !priorReady || currentReady || !tracking || installed {
+			t.Fatalf("tracking split boot: prior ready=%v current ready=%v tracking=%v active trigger=%v error=%v", priorReady, currentReady, tracking, installed, err)
+		}
+		set["migrations/20991231000000_later_grant.up.sql"] = &fstest.MapFile{Data: []byte(`do $$ begin
+			if exists(select 1 from pg_trigger where tgrelid='pending_memberships'::regclass and tgname='pending_membership_entry') then
+				raise exception 'active trigger installed before the later grant';
+			end if;
+			end $$;
+			set local role ` + role + `;
+			insert into credential_requests(id,kind,approver,body,expires_at)
+				values('old-writer-before-grant','launcher_credential','approver@example.com','{}',now()+interval '1 day');
+			update credential_request_events set detail='old writer before grant' where record_id='old-ready';
+			reset role;
+			grant select,insert,update,delete on pending_membership_entries to ` + role + `;
+			set local role ` + role + `;
+			insert into credential_requests(id,kind,approver,body,expires_at)
+				values('old-writer-after-grant','launcher_credential','approver@example.com','{}',now()+interval '1 day');
+			update credential_request_events set detail='old writer after grant' where record_id='old-ready'`)}
+		report, err := s.migrateAll(ctx, set)
+		if err != nil || !report.Ready || report.Generation != 2 || report.BackfilledRows != 4 {
+			t.Fatalf("tracking split report=%+v error=%v", report, err)
+		}
+		membershipComplete(t, s)
+		if err := membershipWriteAs(ctx, s, role, "old-writer-after-phase"); err != nil {
+			t.Fatalf("restricted source write after the phase: %v", err)
+		}
+		membershipComplete(t, s)
+		// The install is also before a ready fast path, not only the first tracking
+		// cutover. Reinstalling it must not rewrite the completed anchors or entries.
+		for _, state := range []string{"missing", "disabled"} {
+			t.Run(state, func(t *testing.T) {
+				ctx := testwait.Context(t)
+				if state == "missing" {
+					membershipExec(t, s, `drop trigger pending_membership_entry on pending_memberships`)
+				} else {
+					membershipExec(t, s, `alter table pending_memberships disable trigger pending_membership_entry`)
+				}
+				before := membershipSnapshot(t, s)
+				if state == "disabled" {
+					// A ready generation must report a refused installation as active
+					// maintenance, not as seed work, and preserve its committed state.
+					locking := s.locking
+					t.Cleanup(func() { s.locking = locking })
+					fake := clocktest.New(time.Now())
+					s.locking.Clock = fake
+					s.locking.RetryBudget = time.Minute
+					holder, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer holder.Close(context.Background())
+					held, err := holder.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer held.Rollback(context.Background())
+					if _, err := held.Exec(ctx, `lock table pending_memberships in row exclusive mode`); err != nil {
+						t.Fatal(err)
+					}
+					running, cancel := context.WithCancel(ctx)
+					defer cancel()
+					var failed PendingMembershipReport
+					done := make(chan error, 1)
+					go func() {
+						var err error
+						failed, err = s.migrateAll(running, set)
+						done <- err
+					}()
+					fake.AwaitArmedAt(t, "the active maintenance NOWAIT retry pause", fake.Now().Add(pgmigrate.LockTimeoutRetryPause))
+					cancel()
+					err = testwait.Receive(t, "the cancelled active maintenance install", done)
+					if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "active_maintenance") || !failed.Ready || failed.FailingStage != "active_maintenance" {
+						t.Fatalf("ready generation active install readback=%+v error=%v", failed, err)
+					}
+					var out bytes.Buffer
+					failed.Write(&out)
+					if !strings.Contains(out.String(), "failing_stage=active_maintenance\n") {
+						t.Fatalf("active install readback omitted its failing stage: %s", out.String())
+					}
+					if after := membershipSnapshot(t, s); after != before {
+						t.Fatal("refused active installation rewrote generation progress, anchors or entries")
+					}
+					if err := held.Rollback(ctx); err != nil {
+						t.Fatal(err)
+					}
+					s.locking = locking
+				}
+				if report, err := s.migrateAll(ctx, set); err != nil || !report.Ready {
+					t.Fatalf("completed generation %s trigger reinstall report=%+v error=%v", state, report, err)
+				}
+				if after := membershipSnapshot(t, s); after != before {
+					t.Fatal("completed trigger installation rewrote generation progress, anchors or entries")
+				}
+				if err := s.Pool.QueryRow(ctx, `select exists(select 1 from pg_trigger where tgrelid='pending_memberships'::regclass
+					and tgname='pending_membership_entry' and tgenabled='O')`).Scan(&installed); err != nil || !installed {
+					t.Fatalf("completed rerun did not restore %s active maintenance: installed=%v error=%v", state, installed, err)
+				}
+				if err := membershipWriteAs(ctx, s, role, "old-writer-after-reinstall-"+state); err != nil {
+					t.Fatalf("restricted source write after restoring %s active maintenance: %v", state, err)
+				}
+				membershipComplete(t, s)
+			})
+		}
+	})
+	t.Run("early_active_trigger", func(t *testing.T) {
+		ctx := testwait.Context(t)
+		s := emptySchemaStore(t, "pool_max_conns=1")
+		set := membershipSet(t)
+		const first = "migrations/20261210223843_pending_membership.up.sql"
+		file, ok := set[first]
+		if !ok {
+			t.Fatalf("migration set has no %s", first)
+		}
+		set[first] = &fstest.MapFile{Data: append(bytes.Clone(file.Data), "\nselect pending_membership_install_entries();\n"...)}
+		role := membershipTrackingSplit(t, s, set)
+		var refused *pgconn.PgError
+		if err := membershipWriteAs(ctx, s, role, "old-writer-before-grant"); !errors.As(err, &refused) || refused.Code != "42501" || !strings.Contains(refused.Message, "pending_membership_entries") {
+			t.Fatalf("restricted source write under an early active trigger returned %v, want SQLSTATE 42501 on pending_membership_entries", err)
+		}
+		var committed bool
+		if err := s.Pool.QueryRow(ctx, `select exists(select 1 from credential_requests where id='old-writer-before-grant')
+			or exists(select 1 from pending_memberships where record_id='old-writer-before-grant')`).Scan(&committed); err != nil || committed {
+			t.Fatalf("refused source write committed source or anchor rows: %v (%v)", committed, err)
+		}
+	})
+}
+
+// membershipTrackingSplit applies set's files with no explicit phase, then builds by hand a split-schema
+// database whose source tracking is already active: a prior derivation generation 1 is ready and tracking,
+// and the current generation inherits its seed and tracking flags, as the runner's new-generation step
+// does, with its own seed, backfill and reconciliation still to run. It returns a restricted old writer's
+// role, which holds every inventoried right except those on the active entries.
+func membershipTrackingSplit(t *testing.T, s *Store, set fstest.MapFS) string {
+	t.Helper()
+	membershipApplyFiles(t, s, set)
+	membershipExec(t, s, `insert into credential_requests(id,kind,approver,body,expires_at)
+		values('old-ready','launcher_credential','approver@example.com','{}',now()+interval '1 day');
+		insert into pending_memberships(record_id,approver,created_at,stored_pending,pending,expired,dismissed,computed,revision)
+		select cr.id,cr.approver,cr.created_at,d.stored_pending,d.pending,d.expired,d.dismissed,true,1
+		from credential_requests cr cross join lateral pending_membership_derive(array[cr.id]) d;
+		insert into pending_membership_generations(generation,seed_trigger_installed,seed_complete,tracking_active,reconciled,ready,completed_at)
+			values(1,true,true,true,true,true,now());
+		update pending_membership_generations set seed_trigger_installed=true,tracking_active=true where generation=pending_membership_version();
+		select pending_membership_install_tracking();
+		insert into credential_request_events(record_id,event,actor) values('old-ready','expired','broker')`)
+	role := "membership_upgrade_" + randomSuffix(t)
+	membershipExec(t, s, `create role `+role+`; grant `+role+` to current_user`)
+	t.Cleanup(func() {
+		if _, err := s.Pool.Exec(context.Background(), `drop owned by `+role+`; drop role `+role); err != nil {
+			t.Errorf("drop restricted test role %s: %v", role, err)
+		}
+	})
+	membershipExec(t, s, `grant usage on schema broker_migrate_test to `+role+`;
+		grant insert on credential_requests to `+role+`;
+		grant update on credential_request_events to `+role+`;
+		grant select on credential_requests,requests,credential_request_events,credential_request_dismissals,pending_membership_generations to `+role+`;
+		grant select,insert,update on pending_memberships to `+role+`;
+		grant execute on function pending_membership_require_tracking(),pending_membership_refresh(text),pending_membership_derive(text[]) to `+role)
+	return role
+}
+
+// membershipWriteAs inserts a machine-login record and updates an existing record's event as role, in
+// one transaction, so a refusal rolls back the source rows and every maintenance write they fired.
+func membershipWriteAs(ctx context.Context, s *Store, role, id string) error {
+	return pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local role `+pgx.Identifier{role}.Sanitize()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into credential_requests(id,kind,approver,body,expires_at)
+			values($1,'launcher_credential','approver@example.com','{}',now()+interval '1 day')`, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update credential_request_events set detail=$1 where record_id='old-ready'`, id)
+		return err
+	})
+}
+
+// membershipApplyFiles uses the real file runner without initializing data, so
+// phase tests can distinguish schema changes from a failed phase transaction.
+func membershipApplyFiles(t *testing.T, s *Store, set fstest.MapFS) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	migrations, err := pgmigrate.Load(set, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := s.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	run := s.locking.ForRun()
+	for {
+		pending, err := s.migrateTransactionalOn(ctx, run, conn.Conn(), migrations)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pending == nil {
+			return
+		}
+		if err := s.applyNonTransactional(ctx, run, conn.Conn(), migrations, *pending); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

@@ -81,7 +81,7 @@ func initializePendingMembership(ctx context.Context, run pgmigrate.Locking, con
 	if !present {
 		return report, nil
 	}
-	stage := "seed"
+	stage := "active_maintenance"
 	defer func() {
 		if resultErr != nil {
 			// The failed batch has rolled back. Read committed work on the same
@@ -106,9 +106,32 @@ func initializePendingMembership(ctx context.Context, run pgmigrate.Locking, con
 	if err != nil && !generationMissing {
 		return report, err
 	}
+	// Installed source triggers may already write anchors. Install active maintenance only
+	// after migrateAll has committed every pending file and grant, also before a ready
+	// generation's fast path.
+	err = pendingMembershipTx(ctx, run, conn, stage, func(tx pgx.Tx) error {
+		var installed bool
+		if err := tx.QueryRow(ctx, `select exists(select 1 from pg_trigger
+   where tgrelid='pending_memberships'::regclass and tgname='pending_membership_entry' and not tgisinternal
+    and tgenabled in ('O','A'))`).Scan(&installed); err != nil {
+			return err
+		}
+		if installed {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `lock table pending_memberships in share row exclusive mode nowait`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `select pending_membership_install_entries()`)
+		return err
+	})
+	if err != nil {
+		return report, err
+	}
 	if report.Ready {
 		return report, nil
 	}
+	stage = "seed"
 	if generationMissing || !report.SeedTriggerInstalled {
 		err = pendingMembershipTx(ctx, run, conn, stage, func(tx pgx.Tx) error {
 			if generationMissing {
@@ -267,14 +290,26 @@ func initializePendingMembership(ctx context.Context, run pgmigrate.Locking, con
 	}
 	err = pendingMembershipTx(ctx, run, conn, stage, func(tx pgx.Tx) error {
 		var valid bool
-		if err := tx.QueryRow(ctx, `select count(*)=6 and coalesce(bool_and(i.indisvalid),false)
+		if err := tx.QueryRow(ctx, `with anchors as (
+   select count(*)=6 and coalesce(bool_and(i.indisvalid and i.indisready),false) as valid
    from unnest(array['pending_memberships_pkey','pending_memberships_stored_pending','pending_memberships_pending',
     'pending_memberships_expired_stored','pending_memberships_expired_due','pending_memberships_uncomputed']) names(name)
-   join pg_index i on i.indexrelid=to_regclass(names.name) and i.indrelid='pending_memberships'::regclass`).Scan(&valid); err != nil {
+   join pg_index i on i.indexrelid=to_regclass(names.name) and i.indrelid='pending_memberships'::regclass
+  ), definitions(name,definition) as (values
+   ('pending_membership_entries_pkey','CREATE UNIQUE INDEX pending_membership_entries_pkey ON %s USING btree (record_id)'),
+   ('pending_membership_entries_stored_pending','CREATE INDEX pending_membership_entries_stored_pending ON %s USING btree (approver, created_at DESC, record_id DESC, stored_pending_from) WITH (deduplicate_items=off) WHERE (stored_pending IS NOT NULL)'),
+   ('pending_membership_entries_pending','CREATE INDEX pending_membership_entries_pending ON %s USING btree (approver, created_at DESC, record_id DESC, pending_from, pending_until) WITH (deduplicate_items=off) WHERE (pending IS NOT NULL)'),
+   ('pending_membership_entries_expired_stored','CREATE INDEX pending_membership_entries_expired_stored ON %s USING btree (approver, created_at DESC, record_id DESC) WHERE ((expired IS NOT NULL) AND lower_inf(expired))'),
+   ('pending_membership_entries_expired_due','CREATE INDEX pending_membership_entries_expired_due ON %s USING btree (approver, lower(expired)) INCLUDE (created_at, record_id) WHERE ((expired IS NOT NULL) AND (NOT lower_inf(expired)))')
+  ) select (select valid from anchors) and count(*)=5 and coalesce(bool_and(
+   i.indisvalid and i.indisready and i.indrelid='pending_membership_entries'::regclass
+   and pg_get_indexdef(i.indexrelid)=format(d.definition,format('%I.%I',n.nspname,t.relname))),false)
+   from definitions d join pg_index i on i.indexrelid=to_regclass(d.name)
+   join pg_class t on t.oid=i.indrelid join pg_namespace n on n.oid=t.relnamespace`).Scan(&valid); err != nil {
 			return err
 		}
 		if !valid {
-			return errors.New("required membership indexes are missing or invalid")
+			return errors.New("required membership indexes are missing, invalid, unready or have the wrong table or definition")
 		}
 		var uncomputed bool
 		if err := tx.QueryRow(ctx, `select exists(select 1 from pending_memberships where not computed)`).Scan(&uncomputed); err != nil {
@@ -326,15 +361,20 @@ func reconcilePendingMembership(ctx context.Context, run pgmigrate.Locking, conn
 		cursor := ""
 		for {
 			var next string
-			var count, mismatches, multipleRequests, multipleTerminal int64
+			var count, mismatches, multipleRequests, multipleTerminal, activeMismatches int64
 			err := tx.QueryRow(ctx, `with page as materialized (
     select * from pending_memberships where record_id>$1 order by record_id limit $2
    ), derived as materialized (select * from pending_membership_derive(array(select record_id from page)))
    select coalesce(max(a.record_id),''),count(*),
     count(*) filter(where not a.computed or (a.stored_pending,a.pending,a.expired,a.dismissed) is distinct from (d.stored_pending,d.pending,d.expired,d.dismissed)
      or cr.id is not null and (a.approver,a.created_at) is distinct from (cr.approver,cr.created_at)),
-    count(*) filter(where d.request_count>1),count(*) filter(where d.terminal_event_count>1)
-   from page a join derived d using(record_id) left join credential_requests cr on cr.id=a.record_id`, cursor, pendingMembershipBatchRows).Scan(&next, &count, &mismatches, &multipleRequests, &multipleTerminal)
+    count(*) filter(where d.request_count>1),count(*) filter(where d.terminal_event_count>1),
+    count(*) filter(where
+     (coalesce(not isempty(a.stored_pending),false) or coalesce(not isempty(a.pending),false) or coalesce(not isempty(a.expired),false))
+     and (e.record_id is null or (e.approver,e.created_at,e.stored_pending,e.pending,e.expired)
+      is distinct from (a.approver,a.created_at,a.stored_pending,a.pending,a.expired)))
+   from page a join derived d using(record_id) left join credential_requests cr on cr.id=a.record_id
+   left join pending_membership_entries e on e.record_id=a.record_id`, cursor, pendingMembershipBatchRows).Scan(&next, &count, &mismatches, &multipleRequests, &multipleTerminal, &activeMismatches)
 			if err != nil {
 				return err
 			}
@@ -342,6 +382,9 @@ func reconcilePendingMembership(ctx context.Context, run pgmigrate.Locking, conn
 			if mismatches != 0 || multipleRequests != 0 || multipleTerminal != 0 {
 				return fmt.Errorf("anchor reconciliation found %d mismatches, %d source request multiplicities and %d machine-login terminal-event multiplicities",
 					mismatches, multipleRequests, multipleTerminal)
+			}
+			if activeMismatches != 0 {
+				return fmt.Errorf("active reconciliation found %d missing or stale entries", activeMismatches)
 			}
 			if count == 0 {
 				break
@@ -362,6 +405,28 @@ func reconcilePendingMembership(ctx context.Context, run pgmigrate.Locking, conn
 			report.ReconciledRecords += count
 			if missing != 0 {
 				return fmt.Errorf("source reconciliation found %d missing anchors", missing)
+			}
+			if count == 0 {
+				break
+			}
+			cursor = next
+		}
+		cursor = ""
+		for {
+			var next string
+			var count, mismatches int64
+			err := tx.QueryRow(ctx, `with page as materialized (
+    select * from pending_membership_entries where record_id>$1 order by record_id limit $2
+   ) select coalesce(max(e.record_id),''),count(*),count(*) filter(where a.record_id is null
+    or not (coalesce(not isempty(a.stored_pending),false) or coalesce(not isempty(a.pending),false) or coalesce(not isempty(a.expired),false))
+    or (e.approver,e.created_at,e.stored_pending,e.pending,e.expired)
+     is distinct from (a.approver,a.created_at,a.stored_pending,a.pending,a.expired))
+   from page e left join pending_memberships a on a.record_id=e.record_id`, cursor, pendingMembershipBatchRows).Scan(&next, &count, &mismatches)
+			if err != nil {
+				return err
+			}
+			if mismatches != 0 {
+				return fmt.Errorf("active reconciliation found %d extra or stale entries", mismatches)
 			}
 			if count == 0 {
 				break

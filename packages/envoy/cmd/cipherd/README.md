@@ -334,22 +334,26 @@ and no missing or unrelated failure, catches it.
 The unready-page row observes the actual guarded selector returning no candidate
 ID, no loading query, and the legacy complete query through the wire proxy.
 It also explains that exact selector and its captured bindings on the unready
-database, requiring zero executed anchor scans.
+database, requiring zero executed active-entry scans.
 Activated page comparisons use authoritative SQL order, exact page contents and
 decoded cursor boundaries for all four nonempty filters.
 
-For the fast driver smoke only, on a disposable local PostgreSQL server:
+For the fast local privilege checks and driver smoke, on a disposable PostgreSQL server:
 
 ```sh
 BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   go test -tags=hotreadsprocess -vet=off ./cmd/cipherd \
-  -run '^TestMembershipDriverSmoke$' -count=1 -timeout=60s -v
+  -run '^TestMembership(AnchorRightsExact|DriverSmoke)$' -count=1 -timeout=60s -v
 ```
 
-This named test uses 206 source rows, no brokers and no historical corpus.
-It checks TCP role identity, SQLSTATE `42501` with source rollback after revoking
-anchor UPDATE, every unique mutation anchor, missing/extra membership rows,
-ordering keys, per-page order and cursor corruption.
+These local tests start no brokers and load no historical corpus.
+`TestMembershipDriverSmoke` uses 206 source rows and checks TCP role identity,
+SQLSTATE `42501` with source rollback after revoking anchor UPDATE, every unique
+mutation anchor, missing/extra membership rows, ordering keys, per-page order and
+cursor corruption.
+`TestMembershipAnchorRightsExact` checks the restricted login's exact privileges
+and rejects generation-marker UPDATE and PUBLIC function EXECUTE until each is revoked.
+These privilege controls do not establish native M4 proof.
 
 `MEMBERSHIP_DEPLOYMENT_INPUT` names private captured deployment-contract inputs, including
 the actual declaration/readback paths, merged source commit, producer-validator command,

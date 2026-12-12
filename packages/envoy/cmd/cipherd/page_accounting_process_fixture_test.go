@@ -92,7 +92,7 @@ func TestPageAccountingDSN(t *testing.T) {
 	})
 }
 
-var pageAccountingRelations = []string{"pending_memberships", "pending_membership_generations", "credential_requests", "requests", "request_secrets", "enrollments", "launcher_credentials", "credential_request_events", "credential_request_dismissals", "grants"}
+var pageAccountingRelations = []string{"pending_memberships", "pending_membership_entries", "pending_membership_generations", "credential_requests", "requests", "request_secrets", "enrollments", "launcher_credentials", "credential_request_events", "credential_request_dismissals", "grants"}
 
 func (s *pageAccountingSuite) configure(t *testing.T) {
 	t.Helper()
@@ -344,7 +344,7 @@ create table page_accounting_launcher_intent as select id,expires_at,clock_times
 		membershipSQL(t, s.db, `insert into page_accounting_launcher_intent select id,expires_at,clock_timestamp() from credential_requests where kind='launcher_credential' and id not in(select id from page_accounting_launcher_intent)`)
 	}
 	counts := map[string]int64{}
-	for _, table := range []string{"grants", "enrollments", "credential_requests", "pending_memberships", "credential_request_dismissals"} {
+	for _, table := range []string{"grants", "enrollments", "credential_requests", "pending_memberships", "pending_membership_entries", "credential_request_dismissals"} {
 		var n int64
 		if s.db.QueryRow(t.Context(), "select count(*)from "+table).Scan(&n) != nil {
 			t.Fatal("read history counts")

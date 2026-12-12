@@ -78,7 +78,7 @@ func (s *membershipSuite) completeScale(t *testing.T, scale int) {
 	valid := a.Exit == 0 && a.ReadbackValid && a.DurationSeconds <= 1800 && a.Progress.complete() && membershipIndexValidity(t, db) && membershipLists(t, db)
 	s.e.judge(t, "scale/"+name+"/complete", valid, a)
 	var bytes int64
-	err := db.QueryRow(t.Context(), `select pg_total_relation_size('pending_memberships')+pg_total_relation_size('pending_membership_generations')`).Scan(&bytes)
+	err := db.QueryRow(t.Context(), `select pg_total_relation_size('pending_memberships')+pg_total_relation_size('pending_membership_entries')+pg_total_relation_size('pending_membership_generations')`).Scan(&bytes)
 	s.e.judge(t, "initialization_duration_and_derived_bytes_per_scale/"+name, err == nil && bytes > 0, map[string]any{"initialization_seconds": a.DurationSeconds, "derived_bytes": bytes, "progress": a.Progress})
 }
 func (s *membershipSuite) checkpoint(t *testing.T, stage string) {
@@ -361,7 +361,8 @@ func (s *membershipSuite) activation(t *testing.T) {
 		_ = response.Body.Close()
 		metric = string(raw)
 	}
-	s.e.judge(t, "serving/unready-observability", len(warnings) == 1 && strings.Contains(metric, `broker_pending_generation_unready_total{generation="1"} 1`), map[string]any{"warn_count": len(warnings), "generation": before.Generation, "metric_present": strings.Contains(metric, "broker_pending_generation_unready_total")})
+	unready := fmt.Sprintf(`broker_pending_generation_unready_total{generation="%d"} 1`, before.Generation)
+	s.e.judge(t, "serving/unready-observability", len(warnings) == 1 && strings.Contains(metric, unready), map[string]any{"warn_count": len(warnings), "generation": before.Generation, "metric_present": strings.Contains(metric, "broker_pending_generation_unready_total")})
 	observed := pageProxy.snapshot()
 	selection, empty, candidates, loads, legacy := 0, 0, 0, 0, 0
 	for _, stmt := range observed {
@@ -415,7 +416,7 @@ func membershipUnreadyPlan(t *testing.T, db *pgx.Conn, sql string, args []any) (
 	nodes, zero := 0, true
 	var visit func(membershipPlanNode)
 	visit = func(node membershipPlanNode) {
-		if node.Relation == "pending_memberships" {
+		if node.Relation == "pending_membership_entries" {
 			nodes++
 			zero = zero && node.Loops == 0
 		}

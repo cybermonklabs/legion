@@ -467,8 +467,9 @@ func openStore(t testing.TB, databaseURL string) *store.Store {
 // state and the fixture back together on failure. load must insert every touched source key,
 // including deleted keys, into bulk_fixture_affected(record_id), with conflicts ignored.
 // Only those anchors are derived in bounded batches, without rewriting unchanged anchors.
-// Source statistics precede derivation, and anchor statistics precede the actual migrate phase,
-// which must reconcile all anchors and validate its indexes before marking ready.
+// Their computed INSERT and UPDATE fire the ordinary active-entry trigger, which stays enabled.
+// Source statistics precede derivation, then anchor and active-entry statistics precede the actual
+// migrate phase, which must reconcile both relations and validate their indexes before marking ready.
 func BulkFixture(t testing.TB, st *store.Store, load func(pgx.Tx) error) {
 	t.Helper()
 	ctx := t.Context()
@@ -523,7 +524,7 @@ func BulkFixture(t testing.TB, st *store.Store, load func(pgx.Tx) error) {
 			pageSQL = `select record_id from bulk_fixture_affected where record_id>$1 order by record_id limit 50000`
 			pageArgs = []any{ids[len(ids)-1]}
 		}
-		if _, err := tx.Exec(ctx, `analyze pending_memberships`); err != nil {
+		if _, err := tx.Exec(ctx, `analyze pending_memberships,pending_membership_entries`); err != nil {
 			return fmt.Errorf("analyze bulk fixture membership: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `update pending_membership_generations set ready=false,completed_at=null,reconciled=false
