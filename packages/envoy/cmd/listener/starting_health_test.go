@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -74,13 +73,12 @@ func writeSentinelState(family, cutover string) func(t *testing.T, conn *natsgo.
 	}
 }
 
-// A fresh listener that starts over a selection state that refuses every call binds no durable
-// however long it retries, so its /healthz says so while it starts: 503 not_ready naming the
-// bucket, the key envoy.bucket where there is one, and why: the bucket missing, the cutover not
-// run or rolled back, or the sentinel absent, of another family or malformed (the independent
-// tester's F2). The control is a sound sentinel, over which the start is only "starting". Before,
-// a missing bucket and a cutover not done answered 200 "starting", and the process exited at the
-// bind's deadline with "subscribe failed after max attempts", again at every start.
+// A fresh listener that starts over a selection state that refuses every call serves no
+// registration and receives no durable however long it retries, so its /healthz says so while it
+// starts: 503 not_ready naming the bucket, the key envoy.bucket where there is one, and why: the
+// bucket missing, the cutover not run or rolled back, or the sentinel absent, of another family or
+// malformed. The control is a sound sentinel, over which the start is only "starting", 503 until
+// the pod can serve.
 func TestAFreshStartWhoseSelectionRefusesSaysSoOnHealthz(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -107,8 +105,8 @@ func TestAFreshStartWhoseSelectionRefusesSaysSoOnHealthz(t *testing.T) {
 			var body map[string]any
 			_ = json.Unmarshal(recorder.Body.Bytes(), &body)
 			if tc.reason == "" {
-				if recorder.Code != http.StatusOK || body["status"] != "starting" {
-					t.Fatalf("control: /healthz = %d %v; want 200 starting", recorder.Code, body)
+				if recorder.Code != http.StatusServiceUnavailable || body["status"] != "starting" {
+					t.Fatalf("control: /healthz = %d %v; want 503 starting", recorder.Code, body)
 				}
 				return
 			}
@@ -121,41 +119,45 @@ func TestAFreshStartWhoseSelectionRefusesSaysSoOnHealthz(t *testing.T) {
 	}
 }
 
-// The start's bind logs the sentinel's refusal once per change, not once per attempt: one line,
-// naming the reason, across every attempt over an absent sentinel, and one more once the operator
-// writes the sentinel and the durable binds. The control is the bind's own retry line, which names
-// no key.
-func TestTheBindLogsTheSentinelsRefusalOncePerChange(t *testing.T) {
+// The lease holder's preparation of its durable logs the sentinel's refusal once per change, not
+// once per attempt: one line, naming the reason, across every attempt over an absent sentinel, and
+// one more once the operator writes the sentinel and the durable is created. The control is the
+// preparation's own retry line, which names no key.
+func TestTheHoldersPreparationLogsTheSentinelsRefusalOncePerChange(t *testing.T) {
 	t.Parallel()
 	client, conn := startingSentinelRig(t, func(*testing.T, *natsgo.Conn) {})
 	var log logtest.Buffer
-	logger := logging.NewWithWriter("test", &log)
-	durable := bus.ListenerDurable("starting-sentinel-" + id.New())
+	receiver := &durableReceiver{durableReceiverOptions: durableReceiverOptions{
+		client:   client,
+		consumer: bus.ListenerDurable("starting-sentinel-" + id.New()),
+		logger:   logging.NewWithWriter("test", &log),
+		timing:   receiveConfig{bindPoll: 20 * time.Millisecond, alarmAfter: time.Hour, alarmEvery: time.Hour},
+	}}
 	done := make(chan error, 1)
 	go func() {
-		_, err := bindListenerDurable(context.Background(), clock.Real(), client, durable, func(msg *natsgo.Msg) { _ = msg.Ack() }, logger, 20*time.Millisecond, 30*time.Second)
+		_, err := receiver.prepare(context.Background(), true)
 		done <- err
 	}()
 	const waits, cleared = "the listener's durable waits on the selection bucket's sentinel", "no longer refuses the listener's durable"
 	for deadline := time.Now().Add(10 * time.Second); strings.Count(log.String(), waits) == 0; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("the bind logged no sentinel refusal within 10 s: %s", log.String())
+			t.Fatalf("the preparation logged no sentinel refusal within 10 s: %s", log.String())
 		}
 	}
 	time.Sleep(300 * time.Millisecond) // about fifteen more attempts over the same absent sentinel
-	if strings.Count(log.String(), "subscribe failed, retrying") == 0 {
-		t.Fatal("control: the bind's own retry line is missing")
+	if strings.Count(log.String(), "durable consumer read failed; retrying") == 0 {
+		t.Fatal("control: the preparation's own retry line is missing")
 	}
 	writeSentinel(consumernames.SessionFamily)(t, conn)
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Fatalf("the bind once the sentinel was written: %v", err)
+			t.Fatalf("the preparation once the sentinel was written: %v", err)
 		}
 	case <-time.After(20 * time.Second):
-		t.Fatal("the bind did not end within 20 s of the sentinel's write")
+		t.Fatal("the preparation did not end within 20 s of the sentinel's write")
 	}
 	if got := strings.Count(log.String(), waits); got != 1 || strings.Count(log.String(), `"reason":"absent"`) != 1 || strings.Count(log.String(), cleared) != 1 {
-		t.Fatalf("the bind logged the refusal %d times and its end %d times; want each once:\n%s", got, strings.Count(log.String(), cleared), log.String())
+		t.Fatalf("the preparation logged the refusal %d times and its end %d times; want each once:\n%s", got, strings.Count(log.String(), cleared), log.String())
 	}
 }

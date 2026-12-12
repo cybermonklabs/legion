@@ -135,10 +135,7 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 				seed, server, uri := startGrantServer(t, image.Ref, grant)
 				served := cmdtest.HoldPort(t)
 				process := startListenerConfig(t, listener, uri, seed, served, core.ListenerConfig{MachineID: liveMachineID, HostListener: true})
-				requireFailedExitNeverHealthy(t, process, served.Port)
-				output := process.Output.String()
-				// The durable-refused alarm pages on this line (cmd/listener's durableRefusedLine).
-				require.Contains(t, output, "subscribe refused, shutting down")
+				requireRetryingNeverHealthy(t, process, served.Port)
 				// The removed subject is what the server refused, and all it refused: the listener
 				// stopped short of healthy for the grant's reason.
 				logged := violationsOnceLogged(t, server, removed)
@@ -146,8 +143,12 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 					require.Equal(t, []string{"Publish", removed}, v[1:], "the server refused something else too: %s", v[0])
 				}
 				t.Logf("server violation (%d alike): %s", len(logged), logged[0][0])
-				// The refusal names the subject.
-				require.Contains(t, output, `bus: NATS denied the publish to \"`+removed)
+				// The lease holder stays up and tries the create again, naming the grant's refusal
+				// at ERROR at each try with the refused subject and the server's text, so a grant
+				// that lacks the create is still loud.
+				require.Contains(t, process.Output.String(), `"level":"ERROR","msg":"durable consumer refused by the NATS grant; retrying"`)
+				require.Contains(t, process.Output.String(), `bus: NATS denied the publish to \"`+removed)
+				require.NotContains(t, process.Output.String(), "subscribe refused, shutting down")
 			})
 		})
 	}
@@ -233,11 +234,11 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 
 // A user holding ListenerPermissions alone opens the listener state bucket, creating it on first
 // use with one value per key and a 10 minute age, finds it on a second open, and takes, renews
-// and releases its machine's lease key there: each write read back by key, a direct get on the
-// key's subject, at the revision it wrote. It also opens the last-seen bucket and writes and
+// and releases its machine's delivery lease there: each write read back by key, a direct get on
+// the key's subject, at the revision it wrote. It also opens the last-seen bucket and writes and
 // reads back a session's last-seen record there. A write to another machine's lease key is
-// refused, on each image of testnats.Images. Every allowed operation comes first, so the refused
-// publish after them is the only violation the server logs.
+// refused, on the plain image and on the hub's. Every allowed operation comes first, so the
+// refused publish after them is the only violation the server logs.
 func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T) {
 	t.Parallel()
 	for _, image := range testnats.Images {
@@ -560,31 +561,30 @@ func requireHealthy(t *testing.T, process *cmdtest.Process, port int, window tim
 	return ""
 }
 
-// requireFailedExitNeverHealthy waits for the process to exit, and requires that it exited
-// non-zero, never answered "healthy" on /healthz and never logged that it tries the bind again.
-// The wait fails at once on a "healthy" answer or a retry line: such a listener never exits, so
-// its wait would otherwise last until the binary's deadline. Once the process has exited its exit
-// code is set and its output is whole, so the output is read once more for a retry line logged
-// after the wait's last read.
-func requireFailedExitNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
+// requireRetryingNeverHealthy watches /healthz until the process has logged two grant refusals,
+// proving a refused create was retried without an exit or a healthy answer. The last answer must
+// be 503, so a listener that stays up but admits traffic while its grant refuses it fails too.
+func requireRetryingNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
 	t.Helper()
-	testwait.Until(t, "the listener to exit without answering healthy on /healthz", func() (*cmdtest.LockedBuffer, bool) {
+	const refusal = `"level":"ERROR","msg":"durable consumer refused by the NATS grant; retrying"`
+	var status int
+	var body string
+	testwait.Until(t, "the listener to retry its refused create without answering healthy on /healthz", func() (string, bool) {
+		output := process.Output.String()
 		select {
 		case <-process.Exited:
-			return process.Output, true
+			t.Fatalf("the listener exited instead of retrying its refused create:\n%s", output)
 		default:
 		}
-		if status, body, err := healthz(port); err == nil && listenerHealthy(status, body) {
-			t.Fatalf("the listener answered \"healthy\": %s", body)
+		var err error
+		status, body, err = healthz(port)
+		if err != nil {
+			return output, false
 		}
-		if strings.Contains(process.Output.String(), "subscribe failed, retrying") {
-			t.Fatalf("the listener tries the bind again rather than exiting:\n%s", process.Output.String())
-		}
-		return process.Output, false
+		require.False(t, listenerHealthy(status, body), "the listener answered healthy: %s\n%s", body, output)
+		return output, strings.Count(output, refusal) >= 2
 	})
-	output := process.Output.String()
-	require.NotEqual(t, 0, process.Cmd.ProcessState.ExitCode(), "the listener exited successfully:\n%s", output)
-	require.NotContains(t, output, "subscribe failed, retrying")
+	require.Equal(t, http.StatusServiceUnavailable, status, "the listener's /healthz after its refused create was retried: %s\n%s", body, process.Output.String())
 }
 
 // postListener posts body to one of the listener's /v1 routes, requires a 200 and returns the

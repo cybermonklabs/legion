@@ -16,9 +16,9 @@ import (
 // added to as it was: a pair that is not configured is null, a configured one is false until its
 // issuer is read, and the status code and every other field are the answer's own, a 503 included,
 // so the fields never decide the status. Three answers are read, each as writeHealth writes it:
-// the handler's own starting answer, a dependency's unhealthy one (dependencyHealth), and a
-// dependency's degraded one with extra fields (dependencyHealthWith), as the cutover marker's
-// stall answer carries.
+// the handler's own starting answer, which is 503 until the listener is ready, a dependency's
+// unhealthy one (dependencyHealth), and a dependency's degraded one with extra fields
+// (dependencyHealthWith), as the cutover marker's stall answer carries.
 func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 	t.Parallel()
 	auth := listenerAPIAuth{verifier: oidc.NewLazyVerifier("http://127.0.0.1:1", listenerTestAudience)}
@@ -35,7 +35,7 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 			answer: func(w http.ResponseWriter) {
 				healthzHandler(&starting, nil, issuers).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 			},
-			status: http.StatusOK,
+			status: http.StatusServiceUnavailable,
 			fields: map[string]string{"status": `"starting"`},
 		},
 		{

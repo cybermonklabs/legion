@@ -39,6 +39,9 @@
 #                              //.github/ci/jobs:envoy-go-build_steps or of a test of
 #                              envoy-go-build's units (except files under a directory REPO.bazel
 #                              ignores).
+#   listener-two-build-inputs  listener_test holds stream_extra_twobuild.go, which its
+#                              multiprocess two-build tests compile into a child listener with
+#                              envoy_twobuild even though the default Go build omits it.
 #   ignored-directories-untracked no directory REPO.bazel's ignore_directories names holds a
 #                              file git tracks: Bazel reads no file there, so no target holds
 #                              it and a change to it starts no job, whatever step or test reads
@@ -878,6 +881,16 @@ def step_directories_declared():
             problems.append(f"envoy-go-build: and {len(missing) - 5} more files under {directory}")
 
 
+def listener_two_build_inputs():
+    # cmdtest.Build compiles a child listener with an extra stream subject under envoy_twobuild.
+    # Its source must be a test input even though the default Go build omits it.
+    held_by(
+        ["packages/envoy/internal/bus/stream_extra_twobuild.go"],
+        "//packages/envoy/cmd/listener:listener_test",
+        "the listener's multiprocess two-build tests",
+    )
+
+
 def ignored_directories_untracked():
     """No file git tracks is under a directory REPO.bazel's ignore_directories names: Bazel reads
     no file there, so no target can hold one and bazel-diff sees no change to it, and a step or a
@@ -906,6 +919,7 @@ CASES = {
     "lock-inputs": lock_inputs,
     "pin-inputs": pin_inputs,
     "step-directories-declared": step_directories_declared,
+    "listener-two-build-inputs": listener_two_build_inputs,
     "ignored-directories-untracked": ignored_directories_untracked,
 }
 for mode in modes:
@@ -982,14 +996,14 @@ run_case() {
 
 cases=("$@")
 if [ "${#cases[@]}" -eq 0 ]; then
-  cases=(every-job-has-a-class every-step-file-declared step-directories-declared ignored-directories-untracked every-test-target-in-a-unit every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists)
+  cases=(every-job-has-a-class every-step-file-declared step-directories-declared listener-two-build-inputs ignored-directories-untracked every-test-target-in-a-unit every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists)
 fi
 
 py_cases=()
 for name in "${cases[@]}"; do
   case "$name" in
     every-test-file-in-a-target | tree-aggregates-complete | go-name-lists) ;;
-    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
+    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | listener-two-build-inputs | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
       py_cases+=("$name")
       ;;
     *)
@@ -1061,7 +1075,7 @@ for name in "${cases[@]}"; do
     every-test-file-in-a-target) run_case "$name" bazel/test-inventory.sh ;;
     tree-aggregates-complete) run_case "$name" tree_aggregates_complete ;;
     go-name-lists) run_case "$name" env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py ;;
-    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
+    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | listener-two-build-inputs | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
       echo "case: $name"
       if [ -f "$py_dir/$name.status" ]; then
         out=$(cat "$py_dir/$name.out")

@@ -481,10 +481,9 @@ func legionRegistryReadBound() time.Duration {
 
 // legionHandoffGiveUpWindow is the bound main.go gives one hand-off the agent-subject delivery's
 // decision makes (listenerDeliveryHandlerConfig.handoffGiveUpWindow, legionHandoffWindow): its
-// registry reads and its publish, retries of an id still in process included. A publish takes
-// milliseconds and each send is bounded by the bus's own publish bound, so a window well inside the
-// consumer's ack wait (consumerAckWait) leaves the NAK room to ask for the redelivery before the
-// server would send the message again by itself.
+// registry reads and its publish, retries of an id still in process included. While a hand-off
+// runs, the receiver keeps its message from coming due again by sending InProgress for it every
+// inProgressEvery (receiveTerm.keepAlive).
 const legionHandoffGiveUpWindow = 10 * time.Second
 
 // legionHandoffWindow is the hand-off's window this binary runs with: legionHandoffGiveUpWindow,

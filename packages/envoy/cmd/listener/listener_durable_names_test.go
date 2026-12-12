@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -12,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -45,15 +45,15 @@ func newDurableRig(t *testing.T, mode consumernames.Mode, options ...bus.Connect
 	return &durableRig{uri: uri, client: client, conn: conn, durable: bus.ListenerDurable("durable-names-" + id.New())}
 }
 
-// bind binds the rig's durable as the listener's start and rebuild do, with a handler that acks
-// each message (bindWith).
+// bind subscribes to the rig's durable as the lease holder's term and resubscribe do, with a
+// handler that acks each message (bindWith).
 func (r *durableRig) bind(t *testing.T) *natsgo.Subscription {
 	t.Helper()
 	return r.bindWith(t, func(msg *natsgo.Msg) { _ = msg.Ack() })
 }
 
-// bindWith binds the rig's durable with handler as the listener's start and rebuild do, and waits
-// for the server to report it bound.
+// bindWith subscribes handler to the rig's durable as the lease holder's term and resubscribe do
+// (ensureListenerDurable, startListenerSubscription), and waits for the server to report it bound.
 func (r *durableRig) bindWith(t *testing.T, handler natsgo.MsgHandler) *natsgo.Subscription {
 	t.Helper()
 	sub, err := startListenerSubscription(r.client, r.durable, handler)
@@ -61,10 +61,21 @@ func (r *durableRig) bindWith(t *testing.T, handler natsgo.MsgHandler) *natsgo.S
 		t.Fatalf("bind %s: %v", r.durable, err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := awaitDurableBound(context.Background(), clock.Real(), r.client, r.durable, 25*time.Millisecond, 10*time.Second); err != nil {
-		t.Fatalf("wait for %s bound: %v", r.durable, err)
-	}
+	r.awaitBound(t)
 	return sub
+}
+
+// awaitBound waits until the server reports the rig's durable push-bound, read as the lease holder
+// reads it (listenerDurable).
+func (r *durableRig) awaitBound(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the server to report "+r.durable+" bound", func() (string, bool) {
+		info, err := listenerDurable(context.Background(), r.client, r.durable)
+		if err != nil || info == nil {
+			return fmt.Sprintf("read %v, %v", info, err), false
+		}
+		return fmt.Sprintf("%s push-bound %t", info.Name, info.PushBound), info.PushBound
+	})
 }
 
 // current is the durable's current as its record names it.
@@ -89,14 +100,15 @@ func (r *durableRig) removeFromOutside(t *testing.T, name string) {
 	}
 }
 
-// rebuild runs the monitor's path for a durable its probe found gone: the probe, the create again
-// and the bound wait (rebuildListenerDependencies).
+// rebuild runs the lease holder's path for a durable its probe found gone (durableReceiver.probe,
+// resubscribe): the probe's read finds no durable, and the resubscribe creates it again
+// (ensureListenerDurable) and subscribes to its deliver subject (bind).
 func (r *durableRig) rebuild(t *testing.T) {
 	t.Helper()
-	probe := func() error { return durableProbe(context.Background(), r.client, r.durable) }
-	if err := rebuildListenerDependencies(context.Background(), r.client, nil, probe, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil); err != nil {
-		t.Fatalf("rebuild %s: %v", r.durable, err)
+	if info, err := listenerDurable(context.Background(), r.client, r.durable); err != nil || info != nil {
+		t.Fatalf("the probe's read of %s once it was removed = %v, %v; want no durable", r.durable, info, err)
 	}
+	r.bind(t)
 }
 
 // createSpy records the consumer names the server is asked to create on the stream.
@@ -160,10 +172,10 @@ func createdTwice(names []string, removed map[string]bool) string {
 	return ""
 }
 
-// TestNoConsumerNameIsCreatedTwice is the fixed-name spy for the listener's own durable: in the fresh
-// mode the start's bind and the monitor's rebuild after the server removed the durable create a fresh
-// <durable>~<random> each, and never the fixed name. Its control is the fixed mode's own rebuild, which
-// the spy sees create the fixed name again after its removal.
+// TestNoConsumerNameIsCreatedTwice is the fixed-name spy for the listener's own durable: in the
+// fresh mode the lease holder's first subscribe and its rebuild after the server removed the
+// durable create a fresh <durable>~<random> each, and never the fixed name. Its control is the
+// fixed mode's own rebuild, which the spy sees create the fixed name again after its removal.
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	// Not parallel: it holds a 50 ms wall-clock bound (createSpy.settled): the spy's callback must
 	// record every create the server answered within 50 ms of its flush, which the load of the
@@ -206,7 +218,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 
 // TestAFreshDurableWithNoRecordIsCreatedAtDeliverPolicyNew: in the fresh mode a listener whose
 // durable has no record creates it at deliver policy new, as the fixed mode's create does
-// (ensureFixedDurable): a create happens only for a machine with no durable or one whose durable
+// (correctListenerDurable): a create happens only for a machine with no durable or one whose durable
 // was deleted, so every message the stream stored before it is one this listener never held, and
 // its handler never takes one. The first message the handler takes is the one stored after the
 // bind. The record saves the sequence after the stream's last at the reservation, the start a
@@ -252,10 +264,10 @@ func TestAFreshDurableWithNoRecordIsCreatedAtDeliverPolicyNew(t *testing.T) {
 }
 
 // TestEveryReaderFindsTheCurrentName: after the durable was created again under a fresh name, every
-// reader of it (the start's check, the probe, the bound wait, /healthz's read through durableInfo)
-// reads the current its record names, and the session listing never takes it for a session. The
-// control is a reader of the fixed name, which finds nothing: a reader left on it would report the
-// durable gone.
+// reader of it (listenerDurable, which the start's check and the lease holder's prepare, probe and
+// settle hold read through, and /healthz's read through durableInfo) reads the current its record
+// names, and the session listing never takes it for a session. The control is a reader of the fixed
+// name, which finds nothing: a reader left on it would report the durable gone.
 func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	t.Parallel()
 	r := newDurableRig(t, consumernames.ModeFresh)
@@ -272,17 +284,11 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	if _, err := r.client.JS().ConsumerInfo(bus.Stream, r.durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		t.Fatalf("the fixed name %s read %v, want no consumer", r.durable, err)
 	}
-	if info, err := listenerDurable(r.client, r.durable); err != nil || info == nil || info.Name != current {
-		t.Fatalf("the start's check read %v, %v; want %s", info, err, current)
+	if info, err := listenerDurable(ctx, r.client, r.durable); err != nil || info == nil || info.Name != current || !info.PushBound {
+		t.Fatalf("the lease holder's read %v, %v; want %s, bound", info, err, current)
 	}
 	if info, err := durableInfo(ctx, r.client, r.durable); err != nil || info.Name != current {
 		t.Fatalf("durableInfo (/healthz's read) read %v, %v; want %s", info, err, current)
-	}
-	if err := durableProbe(ctx, r.client, r.durable); err != nil {
-		t.Fatalf("the probe of the bound current = %v, want nil", err)
-	}
-	if err := awaitDurableBound(ctx, clock.Real(), r.client, r.durable, 25*time.Millisecond, 5*time.Second); err != nil {
-		t.Fatalf("the bound wait = %v, want the current bound", err)
 	}
 	consumers, err := bus.ConnectSessionConsumers([]string{r.uri}, 0, nil, bus.WithConsumerNames(consumernames.ModeFresh))
 	if err != nil {

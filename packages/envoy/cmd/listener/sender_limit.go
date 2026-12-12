@@ -23,8 +23,11 @@ import (
 // senderLimit is no limit, which is what an operator who sets nothing gets and what every test
 // that builds listenerDeps itself runs with, so every method is safe on nil.
 //
-// The counts are this process's own: no other listener shares them and a restart fills each one
-// again, since a session sends through the one listener its client names.
+// The limit is each listener pod's own: the counts live in this process's memory and no other pod
+// shares them, while every pod serves every route. So each pod counts the messages it serves, and
+// with N pods a session can send up to N times the limit in all; one pod can refuse a message
+// while another takes it; and a pod that restarts, or the new pod a roll starts, counts from full.
+// The docs site's Envoy page ("The sender limit") is the operator's statement of this.
 type senderLimit struct {
 	perMinute int
 	burst     int

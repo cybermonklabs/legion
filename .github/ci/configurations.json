@@ -1697,6 +1697,30 @@
       ]
     },
     {
+      "name": "listener-multiprocess",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": ["--config=multiprocess", "--test_timeout=1200"],
+      "tag": "multiprocess",
+      "executor": {
+        "workflow": ".github/workflows/ci-job-broker-multiprocess.yaml",
+        "job": "listener-multiprocess",
+        "matrix": [{}],
+        "deadline_minutes": 30,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "listener-multiprocess/listener-multiprocess",
+          "patterns": [
+            "//packages/envoy/cmd/listener:listener_test",
+            "//.github/ci/jobs:listener-multiprocess_steps"
+          ]
+        }
+      ]
+    },
+    {
       "name": "listener-server-change",
       "architecture": "arm64",
       "execution": "bazel",

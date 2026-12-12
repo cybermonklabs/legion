@@ -10,6 +10,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -108,7 +109,7 @@ func TestAPrecreatedDurableCandidateIsAdoptedOnlyAsTheListenerCreatesIt(t *testi
 				t.Fatal(err)
 			}
 			name := r.durable + "~PRECREATEDBYAPRINCIPAL"
-			made := listenerDurableConfig(r.client, name, bus.StreamSubjects())
+			made := listenerDurableConfig(r.client, name)
 			made.DeliverPolicy, made.OptStartSeq = natsgo.DeliverByStartSequencePolicy, 1
 			made.Metadata = map[string]string{consumernames.LogicalMetadataKey: r.durable}
 			tc.made(&made)
@@ -176,7 +177,7 @@ func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 				t.Fatal(err)
 			}
 			name := r.durable + "~PRECREATEDBYTHELISTENER"
-			made := durableCreateConfig(r.client, name, r.durable, bus.StreamSubjects())
+			made := durableCreateConfig(r.client, name, r.durable)
 			if tc.edge != nil && !strings.HasPrefix(made.DeliverSubject, tc.edge.inboxPrefix+".") {
 				t.Fatalf("setup: the edge listener's durable delivers to %s, not under %s", made.DeliverSubject, tc.edge.inboxPrefix)
 			}
@@ -191,7 +192,7 @@ func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 			if _, err := r.client.SelectionStore().Write(ctx, consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
 				t.Fatal(err)
 			}
-			current, err := ensureFreshDurable(ctx, r.client, r.durable, bus.StreamSubjects())
+			current, err := ensureFreshDurable(ctx, r.client, r.durable)
 			if tc.adopted {
 				if err != nil || current != name || r.current(t) != name {
 					t.Fatalf("ensureFreshDurable over its own candidate delivering to %s = %q, %v, record current %q; want %s adopted", made.DeliverSubject, current, err, r.current(t), name)
@@ -215,11 +216,10 @@ func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 // which an update changes, is corrected to the whole configuration the durable's create gives, so
 // the listener then receives a message whole. A pause a day ahead, which nats-server keeps across
 // every update, is the listener's refusal of the durable (errListenerDurableRefused), an
-// ErrUnexpectedConsumer naming pause_until, and is neither published nor bound. Before, the
-// correction applied the listener's policy to the candidate's own configuration, which keeps both:
-// the paused durable was bound and delivered nothing, and the headers-only one was refused. The
-// control is that correction (correctListenerDurable) applied to each such candidate and bound,
-// over which the listener receives nothing whole.
+// ErrUnexpectedConsumer naming pause_until, and is neither published nor bound. The control is the
+// listener's policy applied to the candidate's own configuration (applyListenerConsumerPolicy, the
+// fixed naming mode's correction), which keeps both, applied to each such candidate and bound, over
+// which the listener receives nothing whole.
 func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.T) {
 	// Not parallel: it requires the adopted candidate's message within 3 s of the bind, and holds
 	// a 3 s quiet window in which the control's corrected candidate must deliver nothing whole.
@@ -248,7 +248,7 @@ func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *t
 					t.Fatal(err)
 				}
 				candidate := r.durable + "~PRECREATEDUPDATABLE"
-				made := listenerDurableConfig(r.client, candidate, bus.StreamSubjects())
+				made := listenerDurableConfig(r.client, candidate)
 				made.DeliverPolicy, made.OptStartSeq = natsgo.DeliverByStartSequencePolicy, 1
 				made.Metadata = map[string]string{consumernames.LogicalMetadataKey: r.durable}
 				createRawConsumer(t, r.conn, made, tc.setting)
@@ -263,7 +263,9 @@ func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *t
 					if err != nil {
 						t.Fatal(err)
 					}
-					if err := correctListenerDurable(r.client, info, bus.StreamSubjects()); err != nil {
+					corrected := info.Config
+					applyListenerConsumerPolicy(&corrected)
+					if _, err := js.UpdateConsumer(bus.Stream, &corrected); err != nil {
 						t.Fatal(err)
 					}
 					sub, err = r.client.Subscribe("", handler, natsgo.Bind(bus.Stream, candidate), natsgo.ManualAck())
@@ -373,7 +375,7 @@ func TestTheListenersStoredDurableNeedsNoCorrection(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			candidate := r.durable + "~STORED" + c.suffix
-			made := durableCreateConfig(r.client, candidate, r.durable, bus.StreamSubjects())
+			made := durableCreateConfig(r.client, candidate, r.durable)
 			made.DeliverPolicy, made.OptStartSeq = natsgo.DeliverByStartSequencePolicy, 1
 			createRawConsumer(t, r.conn, made, c.setting)
 			info, err := r.client.ConsumerInfo(ctx, candidate)
@@ -392,5 +394,59 @@ func TestTheListenersStoredDurableNeedsNoCorrection(t *testing.T) {
 				t.Fatalf("the correction writes max deliver %d, want the listener's 20", next.MaxDeliver)
 			}
 		})
+	}
+}
+
+// The lease holder's correction of a fresh-mode current that has drifted leaves a pause on that
+// current where it stands. The holder judges the current as the nats package types it
+// (correctFreshDurable, jetstreamConfig), which carries no pause_until, so the update it sends to
+// the paused consumer carries none; nats-server sets an existing consumer's pause back to its own
+// on every update (v2.15.1 jetstream_api.go :5261-5264, jetstream_cluster.go :12678-12680). The
+// control is the drift the correction repairs, a max deliver of 5, made before the pause, which
+// shows that the correction sent an update to the paused consumer.
+func TestTheHoldersFreshCorrectionKeepsAPauseOnTheCurrent(t *testing.T) {
+	t.Parallel()
+	r := newDurableRig(t, consumernames.ModeFresh)
+	ctx := context.Background()
+	r.bind(t)
+	current := r.current(t)
+	legacy, err := r.conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	drifted, err := legacy.ConsumerInfo(bus.Stream, current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := drifted.Config
+	config.MaxDeliver = 5
+	if _, err := legacy.UpdateConsumer(bus.Stream, &config); err != nil {
+		t.Fatalf("drift %s's max deliver: %v", current, err)
+	}
+	js, err := jetstream.New(r.conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pauseUntil := time.Now().Add(time.Hour).UTC()
+	if _, err := js.PauseConsumer(ctx, bus.Stream, current, pauseUntil); err != nil {
+		t.Fatalf("pause %s: %v", current, err)
+	}
+	info, err := listenerDurable(ctx, r.client, r.durable)
+	if err != nil || info == nil || info.Name != current || info.Config.MaxDeliver != 5 {
+		t.Fatalf("the holder's read of %s = %+v, %v; want the drifted current", current, info, err)
+	}
+	if _, err := correctListenerDurable(ctx, r.client, r.durable, info); err != nil {
+		t.Fatalf("the holder's correction of %s: %v", current, err)
+	}
+	read, err := r.client.ConsumerInfo(ctx, current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := read.Config
+	if after.MaxDeliver != consumerMaxDeliver {
+		t.Fatalf("control: %s's max deliver after the correction = %d, want %d: the correction sent no update", current, after.MaxDeliver, consumerMaxDeliver)
+	}
+	if after.PauseUntil == nil || !after.PauseUntil.Equal(pauseUntil) {
+		t.Fatalf("%s's pause after the correction = %v, want %v: the correction unpaused it", current, after.PauseUntil, pauseUntil)
 	}
 }

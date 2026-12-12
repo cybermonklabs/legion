@@ -366,9 +366,10 @@ type healthRead struct {
 }
 
 // healthyAt waits until the listener p, which what names, answers /healthz at base with status
-// "healthy", and returns the body of that answer. /healthz answers 200 "starting" from the moment
-// the listener serves, before NATS connects; only "healthy" says /v1 serves. A listener that exited
-// fails the row at once.
+// "healthy", and returns the body of that answer. /healthz answers 503 "starting" until NATS is
+// connected, the webhook and /v1 gates are open, the receive loop has started and the interest copy
+// has read its bucket, which may come after /v1 opens. A 200 "degraded" listener serves /v1 too;
+// "healthy" also says every dependency answers. A listener that exited fails the row at once.
 func healthyAt(t *testing.T, what string, p *cmdtest.Process, base string) map[string]any {
 	t.Helper()
 	ctx := testwait.Context(t)

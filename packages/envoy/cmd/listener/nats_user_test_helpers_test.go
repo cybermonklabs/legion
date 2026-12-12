@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// asListenerUser is uri with the credentials listenerGrant's configuration gives the listener's
-// NATS user (asUser).
+// asListenerUser is uri with the credentials listenerGrantConfig's configuration gives the
+// listener's NATS user (asUser).
 func asListenerUser(t *testing.T, uri string) string {
 	t.Helper()
 	return asUser(t, uri, "listener")

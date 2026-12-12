@@ -1,8 +1,13 @@
 name: CI job broker-multiprocess
 
-# The steps of `.github/workflows/ci.yaml#broker-multiprocess` job, in a file of its own.
-# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# The steps of `.github/workflows/ci.yaml#broker-multiprocess` and
+# `.github/workflows/ci.yaml#listener-multiprocess` jobs, in a file of their own. ci.yaml's job
+# of each id calls this file and passes its own id as `job`, and the job of this file named for it
+# runs while the other is skipped. Each caller keeps `needs: changes` and the whole `if:` that
+# decides whether its job runs, so the `if:` here only picks which of the two that is. The two
+# share a file because ci.yaml already calls as many reusable workflows as
+# .github/scripts/check-workflow-files.sh allows it
+# (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
@@ -11,7 +16,7 @@ name: CI job broker-multiprocess
 # Merge groups request the full required eligible population; native fallbacks run whole.
 # (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
-# The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
+# Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
@@ -25,6 +30,12 @@ on:
       LEGION_CACHE_WRITER_ROLE:
         required: false
     inputs:
+      job:
+        description: >-
+          The id of ci.yaml's job that calls this file, `broker-multiprocess` or
+          `listener-multiprocess`: the job of this file of that id runs, and the other is skipped.
+        type: string
+        required: true
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
@@ -43,6 +54,7 @@ env:
 
 jobs:
   broker-multiprocess:
+    if: inputs.job == 'broker-multiprocess'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     services:
@@ -107,5 +119,66 @@ jobs:
         uses: ./.github/actions/ci-ok-report
         with:
           job: broker-multiprocess
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  listener-multiprocess:
+    if: inputs.job == 'listener-multiprocess'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      CONFIGURED_GROUP: listener-multiprocess/listener-multiprocess
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # go-envoy: the test binary, and the listener binaries cmdtest.Build makes from the same
+      # packages, as listener-server-change builds them. ci-caches.yaml fills this family on a
+      # push to main; no job of this workflow writes a cache.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: listener-multiprocess
+          export-go-env: 'true'
+      # Only what the multiprocess tag adds: envoy-go-race runs the untagged tests, so the plan's
+      # --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone
+      # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+      - name: Two-process and two-build tests of the listener
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: listener-multiprocess
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: listener-multiprocess
+
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing/which-tests-a-ci-job-ran.md
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: listener-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}

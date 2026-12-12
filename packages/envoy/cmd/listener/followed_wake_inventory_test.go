@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -154,7 +155,7 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			server, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
+			server, uri := testnats.StartConfig(t, listenerGrantConfig(bus.LegionWakeTopic), []string{"-js"}, false)
 			client, err := bus.ConnectOwningStream([]string{asListenerUser(t, uri)}, bus.WithReplicas(1))
 			if err != nil {
 				t.Fatalf("connect the listener's user: %v", err)
@@ -167,7 +168,7 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 			handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
 			seen := make(chan *natsgo.MsgMetadata, 2)
 			item := listenerTestEnvelope(followedTeamTopic, "followed-grant")
-			run := startEnvelopeDeliveryThrough(t, harness, func(msg *natsgo.Msg) {
+			run := startEnvelopeDeliveryThrough(t, harness, func(_ context.Context, msg *natsgo.Msg) {
 				meta, err := msg.Metadata()
 				if err != nil {
 					t.Errorf("read followed delivery metadata: %v", err)
@@ -194,7 +195,7 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 				if first.NumDelivered != 1 || info.NumAckPending != 1 {
 					t.Fatalf("delivery %d left %d ack pending, want delivery 1 left pending for redelivery", first.NumDelivered, info.NumAckPending)
 				}
-				if err := server.Reload(t, listenerGrant()); err != nil {
+				if err := server.Reload(t, listenerGrantConfig()); err != nil {
 					t.Fatalf("give the listener its wake grant: %v", err)
 				}
 				second := testwait.Receive(t, "the handler to settle the redelivery", seen)

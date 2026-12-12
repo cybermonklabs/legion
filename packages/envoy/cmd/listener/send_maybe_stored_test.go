@@ -92,7 +92,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		if err := state.sessions.Put(target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 			t.Fatalf("register %s: %v", target, err)
 		}
-		relay.cut()
+		relay.sever()
 		testwait.Until(t, "the listener's connection to wait for a reconnect after the link is cut", func() (natsgo.Status, bool) {
 			status := state.client.Connection().Status()
 			return status, status == natsgo.RECONNECTING

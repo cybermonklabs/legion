@@ -474,7 +474,7 @@ func TestASendReadsASessionWhoseConnectionClosedAsStopped(t *testing.T) {
 func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
 	// Not parallel: it requires the send whose probe the server denies to answer within 1.5 s,
 	// half a second past the probe's 1 s connectionProbeTimeout.
-	_, uri := testnats.StartConfig(t, listenerGrant(bus.DeliverSubjectPrefix+">"), []string{"-js"}, false)
+	_, uri := testnats.StartConfig(t, listenerGrantConfig(bus.DeliverSubjectPrefix+">"), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
 	// The routes keep the real clock: the row measures the probe's 1 s on it, and the route's budget,
 	// the record's write and the holder reads stay margins in this row. The listener client's own timers and its bound on an acknowledgement are

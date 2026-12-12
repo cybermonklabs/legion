@@ -13,9 +13,10 @@ import (
 
 // connectedClearedWithin is how long Connected may go on reading up after the link was cut while
 // a run of the reconnect hooks is under way. The clear is one atomic store from the connection's
-// own disconnect callback, so this is scheduling alone. A flag that reads up for as long as a
-// hook runs reports a cut link as live to its readers (/healthz, the keeper's pass,
-// dispatch/outbox's lease) for as long again.
+// own disconnect callback, so this is scheduling alone. The bound it stands for is cmd/listener's
+// delivery lease: its holder releases the machine's record once the receive signal has been down
+// for 3 s (leaseReceiveLost), and a flag that reads up for as long as a hook runs pushes that
+// release out by as long again.
 const connectedClearedWithin = time.Second
 
 // A cut must not wait behind the reconnect hooks. nats.go runs every callback of a connection one

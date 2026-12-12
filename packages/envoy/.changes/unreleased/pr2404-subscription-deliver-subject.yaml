@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    Restores the bus client's current JetStream delivery-subject query for Dispatch's
+    connection-replacement check, which otherwise fails to compile after the listener cutover.
+time: 2026-12-09T06:35:10Z
+custom:
+    Issue: pr2404

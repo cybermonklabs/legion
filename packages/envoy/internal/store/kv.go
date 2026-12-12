@@ -108,9 +108,8 @@ func onlyKnownKeys(data []byte, known []string) bool {
 }
 
 // keyScanner reads one object's keys for onlyKnownKeys. The decoder and the reader under it are
-// kept between reads (keyScanners), as internal/dispatch/api's eventBodyTexts keeps its payload
-// scanner, since every record a cache decodes is read so and each would otherwise allocate a
-// buffer its size.
+// kept between reads (keyScanners), since every record a cache decodes is read so and each would
+// otherwise allocate a buffer its size.
 type keyScanner struct {
 	reader  bytes.Reader
 	decoder *jsontext.Decoder
@@ -141,13 +140,17 @@ type Registry struct {
 	requestWait time.Duration
 	// kvMu guards roleKV, which Rewatch moves to a replacement connection. The interest bucket's
 	// handle is the watcher's (kvwatch.Watcher.KV).
-	kvMu                  sync.RWMutex
-	roleKV                bus.KeyValue
-	log                   *slog.Logger
-	now                   func() time.Time
-	openedAt              time.Time
-	restoredRoleRevisions map[string]uint64
-	mu                    sync.RWMutex
+	kvMu   sync.RWMutex
+	roleKV bus.KeyValue
+	log    *slog.Logger
+	now    func() time.Time
+	// started is the registry clock's reading when Open returned: this process's own start, the
+	// machine's service start while serviceSince has none to give (serviceStart).
+	started time.Time
+	// serviceSince reads the machine's service start (WithServiceSince); nil when the caller gave
+	// none.
+	serviceSince func() time.Time
+	mu           sync.RWMutex
 	// cache is the copy of the interest bucket: its interests with the layout each is stored in,
 	// its revision fence, marks and read epoch (kvwatch.Copy, newInterestCopy), which every write
 	// site reaches through.
@@ -206,15 +209,13 @@ type openOpts struct {
 	now            func() time.Time
 	timers         clock.Clock
 	log            *slog.Logger
+	serviceSince   func() time.Time
 	roleWatch      []kvwatch.Option
 	legacySubjects LegacySubjectCounter
 	// reaperCounters are WithReaperCounters', none unless the listener passes them.
 	reaperCounters ReaperCounters
 	// bucketWrap wraps the interest bucket's handle (WithBucketWrap), nil unless a test sets it.
 	bucketWrap func(bus.KeyValue) bus.KeyValue
-	// roleScan is the role claim scan's test seams (roleScanSeams), all off unless this package's
-	// tests set them.
-	roleScan roleScanSeams
 	// requestWait is the JetStream MaxWait of the registry's handles, registryRequestWait unless a
 	// test sets it (WithRequestWait).
 	requestWait time.Duration
@@ -242,10 +243,21 @@ func WithReplicas(n int) OpenOption {
 }
 
 // WithClock sets the registry's clock: the time every interest and role claim records, the reaper's
-// staleness window, and a restored role claim's grace window, which starts when Open returns. Tests
-// move it to end a window without waiting for it.
+// staleness window, the time a role claim's grace window is measured at, and the process's own
+// start (read when Open returns), which serves as the machine's service start when WithServiceSince
+// gives none. Tests move it to end a window without waiting for it.
 func WithClock(now func() time.Time) OpenOption {
 	return func(o *openOpts) { o.now = now }
+}
+
+// WithServiceSince sets where the registry reads the machine's service start for a role claim's
+// grace (ReleaseExpiredRoleClaim): since a time from which this machine's listener pods have served
+// without a gap. The listener passes its delivery lease's service_since, which every pod of the
+// machine reads from one record, so every pod gives a claim the same grace. since answers the zero
+// time while there is no record to read it from (a standby that has not read the record yet), and
+// without this option it is never set: the registry then takes its own start as the service start.
+func WithServiceSince(since func() time.Time) OpenOption {
+	return func(o *openOpts) { o.serviceSince = since }
 }
 
 // WithTimerClock sets the clock the registry's own timers run on: a claim's tries
@@ -351,13 +363,7 @@ func WithLegacySubjectCounter(counter LegacySubjectCounter) OpenOption {
 }
 
 // Open opens the interest and role claim buckets on conn, creating or raising each to the
-// registry's copies (bus.EnsureKeyValue) for as long as ctx lasts, and restores the role claims:
-// the role claim scan (scanRoleClaims) reads the revision of each claim, which a restored holder's
-// grace is read from. A run of the scan during which conn reconnects is made again, from an empty
-// result, up to four runs in all, and that path ends 70 s after the first run started
-// (roleClaimScanDeadline); a run that meets no reconnect on a connection that stays connected keeps
-// only the scan's idle bound (kvwatch.ScanIdleTimeout), however long it lasts. A scan that keeps no
-// run fails Open with an error that names the role claim scan, which fails the listener's start.
+// registry's copies (bus.EnsureKeyValue) for as long as ctx lasts, and starts both watchers.
 func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registry, error) {
 	opts := openOpts{replicas: 1, now: time.Now, log: slog.Default(), requestWait: registryRequestWait}
 	for _, o := range options {
@@ -378,21 +384,17 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	if err != nil {
 		return nil, err
 	}
-	restoredRoleRevisions, err := scanRoleClaims(conn, roleKV, kvwatch.ScanIdleTimeout, opts.log, opts.roleScan)
-	if err != nil {
-		return nil, err
-	}
 	r := &Registry{
-		requestWait:           opts.requestWait,
-		roleKV:                roleKV,
-		log:                   opts.log,
-		index:                 newSubjectIndex(),
-		now:                   opts.now,
-		timers:                opts.timers,
-		openedAt:              opts.now(),
-		restoredRoleRevisions: restoredRoleRevisions,
-		legacySubjects:        opts.legacySubjects,
-		reaperCounters:        opts.reaperCounters,
+		requestWait:    opts.requestWait,
+		roleKV:         roleKV,
+		log:            opts.log,
+		index:          newSubjectIndex(),
+		now:            opts.now,
+		timers:         opts.timers,
+		started:        opts.now(),
+		serviceSince:   opts.serviceSince,
+		legacySubjects: opts.legacySubjects,
+		reaperCounters: opts.reaperCounters,
 	}
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)
@@ -404,6 +406,19 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	r.watcher.Start()
 	r.roleWatcher.Start()
 	return r, nil
+}
+
+// serviceStart is the machine's service start a role claim's grace counts from: the time
+// WithServiceSince reads (the delivery lease's service_since, a server timestamp), or this
+// process's own start while that is zero or was never set, which is the service start of a pod
+// that serves alone.
+func (r *Registry) serviceStart() time.Time {
+	if r.serviceSince != nil {
+		if since := r.serviceSince(); !since.IsZero() {
+			return since
+		}
+	}
+	return r.started
 }
 
 // newRoleWatcher returns the watcher that feeds the holder view from kv. A read whose scan timed

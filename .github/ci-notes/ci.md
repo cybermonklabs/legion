@@ -1087,11 +1087,12 @@ current producer/leg policy:
 
 - held back: daemon-go 43.1, envoy-go 39.1, envoy-go-race-api 36.4, envoy-go-race-docs 33.7,
   dispatch-memory 32.5, envoy-go-race 29.8,
-  envoy-go-claim-model 21.1, dispatch-multiprocess 18.7, envoy-go-checks (24.0 as the one job
-  it was; its script tests 17.4), pi-legion (14.8 as one job), envoy-infra-go (14.0 as one
-  job), test (12.3 as one job), dispatch-browser (the full lane), dispatch-two-builds 13.7,
-  envoy-smoke 11.4 and step-models-chain (unmeasured when it joined; its step's own -timeout is
-  40 minutes);
+  envoy-go-claim-model 21.1, listener-multiprocess 18.9 (read off the 30 such runs of
+  cybermonklabs/legion#2404, which added it, from 2026-10-31 to 2026-11-21),
+  dispatch-multiprocess 18.7, envoy-go-checks (24.0 as the one job it was; its script tests
+  17.4), pi-legion (14.8 as one job), envoy-infra-go (14.0 as one job), test (12.3 as one job),
+  dispatch-browser (the full lane), dispatch-two-builds 13.7, envoy-smoke 11.4 and
+  step-models-chain (unmeasured when it joined; its step's own -timeout is 40 minutes);
 - on the pull request: envoy-go-build 6.8 and the halves split off the jobs above -
   tooling-checks 1.0, pi-legion-build 0.8 and envoy-infra-build 3.0 - dispatch-browser-pr 14.2,
   and every other job, each at 9.8 or less.
@@ -1949,7 +1950,8 @@ The secrets broker's TypeScript client likewise has no build because its consume
 `ci.yaml` stays within that reusable-workflow limit.
 test and tooling-checks call ci-job-test.yaml,
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
-call ci-job-envoy-infra-go.yaml,
+call ci-job-envoy-infra-go.yaml, broker-multiprocess and listener-multiprocess call
+ci-job-broker-multiprocess.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
 ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
@@ -2999,6 +3001,27 @@ The rows run beside each other, up to the package's eight process slots at once
 (cmd/dispatch/process_slots_test.go): run one after another they took 13 minutes, nearly all
 of it waiting, with the runner's four cores 91% idle.
 
+## The listener's two-process and two-build tests
+
+The listener's `multiprocess` tests start real listener binaries for one machine id, an active pod and a standby, against an in-process NATS server.
+The tests drive registrations, sends, role lookups and delivery over HTTP and NATS through relays that can cut or delay each pod's connection.
+The two-build rows run a plain listener beside one built with `envoy_twobuild`, which adds a stream subject, and check delivery across a rolling change.
+
+The job shares ci-job-broker-multiprocess.yaml with broker-multiprocess
+(.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+Its configured group, `.github/ci/configurations.json#listener-multiprocess/listener-multiprocess`, runs
+`//packages/envoy/cmd/listener:listener_test` with `--config=multiprocess` and a 1,200-second test timeout.
+The group also names `//.github/ci/jobs:listener-multiprocess_steps`, which declares its actions, its workflow file and the Go version file.
+`bazel-shards plan` decides whether the job runs, as for the other configured groups.
+`.github/ci/pull-request-held-back.json` holds it for the merge queue, so its caller in ci.yaml runs on no pull-request event: its 90th percentile of 18.9 minutes is over the placement policy's 10-minute line.
+The rows wait out leases, ack waits and a 140-second standby, so the suite has its own 30-minute job.
+It restores go-envoy for the host Go builds, saves no cache and runs on a standard hosted runner with no runner charge.
+
+Only the tests the tag adds run here: `bazel-shards plan` computes their filter with `configurations.TaggedFilter`, and envoy-go-race runs the package's untagged tests.
+The listener target's `//packages/envoy:tree` input holds the sources and fixtures the harness reads, including the `envoy_twobuild` source that the host Go compiles.
+That tag is for the child binary alone, not the test binary, so it needs no Bazel test configuration.
+Each row's NATS runs in process, so the job starts neither a container runtime nor a Postgres service.
+
 ## The two-build tests (packages/envoy/cmd/dispatch/twobuild_*_test.go): each row starts
 
 The two-build tests (packages/envoy/cmd/dispatch/twobuild_*_test.go): each row starts
@@ -3682,10 +3705,10 @@ queue's refs needs no token at all.
 ## The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh and
 
 The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh, ci-ok-classes.jq,
-ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are read off), the
-called workflows that `held_back` names and workflow_expressions.py (with which ci-ok.sh names
-each held job), and the gh-read.sh and runner-shutdown.sh they source, so the .github cone is
-the whole checkout it needs.
+ci-ok-hold.sh, ci-ok-reconcile.sh, ci-ok-refuse.sh (the bodies of its two refusal steps), ci.yaml
+(whose jobs' `if:`s the classes are read off), the called workflows that `held_back` names and
+workflow_expressions.py (with which ci-ok.sh names each held job), and the gh-read.sh and
+runner-shutdown.sh they source, so the .github cone is the whole checkout it needs.
 
 ## Why a draft pull request is refused in a step
 

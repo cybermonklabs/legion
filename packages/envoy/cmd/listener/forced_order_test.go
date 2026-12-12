@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -21,14 +20,14 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-// The held-write collision at each creation site of the listener's own durable (the plan's first
+// The held-write collision at the creation site of the listener's own durable (the plan's first
 // forced-order family), on the hooked server (scripts/forced-order.sh), on each of the plan's
-// topologies (forcedorder.Topologies): the start's bind and the monitor's rebuild, each after the
-// server removed the durable while its state write was held. In the fixed mode the durable is
-// created again under its one name, at deliver policy new (ensureFixedDurable), so it delivers none
-// of the messages stored before its create, and the late write gives it the removed one's state as
-// well: the removed one's messages marked delivered and pending, none of which it delivers within
-// the ack wait. In the fresh mode it is created again under a name of its own, which loads none
+// topologies (forcedorder.Topologies): the lease holder's create (correctListenerDurable, which a
+// term's preparation and a resubscribe both reach), after the server removed the durable while its
+// state write was held. In the fixed mode the durable is created again under its one name, at
+// deliver policy new, so it delivers none of the messages stored before its create, and the late
+// write gives it the removed one's state as well: the removed one's messages marked delivered and
+// pending, none of which it delivers within the ack wait. In the fresh mode it is created again under a name of its own, which loads none
 // of the removed one's state, and at deliver policy new as well (durableNames sets
 // consumernames.Config.NativeMissingCurrent), so it delivers every message stored after its
 // create and none stored before. Each row runs the raw same-name control first.
@@ -37,9 +36,14 @@ const (
 	durableMessages = 30
 	durableAcked    = 20
 	// durableWindow is how long, at most, a row reads what the durable delivers: inside the
-	// listener's 60 s ack wait (consumerAckWait), so a message the late state marked pending is not
+	// control's ack wait (controlAckWait), so a message the late state marked pending is not
 	// delivered again within it.
 	durableWindow = 8 * time.Second
+	// controlAckWait is the ack wait of sameNameControl's raw durable, well above durableWindow:
+	// the listener's own (consumerAckWait, 6 s) is shorter than the window, so the server could
+	// deliver the pending messages again inside it and the control would fail for that, not for
+	// the collision it holds.
+	controlAckWait = time.Minute
 	// durableSubject is a subject of the stream every listener durable filters on.
 	durableSubject = "notifications.team.forced-durable"
 	// durableSelectionStream is the selection bucket's stream.
@@ -153,7 +157,7 @@ func (r *durableForcedRig) sameNameControl(t *testing.T) {
 	name := "listener-forced-control-" + id.New()
 	seqs := r.publish(t, durableMessages)
 	config := &natsgo.ConsumerConfig{Durable: name, DeliverSubject: natsgo.NewInbox(), FilterSubject: durableSubject,
-		AckPolicy: natsgo.AckExplicitPolicy, AckWait: consumerAckWait, DeliverPolicy: natsgo.DeliverByStartSequencePolicy, OptStartSeq: seqs[0]}
+		AckPolicy: natsgo.AckExplicitPolicy, AckWait: controlAckWait, DeliverPolicy: natsgo.DeliverByStartSequencePolicy, OptStartSeq: seqs[0]}
 	if _, err := js.AddConsumer(bus.Stream, config); err != nil {
 		t.Fatalf("control: create %s: %v", name, err)
 	}
@@ -188,7 +192,7 @@ func (r *durableForcedRig) sameNameControl(t *testing.T) {
 	t.Logf("control: the same-name re-creation delivered %v after the restart, none of %d..%d", got, seqs[durableAcked+1], seqs[durableMessages-1])
 }
 
-// heldDurable binds the rig's durable as the listener does, delivers durableMessages of the
+// heldDurable subscribes to the rig's durable as the lease holder does, delivers durableMessages of the
 // subject to it, acks the first durableAcked, and holds the write of the next ack on every host. It
 // answers the physical name, the holds, and the messages' sequences.
 func (r *durableForcedRig) heldDurable(t *testing.T) (string, forcedorder.Held, []uint64) {
@@ -298,35 +302,12 @@ func (r *durableForcedRig) durableLed(info *natsgo.ConsumerInfo) bool {
 	return info.Cluster != nil && info.Cluster.Leader != ""
 }
 
-// The monitor's rebuild of a durable the server removed (rebuildListenerDependencies): its probe
-// finds the durable gone, the bind creates it again, and the bound wait sees it bound. The removed
-// durable's held write must not reach what the rebuild created, which has a name of its own, at
-// deliver policy new, and delivers every message stored after its create (requireCreatedAgainNew).
-func TestForcedOrderARebuildAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMessage(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in forEachDurableTopology), a process-wide CompareAndSwap that refuses a
-	// second test hooking the server at once, and holds writes at that hook's hold points
-	// (HoldWrites, HoldNewer).
-	forEachDurableTopology(t, func(t *testing.T, r *durableForcedRig) {
-		r.sameNameControl(t)
-		physical, held, seqs := r.heldDurable(t)
-		if err := r.js(t).DeleteConsumer(bus.Stream, physical); err != nil {
-			t.Fatalf("remove %s: %v", physical, err)
-		}
-		received := make(chan *natsgo.Msg, 4*durableMessages)
-		probe := func() error { return durableProbe(context.Background(), r.client, r.durable) }
-		r.createAfterTheHeldWrite(t, held, func() error {
-			return rebuildListenerDependencies(context.Background(), r.client, nil, probe, r.durable, func(msg *natsgo.Msg) { received <- msg }, nil)
-		})
-		r.requireCreatedAgainNew(t, physical, seqs, received, "the durable the rebuild created")
-	})
-}
-
-// The start's bind (startListenerSubscription, through bindListenerDurable) of a durable the server
-// removed while the listener was away: the removed durable's held write must not reach the one the
-// start creates, which has a name of its own, at deliver policy new, and delivers every message
-// stored after its create (requireCreatedAgainNew).
-func TestForcedOrderAStartAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMessage(t *testing.T) {
+// The lease holder's create of a durable the server removed (startListenerSubscription, through
+// ensureListenerDurable and correctListenerDurable, the path a term's preparation and the
+// resubscribe after the probe finds the durable gone both take): the removed durable's held write
+// must not reach the one the holder creates, which has a name of its own, at deliver policy new, and
+// delivers every message stored after its create (requireCreatedAgainNew).
+func TestForcedOrderACreateAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMessage(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
 	// forcedorder.Start in forEachDurableTopology), a process-wide CompareAndSwap that refuses a
 	// second test hooking the server at once, and holds writes at that hook's hold points
@@ -342,7 +323,7 @@ func TestForcedOrderAStartAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMes
 			_, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) { received <- msg })
 			return err
 		})
-		r.requireCreatedAgainNew(t, physical, seqs, received, "the durable the start created")
+		r.requireCreatedAgainNew(t, physical, seqs, received, "the durable the lease holder created")
 	})
 }
 

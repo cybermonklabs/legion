@@ -1511,7 +1511,8 @@ Turning the store off takes a restore before the release that unsets the setting
 a server without it serves a row still holding bytes and answers `503 FILE_STORE_UNAVAILABLE` for every row written while the bucket was set, an upload's as much as a cleared one's;
 and an image from before the store serves a cleared row as an empty `200` under the file's own `ETag`, which a browser then caches.
 While that release rolls, the processes that still have the bucket keep each new upload's bytes in its row too, since each new process registers that it has none.
-Restore first, then roll the release out.
+Restore first, then roll the release out, and run `backfill-files --restore` again once every process without the bucket has registered:
+a process with the bucket keeps an upload's bytes in its row only while a live process has none, and a new process counts only once it has registered, so an upload made in the window before then keeps its bytes in the bucket alone, and a process without the bucket answers `503 FILE_STORE_UNAVAILABLE` for that file until the second restore writes the bytes into its row.
 
 ```bash
 envoy-dispatch backfill-files                 # move every row still holding bytes; prints each one and a total; exit 1 if any failed

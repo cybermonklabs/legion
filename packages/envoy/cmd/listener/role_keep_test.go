@@ -769,9 +769,10 @@ func TestAKeptRoleMessageOlderThanTheKeepWindowIsDroppedAndTheCursorMovesPastIt(
 
 // The role lane's keepable give-ups - a role nobody claims, and a claim whose holder is not live -
 // keep the message instead of reporting it lost: no delivery exception goes out, and the lane's
-// kept line names the reason, and for a lapsed holder that holder, whose claim stands. The kept
-// copy lies on a subject no consumer filter carries (bus.StreamSubjects), so the durable never
-// delivers it back and it is never counted received a second time.
+// kept line names the reason, and for a lapsed holder that holder, whose claim stands. The durable
+// does take the kept copy, since it takes every subject the stream stores (consumerFilterAll),
+// and its path acknowledges the copy unhandled (durableNeedsDelivery), so the copy is never
+// delivered back and never counted received a second time.
 func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -800,14 +801,17 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 				t.Fatalf("subscribe to the exception lanes: %v", err)
 			}
 			t.Cleanup(func() { _ = probe.Unsubscribe() })
-			delivered := make(chan contracts.Envelope, 8)
+			// The durable takes every subject the stream stores (consumerFilterAll), the kept
+			// lane included, so the copy reaches this subscription; what keeps it out of
+			// delivery is the durable path, which this test runs over every message it takes,
+			// as a listener does. A copy the path delivered would be arbitrated to the role
+			// again, so each message is handed to it and what it did is read below: the
+			// exception probe and the received counter.
+			handled := make(chan string, 8)
 			consumer := "listener-kept-" + id.New()
 			durable, err := startListenerSubscription(harness.client, consumer, func(message *natsgo.Msg) {
-				var item contracts.Envelope
-				if err := json.Unmarshal(message.Data, &item); err == nil {
-					delivered <- item
-				}
-				_ = message.Ack()
+				handled <- message.Subject
+				harness.handler(message)
 			})
 			if err != nil {
 				t.Fatalf("start the durable subscription: %v", err)
@@ -849,8 +853,16 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 				return info, info.NumPending == 0 && info.NumAckPending == 0
 			})
 			select {
-			case back := <-delivered:
-				t.Fatalf("the durable delivered event %s on %s: a kept copy is on no consumer's filter (the durable's state: %+v)", back.EventID, back.Topic, info)
+			case subject := <-handled:
+				if subject != bus.KeptRoleSubject(tc.role) {
+					t.Fatalf("the durable delivered %s, want the kept copy's own subject %s alone", subject, bus.KeptRoleSubject(tc.role))
+				}
+			default:
+				t.Fatalf("the durable delivered nothing, so this test no longer reaches the moment it is about (the durable's state: %+v)", info)
+			}
+			select {
+			case subject := <-handled:
+				t.Fatalf("the durable delivered %s as well: the kept copy is the one message this lane stored (the durable's state: %+v)", subject, info)
 			default:
 			}
 			scrape := httptest.NewRecorder()

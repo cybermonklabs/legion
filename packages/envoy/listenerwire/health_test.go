@@ -13,8 +13,9 @@ import (
 // and a group set at its zero values still writes each of its keys. The issuer fields are on every
 // answer, the starting one too, null when not set.
 func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
-	completedAt, age, read, unread, cutover := "2026-11-19T00:00:00Z", 0.5, true, false, ""
+	failing, completedAt, age, read, unread, cutover := int64(0), "2026-11-19T00:00:00Z", 0.5, true, false, ""
 	full := listenerwire.Health{
+		ActiveInstance:       "pod-a",
 		Bucket:               "envoy_sessions",
 		CICache:              "not_applicable",
 		ConsumerNames:        "UNKNOWN",
@@ -23,9 +24,13 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 		Error:                "durable consumer unavailable: refused",
 		Google:               &unread,
 		Key:                  "envoy.bucket",
+		Lease:                "unavailable: missing NATS grant for KV bucket envoy_listener",
 		DurableLag:           &listenerwire.DurableLag{},
 		OIDC:                 &read,
 		Reason:               "cutover not done",
+		Receive:              "preparing the durable",
+		ReceiveFailingMS:     &failing,
+		Role:                 listenerwire.RoleStandby,
 		RoleClaimRepair:      &listenerwire.RoleClaimRepair{CompletedAt: &completedAt, AgeSeconds: &age, BoundSeconds: 120},
 		SessionCache:         &listenerwire.SessionCache{SessionGoneHorizon: "1h0m0s", SessionMaxAge: "2h0m0s"},
 		Status:               listenerwire.HealthDegraded,
@@ -46,6 +51,7 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 		t.Fatalf("encode the role claim repair: %v", err)
 	}
 	contract := map[string]string{
+		"active_instance":        `"pod-a"`,
 		"bucket":                 `"envoy_sessions"`,
 		"ci_cache":               `"not_applicable"`,
 		"consumer_names":         `"UNKNOWN"`,
@@ -54,10 +60,14 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 		"error":                  `"durable consumer unavailable: refused"`,
 		"google":                 `false`,
 		"key":                    `"envoy.bucket"`,
+		"lease":                  `"unavailable: missing NATS grant for KV bucket envoy_listener"`,
 		"num_ack_pending":        `0`,
 		"num_pending":            `0`,
 		"oidc":                   `true`,
 		"reason":                 `"cutover not done"`,
+		"receive":                `"preparing the durable"`,
+		"receive_failing_ms":     `0`,
+		"role":                   `"standby"`,
 		"role_claim_repair":      string(repair),
 		"session_cache_ready":    `false`,
 		"session_cache_size":     `0`,

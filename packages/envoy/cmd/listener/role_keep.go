@@ -3,11 +3,12 @@
 // lane's cursor (keptLane.cursorSubject). It hands a copy inside its keep window to the role's next
 // live holder, and drops a copy whose window ended, with a dead letter to the session that sent it
 // or a notice to Dispatch for a copy it answers for. These subjects are the listener's own: no
-// session may register a topic under them, and no consumer of the notification stream delivers
-// one (bus.StreamSubjects carries no kept prefix), so a kept copy
-// never re-enters the delivery path it was taken out of. The sweep that walks the kept copies its
-// last completed pass did not finish and hands over each lane among them with copies left, and
-// raises a role's wake report again while one of its copies waits, is in role_keep_sweep.go.
+// session may register a topic under them. The machine's durable takes them, since it takes every
+// subject the stream stores (consumerFilterAll), and its path acknowledges a copy on them unhandled
+// (durableNeedsDelivery), so a kept copy never re-enters the delivery path it was taken out of. The
+// sweep that walks the kept copies its last completed pass did not finish and hands over each lane
+// among them with copies left, and raises a role's wake report again while one of its copies waits,
+// is in role_keep_sweep.go.
 
 package main
 
@@ -486,8 +487,8 @@ func roleKeepWriteFailed(err error) (roleKeepDrainEnd, error) {
 // acquired something its caller releases (startHandover's per-role count, sweepKeptRoleLanes'
 // guard and slot). run hands each handover the set's own context (handovers), which end cancels:
 // every handover startHandover starts runs under it. A sweep's handover leaves that context unused
-// and runs under the sweep's loop context, which the stop cancels earlier, with the sweep's loop
-// (listenerLoops.stop). The stop then joins the admitted handovers before draining the clients
+// and runs under the sweep's loop context, which the stop cancels with the receive term
+// (durableReceiver.Stop). The stop then joins the admitted handovers before draining the clients
 // they use for cursors, forwards and dead letters.
 type roleKeepGuards struct {
 	guards    sync.Map
@@ -535,9 +536,9 @@ func (g *roleKeepGuards) run(handover func(context.Context)) bool {
 
 // end closes admission, so no new handover is admitted after it returns, and cancels the context
 // run hands each handover, which every handover startHandover started runs under. end does not
-// cancel a sweep's handover: that runs under the sweep's loop context, which listenerLoops.stop
-// cancels. Every admitted handover is already counted for await, even if its goroutine starts
-// later.
+// cancel a sweep's handover: that runs under the sweep's loop context, which the receive stop
+// cancels (durableReceiver.Stop). Every admitted handover is already counted for await, even if
+// its goroutine starts later.
 func (g *roleKeepGuards) end() {
 	if g != nil {
 		g.running.CloseAdmission()
