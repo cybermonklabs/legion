@@ -285,11 +285,13 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // each run. The scan of searchBM25Index is a subquery in its FROM too.
 //
 // missing is the set of search indexes that are not built. The read uses only indexes that are
-// valid: each kind's body scan needs its own index, the title list needs all three name indexes,
-// and the newest list needs the btree index. While the all-kind text index is missing, candidates
-// are scored on their own kind's index instead. An empty read answers no candidates. names says
-// whether read uses the optional name-query argument; it depends only on kinds and missing, not
-// project scope or window, so all four reads use the same flag.
+// valid: a scan naming a missing bm25 index fails, and a list without its index may scan the whole
+// table (store/README.md gives the measured cost). Each kind's body scan needs its own index, the
+// title list needs all three name indexes, and the newest list needs the btree index. While the
+// all-kind text index is missing, candidates are scored on their own kind's index instead, so
+// scores across kinds compare less well. An empty read answers no candidates. names says whether
+// read uses the optional name-query argument; it depends only on kinds and missing, not project
+// scope or window, so all four reads use the same flag.
 func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet) (read string, names bool) {
 	titles := searchBM25ReadsTitles(missing)
 	p := searchBM25ReadParams(window)
@@ -387,13 +389,16 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
  order by list, first, second, written_at desc, kind, id`, titles && len(scans) > 0
 }
 
-// searchBM25ReadsTitles requires all three name indexes for the title list.
+// searchBM25ReadsTitles requires all three name indexes for the title list: the scans read each
+// kind's index, while scores and the few-name scan read the index over every name.
 func searchBM25ReadsTitles(missing store.SearchIndexSet) bool {
 	return !missing.Has(searchBM25NameIndex) && !missing.Has(searchBM25KindNameIndex("issue")) && !missing.Has(searchBM25KindNameIndex("document"))
 }
 
 // searchBM25KindScore scores a candidate on its own built kind index when the all-kind index is
-// missing. A title-only candidate of a kind whose body index is absent has no text score.
+// missing. A title-only candidate of a kind whose body index is absent has no text score. Each
+// kind's index has its own corpus statistics, so scores across kinds compare less well than scores
+// on the all-kind index.
 func searchBM25KindScore(scored []string) string {
 	if len(scored) == 0 {
 		return `null::float8`
