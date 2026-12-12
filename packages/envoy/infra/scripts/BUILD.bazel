@@ -1,5 +1,6 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
 # operator-token-minters.sh (fakes kubectl, gcloud and agent-secrets; no cluster or cloud), each
@@ -31,6 +32,68 @@ exports_files(
         "quoted-path-control.sh",
     ],
     visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
+# Job envoy-infra-build: its step "Check Go formatting" (.github/workflows/ci-job-envoy-infra-go.yaml),
+# as the step runs it: `gofmt -l packages/envoy/infra` from the root, which fails naming each file
+# gofmt would change. The host gofmt is setup-go's, the release go.mod names. Its data are the
+# module's tree, every file gofmt reads.
+step_test(
+    name = "gofmt",
+    command = [
+        "bash",
+        "-c",
+        "unformatted=$$(gofmt -l packages/envoy/infra); if [ -n \"$$unformatted\" ]; then " +
+        "echo '::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:'; " +
+        "echo \"$$unformatted\"; exit 1; fi",
+    ],
+    data = ["//packages/envoy/infra:tree"],
+    tags = ["no-sandbox"],
+)
+
+# Job envoy-infra-build: its step "Prove quoted GCP test callers"
+# (.github/workflows/ci-job-envoy-infra-go.yaml), as the step runs it from packages/envoy/infra:
+# quoted-path-control.sh, which builds ./gcp's tests under -race with the host go and runs its
+# named tests under three forced TMPDIRs. RUNNER_TEMP is the test's undeclared outputs, so the
+# record the job kept under go-test-events/quoted-path-control/ for its events upload is kept with
+# the test's outputs. Its data are the script, its reader and the two modules ./gcp builds from
+# (//packages/envoy:tree holds packages/envoy/infra).
+step_test(
+    name = "quoted_path_control",
+    timeout = "long",
+    command = [
+        "env",
+        "RUNNER_TEMP=$${TEST_UNDECLARED_OUTPUTS_DIR}",
+        "bash",
+        "scripts/quoted-path-control.sh",
+    ],
+    data = [
+        "quoted-path-control.jq",
+        "quoted-path-control.sh",
+        "//:go_work",
+        "//packages/envoy:tree",
+    ],
+    directory = "packages/envoy/infra",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The check //packages/envoy/infra/gcp:gcp_test and //packages/envoy/infra/provider:provider_test
+# run after their tests pass (their `check`, bazel/go/defs.bzl): the complete component-input
+# proof that envoy-infra-build's job `unit envoy-infra-build/component-inputs` judged
+# (.github/workflows/ci-job-envoy-infra-go.yaml), over the target's own test.xml.
+# component-inputs.json holds each target's required cases, as .github/ci/stable-proofs.json
+# declared them for that job.
+sh_binary(
+    name = "component_inputs_check",
+    srcs = ["component-inputs-check.sh"],
+    data = ["component-inputs.json"],
+    visibility = [
+        "//packages/envoy/infra/gcp:__pkg__",
+        "//packages/envoy/infra/provider:__pkg__",
+    ],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

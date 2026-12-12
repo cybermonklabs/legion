@@ -1,3 +1,4 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
@@ -464,12 +465,16 @@ filegroup(
     ],
 )
 
-# The paths the model manifest names (tools/models/internal/manifest), and formal-models' step
-# target (//.github/ci/jobs:formal-models_steps).
+# The paths the model manifest names (tools/models/internal/manifest), formal-models' step
+# target (//.github/ci/jobs:formal-models_steps), and the formal-model targets that run the airlock
+# model or read the manifest (//packages/envoy/internal/cipher/proxyrules:formal_model_airlock,
+# //tests/models).
 exports_files(
     ["airlock-lean-axioms.sh"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//tests/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
@@ -805,3 +810,41 @@ exports_files(
         ("dispatch_previous_build", "PREVIOUS_COMMIT", "DISPATCH_PREVIOUS_BUILD"),
     ]
 ]
+
+# The checks Go targets of packages/envoy run after their tests pass (their `check`,
+# bazel/go/defs.bzl), each a count a job's step took over the targets' test logs, now taken over
+# the target's own run: backend-count-check.sh is envoy-go skips's "Count the store-form rows on
+# each backend" (.github/workflows/ci-job-envoy-go.yaml) for the two store-form targets, and
+# database-skips-check.sh is envoy-go-race-api's database-skip count
+# (.github/workflows/ci-job-envoy-go-race-api.yaml) for the Dispatch API's three race targets.
+# backend-count.sh reads the store registry's files from the runfiles; database-skips.sh runs from
+# the checkout, where it lists the package with the host go.
+sh_binary(
+    name = "backend_count_check",
+    srcs = ["backend-count-check.sh"],
+    data = [
+        "backend-count.sh",
+        "//packages/envoy/internal/cipher/secretstore/backends:all_files",
+    ],
+    visibility = [
+        "//packages/envoy/cmd/cipher:__pkg__",
+        "//packages/envoy/internal/cipher/api:__pkg__",
+    ],
+)
+
+sh_binary(
+    name = "database_skips_check",
+    srcs = ["database-skips-check.sh"],
+    data = ["database-skips.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
+# The wrappers of two envoy-go-build steps, which their targets in //packages/envoy run:
+# //packages/envoy:pack_envoy_binaries and //packages/envoy:squawk_migrations.
+exports_files(
+    [
+        "pack-envoy-binaries.sh",
+        "squawk-migrations-check.sh",
+    ],
+    visibility = ["//packages/envoy:__pkg__"],
+)

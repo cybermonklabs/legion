@@ -1816,6 +1816,8 @@ go_test(
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS),
     ],  # keep
+    # After its tests pass, envoy-go-race-api's database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//:bun_install_inputs",  # keep
@@ -2033,6 +2035,7 @@ go_test(
 )
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
+# Each, as api_test, takes envoy-go-race-api's database-skip count over its own run (check).
 # keep
 go_test_part(
     name = "api_group1_test",
@@ -2041,6 +2044,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
 )
 
 # keep
@@ -2051,6 +2055,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[1]),
     ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
 )
 
 # The repository walks (REPOSITORY_WALKS), with the whole tree in their data; text-checks' unit,

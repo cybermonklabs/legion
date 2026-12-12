@@ -25,6 +25,8 @@ go_test(
         "integers_test.go",
         "provider_test.go",
     ],
+    # After its tests pass, the component-input proof over this run's test.xml (check).
+    check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     embed = [":provider"],
     deps = [
         "//packages/envoy/infra/internal/pulumitest",

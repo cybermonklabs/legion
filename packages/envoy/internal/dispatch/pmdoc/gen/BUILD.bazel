@@ -1,6 +1,6 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
 # Job envoy-go-build (unit envoy-go-build/envoy-go-build): `bun run check` (gen.ts renders the
 # corpus through the proof editor and compares each fixture and schema copy it writes with the
@@ -73,6 +73,39 @@ harness_test(
     data = ["differential.sh"],
     tags = [
         "no-sandbox",
+        "x86_64",
+    ],
+)
+
+# Job envoy-go-build: its step "Compare pmdoc's reading with the browser editor's"
+# (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it from the pmdoc package:
+# `bash gen/differential.sh --base <base> --out <dir> --rendering-reported`, the base the commit the
+# change lands onto (LEGION_BASE_SHA), under the step's 3-minute bound. It builds pmdoc at the base
+# from git and at the head with the host go (GOWORK=off) and reads the corpus with bun through the
+# checkout's node_modules (`bun install`), so it runs in the checkout. Its data are what it reads:
+# the envoy module (pmdoc, its corpus and gen/), the proof editor's sources and the Bun install.
+step_test(
+    name = "differential",
+    command = [
+        "bash",
+        "gen/differential.sh",
+        "--base",
+        "$${LEGION_BASE_SHA}",
+        "--out",
+        "$${TEST_TMPDIR}/pmdoc-differential",
+        "--rendering-reported",
+    ],
+    data = [
+        "//:bun_install_inputs",
+        "//packages/envoy:tree",
+        "//packages/proof-editor:srcs",
+    ],
+    deadline = 180,
+    directory = "packages/envoy/internal/dispatch/pmdoc",
+    env_inherit = ["LEGION_BASE_SHA"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
         "x86_64",
     ],
 )

@@ -193,3 +193,22 @@ harness_test(
     ],
     tags = ["x86_64"],
 )
+
+# Job envoy-go-build: its steps "Check this repository's spec files with the composite action" and
+# "Read the statement count the spec-file action hands to the job"
+# (.github/workflows/ci-job-envoy-go-build.yaml), as they run (spec-files.sh): the action's
+# check.sh in its run mode with this command as its binary, over .dispatch/spec with allow-empty,
+# then the count it hands the job, which must be a whole number. harness.sh runs it from the root of
+# a copy of the runfiles, which hold the action and every spec file.
+# keep
+harness_test(
+    name = "spec_files",
+    src = "spec-files.sh",
+    args = ["$(rootpath :spec-check)"],
+    data = [
+        ":spec-check",
+        "//:dispatch_spec",
+        "//.github/actions/spec-check:all_files",
+    ],
+    tags = ["x86_64"],
+)

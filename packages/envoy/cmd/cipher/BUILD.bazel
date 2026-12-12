@@ -554,6 +554,8 @@ go_test_part(
     ],
 )
 
+# After its tests pass, envoy-go skips's store-form count over this run's log: each test of
+# BACKEND_COUNT must pass on every store of the registry (check).
 # keep
 go_test_part(
     name = "cipher_backend_count_test",
@@ -562,6 +564,7 @@ go_test_part(
         "-test.run",
         anchored(BACKEND_COUNT),
     ],
+    check = "//packages/envoy/scripts:backend_count_check",  # keep
 )
 
 # The commands the tests build with the host go (this package and cmd/cipherd, through

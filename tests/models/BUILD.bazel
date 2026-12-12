@@ -1,3 +1,53 @@
+load("//bazel/sh:defs.bzl", "step_test")
+
+# The files the manifest names beside this package's own, which the models command reads to
+# validate and select the models: each model's code and model directory, its fault patches, the
+# airlock axioms script and the tool installer.
+_MANIFEST_READS = [
+    ":tree",
+    "//.github/actions/install-model-tools:all_files",
+    "//:go_work",
+    "//packages/envoy/internal/cipher/proxyrules:tree",
+    "//packages/envoy/internal/fold:all_files",
+    "//packages/envoy/modelreplay/fixturelock:tree",
+    "//packages/envoy/scripts:airlock-lean-axioms.sh",
+    "//tools/models/cmd/models",
+]
+
+# Job formal-models: its step "Validate the model manifest"
+# (.github/workflows/ci-job-formal-models.yaml), as the step runs it from the root: `models
+# validate`. `env` runs the command by its runfiles path, which checkout.sh expands.
+step_test(
+    name = "formal_models_validate",
+    command = [
+        "env",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "validate",
+    ],
+    data = _MANIFEST_READS,
+    tags = ["no-sandbox"],
+)
+
+# Job formal-models: its step "Select models" (.github/workflows/ci-job-formal-models.yaml) gave
+# the legs' matrix; each leg is now a target of its own (matrix-leg.sh run), whose ids this list
+# names. This target fails, naming each, unless `models select --depth ci` gives exactly these
+# ids, so a model or leg added to the manifest without its target fails here.
+step_test(
+    name = "formal_models_listed",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "listed",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        # //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
+        "airlock",
+        # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
+        "fixture",
+    ],
+    data = _MANIFEST_READS + ["matrix-leg.sh"],
+    tags = ["no-sandbox"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
@@ -5,6 +55,15 @@ exports_files(
         "fixture/fixture.qnt",
     ],
     visibility = [
+        "//packages/envoy/modelreplay/fixturelock:__pkg__",
+    ],
+)
+
+# The script each formal-model leg's target runs (matrix-leg.sh run).
+exports_files(
+    ["matrix-leg.sh"],
+    visibility = [
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
     ],
 )

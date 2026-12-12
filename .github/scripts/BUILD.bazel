@@ -1344,6 +1344,17 @@ exports_files(
     ],
 )
 
+# Two checks of envoy-go-build's steps, which its targets in //packages/envoy run as the steps do:
+# the operating-limits link gate (//packages/envoy:operating_limits_linked) and the migration lint
+# (//packages/envoy:squawk_migrations).
+exports_files(
+    [
+        "check-operating-limits-linked.sh",
+        "squawk-migrations.sh",
+    ],
+    visibility = ["//packages/envoy:__pkg__"],
+)
+
 # The library each harness sources, for the harnesses of other directories.
 exports_files(
     ["test-lib.sh"],

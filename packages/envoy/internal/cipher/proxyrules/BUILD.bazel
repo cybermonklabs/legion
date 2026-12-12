@@ -88,6 +88,45 @@ step_test(
     ],
 )
 
+# Job formal-models: its leg for the airlock model (.github/workflows/ci-job-formal-models.yaml, job
+# formal-models-legs), as the leg runs it (tests/models/matrix-leg.sh): `models run airlock --depth
+# ci --enforce-limit` with the settings `models select` gives the leg, from the root: the Lean build,
+# the proofs and their axioms (packages/envoy/scripts/airlock-lean-axioms.sh), the Go comparison
+# rows and FuzzAirlock's 120 s, and each mutant patch, which must break its property, in copies of
+# the tree. It needs elan on PATH, as the leg's install-elan gave it. Its data are the targets the
+# job's unit was selected by (the comparison rows, the fuzz and the model's build), this package's
+# tree (the Lean project and the mutants), the manifest and the models command; exclusive, as the
+# leg had a runner of its own, and the leg's 25 minutes as its deadline.
+# keep
+step_test(
+    name = "formal_model_airlock",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "airlock",
+    ],
+    data = [
+        ":airlock_model",
+        ":proxyrules_airlock_test",
+        ":proxyrules_fuzz_test",
+        ":tree",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/scripts:airlock-lean-axioms.sh",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
 # .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
