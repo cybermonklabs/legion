@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // TestEveryCitationIsDecidedWithinItsReachAsOverTheWholeBody is the differential of
@@ -158,7 +157,7 @@ type reachPart struct {
 func checkReachOfBody(i int, repo, body string, counts *reachCounts, fail func(format string, args ...any)) {
 	counts.bodies.Add(1)
 	var reads citebody.Reads
-	got := citedIssues(refs.Renames{}, repo, citebody.New(body, &reads))
+	got := citedIssues(repo, citebody.New(body, &reads))
 	part := checkReachOfPaths(i, body, githubIssuePath.FindAllStringSubmatchIndex(body, -1), counts, fail)
 	bare, bareReads := bareOverTheWholeBody(repo, body)
 	if want := wholeBodyURLs(append(part.credited, bare...)); !slices.Equal(got, want) {
@@ -235,7 +234,7 @@ type citationReading struct {
 // citedIssues is a pure function of the body.
 var citationBigBodyReading = sync.OnceValue(func() citationReading {
 	var reads citebody.Reads
-	urls := citedIssues(refs.Renames{}, "acme/widgets", citebody.New(citationBigBody(), &reads))
+	urls := citedIssues("acme/widgets", citebody.New(citationBigBody(), &reads))
 	return citationReading{urls: urls, reads: reads}
 })
 

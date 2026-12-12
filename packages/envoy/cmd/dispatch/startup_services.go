@@ -91,7 +91,7 @@ func (startup *startupState) configureRuntime() {
 	dashboardBuild, people, sessions := startup.dashboardBuild, startup.people, startup.sessions
 	requestIdentity, signIn := startup.requestIdentity, startup.signIn
 	database, serverURL, documentService := startup.database, startup.serverURL, startup.documentService
-	specForm, broker, renames := startup.specForm, startup.broker, startup.renames
+	specForm, broker := startup.specForm, startup.broker
 	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
 	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
 	mergeWindow := startup.mergeWindow
@@ -169,7 +169,6 @@ func (startup *startupState) configureRuntime() {
 		SpecForm:       &specForm,
 		Embedder:       embedder,
 		Events:         broker,
-		Renames:        renames,
 		App:            appCfg,
 		GitHubRate:     gitHubCalls,
 		AgentStream:    agentStream,
@@ -260,11 +259,6 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 // documents it leaves owed took 0.17-0.77 s.
 const decidedWordingRestoreTimeout = 30 * time.Second
 
-// repoRenamesReadTimeout bounds the boot's read of the rename pairs (store.ReadRepoRenames).
-// The read is of a table of tens of rows, so the bound is reached only when another session
-// holds a lock on that table, and a boot that waited for it would not serve.
-const repoRenamesReadTimeout = 30 * time.Second
-
 // restoreDecidedWordings is the boot's restoration of the wording each decided ask was decided on,
 // where a task of an earlier release reworded it, and its marking owed of each such block ask's own
 // document and copies (docs.Service.RestoreDecidedWordings), bounded by timeout. Each ask it
@@ -291,32 +285,6 @@ func fillReviewContentHashes(ctx context.Context, pool *store.Pool, timeout time
 			result, err := docs.FillReviewContentHashes(ctx, pool)
 			return []any{"filled", result.Filled, "unhashable", result.Unhashable}, err
 		})
-}
-
-// repoRenamePassTimeout bounds the boot's repository rename pass: one short transaction for each
-// line of fields (store.repoRenameLines). A pass that reaches the bound fails the transaction in
-// flight and the lines after it, and the next boot writes what is left. The pass's count of the
-// rows left has a bound of its own after this one, so the summary says what the bound left.
-const repoRenamePassTimeout = 30 * time.Second
-
-// renameRepositories is the boot's pass that writes, in every stored repository field, the new
-// name of each rename pair in place of its old name (store.RewriteRenamedRepositories), bounded by
-// timeout. pairs and readErr are what the boot's read of the pairs answered. A read that failed is
-// one failure of the pass, which then has no pairs and writes nothing, and the rows left on an old
-// name are unknown, since the pairs are. The pass logs its own lines; this logs its summary at
-// every boot, at INFO when nothing failed and no old name is known to be left, and at ERROR
-// otherwise, with left=unknown where nothing counted it. Either way the start goes on, and the
-// next boot tries again.
-func renameRepositories(ctx context.Context, pool *store.Pool, pairs []store.RepoRename, readErr error, timeout time.Duration) {
-	const summary = "dispatch: rewrote renamed repositories' old names"
-	bootTask(ctx, clock.Real(), timeout, summary, summary, func(ctx context.Context) ([]any, error) {
-		pass := store.RewriteRenamedRepositories(ctx, pool, pairs)
-		if readErr != nil {
-			pass.Failures++
-			pass.Left = store.RepoRenamesLeft{}
-		}
-		return pass.LogArgs(), pass.Err()
-	})
 }
 
 // issueAskRepairBootTimeout bounds the boot's repair of the asks of closed and reopened issues.

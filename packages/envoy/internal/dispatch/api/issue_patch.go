@@ -350,20 +350,15 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	repo = s.renamedRepo(repo)
 	dueDate, dueDateProvided, err := parseIssueDueDate(input.DueDate)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	// Each link URL is stored under its repository's new name where a rename pair renames it
-	// away (refs.Renames.CanonicalURL), as every write of a stored URL is, and each kind, free
-	// text, with line feeds alone (pmdoc.LineFeeds), as every free text a write stores is. Both
-	// are rewritten here, before the closed-issue gate compares the links with the stored ones,
-	// so a link resent under the old name is the link the issue already has.
+	// Each link's kind, free text, is stored with line feeds alone (pmdoc.LineFeeds), as every
+	// free text a write stores is.
 	if input.ExternalLinks != nil {
 		for i := range *input.ExternalLinks {
 			link := &(*input.ExternalLinks)[i]
-			link.URL = s.deps.Renames.CanonicalURL(link.URL)
 			link.Kind = pmdoc.LineFeeds(link.Kind)
 		}
 	}

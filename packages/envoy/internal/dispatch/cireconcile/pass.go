@@ -14,12 +14,13 @@ import (
 // unreadHead is one open pull request's head the pass takes up, as pull_request_heads stores it:
 // the repository under the row's name, the pull request's number, the head commit, and whether a
 // pass stamped the row at that commit (stamped), which only the read beside the older listener
-// takes up (openHeadsQuery). The row's name is canonical but lower-cased where a rename pair maps
-// it, while every CI record is keyed by the name GitHub gives the repository, in GitHub's case
-// (cistore.Key does not lower-case); so the pass keys records by GitHub's name, which a head's
-// read answers (githubName). readCarried says the pass reads the head whole even where its record
-// carries it (takeUpHead): the record waits on an end that GitHub's CI rollup of the head says has
-// come, which only a process's first pass learns and marks (startOrder).
+// takes up (openHeadsQuery). The row's name is the one its writer keyed it by, which can be
+// lower-cased (a read-through keys its rows by the repository a check's issue resolves to, which
+// Dispatch stores lowercased), while every CI record is keyed by the name GitHub gives the
+// repository, in GitHub's case (cistore.Key does not lower-case); so the pass keys records by
+// GitHub's name, which a head's read answers (githubName). readCarried says the pass reads the head
+// whole even where its record carries it (takeUpHead): the record waits on an end that GitHub's CI
+// rollup of the head says has come, which only a process's first pass learns and marks (startOrder).
 type unreadHead struct {
 	repo        string
 	number      int

@@ -170,7 +170,6 @@ const controlSeamFiles = [
   "fact",
   "architect",
   "serve",
-  "repository",
 ].map((seam) => join("scripts", "e2e", "lib", `approved-version-news-control-${seam}.go.txt`));
 // The script under the checkout, and the change it names (news_change), #3995's commit, which no
 // scratch history holds.

@@ -88,11 +88,10 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	// longest a run can hold a fresh report after a re-run (cireconcile.CIResultsSweepReach), and
 	// reads each completed run whose latest attempt no read is recorded of, at most 100 a pass
 	// (cireconcile's readCIResultsRuns), with the reader ciReconciler builds on the pass's own
-	// client and the rename pairs openDatabase read. A process's first listing of each workflow
-	// lists the runs of its recent window (cireconcile's Reconciler.recentSince and recentUntil)
-	// ahead of any sweep's older windows; it moves neither the watermark nor the sweep's position,
-	// so the watermark misses no run, the sweep still lists every run of the 72 days in later
-	// passes, and its reads count among the 100.
+	// client. A process's first listing of each workflow lists the runs of its recent window
+	// (cireconcile's Reconciler.recentSince and recentUntil) ahead of any sweep's older windows; it
+	// moves neither the watermark nor the sweep's position, so the watermark misses no run, the
+	// sweep still lists every run of the 72 days in later passes, and its reads count among the 100.
 	ciReconcileInterval := cireconcile.Interval
 	if boot.CIReconcileInterval > 0 {
 		ciReconcileInterval = boot.CIReconcileInterval
@@ -115,7 +114,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 			closeWatch()
 		}
 	}()
-	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch, startup.renames)
+	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
 	if err != nil {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
 		os.Exit(1)

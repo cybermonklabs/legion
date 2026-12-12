@@ -164,7 +164,7 @@ func newAttributionRig(t *testing.T) *attributionRig {
 	fake := newFakeGitHub(t)
 	return &attributionRig{
 		ctx: ctx, pool: pool, compares: newCompareAnswers(t, fake), commits: newCommitReads(fake),
-		r: NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()),
+		r: NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()),
 	}
 }
 

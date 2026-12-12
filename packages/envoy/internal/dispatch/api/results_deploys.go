@@ -79,12 +79,12 @@ func deployWriterOf(actor model.Actor) model.Actor {
 	return actor.Recorded()
 }
 
-func (s *server) deployRepository(value string) (string, error) {
+func deployRepository(value string) (string, error) {
 	owner, repo, err := refs.ParseGitHubRepo(value)
 	if err != nil {
 		return "", errorf(apicode.DeployInput, "repo must be owner/repo")
 	}
-	return s.deps.Renames.Canonical(strings.ToLower(owner + "/" + repo)), nil
+	return strings.ToLower(owner + "/" + repo), nil
 }
 
 // createDeploy is POST /api/v1/deploys: the record recordDeploy makes of the body, answered
@@ -143,7 +143,7 @@ func deployStatus(created bool) int {
 // program's current one, or a generation below the program's newest.
 func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployInput) (displaymodel.Deploy, bool, error) {
 	ctx := r.Context()
-	repo, err := s.deployRepository(input.Repo)
+	repo, err := deployRepository(input.Repo)
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
@@ -232,7 +232,7 @@ func (s *server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
 // currentDeploysIn answers the repository value names, as Dispatch stores it (deployRepository),
 // and each of its programs' current deploy, ordered by program.
 func (s *server) currentDeploysIn(ctx context.Context, value string) (string, []displaymodel.Deploy, error) {
-	repo, err := s.deployRepository(value)
+	repo, err := deployRepository(value)
 	if err != nil {
 		return "", nil, err
 	}

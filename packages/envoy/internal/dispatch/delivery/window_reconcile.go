@@ -105,7 +105,7 @@ type WindowReconcile struct {
 	logger *slog.Logger
 	// attributor and broker write the head row of a pull request no event reached (headRow), and
 	// read a pull request an issue link changed (readLinkedHeads): the process's own, which
-	// WithHeads hands over, else an attributor of no renames and no broker.
+	// WithHeads hands over, else an attributor of its own and no broker.
 	attributor *Attributor
 	broker     *events.Broker
 	// clock is the time the reconcile reads and waits on: each query's time and the pace's wait
@@ -138,17 +138,16 @@ type WindowReconcile struct {
 }
 
 // NewWindowReconcile builds the reconcile of repos. A nil logger is the default logger. Its
-// attributor, until WithHeads gives it the process's own, is one of no renames whose merge window
-// is repos (Attributor.WithMergeWindow).
+// attributor, until WithHeads gives it the process's own, is one of its own whose merge window is
+// repos (Attributor.WithMergeWindow).
 func NewWindowReconcile(pool *store.Pool, github *githubapp.Client, ci CIRecords, repos []string, logger *slog.Logger) *WindowReconcile {
 	return &WindowReconcile{pool: pool, github: github, ci: ci, repos: slices.Clone(repos), logger: cmp.Or(logger, slog.Default()),
-		attributor: NewAttributor(refs.Renames{}).WithMergeWindow(repos), clock: clock.Real(), share: WindowGraphQLTimePerMinute,
+		attributor: NewAttributor().WithMergeWindow(repos), clock: clock.Real(), share: WindowGraphQLTimePerMinute,
 		selection: windowPullSelection}
 }
 
 // WithHeads has the reconcile write the head rows it writes (headRow) by the process's own
-// attribution, with its rename pairs and its merge window, and append their attribution events
-// through broker.
+// attribution, with its merge window, and append their attribution events through broker.
 func (r *WindowReconcile) WithHeads(attributor *Attributor, broker *events.Broker) *WindowReconcile {
 	r.attributor, r.broker = attributor, broker
 	return r

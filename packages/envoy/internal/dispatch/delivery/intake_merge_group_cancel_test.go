@@ -111,7 +111,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 		logs := captureIntakeLogs(t)
 		natsClient := intakeTestClient(t)
 		intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
-			loadedSettingsCache(t, ctx, pool), unrenamed())
+			loadedSettingsCache(t, ctx, pool), NewAttributor())
 		intake.cancels = cancelTestEntries
 		startIntake(t, intake)
 		awaitBoundDurable(t, natsClient)
@@ -182,7 +182,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 	t.Run("a repeated delivery adds no event and opens only a failed one again", func(t *testing.T) {
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
-		in := &Intake{pool: pool, attributor: unrenamed(), cancels: cancelTestEntries, heldDurable: heldDurable{tuning: tuningFor(t)}}
+		in := &Intake{pool: pool, attributor: NewAttributor(), cancels: cancelTestEntries, heldDurable: heldDurable{tuning: tuningFor(t)}}
 		fields := mergeGroupFields("acme/widgets", "checks_requested", "h1")
 		deliver := func(step string) cancelEventRow {
 			t.Helper()
@@ -250,7 +250,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 			}
 		}
 
-		in := &Intake{pool: pool, attributor: unrenamed(), windowRepos: []string{"acme/window"}, cancels: cancelTestEntries,
+		in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/window"}, cancels: cancelTestEntries,
 			heldDurable: heldDurable{tuning: tuningFor(t)}}
 		if _, err := in.route(ctx, nil, mergeGroupEnvelope(t, "guid-window", mergeGroupFields("acme/window", "checks_requested", "hw"))); err != nil {
 			t.Fatalf("route the window's merge group: %v", err)
@@ -282,7 +282,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 		}
 		natsClient := intakeTestClient(t)
 		intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
-			loadedSettingsCache(t, ctx, pool), unrenamed())
+			loadedSettingsCache(t, ctx, pool), NewAttributor())
 		intake.cancels = cancelTestEntries
 		startIntake(t, intake)
 		awaitBoundDurable(t, natsClient)

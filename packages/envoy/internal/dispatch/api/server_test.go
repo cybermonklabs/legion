@@ -156,10 +156,6 @@ type testServerOptions struct {
 	// store is the database the server runs on; nil opens one of its own (storetest.Open). A
 	// test that counts a read's round trips passes a traced store (storetest.Traced).
 	store *store.Store
-	// renames is the rename pairs the server is given, as a boot gives its own (Deps.Renames).
-	// A test that seeds a pair by SQL reads them from its store after the seed (readRenames) and
-	// passes that store too. The zero value holds no pairs.
-	renames refs.Renames
 	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos);
 	// nil is the window off, as every test but the merge window's runs.
 	mergeWindowRepos []string
@@ -611,7 +607,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		FormerOrigins:    options.formerOrigins,
 		Docs:             documentService,
 		Events:           broker,
-		Renames:          options.renames,
 		MergeWindowRepos: options.mergeWindowRepos,
 		ConflictWorker:   options.conflictWorker,
 		App:              options.app,

@@ -157,7 +157,7 @@ func TestTheNewestMergeIsTheLastToMergeNotTheLastEdited(t *testing.T) {
 	first, second, edited := "2026-03-01T10:00:00Z", "2026-03-02T10:00:00Z", "2026-03-03T10:00:00Z"
 	check := func(t *testing.T, ctx context.Context, pool *store.Pool, issue string) {
 		t.Helper()
-		merged, err := unrenamed().MergeOfIssue(ctx, pool, issue, HeadAnswers{})
+		merged, err := NewAttributor().MergeOfIssue(ctx, pool, issue, HeadAnswers{})
 		if err != nil {
 			t.Fatalf("MergeOfIssue(%s): %v", issue, err)
 		}
@@ -195,7 +195,7 @@ func TestTheNewestMergeIsTheLastToMergeNotTheLastEdited(t *testing.T) {
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
 		issue := seedHeadIssue(t, ctx, pool, 51)
-		intake := newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), nil, nil, unrenamed())
+		intake := newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), nil, nil, NewAttributor())
 		deliver := func(number int, body map[string]any) {
 			t.Helper()
 			payload := envelopePayload(t, body)
@@ -275,7 +275,7 @@ func TestTheReconcileOffersEachMergedRowOnceForItsTime(t *testing.T) {
 	client := fake.newTestClient()
 	now := time.Now()
 	for _, number := range []int{31, 32} {
-		if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, nil, "acme/widgets", number, now); err != nil {
+		if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, "acme/widgets", number, now); err != nil {
 			t.Fatalf("refresh #%d: %v", number, err)
 		}
 	}
@@ -454,7 +454,7 @@ func TestTheLinkedMergeIsTheNewestLinkedPullRequestsMerge(t *testing.T) {
 	write(10, headOfSix, "release", mergeOfSix, "2026-03-01T10:00:00Z", "2026-03-03T10:00:00Z")
 	write(9, headOfFive, "main", mergeOfFive, "2026-03-02T10:00:00Z", "2026-03-02T10:00:00Z")
 
-	linked, err := unrenamed().MergeIn(ctx, pool, issue, "acme/tools", HeadAnswers{})
+	linked, err := NewAttributor().MergeIn(ctx, pool, issue, "acme/tools", HeadAnswers{})
 	if err != nil {
 		t.Fatalf("MergeIn(%s, acme/tools): %v", issue, err)
 	}
@@ -464,7 +464,7 @@ func TestTheLinkedMergeIsTheNewestLinkedPullRequestsMerge(t *testing.T) {
 	if linked[0].MergeCommitSHA != mergeOfFive || linked[0].BaseRef != "main" || linked[0].HeadSHA != headOfFive {
 		t.Fatalf("MergeIn(%s, acme/tools)[0] = %+v, want #9's merge commit, base and final head", issue, linked[0])
 	}
-	own, err := unrenamed().MergeIn(ctx, pool, issue, "acme/widgets", HeadAnswers{})
+	own, err := NewAttributor().MergeIn(ctx, pool, issue, "acme/widgets", HeadAnswers{})
 	if err != nil || len(own) != 0 {
 		t.Fatalf("MergeIn(%s, acme/widgets) = %v, %v; want none: it is the issue's own repository", issue, numbersOf(own), err)
 	}
@@ -502,7 +502,7 @@ func TestTheNewestMergeIsMarkedInTheIssueAndInEachRepository(t *testing.T) {
 	write("acme/tools", 9, headOfNine, "merged", "2026-03-04T10:00:00Z")
 	write("acme/tools", 10, headOfTen, "open", "")
 
-	heads, err := unrenamed().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
 	if err != nil {
 		t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
 	}

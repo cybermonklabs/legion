@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -97,12 +96,10 @@ func (r *registeredInstance) get() string {
 // writer a pass binds lists them from: the caller keeps it for the process's life and ends it at
 // the shutdown (endCIVerifyWatch).
 //
-// renames is the rename pairs the boot read. After its heads, each pass reads the CI-results runs
-// an event missed with a reader of CI-results runs (delivery.NewCIResults) built here on the
-// pass's own App client, which reads each project's default repository under those pairs; the
-// pass lists the runs under the same pairs, which it reads from that reader.
+// After its heads, each pass reads the CI-results runs an event missed with a reader of CI-results
+// runs (delivery.NewCIResults) built here on the pass's own App client.
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
-	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch, renames refs.Renames) (*cireconcile.Reconciler, error) {
+	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -139,7 +136,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		Pace:         cireconcile.RequestPace,
 		PassTimeout:  interval,
 		Instance:     instance.get,
-		CIResults:    delivery.NewCIResults(database.Pool, github, renames),
+		CIResults:    delivery.NewCIResults(database.Pool, github),
 	}, nil
 }
 
