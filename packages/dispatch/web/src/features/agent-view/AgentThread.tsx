@@ -51,6 +51,7 @@ import {
 } from "@legion/design/theme/shell-classes";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
+  type ComponentPropsWithoutRef,
   createContext,
   type ReactNode,
   type RefObject,
@@ -782,8 +783,37 @@ export interface StopPresentation {
   readonly unavailable: string | undefined;
 }
 
+// `ComponentPropsWithoutRef` keeps the input's `submitMode` / `submitOnEnter` union; an `Omit`
+// over it would merge the two arms into one the input refuses.
+type ComposerBoxProps = ComponentPropsWithoutRef<typeof ComposerPrimitive.Input> & {
+  inputRef: RefObject<HTMLTextAreaElement | null>;
+};
+
+/** The composer's message box. Its autosize measures the draft's height when the box renders, its
+ *  text changes or the window resizes, but not when a DOM write alone changes its width. The
+ *  keyboard-up layout widens it that way (`use-keyboard-overlay.ts`), so a draft that wrapped in
+ *  the narrower box would keep the taller height and take the thread's room. A width change
+ *  renders this box again, and only it, which measures it. */
+function ComposerBox({ inputRef, ...props }: ComposerBoxProps): ReactNode {
+  const [, setWidth] = useState(0);
+  useEffect(() => {
+    const node = inputRef.current;
+    if (node === null) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry !== undefined) setWidth(Math.round(entry.contentRect.width));
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [inputRef]);
+  return <ComposerPrimitive.Input {...props} ref={inputRef} />;
+}
+
 /**
  * `resetKey` clears a caught error when the viewer moves to another session.
+ *
+ * The composer's groups are the message field, then Attach, the phone keyboard control, Send
+ * and optional Stop, in that order. With the keyboard up the field owns a full-width row and
+ * the actions wrap below it, so their changing labels never take space from the mode prefix.
  *
  * The boundary is around the transcript alone, and deliberately not around the composer. A frame
  * this build renders wrongly throws inside assistant-ui's own conversion, and a boundary that
@@ -908,6 +938,7 @@ export function AgentThread({
   // Send and names why instead. A turn still streaming does not refuse: the session
   // decides what a message does mid-turn by its delivery mode, as at its terminal.
   const boxEmpty = useAuiState((state) => state.composer.isEmpty);
+  const boxTextEmpty = useAuiState((state) => state.composer.text === "");
   const refusal = boxEmpty && !held ? "Type a message first." : null;
   // The line under the box reads nothing until a person presses Send and the press is refused
   // (INFRA-812, R6): an empty box is where this view rests, and a reason printed there before
@@ -1125,35 +1156,50 @@ export function AgentThread({
             ref={fileInputRef}
             type="file"
           />
-          <div className="flex items-end gap-2">
+          <div className="flex items-end gap-2 group-data-[keyboard=up]/live:flex-wrap">
             {/* Never taller than 40% of the screen, scrolling inside past that: after a resize
                 the textarea's autosize can leave it far taller than its text (a load at a
                 phone's width, then a desktop's, left it 636px tall), and the composer then lay
                 over the row under it, so a press at Send reached that row. With a phone's
                 keyboard up, the screen is the part above the keyboard, and the box stops at
                 96 px so the thread keeps its height. */}
-            <ComposerPrimitive.Input
-              className={`max-h-[40dvh] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
-              // The one handle a browser row reaches this box by, since its accessible name is
-              // the placeholder, which says what the session is doing (`DISPATCH_WRITING_BOXES`).
-              data-agent-message=""
-              onBlur={() => setTyping(false)}
-              onFocus={() => setTyping(true)}
-              onKeyDownCapture={(event) => {
-                referenceKeys.current?.(event);
-                if (event.key !== "Tab" && !armsListTabExit(event)) return;
-                // assistant-ui takes Tab in an open reference or command list on its bubble handler.
-                if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
-                  textareaListKey(event, event.currentTarget);
-                }
-              }}
-              placeholder={placeholder}
-              ref={inputRef}
-              rows={1}
-              // Enter stays the send's key during an upload. The form refuses the send rather
-              // than leaving a stray line break in the draft.
-              submitMode="enter"
-            />
+            <div className="relative min-w-0 flex-1 group-data-[keyboard=up]/live:basis-full">
+              <ComposerBox
+                aria-label={placeholder}
+                className={`block max-h-[40dvh] min-h-11 w-full overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
+                // The stable browser-row handle stays independent of the session's current hint.
+                data-agent-message=""
+                // Native textarea placeholders do not reliably draw an ellipsis, so the native
+                // placeholder is empty. The visible hint below truncates as ordinary text, and the
+                // complete hint names this input. Neither can resize an empty box as the pane widens.
+                maxRows={boxTextEmpty ? 1 : undefined}
+                onBlur={() => setTyping(false)}
+                onFocus={() => setTyping(true)}
+                onKeyDownCapture={(event) => {
+                  referenceKeys.current?.(event);
+                  if (event.key !== "Tab" && !armsListTabExit(event)) return;
+                  // assistant-ui takes Tab in an open reference or command list on its bubble handler.
+                  if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
+                    textareaListKey(event, event.currentTarget);
+                  }
+                }}
+                placeholder=""
+                inputRef={inputRef}
+                rows={1}
+                // Enter stays the send's key during an upload. The form refuses the send rather
+                // than leaving a stray line break in the draft.
+                submitMode="enter"
+                title={boxTextEmpty ? placeholder : undefined}
+              />
+              {boxTextEmpty ? (
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute inset-0 m-px truncate px-3 py-2 text-sm max-xl:[font-size:1rem] ${textMutedOnCanvas}`}
+                >
+                  {placeholder}
+                </span>
+              ) : null}
+            </div>
             <button
               aria-label="Attach file"
               className={composerIconButton}

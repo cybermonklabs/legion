@@ -589,7 +589,7 @@ export function TargetedMessageTurn({
       canSteer={capabilities?.includes("steer") !== false}
       current={current}
       deleted={postDeletion(item.root)}
-      deliveries={deliveryAttempts(item.root.deliveries ?? [], targetName)}
+      deliveries={deliveryAttempts(item.root.deliveries ?? [], targetName, item.root.target)}
       avatar={asker}
       onReply={() => onReply(replyTargetFor(item.root, item, issueKey))}
       onRetry={retry.mutate}

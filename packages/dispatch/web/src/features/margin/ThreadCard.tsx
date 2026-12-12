@@ -40,8 +40,9 @@ import {
   endedByDeleteText,
   failureGuidance,
   isSafeRetry,
+  keptForRole,
   MODE_LABELS,
-  queuedParts,
+  queuedAttemptParts,
   resendable,
   withGuidance,
 } from "../conversation/delivery";
@@ -1009,7 +1010,12 @@ function CommentDeliveryList({
             <span>
               <AgentParts parts={[recipient]} /> ·{" "}
               {delivery.state === "queued" ? (
-                <AgentParts parts={queuedParts(recipient)} />
+                <AgentParts
+                  parts={queuedAttemptParts(
+                    recipient,
+                    keptForRole(delivery.target, delivery.session_id)
+                  )}
+                />
               ) : delivery.duplicate === true ? (
                 duplicateText
               ) : ended ? (

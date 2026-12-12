@@ -159,7 +159,11 @@ function AgentTargetedMessage({
       canBtw={capabilitiesForTarget(read.message.target, liveAgents)?.includes("btw") !== false}
       canSteer={capabilitiesForTarget(read.message.target, liveAgents)?.includes("steer") !== false}
       deleted={deleted}
-      deliveries={deliveryAttempts(read.message.deliveries ?? [], rowTarget(agent))}
+      deliveries={deliveryAttempts(
+        read.message.deliveries ?? [],
+        rowTarget(agent),
+        read.message.target
+      )}
       onReply={() => onReply(agentReplyTo(agent, read, read.message))}
       onRetry={retry.mutate}
       replyDisabled={replyDisabled}

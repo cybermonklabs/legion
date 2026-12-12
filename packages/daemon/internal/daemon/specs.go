@@ -111,7 +111,7 @@ type specs struct {
 	// over (roleIdentities).
 	deployed appauth.DeploymentApps
 	// log is where a launch says what it carries less of than it would (roleIdentities); nil logs
-	// to slog.Default, as a test's specs literal does.
+	// to slog.Default, as a test's specs literal does (logger).
 	log *slog.Logger
 	// repository is what one read of an issue's record tells its launch
 	// (workflowRuntime.issueLaunchRepository, over launchRepository): the repository it works,
@@ -541,14 +541,18 @@ func (s specs) roleIdentities(ctx context.Context, c supervise.Claim, repository
 	case ctx.Err() != nil:
 		return nil, fmt.Errorf("the git identity of the %s App: %w", otherApp, err)
 	default:
-		log := s.log
-		if log == nil {
-			log = slog.Default()
-		}
-		log.Warn("legion launch carries no identity of the other App's roles: its role identities hold its own App's roles alone",
+		s.logger().Warn("legion launch carries no identity of the other App's roles: its role identities hold its own App's roles alone",
 			"claim", c.Token, "app", otherApp, "error", err)
 	}
 	return identities, nil
+}
+
+// logger is log, or the default logger where it is nil.
+func (s specs) logger() *slog.Logger {
+	if s.log == nil {
+		return slog.Default()
+	}
+	return s.log
 }
 
 // otherAppIdentity is the identity of role's App, the App other than the claim's own: first the

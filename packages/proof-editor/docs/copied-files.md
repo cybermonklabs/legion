@@ -299,7 +299,12 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 82. `src/lib.ts` takes `scrollerLabels` (`ScrollerLabels`, re-exported from `./scroller-names`), passes it to `mermaidCodeBlockPlugin`, and installs `scrollerNamesPlugin(opts.scrollerLabels)` so overflowing Mermaid previews, code blocks and tables carry the host's accessible names.
 
-83. The selection bar's host, rebuild focus and pending Comment outcome, and the words a press of Define hands its host.
+83. `src/lib.ts` and `src/lib-headless.ts` import `autolinkHandlers` from `./autolink-address`, legion's own, and spread it in their markdown writer's `handlers` right after `hardBreakHandlers` (74), as its `link` handler, with a comment naming the module: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
+    A link that mdast-util-to-markdown's own handler writes as an autolink is written `<`, its address and `>`, with no backslash escape, since neither reader reads one inside `<…>`.
+    In a table cell, one whose address holds `|` is written in upstream's bracketed form, where the pipe is escaped, as the Go renderer writes it.
+    Upstream's handler writes every link and decides which are autolinks; each writer's own `text` handler writes the text of every other link.
+
+84. The selection bar's host, rebuild focus and pending Comment outcome, and the words a press of Define hands its host.
     `src/dispatch-action-bar.ts`'s constructor puts its bar where the view's bar stands through `placeActionBar` from legion's own `./action-bar-host`, in place of appending it beside the editable, and `destroy` takes it out through what that call answers, in place of removing it.
     After building its own buttons, the constructor takes a same-task, view-scoped focus request through `takeActionBarFocus` from that module and runs its ordinary `update` if one exists.
     The fine-pointer update and the existing touch-settlement callback call the returned hand-off only after showing the bar, so it can focus the matching visible, enabled button without changing when a touch selection settles.

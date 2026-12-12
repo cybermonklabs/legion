@@ -12,7 +12,7 @@ import type {
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { AgentReply } from "../agents/AgentMessageComposer";
-import { deliveryAttempts } from "../agents/attempts";
+import { deliveryAttempts, replyRetry } from "../agents/attempts";
 import { agentReplyTo } from "../agents/exchange-delivery";
 import { conversationItemId } from "../issue/pins";
 import { type AgentPart, useAgentText } from "../refs/AgentName";
@@ -176,14 +176,8 @@ function ConversationReply({
           ? undefined
           : {
               answeredBy: answer?.author,
-              attempts: deliveryAttempts(reply.deliveries ?? [], targetName),
-              retry: {
-                canAside: capabilities?.includes("aside") !== false,
-                canBtw: capabilities?.includes("btw") !== false,
-                canSteer: capabilities?.includes("steer") !== false,
-                onRetry: retry.mutate,
-                retrying: retry.isPending,
-              },
+              attempts: deliveryAttempts(reply.deliveries ?? [], targetName, root.root.target),
+              retry: replyRetry(capabilities, retry),
               targetName,
             }
       }
@@ -333,14 +327,8 @@ function AgentExchangeReply({
           ? undefined
           : {
               answeredBy: answer?.author,
-              attempts: deliveryAttempts(reply.deliveries ?? [], rowTarget(agent)),
-              retry: {
-                canAside: capabilities?.includes("aside") !== false,
-                canBtw: capabilities?.includes("btw") !== false,
-                canSteer: capabilities?.includes("steer") !== false,
-                onRetry: retry.mutate,
-                retrying: retry.isPending,
-              },
+              attempts: deliveryAttempts(reply.deliveries ?? [], rowTarget(agent), reply.target),
+              retry: replyRetry(capabilities, retry),
               targetName: rowTarget(agent),
             }
       }

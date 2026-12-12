@@ -35,11 +35,11 @@ import * as shellClassesFeature from "./shell-classes";
 
 /**
  * The colour tokens of the web app's classes, held to the token tables below from both sides:
- * `styles.css` declares each token with its light value in `@theme` (or `@theme static`, for a
- * token no class names) and its dark value in the dark scheme's `:root`, and `classes.ts` says
- * which swatch each token renders in each scheme (`THEME_COLORS`), which its `ColorPair`
- * constants and so its contrast checks read. `page-colours.test.ts` holds the issue page's own
- * tokens (`--color-page-*`, `--color-icon-rail*`) and `PAGE_COLORS` the same way.
+ * `styles.css` declares each token with its light value in `@theme` (or `@theme static`, which
+ * keeps a token whether or not a class names it) and its dark value in the dark scheme's `:root`,
+ * and `classes.ts` says which swatch each token renders in each scheme (`THEME_COLORS`), which its
+ * `ColorPair` constants and so its contrast checks read. `page-colours.test.ts` holds the issue
+ * page's own tokens (`--color-page-*`, `--color-icon-rail*`) and `PAGE_COLORS` the same way.
  *
  * The two modules of classes are held to a baseline: every export name each keeps exporting, and
  * for each colour export each colour it draws in each scheme, so a class string drawn through
