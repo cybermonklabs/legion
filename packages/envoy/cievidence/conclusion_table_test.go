@@ -23,7 +23,8 @@ const moduleRoot = ".."
 
 // passedOver is each site outside cievidence that names conclusion words or constants and classes
 // no conclusion, keyed by its file, its function (or declaration), its kind and what it tests,
-// with why it is no second table. A new site is read by a person before it joins this list.
+// with why it is no second table. A new site is read by the reviewer of the pull request that adds
+// it before it joins this list.
 var passedOver = map[string]string{
 	"cmd/cipher/main.go cmdExec switch state": "the state of an agent-secrets request (granted, pending, denied, cancelled, expired), no conclusion",
 	"cmd/spec-check/citations.go readNeeds expression result": "the result a workflow's needs context gives an awaited job (success, failure, cancelled or skipped), " +
@@ -80,10 +81,10 @@ var conclusionConstant = regexp.MustCompile(`Conclusion(Success|Failure|TimedOut
 // table. It parses every non-test Go file of the module outside cievidence and fails for each
 // switch, map or slice literal, if chain, and || or && expression outside those, that tests a
 // conclusion against conclusion words or constants, or that names two or more of them, unless it
-// is a stored set whose elements are cievidence's constants (namedSites) or a site a person passed
-// over (passedOver): a test of a commit status's state or of a check run's status names some of
-// the same words and classes no conclusion. Each reader that classes a conclusion (classUsers)
-// calls Conclusion.Class.
+// is a stored set whose elements are cievidence's constants (namedSites) or a site the reviewer of
+// the pull request that added it passed over (passedOver): a test of a commit status's state or of
+// a check run's status names some of the same words and classes no conclusion. Each reader that
+// classes a conclusion (classUsers) calls Conclusion.Class.
 func TestTheConclusionTableIsOneTable(t *testing.T) {
 	aliases := parseFile(t, filepath.Join(moduleRoot, "internal/dispatch/githubapp/conclusion.go"))
 	for _, name := range []string{"Conclusion", "ConclusionClass"} {
@@ -108,7 +109,8 @@ func TestTheConclusionTableIsOneTable(t *testing.T) {
 				t.Errorf("%s: %s", site.at, problem)
 			}
 		default:
-			t.Errorf("%s: the %s %q classes a conclusion by its own list of %s: class it by cievidence.Conclusion.Class, or have a person add it to passedOver with why it classes none",
+			t.Errorf("%s: the %s %q classes a conclusion by its own list of %s: class it by cievidence.Conclusion.Class, "+
+				"or add it to passedOver with why it classes none once the reviewer of the pull request that adds it has read it",
 				site.at, site.kind, site.key, strings.Join(site.values, ", "))
 		}
 	}
