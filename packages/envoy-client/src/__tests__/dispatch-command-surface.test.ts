@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
+import { boundRoute } from "../dispatch-commands/route-tools";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool } from "../dispatch-execute";
 import { DISPATCH_WRITE_RETRY, type DispatchWriteRetry } from "../dispatch-http";
@@ -609,6 +610,29 @@ const writeVariants = [
   },
 ];
 
+/** Whether a request stores work whose answer names its recipients: every method but GET, but
+ *  the routes that store nothing. */
+function storesWorkAt(method: string, pathname: string): boolean {
+  return (
+    method !== "GET" &&
+    !pathname.includes("/markdown/") &&
+    !pathname.endsWith("/related") &&
+    !pathname.endsWith("/delivery-rank") &&
+    !pathname.endsWith("/dry-run")
+  );
+}
+
+/** The commands a spec binds to routes (`routeCommand`), each printing its route's answer as it
+ *  came, as `dispatch api` does, and the ones whose example call takes a route that stores work. */
+const routeBound = new Set(
+  dispatchToolSpecs.flatMap((spec) => ("routes" in spec ? [spec.name] : []))
+);
+const routeBoundWrites = dispatchToolSpecs.flatMap((spec) => {
+  if (!("routes" in spec)) return [];
+  const route = boundRoute(spec.routes, { ...spec.example });
+  return route !== undefined && storesWorkAt(route.method, route.path) ? [spec.name] : [];
+});
+
 test("every write reports recipients", async () => {
   const recorded = new Set<string>();
   const calls = [
@@ -622,13 +646,7 @@ test("every write reports recipients", async () => {
         const method = init?.method ?? "GET";
         const pathname = new URL(String(url)).pathname;
         const answer = answerFor(method, pathname, init?.body);
-        const records =
-          method !== "GET" &&
-          !pathname.includes("/markdown/") &&
-          !pathname.endsWith("/related") &&
-          !pathname.endsWith("/delivery-rank") &&
-          !pathname.endsWith("/dry-run");
-        if (!records) return answer;
+        if (!storesWorkAt(method, pathname)) return answer;
         storesWork = true;
         recorded.add(call.tool);
         if (known === undefined) return answer;
@@ -663,6 +681,7 @@ test("every write reports recipients", async () => {
         expect(result.details, call.tool).toHaveProperty("write_recipients.known", known);
         if (
           call.tool === "dispatch_api" ||
+          routeBound.has(call.tool) ||
           (call.tool === "dispatch_result" && "project" in call.args)
         ) {
           expect(JSON.parse(result.text), call.tool).toHaveProperty(
@@ -676,7 +695,7 @@ test("every write reports recipients", async () => {
       }
     }
   }
-  expect([...recorded].sort()).toEqual([...writeCommands].sort());
+  expect([...recorded].sort()).toEqual([...writeCommands, ...routeBoundWrites].sort());
 });
 
 async function runCommand(tool: string, call: string, args: Record<string, unknown>) {

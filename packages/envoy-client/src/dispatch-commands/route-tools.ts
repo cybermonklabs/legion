@@ -1,6 +1,7 @@
 import type { DispatchToolRoute } from "@legion/contracts";
 import { gatedWriteRefusal } from "./api";
 import type { CommandContext, DispatchToolResult, ToolArguments } from "./context";
+import { withWriteRecipients } from "./results";
 
 /** The value of an argument a call names, or undefined for one it leaves out or names as "". */
 function named(args: ToolArguments, name: string): unknown {
@@ -26,9 +27,12 @@ export function boundRoute(
  * its path filled by its argument, each query argument the call names sent as a query parameter
  * under its own name, and, for every method but GET, a JSON body of each body argument the call
  * names, under its own name, with the session's actor beside them. The answer is the route's JSON
- * body, printed compact. AskGate reviews no such command, so in a session whose AskGate reviews
- * Dispatch writes, a route but GET is refused before anything is sent, as `dispatch api` refuses
- * one there (`gatedWriteRefusal`): no such command writes what `dispatch api` may not.
+ * body, printed compact. A route but GET carries the answer's recipients (`write_recipients`) in
+ * the result's details, and prints the answer as it came, as `dispatch api` does: an answer that
+ * names none, from an older server or a route that stores nothing, adds nothing. AskGate reviews
+ * no such command, so in a session whose AskGate reviews Dispatch writes, a route but GET is
+ * refused before anything is sent, as `dispatch api` refuses one there (`gatedWriteRefusal`): no
+ * such command writes what `dispatch api` may not.
  */
 export async function callBoundRoute(
   context: Pick<CommandContext, "client" | "args" | "actor" | "input">,
@@ -68,10 +72,11 @@ export async function callBoundRoute(
     body["actor"] = actor;
   }
   const answer = await client.callRoute(route, path, { body, query });
-  return {
+  const result = {
     text: answer === undefined ? "" : JSON.stringify(answer),
     details: { route: `${route.method} ${route.path}`, answer },
   };
+  return route.method === "GET" ? result : withWriteRecipients(result, answer, { json: true });
 }
 
 /** The command of a spec that binds its routes: its route called as `callBoundRoute` calls it. */

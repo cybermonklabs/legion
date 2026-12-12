@@ -901,7 +901,7 @@
       ],
       "outcome": "result",
       "text": [
-        "{\"route\":\"POST /api/v1/priorities\"}"
+        "{\"id\":\"priority\",\"title\":\"A priority\"}"
       ]
     },
     {
@@ -4892,7 +4892,7 @@
       ],
       "outcome": "result",
       "text": [
-        "{\"project\":\"CORE\",\"repo\":\"acme/infra\",\"branch\":\"main\",\"enabled\":true,\"created_by\":{\"kind\":\"user\",\"login\":\"sjawhar\"},\"created_at\":\"2026-01-02T03:04:05Z\",\"last_sync_at\":\"2026-01-02T03:04:05Z\",\"last_commit\":\"abc1234\",\"last_error\":null,\"components\":3}"
+        "\"\""
       ]
     },
     {
@@ -4964,7 +4964,7 @@
       ],
       "outcome": "result",
       "text": [
-        "{\"route\":\"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}\"}"
+        "\"\""
       ]
     },
     {
