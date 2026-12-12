@@ -78,6 +78,8 @@ import {
   verificationIssueRow,
   verificationUnreadable,
 } from "./issue-page-v";
+import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 import { expect, type Route, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 
@@ -1461,6 +1463,16 @@ async function seedLiveCheck(): Promise<LiveCheckSeed> {
     title: "A production check reads the deploy of its program",
   });
   const repository = await seedLandedMerge(issue.key);
+  // Store the reconciler's answers for the deployed commit outside main. This row tests the
+  // view's reading of that answer, not the five-minute background reconciliation.
+  await sql(
+    `INSERT INTO repository_default_branches (repo, branch, readable, read_at)
+      VALUES (${sqlLiteral(repository)}, 'main', true, now())
+      ON CONFLICT (repo) DO UPDATE SET branch = 'main', readable = true, read_at = now()`,
+    `INSERT INTO branch_commits (repo, branch, sha, on_branch)
+      VALUES (${sqlLiteral(repository)}, 'main', ${sqlLiteral(STRAY_SHA)}, false)
+      ON CONFLICT (repo, branch, sha) DO UPDATE SET on_branch = false, checked_at = now()`
+  );
   const run = "curl -fsS https://dispatch.example/healthz";
   const verification = await createIssueArtifact(issue.key, {
     content:

@@ -364,7 +364,7 @@ func TestAResultsReadResolvesTheDefaultRepositoryWithRepoProjectsDropped(t *test
 		t.Fatalf("record a result: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
 	result := decodeBody[recordedResult](t, recorded)
-	standsAt(t, readResults(t, handler, issue.Key), "k2", result.Result.ID,
+	standsAt(t, readResultsAfterDrain(t, handler, issue.Key), "k2", result.Result.ID,
 		"a result at a default-branch commit of the default repository", model.CommitAtBasis, false)
 }
 

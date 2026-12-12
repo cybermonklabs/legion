@@ -201,6 +201,84 @@ func readResults(t *testing.T, handler http.Handler, issue string) issueResults 
 	return decodeBody[issueResults](t, response)
 }
 
+// comparisonTestHandler gives tests an explicit way to run the real delivery pass between two
+// request reads. readResults itself never drains, so a test can assert the missing answer first.
+type comparisonTestHandler struct {
+	http.Handler
+	server *server
+}
+
+// drainResultsComparisonPass runs one delivery reconcile pass, even when a failed read stays
+// owed. The pass's duty record is its completion signal; its own test database holds no other
+// reconcile. A new run clears only that loop's prior test lease record.
+func drainResultsComparisonPass(t *testing.T, served *server) {
+	t.Helper()
+	pool := served.deps.Store.Pool
+	if _, err := pool.Exec(t.Context(), `delete from duty_passes where lease like 'delivery-reconcile%'`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	reconcile := delivery.NewReconcile(pool, served.deps.GitHub, served.deps.Events, served.deps.Attributor).FirstPassAtStart().TickEvery(time.Hour)
+	leases := storetest.RawLeases(t, pool)
+	go func() { defer close(done); reconcile.Run(ctx, leases) }()
+	testcleanup.Add(t, func() { cancel(); testwait.Receive(t, "the comparison reconcile to stop", done) })
+	testwait.Eventually(t, "one comparison reconcile pass to finish", func() bool {
+		var finished bool
+		if err := pool.QueryRow(t.Context(), `select exists (select from duty_passes where lease like 'delivery-reconcile%')`).Scan(&finished); err != nil {
+			t.Fatal(err)
+		}
+		return finished
+	})
+	cancel()
+	testwait.Receive(t, "the comparison reconcile to stop", done)
+}
+
+// readResultsAfterDrain is used only by tests of learned answers. It reads to owe the missing
+// answers, runs the delivery pass, and reads again (readOnceOwedReadsLand), and answers the last
+// read.
+func readResultsAfterDrain(t *testing.T, handler http.Handler, issue string) issueResults {
+	t.Helper()
+	fixture, ok := handler.(comparisonTestHandler)
+	if !ok {
+		t.Fatal("readResultsAfterDrain needs the fixture's comparison server")
+	}
+	var answer issueResults
+	readOnceOwedReadsLand(t, fixture.server, func() { answer = readResults(t, handler, issue) })
+	return answer
+}
+
+// readOnceOwedReadsLand calls read, which reads an issue's results and so owes the answers no
+// stored row gives, and then runs one delivery reconcile pass over served and calls read again
+// for as long as the reads leave owed reads behind. A newly named default branch or learned merge
+// can expose another needed read. A pass after which the reads owe the same keys as before it, as
+// a failed read leaves them, stops the sequence with the answer the stored rows give rather than
+// retrying GitHub in the test.
+func readOnceOwedReadsLand(t *testing.T, served *server, read func()) {
+	t.Helper()
+	keys := func() string {
+		var keys []string
+		for _, owed := range owedReads(t, served.deps.Store) {
+			keys = append(keys, owed.key())
+		}
+		return strings.Join(keys, "\n")
+	}
+	read()
+	for range mergeLandings + 4 {
+		before := keys()
+		if before == "" {
+			return
+		}
+		drainResultsComparisonPass(t, served)
+		read()
+		if keys() == before {
+			return
+		}
+	}
+	t.Fatal("comparison owes did not settle within the merge chain's bound")
+}
+
 // checkOf is the check of the read with that block id.
 func checkOf(t *testing.T, read issueResults, blockID string) displaymodel.CheckBlock {
 	t.Helper()
@@ -304,9 +382,9 @@ func writeKnownBranchLanding(t *testing.T, database *store.Store, number int, fr
 
 // writeBranchAnswer stores what Dispatch holds about one commit of one branch, as a compare
 // read records it (delivery's writeBranchCommit): a yes is kept for good and a no for
-// delivery.BranchCommitStaleAfter, and either is read before any call to GitHub. The row is
-// keyed by the lowercased repository, as both of delivery's own statements over the table
-// are.
+// delivery.BranchCommitStaleAfter, and the results read answers from either with no call to
+// GitHub. The row is keyed by the lowercased repository, as each of delivery's three statements
+// over the table is.
 func writeBranchAnswer(t *testing.T, database *store.Store, repo, branch, sha string, onBranch bool) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -597,7 +675,7 @@ func TestBeforeMergeResultFollowsTheHeadAndTheChecksWords(t *testing.T) {
 	// A push moves the head: the same result, with no Dispatch write of its own, is at another
 	// commit, and a result at the new head stands at it.
 	writeHead(t, database, "acme/widgets", 7, newHeadCommit, "open", issue.Key)
-	standsAt(t, readResults(t, handler, issue.Key), "k1", first.Result.ID,
+	standsAt(t, readResultsAfterDrain(t, handler, issue.Key), "k1", first.Result.ID,
 		"a result at the old head", model.CommitOtherCommit, false)
 	moved := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k1", "pass", newHeadCommit, nil)))
 	standsAt(t, readResults(t, handler, issue.Key), "k1", moved.Result.ID,
@@ -781,11 +859,12 @@ const noDeletedBranch = ""
 //
 // The deleted branch is named here rather than answered by `compare`, whose answer is
 // GitHub's compare `status`, because a 404 is a different shape of answer: it says nothing at
-// all about the commit, and the client reads it as a repository it cannot see
-// (delivery.Branches.ApplyCommitOnBranch, which holds the pair off for five minutes and answers
-// unknown meanwhile). It is a variant rather than a widening of the signature above for the
-// reason that one is a variant of resultsGitHubHolding: every call site of that one is about
-// a GitHub holding every branch it is asked about.
+// all about the commit, and the client reads it as a repository it cannot see, which the
+// delivery reconcile stores as the branch's refusal (storeBranchRefusal, in
+// branch_compare_refusals) and the results read answers as delivery.BranchUnseen for five
+// minutes. It is a variant rather than a widening of the signature above for the reason that
+// one is a variant of resultsGitHubHolding: every call site of that one is about a GitHub
+// holding every branch it is asked about.
 func resultsGitHubWithDeletedBranch(
 	t *testing.T,
 	repos, held map[string]bool,
@@ -818,11 +897,9 @@ func resultsGitHubAnswering(
 	return handler, database
 }
 
-// resultsGitHubServed is resultsGitHubAnswering answering also the server its handler mounts,
-// for the test that must move what that server holds of its own: the default branch each
-// repository was last resolved to, which delivery.Branches keeps for
-// delivery.BranchCommitStaleAfter and which a test can reach no other way, since it cannot
-// wait five minutes out. readThroughGitHub answers the same for the read-through's cache.
+// resultsGitHubServed is resultsGitHubAnswering answering also the server its handler mounts, so
+// a test can run the delivery reconcile's pass over what its reads owed against that server
+// (drainResultsComparisonPass). readThroughGitHub answers its server for the same reason.
 // checkRuns, where it is not nil, answers `GET /repos/{owner}/{repo}/commits/{sha}/check-runs`
 // (resultsGitHubCheckRuns); a nil one leaves that read to the mux's 404. routes are further
 // routes the stand-in answers (gitHubRoute), such as a pull request's own read.
@@ -836,7 +913,7 @@ func resultsGitHubServed(
 ) (http.Handler, *store.Store, *server) {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, resultsGitHubOptions(t, repos, held, defaultBranch, answer, checkRuns, routes...))
-	return handler, database, served
+	return comparisonTestHandler{Handler: handler, server: served}, database, served
 }
 
 // standingResultsClock is a fake clock at a whole second of time.Now(), which the database keeps
@@ -908,8 +985,8 @@ func resultsGitHubOptions(
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
 	})
-	// The read that says whether Dispatch can see the repository at all
-	// (delivery.Branches.DefaultBranchOf) is refused for a repository repos does not hold, as
+	// The read that says whether Dispatch can see the repository at all (the delivery
+	// reconcile's readOwedDefaultBranch) is refused for a repository repos does not hold, as
 	// the installation lookup above is. A test takes a repository out of the map to lose it
 	// after Dispatch has read it, which this route is what answers: the client caches the
 	// installation it resolved and the token it minted, so the lookup alone would go on
@@ -941,6 +1018,9 @@ func resultsGitHubOptions(
 			return
 		}
 		fmt.Fprintf(w, `{"status":%q}`, comparison)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `[]`)
 	})
 	if checkRuns != nil {
 		mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", checkRuns)
@@ -1053,7 +1133,7 @@ func TestResultAtAnUnreadableRepositoryIsStoredAndComparesWithNothing(t *testing
 			recorded.Code, recorded.Body.String())
 	}
 	stored := decodeBody[recordedResult](t, recorded)
-	read := readResults(t, handler, hidden.Key)
+	read := readResultsAfterDrain(t, handler, hidden.Key)
 	comparedNothing(t, read, "k1", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
 	stands := standsAt(t, read, "k1", stored.Result.ID,
 		"a result of a repository the App cannot read", model.CommitUnknown, false)
@@ -1185,7 +1265,8 @@ type linkedMerge struct {
 }
 
 // linkedReadUpdatedAt is GitHub's updated_at of the stand-in's merged read, later than every row a
-// test seeds at the database's now(), so the refresh's write applies (refreshMerge).
+// test seeds at the database's now(), so the refresh's write applies (the delivery reconcile's
+// readOwedMergedPullRequest, through Attributor.refreshPullRequestHead).
 const linkedReadUpdatedAt = "2126-11-01T00:00:00Z"
 
 // serve answers the read of pull request number of repo with merge, updated at
@@ -1372,11 +1453,11 @@ func linkedRepositoriesGitHub(t *testing.T, linked *linkedGitHub) (http.Handler,
 		linked.served = append(linked.served, r.Method+" "+r.URL.Path)
 		linked.mu.Unlock()
 	}})
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream,
 	})
-	return handler, database
+	return comparisonTestHandler{Handler: handler, server: served}, database
 }
 
 // An issue whose work spans two repositories links the pull request of the second one, and a
@@ -1635,7 +1716,7 @@ func TestAResultAtTheHeadOfALinkedPullRequestFollowsThatHead(t *testing.T) {
 	delete(linked.heads, "acme/tools@"+linkedCommit)
 	linked.heads["acme/tools@"+movedCommit] = 7
 	linked.mu.Unlock()
-	standsAt(t, readResults(t, handler, issue.Key), "k1", first.ID,
+	standsAt(t, readResultsAfterDrain(t, handler, issue.Key), "k1", first.ID,
 		"a result at the linked pull request's old head", model.CommitOtherCommit, false)
 	moved := recordStored(t, handler, issue.Key, "k1", movedCommit)
 	standsAt(t, readResults(t, handler, issue.Key), "k1", moved.ID,
@@ -1645,7 +1726,7 @@ func TestAResultAtTheHeadOfALinkedPullRequestFollowsThatHead(t *testing.T) {
 	// the attribution does not credit is a basis, and a result at either stands at another commit.
 	closed := recordStored(t, handler, issue.Key, "k1", closedCommit)
 	own := recordStored(t, handler, issue.Key, "k1", ownCommit)
-	read := readResults(t, handler, issue.Key)
+	read := readResultsAfterDrain(t, handler, issue.Key)
 	for _, basis := range checkOf(t, read, "k1").ComparedWith {
 		if basis.Commit == closedCommit || basis.Commit == ownCommit {
 			t.Fatalf("k1 compares with %+v, want neither %s nor %s", checkOf(t, read, "k1").ComparedWith, closedCommit, ownCommit)
@@ -1726,7 +1807,7 @@ func TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepo
 	}
 
 	toolsBefore, widgetsBefore := linked.compareReads("acme/tools"), linked.compareReads("acme/widgets")
-	read := readResults(t, handler, trunk)
+	read := readResultsAfterDrain(t, handler, trunk)
 	stands := standsAt(t, read, "k4", linkedAfter.ID,
 		"an after_merge result at the merge commit of the linked pull request", model.CommitAtBasis, false)
 	// The branch the linked result stands at is acme/tools' main, and names acme/tools; the
@@ -1750,10 +1831,13 @@ func TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepo
 	if stood := checkOf(t, read, "k5").PassStands; stood.Answer != model.PassStandsYes {
 		t.Fatalf("the default_branch check answers pass_stands %+v, want yes", stood)
 	}
-	// Refreshing the linked merge already seeded its permanent branch yes. Neither check
-	// makes a compare read there. With no own merge, neither makes an own-repository read.
-	if got := linked.compareReads("acme/tools") - toolsBefore; got != 0 {
-		t.Errorf("the refreshed merge already seeded its branch, but the read asked GitHub %d times", got)
+	// One read owed the linked merge's read and the linked result's place on main in one
+	// statement, since it could not know the merge commit before the merge's read landed. The
+	// delivery reconcile reads each owed key once, so main is compared at most once for the linked
+	// result, and the refreshed merge seeds its permanent yes there beside it. With no own merge,
+	// neither check makes an own-repository read.
+	if got := linked.compareReads("acme/tools") - toolsBefore; got > 1 {
+		t.Errorf("the delivery reconcile made %d compare reads of acme/tools, want at most the one owed read of the linked result on main", got)
 	}
 	if got := linked.compareReads("acme/widgets") - widgetsBefore; got != 0 {
 		t.Errorf("the read made %d compare reads of acme/widgets, want 0", got)
@@ -1761,7 +1845,7 @@ func TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepo
 
 	onIntegration := recordStored(t, handler, integration, "k4", integrationMerge)
 	offTrunk := recordStored(t, handler, integration, "k5", integrationMerge)
-	read = readResults(t, handler, integration)
+	read = readResultsAfterDrain(t, handler, integration)
 	stands = standsAt(t, read, "k4", onIntegration.ID,
 		"an after_merge result at the merge commit of a linked pull request merged into an integration branch",
 		model.CommitAtBasis, false)
@@ -1837,7 +1921,7 @@ func TestAfterMergeResultFollowsTheBranchTheIssueMergedInto(t *testing.T) {
 	// All three in the one read: the default-branch check comes after the after-merge check in
 	// the document, so its question about integrationCommit is asked after that commit has
 	// already been answered yes for the integration branch.
-	read := readResults(t, handler, issue.Key)
+	read := readResultsAfterDrain(t, handler, issue.Key)
 	// The integration branch is named on its own: no landing of this work has reached main.
 	if compared := checkOf(t, read, "k4").ComparedWith; len(compared) != 1 ||
 		compared[0].Branch != "integration/x" || compared[0].MergeCommit != integrationCommit {
@@ -1891,7 +1975,7 @@ func TestDefaultBranchResultStaysOnTheTrunkForAnIssueMergedElsewhere(t *testing.
 	onIntegration := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k5", "pass", integrationCommit, nil)))
 	onTrunk := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k5", "pass", mergeCommit, nil)))
 
-	read := readResults(t, handler, issue.Key)
+	read := readResultsAfterDrain(t, handler, issue.Key)
 	standsAt(t, read, "k5", onIntegration.Result.ID,
 		"a default-branch result at a commit only the branch the issue merged into holds",
 		model.CommitOtherCommit, false)
@@ -1953,7 +2037,7 @@ func TestAfterMergeResultWaitsWhenTheMergedRowNamesNoBaseBranch(t *testing.T) {
 	onTrunk := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", mergeCommit, nil)))
 	offTrunk := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", strayCommit, nil)))
 
-	read := readResults(t, handler, issue.Key)
+	read := readResultsAfterDrain(t, handler, issue.Key)
 	if compared := checkOf(t, read, "k2").ComparedWith; len(compared) != 1 || compared[0].Branch != "trunk" {
 		t.Fatalf("the after-merge check compared with %+v, want the resolved default branch trunk", compared)
 	}
@@ -1980,7 +2064,7 @@ func TestAfterMergeResultIsUnknownWhenTheAppCannotReadTheRepository(t *testing.T
 	writeHeadOnBase(t, database, "acme/hidden", 70, headCommit, "merged", issue.Key, "")
 
 	recorded := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", mergeCommit, nil)))
-	read := readResults(t, handler, issue.Key)
+	read := readResultsAfterDrain(t, handler, issue.Key)
 	comparedNothing(t, read, "k2", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
 	stands := standsAt(t, read, "k2", recorded.Result.ID,
 		"a result of a repository the App cannot read", model.CommitUnknown, false)
@@ -2033,7 +2117,7 @@ func TestAfterMergeResultReadsTheBaseBranchOrTheDefaultBranch(t *testing.T) {
 	onNeither := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k4", "pass", strayCommit, nil)))
 	trunkCheck := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k5", "pass", integrationCommit, nil)))
 
-	read := readResults(t, handler, issue.Key)
+	read := readResultsAfterDrain(t, handler, issue.Key)
 	onBaseStands := standsAt(t, read, "k4", onBase.Result.ID,
 		"an after-merge result at a commit on the branch the issue merged into", model.CommitAtBasis, false)
 	if onBaseStands.Basis == nil || onBaseStands.Basis.Branch != "integration/x" {
@@ -2079,7 +2163,7 @@ func TestAfterMergeResultOfAnIssueMergedIntoTheTrunkSpendsOneCompareReadACommit(
 	stray := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", strayCommit, nil)))
 
 	before := calls
-	read := readResults(t, handler, issue.Key)
+	read := readResultsAfterDrain(t, handler, issue.Key)
 	standsAt(t, read, "k2", landed.Result.ID,
 		"an after-merge result of an issue merged into the trunk, at a commit the trunk carries",
 		model.CommitAtBasis, false)
@@ -2124,7 +2208,7 @@ func TestAfterMergeResultWithTheBaseBranchDeleted(t *testing.T) {
 	merge := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", baseMergeCommit, nil)))
 	onNeither := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", strayCommit, nil)))
 
-	read := readResults(t, handler, issue.Key)
+	read := readResultsAfterDrain(t, handler, issue.Key)
 	standsAt(t, read, "k2", onTrunk.Result.ID,
 		"an after-merge result at a default-branch commit, the base branch deleted",
 		model.CommitAtBasis, false)
@@ -2165,22 +2249,14 @@ func TestAfterMergeResultStandsAtAStoredBranchAnswerWhileTheAppCannotReadTheRepo
 	merge := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", baseMergeCommit, nil)))
 	stray := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", strayCommit, nil)))
 
-	// The App loses the repository. delivery.Branches holds what it last read for
-	// delivery.BranchCommitStaleAfter, so the read past that span is made here with the clock
-	// moved on rather than by waiting five minutes: it learns nothing, keeps the name it had
-	// and marks the repository unreadable, which is the state the read below runs in. The read
-	// below is made at that moment too, so it finds the state that read left as it left it.
-	ctx := context.Background()
+	// The default branch was read before access was lost. Its stored row keeps the name while
+	// saying unreadable; no request-path cache remains.
 	resolved := stamps.Now()
-	served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets", resolved)
+	storeDefaultBranch(t, database, "acme/widgets", "main", resolved)
 	delete(repos, "acme/widgets")
-	branch, readable := served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets",
-		resolved.Add(delivery.BranchCommitStaleAfter))
-	if branch != "main" || readable {
-		t.Fatalf("the default branch after the App lost the repository = %q, readable=%v; want main and false",
-			branch, readable)
+	if _, err := database.Pool.Exec(t.Context(), `update repository_default_branches set readable = false`); err != nil {
+		t.Fatal(err)
 	}
-	stamps.Set(resolved.Add(delivery.BranchCommitStaleAfter))
 
 	read := readResults(t, handler, issue.Key)
 	stands := standsAt(t, read, "k2", merge.Result.ID,
@@ -2213,9 +2289,8 @@ func TestAfterMergeResultStandsAtAStoredBranchAnswerWhileTheAppCannotReadTheRepo
 // named. A newer result without a stored answer remains unknown and decides the check that way.
 func TestAfterMergeResultStandsAtItsMergedBranchWithNoDefaultBranchNamed(t *testing.T) {
 	t.Parallel()
-	// The issue resolves to acme/hidden, which the App is not installed on, so no read of
-	// this process ever names that repository's default branch: server.branches holds no name
-	// for it, as it holds none for any repository after a restart whose first read failed.
+	// No stored row names this repository's default branch. Missing is read_failed, not a
+	// stored refusal of access.
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
 		func(string, string) string { return "diverged" })
 	issue := issueInRepository(t, handler, "RESD4", "acme/hidden", "Merged, the repository never read")
@@ -2241,8 +2316,8 @@ func TestAfterMergeResultStandsAtItsMergedBranchWithNoDefaultBranchNamed(t *test
 	unplaced := standsAt(t, read, "k2", stray.Result.ID,
 		"an after-merge result at a commit nothing is stored for, no default branch named",
 		model.CommitUnknown, false)
-	if unplaced.Reason != model.ReasonRepositoryUnreadable {
-		t.Fatalf("that result is unknown for %q, want %q", unplaced.Reason, model.ReasonRepositoryUnreadable)
+	if unplaced.Reason != model.ReasonReadFailed {
+		t.Fatalf("that result is unknown for %q, want %q", unplaced.Reason, model.ReasonReadFailed)
 	}
 }
 
@@ -2259,7 +2334,7 @@ func TestAfterMergeResultStandsAtItsMergedBranchWithNoAppKey(t *testing.T) {
 	recordMerge(t, database, "acme/widgets", 53, issue.Key, "integration/x")
 	// The answer a compare read of the merged branch left behind before the App key went
 	// away: that branch does not carry this commit. It is read before any call to GitHub, so
-	// the walk ends on it rather than on a read nobody can make (delivery.Branches.ApplyCommitOnBranch).
+	// the walk ends on it rather than on a read nobody can make (delivery.CommitOnBranch).
 	writeBranchAnswer(t, database, "acme/widgets", "integration/x", strayCommit, false)
 
 	merge := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", baseMergeCommit, nil)))
@@ -2294,48 +2369,58 @@ func TestAfterMergeResultStandsAtItsMergedBranchWithNoAppKey(t *testing.T) {
 // TestAfterMergeResultWithTheBaseBranchDeleted above, and telling the two apart is the whole
 // of this rule (delivery.BranchAnswer).
 //
-// The next read asks GitHub again rather than being answered from a hold: a failure of a
-// second's standing must not hold the branch every result of the issue is compared with for
-// five minutes. The default branch's own "no" is stored for that span, as every no is, so the
-// second read spends the base branch's call and no other.
+// The reads make no compare read of their own: each owes it, and the delivery reconcile makes
+// it. A failed read stays owed and is made again in the next pass rather than being answered
+// from a hold: a failure of a second's standing must not hold the branch every result of the
+// issue is compared with for five minutes. The default branch's own "no" is stored for that
+// span, as every no is, so the second pass spends the base branch's call and no other.
 func TestAfterMergeResultIsUnknownWhenTheBaseBranchReadFails(t *testing.T) {
 	t.Parallel()
 	compares := 0
-	handler, database := resultsGitHubAnswering(t, map[string]bool{"acme/widgets": true}, nil, "main",
+	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(base, _ string) (int, string) {
 			compares++
 			if base == "integration/x" {
 				return http.StatusInternalServerError, ""
 			}
 			return http.StatusOK, "diverged"
-		})
+		}, nil)
 	issue := issueInRepository(t, handler, "RESG", "acme/widgets", "A base branch GitHub failed on")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
+	// The repository's default branch, main, as the delivery reconcile stores it once read.
+	storeDefaultBranch(t, database, "acme/widgets", "main", time.Now())
 	writeHeadOnBase(t, database, "acme/widgets", 49, headCommit, "merged", issue.Key, "integration/x")
 
 	stray := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", strayCommit, nil)))
 
+	unknownAtTheBaseBranch := func(read issueResults, what string) {
+		t.Helper()
+		stands := standsAt(t, read, "k2", stray.Result.ID, what, model.CommitUnknown, false)
+		if stands.Reason != model.ReasonReadFailed {
+			t.Fatalf("%s is unknown for %q, want %q", what, stands.Reason, model.ReasonReadFailed)
+		}
+		// A pass Dispatch cannot place leaves the gate's question unanswered, never answered no.
+		if stood := checkOf(t, read, "k2").PassStands; stood.Answer != model.PassStandsUnknown {
+			t.Fatalf("after %s the check answers pass_stands %+v, want unknown", what, stood)
+		}
+	}
 	before := compares
-	read := readResults(t, handler, issue.Key)
-	stands := standsAt(t, read, "k2", stray.Result.ID,
-		"an after-merge result whose base branch GitHub failed on", model.CommitUnknown, false)
-	if stands.Reason != model.ReasonReadFailed {
-		t.Fatalf("that result is unknown for %q, want %q", stands.Reason, model.ReasonReadFailed)
+	unknownAtTheBaseBranch(readResults(t, handler, issue.Key), "an after-merge result no branch answer is stored for")
+	if spent := compares - before; spent != 0 {
+		t.Fatalf("the first read made %d compare calls, want none: it owes them", spent)
 	}
-	// A pass Dispatch cannot place leaves the gate's question unanswered, never answered no.
-	if stood := checkOf(t, read, "k2").PassStands; stood.Answer != model.PassStandsUnknown {
-		t.Fatalf("the check answers pass_stands %+v, want unknown", stood)
-	}
+	drainResultsComparisonPass(t, served)
 	if spent := compares - before; spent != 2 {
-		t.Fatalf("the first read made %d compare calls, want one for the base branch and one for the trunk", spent)
+		t.Fatalf("the delivery reconcile made %d compare calls, want one for the base branch and one for the trunk", spent)
 	}
+	unknownAtTheBaseBranch(readResults(t, handler, issue.Key), "an after-merge result whose base branch GitHub failed on")
 
 	before = compares
-	read = readResults(t, handler, issue.Key)
-	standsAt(t, read, "k2", stray.Result.ID, "the same result read again", model.CommitUnknown, false)
+	drainResultsComparisonPass(t, served)
 	if spent := compares - before; spent != 1 {
-		t.Fatalf("the second read made %d compare calls, want the base branch's own: a failure holds nothing, and the trunk's no is stored", spent)
+		t.Fatalf("the second pass made %d compare calls, want the base branch's own: a failure holds nothing, and the trunk's no is stored", spent)
 	}
+	unknownAtTheBaseBranch(readResults(t, handler, issue.Key), "the same result read again")
 }
 
 // A `before_merge` check of a repository Dispatch cannot see compares with nothing for that
@@ -2352,19 +2437,19 @@ func TestBeforeMergeResultIsUnknownWhenDispatchCannotSeeTheRepository(t *testing
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
 		func(string, string) string { return "diverged" })
 
+	// These cases share a database and the delivery reconcile's completion record. Keep their
+	// read/drain/read sequences serial; the outer test still runs beside other tests.
 	t.Run("a repository the App cannot read", func(t *testing.T) {
-		t.Parallel()
 		hidden := issueInRepository(t, handler, "RESB", "acme/hidden", "Unreadable")
 		uploadDocument(t, handler, "/api/v1/issues/"+hidden.Key, "verification.md", twoChecks)
 		unreadable := decodeBody[recordedResult](t, recordResult(t, handler, hidden.Key, resultBody("k1", "pass", headCommit, nil)))
-		hiddenRead := readResults(t, handler, hidden.Key)
+		hiddenRead := readResultsAfterDrain(t, handler, hidden.Key)
 		comparedNothing(t, hiddenRead, "k1", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
 		standsAt(t, hiddenRead, "k1", unreadable.Result.ID,
 			"a pre-merge result of a repository the App cannot read", model.CommitUnknown, false)
 	})
 
 	t.Run("an issue that resolves to no repository", func(t *testing.T) {
-		t.Parallel()
 		// It has nothing to compare with, and nothing left to read: createInteractionIssue
 		// creates the project itself, with no default repository.
 		loose := createInteractionIssue(t, handler, "RESL", "No repository", "A spec\n")
@@ -2377,13 +2462,12 @@ func TestBeforeMergeResultIsUnknownWhenDispatchCannotSeeTheRepository(t *testing
 	})
 
 	t.Run("the contrast, a repository the App reads", func(t *testing.T) {
-		t.Parallel()
 		// With no head stored the check compares with nothing although the repository reads,
 		// and a head makes that commit a basis.
 		seen := issueInRepository(t, handler, "RESV", "acme/widgets", "Readable")
 		uploadDocument(t, handler, "/api/v1/issues/"+seen.Key, "verification.md", twoChecks)
 		adrift := decodeBody[recordedResult](t, recordResult(t, handler, seen.Key, resultBody("k1", "pass", headCommit, nil)))
-		adriftRead := readResults(t, handler, seen.Key)
+		adriftRead := readResultsAfterDrain(t, handler, seen.Key)
 		comparedNothing(t, adriftRead, "k1", model.ReasonNoPullRequestOrBranch, model.PassStandsNo)
 		standsAt(t, adriftRead, "k1", adrift.Result.ID,
 			"a pre-merge result heading no pull request of a readable repository", model.CommitOtherCommit, false)
@@ -2635,7 +2719,10 @@ func TestChildsResultAgainstAnAncestorsCheckStandsAtNoBasisAtTheChildsHead(t *te
 	fromChild := decodeBody[recordedResult](t, recordResult(t, handler, child.Key, resultBody("k1", "pass", headCommit, nil)))
 	fromParent := decodeBody[recordedResult](t, recordResult(t, handler, parent.Key, resultBody("k1", "pass", newHeadCommit, nil)))
 
-	read := readResults(t, handler, parent.Key)
+	// The check's issue's repository has no stored default branch until the delivery reconcile
+	// reads the one the first read owes; the child's commit heads the child's stored row, so no
+	// read of its pull requests is owed.
+	read := readResultsAfterDrain(t, handler, parent.Key)
 	// The parent's check compares with the parent's own head and with no head of the child's.
 	if compared := checkOf(t, read, "k1").ComparedWith; len(compared) != 1 || compared[0].Commit != newHeadCommit {
 		t.Fatalf("the parent's check compared with %+v, want the parent's own head %s alone", compared, newHeadCommit)
@@ -2681,7 +2768,7 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 	})
 	upstream := httptest.NewServer(mux)
 	testcleanup.Add(t, upstream.Close)
-	handler, database, _ := newTestServer(t, testServerOptions{
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream.URL,
 	})
@@ -2714,6 +2801,16 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 	}
 	if stored != 0 {
 		t.Fatalf("the read-through stored %d pull requests of the child's repository, want none", stored)
+	}
+	// The first read answers from the stored rows, which hold no default branch of acme/widgets
+	// and no answered read of the commit's pull requests there, so the result is not known for
+	// now. The delivery reconcile reads what that read owes, of the check's issue's repository
+	// alone, and the read after it answers.
+	standsAt(t, readResults(t, handler, parent.Key), "k1", recorded.Result.ID,
+		"the child's result before the owed reads landed", model.CommitUnknown, false)
+	drainResultsComparisonPass(t, served)
+	if askedChild {
+		t.Fatalf("the delivery reconcile asked the recording issue's own repository, which R4 rules out")
 	}
 	standsAt(t, readResults(t, handler, parent.Key), "k1", recorded.Result.ID,
 		"the child's result at its own repository's head", model.CommitOtherCommit, false)
@@ -2768,12 +2865,6 @@ func openPullAt(number int, issueKey string) func(repo, sha string) string {
 	}
 }
 
-// readThroughGitHub is resultsGitHub's twin for the read-time read-through: a Dispatch holding
-// an App key, the server its handler mounts — whose commitPulls cache a test moves — and the
-// GitHub it reads. The App is installed on repos and on nothing else, every repository it can
-// read answers `main` as its default branch (so a commit heading no pull request is
-// `other_commit` rather than `unknown`), each pull request's commit messages are an empty
-// page, and one commit's pull requests are the fake's, which counts the asks.
 func readThroughGitHub(t *testing.T, repos ...string) (http.Handler, *store.Store, *server, *commitPullsFake) {
 	t.Helper()
 	pemText := fixtureAppPEM(t)
@@ -2807,17 +2898,10 @@ func readThroughGitHub(t *testing.T, repos ...string) (http.Handler, *store.Stor
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream,
 	})
-	return handler, database, served, fake
+	return comparisonTestHandler{Handler: handler, server: served}, database, served, fake
 }
 
-// INFRA-1240 at the surface a reviewer reads. A `before_merge` result is recorded at a commit
-// no pull request carries yet: GitHub names none, so the record's own read-through stores no
-// head row, the check compares with nothing and the result stands at another commit. The pull
-// request is opened at that head a moment later and nothing tells Dispatch — a deployment
-// holding no delivery settings consumes no `pull_request` event at all, the reconcile's head
-// pass only re-reads rows that already exist, and the record's read-through has run once and
-// will not run again — so the read of the results asks GitHub itself, and the result stands
-// at that head.
+// A result recorded before a pull request opens is unknown until its owed read learns the head.
 func TestAResultStandsAtItsCommitOnceAPullRequestOpensThere(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := readThroughGitHub(t, "acme/widgets")
@@ -2834,17 +2918,14 @@ func TestAResultStandsAtItsCommitOnceAPullRequestOpensThere(t *testing.T) {
 		t.Fatalf("recording at a commit GitHub names no pull request for stored %d head rows, want none", heads)
 	}
 	first := readResults(t, handler, issue.Key)
-	comparedNothing(t, first, "k1", model.ReasonNoPullRequestOrBranch, model.PassStandsNo)
+	comparedNothing(t, first, "k1", model.ReasonReadFailed, model.PassStandsUnknown)
 	standsAt(t, first, "k1", recorded.Result.ID,
-		"a result at a commit no pull request carries", model.CommitOtherCommit, false)
+		"a result whose pull requests have not been read", model.CommitUnknown, false)
 
 	// The pull request opens at that head, and no event reaches Dispatch.
 	fake.answers(openPullAt(91, issue.Key))
-	// The read-through the first read spent holds the next one off for
-	// delivery.CommitPullReadStaleAfter, so the cache is rewound to its zero value, an empty one:
-	// what the clock does on its own between a reviewer's refetches, without the test waiting for
-	// it.
-	served.commitPulls = delivery.CommitPullReads{}
+	// The read already owed the commit; only the delivery pass asks GitHub.
+	drainResultsComparisonPass(t, served)
 
 	read := readResults(t, handler, issue.Key)
 	stands := standsAt(t, read, "k1", recorded.Result.ID,
@@ -2861,14 +2942,46 @@ func TestAResultStandsAtItsCommitOnceAPullRequestOpensThere(t *testing.T) {
 	}
 }
 
-// The bound on that read. Two reads in a row, while GitHub still names no pull request for the
-// commit, spend one read-through between them: the Verification tab refetches an issue's results
-// on every result.recorded, and a tab left open would otherwise spend a GitHub call per result
-// per refetch for ever, since nothing about such a commit is ever stored
-// (delivery.CommitPullReadStaleAfter).
+// An answered empty commit-pulls read is an answer, not a failed read. It changes the result
+// from unknown to other_commit and must wake the issue even though it stores no head row.
+func TestAnEmptyCommitPullsAnswerWakesTheIssueAndPlacesTheResult(t *testing.T) {
+	t.Parallel()
+	handler, database, served, fake := readThroughGitHub(t, "acme/widgets")
+	issue := issueInRepository(t, handler, "RESE", "acme/widgets", "An answered empty commit lookup")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", parityBeforeMergeCheck)
+	storeDefaultBranch(t, database, "acme/widgets", "main", time.Now())
+	result := recordStored(t, handler, issue.Key, "k1", headCommit)
+	before := fake.asks("acme/widgets")
+
+	first := readResults(t, handler, issue.Key)
+	if got, want := standsOf(t, first, "k1", result.ID), model.CommitUnknown+" ("+model.ReasonReadFailed+")"; got != want {
+		t.Fatalf("before the commit lookup, the result stands %s, want %s", got, want)
+	}
+	requireOwed(t, "the unread commit", database, issue.Key,
+		owedRead{kind: "commit_pulls", repo: "acme/widgets", sha: headCommit})
+	if sent := fake.asks("acme/widgets") - before; sent != 0 {
+		t.Fatalf("the request read asked GitHub %d times, want none", sent)
+	}
+	drainResultsComparisonPass(t, served)
+	if sent := fake.asks("acme/widgets") - before; sent != 1 {
+		t.Fatalf("the background pass read the commit %d times, want once", sent)
+	}
+	if got, want := landedEvents(t, database, issue.Key), []string{"kind commit_pulls, repo acme/widgets"}; !slices.Equal(got, want) {
+		t.Errorf("the answered empty lookup woke the issue with %v, want %v", got, want)
+	}
+	standsAt(t, readResults(t, handler, issue.Key), "k1", result.ID,
+		"the result after an answered empty lookup", model.CommitOtherCommit, false)
+	requireOwed(t, "the answered empty lookup", database, issue.Key)
+	if sent := fake.asks("acme/widgets") - before; sent != 1 {
+		t.Errorf("the read after the pass asked GitHub again: %d total lookups, want one", sent)
+	}
+}
+
+// Two results reads owe one commit read. The delivery pass makes it once, and the stored answer
+// holds off later owes for its span.
 func TestTwoResultReadsSpendOneReadThroughOfACommit(t *testing.T) {
 	t.Parallel()
-	handler, _, _, fake := readThroughGitHub(t, "acme/widgets")
+	handler, database, served, fake := readThroughGitHub(t, "acme/widgets")
 	issue := issueInRepository(t, handler, "RESC", "acme/widgets", "Bounded")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 
@@ -2878,11 +2991,19 @@ func TestTwoResultReadsSpendOneReadThroughOfACommit(t *testing.T) {
 
 	for _, read := range []string{"first", "second"} {
 		standsAt(t, readResults(t, handler, issue.Key), "k1", recorded.Result.ID,
-			"the "+read+" read of a result at a commit no pull request carries", model.CommitOtherCommit, false)
+			"the "+read+" read of a result at a commit no pull request carries", model.CommitUnknown, false)
 	}
+	if asked := fake.asks("acme/widgets") - spent; asked != 0 {
+		t.Fatalf("two request reads asked GitHub %d times, want none", asked)
+	}
+	requireOwedSet(t, "two misses", database, issue.Key,
+		owedRead{kind: "commit_pulls", repo: "acme/widgets", sha: headCommit},
+		owedRead{kind: "default_branch", repo: "acme/widgets"})
+	drainResultsComparisonPass(t, served)
 	if asked := fake.asks("acme/widgets") - spent; asked != 1 {
-		t.Fatalf("two reads in a row asked GitHub for the commit's pull requests %d times, want 1", asked)
+		t.Fatalf("drain read the commit %d times, want one", asked)
 	}
+	standsAt(t, readResults(t, handler, issue.Key), "k1", recorded.Result.ID, "the answered empty read", model.CommitOtherCommit, false)
 }
 
 // What the read never spends a GitHub call on. A repository Dispatch cannot see is the
@@ -2902,7 +3023,7 @@ func TestAResultsReadReadsThroughNeitherAnUnseenRepositoryNorAKnownHead(t *testi
 	fake.answers(openPullAt(92, hidden.Key))
 
 	unreadable := decodeBody[recordedResult](t, recordResult(t, handler, hidden.Key, resultBody("k1", "pass", headCommit, nil)))
-	standsAt(t, readResults(t, handler, hidden.Key), "k1", unreadable.Result.ID,
+	standsAt(t, readResultsAfterDrain(t, handler, hidden.Key), "k1", unreadable.Result.ID,
 		"a result of a repository Dispatch cannot see", model.CommitUnknown, false)
 	if asked := fake.asks("acme/hidden"); asked != 0 {
 		t.Fatalf("acme/hidden's pull requests were asked for %d times, want none: Dispatch sees none of that repository", asked)
@@ -2917,16 +3038,7 @@ func TestAResultsReadReadsThroughNeitherAnUnseenRepositoryNorAKnownHead(t *testi
 	}
 }
 
-// What a superseded result costs: one GitHub call, once, and not again while the answer stands.
-// A check with two results — the newer at the head of a pull request Dispatch holds, the earlier
-// at a commit it holds none for — is the state a push past a recorded head leaves behind. The
-// superseded commit heads no row Dispatch keeps, so the first read asks GitHub about it, and
-// GitHub answers by naming the pull request at the head it has now: an answer about that commit
-// that stands until something opens a pull request at it. So the pair is held off for
-// delivery.CommitPullSettledFor and no read inside that span asks again
-// (delivery.CommitPullReads.Settle, api/results_comparison.go's readThroughHead); without that, a
-// tab left open would spend the call again every delivery.CommitPullReadStaleAfter for as long
-// as the result is read.
+// A superseded commit owes one background read. Its answered row stands for the longer span.
 func TestASupersededResultsCommitIsAskedOfGitHubOnceAndNotAgainWithinTheSpan(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := readThroughGitHub(t, "acme/widgets")
@@ -2942,40 +3054,31 @@ func TestASupersededResultsCommitIsAskedOfGitHubOnceAndNotAgainWithinTheSpan(t *
 	writeHead(t, database, "acme/widgets", 97, newHeadCommit, "open", issue.Key)
 	newest := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k1", "pass", newHeadCommit, nil)))
 
-	// GitHub names that pull request for the superseded commit too, carrying the head it has now,
-	// which is what it answers for a commit a later push replaced. The cache, rewound to its zero
-	// value, holds no read off, so what keeps the second read from asking is the settling and not
-	// the span.
+	// GitHub names the superseding head. The first request owes it; the drain stores its answer.
 	fake.answers(func(repo, _ string) string {
 		return fmt.Sprintf(`[{"number":97,"title":%q,"body":"","html_url":"https://github.com/%s/pull/97",
 			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
 			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
 			issue.Key+" the work", repo, newHeadCommit, repo)
 	})
-	served.commitPulls = delivery.CommitPullReads{}
-
-	for _, read := range []struct {
-		name  string
-		asked int
-	}{{"first", 1}, {"second", 0}} {
-		spent := fake.asks("acme/widgets")
-		answered := readResults(t, handler, issue.Key)
-		standsAt(t, answered, "k1", superseded.Result.ID,
-			"the "+read.name+" read of the result a later push left behind", model.CommitOtherCommit, false)
-		standsAt(t, answered, "k1", newest.Result.ID,
-			"the "+read.name+" read of the newest result, at the head Dispatch holds",
-			model.CommitAtBasis, false)
-		if asked := fake.asks("acme/widgets") - spent; asked != read.asked {
-			t.Fatalf("the %s read asked GitHub for the superseded commit's pull requests %d times, want %d",
-				read.name, asked, read.asked)
-		}
+	standsAt(t, readResults(t, handler, issue.Key), "k1", superseded.Result.ID, "before the owed read", model.CommitUnknown, false)
+	spent := fake.asks("acme/widgets")
+	drainResultsComparisonPass(t, served)
+	if asked := fake.asks("acme/widgets") - spent; asked != 1 {
+		t.Fatalf("the delivery reconcile asked GitHub for the superseded commit's pull requests %d times, want once", asked)
 	}
-	// Settled, not merely bounded: the pair is refused a claim far past
-	// delivery.CommitPullReadStaleAfter, which is what keeps the call off the refetches of the
-	// hour that follows. The settling's own moment is the reads', stamps' moment, so a claim a
-	// nanosecond short of the span is inside it.
-	if served.commitPulls.Claim("acme/widgets", headCommit, stamps.Now().Add(delivery.CommitPullSettledFor-time.Nanosecond)) {
-		t.Fatal("a claim of the superseded commit inside the settled span was granted, want it refused")
+
+	spent = fake.asks("acme/widgets")
+	answered := readResults(t, handler, issue.Key)
+	standsAt(t, answered, "k1", superseded.Result.ID,
+		"the read after the drain of the result a later push left behind", model.CommitOtherCommit, false)
+	standsAt(t, answered, "k1", newest.Result.ID,
+		"the read after the drain of the newest result, at the head Dispatch holds", model.CommitAtBasis, false)
+	if asked := fake.asks("acme/widgets") - spent; asked != 0 {
+		t.Fatalf("the read after the drain asked GitHub for the superseded commit's pull requests %d times, want none", asked)
+	}
+	if answer, err := delivery.ReadStoredCommitPulls(t.Context(), database.Pool, "acme/widgets", headCommit, stamps.Now().Add(delivery.CommitPullReadStaleAfter)); err != nil || answer != delivery.AnswerFresh {
+		t.Fatalf("the settled read past the short span = %v, %v; want fresh for the longer span", answer, err)
 	}
 }
 
@@ -2986,12 +3089,14 @@ func TestASupersededResultsCommitIsAskedOfGitHubOnceAndNotAgainWithinTheSpan(t *
 // life of the process would leave such a result standing at no basis for ever
 // (dispatch://INFRA-1240, the round-3 review of pull request #2798).
 //
-// Four steps: the first read settles the pair, the second pull request opens at the commit, a
-// read inside the span places the commit elsewhere and asks GitHub nothing, which is what
-// bounds the cost, and a read past the span asks once and stands the result at its head.
+// Four steps: the delivery reconcile's read of the commit the first read owes settles the pair,
+// the second pull request opens at the commit, a read inside the span places the commit elsewhere
+// and owes GitHub nothing, which is what bounds the cost, and a read past the span owes the read
+// again, which the delivery reconcile makes once, and the read after it stands the result at its
+// head.
 func TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds(t *testing.T) {
 	t.Parallel()
-	handler, _, served, fake := readThroughGitHub(t, "acme/widgets")
+	handler, database, served, fake := readThroughGitHub(t, "acme/widgets")
 	stamps := standingResultsClock(served)
 	issue := issueInRepository(t, handler, "RESS", "acme/widgets", "Opened at a settled commit")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
@@ -3014,10 +3119,10 @@ func TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds(t *testing.T) {
 			issue.Key+" the rest", repo, sha, repo)
 	}
 
-	// 1. GitHub names the one pull request, whose head is another commit, and the read settles
-	// the pair on that answer.
+	// 1. GitHub names the one pull request, whose head is another commit, and the delivery
+	// reconcile's read of the commit settles the pair on that answer.
 	fake.answers(func(repo, _ string) string { return "[" + pushedPast(repo) + "]" })
-	standsAt(t, readResults(t, handler, issue.Key), "k1", recorded.Result.ID,
+	standsAt(t, readResultsAfterDrain(t, handler, issue.Key), "k1", recorded.Result.ID,
 		"the read that settles the commit", model.CommitOtherCommit, false)
 
 	// 2. The second pull request opens with its head at that commit, and nothing tells Dispatch:
@@ -3027,12 +3132,7 @@ func TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds(t *testing.T) {
 		return "[" + pushedPast(repo) + "," + openedAtTheCommit(repo, sha) + "]"
 	})
 
-	// 3. Inside the span no second call is spent. This step runs at the moment of the claim above,
-	// since stamps stands still, so the claim's bound, delivery.CommitPullReadStaleAfter, alone
-	// refuses the read and the settling is not what this step proves: the settle itself is pinned
-	// by TestASupersededResultsCommitIsAskedOfGitHubOnceAndNotAgainWithinTheSpan and by the span
-	// tests of delivery/commit_pull_reads_test.go. What it does prove is the cost a tab left
-	// open carries: a commit GitHub has answered about is not asked again inside the span.
+	// 3. Inside the answered row's span the stored heads answer and no new read is owed.
 	spent := fake.asks("acme/widgets")
 	standsAt(t, readResults(t, handler, issue.Key), "k1", recorded.Result.ID,
 		"the read inside the span, where no call is spent and the stored answer stands",
@@ -3041,12 +3141,18 @@ func TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds(t *testing.T) {
 		t.Fatalf("the read inside the span asked GitHub %d times, want none", asked)
 	}
 
-	// 4. Past the span. The results clock moves on by delivery.CommitPullSettledFor, as the clock
-	// does on its own between a reviewer's refetches, without the test waiting an hour for it: the
-	// settling step 1's read made has just run out, and nothing else holds the pair off.
-	stamps.Advance(delivery.CommitPullSettledFor)
+	// 4. Past the span. The results clock moves to the moment the settling step 1's read stored
+	// runs out (commit_pull_reads.not_before, which the delivery reconcile stamps on its own clock),
+	// as the clock does on its own between a reviewer's refetches, without the test waiting an hour
+	// for it: nothing else holds the pair off.
+	var settledUntil time.Time
+	if err := database.Pool.QueryRow(context.Background(),
+		`select not_before from commit_pull_reads where repo = 'acme/widgets' and sha = $1`, headCommit).Scan(&settledUntil); err != nil {
+		t.Fatalf("read the span the delivery reconcile settled the commit for: %v", err)
+	}
+	stamps.Set(settledUntil)
 	spent = fake.asks("acme/widgets")
-	standsAt(t, readResults(t, handler, issue.Key), "k1", recorded.Result.ID,
+	standsAt(t, readResultsAfterDrain(t, handler, issue.Key), "k1", recorded.Result.ID,
 		"the read past the settled span, where a pull request has opened at the commit",
 		model.CommitAtBasis, false)
 	if asked := fake.asks("acme/widgets") - spent; asked != 1 {
@@ -3056,9 +3162,10 @@ func TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds(t *testing.T) {
 
 // What a child's result on its parent's tab costs: nothing. Its commit heads the child's own
 // pull request, attributed to the child, so Dispatch has been told that commit's pull request
-// and asking GitHub again teaches it nothing. The result stands at no basis of the parent's
-// check by the rule itself, whatever GitHub answers (R4, api/results_comparison.go,
-// readThroughHead).
+// and asking GitHub again teaches it nothing: the read owes no read of it, and the delivery
+// reconcile reads only the repository's default branch, which no row stores yet. The result
+// stands at no basis of the parent's check by the rule itself, whatever GitHub answers (R4,
+// api/results_comparison.go, owePulls).
 func TestAChildsResultOnTheParentsTabAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := readThroughGitHub(t, "acme/widgets")
@@ -3070,16 +3177,18 @@ func TestAChildsResultOnTheParentsTabAsksGitHubNothing(t *testing.T) {
 	writeHead(t, database, "acme/widgets", 98, headCommit, "open", child.Key)
 
 	recorded := decodeBody[recordedResult](t, recordResult(t, handler, child.Key, resultBody("k1", "pass", headCommit, nil)))
-	// GitHub would name that pull request again, so a call that was spent would show as an ask;
-	// and the cache, rewound to its zero value, holds no read off.
+	// GitHub would name that pull request again, so a call that was spent would show as an ask.
 	fake.answers(openPullAt(98, child.Key))
-	served.commitPulls = delivery.CommitPullReads{}
 	spent := fake.asks("acme/widgets")
 
 	standsAt(t, readResults(t, handler, parent.Key), "k1", recorded.Result.ID,
+		"the child's result before the repository's default branch was read", model.CommitUnknown, false)
+	requireOwed(t, "the read of the parent's results", database, parent.Key, owedRead{kind: "default_branch", repo: "acme/widgets"})
+	drainResultsComparisonPass(t, served)
+	standsAt(t, readResults(t, handler, parent.Key), "k1", recorded.Result.ID,
 		"the child's result at the child's own head", model.CommitOtherCommit, false)
 	if asked := fake.asks("acme/widgets") - spent; asked != 0 {
-		t.Fatalf("the read asked GitHub for the child's commit's pull requests %d times, want none", asked)
+		t.Fatalf("the reads and the delivery reconcile asked GitHub for the child's commit's pull requests %d times, want none", asked)
 	}
 }
 
@@ -3091,7 +3200,7 @@ func TestAChildsResultOnTheParentsTabAsksGitHubNothing(t *testing.T) {
 // results at the head stand at it, whichever check recorded them and whenever.
 func TestEveryResultOfAnIssueAtAPullRequestsHeadStandsAtIt(t *testing.T) {
 	t.Parallel()
-	handler, _, served, fake := readThroughGitHub(t, "acme/widgets")
+	handler, _, _, fake := readThroughGitHub(t, "acme/widgets")
 	issue := issueInRepository(t, handler, "RESZ", "acme/widgets", "Two checks at one head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
 
@@ -3109,7 +3218,7 @@ func TestEveryResultOfAnIssueAtAPullRequestsHeadStandsAtIt(t *testing.T) {
 		}
 		return `[]`
 	})
-	served.commitPulls = delivery.CommitPullReads{}
+	readResultsAfterDrain(t, handler, issue.Key)
 
 	read := readResults(t, handler, issue.Key)
 	standsAt(t, read, "k3", sibling.Result.ID,
@@ -3126,7 +3235,7 @@ func TestEveryResultOfAnIssueAtAPullRequestsHeadStandsAtIt(t *testing.T) {
 // commit costs no call.
 func TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck(t *testing.T) {
 	t.Parallel()
-	handler, database, served, fake := readThroughGitHub(t, "acme/widgets")
+	handler, database, _, fake := readThroughGitHub(t, "acme/widgets")
 	parent := issueInRepository(t, handler, "RESY", "acme/widgets", "Parent")
 	uploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", siblingChecks)
 	child := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
@@ -3147,7 +3256,7 @@ func TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck(t *test
 		}
 		return `[]`
 	})
-	served.commitPulls = delivery.CommitPullReads{}
+	readResultsAfterDrain(t, handler, parent.Key)
 	spent := fake.asks("acme/widgets")
 
 	read := readResults(t, handler, parent.Key)
@@ -3155,24 +3264,23 @@ func TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck(t *test
 		"the sibling check's only result, at the parent's head", model.CommitAtBasis, false)
 	standsAt(t, read, "k1", atHead.Result.ID,
 		"the parent's result at the parent's head, beside the child's", model.CommitAtBasis, false)
-	if asked := fake.asks("acme/widgets") - spent; asked != 1 {
-		t.Errorf("the read asked GitHub %d times, want 1: the parent's head alone, since Dispatch keeps the child's row", asked)
+	if asked := fake.asks("acme/widgets") - spent; asked != 0 {
+		t.Errorf("the request read asked GitHub %d times, want none after the drain", asked)
 	}
 }
 
 // The control the two above are read against: one check, one result, at the head of a pull
 // request nothing told Dispatch of, and nothing else recorded anywhere. It stands at that
-// head, so a failure of either test above is the eligibility test refusing the call and not
-// the read-through failing to repair the result (api/results_comparison.go, readThroughHead).
+// head after the owed read learns it. These checks separate the owe's eligibility from its read.
 func TestACheckWithOneResultAtAPullRequestsHeadStandsAtIt(t *testing.T) {
 	t.Parallel()
-	handler, _, served, fake := readThroughGitHub(t, "acme/widgets")
+	handler, _, _, fake := readThroughGitHub(t, "acme/widgets")
 	issue := issueInRepository(t, handler, "RESX", "acme/widgets", "One result")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
 
 	recorded := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k3", "pass", headCommit, nil)))
 	fake.answers(openPullAt(91, issue.Key))
-	served.commitPulls = delivery.CommitPullReads{}
+	readResultsAfterDrain(t, handler, issue.Key)
 
 	standsAt(t, readResults(t, handler, issue.Key), "k3", recorded.Result.ID,
 		"one result at the head of a pull request opened after it was recorded",
@@ -3194,11 +3302,11 @@ func TestAClosedPullRequestsHeadDoesNotHoldOffTheReadThrough(t *testing.T) {
 
 	recorded := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil)))
 	standsAt(t, readResults(t, handler, issue.Key), "k1", recorded.Result.ID,
-		"a result at the head of a closed pull request", model.CommitOtherCommit, false)
+		"a result at the head of a closed pull request", model.CommitUnknown, false)
 
 	// The new pull request, opened from that same head.
 	fake.answers(openPullAt(91, issue.Key))
-	served.commitPulls = delivery.CommitPullReads{}
+	drainResultsComparisonPass(t, served)
 
 	standsAt(t, readResults(t, handler, issue.Key), "k1", recorded.Result.ID,
 		"a result at the head of a pull request opened after a closed one", model.CommitAtBasis, false)
@@ -3210,7 +3318,7 @@ func TestAClosedPullRequestsHeadDoesNotHoldOffTheReadThrough(t *testing.T) {
 // GitHub holds now. A value that is not a commit of 40 lowercase hex characters is refused.
 func TestResultsReadAtACommitComparesEveryCheckWithThatCommit(t *testing.T) {
 	t.Parallel()
-	handler, database, served, fake := readThroughGitHub(t, "acme/widgets")
+	handler, database, _, fake := readThroughGitHub(t, "acme/widgets")
 	issue := issueInRepository(t, handler, "RESAT", "acme/widgets", "Read at a commit")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 	writeHead(t, database, "acme/widgets", 62, headCommit, "open", issue.Key)
@@ -3221,7 +3329,6 @@ func TestResultsReadAtACommitComparesEveryCheckWithThatCommit(t *testing.T) {
 	// GitHub would name a pull request for either commit and nothing holds a read-through off,
 	// so a read that asked would show as an ask.
 	fake.answers(openPullAt(93, issue.Key))
-	served.commitPulls = delivery.CommitPullReads{}
 	spent := fake.asks("acme/widgets")
 
 	read := readResultsAt(t, handler, issue.Key, mergeCommit)
@@ -3284,8 +3391,9 @@ func TestACheckComparingWithNothingNamesWhichKindOfNothing(t *testing.T) {
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
 		func(string, string) string { return "diverged" })
 
+	// The cases share the reconcile lease and pass-completion record, so their explicit
+	// background passes must run in sequence.
 	t.Run("1 an issue that resolves to no repository", func(t *testing.T) {
-		t.Parallel()
 		// createInteractionIssue creates the project itself, with no default repository.
 		loose := createInteractionIssue(t, handler, "NON1", "No repository", "A spec\n")
 		uploadDocument(t, handler, "/api/v1/issues/"+loose.Key, "verification.md", twoChecks)
@@ -3297,25 +3405,23 @@ func TestACheckComparingWithNothingNamesWhichKindOfNothing(t *testing.T) {
 	})
 
 	t.Run("2 a before_merge check whose issue holds no pull request", func(t *testing.T) {
-		t.Parallel()
 		// In a repository the App reads: the branches are not asked about at all, and there is
 		// no head to name.
 		seen := issueInRepository(t, handler, "NON2", "acme/widgets", "No pull request")
 		uploadDocument(t, handler, "/api/v1/issues/"+seen.Key, "verification.md", twoChecks)
 		unheld := decodeBody[recordedResult](t, recordResult(t, handler, seen.Key, resultBody("k1", "pass", headCommit, nil)))
-		seenRead := readResults(t, handler, seen.Key)
+		seenRead := readResultsAfterDrain(t, handler, seen.Key)
 		comparedNothing(t, seenRead, "k1", model.ReasonNoPullRequestOrBranch, model.PassStandsNo)
 		standsAt(t, seenRead, "k1", unheld.Result.ID,
 			"a result of an issue holding no pull request", model.CommitOtherCommit, false)
 	})
 
 	t.Run("3 a repository that resolves and that the App cannot read", func(t *testing.T) {
-		t.Parallel()
 		hidden := issueInRepository(t, handler, "NON3", "acme/hidden", "Unreadable")
 		uploadDocument(t, handler, "/api/v1/issues/"+hidden.Key, "verification.md", twoChecks)
 		writeHeadOnBase(t, database, "acme/hidden", 71, headCommit, "merged", hidden.Key, "")
 		unseen := decodeBody[recordedResult](t, recordResult(t, handler, hidden.Key, resultBody("k2", "pass", mergeCommit, nil)))
-		hiddenRead := readResults(t, handler, hidden.Key)
+		hiddenRead := readResultsAfterDrain(t, handler, hidden.Key)
 		comparedNothing(t, hiddenRead, "k2", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
 		stands := standsAt(t, hiddenRead, "k2", unseen.Result.ID,
 			"a result of a repository the App cannot read", model.CommitUnknown, false)
@@ -4381,18 +4487,20 @@ func TestCIResultIsCurrentAtTheHeadAndOlderOnceTheHeadMoves(t *testing.T) {
 }
 
 // TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter: a read-only caller's read of an
-// issue's results reads GitHub as a writer's read does, answers what a writer's read answers on
-// the same stored rows, stores nothing — no pull_request_heads row, no branch_commits row and no
-// event — and keeps nothing after its request (plan D32). So a second read-only read asks GitHub
-// all over again, as a writer's read with no row of its own would, and a writer's read after both
-// still asks GitHub and stores exactly what it stores at the base.
+// issue's results answers what a writer's read answers on the same stored rows, sends GitHub no
+// request, and stores no answer: no pull_request_heads row, no branch_commits row and no event.
+// What either caller's read writes is its owes, one row of comparison_reads_owed for each answer
+// it missed, and a read-only read owes the same rows a writer's read owes. One delivery reconcile
+// pass (drainResultsComparisonPass) reads them from GitHub and stores the answers, and the reads
+// after it, of either caller, answer from those.
 //
-// Each row reads one issue three times on one state (readOnlyThenWriter). Since the read-only
-// reads store nothing and keep nothing, the second reads the state the first read, and the
-// writer's read reads the very state they read, which is what lets its answer stand as the one
-// theirs must equal.
+// Each step reads one issue three times on one state (readOnlyThenWriter). Since no read stores
+// an answer, the second reads the state the first read, and the writer's read reads the very
+// state they read, which is what lets its answer stand as the one theirs must equal.
 func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 	t.Parallel()
+	unknown := model.CommitUnknown + " (" + model.ReasonReadFailed + ")"
+	defaultBranch := owedRead{kind: "default_branch", repo: "acme/widgets"}
 	t.Run("a before_merge result at the head of a pull request no row holds", func(t *testing.T) {
 		t.Parallel()
 		fixture := readOnlyResultsRig(t)
@@ -4401,25 +4509,28 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 		recorded := decodeBody[recordedResult](t, recordResult(t, rig.handler, issue.Key, resultBody("k1", "pass", headCommit, nil)))
 		// The pull request opens at the result's commit after the record, and nothing tells
-		// Dispatch: no row heads the commit, and the read asks GitHub.
+		// Dispatch: no row heads the commit, and no read of the commit's pull requests answered.
 		github.answersPulls(openPullAt(91, issue.Key))
+		settleAndQuiesce(t, rig, fixture.documents)
+		before := drainedSoFar(t, fixture)
 
-		readOnly, writer := readOnlyThenWriter(t, fixture, issue.Key, readOnlyDrive{
-			pullAsks: 1,
-			// The writer stores the pull request's head row and records its attribution to the
-			// issue: one event.
-			stored: storedRows{heads: 1, events: 1},
-		})
-		for _, answered := range []struct {
-			who  string
-			read issueResults
-		}{{"the read-only read", readOnly.read}, {"the writer's read", writer.read}} {
-			stands := standsAt(t, answered.read, "k1", recorded.Result.ID,
-				answered.who+" of a result at the head of a pull request no row held", model.CommitAtBasis, false)
-			if stands.Basis == nil || stands.Basis.PullRequest == nil || *stands.Basis.PullRequest != 91 {
-				t.Fatalf("%s stands the result at %+v, want pull request 91", answered.who, stands.Basis)
-			}
+		first := readOnlyThenWriter(t, fixture, issue.Key,
+			owedRead{kind: "commit_pulls", repo: "acme/widgets", sha: headCommit}, defaultBranch)
+		if got := standsOf(t, first, "k1", recorded.Result.ID); got != unknown {
+			t.Fatalf("the reads before the owed read landed stand the result %s, want %s", got, unknown)
 		}
+
+		drainResultsComparisonPass(t, rig.served)
+		learned := readOnlyThenWriter(t, fixture, issue.Key)
+		stands := standsAt(t, learned, "k1", recorded.Result.ID,
+			"the reads of a result at the head of a pull request the delivery reconcile learned", model.CommitAtBasis, false)
+		if stands.Basis == nil || stands.Basis.PullRequest == nil || *stands.Basis.PullRequest != 91 {
+			t.Fatalf("the reads stand the result at %+v, want pull request 91", stands.Basis)
+		}
+		// The pass read the commit's pull requests once and stored the head row, its attribution
+		// to the issue and one issue.github_read_landed for each read that landed: two events of
+		// the pass's own beside the attribution.
+		requireDrained(t, fixture, before, drainTally{pullAsks: 1, stored: storedRows{heads: 1, events: 3}})
 	})
 
 	t.Run("after_merge and default_branch results beside a merge the read learns", func(t *testing.T) {
@@ -4455,11 +4566,13 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			t.Fatalf("store the fixture's commit-history facts: %v", err)
 		}
 		// GitHub names one pull request for the head: merged into integration/x, its merge commit
-		// baseMergeCommit, which no event told Dispatch of. A writer's read stores its head row and
-		// the merge commit's yes on integration/x (delivery.UpsertPullRequestHead), and measures the
-		// after_merge check against integration/x and then main. Two compare reads are left:
-		// integration/x carries integrationCommit and main carries mergeCommit. The merge commit is
-		// answered by the merge itself and costs no compare read.
+		// baseMergeCommit, which no event told Dispatch of. The pass that reads the head stores its
+		// row and the merge commit's yes on integration/x (delivery.UpsertPullRequestHead). The
+		// after_merge check is then measured against integration/x and then main, which owes three
+		// compare reads: integration/x and main for integrationCommit, since the read cannot know
+		// before them which branch carries it, and main for mergeCommit. integration/x carries
+		// integrationCommit and main carries mergeCommit. The merge commit is answered by the merge
+		// itself and costs no compare read.
 		github.answersPulls(func(repo, sha string) string {
 			if sha != headCommit {
 				return `[]`
@@ -4476,38 +4589,60 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			}
 			return "diverged"
 		})
+		settleAndQuiesce(t, rig, fixture.documents)
+		before := drainedSoFar(t, fixture)
 
-		readOnly, writer := readOnlyThenWriter(t, fixture, issue.Key, readOnlyDrive{
-			pullAsks:    1,
-			compareAsks: 2,
-			// The head row and its attribution event, and three branch answers: the merge's own
-			// yes and the two compare reads'. A branch answer records no event at the base.
-			stored: storedRows{heads: 1, branches: 3, events: 1},
-		})
-		for _, answered := range []struct {
-			who  string
-			read issueResults
-		}{{"the read-only read", readOnly.read}, {"the writer's read", writer.read}} {
-			if compared := checkOf(t, answered.read, "k4").ComparedWith; len(compared) != 2 ||
-				compared[0].Branch != "integration/x" || compared[1].Branch != "main" {
-				t.Fatalf("%s compared the after_merge check with %+v, want integration/x and then main", answered.who, compared)
-			}
-			stands := standsAt(t, answered.read, "k1", atHead, answered.who+" of the merged head", model.CommitAtBasis, false)
-			if stands.Basis == nil || stands.Basis.PullRequest == nil || *stands.Basis.PullRequest != 50 {
-				t.Fatalf("%s stands the merged head at %+v, want pull request 50", answered.who, stands.Basis)
-			}
-			for _, branched := range []struct{ check, result, what, branch string }{
-				{"k4", atMerge, "the merge commit", "integration/x"},
-				{"k4", onIntegration, "a commit integration/x carries", "integration/x"},
-				{"k5", onTrunk, "a commit main carries", "main"},
-			} {
-				stands := standsAt(t, answered.read, branched.check, branched.result,
-					answered.who+" of "+branched.what, model.CommitAtBasis, false)
-				if stands.Basis == nil || stands.Basis.Branch != branched.branch {
-					t.Fatalf("%s stands %s at %+v, want the branch %s", answered.who, branched.what, stands.Basis, branched.branch)
-				}
+		// No stored row names the issue's merge or the repository's default branch yet: the
+		// head's pull requests and the default branch are owed, the after_merge check holds no
+		// merge to compare with, and the default_branch check no branch.
+		first := readOnlyThenWriter(t, fixture, issue.Key,
+			owedRead{kind: "commit_pulls", repo: "acme/widgets", sha: headCommit}, defaultBranch)
+		for _, answer := range []struct{ check, id string }{{"k1", atHead}, {"k5", onTrunk}} {
+			if got := standsOf(t, first, answer.check, answer.id); got != unknown {
+				t.Fatalf("the reads before the head was learned stand %s's result %s, want %s", answer.check, got, unknown)
 			}
 		}
+		comparedNothing(t, first, "k4", model.ReasonNotMerged, model.PassStandsNo)
+
+		// The pass learns the merge. The branch answers it exposes are owed by the next reads.
+		drainResultsComparisonPass(t, rig.served)
+		merged := readOnlyThenWriter(t, fixture, issue.Key,
+			owedRead{kind: "commit_on_branch", repo: "acme/widgets", ref: "integration/x", sha: integrationCommit},
+			owedRead{kind: "commit_on_branch", repo: "acme/widgets", ref: "main", sha: integrationCommit},
+			owedRead{kind: "commit_on_branch", repo: "acme/widgets", ref: "main", sha: mergeCommit})
+		if got, want := standsOf(t, merged, "k4", atMerge), model.CommitAtBasis+fmt.Sprintf(" branch integration/x holding merge %.7s", baseMergeCommit); got != want {
+			t.Fatalf("the reads once the merge was learned stand the merge commit's result %s, want %s", got, want)
+		}
+		for _, answer := range []struct{ check, id string }{{"k4", onIntegration}, {"k5", onTrunk}} {
+			if got := standsOf(t, merged, answer.check, answer.id); got != unknown {
+				t.Fatalf("the reads before the branch answers landed stand %s's result %s, want %s", answer.check, got, unknown)
+			}
+		}
+
+		drainResultsComparisonPass(t, rig.served)
+		read := readOnlyThenWriter(t, fixture, issue.Key)
+		if compared := checkOf(t, read, "k4").ComparedWith; len(compared) != 2 ||
+			compared[0].Branch != "integration/x" || compared[1].Branch != "main" {
+			t.Fatalf("the reads compared the after_merge check with %+v, want integration/x and then main", compared)
+		}
+		stands := standsAt(t, read, "k1", atHead, "the reads of the merged head", model.CommitAtBasis, false)
+		if stands.Basis == nil || stands.Basis.PullRequest == nil || *stands.Basis.PullRequest != 50 {
+			t.Fatalf("the reads stand the merged head at %+v, want pull request 50", stands.Basis)
+		}
+		for _, branched := range []struct{ check, result, what, branch string }{
+			{"k4", atMerge, "the merge commit", "integration/x"},
+			{"k4", onIntegration, "a commit integration/x carries", "integration/x"},
+			{"k5", onTrunk, "a commit main carries", "main"},
+		} {
+			stands := standsAt(t, read, branched.check, branched.result, "the reads of "+branched.what, model.CommitAtBasis, false)
+			if stands.Basis == nil || stands.Basis.Branch != branched.branch {
+				t.Fatalf("the reads stand %s at %+v, want the branch %s", branched.what, stands.Basis, branched.branch)
+			}
+		}
+		// The two passes read the head's pull requests once and made the three compare reads.
+		// They stored the head row with its attribution event, the merge's own yes and the three
+		// compare answers, and one issue.github_read_landed for each of the five reads that landed.
+		requireDrained(t, fixture, before, drainTally{pullAsks: 1, compareAsks: 3, stored: storedRows{heads: 1, branches: 4, events: 6}})
 	})
 }
 
@@ -4515,12 +4650,14 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 // reads. The App is installed on acme/widgets alone, whose default branch is main and which holds
 // every commit asked about. A commit's pull requests are what the test set last, none until it
 // sets any; each pull request's commit messages are an empty page; and a compare read answers the
-// status the test set last, diverged until it sets one. It counts the two reads a results read
-// makes for its answer: a commit's pull requests, and a compare.
+// status the test set last, diverged until it sets one. It counts every request it is sent, and
+// apart the two reads the delivery reconcile makes for a results read's owes that a test sets
+// answers for: a commit's pull requests, and a compare.
 type readOnlyResultsGitHub struct {
 	mu          sync.Mutex
 	pulls       func(repo, sha string) string
 	compare     func(base, head string) string
+	requests    int
 	pullAsks    int
 	compareAsks int
 }
@@ -4546,24 +4683,38 @@ func (g *readOnlyResultsGitHub) asks() (pulls, compares int) {
 	return g.pullAsks, g.compareAsks
 }
 
-// readOnlyResultsFixture is what readOnlyResultsRig builds. readOnlyThenWriter takes it whole, so
-// neither of its two fake clocks can stand in for the other.
+// sent is how many requests of any kind GitHub has been sent.
+func (g *readOnlyResultsGitHub) sent() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.requests
+}
+
+// readOnlyResultsToken is the read-only token every read-only read of a readOnlyResultsFixture
+// presents, which the fixture's stub broker binds to the fixture's caller's key
+// (readOnlyResultsRig).
+const readOnlyResultsToken = "a-token-that-only-reads"
+
+// readOnlyResultsFixture is what readOnlyResultsRig builds. readOnlyThenWriter takes it whole.
 type readOnlyResultsFixture struct {
 	// rig is the package's test server with the stub broker beside it.
 	rig *brokerTokenRig
 	// github is the GitHub the server reads.
 	github *readOnlyResultsGitHub
-	// stamps is the fake clock the server's results reads take each moment from
-	// (standingResultsClock), which stands still until the test moves it.
-	stamps *clocktest.Fake
+	// caller is the read-only caller of every read-only read of the test: one key, the one the
+	// stub broker binds readOnlyResultsToken to. The server's verifier remembers the key a token
+	// is bound to, so every proof under the token is signed by this key, as a real caller's are.
+	caller *brokerCaller
 	// documents is the fake clock the server's document service runs on, which settleAndQuiesce
 	// moves to each settlement.
 	documents *clocktest.Fake
 }
 
 // readOnlyResultsRig is the package's test server with the stub broker beside it, whose GitHub is
-// a readOnlyResultsGitHub, with its results reads and its document service each on a fake clock of
-// its own (readOnlyResultsFixture).
+// a readOnlyResultsGitHub, with its results reads on a clock that stands still
+// (standingResultsClock), so every read of a test is made at one moment, and its document service
+// on a fake clock of its own (readOnlyResultsFixture). Its stub broker answers
+// readOnlyResultsToken as a read-only token bound to the fixture's one caller.
 func readOnlyResultsRig(t *testing.T) readOnlyResultsFixture {
 	t.Helper()
 	pemText := fixtureAppPEM(t)
@@ -4613,14 +4764,21 @@ func readOnlyResultsRig(t *testing.T) readOnlyResultsFixture {
 		}
 		fmt.Fprintf(w, `{"status":%q}`, answer)
 	})
-	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP, Record: func(*http.Request) {
+		github.mu.Lock()
+		github.requests++
+		github.mu.Unlock()
+	}})
 	documents := clocktest.New(time.Now())
 	rig := newBrokerTokenRigOn(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream,
 		documentClock: documents,
 	})
-	return readOnlyResultsFixture{rig: rig, github: github, stamps: standingResultsClock(rig.served), documents: documents}
+	standingResultsClock(rig.served)
+	caller := newBrokerCaller(t)
+	rig.broker.Says(readOnlyResultsToken, readOnlyToken(caller.jkt))
+	return readOnlyResultsFixture{rig: rig, github: github, caller: caller, documents: documents}
 }
 
 // storedRows counts what a read of an issue's results can store: pull request head rows, branch
@@ -4641,133 +4799,96 @@ func countStoredRows(t *testing.T, database *store.Store) storedRows {
 	return rows
 }
 
-// readOnlyDrive is what one read of an issue costs GitHub and what a writer's read stores, where
-// nothing holds the read off: the reads of a commit's pull requests, the compare reads, and the
-// rows.
-type readOnlyDrive struct {
+// readOnlyThenWriter reads issueKey's results three times on one state, at one moment of the
+// results clock: as the fixture's read-only caller presenting readOnlyResultsToken, as that caller
+// again, and as a writer (alice), once every document has settled, the fixture's documents clock
+// moved to each settlement, and the server's own background writes have ended (settleAndQuiesce),
+// so nothing else writes meanwhile. Each read must send GitHub no request, store no answer
+// (countStoredRows), and leave comparison_reads_owed holding exactly owes, each owed by the issue
+// alone: the second read-only read and the writer's owe into the rows the first read-only read
+// owed. Each answer must be the first read-only read's, whole. It answers the writer's read.
+func readOnlyThenWriter(t *testing.T, fixture readOnlyResultsFixture, issueKey string, owes ...owedRead) issueResults {
+	t.Helper()
+	rig, github, caller := fixture.rig, fixture.github, fixture.caller
+	path := "/api/v1/issues/" + issueKey + "/results"
+	settleAndQuiesce(t, rig, fixture.documents)
+	before := countStoredRows(t, rig.database)
+	var first string
+	var writer issueResults
+	for _, step := range []struct {
+		what  string
+		serve func() *httptest.ResponseRecorder
+	}{
+		{"the first read-only read", func() *httptest.ResponseRecorder {
+			return rig.serve(caller.presenting(t, http.MethodGet, path, readOnlyResultsToken, nil))
+		}},
+		{"the second read-only read", func() *httptest.ResponseRecorder {
+			return rig.serve(caller.presenting(t, http.MethodGet, path, readOnlyResultsToken, nil))
+		}},
+		{"the writer's read", func() *httptest.ResponseRecorder {
+			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice")
+		}},
+	} {
+		sent := github.sent()
+		response := step.serve()
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", step.what, response.Code, response.Body.String())
+		}
+		if more := github.sent() - sent; more != 0 {
+			t.Fatalf("%s sent GitHub %d requests, want none", step.what, more)
+		}
+		if after := countStoredRows(t, rig.database); after != before {
+			t.Fatalf("%s moved the stored rows from %+v to %+v, want no answer stored", step.what, before, after)
+		}
+		requireOwedSet(t, step.what, rig.database, issueKey, owes...)
+		read := decodeBody[issueResults](t, response)
+		encoded, err := json.Marshal(read)
+		if err != nil {
+			t.Fatalf("encode %s: %v", step.what, err)
+		}
+		switch answer := string(encoded); {
+		case first == "":
+			first = answer
+		case answer != first:
+			t.Fatalf("%s answered\n%s\nwant the first read-only read's answer on the same state\n%s", step.what, answer, first)
+		}
+		writer = read
+	}
+	return writer
+}
+
+// drainTally is what the fixture's GitHub had been asked for a commit's pull requests and for
+// compares, and what the store held, at one moment (drainedSoFar).
+type drainTally struct {
 	pullAsks, compareAsks int
 	stored                storedRows
 }
 
-// timedResultsRead is one read of an issue's results: the body as sent, decoded, and the moment of
-// the results clock the read was made at.
-type timedResultsRead struct {
-	body string
-	read issueResults
-	at   time.Time
+func drainedSoFar(t *testing.T, fixture readOnlyResultsFixture) drainTally {
+	t.Helper()
+	pulls, compares := fixture.github.asks()
+	return drainTally{pullAsks: pulls, compareAsks: compares, stored: countStoredRows(t, fixture.rig.database)}
 }
 
-// readResultsTimed is the read serve makes, which the test made at the results clock's moment at.
-func readResultsTimed(t *testing.T, what string, at time.Time, serve func() *httptest.ResponseRecorder) timedResultsRead {
+// requireDrained fails t unless, since the moment since was taken, the fixture's GitHub was asked
+// and the store moved by want: what the delivery reconcile's passes read and stored, since no
+// results read sends GitHub a request or stores an answer (readOnlyThenWriter).
+func requireDrained(t *testing.T, fixture readOnlyResultsFixture, since, want drainTally) {
 	t.Helper()
-	response := serve()
-	if response.Code != http.StatusOK {
-		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
+	now := drainedSoFar(t, fixture)
+	moved := drainTally{
+		pullAsks: now.pullAsks - since.pullAsks, compareAsks: now.compareAsks - since.compareAsks,
+		stored: storedRows{
+			heads: now.stored.heads - since.stored.heads, branches: now.stored.branches - since.stored.branches,
+			events: now.stored.events - since.stored.events,
+		},
 	}
-	return timedResultsRead{body: response.Body.String(), read: decodeBody[issueResults](t, response), at: at}
-}
-
-// readOnlyThenWriter reads issueKey's results three times on one state: with a read-only token,
-// with it again, and as a writer (alice), once every document has settled, the fixture's documents
-// clock moved to each settlement, and the server's own background writes have ended
-// (settleAndQuiesce), so nothing else writes meanwhile. Each read-only read must make the GitHub
-// reads drive names and store nothing: the first keeps nothing after its request, so the second
-// asks GitHub all over again. The writer's read must still make the GitHub reads drive names and
-// store the rows it names, as at the base. Each read reads the state the first read-only read
-// read, since the read-only reads stored nothing, so each answer must be the first read-only
-// answer, but for the moment each read learned a pull request's head, which is each read's own:
-// the fixture's stamps, the server's results clock, moves a second before each read
-// (answerButReadTimes). It answers the first read-only read and the writer's.
-func readOnlyThenWriter(t *testing.T, fixture readOnlyResultsFixture, issueKey string, drive readOnlyDrive) (readOnly, writer timedResultsRead) {
-	t.Helper()
-	rig, github, stamps := fixture.rig, fixture.github, fixture.stamps
-	caller := newBrokerCaller(t)
-	const token = "a-token-that-only-reads"
-	rig.broker.Says(token, readOnlyToken(caller.jkt))
-	path := "/api/v1/issues/" + issueKey + "/results"
-	settleAndQuiesce(t, rig, fixture.documents)
-	before := countStoredRows(t, rig.database)
-	drives := []struct {
-		what  string
-		serve func() *httptest.ResponseRecorder
-		drive readOnlyDrive
-	}{
-		{"the first read-only read", func() *httptest.ResponseRecorder {
-			return rig.serve(caller.presenting(t, http.MethodGet, path, token, nil))
-		}, readOnlyDrive{pullAsks: drive.pullAsks, compareAsks: drive.compareAsks}},
-		{"the second read-only read", func() *httptest.ResponseRecorder {
-			return rig.serve(caller.presenting(t, http.MethodGet, path, token, nil))
-		}, readOnlyDrive{pullAsks: drive.pullAsks, compareAsks: drive.compareAsks}},
-		{"the writer's read", func() *httptest.ResponseRecorder {
-			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice")
-		}, drive},
+	if moved != want {
+		t.Errorf("the delivery reconcile asked GitHub for a commit's pull requests %d times and made %d compare reads, "+
+			"and stored %d more pull request heads, %d more branch answers and %d more events; want %d, %d, %d, %d and %d",
+			moved.pullAsks, moved.compareAsks, moved.stored.heads, moved.stored.branches, moved.stored.events,
+			want.pullAsks, want.compareAsks, want.stored.heads, want.stored.branches, want.stored.events)
 	}
-	reads := make([]timedResultsRead, 0, len(drives))
-	for _, step := range drives {
-		pulls, compares := github.asks()
-		stamps.Advance(time.Second)
-		reads = append(reads, readResultsTimed(t, step.what, stamps.Now(), step.serve))
-		pullsAfter, comparesAfter := github.asks()
-		if pullsAfter-pulls != step.drive.pullAsks || comparesAfter-compares != step.drive.compareAsks {
-			t.Fatalf("%s asked GitHub for a commit's pull requests %d times and made %d compare reads, want %d and %d",
-				step.what, pullsAfter-pulls, comparesAfter-compares, step.drive.pullAsks, step.drive.compareAsks)
-		}
-		after := countStoredRows(t, rig.database)
-		stored := storedRows{heads: after.heads - before.heads, branches: after.branches - before.branches, events: after.events - before.events}
-		if stored != step.drive.stored {
-			t.Fatalf("%s left %d more pull request heads, %d more branch answers and %d more events, want %d, %d and %d",
-				step.what, stored.heads, stored.branches, stored.events,
-				step.drive.stored.heads, step.drive.stored.branches, step.drive.stored.events)
-		}
-	}
-	first := answerButReadTimes(t, "the first read-only read", reads[0])
-	if second := answerButReadTimes(t, "the second read-only read", reads[1]); second != first {
-		t.Fatalf("the second read-only read answered\n%s\nwant the first's answer on the same state\n%s", second, first)
-	}
-	if writer := answerButReadTimes(t, "the writer's read", reads[2]); writer != first {
-		t.Fatalf("the read-only read answered\n%s\nwant the writer's answer on the same state\n%s", first, writer)
-	}
-	return reads[0], reads[2]
-}
-
-// answerButReadTimes is a read's answer as JSON with each moment a pull request head was read at
-// cleared, once that moment is shown to be the read's own: the moment of the results clock the read
-// was made at, which is a whole second and so kept whole by the database. Every other member is as
-// the read answered it.
-func answerButReadTimes(t *testing.T, who string, answered timedResultsRead) string {
-	t.Helper()
-	var read issueResults
-	if err := json.Unmarshal([]byte(answered.body), &read); err != nil {
-		t.Fatalf("decode %s: %v", who, err)
-	}
-	clearReadTime := func(basis *model.CheckBasis) {
-		if basis == nil || basis.LearnedAt == nil || basis.LearnedAt.Kind != model.BasisLearnedReadAt {
-			return
-		}
-		if at := basis.LearnedAt.At; !at.Equal(answered.at) {
-			t.Fatalf("%s learned the head %s at %s, want the read's own moment, %s", who, basis.Commit, at, answered.at)
-		}
-		basis.LearnedAt.At = time.Time{}
-	}
-	for index := range read.Checks {
-		check := &read.Checks[index]
-		for basis := range check.ComparedWith {
-			clearReadTime(&check.ComparedWith[basis])
-		}
-		for subject := range check.PassStands.Subjects {
-			clearReadTime(&check.PassStands.Subjects[subject].Basis)
-		}
-		for result := range check.Results {
-			if stands := check.Results[result].CommitStands; stands != nil {
-				clearReadTime(stands.Basis)
-			}
-		}
-	}
-	encoded, err := json.Marshal(read)
-	if err != nil {
-		t.Fatalf("encode %s: %v", who, err)
-	}
-	return string(encoded)
 }
 
 // resultRowsOn is how many check_results rows the check's issue key holds.
@@ -5089,7 +5210,9 @@ func TestALinkedResultsAnswerNamesItsRepository(t *testing.T) {
 		own := recordStored(t, handler, issue, "k1", ownCommit)
 		afterMerge := recordStored(t, handler, issue, "k2", offBranch)
 
-		read := readResults(t, handler, issue)
+		// The reads before the delivery reconcile read what they owe are unknown: no stored row
+		// names either repository's default branch or answers the commits' pull requests.
+		read := readResultsAfterDrain(t, handler, issue)
 		for _, answer := range []struct {
 			check, id, what, stands, repo string
 		}{
@@ -5118,7 +5241,9 @@ func TestALinkedResultsAnswerNamesItsRepository(t *testing.T) {
 
 		atOld := recordStored(t, handler, issue, "k1", oldCommit)
 
-		stands := standsAt(t, readResults(t, handler, issue), "k1", atOld.ID,
+		// acme/tools' refusal is learned by the delivery reconcile's read of its default branch,
+		// which the first read owes; until then the stored rows hold no answer, read_failed.
+		stands := standsAt(t, readResultsAfterDrain(t, handler, issue), "k1", atOld.ID,
 			"a before_merge result at a commit of a linked repository the App cannot read", model.CommitUnknown, false)
 		if stands.Reason != model.ReasonRepositoryUnreadable || stands.Repo != "acme/tools" {
 			t.Fatalf("that result stands %+v, want unknown for the reason %q naming acme/tools", stands, model.ReasonRepositoryUnreadable)

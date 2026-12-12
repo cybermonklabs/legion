@@ -110,7 +110,7 @@ func requireBusSettings(t *testing.T, js natsgo.JetStreamContext, want busSettin
 // GET /repos/{owner}/{repo}/pulls/{number}/commits?per_page=1 (delivery/github_prs.go), which it
 // makes exactly once however the handling then ends. The pull request's own fetch,
 // GET /repos/{owner}/{repo}/pulls/{number}, counts nothing, since a read that handles no message
-// makes it too: the reconcile's refresh of a head row (delivery.Attributor.RefreshPullRequestHead)
+// makes it too: the reconcile's refresh of a head row (delivery.Attributor.refreshPullRequestHead)
 // reads it for every merged row stored under an older delivery.AttributionRuleVersion
 // (ListStalePullRequestHeads), so a build whose rule is above the other build's reads again each
 // merged row the other build wrote. That is a backfill of the row under the newer rule, not a

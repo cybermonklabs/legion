@@ -31,7 +31,7 @@ func windowTestPullAt(number int, base, head string) map[string]any {
 }
 
 // windowRESTPullAt is GitHub's answer to the REST read of acme/widgets#number that a repair of
-// its head row makes (Attributor.RefreshPullRequestHead): linkTestPull's open pull request,
+// its head row makes (Attributor.refreshPullRequestHead): linkTestPull's open pull request,
 // titled title, at the head and base GitHub holds now.
 func windowRESTPullAt(number int, title, base, head string) map[string]any {
 	pull := linkTestPull(number, title)
@@ -83,7 +83,7 @@ func seedRankedWindowPair(t *testing.T, ctx context.Context, pool *store.Pool, h
 // (ListStalePullRequestHeads passes over it) and the facts agree with GitHub already.
 //
 // The pass repairs the row from a read of the pull request through the App, as the delivery
-// reconcile writes one (Attributor.RefreshPullRequestHead), so the window judges #40 at the head
+// reconcile writes one (Attributor.refreshPullRequestHead), so the window judges #40 at the head
 // GitHub holds, at the rank that read gives it, and holds #41 again. It reads over REST the head
 // it found stale and no other: #41, whose row agrees with the read, costs no read of GitHub.
 func TestAPushNoEventReachedRepairsTheHeadRow(t *testing.T) {
@@ -451,7 +451,7 @@ func seedStackedLayers(t *testing.T) (*WindowReconcile, *windowTestGitHub, map[s
 // what GitHub said.
 //
 // The pass repairs the row from a read of the pull request through the App
-// (Attributor.RefreshPullRequestHead), which stores GitHub's state and its own attribution. It
+// (Attributor.refreshPullRequestHead), which stores GitHub's state and its own attribution. It
 // makes that read once, and only where its own read found the pull request no longer open over an
 // open row: a read of #50 that an issue link already owes makes it instead (readLinkedHeads), and
 // a read a close event fenced off makes none, since the event wrote the row. A second pass reads
