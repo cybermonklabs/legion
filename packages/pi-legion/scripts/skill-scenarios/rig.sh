@@ -1259,14 +1259,17 @@ owner_only() {
 }
 
 # Writes the variables every agent gets to $R/pane.env: a HOME copied from the label's, the
-# label's profile, its command directory first on PATH, its own TMPDIR, and nothing else
-# from the caller's environment. An unconfined owner uses host paths for both.
+# label's profile, its command directory first on PATH, its own TMPDIR, its working directory, and
+# nothing else from the caller's environment. With no arguments these are the paths inside the
+# confined view, which puts its commands in /opt/legion/bin, binds $R/tmp at /tmp and binds $R/cwd
+# in place. An unconfined session passes its host paths: BIN, TMP and, where its turns run in
+# another directory than $R/cwd, CWD.
 base_env() {
   mkdir -p "$R/tmp"
   cp -a "$P/home" "$R/home"
   {
     echo "HOME=$R/home"
-    echo "PWD=$R/cwd"
+    echo "PWD=${3:-$R/cwd}"
     echo "USER=$USER"
     echo "TERM=xterm-256color"
     echo "TMPDIR=${2:-/tmp}"

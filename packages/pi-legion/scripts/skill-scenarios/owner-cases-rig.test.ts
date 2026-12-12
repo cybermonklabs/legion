@@ -1057,6 +1057,8 @@ describe("owner_cases_session", () => {
         guidance: arm === "h" || arm === "d" ? guidance : undefined,
       });
       const vars = pane(path.join(R, "pane-at-launch"));
+      // Oh My Pi runs unconfined in the case's checkout, so the pane names the run's own TMPDIR
+      // and the checkout, not the confined view's /tmp and $R/cwd.
       expect({
         DISPATCH_URL: vars.DISPATCH_URL,
         DISPATCH_TOKEN: vars.DISPATCH_TOKEN,
@@ -1064,6 +1066,8 @@ describe("owner_cases_session", () => {
         LEGION_ISSUE: vars.LEGION_ISSUE,
         SKILL_SCENARIO_RUN: vars.SKILL_SCENARIO_RUN,
         PATH: vars.PATH?.split(":")[0],
+        TMPDIR: vars.TMPDIR,
+        PWD: vars.PWD,
       }).toEqual({
         DISPATCH_URL: "http://127.0.0.1:9",
         DISPATCH_TOKEN: "local",
@@ -1071,6 +1075,8 @@ describe("owner_cases_session", () => {
         LEGION_ISSUE: "INFRA-5535",
         SKILL_SCENARIO_RUN: path.join(replay, "run"),
         PATH: path.join(replay, "bin"),
+        TMPDIR: path.join(R, "tmp"),
+        PWD: path.join(replay, "checkout"),
       });
       expect(read("system-prompt.md")).toBe("the composed prompt\n");
       expect(read("task.txt")).toBe(TASK);
@@ -1301,6 +1307,53 @@ describe("owner_cases_session", () => {
     expect(readFileSync(path.join(checkout, reference), "utf8")).toBe("# Plan\n");
     expect(git(checkout, "rev-parse", "HEAD").trim()).toBe(commit);
   });
+});
+
+// Catches: an owner's session that writes its daemon, model and Oh My Pi logs into its run's
+// writable tree, which store_scored_run prunes of those logs and scored-job.sh's rig_error_tails
+// does not read, so a failed run keeps none of them; or a sub-owner's whose logs leave its own
+// directory, where owner-cases-run.ts reads its daemon.log.
+test("an owner's session keeps its service logs where cmd_run put them, and a sub-owner's in its own directory", () => {
+  const work = realpathSync(fresh("work"));
+  const R = path.join(work, "runs/0123456789abcdef");
+  const sub = path.join(R, "sub-owners/INFRA-6680/build");
+  mkdirSync(sub, { recursive: true });
+  mkdirSync(path.join(work, "maps/runs"), { recursive: true });
+  symlinkSync("../../runs/0123456789abcdef", path.join(work, "maps/runs/owner-cases-run"));
+  writeFileSync(
+    path.join(sub, "sub-owner.json"),
+    JSON.stringify({ issue: "INFRA-6680", task: "build" })
+  );
+  const task = path.join(fresh("replay"), "task.txt");
+  writeFileSync(task, TASK);
+  const script = [
+    "set -euo pipefail",
+    defs("fail", "run_logs_dir", "cmd_owner_cases_session"),
+    "load_label() { :; }",
+    "on_exit() { :; }",
+    'owner_cases_session() { printf "%s %s\\n" "$R" "$evidence"; }',
+    "work=$1 maps=$1/maps",
+    "cmd_owner_cases_session owner-cases-run label infra6680-h-claude",
+  ].join("\n");
+  const replay = {
+    SKILL_SCENARIOS_REPLAY_DISPATCH_URL: "http://127.0.0.1:9",
+    SKILL_SCENARIOS_REPLAY_BIN: "/replay/bin",
+    SKILL_SCENARIOS_REPLAY_RUN: "/replay/run",
+    SKILL_SCENARIOS_REPLAY_CHECKOUT: "/replay/checkout",
+    SKILL_SCENARIOS_REPLAY_SESSION_ID: REPLAY_SESSION,
+    SKILL_SCENARIOS_REPLAY_TASK_FILE: task,
+  };
+  expect(bash(script, [work], replay)).toEqual({
+    code: 0,
+    stdout: `${R} ${path.join(work, "run-logs/0123456789abcdef")}\n`,
+    stderr: "",
+  });
+  expect(
+    bash(script, [work], {
+      ...replay,
+      SKILL_SCENARIOS_REPLAY_SUB_OWNER: path.join(sub, "sub-owner.json"),
+    })
+  ).toEqual({ code: 0, stdout: `${sub} ${sub}\n`, stderr: "" });
 });
 
 // Catches: a stand-in that refuses a sub-owner's claim, or serves it under an agent of its own
