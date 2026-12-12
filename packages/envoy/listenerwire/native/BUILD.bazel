@@ -21,6 +21,7 @@ go_library(
         "records_generated.go",
         "rolereceiptrequest.go",
         "roles_generated.go",
+        "scopepermits.go",
         "sizes.go",
         "subjects.go",
         "subjects_generated.go",
@@ -46,6 +47,7 @@ go_test(
         "receipts_vectors_test.go",
         "role_lease_read_vectors_test.go",
         "role_receipt_request_vectors_test.go",
+        "scope_permits_vectors_test.go",
         "sizes_test.go",
         "subjects_vectors_test.go",
         "token_answer_vectors_test.go",
@@ -63,12 +65,14 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/receipts.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-lease-read.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-receipt-request.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/scope-permits.json",  # keep
         "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
         "//packages/contracts:fixtures/envoy-native/token-answer.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
     ],
     deps = [
         ":native",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire",
