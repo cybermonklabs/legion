@@ -206,7 +206,11 @@ type contextState struct {
 	// serviceAt is the latest catch-up service time an answer named.
 	serviceAt time.Time
 
-	reading     bool
+	reading bool
+	// gapDue, gapReported and gapQueued are the pending attempt's retention gap: due before its
+	// first copy above accounted_seq, reported to the host, or placed among its frames from its
+	// answer. Each attempt starts them again (sendRead), so an attempt after a lost frame or answer
+	// reports the gap the service carries again.
 	gapDue      bool
 	gapReported bool
 	gapQueued   bool

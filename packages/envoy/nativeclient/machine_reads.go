@@ -106,6 +106,12 @@ func (m *Machine) startRead(c *contextState) {
 // being written, so its cursor is the position every handled frame reached; and, for a scope
 // change's new context, until the old context's last position write is durable, so the merged view
 // reads the old mailbox only above every copy the old context handled.
+//
+// The retention gap is the attempt's to report, not the read's. The catch-up service carries the
+// gap in every read it answers while the gap is due, before that read's first copy above
+// accounted_seq, so a new attempt after a lost frame or a lost answer, whose first such copy the
+// host has not been shown with the gap before it, reports the gap again; one attempt reports it
+// once, whether its frames or its answer bring it first.
 func (m *Machine) sendRead(c *contextState, now time.Time) {
 	if !c.reading || c.attempt != nil || c.readHold || !c.subscribed || !c.registered || !c.ready() || c.tail != nil || c.predecessor != nil {
 		return
@@ -124,9 +130,8 @@ func (m *Machine) sendRead(c *contextState, now time.Time) {
 		req.ReadSeq = &head
 	}
 	c.attempt = &attempt{id: req.RequestID, head: head}
-	if !c.gapReported && !c.gapQueued {
-		c.gapDue = m.retentionDue(c)
-	}
+	c.gapReported, c.gapQueued = false, false
+	c.gapDue = m.retentionDue(c)
 	m.emit(SendCatchup{Context: c.id, Request: req})
 	m.arm(c, TimerCatchup, now.Add(m.periods.CatchupAnswer))
 }
@@ -173,6 +178,8 @@ func (m *Machine) catchupAnswer(c *contextState, now time.Time, ans listenerwire
 		return
 	}
 	a.result = r
+	// The answer's gap goes to the host unless this attempt already reported it before a copy
+	// whose frame came first (sendRead).
 	if g := r.Gap; g != nil && g.Kind == native.GapKindRetention && !c.gapReported && !c.gapQueued {
 		m.queueRetentionGap(c, g.FirstSeq)
 	}

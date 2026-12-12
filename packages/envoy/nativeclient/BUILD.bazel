@@ -51,6 +51,7 @@ go_test(
         "parallel_rule_test.go",
         "session_cases_live_test.go",
         "session_live_test.go",
+        "session_merged_live_test.go",
         "session_protocol_live_test.go",
         "session_records_live_test.go",
         "session_restore_live_test.go",

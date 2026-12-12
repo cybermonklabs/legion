@@ -290,14 +290,18 @@ func (p publication) digest(t *testing.T) string {
 
 // copyIn stores a copy of p in context ctx's mailbox as fan-out stores one
 // (native.BuildFanoutCopyHeader, less its mailbox fence, as catchuptest.Writer.SessionCopy stores a
-// copy), under ENVOY_MAILBOXES' identity now and with the retry nonce nonce, "" for none: fan-out
-// stores a copy the stream still holds again under a nonce, which gives it a duplicate id of its
-// own. It returns the sequence the stream stored it at.
+// copy), with the origin project p's subject names, under ENVOY_MAILBOXES' identity now and with
+// the retry nonce nonce, "" for none: fan-out stores a copy the stream still holds again under a
+// nonce, which gives it a duplicate id of its own. It returns the sequence the stream stored it at.
 func (r *liveRig) copyIn(ctx string, p publication, nonce string) uint64 {
 	r.t.Helper()
 	mailbox, err := native.SessionMailboxSubject(liveSession, ctx)
 	if err != nil {
 		r.t.Fatal(err)
+	}
+	project, _, ok := contracts.SubjectProject(p.subject)
+	if !ok || project == contracts.NoProject {
+		r.t.Fatalf("publication %d's subject %q names no project", p.n, p.subject)
 	}
 	header, err := native.BuildFanoutCopyHeader(native.FanoutCopy{
 		SourceSubject:   p.subject,
@@ -305,7 +309,7 @@ func (r *liveRig) copyIn(ctx string, p publication, nonce string) uint64 {
 		SourceSeq:       p.sourceSeq,
 		Sender:          p.sender,
 		PublicationID:   p.id,
-		OriginProject:   "INFRA",
+		OriginProject:   project,
 		MailboxSubject:  mailbox,
 		MailboxStreamID: r.writer.MailboxIdentity(),
 		SessionContexts: []string{ctx},
