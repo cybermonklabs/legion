@@ -102,8 +102,9 @@ type CatchupCluster struct {
 	// Storage is the catch-up service's storage user, which reads and writes the stores: it
 	// publishes the live subjects, the queue subjects of topology.CatchupRequestsStream with the
 	// acknowledgements of its durable, the context and dead-letter records, the dead-letter notice
-	// on a sender's direct subject, and JetStream's API and KV subjects, and subscribes only to
-	// JetStream's answers.
+	// on a sender's direct subject, and JetStream's API and KV subjects, and subscribes to
+	// JetStream's answers and under notifications.: a stored read's event-driven wait subscribes the
+	// one subject it reads, never a wildcard, so a publish there tells it to read the store again.
 	Storage CatchupUser
 	// Operator may publish and subscribe to anything: the one store-account user that may
 	// subscribe to catchupImportReplies or >.
@@ -272,7 +273,7 @@ func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig
 				"$JS.API.>",
 				"$KV.>",
 			},
-			[]string{jetStreamInboxes}),
+			[]string{jetStreamInboxes, "notifications.>"}),
 		fmt.Sprintf("{ nkey: %q }", c.Operator.Public),
 		userEntry(c.Writer.Public,
 			[]string{"notifications.>", topology.CatchupRequestsSubjects, "$KV.>", "$JS.API.>"},

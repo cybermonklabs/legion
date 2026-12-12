@@ -30,6 +30,15 @@ type hooks struct {
 	// answered is called after a run's answer is published and before the request is
 	// acknowledged.
 	answered func(ctx context.Context, request listenerwire.CatchupQueuedRequest)
+	// readWaits is called when a stored read or a daemon read that found nothing to answer is
+	// about to subscribe the subject it reads for its wait, with that subject. A publish there
+	// before the subscription takes is heard by no notification, so a test publishes here to see
+	// the read find it all the same.
+	readWaits func(ctx context.Context, subject string)
+	// readSubscribed is called when such a read holds its subscription and has read the store
+	// again, still finding nothing, with the subject it reads: from here only a notification
+	// wakes it before its wait ends.
+	readSubscribed func(ctx context.Context, subject string)
 	// retentionTTL takes the place of a session copy's TTL in the retention rule, so a test
 	// shortens the 72 hours to what the copies it writes carry; zero keeps native.FanoutCopyTTL.
 	retentionTTL time.Duration
@@ -62,5 +71,17 @@ func (h hooks) answerDue(ctx context.Context, request listenerwire.CatchupQueued
 func (h hooks) answerPublished(ctx context.Context, request listenerwire.CatchupQueuedRequest) {
 	if h.answered != nil {
 		h.answered(ctx, request)
+	}
+}
+
+func (h hooks) readWaiting(ctx context.Context, subject string) {
+	if h.readWaits != nil {
+		h.readWaits(ctx, subject)
+	}
+}
+
+func (h hooks) readNotifiedOnly(ctx context.Context, subject string) {
+	if h.readSubscribed != nil {
+		h.readSubscribed(ctx, subject)
 	}
 }

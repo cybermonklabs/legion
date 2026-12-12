@@ -19,9 +19,12 @@ go_library(
         "receipt.go",
         "records.go",
         "records_generated.go",
+        "scopepermits.go",
         "sizes.go",
         "subjects.go",
         "subjects_generated.go",
+        "token_generated.go",
+        "tokenanswer.go",
         "transfer.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire/native",
@@ -41,8 +44,10 @@ go_test(
         "position_vectors_test.go",
         "presence_vectors_test.go",
         "receipts_vectors_test.go",
+        "scope_permits_vectors_test.go",
         "sizes_test.go",
         "subjects_vectors_test.go",
+        "token_answer_vectors_test.go",
         "transfer_roundtrip_test.go",
         "transfer_vectors_test.go",
     ],
@@ -56,11 +61,14 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/position.json",  # keep
         "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
         "//packages/contracts:fixtures/envoy-native/receipts.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/scope-permits.json",  # keep
         "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/token-answer.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
     ],
     deps = [
         ":native",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire",
@@ -79,6 +87,7 @@ filegroup(
         "frames_generated.go",
         "records_generated.go",
         "subjects_generated.go",
+        "token_generated.go",
     ],
     visibility = ["//packages/contracts:__pkg__"],
 )
