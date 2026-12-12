@@ -187,8 +187,9 @@ func (c BootCaller) named() bool { return c.BootToken != "" }
 // the same reading that sets a prompt_result's `code`), and nothing for every other refusal and
 // every clean turn. A Claude Code producer sends none. The daemon reads it off an Unprompted
 // report alone, before the status: such a refusal fails nothing, whatever the status, and is
-// named in the claim's run of provider-error turns (supervise's unpromptedTurnEnded,
-// classifyProviderError), since the plugin has moved the session to the next model of its chain.
+// named in the claim's run of provider-error turns unless the clean report of a later turn reached
+// the daemon first (supervise's unpromptedTurnEnded, cleanTurnAfter, classifyProviderError), since
+// the plugin has moved the session to the next model of its chain.
 // It takes any other word as no code, with a warning that names it (api's turnOutcome).
 //
 // The caller is exactly one of AgentCaller and BootCaller, embedded so that each is a shape of

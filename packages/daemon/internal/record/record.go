@@ -2061,7 +2061,8 @@ type PullRequest struct {
 	HeadSHA   string
 	// HeadUpdatedAt is the latest updated_at among the lifecycle observations applied (opened,
 	// reopened, synchronize or closed; one with no clock never lowers it): an older one is a late
-	// redelivery and changes nothing (classify.LateLifecycle).
+	// redelivery and changes nothing (classify.LateLifecycle). A close stores its updated_at here,
+	// not its closed_at.
 	HeadUpdatedAt time.Time
 	// CheckedHead is the head whose CI settlement Failing, Cancelled, CheckRuns, Generation,
 	// Snapshot and Statuses record, empty while none is recorded: the current head, or an earlier
@@ -3483,7 +3484,7 @@ type OutboxRow struct {
 	// Issue is the issue the effect belongs to. A project-level row carries the bare project key
 	// instead — the deployment's gated-steps publish, which belongs to no issue, and a project
 	// pause's stop of a claim of another project's issue (SuperviseRequest.Issue) — and the same
-	// split_part(issue, '-', 1) that scopes an issue's row to its own daemon answers that key
+	// generated project column that scopes an issue's row to its own daemon answers that key
 	// itself, since a project key holds no hyphen.
 	Issue      string
 	Payload    json.RawMessage
@@ -4157,13 +4158,13 @@ type Store interface {
 	// an issue that the project holds no claims row of.
 	// It is what the admission pass reads for the slots reading of the tick notice, and what the
 	// daemon's state source reads for its projection, so the two read a holder's roles through
-	// one statement. The slots are the ones the caller's transaction holds. project is the claim
-	// project token (claim.ProjectToken), as ProjectClaims takes it.
-	HolderClaims(ctx context.Context, tx pgx.Tx, project string) ([]HolderClaim, error)
+	// one statement. The slots are the ones the caller's transaction holds. projectToken is the
+	// claim project token; projectKey is the Dispatch project key used by the outbox.
+	HolderClaims(ctx context.Context, tx pgx.Tx, projectToken, projectKey string) ([]HolderClaim, error)
 	// HolderClaimsOfIssue is HolderClaims for one issue: its claims and its start-only claims where
 	// it holds a slot, and nothing where it holds none. One issue's record reads it (the record
 	// route), so it reads no claim of another slot holder.
-	HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, project, issue string) ([]HolderClaim, error)
+	HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, projectToken, projectKey, issue string) ([]HolderClaim, error)
 	// AddParkedDecision keeps a relayed decision under the issue it was decided on, for the next
 	// start or catch-up of the tree that issue stands in. A ref that issue already keeps keeps its
 	// newest decision: a later one, by At, replaces it, KEPT again, so a changes request the

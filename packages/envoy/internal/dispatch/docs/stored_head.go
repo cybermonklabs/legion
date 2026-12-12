@@ -31,16 +31,24 @@ import (
 // (ErrQuoteNotFound), rather than writing into a paragraph that is gone.
 //
 // What the wait holds, and why it cannot deadlock: the calling transaction's own connection
-// (tx, through which it reads the members, so it takes no second connection of the pool), and no
-// lock of this document - not its owner row, not its writer slot, not its advisory lock. The query
-// goes through the process's NOTIFY sender, its own connection, and is delivered at once, not at
-// tx's commit. What a member's flush waits on is its room's appends, which take this document's
-// advisory lock and a key-share lock on its artifact row, neither of which the caller holds. A
-// caller holding the advisory lock is a mistake in the lock order the flush depends on; the query
-// reads that from the database and skips the flush rather than wait out every member
-// (roomQueries.ask).
-func (s *Service) flushOtherRooms(ctx context.Context, tx store.Queryer, artifactID string) error {
-	_, _, err := s.roomQueries.ask(ctx, tx, artifactID, roomQueryFlush)
+// (ledger.tx, through which it reads the members, so it takes no second connection of the pool),
+// and no lock of this document - not its owner row, not its writer slot, not its advisory lock.
+// The query goes through the process's NOTIFY sender, its own connection, and is delivered at
+// once, not at the transaction's commit. What a member's flush waits on is its room's appends,
+// which take this document's advisory lock and a key-share lock on its artifact row, neither of
+// which the caller holds. A caller holding the advisory lock is a mistake in the lock order the
+// flush depends on; the query reads that from the database and skips the flush rather than wait
+// out every member (roomQueries.ask). The members, and that read, are the ones the transaction's
+// copies read read ahead of the write where it did (blockWriteReads), which this takes rather
+// than reading them again.
+func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactID string) error {
+	// kept for one release: roll-window-attributes
+	// kept for one release: stored-ask-state
+	if read, ahead := ledger.takeMembersAhead(artifactID); ahead {
+		_, _, _, err := s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
+		return err
+	}
+	_, _, err := s.roomQueries.ask(ctx, ledger.tx, artifactID, roomQueryFlush)
 	return err
 }
 

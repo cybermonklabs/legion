@@ -3,8 +3,10 @@ import { createContext, useContext, useMemo } from "react";
 
 import { askHandOnRequest, type WriteMethod } from "../../api/client";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
+import { useReadBound } from "../../api/read-bound";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import type { KeptNote } from "../writes/KeptWriteNotice";
 import {
   type KeptSurfaceWrite,
@@ -104,10 +106,18 @@ const HAND_ON_METHOD: WriteMethod = "PUT";
  * ask's (`hand-on:<ask id>`): after a reload that ended it without Dispatch's verdict, the control
  * drawn for the ask says it was not sent, or that Dispatch has not confirmed it, with Retry and
  * Discard (`kept`), and Pending changes names the same write too, with no alert of its own.
+ *
+ * A landed hand-on stays out until those reads answer, with the press it began under kept live
+ * (`holdThrough`, `useReadBound`).
  */
 function handOnWrite(
-  queryClient: QueryClient
-): KeyedWriteOptions<unknown, HandOnPress, [QueryKey, InboxRow[] | undefined][]> {
+  queryClient: QueryClient,
+  holdThrough: (read: Promise<unknown>, press: WritePress) => Promise<void>
+): KeyedWriteOptions<
+  unknown,
+  HandOnPress,
+  { focusPress: WritePress; previous: [QueryKey, InboxRow[] | undefined][] }
+> {
   const inboxKey = inboxQuery().queryKey;
   // The card says why its hand-on was refused, where the reader pressed it. A read of the Inbox
   // asked while the hand-on is out waits until Dispatch has taken it (its answer or the ask's
@@ -118,6 +128,7 @@ function handOnWrite(
     label: ({ askedOf }) => `Ask handed to ${askedOf}`,
     made: HAND_ON_STOPPED_WORDS.made,
     onMutate: async (press) => {
+      const focusPress = pressOfWrite();
       await queryClient.cancelQueries({ queryKey: inboxKey });
       const previous = queryClient.getQueriesData<InboxRow[]>({ queryKey: inboxKey });
       const by = queryClient.getQueryData(whoAmIQuery().queryKey)?.login ?? null;
@@ -138,25 +149,26 @@ function handOnWrite(
             : row
         )
       );
-      return previous;
+      return { focusPress, previous };
     },
-    onError: (_error, _press, previous) => {
-      for (const [key, data] of previous ?? []) {
+    onError: (_error, _press, context) => {
+      for (const [key, data] of context?.previous ?? []) {
         queryClient.setQueryData(key, data);
       }
     },
-    onSettled: (_data, _error, press) => {
+    onSettled: (_data, error, press, context) => {
       // Every surface that draws this ask follows the write, not the `ask.asked_of` event that
       // lands after it: on the issue page, in a document's margin and in its ask block the card
       // reads the ask from its owner's list, where the control's own value comes from, so an
       // Inbox-only refresh would snap the picker back to the person before the hand-on.
-      invalidateOwnerReads(queryClient, press.ask);
+      const ownerRead = invalidateOwnerReads(queryClient, press.ask);
       // The Inbox's own Reply-thread card is the one surface that reads the ask from its thread
       // instead (`ThreadBody`, `askThreadQuery`), which is kept for the session and never goes
       // stale of itself. It is read again here rather than in `invalidateOwnerReads`, whose
       // other caller - `useAskAnswerForm` - already refreshes that thread in each branch that
       // moves it, and whose own subject is the reads that carry an ask besides its own thread.
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+      if (error === null) return holdThrough(ownerRead, context?.focusPress ?? null);
     },
     request: (press) => askHandOnRequest(press.ask.id, press.askedOf),
     subject: (press) => handOnSubject(press.ask.id),
@@ -174,8 +186,9 @@ function handOnWrite(
  * (`useCardAskHandOn`), drawn for no subject there, so it takes up no kept hand-on of the ask.
  */
 export function useAskHandOn(ask: Ask, drawn = true): AskHandOnWrite {
+  const [, holdThrough] = useReadBound(["asks", ask.issue_key]);
   const mutation = useKeyedWrite({
-    ...handOnWrite(useQueryClient()),
+    ...handOnWrite(useQueryClient(), holdThrough),
     drawnFor: drawn ? handOnSubject(ask.id) : undefined,
   });
   return {
@@ -224,7 +237,8 @@ export interface AskHandOnWrites {
  * and the ask's short row beside the column, shows that one write, with its Retry.
  */
 export function useAskHandOnWrites(): AskHandOnWrites {
-  const writes = useAskWrites(pressAsk, handOnWrite(useQueryClient()));
+  const [, holdThrough] = useReadBound(inboxQuery().queryKey);
+  const writes = useAskWrites(pressAsk, handOnWrite(useQueryClient(), holdThrough));
   return useMemo(
     () => ({
       live: writes.live,

@@ -164,6 +164,61 @@ test("preselects the route's project, submits title and spec, and opens the crea
   }
 });
 
+test.each([
+  ["Create keeps the focus while the issue is created", "button", "Create", "{Enter}"],
+  [
+    "Create anyway keeps the focus while the issue is created",
+    "button",
+    "Create anyway",
+    "{Enter}",
+  ],
+  [
+    "Enter in the Title box keeps the focus in the box while the issue is created",
+    "textbox",
+    "Title",
+    "{Enter}",
+  ],
+  [
+    "a modified Enter in the Spec box keeps the focus in the box while the issue is created",
+    "textbox",
+    "Spec (optional)",
+    "{Control>}{Enter}{/Control}",
+  ],
+] as const)("%s", async (_title, role, name, press) => {
+  const answer = Promise.withResolvers<Issue>();
+  const sent: CreateIssueInput[] = [];
+  const force = name === "Create anyway";
+  const view = renderDialog(userEvent.setup(), async (input) => {
+    if (force && input.force !== true && sent.length === 0) {
+      throw new ApiError(409, {
+        code: "POSSIBLE_DUPLICATE",
+        error: "Possible duplicate of CORE-1",
+      });
+    }
+    sent.push(input);
+    return answer.promise;
+  });
+  try {
+    await projectPicked();
+    await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+    await view.user.paste("Ship the keymap");
+    if (force) {
+      await view.user.click(screen.getByRole("button", { name: "Create" }));
+      await screen.findByRole("button", { name });
+    }
+    const pressed = screen.getByRole(role, { name });
+    await pressHeld(view.user, pressed, { name, press, sent: () => sent.length });
+    expect(sent[0]?.force).toBe(force ? true : undefined);
+    if (role === "button") expect(pressed).toHaveTextContent("Creating…");
+  } finally {
+    const input = sent[0];
+    if (input !== undefined) {
+      await act(async () => answer.resolve(issue(input, "CORE-7")));
+    }
+    view.unmount();
+  }
+});
+
 // A 5xx is no verdict: the write is tried again under its key on its own. Dispatch's refusal is
 // one, so the dialog keeps the draft, says why, and Retry asks again.
 test("a refused create keeps the dialog and draft, shows the server message, and retries", async () => {
@@ -271,6 +326,37 @@ test("a possible duplicate names the candidate and Create anyway forces the crea
     );
     expect(calls.map((call) => call.force)).toEqual([undefined, true]);
   } finally {
+    view.unmount();
+  }
+});
+
+// The duplicate notice explains why Create anyway is drawn, including while its send is out.
+test("the duplicate notice stays while the create that Create anyway sent is out", async () => {
+  const answer = Promise.withResolvers<Issue>();
+  const calls: CreateIssueInput[] = [];
+  const view = renderDialog(userEvent.setup(), async (input) => {
+    calls.push(input);
+    if (input.force !== true) {
+      throw new ApiError(409, {
+        code: "POSSIBLE_DUPLICATE",
+        error: "possible duplicate of CORE-1: Calibrate the astrolabe",
+      });
+    }
+    return answer.promise;
+  });
+  try {
+    await projectPicked();
+    await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+    await view.user.paste("Astrolabe calibration");
+    await view.user.click(screen.getByRole("button", { name: "Create" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("CORE-1");
+
+    await view.user.click(screen.getByRole("button", { name: "Create anyway" }));
+    await waitFor(() => expect(calls.map((call) => call.force)).toEqual([undefined, true]));
+    expect(screen.getByRole("alert")).toHaveTextContent("possible duplicate of CORE-1");
+  } finally {
+    const input = calls[1];
+    if (input !== undefined) await act(async () => answer.resolve(issue(input, "CORE-2")));
     view.unmount();
   }
 });

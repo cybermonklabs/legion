@@ -237,6 +237,11 @@ type Deps struct {
 	// DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, under the test hooks), so a send to a session that
 	// is gone settles without sleeping the production window.
 	ListenerTakeoverWindow time.Duration
+	// DefineBound replaces how long one Define may run (DefineBound, definitions.go). Zero keeps
+	// 150 seconds; a deployment leaves it zero, and only a test process sets a shorter one
+	// (cmd/dispatch: DISPATCH_TEST_DEFINE_BOUND, under the test hooks), so a browser row whose
+	// Define the database holds sees Dispatch end it without sleeping the production bound.
+	DefineBound time.Duration
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning, and how often each of that
 	// Horizon's three warnings repeats - the stall warning while the stall stands, the
@@ -507,6 +512,8 @@ type DepsInput struct {
 	// ListenerTakeoverWindow replaces the twelve-second listener take-over window; see
 	// Deps.ListenerTakeoverWindow.
 	ListenerTakeoverWindow time.Duration
+	// DefineBound replaces the 150-second bound of one Define; see Deps.DefineBound.
+	DefineBound time.Duration
 	// HorizonStallAfter and HorizonWarnEvery replace the five-second stall threshold and the
 	// thirty-second repeat of every event-horizon warning; see Deps.HorizonStallAfter.
 	HorizonStallAfter time.Duration
@@ -640,6 +647,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		StreamHeartbeat:          heartbeat,
 		RouteRosterTTL:           input.RouteRosterTTL,
 		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
+		DefineBound:              input.DefineBound,
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
 		ListenerRosterUncached:   input.ListenerRosterUncached,
@@ -2833,11 +2841,12 @@ func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.
 	return appended, err
 }
 
-// publish hands each event to the broker and then stores the display trees of the stored texts
-// their payloads carry (storeEventDisplayTrees). ctx is the caller's own: a route's request
-// context, which by here has committed and holds no connection of the pool, or a background
-// writer's. A caller that publishes while its transaction is still open stores nothing, and loses
-// no tree by it: such an event carries a text its own write already stored.
+// publish hands each event to the broker and then the store of the display trees of the stored
+// texts their payloads carry to the server's background work (storeEventDisplayTrees). ctx is the
+// caller's own: a route's request context, which by here has committed and holds no connection of
+// the pool, or a background writer's. A caller that publishes while its transaction is still open
+// stores nothing, and loses no tree by it: such an event carries a text its own write already
+// stored.
 func (s *server) publish(ctx context.Context, committed ...model.Event) {
 	for _, event := range committed {
 		s.deps.Events.Publish(event)

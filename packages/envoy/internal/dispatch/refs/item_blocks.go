@@ -368,10 +368,92 @@ func ReadItemIndex(ctx context.Context, q store.Queryer, kind ItemKind, itemID s
 	if err != nil {
 		return ItemIndex{}, err
 	}
+	return readIndexOf(ctx, q, kind, tables, itemID, state)
+}
+
+// ItemIndexRead is ReadItemIndex with its first read, the item's state row, queued on a batch
+// (QueueItemIndex) that its caller sends with other reads in one round trip, and with the reads
+// after it queued there too where the caller asked for the whole index (QueueWholeItemIndex).
+type ItemIndexRead struct {
+	kind   ItemKind
+	tables itemTables
+	itemID string
+	state  itemState
+	// whole says the item's blocks and their mentions were queued beside its state row, and
+	// index holds what those two reads found.
+	whole bool
+	index ItemIndex
+}
+
+// QueueItemIndex queues in b the first read of ReadItemIndex for comment, message or ask itemID,
+// its state row. Once the caller has sent b, the read's Index answers the index.
+func QueueItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead, error) {
+	tables, err := kind.tables()
+	if err != nil {
+		return nil, err
+	}
+	read := &ItemIndexRead{kind: kind, tables: tables, itemID: itemID}
+	b.Queue(itemStateStatement(tables), itemID).QueryRow(func(row pgx.Row) error {
+		var err error
+		read.state, err = scanItemState(row, kind, tables, itemID)
+		return err
+	})
+	return read, nil
+}
+
+// QueueWholeItemIndex is QueueItemIndex with every read of ReadItemIndex queued in b, in its
+// order: the state row, the item's blocks, and their mentions (for an ask, with the targets of its
+// own references, HeldRefs). The two reads after the state go out before it is known, so they run
+// whatever it says, and Index answers what they found only where it says a block-aware build
+// indexed the item, as ReadItemIndex reads them only then: an item never indexed holds no block
+// and no mention, so for it they are two statements of the batch that find nothing. Once the
+// caller has sent b, Index reads nothing more.
+func QueueWholeItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead, error) {
+	read, err := QueueItemIndex(b, kind, itemID)
+	if err != nil {
+		return nil, err
+	}
+	read.whole = true
+	b.Queue(storedItemBlocksStatement(read.tables), itemID).Query(func(rows pgx.Rows) error {
+		var err error
+		if read.index.stored, read.index.excerpts, err = scanStoredItemBlocks(rows, kind, itemID); err != nil {
+			return fmt.Errorf("read the blocks of %s %s: %w", kind, itemID, err)
+		}
+		return nil
+	})
+	query, args, refsRead := heldItemBlockLinksQuery(kind, read.tables, itemID)
+	b.Queue(query, args...).Query(func(rows pgx.Rows) error {
+		var err error
+		if read.index.held, read.index.refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
+			return err
+		}
+		read.index.refsRead = refsRead
+		return nil
+	})
+	return read, nil
+}
+
+// Index is what ReadItemIndex answers, once the batch QueueItemIndex queued the state read on has
+// run. As ReadItemIndex does, it reads the item's blocks and their mentions in q only when that
+// state says a block-aware build indexed the item, so an item never indexed costs no more read;
+// a read QueueWholeItemIndex queued has read them already, and reads nothing in q.
+func (r *ItemIndexRead) Index(ctx context.Context, q store.Queryer) (ItemIndex, error) {
+	if !r.whole || !r.state.indexed {
+		return readIndexOf(ctx, q, r.kind, r.tables, r.itemID, r.state)
+	}
+	index := r.index
+	index.state = r.state
+	return index, nil
+}
+
+// readIndexOf is the item's index given its state row: the blocks it holds and their mentions,
+// read in q only for an item the state says is indexed, and none for one it says is not.
+func readIndexOf(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string, state itemState) (ItemIndex, error) {
 	index := ItemIndex{state: state, stored: []itemblocks.Stored{}}
 	if !state.indexed {
 		return index, nil
 	}
+	var err error
 	if index.stored, index.excerpts, err = storedItemBlocks(ctx, q, kind, tables, itemID); err != nil {
 		return ItemIndex{}, err
 	}
@@ -430,8 +512,9 @@ type ItemIndexing struct {
 	// carries forward into what it leaves.
 	index ItemIndex
 	// settleForms says the statement that records the item indexed settles what the forms queue
-	// holds for the item too (SettlingForms).
-	settleForms bool
+	// holds for the item too (SettlingForms), and settleGrammar what the whole grammar's queue
+	// holds for it (SettlingGrammar).
+	settleForms, settleGrammar bool
 }
 
 // PlanItemIndex plans the index of body, written at `at`, of comment or message itemID against
@@ -709,6 +792,18 @@ func (i ItemIndexing) SettlingForms() ItemIndexing {
 	return i
 }
 
+// SettlingGrammar is the index settling what the whole grammar's queue holds for the item
+// (RefsGrammarOwed) in the statement that records it indexed (queueRecordIndexed), as the
+// reconciliation of the item's own references settles it there (queueSettleSourceOwed). A writer
+// asks for it, with SettlingForms, where it queues no such reconciliation because it would change
+// none of the references the write's read of the item found: an answer to an ask whose question
+// still cites what it cited (docs' planAskPartsCounted). The index's settle is then the write's,
+// and a row an older build left in that queue is settled as that reconciliation would settle it.
+func (i ItemIndexing) SettlingGrammar() ItemIndexing {
+	i.settleGrammar = true
+	return i
+}
+
 // Queue queues the index's writes on a write phase's batch: the item's state row taken first,
 // the blocks the body changed and removed, the block texts of a kind that records them, the
 // links its blocks hold, and last the statement that records the item indexed
@@ -727,10 +822,11 @@ func (i ItemIndexing) Queue(b *store.WriteBatch) {
 // revisions, clears the block index's marker and leaves the window arm's standing. With
 // settleForms it also deletes the item's row of refs_forms_owed, in the same statement
 // (SettlingForms): the statement is the index's last, so the delete follows every delete of its
-// block edges. The item's rows of refs_result_forms_owed, refs_store_forms_owed and
-// refs_decisions_forms_owed, which that delete relays at the end of its statement, and its row of
-// the Decisions page's bootstrap queue are deleted by a statement after it
-// (settleRelayedFormsStatement), never by the one that relays them.
+// block edges. With settleGrammar it deletes the item's row of refs_grammar_owed there too
+// (SettlingGrammar), which relays nothing. The item's rows of refs_result_forms_owed,
+// refs_store_forms_owed and refs_decisions_forms_owed, which the forms delete relays at the end of
+// its statement, and its row of the Decisions page's bootstrap queue are deleted by a statement
+// after it (settleRelayedFormsStatement), never by the one that relays them.
 //
 // The windows of these blocks are not written by this index. The block-index tick's window arm
 // writes them in a transaction of its own (docs.windowItem, WriteItemWindows), so a write holds
@@ -779,9 +875,16 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 		`
 		args = []any{i.itemID, i.revision, i.nextBlock, i.bodySHA256}
 	}
-	if i.settleForms {
+	if i.settleForms || i.settleGrammar {
 		args = append(args, string(i.kind))
-		statement = fmt.Sprintf(`with settled as (delete from refs_forms_owed where kind = $%d and id = $1::uuid) `, len(args)) + statement
+		var settles []string
+		if i.settleGrammar {
+			settles = append(settles, fmt.Sprintf(`grammar as (delete from refs_grammar_owed where kind = $%d and id = $1::uuid)`, len(args)))
+		}
+		if i.settleForms {
+			settles = append(settles, fmt.Sprintf(`settled as (delete from refs_forms_owed where kind = $%d and id = $1::uuid)`, len(args)))
+		}
+		statement = `with ` + strings.Join(settles, ", ") + ` ` + statement
 	}
 	b.Queue(what, statement, args...)
 	// kept for one release: decisions-ref-repair
@@ -848,23 +951,38 @@ type itemState struct {
 // item with no state row, one no block-aware build indexed, and one whose insert the calling
 // transaction has queued, read as never indexed.
 func readItemState(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (itemState, error) {
+	return scanItemState(q.QueryRow(ctx, itemStateStatement(tables), itemID), kind, tables, itemID)
+}
+
+// itemStateStatement is readItemState's read over tables, $1 the item's id: a kind that counts
+// revisions reads its revision, next block, sum and whether the item was edited; a message reads
+// its sum alone.
+func itemStateStatement(tables itemTables) string {
+	if tables.revisions() {
+		return `
+			select coalesce(s.revision, 0), coalesce(s.next_block, 1), s.body_sha256,
+			       i.edited_at is not null
+			from ` + tables.items + ` i left join ` + tables.state + ` s on s.` + tables.item + ` = i.id
+			where i.id = $1::uuid
+		`
+	}
+	return `
+			select s.body_sha256
+			from ` + tables.items + ` i left join ` + tables.state + ` s on s.` + tables.item + ` = i.id
+			where i.id = $1::uuid
+		`
+}
+
+// scanItemState is the state readItemState answers for the row itemStateStatement returns.
+func scanItemState(row pgx.Row, kind ItemKind, tables itemTables, itemID string) (itemState, error) {
 	state := itemState{nextBlock: 1}
 	var sum *string
 	var err error
 	if tables.revisions() {
-		err = q.QueryRow(ctx, `
-			select coalesce(s.revision, 0), coalesce(s.next_block, 1), s.body_sha256,
-			       i.edited_at is not null
-			from `+tables.items+` i left join `+tables.state+` s on s.`+tables.item+` = i.id
-			where i.id = $1::uuid
-		`, itemID).Scan(&state.revision, &state.nextBlock, &sum, &state.edited)
+		err = row.Scan(&state.revision, &state.nextBlock, &sum, &state.edited)
 		state.indexed = state.revision > 0
 	} else {
-		err = q.QueryRow(ctx, `
-			select s.body_sha256
-			from `+tables.items+` i left join `+tables.state+` s on s.`+tables.item+` = i.id
-			where i.id = $1::uuid
-		`, itemID).Scan(&sum)
+		err = row.Scan(&sum)
 		state.indexed = sum != nil
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -886,28 +1004,42 @@ func readItemState(ctx context.Context, q store.Queryer, kind ItemKind, tables i
 // question's references after them (PlanAskParts), and plans that against these rows rather than
 // a read of its own (ItemIndex.HeldRefs).
 func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
-	query, args := `
-		select block_id, kind, to_kind, to_id from `+tables.refs+` where `+tables.item+` = $1::uuid
-	`, []any{itemID}
-	if kind == ItemAsk {
-		query = `
-			select block_id, kind, to_kind, to_id from ask_block_refs where ask_id = $1::uuid
-			union all
-			select null, null, to_kind, to_id from refs where from_kind = 'ask' and from_id = $2 and to_kind = any($3)
-		`
-		args, read = []any{itemID, itemID, nodeKinds}, true
-	}
+	query, args, read := heldItemBlockLinksQuery(kind, tables, itemID)
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("read the block mentions of %s %s: %w", kind, itemID, err)
 	}
+	if held, refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
+		return nil, nil, false, err
+	}
+	return held, refs, read, nil
+}
+
+// heldItemBlockLinksQuery is heldItemBlockLinks' statement and its arguments, and whether it
+// reads the targets of the item's own references too, which it does for an ask alone.
+func heldItemBlockLinksQuery(kind ItemKind, tables itemTables, itemID string) (query string, args []any, refsRead bool) {
+	if kind == ItemAsk {
+		return `
+			select block_id, kind, to_kind, to_id from ask_block_refs where ask_id = $1::uuid
+			union all
+			select null, null, to_kind, to_id from refs where from_kind = 'ask' and from_id = $2 and to_kind = any($3)
+		`, []any{itemID, itemID, nodeKinds}, true
+	}
+	return `
+		select block_id, kind, to_kind, to_id from ` + tables.refs + ` where ` + tables.item + ` = $1::uuid
+	`, []any{itemID}, false
+}
+
+// scanHeldItemBlockLinks reads the rows heldItemBlockLinksQuery's statement returns: the block
+// mentions, and apart from them each row that names no block, a target of the item's own refs.
+func scanHeldItemBlockLinks(rows pgx.Rows, kind ItemKind, itemID string) ([]itemBlockLink, []Target, error) {
 	defer rows.Close()
-	held, refs = []itemBlockLink{}, []Target{}
+	held, refs := []itemBlockLink{}, []Target{}
 	for rows.Next() {
 		var blockID, linkKind *string
 		var target Target
 		if err := rows.Scan(&blockID, &linkKind, &target.Kind, &target.ID); err != nil {
-			return nil, nil, false, fmt.Errorf("scan a block mention of %s %s: %w", kind, itemID, err)
+			return nil, nil, fmt.Errorf("scan a block mention of %s %s: %w", kind, itemID, err)
 		}
 		if blockID == nil || linkKind == nil {
 			refs = append(refs, target)
@@ -916,9 +1048,9 @@ func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, tab
 		held = append(held, itemBlockLink{blockID: *blockID, kind: *linkKind, target: target})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, false, fmt.Errorf("read the block mentions of %s %s: %w", kind, itemID, err)
+		return nil, nil, fmt.Errorf("read the block mentions of %s %s: %w", kind, itemID, err)
 	}
-	return held, refs, read, nil
+	return held, refs, nil
 }
 
 // queueStateLock queues the item's state row, the first statements of the index's write phase:
@@ -938,14 +1070,25 @@ func (i ItemIndexing) queueStateLock(b *store.WriteBatch) {
 // removed ones, the most recently removed first, so Align's first untaken match prefers the block
 // in place and, among removed blocks of equal text, the last removed.
 func storedItemBlocks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Stored, map[string]string, error) {
-	rows, err := q.Query(ctx, `
-		select block_id, type, text_sha256, coalesce(position, -1), excerpt from `+tables.blocks+`
-		where `+tables.item+` = $1::uuid
-		order by position nulls last, removed_at desc, length(block_id), block_id
-	`, itemID)
+	rows, err := q.Query(ctx, storedItemBlocksStatement(tables), itemID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the blocks of %s %s: %w", kind, itemID, err)
 	}
+	return scanStoredItemBlocks(rows, kind, itemID)
+}
+
+// storedItemBlocksStatement is storedItemBlocks' read over tables, $1 the item's id.
+func storedItemBlocksStatement(tables itemTables) string {
+	return `
+		select block_id, type, text_sha256, coalesce(position, -1), excerpt from ` + tables.blocks + `
+		where ` + tables.item + ` = $1::uuid
+		order by position nulls last, removed_at desc, length(block_id), block_id
+	`
+}
+
+// scanStoredItemBlocks reads the rows storedItemBlocksStatement returns: every block, and the
+// excerpt of each current one by its id.
+func scanStoredItemBlocks(rows pgx.Rows, kind ItemKind, itemID string) ([]itemblocks.Stored, map[string]string, error) {
 	defer rows.Close()
 	stored := []itemblocks.Stored{}
 	excerpts := map[string]string{}

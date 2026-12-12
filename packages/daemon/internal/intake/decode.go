@@ -1293,7 +1293,8 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 			mergedAt, _ := rawTimestamp(raw, "merged_at")
 			return PullRequestMerged{Repo: repo, Number: number, MergeSHA: mergeSHA, HeadSHA: sha, Base: base, MergedAt: mergedAt}, nil
 		}
-		return PullRequestClosed{Repo: repo, Number: number, HeadSHA: sha, UpdatedAt: updatedAt}, nil
+		closedAt, _ := rawTimestamp(raw, "closed_at")
+		return PullRequestClosed{Repo: repo, Number: number, HeadSHA: sha, UpdatedAt: updatedAt, ClosedAt: closedAt}, nil
 	case "dequeued":
 		// A removal from the merge queue is told at the head it left the queue at. One the
 		// listener sends with no head names none, so it is no fact, as a synchronize with none is no fact.
