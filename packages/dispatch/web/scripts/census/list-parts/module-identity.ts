@@ -1,7 +1,8 @@
 /** Lexical binding identity and written module origins, sharing one checker per census run. */
 import { posix } from "node:path";
 import ts from "typescript";
-import { fieldOf, literal, unwrapped } from "./syntax";
+import { unwrapped } from "../syntax";
+import { fieldOf, literal } from "./syntax";
 import type { Signal } from "./table";
 
 /** A binding's written module and the name it has there. `mutable` marks a binding whose chain

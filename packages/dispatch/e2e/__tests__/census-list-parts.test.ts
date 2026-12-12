@@ -4584,13 +4584,37 @@ for (const [body, refused] of [
   );
 
 // A view takes a part through `require(...)` only where `require` is the runtime's; a function of
-// the file named `require` loads nothing, so the view still misses the part.
-for (const [name, declaration, refused] of [
-  ["a view that takes its part through the real require passes", "", false],
+// the file named `require` loads nothing, so the view still misses the part. A specifier inside
+// parentheses or a type assertion is the same written path, and one the source computes names no
+// module.
+const issueCard = '"../../components/list/IssueCard"';
+const shadow = "function require(_path: string) { return {}; } ";
+for (const [name, take, refused] of [
+  ["a view that takes its part through the real require passes", `require(${issueCard});`, false],
   [
     "a view whose only take of a part is a shadowed require misses it",
-    "function require(_path: string) { return {}; } ",
+    `${shadow}require(${issueCard});`,
     true,
+  ],
+  [
+    "a view that takes its part through a wrapped real require passes",
+    `const { IssueCard: TakenCard } = require((${issueCard}) as string);\nvoid TakenCard;`,
+    false,
+  ],
+  [
+    "a view whose only take of a part is a wrapped shadowed require misses it",
+    `${shadow}require((${issueCard}));`,
+    true,
+  ],
+  [
+    "a view whose only take of a part has a computed specifier misses it",
+    'require(("../../components/list/" + "IssueCard"));',
+    true,
+  ],
+  [
+    "a view that takes its part through a wrapped runtime import passes",
+    `void import((${issueCard})!);`,
+    false,
   ],
 ] as const)
   test(
@@ -4601,10 +4625,7 @@ for (const [name, declaration, refused] of [
       const taken =
         'import { IssueCard } from "../../components/list/IssueCard";\nvoid IssueCard;\n';
       expect(built.files[board]).toContain(taken);
-      built.files[board] = built.files[board].replace(
-        taken,
-        `${declaration}require("../../components/list/IssueCard");\n`
-      );
+      built.files[board] = built.files[board].replace(taken, `${take}\n`);
       const result = await census(treeOf(built));
       if (refused) {
         expect(result.code, result.output).toBe(1);

@@ -1,5 +1,6 @@
 /** The syntax and traversal helpers shared by list-parts rule families. */
 import ts from "typescript";
+import { unwrapped } from "../syntax";
 
 export {
   attribute,
@@ -14,7 +15,6 @@ export {
   primitive,
   reference,
   returned,
-  unwrapped,
   walk,
   within,
 };
@@ -61,17 +61,6 @@ function attribute(node: ts.JsxOpeningLikeElement, name: string): ts.JsxAttribut
 function expressionOf(attribute: ts.JsxAttribute | undefined): ts.Expression | undefined {
   const init = attribute?.initializer;
   return init && ts.isJsxExpression(init) ? init.expression : init;
-}
-function unwrapped(node: ts.Node): ts.Node {
-  while (
-    ts.isParenthesizedExpression(node) ||
-    ts.isAsExpression(node) ||
-    ts.isNonNullExpression(node) ||
-    ts.isSatisfiesExpression(node) ||
-    ts.isAwaitExpression(node)
-  )
-    node = node.expression;
-  return node;
 }
 function literal(node: ts.Node | undefined): string {
   return node && ts.isStringLiteralLike(node) ? node.text : "";

@@ -1,5 +1,6 @@
 /** View frames and controls, mark drawings, labels composition and part/form definitions. */
 import ts from "typescript";
+import { unwrapped } from "../syntax";
 import { type ModuleIdentity, moduleKey } from "./module-identity";
 import type { FaultSink } from "./reporting";
 import {
@@ -10,7 +11,6 @@ import {
   literalPieces,
   opening,
   returned,
-  unwrapped,
   walk,
 } from "./syntax";
 import type { Part } from "./table";

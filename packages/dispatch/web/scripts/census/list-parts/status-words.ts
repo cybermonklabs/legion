@@ -1,9 +1,10 @@
 /** Status-word positions: each source of a part's words must stand where the rules accept it,
  *  and a hit names where a source stands otherwise. */
 import ts from "typescript";
+import { unwrapped } from "../syntax";
 import { type ModuleIdentity, moduleKey, named, type Origin, symbolAt } from "./module-identity";
 import type { FaultSink } from "./reporting";
-import { fieldOf, intrinsic, normal, primitive, reference, unwrapped, walk } from "./syntax";
+import { fieldOf, intrinsic, normal, primitive, reference, walk } from "./syntax";
 import type { Part, Signal } from "./table";
 
 export interface StatusWordContext {
