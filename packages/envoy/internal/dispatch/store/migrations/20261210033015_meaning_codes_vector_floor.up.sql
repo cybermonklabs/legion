@@ -17,10 +17,9 @@
 -- at the first update of embeddings rather than at the migration. Production's Cloud SQL, CI's
 -- service and the development image run 18.
 --
--- The function goes again at the end: it is the check of this one migration, and it reads the
+-- The check is an anonymous block, so the migration leaves no object behind, and it reads the
 -- catalog alone.
-create function public.meaning_codes_vector_floor() returns void
-language plpgsql as $$
+do $$
 declare
   v_version text;
 begin
@@ -40,7 +39,3 @@ begin
   end if;
 end;
 $$;
-
-select public.meaning_codes_vector_floor();
-
-drop function public.meaning_codes_vector_floor();
