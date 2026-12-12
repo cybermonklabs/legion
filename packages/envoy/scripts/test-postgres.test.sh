@@ -562,6 +562,30 @@ for signal in INT:130 TERM:143 HUP:129; do
   fi
 done
 
+# Two signals that arrive together, as a supervisor's SIGTERM and SIGHUP do (systemd's SendSIGHUP=)
+# or a Ctrl-C and a SIGTERM: the first one's trap exits into cleanup while the second is still
+# pending. Cleanup must still wait for the reaper's report and for its own Docker calls: the
+# container is removed, by the reaper or, once the reaper is dead, by the launcher, and the run
+# prints no shell error and no false report.
+# shellcheck disable=SC2016 # expanded by the command's own bash
+kill_reaper='for c in $(cat "/proc/$PPID/task/$PPID/children"); do [ "$(cat "/proc/$c/comm")" != python3 ] || kill -KILL "$c"; done; sleep 0.3'
+for pair in "HUP TERM:129" "INT TERM:130" "TERM HUP:129"; do
+  for reaper in alive dead; do
+    kills=""
+    for s in ${pair%:*}; do kills+="kill -$s \"\$PPID\"; "; done
+    pre=""
+    [ "$reaper" = alive ] || pre="$kill_reaper; "
+    run_case "$script" -- bash -c "$record; $pre$kills"
+    if [ "$status" -ne "${pair#*:}" ] || ! removed_after_command \
+      || grep -qE 'No such file or directory|cannot list|: line [0-9]+: ' "$err" \
+      || { [ "$reaper" = alive ] && grep -qF 'did not complete its cleanup' "$err"; }; then
+      fail "signals ${pair%:*} together, reaper $reaper: the script exits ${pair#*:}, the container removed, no false report"
+    else
+      pass "signals ${pair%:*} together, reaper $reaper: the script exits ${pair#*:}, the container removed, no false report"
+    fi
+  done
+done
+
 for arguments in '' '--' 'true' 'go -- true'; do
   : >"$calls"
   status=0

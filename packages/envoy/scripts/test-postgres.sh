@@ -19,16 +19,21 @@ if [ "$#" -lt 2 ] || [ "$1" != -- ]; then
 fi
 shift
 
-say() { printf 'test-postgres: %s\n' "$*" >&2; }
+# say <text>...: one line on the error output. A write that fails, as on a full disk, is dropped,
+# so that no caller ends under set -e before its next step.
+say() { printf 'test-postgres: %s\n' "$*" >&2 || true; }
 die() {
   say "$*"
   leave 1
 }
-# leave <status>: exits. HUP, INT and TERM are ignored first, as every main trap does: once cleanup
-# is the EXIT trap, a main trap that ran before cleanup sets its own traps would exit again from
-# inside the EXIT trap, and cleanup would not run.
+# The signals whose main traps end a run. Each way out of the run ignores them first, and cleanup
+# ignores them throughout, but for its own handling of interrupts.
+readonly ending_signals=(HUP INT TERM)
+# leave <status>: exits. The ending signals are ignored first, as every main trap does: once
+# cleanup is the EXIT trap, a main trap that ran before cleanup sets its own traps would exit again
+# from inside the EXIT trap, and cleanup would not run.
 leave() {
-  trap '' HUP INT TERM
+  trap '' "${ending_signals[@]}"
   exit "$1"
 }
 
@@ -216,7 +221,7 @@ interrupts=0
 # shellcheck disable=SC2016 # expanded when the trap runs
 readonly cleanup_int='interrupts=$((interrupts + 1))
   if [ "$interrupts" -lt 2 ]; then
-    say "cleanup is waiting for Docker; interrupt again to stop waiting" || true
+    say "cleanup is waiting for Docker; interrupt again to stop waiting"
   else
     abandon_cleanup
   fi'
@@ -311,7 +316,7 @@ remove_owned() {
 # shellcheck disable=SC2329 # cleanup's INT trap calls it
 abandon_cleanup() {
   trap '' INT
-  say "stopped waiting for cleanup; inspect with: docker ps -a --filter label=$owner" || true
+  say "stopped waiting for cleanup; inspect with: docker ps -a --filter label=$owner"
   rm -rf "$scratch"
   # The drain ignores TERM, as cleanup does.
   [ -z "${drain:-}" ] || kill -KILL "$drain" 2>/dev/null || true
@@ -320,9 +325,17 @@ abandon_cleanup() {
 # shellcheck disable=SC2329 # cleanup runs through the EXIT trap below
 cleanup() {
   local result=$? reaped=no problem="" unconfirmed="" detail=""
-  # HUP, TERM and an error output nobody reads cannot stop the cleanup below; an interrupt can,
-  # through cleanup_int.
-  trap '' HUP INT TERM PIPE
+  # The ending signals and an error output nobody reads cannot stop the cleanup below; an
+  # interrupt can, through cleanup_int.
+  trap '' "${ending_signals[@]}" PIPE
+  # When two ending signals arrive together, the first one's main trap exits before Bash runs the
+  # trap of the second, which Bash then still holds as pending. Bash ends every wait at once while
+  # a signal is pending, with that signal's status, though the signal is ignored by now. It forgets
+  # a pending signal only when it runs its traps, so cleanup has it run a trap of its own; Bash's
+  # warning about the ignored signal goes nowhere.
+  trap : USR2
+  { kill -USR2 "$$"; :; } 2>/dev/null
+  trap - USR2
   # shellcheck disable=SC2064 # cleanup_int holds the trap's text
   trap "$cleanup_int" INT
   if [ -n "${reaper_in:-}" ]; then
@@ -336,12 +349,12 @@ cleanup() {
     [ "${report[*]: -1}" != "reaped 0" ] || reaped=yes
     remove_owned
     if [ "$reaped" = no ]; then
-      say "the Docker reaper did not complete its cleanup; the launcher looked up $owner itself" || true
+      say "the Docker reaper did not complete its cleanup; the launcher looked up $owner itself"
       [ "$result" -ne 0 ] || result=1
     fi
     if [ -n "$problem$unconfirmed" ]; then
-      [ -z "$detail" ] || say "$detail" || true
-      say "${problem:-$unconfirmed}; inspect with: docker ps -a --filter label=$owner" || true
+      [ -z "$detail" ] || say "$detail"
+      say "${problem:-$unconfirmed}; inspect with: docker ps -a --filter label=$owner"
       [ -z "$problem" ] || [ "$result" -ne 0 ] || result=1
     fi
   fi
@@ -353,12 +366,16 @@ cleanup() {
 scratch="$(mktemp -d)"
 readonly scratch
 trap cleanup EXIT
-# Each trap ignores HUP, INT and TERM until cleanup sets its own traps, as leave does; so does an
-# exit under set -e, through the ERR trap.
-trap 'trap "" HUP INT TERM PIPE; exit 129' HUP
-trap 'trap "" HUP INT TERM PIPE; say "interrupted; waiting for Docker startup and cleanup" || true; exit 130' INT
-trap 'trap "" HUP INT TERM PIPE; exit 143' TERM
-trap 'trap "" HUP INT TERM' ERR
+# Each trap ignores the ending signals until cleanup sets its own traps, as leave does, and so does
+# the ERR trap before an exit under set -e. Bash runs the ERR trap only for a command that fails
+# outside a function; no command inside the functions the run calls before cleanup (say, die,
+# not_started, leave) can fail now that say cannot. Bash runs cleanup with these traps still set
+# only when a signal this script does not trap ends it, as SIGPIPE does on an error output nobody
+# reads.
+trap 'trap "" "${ending_signals[@]}" PIPE; exit 129' HUP
+trap 'trap "" "${ending_signals[@]}" PIPE; say "interrupted; waiting for Docker startup and cleanup"; exit 130' INT
+trap 'trap "" "${ending_signals[@]}" PIPE; exit 143' TERM
+trap 'trap "" "${ending_signals[@]}"' ERR
 
 not_started() {
   say "$name did not come up: $1; its last log lines:"
