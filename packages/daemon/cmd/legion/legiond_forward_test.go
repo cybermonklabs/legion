@@ -50,7 +50,6 @@ func TestEachForwardedCommandExecsLegiondWithItsOwnArguments(t *testing.T) {
 		{"start", "--", "--check-config"},
 		{"config", "check", "--config", "/another path/legion.yaml"},
 		{"controller", "start", "--config", "/controller path/legion.yaml"},
-		{"controller", "dispatch-token", "--config", "/controller path/legion.yaml"},
 		{"probe-boot", "--config", "/probe path/legion.yaml"},
 		{"merge-history-report", "--config", "/report path/legion.yaml", "--project", "TEST"},
 	} {

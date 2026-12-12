@@ -188,7 +188,7 @@ func (c *claimsCall) everyClaimAsServed(ctx context.Context, op operator) ([]byt
 
 // unreadList reports an answer of the list route this call could not read.
 func (c *claimsCall) unreadList(op operator, err error) {
-	fmt.Fprintf(c.stderr, "%s: read the answer %s served: %v\n", c.name(), redact.URL(op.base+claimsRoute), err)
+	fmt.Fprintf(c.stderr, "%s: read the answer %s served: %v\n", c.name(), redact.URL(op.Base+claimsRoute), err)
 }
 
 // claimsCall is one `legion claims` subcommand: an operator command whose bearer is required, and

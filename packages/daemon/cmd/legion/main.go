@@ -36,7 +36,6 @@ import (
 )
 
 const (
-	defaultConfigPath = "./legion.yaml"
 	// stopTimeout bounds the wait for a stopping daemon, which returns at most 26 s after its stop
 	// begins once it is ready: its stop budget, the close of the workflow's NATS connection, the
 	// boot's stamp, the store's close and, last, the release of the project's hold (the daemon
@@ -71,11 +70,6 @@ const (
 // as a budget passed rather than as a mystery. It is a variable so that this package's tests can
 // give it their own deadline (programbound): a stand-in daemon a loaded machine made slower than
 // the minute would be given up on, and the row would read the refusal.
-var requestTimeout = 60 * time.Second
-
-func init() {
-	programbound.Register(&requestTimeout)
-}
 
 // revision is the commit the binary was built from, linked in by the worker image's build
 // (packages/daemon/docker/worker.Dockerfile) and the legion release (.github/workflows/release.yaml)
@@ -118,16 +112,6 @@ func newVersionCommand(stdout io.Writer) *cobra.Command {
 		return 0
 	})
 	return cmd
-}
-
-// configOnly refuses a word: the configuration is named only by --config, since a file given as
-// an argument would otherwise be ignored while ./legion.yaml is read, and `legion config check`
-// would vouch for the wrong file.
-func configOnly(_ *cobra.Command, args []string) error {
-	if len(args) > 0 {
-		return usageError{fmt.Errorf("unexpected argument %q; name the configuration with --config <file>", args[0])}
-	}
-	return nil
 }
 
 func newStopCommand(stdout, stderr io.Writer) *cobra.Command {
@@ -214,7 +198,7 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	}
 	// The address is printed through redact.URL: LEGION_DAEMON_URL can carry userinfo, and get's
 	// refusals name it the same way.
-	address := op.base
+	address := op.Base
 	body, err := get(ctx, address+"/legion/v1/state")
 	if err != nil {
 		fmt.Fprintf(stderr, "legion state: %v\n", err)
@@ -1121,7 +1105,7 @@ func wakesWaitingSummary(wakes []api.WakeWaiting) string {
 // suspension it is, which `legion claims list --json` tells apart. The state is the operator's
 // one unguarded read, so nothing here fails the command.
 func strandedSuspenders(ctx context.Context, op operator, stranded []api.StrandedClaim) api.Suspenders {
-	if len(stranded) == 0 || op.bearer == "" {
+	if len(stranded) == 0 || op.Bearer == "" {
 		return nil
 	}
 	timed, cancel := context.WithTimeout(ctx, programbound.Of(&requestTimeout))
@@ -1129,7 +1113,7 @@ func strandedSuspenders(ctx context.Context, op operator, stranded []api.Strande
 	// The list is read page by page to its end (everyClaimPaged), as a daemon that pages it serves
 	// it; a daemon before pages answers every claim to the first request.
 	list, ok, err := everyClaimPaged(func(path string) ([]byte, bool) {
-		status, answer, err := op.do(timed, http.MethodGet, path, nil)
+		status, answer, err := op.Do(timed, http.MethodGet, path, nil)
 		return answer, err == nil && status/100 == 2
 	}, json.Unmarshal)
 	if !ok || err != nil {
@@ -1351,7 +1335,7 @@ func runLegions(asJSON bool, stdout, stderr io.Writer) int {
 func exactWords(n int, what string) cobra.PositionalArgs {
 	return func(_ *cobra.Command, args []string) error {
 		if len(args) != n {
-			return usageError{fmt.Errorf("name %s (got %d words)", what, len(args))}
+			return usageError{Err: fmt.Errorf("name %s (got %d words)", what, len(args))}
 		}
 		return nil
 	}
@@ -1533,23 +1517,6 @@ func get(ctx context.Context, route string) ([]byte, error) {
 		return nil, fmt.Errorf("%s answered %d: %s", shown, response.StatusCode, strings.TrimSpace(string(body)))
 	}
 	return body, nil
-}
-
-// processEnvironment is this process's environment by name, the last entry for a name winning as
-// it does for a child the process starts.
-func processEnvironment() map[string]string {
-	return environmentOf(os.Environ())
-}
-
-// environmentOf is environ by name, the last entry for a name winning as exec reads it.
-func environmentOf(environ []string) map[string]string {
-	env := make(map[string]string, len(environ))
-	for _, pair := range environ {
-		if name, value, ok := strings.Cut(pair, "="); ok {
-			env[name] = value
-		}
-	}
-	return env
 }
 
 func main() {

@@ -1,4 +1,4 @@
-package main
+package admincmd
 
 import (
 	"context"
@@ -13,7 +13,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
+
 	"github.com/sjawhar/envoy/tlstimeout"
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -89,12 +91,12 @@ func controllerCheckSession() string { return "legion-controller-start-" + uuid.
 // process, the trade's and the one MachineIdentity hands a pool or github-actions identity for its
 // own exchange, records each TLS handshake timeout it meets on stderr, as legion
 // (daemon.RecordBrokerTLSTimeouts), with the record seams this package's tests set
-// (tlsTimeoutCurl, tlsTimeoutStampDir, tlsTimeoutBound). Its curl starts through
+// (clicmd.TLSTimeoutCurl, clicmd.TLSTimeoutStampDir, clicmd.TLSTimeoutBound). Its curl starts through
 // procgroup.NoReaper: this start reaps no child it did not start.
 func controllerDispatchBroker(ctx context.Context, stderr io.Writer) error {
 	daemon.RecordBrokerTLSTimeouts(&tlstimeout.Recorder{
 		Client: "legion", Stderr: stderr, Start: procgroup.NoReaper,
-		Curl: tlsTimeoutCurl, StampDir: tlsTimeoutStampDir, Bound: tlsTimeoutBound,
+		Curl: clicmd.TLSTimeoutCurl, StampDir: clicmd.TLSTimeoutStampDir, Bound: clicmd.TLSTimeoutBound,
 	})
 	identity, err := cipherclient.MachineIdentity(os.Getenv)
 	if err != nil {

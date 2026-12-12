@@ -59,15 +59,10 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		newRestartCommand(own),
 		newClaimsCommand(stdout, own),
 		newIntakeCommand(stdout, own),
-		newMergeHistoryReportCommand(stdout, own),
 		newTreeWaitsCommand(stdout),
 		newProjectCommand(stdout, own),
 		group(&cobra.Command{Use: "sessions", Short: "copy recorded session files into Oh My Pi's session database (runtime.kubernetes.session_store postgres)"},
 			newSessionsImportCommand(stdout, own),
-		),
-		newProbeBootCommand(stdout, own),
-		group(&cobra.Command{Use: "controller", Short: "start the operator's controller, the interactive Oh My Pi session an operator talks to"},
-			newControllerStartCommand(own, stderr),
 		),
 		newWorkerShimCommand(stdout, own),
 		newLauncherCommand(stdout, stderr),
@@ -111,7 +106,7 @@ func newHelpCommand() *cobra.Command {
 		Long:  "Help provides help for any command in the application.\nSimply type legion help [path to command] for full details.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if target, rest, err := cmd.Root().Find(args); err != nil || target == nil || len(rest) > 0 {
-				return usageError{fmt.Errorf("unknown help topic %q", strings.Join(args, " "))}
+				return usageError{Err: fmt.Errorf("unknown help topic %q", strings.Join(args, " "))}
 			}
 			return nil
 		},
@@ -173,7 +168,7 @@ func runIn(ctx context.Context, argv []string, stdout, stderr io.Writer, ws work
 	case errors.As(err, &code):
 		return int(code)
 	case errors.As(err, &usage):
-		return refuse(cmd, "%v", usage.error)
+		return refuse(cmd, "%v", usage.Err)
 	}
 	fmt.Fprintf(root.ErrOrStderr(), "%s: %v\n", cmd.CommandPath(), err)
 	return 1
@@ -208,39 +203,6 @@ func movedForm(args []string) (string, bool) {
 	return "", false
 }
 
-// exitCode ends a command with that status, once the command has printed what it had to say.
-type exitCode int
-
-func (c exitCode) Error() string { return fmt.Sprintf("exit status %d", int(c)) }
-
-// usageError is a call the command line cannot run as written: a flag or a word it does not know,
-// or a command it does not have. run prints it (refuse) and exits 2.
-type usageError struct{ error }
-
-func (e usageError) Unwrap() error { return e.error }
-
-// refuse prints a usage error of cmd, as one line naming the command and one naming its help, and
-// answers 2, the status of a usage error.
-func refuse(cmd *cobra.Command, format string, a ...any) int {
-	path := cmd.CommandPath()
-	fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\nRun '%s --help' for usage.\n", path, fmt.Sprintf(format, a...), path)
-	return 2
-}
-
-// action is a command's body once cobra has read its flags: it runs on the words left and answers
-// the command's exit status, having printed whatever it reports.
-type action func(ctx context.Context, args []string) int
-
-// runs is the RunE of a command whose body is do.
-func runs(do action) func(*cobra.Command, []string) error {
-	return func(cmd *cobra.Command, args []string) error {
-		if code := do(cmd.Context(), args); code != 0 {
-			return exitCode(code)
-		}
-		return nil
-	}
-}
-
 // group is cmd as a command that holds children: a word naming none of them is a usage error with
 // cobra's suggestions (wordFirst), and the group with no word prints its usage on stderr and
 // exits 2. cobra would answer both with the group's help and exit 0, and its suggestions read
@@ -267,7 +229,7 @@ func wordFirst(cmd *cobra.Command) {
 		if words := failed.Flags().Args(); failed == cmd && len(words) > 0 {
 			return commandNamed(failed, words)
 		}
-		return usageError{err}
+		return usageError{Err: err}
 	})
 }
 
@@ -281,15 +243,7 @@ func commandNamed(cmd *cobra.Command, args []string) error {
 	if names := cmd.SuggestionsFor(args[0]); len(names) > 0 {
 		err = fmt.Errorf("%w\n\nDid you mean this?\n\t%s", err, strings.Join(names, "\n\t"))
 	}
-	return usageError{err}
-}
-
-// noArguments refuses any word: the command takes its flags alone.
-func noArguments(_ *cobra.Command, args []string) error {
-	if len(args) > 0 {
-		return usageError{fmt.Errorf("unexpected argument %q", args[0])}
-	}
-	return nil
+	return usageError{Err: err}
 }
 
 // passThrough is a hidden command that hands every word after its name to its body unread, as git

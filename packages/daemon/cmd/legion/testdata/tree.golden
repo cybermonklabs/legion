@@ -21,7 +21,7 @@ legion config
 legion config check	words unread
 legion config reference	--json bool
 legion controller
-legion controller start	--config string	--daemon-url string
+legion controller start	words unread
 legion gh	hidden	words unread
 legion git	hidden	words unread
 legion git-credential	hidden	words unread
@@ -42,9 +42,9 @@ legion leak-check	hidden
 legion leak-check pre-push	hidden
 legion leak-check text	hidden
 legion legions	--json bool
-legion merge-history-report	--config string	--github-api string	--max-gets int	--progress string	--project string	--read-candidates bool	--repo stringArray
+legion merge-history-report	words unread
 legion model-token	hidden	--client-id string	--endpoint string	--region string	--service-account-token-file string	--username string
-legion probe-boot	--config string
+legion probe-boot	words unread
 legion probe-image	hidden	--claude-code-pin string	--claude-root string	--daemon-api-version string	--envoy-plugin-root string	--omp string	--plugin-root string	--pod-safety bool	--probe-budget duration	--provider-env-dir string	--role-config-files role=files	--role-namespaces string	--role-references string	--skip-agent-models bool	--skip-browser bool	--test-postgres string
 legion project
 legion project clear-p0-bound	--config string	--json bool	--operator-token-file string	--port int	--reason string
