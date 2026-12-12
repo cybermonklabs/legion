@@ -16,26 +16,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// gitPins is the configuration every git this package starts reads last: no hook and no
-// file-system monitor runs, whatever the repository's own configuration names; no replacement
-// object stands in for a commit, so the records read are the commits the push would send; a path
-// is printed as it is, rather than with its non-ASCII bytes escaped, so that what the rules read
-// is the path the destination would hold; and git show writes UTF-8, whatever
-// i18n.logOutputEncoding — or i18n.commitEncoding, which git show falls back to where
-// i18n.logOutputEncoding is unset — the repository's configuration or a `git -c` on the push
-// (GIT_CONFIG_PARAMETERS) names, which a command line's -c outranks: in UTF-16 each letter would
-// hold a zero byte, and the fields Guard.commitRecords splits git show's answer into at zero bytes
-// would be single letters, a merge's parents read as one.
-var gitPins = []string{
-	"--no-replace-objects",
+// gitCommonPins is the configuration every git this package starts reads last: no hook or
+// file-system monitor runs; a path is printed as it is, rather than with its non-ASCII bytes
+// escaped, so that what the rules read is the path the destination would hold; and git show
+// writes UTF-8, whatever i18n.logOutputEncoding — or i18n.commitEncoding, which git show falls
+// back to where i18n.logOutputEncoding is unset — the repository's configuration or a `git -c` on
+// the push (GIT_CONFIG_PARAMETERS) names, which a command line's -c outranks: in UTF-16 each
+// letter would hold a zero byte, and the fields Guard.commitRecords splits git show's answer into
+// at zero bytes would be single letters, a merge's parents read as one.
+var gitCommonPins = []string{
 	"-c", "core.quotePath=false",
 	"-c", "core.hooksPath=/dev/null",
 	"-c", "core.fsmonitor=false",
 	"-c", "i18n.logOutputEncoding=UTF-8",
 }
 
-// gitArgv is one git command with the pins in front of it, which is how every git of this
-// package is started: a shape written out twice is one a later pin can be added to once.
+// gitPins is gitCommonPins for the content scans, with no replacement object standing in for a
+// commit, so the records they read are the objects the push sends. The reread of a push's sources
+// alone keeps replacement objects, as git's push resolves a source with them (Guard.gitPushSource).
+var gitPins = append([]string{"--no-replace-objects"}, gitCommonPins...)
+
+// gitArgv puts the content-scan pins before one git command.
 func gitArgv(args ...string) []string {
 	return append(append([]string{"git"}, gitPins...), args...)
 }
@@ -133,8 +134,9 @@ func PushName(remote string) string {
 // holds, the author, the committer, each other header (a merge's mergetag), the message, each
 // added or renamed path, and each added line; and for a blob or a tree a ref or a tag is at, the
 // blob's lines or the tree's paths and lines (Guard.blobRecords, Guard.treeRecords). Where no rule
-// is named, no visibility is read and no git reads a commit. Under a deployment that runs no
-// shared check (sharedCheck) the rules are the whole of it.
+// is named, no visibility is read and no git reads the push's records. Under a deployment that runs
+// no shared check (sharedCheck) the rules are the whole of it.
+// The caller rereads the source refs after every check with RecheckPushRefs.
 //
 // What the destination already holds, the commits and the tag objects, blobs and trees at its
 // refs, is read from the destination itself, once, where an update is no deletion
@@ -205,6 +207,74 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 		return &SetupFailure{What: what, Why: "what the push adds could not be read", Err: err}
 	}
 	return pass.end(what)
+}
+
+// RecheckPushRefs reads each source but a deletion's once more, as git's push resolves it after
+// the hook returns (Guard.pushSourceObject), and refuses the push where a source names another
+// object than the one checked. A read that fails, and a source that matches more than one ref,
+// refuse as a setup failure.
+func (g *Guard) RecheckPushRefs(ctx context.Context, req PushRequest) error {
+	what := PushName(req.Remote)
+	for _, update := range req.Updates {
+		if update.deletion() {
+			continue
+		}
+		now, err := g.pushSourceObject(ctx, req.Dir, update.LocalRef)
+		if err != nil {
+			return &SetupFailure{What: what, Why: "the source ref " + shownText(update.LocalRef) + " could not be reread", Err: err}
+		}
+		if now != update.LocalSHA {
+			return &Refusal{What: what, By: byMovedRef, Lines: []string{
+				fmt.Sprintf("%s was %s and now names %s; nothing was sent; push again", shownText(update.LocalRef), update.LocalSHA, now),
+			}}
+		}
+	}
+	return nil
+}
+
+// pushSourceObject is the object git's push sends for source, the local ref of a pre-push hook's
+// line: the name git's remote helper hands send-pack again after the hook. git's push matches
+// that name against the local refs first (remote.c's count_refspec_match), and reads it as an
+// object name only where no ref matches (get_oid), with replacement objects. The refs it matches
+// from are every ref under refs/ but one a single level below it, such as refs/<object name>
+// (remote.c's one_local_ref), so a full object name beside such a ref is still the object; and
+// a ref matches by git's rules for an abbreviated ref name (refs.c's ref_rev_parse_rules). The
+// strong matches are source itself, refs/<source>, refs/tags/<source> and refs/heads/<source>, and
+// the weak ones refs/remotes/<source> and refs/remotes/<source>/HEAD. One strong match is the ref
+// git sends; with no strong match, one weak match is; and two of the class that decides are an
+// ambiguous source, which git's push refuses as well.
+func (g *Guard) pushSourceObject(ctx context.Context, dir, source string) (string, error) {
+	strong := []string{source, "refs/" + source, "refs/tags/" + source, "refs/heads/" + source}
+	weak := []string{"refs/remotes/" + source, "refs/remotes/" + source + "/HEAD"}
+	out, err := g.gitPushSource(ctx, dir, slices.Concat([]string{"for-each-ref", "--format=%(objectname) %(refname)", "--"}, strong, weak)...)
+	if err != nil {
+		return "", err
+	}
+	var strongObjects, weakObjects []string
+	for line := range strings.Lines(out) {
+		object, ref, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		if below, ok := strings.CutPrefix(ref, "refs/"); !ok || !strings.Contains(below, "/") {
+			continue
+		}
+		switch {
+		case slices.Contains(strong, ref):
+			strongObjects = append(strongObjects, object)
+		case slices.Contains(weak, ref):
+			weakObjects = append(weakObjects, object)
+		}
+	}
+	matched := strongObjects
+	if len(matched) == 0 {
+		matched = weakObjects
+	}
+	switch len(matched) {
+	case 0:
+		object, err := g.gitPushSource(ctx, dir, "rev-parse", "--verify", "--quiet", "--end-of-options", source)
+		return strings.TrimSpace(object), err
+	case 1:
+		return matched[0], nil
+	}
+	return "", fmt.Errorf("the source matches more than one ref")
 }
 
 // pushRecords hands emit everything a push would publish, as records, update by update: the ref
@@ -662,17 +732,30 @@ func (g *Guard) gitWith(ctx context.Context, dir string, stdout func(io.Reader) 
 	return g.gitFed(ctx, child{dir: dir}, stdout, args...)
 }
 
-// gitFed runs git with the given child settings. It sets the child's command and captures
-// standard error separately, and writes it to c.stderr too where the caller set that, which reads
-// it once git has ended (gitBatch). Like gitWith, it passes standard output to stdout if set and
-// returns it whole otherwise. The diffs of a merge against its parents, which bring a standard
-// input of their own (Guard.mergeLines), and git's line counts of files with a zero byte, which
-// bring an environment of their own (Guard.binaries), are read through it by stdout. Where the
-// caller sets c.stdout instead, standard output goes to c.stdout as git writes it, and gitFed then
-// answers none of it (blobBatch).
+// gitFed runs git with the given child settings and the content-scan pins (gitArgv), through
+// gitRun. The diffs of a merge against its parents, which bring a standard input of their own
+// (Guard.mergeLines), and git's line counts of files with a zero byte, which bring an environment
+// of their own (Guard.binaries), are read through it by stdout.
 func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) error, args ...string) (string, error) {
-	var stderr bytes.Buffer
 	c.argv = gitArgv(args...)
+	return g.gitRun(ctx, c, stdout)
+}
+
+// gitPushSource is git with gitCommonPins alone, for the reread of a push's sources: git's push
+// resolves a source with replacement objects, and so does this. GIT_NO_REPLACE_OBJECTS from the
+// push is inherited, as git's push inherits it.
+func (g *Guard) gitPushSource(ctx context.Context, dir string, args ...string) (string, error) {
+	return g.gitRun(ctx, child{dir: dir, argv: slices.Concat([]string{"git"}, gitCommonPins, args)}, nil)
+}
+
+// gitRun runs c, a git whose argv c already holds, and captures its standard error separately,
+// writing it to c.stderr too where the caller set that, which reads it once git has ended
+// (gitBatch). It passes standard output to stdout as git writes it (Guard.readOutput) where stdout
+// is not nil, and answers it whole otherwise; where the caller sets c.stdout instead, standard
+// output goes to c.stdout as git writes it, and gitRun then answers none of it (blobBatch). A git
+// that exits nonzero is named by its command (gitCommand), which skips git's own options and pins.
+func (g *Guard) gitRun(ctx context.Context, c child, stdout func(io.Reader) error) (string, error) {
+	var stderr bytes.Buffer
 	if c.stderr == nil {
 		c.stderr = &stderr
 	} else {
@@ -690,7 +773,7 @@ func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) erro
 		return "", procgroup.Said(err, gitSaid(stderr.String()))
 	}
 	if status != 0 {
-		return "", gitExited("git "+gitCommand(args), status, stderr.String())
+		return "", gitExited("git "+gitCommand(c.argv[1:]), status, stderr.String())
 	}
 	return out, nil
 }

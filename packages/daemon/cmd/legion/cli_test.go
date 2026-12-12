@@ -67,9 +67,10 @@ func goBuildLegion(dir, binary, ldflags string) error {
 // volume (ghRoleStateBase), so neither its guards' kept answers nor its copies of gh's help reach
 // the pod's real /var/run/legion/state, as TestMain gives a run of this binary that names none
 // (testRoleStateEnv). It links noPrepushList as its trusted list (prepushRepositoriesFile) and
-// noPrepushCheck as its push step (prepushCheckPath), as TestMain gives every run of this binary as
-// `legion`, so no built binary reads the pod's real /var/run/legion/gh/prepush-repositories.txt or
-// execs the image's /opt/legion/githooks/prepush-check.
+// noPrepushCheck as its push step (prepushCheckPath), as TestMain gives a run of this binary as
+// `legion` that names none (testPrepushListEnv, testPrepushCheckEnv), so no built binary reads the
+// pod's real /var/run/legion/gh/prepush-repositories.txt or runs the image's
+// /opt/legion/githooks/prepush-check.
 // It also links in this test binary's deadline (programbound's linkedDeadline, from
 // testDeadlineEnv), so each wait the built binary bounds on a program it starts takes what is left
 // of that deadline, as this binary's own runs as `legion` do; under -timeout 0 it links none, and
