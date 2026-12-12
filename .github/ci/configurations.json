@@ -1057,7 +1057,8 @@
             "//packages/envoy/internal/bus:bus_test",
             "//packages/envoy/internal/cipher/natscallout:natscallout_test",
             "//packages/envoy/natsgrant:natsgrant_test",
-            "//packages/envoy/cmd/listener:listener_test"
+            "//packages/envoy/cmd/listener:listener_test",
+            "//packages/envoy/internal/softlimit:softlimit_test"
           ]
         }
       ]
