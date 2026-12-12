@@ -24,12 +24,8 @@ import {
   createChannelDelivery,
   startChannelSession,
 } from "../src/envoy-channel-server"
-import {
-  createInboxNotifier,
-  InboxLegacyConflictError,
-  type InboxRows,
-  inboxUserUUID,
-} from "../src/legion-inbox"
+import { inboxUserUUID } from "../src/inbox-uuid"
+import { createInboxNotifier, InboxLegacyConflictError, type InboxRows } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { TakenMessage } from "../src/taken-messages"

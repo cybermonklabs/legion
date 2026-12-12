@@ -13,7 +13,7 @@ import {
   stopAnswerOwed,
 } from "@legion/pi-shared/accept-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { inboxUserUUID } from "../src/legion-inbox"
+import { inboxUserUUID } from "../src/inbox-uuid"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
   HANDLED_ATTEMPTS_MAX,

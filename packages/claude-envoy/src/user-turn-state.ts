@@ -71,7 +71,7 @@ import type { StopAnswerDue } from "@legion/pi-shared/accept-user-turn"
 import { parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
-import { ATTEMPT_MAX, inboxAttemptUUID, inboxUserUUID } from "./legion-inbox"
+import { ATTEMPT_MAX, inboxAttemptUUID, inboxUserUUID } from "./inbox-uuid"
 import { replayStateFile } from "./replay-state"
 import { roleStateFile } from "./session-identity"
 import {

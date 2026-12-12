@@ -13,7 +13,7 @@ import {
   restoredNativeUserRows,
   startChannelSession,
 } from "../src/envoy-channel-server"
-import { inboxAttemptUUID } from "../src/legion-inbox"
+import { inboxAttemptUUID } from "../src/inbox-uuid"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { TakenMessage } from "../src/taken-messages"

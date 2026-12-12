@@ -4,10 +4,10 @@ import { createServer, type Server, type Socket } from "node:net"
 import { join } from "node:path"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { inboxUserUUID } from "../src/inbox-uuid"
 import {
   createInboxNotifier,
   InboxLegacyConflictError,
-  inboxUserUUID,
   stopTurn,
   watchTurns,
 } from "../src/legion-inbox"
