@@ -10,10 +10,16 @@
 
 import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { type EditorState, Plugin, PluginKey } from "@milkdown/kit/prose/state";
-import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
+import type {
+  Decoration,
+  EditorView,
+  NodeView,
+  ViewMutationRecord,
+} from "@milkdown/kit/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
+import { framedTableName, tableBoxOf } from "./scroller-names";
 
 /** The next key a mounted anchored view's host is published under, for React keys. */
 let nextHostKey = 0;
@@ -154,6 +160,11 @@ export class SchemaBlockView extends SlottedBlockView {
  * keystrokes stay out of the editor's keymaps. Only the slot belongs to the host; the inner view
  * still owns its DOM, its editing rules and its lifecycle. The slot is published to the registry
  * as the view is made and withdrawn once it is destroyed.
+ *
+ * Its root is the frame around the inner view's drawing and the slot, so a node decoration's
+ * attributes land on the frame. The one this view draws further in is the name the scroller-names
+ * plugin hands it, through `decorations`, for a table it frames (`framedTableName`): that name
+ * belongs on the table, the box that scrolls, and never on the frame or the slot.
  */
 export class AnchoredNodeView implements NodeView {
   readonly dom: HTMLElement;
@@ -163,6 +174,8 @@ export class AnchoredNodeView implements NodeView {
   readonly setSelection: NodeView["setSelection"];
   private readonly slot: HTMLElement;
   private readonly key = nextHostKey++;
+  /** Whether this view has drawn a table's name (`drawTableName`) that it has not removed. */
+  private tableNamed = false;
 
   constructor(
     private node: ProseMirrorNode,
@@ -170,7 +183,8 @@ export class AnchoredNodeView implements NodeView {
     document: Document,
     private readonly blockId: string,
     private readonly registry: Map<number, AnchoredBlockHost>,
-    private readonly publish: () => void
+    private readonly publish: () => void,
+    decorations: readonly Decoration[]
   ) {
     // A view may give `null` for no content hole, which ProseMirror reads as none: it is
     // `undefined` here, the absence the default rules below test for.
@@ -183,12 +197,13 @@ export class AnchoredNodeView implements NodeView {
     this.dom = document.createElement("div");
     this.dom.dataset.dispatchThreadAnchor = blockId;
     this.dom.append(inner.dom, this.slot);
+    this.drawTableName(decorations);
     this.registry.set(this.key, { blockId, key: this.key, slot: this.slot });
     this.publish();
   }
 
   update(...args: Parameters<NonNullable<NodeView["update"]>>): boolean {
-    const [node] = args;
+    const [node, decorations] = args;
     if (node.type !== this.node.type || node.attrs[BLOCK_ID_ATTR] !== this.blockId) {
       return false;
     }
@@ -199,6 +214,7 @@ export class AnchoredNodeView implements NodeView {
       return false;
     }
     this.node = node;
+    this.drawTableName(decorations);
     return true;
   }
 
@@ -219,6 +235,23 @@ export class AnchoredNodeView implements NodeView {
     this.inner.destroy?.();
     this.registry.delete(this.key);
     this.publish();
+  }
+
+  /**
+   * Draws the name `decorations` hand this view for the table it frames on that table, the
+   * element around its content hole (`tableBoxOf`), and removes the name it drew once they hand
+   * none. It writes `aria-label` alone, so the table keeps its native role and takes no Tab stop,
+   * and only while ProseMirror draws this view (as it is made, and in `update`), when ProseMirror
+   * observes no change of the DOM, so the write reads as no edit and redraws nothing.
+   */
+  private drawTableName(decorations: readonly Decoration[]): void {
+    const name = framedTableName(decorations);
+    if (name === undefined && !this.tableNamed) return;
+    const table = tableBoxOf(this.contentDOM);
+    if (table === null) return;
+    if (name === undefined) table.removeAttribute("aria-label");
+    else if (table.getAttribute("aria-label") !== name) table.setAttribute("aria-label", name);
+    this.tableNamed = name !== undefined;
   }
 }
 

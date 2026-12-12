@@ -12,6 +12,7 @@ import type {
   ViewMutationRecord,
 } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { emptyInlineFormula } from "./math";
 import { drawFormula } from "./math-dom";
 import { resizeObserverOf, type ScrollerLabels, syncScrollBoxName } from "./scroller-names";
@@ -39,7 +40,6 @@ class MathView implements NodeView {
     const document = view.dom.ownerDocument;
     this.dom = document.createElement(node.isInline ? "span" : "div");
     this.dom.dataset.math = node.isInline ? "inline" : "block";
-    if (node.attrs.blockId) this.dom.dataset.blockId = node.attrs.blockId;
     this.contentDOM = document.createElement("span");
     this.contentDOM.dataset.mathSource = "";
     this.contentDOM.style.whiteSpace = "pre-wrap";
@@ -100,6 +100,13 @@ class MathView implements NodeView {
     if (node.type !== this.node.type) return false;
     if (node.type.name === "code_block" && node.attrs.language !== "math") return false;
     this.node = node;
+    // The block's id, which `focusBlock` and a block link find a display formula by, follows
+    // every update, one that changes nothing else among them; an inline formula has none.
+    const blockId = blockIdOf(node);
+    if (this.dom.getAttribute(BLOCK_ID_DOM_ATTR) !== blockId) {
+      if (blockId === null) this.dom.removeAttribute(BLOCK_ID_DOM_ATTR);
+      else this.dom.setAttribute(BLOCK_ID_DOM_ATTR, blockId);
+    }
     if (node.textContent !== this.source) {
       this.source = node.textContent;
       this.cancel?.();

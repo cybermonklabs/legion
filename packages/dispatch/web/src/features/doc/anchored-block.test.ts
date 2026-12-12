@@ -1,13 +1,23 @@
 import { beforeAll, expect, mock, test } from "bun:test";
-import { type AnchoredBlockHost, AnchoredNodeView, SchemaBlockView } from "@legion/proof-editor";
+import {
+  type AnchoredBlockHost,
+  AnchoredNodeView,
+  type NodeViewConstructor,
+  SchemaBlockView,
+} from "@legion/proof-editor";
 import {
   type EditorView,
   type NodeView,
   type ProseMirrorNode,
   Schema,
+  Y,
 } from "@legion/proof-editor/testing";
+import { until } from "@legion/test-fixtures/wait";
+import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { installTypedBlocks } from "./ask-block";
+import { createEditor } from "./editor";
+import { compiledBlockSchema } from "./schema";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -44,10 +54,10 @@ function paragraph(blockId: string, text: string): ProseMirrorNode {
  *  needs - and answers the node views it registered and the host slots it published. */
 function install(
   anchoredBlockId: string | undefined,
-  pluginNodeViews: Record<string, (node: ProseMirrorNode) => NodeView> = {}
+  pluginNodeViews: Record<string, NodeViewConstructor> = {}
 ) {
   const dom = document.createElement("div");
-  const props: { nodeViews?: Record<string, (node: ProseMirrorNode) => NodeView> } = {};
+  const props: { nodeViews?: Record<string, NodeViewConstructor> } = {};
   const hosts: (AnchoredBlockHost | undefined)[] = [];
   // A stand-in for the editor's view: `installTypedBlocks` reads its DOM, its props and its
   // schema, and writes its props back. Nothing of ProseMirror's own behaviour is under test here.
@@ -77,7 +87,11 @@ function install(
       ? undefined
       : { blockId: anchoredBlockId, onHostChange: (host) => hosts.push(host) }
   );
-  return { hosts, nodeViews: props.nodeViews ?? {} };
+  const nodeViews: Record<string, (node: ProseMirrorNode) => NodeView> = {};
+  for (const [type, construct] of Object.entries(props.nodeViews ?? {})) {
+    nodeViews[type] = (node) => construct(node, view, () => undefined, [], null as never);
+  }
+  return { hosts, nodeViews };
 }
 
 test("no anchored block leaves every plain block without a node view of its own", () => {
@@ -131,16 +145,6 @@ test("the anchored block's node view draws the block and a slot a thread portals
 
   anchored.destroy?.();
   expect(hosts.at(-1)).toBeUndefined();
-});
-
-test("a plugin's node view still draws a block that is not anchored", () => {
-  const inner: NodeView = { dom: document.createElement("section") };
-  const draw = mock(() => inner);
-  const { hosts, nodeViews } = install("b-2", { paragraph: draw });
-  const node = paragraph("b-1", "Before");
-  expect(nodeViews.paragraph?.(node)).toBe(inner);
-  expect(draw).toHaveBeenCalledWith(node);
-  expect(hosts).toEqual([]);
 });
 
 test("an anchored plugin node view keeps its DOM, hooks and published thread slot", () => {
@@ -261,7 +265,8 @@ test("attributes on a wrapper strictly between an anchored block's root and cont
     document,
     "b-2",
     new Map<number, AnchoredBlockHost>(),
-    () => {}
+    () => {},
+    []
   );
   const wrapper = view.dom.firstElementChild;
   const content = view.contentDOM;
@@ -274,4 +279,162 @@ test("attributes on a wrapper strictly between an anchored block's root and cont
   expect(wrapper.contains(content)).toBe(true);
   expect(view.ignoreMutation({ target: wrapper, type: "attributes" } as never)).toBe(false);
   view.destroy();
+});
+
+// The rows below run Dispatch's own editor (`createEditor`), the editor's plugins and node views
+// with ProseMirror's, and the views `installTypedBlocks` installs over them.
+
+/** Dispatch's editor anchored at `blockId`, over an empty document, and each host slot it
+ *  published, in order. */
+async function anchoredEditor(blockId: string) {
+  const hosts: (AnchoredBlockHost | undefined)[] = [];
+  const root = document.body.appendChild(document.createElement("div"));
+  const handle = await createEditor(root, {
+    anchoredBlock: { blockId, onHostChange: (host) => hosts.push(host) },
+    awareness: null,
+    blockSchema: compiledBlockSchema,
+    // These rows read no decision block and draw no picture.
+    onAskBlockHosts: () => {},
+    user: { color: "#f59e0b", name: "alice" },
+    watchPicture: () => () => {},
+    ydoc: new Y.Doc(),
+  });
+  return { handle, hosts, root };
+}
+
+/** The position of the first top-level block of `type` in `view`'s document. */
+function topLevelAt(view: EditorView, type: string): number {
+  let at = -1;
+  view.state.doc.forEach((node, offset) => {
+    if (at < 0 && node.type.name === type) at = offset;
+  });
+  if (at < 0) throw new Error(`the document holds no ${type}`);
+  return at;
+}
+
+/** Makes each element matching `selector` report content wider than its box, as a browser
+ *  reports a table wider than its column, until the answered call puts the getter back: happy-dom
+ *  lays nothing out, so every box it draws fits. */
+function overflowing(selector: string | null): () => void {
+  const proto = window.Element.prototype;
+  const own = Object.getOwnPropertyDescriptor(proto, "scrollWidth");
+  Object.defineProperty(proto, "scrollWidth", {
+    configurable: true,
+    get(this: Element) {
+      return selector !== null && this.matches(selector) ? 100 : (own?.get?.call(this) ?? 0);
+    },
+  });
+  return () => {
+    if (own === undefined) Reflect.deleteProperty(proto, "scrollWidth");
+    else Object.defineProperty(proto, "scrollWidth", own);
+  };
+}
+
+test("a block the editor's code-block view draws moves into a thread frame, drawn by that view, once an update gives it the anchored id", async () => {
+  const { handle, hosts, root } = await anchoredEditor("b-anchor");
+  try {
+    const { view } = handle;
+    handle.setMarkdown("Intro\n\n```\nlet x = 1;\n```\n");
+    const code = view.dom.querySelector<HTMLElement>("div.proof-code-block");
+    if (code === null) throw new Error("the editor's code-block view drew no block");
+    const firstId = view.state.doc.nodeAt(topLevelAt(view, "code_block"))?.attrs.blockId;
+    expect(code.getAttribute("data-block-id")).toBe(firstId);
+    expect(view.dom.querySelector("[data-dispatch-thread-anchor]")).toBeNull();
+
+    // An edit of its text, and an id other than the anchored one, keep the block's view, which
+    // shows the new id.
+    const end = topLevelAt(view, "code_block") + 1 + "let x = 1;".length;
+    view.dispatch(view.state.tr.insertText(" // later", end));
+    view.dispatch(
+      view.state.tr.setNodeAttribute(topLevelAt(view, "code_block"), "blockId", "b-other")
+    );
+    expect(view.dom.querySelector("div.proof-code-block")).toBe(code);
+    expect(code.textContent).toBe("let x = 1; // later");
+    expect(code.getAttribute("data-block-id")).toBe("b-other");
+    expect(handle.focusBlock("b-other")).toBe(true);
+    expect(hosts).toEqual([]);
+
+    // The anchored id: the code-block view draws the block again inside the thread's frame,
+    // beside the slot the frame publishes.
+    view.dispatch(
+      view.state.tr.setNodeAttribute(topLevelAt(view, "code_block"), "blockId", "b-anchor")
+    );
+    const frame = view.dom.querySelector<HTMLElement>('[data-dispatch-thread-anchor="b-anchor"]');
+    const drawn = frame?.firstElementChild;
+    expect(drawn?.matches("div.proof-code-block")).toBe(true);
+    expect(drawn).not.toBe(code);
+    expect(drawn?.getAttribute("data-block-id")).toBe("b-anchor");
+    expect(drawn?.textContent).toBe("let x = 1; // later");
+    const host = hosts.at(-1);
+    if (host === undefined || frame === null) throw new Error("the anchor published no host");
+    expect(host.blockId).toBe("b-anchor");
+    expect(host.slot.parentElement).toBe(frame);
+    expect(handle.focusBlock("b-anchor")).toBe(true);
+
+    // Another id again: the frame goes, and its slot is withdrawn.
+    view.dispatch(
+      view.state.tr.setNodeAttribute(topLevelAt(view, "code_block"), "blockId", "b-later")
+    );
+    expect(view.dom.querySelector("[data-dispatch-thread-anchor]")).toBeNull();
+    const later = view.dom.querySelector("div.proof-code-block");
+    expect(later?.getAttribute("data-block-id")).toBe("b-later");
+    expect(hosts.at(-1)).toBeUndefined();
+  } finally {
+    await handle.destroy();
+    root.remove();
+  }
+});
+
+test("an anchored table that runs past its box takes its scroll name on the table itself, never on the thread's frame or slot, and loses it once it fits", async () => {
+  const { handle, hosts, root } = await anchoredEditor("b-table");
+  // The rule that makes a table its own scroll box (`styles.css`, which happy-dom does not load).
+  const style = document.head.appendChild(document.createElement("style"));
+  style.textContent = "table { overflow-x: auto; }";
+  let restoreOverflow = overflowing("table");
+  try {
+    const { view } = handle;
+    handle.setMarkdown("| a | b |\n| --- | --- |\n| c | d |\n");
+    view.dispatch(view.state.tr.setNodeAttribute(topLevelAt(view, "table"), "blockId", "b-table"));
+    const table = await until("the anchored table takes its scroll name", () => {
+      const named = view.dom.querySelector<HTMLTableElement>("[data-dispatch-thread-anchor] table");
+      return named?.getAttribute("aria-label") === SCROLLER_LABELS.table && named;
+    });
+    const frame = table.closest<HTMLElement>("[data-dispatch-thread-anchor]");
+    const slot = hosts.at(-1)?.slot;
+    if (frame === null || slot === undefined) throw new Error("the table published no host");
+    expect(slot.parentElement).toBe(frame);
+    expect(frame.getAttribute("aria-label")).toBeNull();
+    expect(slot.getAttribute("aria-label")).toBeNull();
+    expect(table.getAttribute("role")).toBeNull();
+    expect(table.getAttribute("tabindex")).toBeNull();
+
+    // A redraw of the editor's node views makes the frame again, which draws the name the
+    // table's decoration still hands it on the new table at once.
+    const drawTable = view.props.nodeViews?.table;
+    if (drawTable === undefined) throw new Error("no node view draws a table");
+    view.setProps({
+      nodeViews: { ...view.props.nodeViews, table: (...args) => drawTable(...args) },
+    });
+    const redrawn = view.dom.querySelector<HTMLTableElement>("[data-dispatch-thread-anchor] table");
+    expect(redrawn).not.toBe(table);
+    expect(redrawn?.getAttribute("aria-label")).toBe(SCROLLER_LABELS.table);
+    const redrawnFrame = redrawn?.closest("[data-dispatch-thread-anchor]");
+    expect(redrawnFrame?.getAttribute("aria-label")).toBeNull();
+
+    // The table fits: the measure after the next edit drops its name, and the table keeps its
+    // view.
+    restoreOverflow();
+    restoreOverflow = overflowing(null);
+    view.dispatch(view.state.tr.insertText("x", topLevelAt(view, "table") + 4));
+    await until(
+      "the table that fits loses its scroll name",
+      () => redrawn?.getAttribute("aria-label") === null
+    );
+    expect(view.dom.querySelector("table")).toBe(redrawn);
+  } finally {
+    await handle.destroy();
+    root.remove();
+    restoreOverflow();
+    style.remove();
+  }
 });

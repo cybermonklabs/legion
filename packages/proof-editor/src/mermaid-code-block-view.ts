@@ -13,6 +13,7 @@ import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import type { BlockSchema } from "./block-schema";
+import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { mathCreatable } from "./math";
 import { mathNodeView } from "./math-view";
 import { type MermaidDrawer, type MermaidDrawing, showMermaidSvg } from "./mermaid-svg";
@@ -119,9 +120,17 @@ class MermaidCodeBlockView implements NodeView {
    * layout at once and asks for its drawing; an edit of a mermaid block's source only restarts
    * the redraw timer, so typing a word asks once, after the pause, rather than stopping and
    * restarting the host's worker on each key. Whatever is shown stays until the answer replaces it.
+   * The block's id, which `focusBlock` and a block link find the block by, follows every update,
+   * one that changes nothing else among them.
    */
   update(node: ProseMirrorNode): boolean {
     if (node.type.name !== "code_block") return false;
+
+    const blockId = blockIdOf(node);
+    if (this.dom.getAttribute(BLOCK_ID_DOM_ATTR) !== blockId) {
+      if (blockId === null) this.dom.removeAttribute(BLOCK_ID_DOM_ATTR);
+      else this.dom.setAttribute(BLOCK_ID_DOM_ATTR, blockId);
+    }
 
     // Upstream's rule: the language trimmed and lower-cased, "" when unset.
     const language: unknown = node.attrs.language;

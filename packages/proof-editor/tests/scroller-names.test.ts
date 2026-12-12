@@ -6,6 +6,11 @@ import * as Y from "yjs";
 import { createProofEditor } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import type { MermaidDrawer, MermaidDrawing } from "../src/mermaid-svg";
+import {
+  type AnchoredBlockHost,
+  AnchoredNodeView,
+  SchemaBlockView,
+} from "../src/typed-block-views";
 import { mathBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
 import { formulasDrawn, withMarksEditor } from "./marks-editor";
@@ -178,6 +183,103 @@ test("table overflow re-measures on ResizeObserver without a document edit", asy
       restoreOverflow = setOverflowing(null);
       resize.resize(table);
       expect(table.getAttribute("aria-label")).toBeNull();
+    } finally {
+      await handle.destroy();
+      restoreOverflow();
+      resize.restore();
+      removeCss();
+    }
+  });
+});
+
+// Dispatch's reading pane frames the block a thread is anchored to (`installTypedBlocks`): the
+// frame is the root of the block's DOM, where a node decoration's attributes land, and the table
+// is the box that scrolls.
+test("a table a node view frames takes its name on the table itself, never on the frame or its slot, and drops it once it fits, with no edit and no redraw", async () => {
+  const { parseMarkdown } = await createHeadlessProof();
+  const doc = parseMarkdown(TABLE_MD);
+  const tableId = String(doc.child(0).attrs.blockId);
+  const ydoc = new Y.Doc();
+  prosemirrorToYXmlFragment(doc, ydoc.getXmlFragment("prosemirror"));
+  await withDomWindow(async (win) => {
+    const removeCss = addTableScrollRule();
+    const resize = installWindowResizeObserver();
+    let restoreOverflow = setOverflowing("table");
+    let published = 0;
+    const root = win.document.body.appendChild(win.document.createElement("div"));
+    const handle = await createProofEditor(root as unknown as HTMLElement, {
+      beforeBuild: (view) => {
+        view.setProps({
+          nodeViews: {
+            ...view.props.nodeViews,
+            table: (node, editorView, _getPos, decorations) => {
+              const document = editorView.dom.ownerDocument;
+              return new AnchoredNodeView(
+                node,
+                new SchemaBlockView(node, document),
+                document,
+                tableId,
+                new Map<number, AnchoredBlockHost>(),
+                () => {
+                  published += 1;
+                },
+                decorations
+              );
+            },
+          },
+        });
+      },
+      heatMapMode: "hidden",
+      onMarkClick: () => {},
+      onMarkHover: () => {},
+      scrollerLabels: LABELS,
+      user: { color: "#0369a1", name: "alice" },
+      ydoc,
+    });
+    const { view } = handle;
+    try {
+      await flushMicrotasks();
+      const frame = view.dom.querySelector<HTMLElement>("[data-dispatch-thread-anchor]");
+      const table = frame?.querySelector("table");
+      const slot = frame?.querySelector("[data-dispatch-thread-slot]");
+      if (!frame || !table || !slot) throw new Error("the editor drew no framed table");
+      expect(table.getAttribute("aria-label")).toBe(LABELS.table);
+      expect(table.getAttribute("role")).toBeNull();
+      expect(table.getAttribute("tabindex")).toBeNull();
+      expect(frame.getAttribute("aria-label")).toBeNull();
+      expect(slot.getAttribute("aria-label")).toBeNull();
+
+      const docBefore = view.state.doc;
+      const depthBefore = undoDepth(view.state);
+      const publishedBefore = published;
+      const updates: Uint8Array[] = [];
+      const onUpdate = (update: Uint8Array): void => {
+        updates.push(update);
+      };
+      ydoc.on("update", onUpdate);
+
+      // The column widens: the table fits and loses its name.
+      restoreOverflow();
+      restoreOverflow = setOverflowing(null);
+      resize.resize(table);
+      expect(table.getAttribute("aria-label")).toBeNull();
+
+      // The column narrows again: the table takes its name back, still on the table alone.
+      restoreOverflow();
+      restoreOverflow = setOverflowing("table");
+      resize.resize(table);
+      expect(table.getAttribute("aria-label")).toBe(LABELS.table);
+      expect(frame.getAttribute("aria-label")).toBeNull();
+      expect(slot.getAttribute("aria-label")).toBeNull();
+
+      // Neither change edited the document, its undo history or the shared document, and neither
+      // drew the block again: no frame published a slot again, and the frame holds the same table.
+      ydoc.off("update", onUpdate);
+      expect(view.state.doc.eq(docBefore)).toBe(true);
+      expect(undoDepth(view.state)).toBe(depthBefore);
+      expect(updates).toEqual([]);
+      expect(published).toBe(publishedBefore);
+      expect(view.dom.querySelector("table")).toBe(table);
     } finally {
       await handle.destroy();
       restoreOverflow();

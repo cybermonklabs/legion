@@ -4,6 +4,7 @@ import {
   AnchoredNodeView,
   type AskStateOf,
   askBlockEditingPlugin,
+  blockIdOf,
   DOMSerializer,
   type EditorView,
   type NodeView,
@@ -207,6 +208,22 @@ class AskBlockView implements NodeView {
   }
 }
 
+/**
+ * Makes `inner`, the view ProseMirror made of a block that was not the anchored one, refuse an
+ * update that gives its block the anchored id, so that ProseMirror makes the block's view again
+ * through `installTypedBlocks`' node views, which wrap it in `AnchoredNodeView` and publish its
+ * thread slot. Every other update reaches the view's own `update`, called on the view itself as
+ * ProseMirror calls it, and the view keeps every other hook as it is. A view without an `update`
+ * keeps ProseMirror's own rule, which already refuses a node whose attributes changed.
+ */
+function refusingTheAnchor(inner: NodeView, anchoredBlockId: string): NodeView {
+  const { update } = inner;
+  if (update !== undefined) {
+    inner.update = (...args) => blockIdOf(args[0]) !== anchoredBlockId && update.apply(inner, args);
+  }
+  return inner;
+}
+
 /** Installs the document's typed blocks in the editor: `AskBlockView` for every `ask` node,
  * reporting the live set of hosts (in document order) whenever it changes,
  * `renderTypedBlock`'s node view for every other type in the block schema, `pictureNodeView` for
@@ -219,9 +236,10 @@ class AskBlockView implements NodeView {
  * takes one inner node view for all its blocks: a plugin's, where one draws the type (the editor's
  * math views, its code-block view), else `SchemaBlockView`, which draws the block by its schema
  * spec. The anchored block's view alone is wrapped in `AnchoredNodeView`, which gives it a thread
- * slot and keeps its drawing and editing rules. A type this function or the view's own props draw
- * keeps its view and takes no slot. Without it nothing changes: the document's own page installs
- * no anchored views at all.
+ * slot and keeps its drawing and editing rules; every other block's view refuses the update that
+ * would make its block the anchored one (`refusingTheAnchor`), so ProseMirror wraps the block's
+ * next view. A type this function or the view's own props draw keeps its view and takes no slot.
+ * Without it nothing changes: the document's own page installs no anchored views at all.
  *
  * With `requirementSlots`, a `requirement` takes `RequirementBlockView`, which draws it as the
  * typed block's own view does and gives it the two slots the live spec's coverage marks are drawn
@@ -312,17 +330,18 @@ export function installTypedBlocks(
         ((node: ProseMirrorNode) => new SchemaBlockView(node, view.dom.ownerDocument));
       nodeViews[type.name] = (...args) => {
         const inner = innerView(...args);
-        const [node] = args;
-        return node.attrs.blockId === anchoredBlock.blockId
+        const node = args[0];
+        return blockIdOf(node) === anchoredBlock.blockId
           ? new AnchoredNodeView(
               node,
               inner,
               view.dom.ownerDocument,
               anchoredBlock.blockId,
               anchored,
-              publishAnchored
+              publishAnchored,
+              args[3]
             )
-          : inner;
+          : refusingTheAnchor(inner, anchoredBlock.blockId);
       };
     }
   }
