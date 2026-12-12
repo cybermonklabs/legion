@@ -163,10 +163,6 @@ const tables = [
   // delete of refs_forms_owed relays into it as it does into the Decisions read's live queue.
   // kept for one release: store-forms-ref-repair
   "refs_store_forms_owed",
-  // The result forms queue carries no foreign key either, and the delete of refs_forms_owed
-  // relays into it as it does into the store forms queue.
-  // kept for one release: result-forms-ref-repair
-  "refs_result_forms_owed",
   "refs_grammar_owed",
   "block_grammar_owed",
   "doc_compaction_owed",
@@ -231,19 +227,27 @@ const tables = [
 // the harness also runs against a server of the commit before these tables, whose browser runs
 // are the controls of the checks the ask card's specs run (e2e/ask-card-*.e2e.ts). The records
 // job's cursor (word_records_cursor) stays, as `kept` says.
-//
-// The task counts' rule stamps (migration 20261209152803_issue_task_progress_rules), one row per
-// counted issue keyed by the issue's key, with no foreign key, so the closure below does not find
-// it: a stamp a scenario left would vouch for the count of the next scenario's issue that takes the
-// same key at the same version, which the server would then never count again. It is skipped where
-// the schema lacks it, as the four above are, for a harness run against a server of a commit before
-// the table.
 const tablesIfPresent = [
   "writing_check_events",
   "word_questions",
   "ask_rewrites",
   "definitions",
+  // The task counts' rule stamps (migration 20261209152803_issue_task_progress_rules), one row per
+  // counted issue keyed by the issue's key, with no foreign key, so the closure below does not find
+  // it: a stamp a scenario left would vouch for the count of the next scenario's issue that takes the
+  // same key at the same version, which the server would then never count again. It is skipped where
+  // the schema lacks it, as the four above are, for a harness run against a server of a commit before
+  // the table.
   "issue_task_progress_rules",
+  // The result forms queue (migration 20261211023000) carries no foreign key, and the delete of
+  // refs_forms_owed relays into it (migration 20261211023100) as it does into the store forms queue.
+  // Its migration keeps it for one release, so a schema on either side of that release lacks it:
+  // the schema of a server from before the migration, which the harness also runs against, and the
+  // schema of the release that drops it. Where the schema holds it, the closure below takes it as
+  // it takes a table of `tables`, so the reset locks it, empties it in each delete pass and the
+  // schema check counts it; where the schema lacks it, there is no queue to empty.
+  // kept for one release: result-forms-ref-repair
+  "refs_result_forms_owed",
 ];
 
 /** The closure a TRUNCATE ... CASCADE of `tables` would empty, which is the closure the deletes
@@ -935,8 +939,9 @@ export async function resetDatabase(): Promise<void> {
 /**
  * The tables of the schema the server migrated that are in none of the reset's four groups (the
  * comment above `tables`), sorted by name: each base or partitioned table of `public` that is not
- * in the closure the reset empties (`truncated`, walked from `tables` alone, as the reset walks
- * it), not a store table it deletes a scenario's rows from (`storeDeletes`), not written back
+ * in the closure the reset empties (`truncated`, walked from `tables` and the `tablesIfPresent`
+ * entries the schema holds, as the reset walks it), not a store table it deletes a scenario's rows
+ * from (`storeDeletes`), not written back
  * (`rewrites`) and not kept with its reason (`kept`). Whether a table holds rows now does not
  * matter: an empty table is one the next scenario can write. Each name of the last three groups is
  * read as a `regclass`, as the reset reads the tables it locks, so a name the schema no longer
