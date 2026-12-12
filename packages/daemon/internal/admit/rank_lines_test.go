@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -162,6 +164,26 @@ func TestARankStartLineNamesTheStateTheRecordHeld(t *testing.T) {
 				stored.WantValues(t, map[string]any{"reason": unread.Reason, "since": testlog.JSONTime(unread.Since)})
 			}
 		})
+	}
+}
+
+// The unread state's reason is free text, which the production handler's options do not reach
+// inside an object: the start line writes it with a URL's credentials redacted as
+// redact.URLCredentials redacts a top-level string, and the moment its wait began as the record
+// holds it. The record's unread state is left as it was.
+func TestARankStartLineRedactsTheCredentialsInTheUnreadReason(t *testing.T) {
+	t.Parallel()
+	const reason = `Dispatch could not read the decision: Get "https://user:secret@example.com/x": EOF`
+	unread := record.RankUnread{Reason: reason, Since: rankLineTime}
+	line := testlog.RenderedLine(t, RankStartLine, rankStartAttrs("LEGION", rankLineTime.Add(time.Hour), record.RankState{Unread: &unread}))
+	if written := string(line.Values["unread"]); strings.Contains(written, "secret") {
+		t.Errorf("the start line writes the unread state %s, which holds the URL's credential", written)
+	}
+	stored := line.Object(t, "unread")
+	stored.WantKeys(t, "reason", "since")
+	stored.WantValues(t, map[string]any{"reason": redact.URLCredentials(reason), "since": testlog.JSONTime(rankLineTime)})
+	if unread.Reason != reason {
+		t.Errorf("after the start line the record's unread reason is %q, want %q as it was", unread.Reason, reason)
 	}
 }
 

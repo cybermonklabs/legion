@@ -165,20 +165,14 @@ func (a *operation) putRankUnread(ctx context.Context, tx pgx.Tx, state record.R
 }
 
 // closedRankAsk is the ask whose decision a write of state unread in ctx's transaction closes, for
-// RankUnreadLine, where state holds a current decision, and 0 where it holds none. That decision
-// is the one this transaction took, where it took one (takenRankKey): the pass that follows a take
-// in its transaction can write the line unread at once, as a slot it grants changes the holders,
-// and rankReads takes the ask only once the transaction commits. Otherwise it is the decision an
-// earlier take of this daemon wrote, and closedRankAsk names that take's ask only where the store
-// holds that take's decision, which the moment Dispatch read it tells (record.RankDecision.ReadAt):
-// first the last take whose commit the store confirmed (rankReads.confirmed), which applyRankRead
-// records once that commit lands and before the next fact takes its turn; then the last take whose
-// commit's outcome the store could not tell (rankReads.uncertain), which it records before that
-// take's TransactWith returns, so before the next fact, while the take's other hooks, the one that
-// records the confirmed take among them, wait for the store's answer. Where the store holds the
-// decision of neither, it is 0, and the line names no ask rather than another decision's: a
-// decision an earlier daemon took answered no ask of this one, and a take that never committed, or
-// that a later decision replaced, is not the one the line closes.
+// RankUnreadLine, and 0 where state holds no current decision. That decision is the one this
+// transaction took, where it took one (takenRankKey), since the pass that follows a take in its
+// transaction can write the line unread before rankReads takes the ask at the commit. Otherwise it
+// is the ask of rankReads.confirmed, then of rankReads.uncertain, whose decision the store holds,
+// which the moment Dispatch read it tells (record.RankDecision.ReadAt): their field comments, and
+// applyRankRead's where it records them, say when each is set. Where the store holds the decision
+// of neither, it is 0: a decision an earlier daemon took answered no ask of this one, and a take
+// that never committed, or that a later decision replaced, is not the one the line closes.
 func (a *Admission) closedRankAsk(ctx context.Context, state record.RankState) uint64 {
 	if state.Decision == nil || state.Unread != nil {
 		return 0

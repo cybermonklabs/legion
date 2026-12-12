@@ -2448,7 +2448,8 @@ Each line is one JSON object of the daemon's log (Cloud Logging keeps it as `jso
 Every line writes an absent value as a missing key: a value the call did not have, or that the record holds as none, has no key at all.
 An empty list is `[]`, a false value is `false`, and no time is written as a zero time.
 Nested values are JSON objects whose keys are those of the daemon's own records.
-A time is RFC 3339 in UTC, to the nanosecond.
+The free texts inside nested values, `rules.unread`, the reviewer's `decision.body` and `decision.refused`, and the start line's `unread.reason`, have a URL's credentials replaced, as every top-level text of the daemon's log has (`redact.URLCredentials`).
+A time is RFC 3339 with up to nine fractional digits, in the zone of the daemon's host, whose offset it carries (`Z` where that zone is UTC).
 
 **`workflow: the conflict rule was evaluated`** is written once after each evaluation of the rule that decides whether a confirmed conflict is merged forward now (`classify.ConflictNeedsMerge`), once the transaction that made it commits.
 
@@ -2462,7 +2463,7 @@ A time is RFC 3339 in UTC, to the nanosecond.
 | `heldForChildren` | whether the issue is held for its children |
 | `repo`, `pullRequest`, `state`, `head`, `base` | the pull request as the evaluation held it: its repository, number, state, head commit and base branch (`base` absent where the record holds none) |
 | `read` | the merge-state answer the evaluation read: `head`, `base`, `baseSha` and `readAt`, each absent where GitHub's answer carried none; absent at a phase entry, which reads no answer. It pairs with the line `workflow: GitHub's merge state of a pull request was read` of the same `readAt` |
-| `rules` | the base branch's rules as read: `required`, the contexts the rules require; `strict`, whether they require the head to be current with the base; `unread`, the reason they could not be read, absent where they were read. Absent where the evaluation had no rules: always at a phase entry, and at a read that carried none |
+| `rules` | the base branch's rules as the evaluation was given them: where they were read, `required`, the contexts the rules require, and `strict`, whether they require the head to be current with the base; where they could not be read, `unread` alone, the reason. Absent where the evaluation had no rules: always at a phase entry, and at a read that carried none |
 | `headChecks` | what a read showed of the head's checks: `running` or `concluded`; absent where no read gave it |
 | `checkedHead` | the head the record's check results stand for; absent where no settlement is recorded |
 | `checkRuns`, `statuses` | the record's check runs (`name`, `id`, `head`, `conclusion`, `githubConclusion`) and commit statuses (`context`, `state`, `created_at`, `head`) as the evaluation read them |
@@ -2473,12 +2474,13 @@ A time is RFC 3339 in UTC, to the nanosecond.
 | `stateReadAt` | when the record's merge state was read; absent when never |
 | `line`, `place` | the phases the task walks, and where it stands: `kind` (`step`, `retro` or `merge`) and, for a step, its one-based `position`; `place` absent where the task stands at no act |
 | `treeLingers` | whether the issue's tree lingers after its close, read from the record in the evaluation's transaction |
-| `reviewer` | the reviewer's phase row where the evaluation read one, in reviewing: `handoffRecord`, `handoffCommit` and `decision`, each absent where the row holds none |
+| `reviewer` | the reviewer's phase row where the evaluation read one, in reviewing, and the record holds one: `handoffRecord`, `handoffCommit` and `decision`, each absent where the row holds none; absent where the record holds no reviewer row, as while the reviewer's start waits for its agent |
 | `why` | the answer: the reason to merge the base forward now (`merge-next`, `base-rules-unread`, `base-requires-current` or `required-check-not-green`), or `none` |
 
 **`workflow: the conflict state at a phase entry`** is written at each write that changes the phase of an issue that has a pull request, whichever move makes it and whether or not the conflict rule runs at it: a move of the task's line, a failed claim's hold, the stop of a task, a wait on a person or on children and its end, and a re-admission back to `admitted`.
 The record of a new issue writes none, since no pull request can name an issue before its record exists.
 Where the daemon also logs the move (`workflow: phase changed`, `workflow: a phase is held`, `workflow: a task is stopped`, `workflow: a parent is held before its retro`), the two lines carry the same log time, so a reader joins them by the issue and that time.
+A write that leaves the issue's phase, and the phase it is held from, as they were writes no line, as the stop of a task whose issue a failed claim already holds from the same phase does: the move's own line then stands alone.
 The line reads the issue's row before each write, to know whether the write changes the phase, and at a write that does, the entered task's pull request, whether another task of the issue has one, and whether the tree lingers: each a read of the record in the write's own transaction, which no decision reads.
 
 | field | value |

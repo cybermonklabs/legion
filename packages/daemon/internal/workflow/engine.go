@@ -315,9 +315,7 @@ func (e *Engine) SlotRule() record.SlotRule { return e.cfg.SlotRule }
 // lines of their own: the stop of a task `workflow: a task is stopped` (stopTask), a parent's hold
 // before its retro `workflow: a parent is held before its retro` (holdBeforeRetro), and the move of
 // a task that leaves the issue held for another task's hold `workflow: phase changed` (arrive),
-// which names the phase the issue stands in beside the task's (issuePhase). Each of the four
-// carries the moment of its commit (logOnCommitAt), as the conflict state the issue's write logs at
-// the change of its phase does (PhaseEntryConflictLine), so a reader joins the two by it.
+// which names the phase the issue stands in beside the task's (issuePhase).
 const phaseHeldLine = "workflow: a phase is held"
 
 // ExperimentSource is the random source every `random` experiment is drawn with
@@ -4354,9 +4352,6 @@ func mergeClosesAtMove(pr *record.PullRequest, into phase.Phase) bool {
 // awaiting_children. For a plan of one task and a run with no plan rows that phase is to, or held
 // where a hold is given. A move to verifying puts the issue there over its done tasks
 // (derivedStanding), with verifying's status.
-// Its journal line `workflow: phase changed` carries the moment of its commit (logOnCommitAt),
-// which the conflict state the write of the issue logs at a change of its phase carries too
-// (putStanding, PhaseEntryConflictLine).
 func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, record.Issue, error) {
 	issue, w := &s.issue, &s.walk

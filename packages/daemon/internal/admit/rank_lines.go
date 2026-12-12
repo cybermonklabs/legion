@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
 // RankTakenLine is the line written where applyRankRead stores the delivery rank decision Dispatch
@@ -35,12 +36,9 @@ const (
 	rankStartNone     = "none"
 )
 
-// Every value below is written by slog's JSON handler as a JSON object, and none of these types
-// may have a String or an Error method: the production handler's options (redact.HandlerOptions)
-// write a value that has one as a quoted string. A field that is absent carries omitempty (or
-// omitzero for a time), and a list or a map that is present carries neither and is never nil
-// (orEmpty, orEmptyMap), so an absent value is a missing key, an empty list is [] and an empty map
-// is {}.
+// Every value below is written by the rule the note in workflow/decision_lines.go states for
+// workflow's decision lines, which holds for a map as for a list: one that is present is never nil
+// (orEmptyMap), so an empty map is {}.
 
 // rankDecisionView is a stored decision (record.RankDecision) under the keys the record stores it
 // by. Each list is written [] where the decision holds none, each band's lists among them, and each
@@ -98,7 +96,10 @@ func rankUnreadAttrs(project string, askID uint64, at time.Time, unread record.R
 // rankStartAttrs is the attributes of RankStartLine, in the line's order, for state, the rank
 // state the record holds at the daemon's start, read at at: its decision and that decision's
 // deadline only where it keeps one (the deadline only where it has hidden inputs), and its unread
-// state, under the keys the record stores it by, only where one stands.
+// state, under the keys the record stores it by, only where one stands. The unread state's reason
+// is free text that can hold a URL, and the production handler's options (redact.HandlerOptions)
+// redact only a top-level string, so the line writes a copy of the state with each URL's
+// credentials redacted in the reason (redact.URLCredentials).
 func rankStartAttrs(project string, at time.Time, state record.RankState) []any {
 	attrs := make([]any, 0, 6)
 	attrs = append(attrs, slog.String("project", project), slog.Time("at", at), slog.String("state", rankStartStateOf(state)))
@@ -106,8 +107,8 @@ func rankStartAttrs(project string, at time.Time, state record.RankState) []any 
 		attrs = append(attrs, slog.Any("decision", rankDecisionViewOf(*d)))
 		attrs = deadlineAttrs(attrs, *d)
 	}
-	if state.Unread != nil {
-		attrs = append(attrs, slog.Any("unread", *state.Unread))
+	if u := state.Unread; u != nil {
+		attrs = append(attrs, slog.Any("unread", record.RankUnread{Reason: redact.URLCredentials(u.Reason), Since: u.Since}))
 	}
 	return attrs
 }

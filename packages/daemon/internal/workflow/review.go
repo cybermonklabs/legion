@@ -358,16 +358,21 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 		return intake.Result{}, err
 	}
 	issue, w := &s.issue, s.walk
-	// reviewed is the reviewer's row where it was read, in reviewing alone: elsewhere the rule reads
-	// the zero row, which is no row, so the conflict-rule line names none (ConflictRuleLine).
+	// reviewer is the reviewer's row the rule reads, in reviewing alone, as phaseRowOn reads it: the
+	// zero row stamped with the issue and the role where the record holds none. Elsewhere the rule
+	// reads the zero row, which is no row. reviewed, the row the conflict-rule line names
+	// (ConflictRuleLine), is reviewer only where the record holds that row (reviewerRowOn), so the
+	// line names no reviewer where none stands.
 	var reviewer record.PhaseRow
 	var reviewed *record.PhaseRow
 	if issue.Phase == phase.Reviewing {
-		reviewer, err = e.phaseRowOn(ctx, tx, *issue, w, claim.RoleReviewer)
-		if err != nil {
+		var stands bool
+		if reviewer, stands, err = e.reviewerRowOn(ctx, tx, *issue, w); err != nil {
 			return intake.Result{}, err
 		}
-		reviewed = &reviewer
+		if stands {
+			reviewed = &reviewer
+		}
 	}
 	if decide {
 		green := classify.GreenContexts(*pr)
@@ -418,6 +423,22 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	}
 	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, e.reviewRound(*issue, reviewer, e.withPull(pulls, prior)), byMergeState)
 	return intake.Result{}, err
+}
+
+// reviewerRowOn is the reviewer's row of issue on w, the walk of issue's run as the caller holds it
+// in tx, as phaseRowOn reads it, and whether the record holds that row. phaseRowOn answers the zero
+// row stamped with the issue and the role where the record holds none: no row of the step stands
+// (record.NoRowOfTheStep), or the role's row now is read and the role has no row at all
+// (record.RowNow). The row of the step (record.RowOfTheStep) and the role's row of no step that
+// stands for it (record.RowOfNoStep) are rows the record holds.
+func (e *Engine) reviewerRowOn(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.PhaseRow, bool, error) {
+	rows, err := e.store.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return record.PhaseRow{}, false, err
+	}
+	row, _, found := stepRowIn(rows, issue, w, claim.RoleReviewer)
+	stands := found != record.NoRowOfTheStep && (found != record.RowNow || record.PhaseRowIndex(rows, claim.RoleReviewer) >= 0)
+	return row, stands, nil
 }
 
 // settledChecks is what the CI settlement standing for the pull request's head says: the head it

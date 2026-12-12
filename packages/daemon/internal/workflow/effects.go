@@ -1688,10 +1688,6 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // architect's entry is no step of the issue's task. s is the scope of the step's task as the
 // caller read it, after any move of its task (moveTask), which only a phase worker's raise reads;
 // EnterArchitect gives the root's no-plan scope, whose walk its raise does not read.
-//
-// A phase worker's raise also fills the entry the issue's last write that changed its phase in
-// this transaction keeps for its line (enteredEntry, PhaseEntryConflictLine): the first raise of
-// the role that works the phase entered alone. It decides nothing.
 func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role, work string, from phase.Phase,
 	movedBack bool, awaiting *record.Awaiting,
 ) (int64, string, error) {
@@ -1756,8 +1752,9 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 		return row.Entry, row.EntryTask, nil
 	}
 	// The first entry of the entered phase's role raised after a write that changed the issue's
-	// phase is the one that write's line names (logPhaseEntry); a later start leaves it. The line
-	// names the time as the store holds it, which keeps a timestamptz to the microsecond.
+	// phase is the one that write's line names (logPhaseEntry, enteredEntry); a later start leaves
+	// it, and nothing decides on it. The line names the time as the store holds it, which keeps a
+	// timestamptz to the microsecond.
 	if kept, ok := store.Kept(ctx, enteredKey{issue: issue.Key}).(*enteredEntry); ok && kept.role == role && kept.entry == 0 {
 		kept.entry, kept.raisedAt = row.Entry, row.EntryRaisedAt.Truncate(time.Microsecond)
 	}

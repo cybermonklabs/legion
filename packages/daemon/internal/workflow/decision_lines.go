@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -59,11 +60,30 @@ type mergeStateAnswer struct {
 	ReadAt  time.Time `json:"readAt,omitzero"`
 }
 
-// baseRulesView is the base's rules an evaluation passed the conflict rule (record.BaseRules).
+// baseRulesView is the base's rules an evaluation passed the conflict rule (record.BaseRules) where
+// their read answered: the required contexts, written [] where there are none, and whether the
+// rules are strict.
 type baseRulesView struct {
 	Required []string `json:"required"`
 	Strict   bool     `json:"strict"`
-	Unread   string   `json:"unread,omitempty"`
+}
+
+// unreadRulesView is the base's rules an evaluation passed the conflict rule where their read
+// failed (record.BaseRules.Unread): why it failed, alone, since a failed read holds no required
+// context and no strict policy, and the rule reads neither once the read failed.
+type unreadRulesView struct {
+	Unread string `json:"unread"`
+}
+
+// rulesViewOf is rules as ConflictRuleLine writes them: unreadRulesView where their read failed,
+// else baseRulesView. The reason a read failed is free text that can hold a URL, and the production
+// handler's options (redact.HandlerOptions) redact only a top-level string, so it is written with
+// each URL's credentials redacted (redact.URLCredentials).
+func rulesViewOf(rules record.BaseRules) any {
+	if rules.Unread != "" {
+		return unreadRulesView{Unread: redact.URLCredentials(rules.Unread)}
+	}
+	return baseRulesView{Required: orEmpty(rules.Required), Strict: rules.Strict}
 }
 
 // mergeForwardView is the merge forward a pull request's record holds (record.MergeForward),
@@ -96,6 +116,20 @@ type reviewerView struct {
 	Decision      *record.ReviewDecision `json:"decision,omitempty"`
 }
 
+// reviewerViewOf is row as ConflictRuleLine writes it. The decision's body and refusal are free
+// text that can hold a URL, and the production handler's options (redact.HandlerOptions) redact
+// only a top-level string, so the view holds a copy of the decision with each URL's credentials
+// redacted in both (redact.URLCredentials), and the record's decision is left as it is.
+func reviewerViewOf(row record.PhaseRow) reviewerView {
+	view := reviewerView{HandoffRecord: row.HandoffRecord, HandoffCommit: row.HandoffCommit}
+	if d := row.Decision; d != nil {
+		decision := *d
+		decision.Body, decision.Refused = redact.URLCredentials(d.Body), redact.URLCredentials(d.Refused)
+		view.Decision = &decision
+	}
+	return view
+}
+
 // conflictRuleInputs is what one evaluation of the conflict rule read, as its call site holds it,
 // and the answer it gave, for ConflictRuleLine.
 type conflictRuleInputs struct {
@@ -114,7 +148,8 @@ type conflictRuleInputs struct {
 	// green is the green contexts the call site computed, which only the merge-state read computes:
 	// the line names them at that site alone.
 	green []string
-	// reviewer is the reviewer's row the call site read, nil where it read none.
+	// reviewer is the reviewer's row the call site read where the record holds one, nil where it
+	// read none or the record holds none.
 	reviewer *record.PhaseRow
 	lingers  bool
 	why      record.ConflictWhy
@@ -136,7 +171,7 @@ func conflictRuleAttrs(in conflictRuleInputs) []any {
 		attrs = append(attrs, slog.Any("read", in.read))
 	}
 	if in.rules != nil {
-		attrs = append(attrs, slog.Any("rules", baseRulesView{Required: orEmpty(in.rules.Required), Strict: in.rules.Strict, Unread: in.rules.Unread}))
+		attrs = append(attrs, slog.Any("rules", rulesViewOf(*in.rules)))
 	}
 	if pr.HeadChecks != record.HeadChecksUnread {
 		attrs = append(attrs, slog.String("headChecks", string(pr.HeadChecks)))
@@ -152,7 +187,7 @@ func conflictRuleAttrs(in conflictRuleInputs) []any {
 	attrs = walkAttrs(attrs, in.walk)
 	attrs = append(attrs, slog.Bool("treeLingers", in.lingers))
 	if r := in.reviewer; r != nil {
-		attrs = append(attrs, slog.Any("reviewer", reviewerView{HandoffRecord: r.HandoffRecord, HandoffCommit: r.HandoffCommit, Decision: r.Decision}))
+		attrs = append(attrs, slog.Any("reviewer", reviewerViewOf(*r)))
 	}
 	why := string(in.why)
 	if why == "" {

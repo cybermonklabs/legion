@@ -3,6 +3,7 @@ package workflow
 import (
 	"bytes"
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
@@ -53,10 +55,10 @@ func TestAConflictRuleLineAtAPhaseEntryLeavesOutWhatTheEntryDidNotRead(t *testin
 
 // The conflict rule's line at a read of GitHub's merge state names every input the evaluation
 // read, in the line's order: each nested value is a JSON object or a list of them, never a string,
-// with each absent field left out (the answer's base commit and read time, the rules' unread
-// reason, the merge forward's role and landed head, the reviewer's handoff commit) and each empty
-// list written [] (the rules' required checks, the green contexts, the merge forward's checks and
-// earlier merges). A merge forward that was not withdrawn says so.
+// with each absent field left out (the answer's base commit and read time, the merge forward's
+// role and landed head, the reviewer's handoff commit) and each empty list written [] (the rules'
+// required checks, the green contexts, the merge forward's checks and earlier merges). Rules whose
+// read answered name no unread reason, and a merge forward that was not withdrawn says so.
 func TestAConflictRuleLineAtAMergeStateReadNamesEveryInputAsAnObject(t *testing.T) {
 	t.Parallel()
 	read, asked, stated := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), time.Date(2026, 12, 1, 10, 5, 0, 0, time.UTC),
@@ -95,6 +97,69 @@ func TestAConflictRuleLineAtAMergeStateReadNamesEveryInputAsAnObject(t *testing.
 		"place": map[string]any{"kind": "step", "position": float64(2)}, "treeLingers": true,
 		"reviewer": map[string]any{"handoffRecord": "review-1", "decision": map[string]any{"state": "approved", "head": headOne}},
 		"why":      "base-requires-current"})
+}
+
+// The base's rules whose read failed hold why it failed and nothing else, and the rule reads
+// neither their required checks nor their strict policy, so the conflict rule's line writes them
+// as the reason alone, under unread, with a URL's credentials in it redacted as
+// redact.URLCredentials redacts a top-level string: the production handler's options do not reach
+// a string inside an object. Rules whose read answered are written as their required checks, []
+// where there are none, and whether they are strict, with no unread key.
+func TestAConflictRuleLineWritesUnreadRulesAsTheirReasonAlone(t *testing.T) {
+	t.Parallel()
+	const failed = `Get "https://user:secret@example.com/x": dial tcp: lookup example.com: no such host`
+	for _, tc := range []struct {
+		name  string
+		rules record.BaseRules
+		keys  []string
+		want  map[string]any
+	}{
+		{name: "a read that failed", rules: record.BaseRules{Unread: failed}, keys: []string{"unread"},
+			want: map[string]any{"unread": redact.URLCredentials(failed)}},
+		{name: "a read that answered no rules", rules: record.BaseRules{}, keys: []string{"required", "strict"},
+			want: map[string]any{"required": []any{}, "strict": false}},
+		{name: "a read that answered strict rules", rules: record.BaseRules{Required: []string{"ci", "lint"}, Strict: true},
+			keys: []string{"required", "strict"}, want: map[string]any{"required": []any{"ci", "lint"}, "strict": true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			line := testlog.RenderedLine(t, ConflictRuleLine, conflictRuleAttrs(conflictRuleInputs{site: conflictSiteMergeStateRead,
+				issue: record.Issue{Key: "LEGION-208", Tree: "LEGION-1", Project: "LEGION", Phase: phase.Retro, Generation: 1},
+				pr:    &record.PullRequest{Repo: "sjawhar/legion", Number: 42, State: record.PullRequestOpen, HeadSHA: headOne},
+				rules: &tc.rules}))
+			if written := string(line.Values["rules"]); strings.Contains(written, "secret") {
+				t.Errorf("the line writes the rules %s, which hold the URL's credential", written)
+			}
+			rules := line.Object(t, "rules")
+			rules.WantKeys(t, tc.keys...)
+			rules.WantValues(t, tc.want)
+		})
+	}
+}
+
+// The reviewer's decision holds free text, the review's body and the daemon's refusal, which the
+// production handler's options do not reach inside an object: the conflict rule's line writes each
+// with a URL's credentials redacted as redact.URLCredentials redacts a top-level string, and every
+// other value of the decision as the record holds it. The record's decision is left as it was.
+func TestAConflictRuleLineRedactsTheReviewersDecisionText(t *testing.T) {
+	t.Parallel()
+	const body, refused = "see https://user:secret@example.com/x", "the review of https://user:secret@example.com/x names no round"
+	decision := &record.ReviewDecision{Body: body, Head: headOne, Refused: refused}
+	reviewer := record.PhaseRow{HandoffRecord: "review-1", Decision: decision}
+	line := testlog.RenderedLine(t, ConflictRuleLine, conflictRuleAttrs(conflictRuleInputs{site: conflictSiteMergeStateRead,
+		issue:    record.Issue{Key: "LEGION-208", Tree: "LEGION-1", Project: "LEGION", Phase: phase.Reviewing, Generation: 1},
+		pr:       &record.PullRequest{Repo: "sjawhar/legion", Number: 42, State: record.PullRequestOpen, HeadSHA: headOne},
+		reviewer: &reviewer}))
+	if written := string(line.Values["reviewer"]); strings.Contains(written, "secret") {
+		t.Errorf("the line writes the reviewer %s, which holds the URL's credential", written)
+	}
+	written := line.Object(t, "reviewer")
+	written.WantValues(t, map[string]any{"handoffRecord": "review-1"})
+	written.Object(t, "decision").WantValues(t, map[string]any{"state": "", "head": headOne,
+		"body": redact.URLCredentials(body), "refused": redact.URLCredentials(refused)})
+	if reviewer.Decision != decision || decision.Body != body || decision.Refused != refused {
+		t.Errorf("after the line the reviewer's row holds the decision %+v, want the record's own, body %q and refusal %q", reviewer.Decision, body, refused)
+	}
 }
 
 // The line of the conflict state at a write that changed an issue's phase names the phase the
@@ -217,25 +282,47 @@ func TestAMoveIntoMergingLogsItsConflictStateAtTheMoveLinesMoment(t *testing.T) 
 	rules[0].WantMissing(t, "read", "rules", "green", "reviewer", "task")
 }
 
-// In reviewing the rule reads the reviewer's row, so the confirming read's line names it, an
-// object even where the row holds no handoff yet.
-func TestAConflictRuleLineInReviewingNamesTheReviewer(t *testing.T) {
-	t.Parallel()
-	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", settledGreen("ci"))
+// confirmingRuleLine applies read to pool twice, as the first CONFLICTING read and as the read that
+// confirms it one conflictConfirmWait later, each through an engine that writes the production log,
+// and is the one conflict-rule line the two logged, the confirming read's.
+func confirmingRuleLine(t *testing.T, pool *pgxpool.Pool, read intake.PullRequestMergeability) testlog.JSONLine {
+	t.Helper()
 	var logged bytes.Buffer
 	for _, after := range []time.Duration{0, conflictConfirmWait} {
 		engine := readsAfter(after)
 		engine.log = testlog.ProductionLogger(&logged)
-		applyRefusingNothing(t, pool, engine, conflictingRead(&record.BaseRules{Required: []string{"ci"}}))
+		applyRefusingNothing(t, pool, engine, read)
 	}
 	rules := testlog.LoggedLines(t, logged.String(), ConflictRuleLine)
 	if len(rules) != 1 {
 		t.Fatalf("the two reads logged %d conflict rule lines, want the confirming read's one", len(rules))
 	}
-	reviewer, ok := rules[0].Value(t, "reviewer")
-	if _, object := reviewer.(map[string]any); !ok || !object {
-		t.Fatalf("the confirming read in reviewing names the reviewer %s, want the reviewer's row as an object", rules[0].Values["reviewer"])
+	return rules[0]
+}
+
+// In reviewing the rule reads the reviewer's row, so the confirming read's line names the row the
+// record holds, as an object: here its handoff record.
+func TestAConflictRuleLineInReviewingNamesTheReviewer(t *testing.T) {
+	t.Parallel()
+	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", settledGreen("ci"))
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: seededClaim(t, claim.RoleReviewer), Entry: 1,
+		HandoffRecord: "review-1"})
+	line := confirmingRuleLine(t, pool, conflictingRead(&record.BaseRules{Required: []string{"ci"}}))
+	line.Object(t, "reviewer").WantValues(t, map[string]any{"handoffRecord": "review-1"})
+}
+
+// In reviewing where the record holds no reviewer's row, the rule reads the zero row, which is no
+// row, and the confirming read's line names no reviewer: the line names a reviewer only where its
+// row stands.
+func TestAConflictRuleLineInReviewingNamesNoReviewerWhereTheRecordHoldsNone(t *testing.T) {
+	t.Parallel()
+	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", settledGreen("ci"))
+	if _, err := pool.Exec(t.Context(), "delete from phases where issue = $1 and role = $2", "LEGION-208", string(claim.RoleReviewer)); err != nil {
+		t.Fatalf("delete the reviewer's row: %v", err)
 	}
+	line := confirmingRuleLine(t, pool, conflictingRead(&record.BaseRules{Required: []string{"ci"}}))
+	line.WantValues(t, map[string]any{"site": "merge-state-read", "phase": "reviewing"})
+	line.WantMissing(t, "reviewer")
 }
 
 // writesIssue applies one write of LEGION-208 through engine's WriteIssue, as a fact's transaction
