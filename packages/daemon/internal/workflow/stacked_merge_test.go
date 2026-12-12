@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -943,7 +944,7 @@ func TestAStackedChildRunAgainIsNotReadAsMerged(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = record.NewStore().OpenTreeLifecycle(t.Context(), tx, project, root, treelifecycle.AuthorityWorkflow)
+		_, err = record.NewStore().OpenTreeLifecycle(testpg.Held(t, t.Context()), tx, project, root, treelifecycle.AuthorityWorkflow)
 		return err
 	})
 	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-0", LatestVersion: 1, ApprovedVersion: &approved})
