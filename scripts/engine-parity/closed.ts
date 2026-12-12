@@ -14,7 +14,7 @@
 //       refusal none→ErrBlockHTML+ErrSchema  a refusal's kind before→after (closedRefusal)
 //       fact field Headings.Start            the field of a source fact that changed (FACT_FIELDS)
 //       spelling escape/literal              the kinds of a writing's differing places
-//       rule R3, rule R2 U+0085, rule R7     the requirement of a kind (b) rule
+//       rule R3, rule R2 U+FFFD, rule R7      the requirement of a kind (b) rule
 //       text changed, value changed, ...     the fixed labels of FIXED
 //
 // A refusal's kind is pmdoc's exported sentinel errors (`ErrSchema`), else the Go type of the
@@ -108,7 +108,6 @@ function ruleLabel(rule: string): string | undefined {
   let variant = "";
   if (requirement === "R2") {
     if (rule.includes("U+FFFD")) variant = " U+FFFD";
-    else if (rule.includes("U+000B or U+0085")) variant = " U+0085";
     else if (rule.includes("held with _")) variant = " underscore";
   }
   return `rule ${requirement}${variant}${check}`;
@@ -208,7 +207,7 @@ export const PRODUCTION_CLASSES = [
 ];
 
 const INPUT_CLASS = /^(corpus|corpus-display|corpus-errors|splices|tests:(go|json|ts))$/;
-const GENERATED_CLASS = /^(fixture|probe|gen):[a-z0-9:-]+$/;
+const GENERATED_CLASS = /^(fixture|probe|gen|attention):[a-z0-9:-]+$/;
 
 /** An input class as a counts-only report prints it. */
 export function closedInputClass(name: string): string {

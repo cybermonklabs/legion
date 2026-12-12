@@ -69,6 +69,8 @@ const { values } = parseArgs({
     engine: { type: "string", default: "auto" },
     budget: { type: "string", default: "170" },
     workers: { type: "string", default: "1" },
+    "replacement-reference": { type: "string" },
+    "replacement-candidate": { type: "string" },
   },
 });
 const stage = values.stage === "1" ? 1 : 2;
@@ -397,6 +399,11 @@ function identity(): Record<string, string> {
       join(tool, "engine-dump.ts"),
       join(tool, "engine.ts"),
       join(tool, "dump_test.go"),
+      join(tool, "ops/docs_dump_test.go"),
+      join(tool, "fixtures/html-replacement.jsonl"),
+      ...[values["replacement-reference"], values["replacement-candidate"]].filter(
+        (path): path is string => path !== undefined
+      ),
       ...api.sort(),
     ]),
     classifier: hashFiles(
@@ -714,6 +721,12 @@ class Pipeline {
           values.root as string,
           "--counts-only",
           "--serve",
+          ...(values["replacement-reference"]
+            ? ["--replacement-reference", values["replacement-reference"]]
+            : []),
+          ...(values["replacement-candidate"]
+            ? ["--replacement-candidate", values["replacement-candidate"]]
+            : []),
         ],
         {},
         `compare-${index}`

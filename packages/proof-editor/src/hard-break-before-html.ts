@@ -1,7 +1,6 @@
 /**
- * Writes a hard break as the Go renderer writes it, so that both readers read the break back:
- * right before inline HTML a backslash, a line ending, then the HTML, and after a backslash, where
- * the break ends its line, two spaces and a line ending.
+ * Writes a hard break right before inline HTML so that the engine reads the break back: a
+ * backslash, a line ending, then the HTML.
  *
  * remark-stringify's own break handler writes a backslash and a line ending. Before an `html`
  * node, `containerPhrasing` in mdast-util-to-markdown then replaces that line ending with a space,
@@ -10,42 +9,28 @@
  * (`htmlAfterBreakHandler`), so `containerPhrasing` finds no line ending to replace.
  *
  * The danger it guards against is real for some HTML: a block of HTML of types 1 to 6 interrupts a
- * paragraph, and Go's reader refuses a block of HTML that either reader opens. The browser's reader
- * (micromark) opens one on a raw tag such as `<script>`, on `<!--`, `<?`, `<!` and a letter,
- * `<![CDATA[`, and on a tag of a block-level name such as `<div>`. Go's reader keeps goldmark's
- * block parser, which opens one in two places more: on `meta`, a block-level name to goldmark
- * alone (on a `meta` tag whose name a tab ends, only where an attribute follows the tab, only
- * spaces stand before its `>`, and only spaces after it on its line, as before a soft line break),
- * and on a self-closing raw tag such as `<script/>`, which micromark reads as a complete tag
- * (type 7). Where either reader opens a block, the HTML goes four spaces past the paragraph's
- * content, where no block opens, so the line stays the paragraph's and the spaces are not its
- * text. HTML on which neither reader opens one, such as `<i>`, stands at the start of its line. A
- * list item or a quote puts its own prefix before the line, as before any line it holds.
+ * paragraph. The engine opens one on a raw tag such as `<script>`, on `<!--`, `<?`, `<!` and a
+ * letter, `<![CDATA[`, and on a tag of a block-level name such as `<div>`. There the HTML goes
+ * four spaces past the paragraph's content, where no block opens, so the line stays the
+ * paragraph's and the spaces are not its text. HTML on which no block opens, such as `<i>`, a
+ * `meta` tag or a self-closing tag of a raw name such as `<script/>` (type 7, which interrupts no
+ * paragraph), stands at the start of its line. A list item or a quote puts its own prefix before
+ * the line, as before any line it holds.
  *
  * Inline HTML holding a line feed on the line a hard break node opens, whatever text or marks
- * stand before it there, has each later line judged after the line above it as written, as the Go
- * renderer judges it (`writeInlineHTML` in render_html_line.go): without its leading whitespace, it
- * stays where it changes nothing, and goes four columns past the paragraph's content, four in all,
- * where it would change the paragraph. micromark keeps one of those spaces inside the HTML value,
- * which the next write counts toward the four, so repeated saves keep the bytes. A line no text
- * keeps in the paragraph is written as the value holds it. Which HTML stands on such a line is read
- * from the tree's nodes as the writing starts (`rootHandler`). Any other inline HTML is written as
- * the default handler writes it.
- *
- * Text that ends in a backslash right before a break is written with that backslash escaped
- * (`x\\`), and the default's break after it makes `x\\\` and a line ending: the browser's reader
- * reads that back with the break, but Go's reader reads it as text and no break. So after a
- * backslash, where the default writes the break with a line ending, the break writes two spaces in
- * place of its backslash, before plain text as before inline HTML. Both spellings are those of the
- * `hardbreak` case of the Go renderer
- * (packages/envoy/internal/dispatch/pmdoc/render_inline.go).
+ * stand before it there, has each later line judged after the line above it as written: without
+ * its leading whitespace, it stays where it changes nothing, and goes four columns past the
+ * paragraph's content, four in all, where it would change the paragraph. The engine keeps one of
+ * those spaces inside the HTML value, which the next write counts toward the four, so repeated
+ * saves keep the bytes. A line no text keeps in the paragraph is written as the value holds it.
+ * Which HTML stands on such a line is read from the tree's nodes as the writing starts
+ * (`rootHandler`). Any other inline HTML is written as the default handler writes it.
  *
  * A heading of level 1 or 2 that holds a break is written setext, its lines as a paragraph's, so
  * the rules above hold in it as in a paragraph. In a heading of level 3 to 6 and in a table cell,
  * both handlers write a break before inline HTML, and the HTML, as the defaults do: the rules above
- * for inline HTML hold only on the lines `htmlOnBreakLines` finds, a set the Go renderer defines
- * the same way. Where a line ending cannot stand (a table cell, an ATX heading), the default writes
- * a space for the break, and no two spaces replace it.
+ * for inline HTML hold only on the lines `htmlOnBreakLines` finds. Where a line ending cannot stand
+ * (a table cell, an ATX heading), the default writes a space for the break.
  * Writer only: a parse runs no handler.
  * `./lib-headless` spreads `hardBreakHandlers(readSyntax)`, which holds both and a `root` handler
  * that writes as the default does, in its markdown writer's `handlers`, given its own engine's
@@ -54,6 +39,7 @@
 
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
+import { unsupportedDirectiveReason } from "./block-schema.js";
 import { TYPED_OPENING } from "./paragraph-lines.js";
 
 // mdast's node types as the handlers take them; this package does not depend on @types/mdast.
@@ -68,12 +54,7 @@ type Root = Parameters<typeof defaultHandlers.root>[0];
 const PAST_ANY_BLOCK = "    ";
 
 // Where a block of HTML opens at the start of the line inline HTML opens after a hard break:
-// micromark's start conditions of types 1 to 6, as its html-flow reads them with its name lists,
-// and the conditions on which goldmark's block parser (parser/html_block.go of
-// github.com/yuin/goldmark v1.8.6), which Go's reader keeps, opens one beyond them. The Go
-// renderer asks its reader instead, of the line as it writes it (`indentHTMLLine` in
-// packages/envoy/internal/dispatch/pmdoc/render_html_line.go), so a condition missing here writes
-// bytes other than Go's, which the tests hold the two to.
+// micromark's start conditions of types 1 to 6, as its html-flow reads them with its name lists.
 /** Types 2 to 5: a comment, a processing instruction, a declaration, a CDATA section. */
 const UNNAMED_BLOCK_START = /^<(?:!--|\?|![A-Za-z]|!\[CDATA\[)/;
 /** Type 1: an opening tag of a raw name, ended by a space, a tab, a line ending, `>` or the end. */
@@ -83,41 +64,12 @@ const NAMED_BLOCK_START = new RegExp(
   `^</?(?:${htmlBlockNames.join("|")})(?:[\\t\\n\\r >]|/>|$)`,
   "i"
 );
-/** goldmark's type 1 on a raw name ended by `/>` (htmlBlockType1OpenRegexp), which micromark
- *  reads as a complete tag. goldmark's raw names are micromark's. */
-const SELF_CLOSING_RAW_TAG = new RegExp(`^<(?:${htmlRawNames.join("|")})/>`, "i");
-/** goldmark's type 6 on `meta`, which its list of block-level names holds and micromark's does not
- *  (htmlBlockType6Regexp): an opening or closing tag, the name ended by a space, `>`, `/>`, a line
- *  ending or the end. */
-const META_BLOCK_START = /^<\/?meta(?:[\n\r >]|\/>|$)/i;
-/** goldmark's attributePattern (parser/raw_html.go). */
-const GOLDMARK_ATTRIBUTE = `(?:[\\r\\n \\t]+[a-zA-Z_:][a-zA-Z0-9:._-]*(?:[\\r\\n \\t]*=[\\r\\n \\t]*(?:[^"'=<>\`\\x00-\\x20]+|'[^']*'|"[^"]*"))?)`;
-/** goldmark's type 7 on an opening `meta` tag, which becomes type 6 there because the name is on
- *  goldmark's list (htmlBlockType7Regexp): its attributes, then ` *` and `>` or `/>`, then nothing
- *  but spaces to the line's end. It decides only where a tab ends the name, which type 6 does not
- *  take; then the tab opens the first attribute, so the tag holds one at least. */
-const META_COMPLETE_TAG = new RegExp(`^<meta(?=\\t)${GOLDMARK_ATTRIBUTE}+ *\\/?> *$`, "i");
 
-/** Whether goldmark's block parser alone opens a block of HTML on `html` at the start of a
- *  paragraph's later line, where micromark opens none: a `meta` tag or a self-closing raw tag.
- *  `alone` is whether nothing follows its first line on that line, which only goldmark's type 7
- *  asks. */
-function opensGoldmarkOnlyBlock(html: string, alone: boolean): boolean {
+/** Whether `html`, at the start of a paragraph's later line, opens a block of HTML of types 1 to 6,
+ *  which ends the paragraph. */
+export function interruptsParagraph(html: string): boolean {
   return (
-    SELF_CLOSING_RAW_TAG.test(html) ||
-    META_BLOCK_START.test(html) ||
-    (alone && META_COMPLETE_TAG.test(html.split("\n", 1)[0] ?? ""))
-  );
-}
-
-/** Whether `html`, at the start of a paragraph's later line, opens a block of HTML of types 1 to 6
- *  in either reader, which ends the paragraph. */
-export function interruptsParagraph(html: string, alone: boolean): boolean {
-  return (
-    UNNAMED_BLOCK_START.test(html) ||
-    RAW_BLOCK_START.test(html) ||
-    NAMED_BLOCK_START.test(html) ||
-    opensGoldmarkOnlyBlock(html, alone)
+    UNNAMED_BLOCK_START.test(html) || RAW_BLOCK_START.test(html) || NAMED_BLOCK_START.test(html)
   );
 }
 
@@ -135,10 +87,9 @@ export function indexIn(parent: Parent, node: Phrasing, state: State): number {
  * Whether `parent`'s child at `index` is a hard break that the default handler writes with a line
  * ending (a backslash and a line ending), and the child after it is inline HTML on the line a hard
  * break opens in a paragraph outside a table cell or in a heading of level 1 or 2
- * (`breakLineHtml`). Such a break writes its backslash, or its two spaces after a backslash,
- * without the line ending, and the HTML after it opens with the line ending. Both handlers ask it,
- * at one point of the writing (the stack and the unsafe patterns the default reads are the same
- * for two siblings), so they cannot disagree.
+ * (`breakLineHtml`). Such a break writes its backslash without the line ending, and the HTML after
+ * it opens with the line ending. Both handlers ask it, at one point of the writing (the stack and
+ * the unsafe patterns the default reads are the same for two siblings), so they cannot disagree.
  */
 function breaksLineBeforeHtml(parent: Parent, index: number, state: State, info: Info): boolean {
   const child = parent.children[index];
@@ -151,10 +102,9 @@ function breaksLineBeforeHtml(parent: Parent, index: number, state: State, info:
   );
 }
 
-/** remark-stringify `break` handler: the default, with two spaces for its backslash after a
- *  backslash, and before inline HTML (`breaksLineBeforeHtml`) without the line ending of either
- *  spelling, which it leaves to the HTML. Before any other inline HTML, in a heading of level 3 to
- *  6 or a table cell, it writes the default. */
+/** remark-stringify `break` handler: the default, and before inline HTML (`breaksLineBeforeHtml`)
+ *  without its line ending, which it leaves to the HTML. Before any other inline HTML, in a heading
+ *  of level 3 to 6 or a table cell, it writes the default. */
 function breakBeforeHtmlHandler(
   node: Break,
   parent: Parent | undefined,
@@ -162,15 +112,11 @@ function breakBeforeHtmlHandler(
   info: Info
 ): string {
   const written = defaultHandlers.break(node, parent, state, info);
-  const spelled = written.endsWith("\n") && info.before === "\\" ? "  \n" : written;
-  if (parent === undefined) return spelled;
+  if (parent === undefined) return written;
   const index = indexIn(parent, node, state);
-  if (parent.children[index + 1]?.type !== "html") return spelled;
-  return breaksLineBeforeHtml(parent, index, state, info) ? spelled.slice(0, -1) : written;
+  return breaksLineBeforeHtml(parent, index, state, info) ? written.slice(0, -1) : written;
 }
-// A peek reads the first character alone. The default's is the one this handler writes, except
-// after a backslash, where this handler writes a space: there the peek's backslash is what makes
-// the text before escape its own trailing backslash (`x\\`), which is the Go renderer's spelling.
+// A peek reads the first character alone, which is the default's.
 breakBeforeHtmlHandler.peek = defaultHandlers.break;
 
 /** An mdast node, as `htmlOnBreakLines` reads it: a heading's `depth` is its level. */
@@ -187,9 +133,7 @@ interface TreeNode {
  *  remark writes for it. remark writes a heading of level 1 or 2 that holds a break setext, its
  *  lines as a paragraph's, and a heading of level 3 to 6 ATX, on one line
  *  (`formatHeadingAsSetext` in mdast-util-to-markdown), so neither such a heading nor a table cell
- *  holds any. The Go renderer's `htmlOnBreakLines`
- *  (packages/envoy/internal/dispatch/pmdoc/render_html_line.go) is the same definition over Go's
- *  tree; this one reads the editor's tree, where a mark is a parent of what it holds, in one walk. */
+ *  holds any. It reads the editor's tree, where a mark is a parent of what it holds, in one walk. */
 function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
   const found = new Set<TreeNode>();
   let open = false;
@@ -224,26 +168,6 @@ const breakLineHtml = new WeakMap<State, ReadonlySet<TreeNode>>();
 function rootHandler(node: Root, parent: Parent | undefined, state: State, info: Info): string {
   breakLineHtml.set(state, htmlOnBreakLines(node));
   return defaultHandlers.root(node, parent, state, info);
-}
-
-/** Whether nothing follows the first line of inline HTML whose value is `value` on that line,
- *  `parent` being the HTML's parent and `next` the node after it there: the value holds a line
- *  ending, which ends that line, or the HTML is the last child of its paragraph or of its heading,
- *  or the text after it opens with a line ending. Only HTML on the line a hard break opens is
- *  asked about (`breaksLineBeforeHtml`), where a heading is one of level 1 or 2, written setext,
- *  whose underline stands on the next line. The handler is handed the HTML's own phrasing parent,
- *  and the last child of an emphasis, strong, delete or link has that mark's closing (`*`, `**`,
- *  `~~`, `](…)`) after it on its line. Milkdown's commonmark preset writes a soft line break
- *  (`hardbreak` with `isInline`) as the text "\n", so a soft break after the HTML is such a text,
- *  as is a text whose own value opens with a line feed. Anything else is written on the HTML's
- *  line: a hard break after it, for one, writes its backslash there. */
-function firstLineEnds(value: string, parent: Parent, next: Phrasing | undefined): boolean {
-  return (
-    value.includes("\n") ||
-    (next === undefined
-      ? parent.type === "paragraph" || parent.type === "heading"
-      : next.type === "text" && next.value.startsWith("\n"))
-  );
 }
 
 /** Whether `node`, a child of `parent`, writes a line ending: a hard break the default writes with
@@ -290,16 +214,14 @@ function lineBefore(
   return undefined;
 }
 
-/** Whether Go's reader refuses `line`, a later line of a paragraph without its leading spaces and
- *  tabs, as a directive, reading it from the line's start as the browser's reader does
- *  (`paragraphDirectiveReason` in pmdoc's directive.go): a line opening with three colons but `:::`
- *  alone or a typed block's opening, a leaf directive and a text directive. Where no quote's marker
- *  opens the line, that start is the line's own at every indentation; where one does, Go's reader
- *  refuses the line only written unindented, where it could open a block. */
-function goReadsAsDirective(line: string): boolean {
-  const read = line.trimStart();
-  if (read.startsWith(":::")) return read !== ":::" && !TYPED_OPENING.test(read);
-  return /^::[A-Za-z0-9_-]/.test(read) || (/^:[A-Za-z0-9_-]/.test(read) && read.includes("{"));
+/** Whether the strict read refuses `line`, a later line of a paragraph without its leading spaces
+ *  and tabs, as a directive (`unsupportedDirectiveReason`, which ./paragraph-lines reads from the
+ *  line's start): a line opening with three colons but `:::` alone or a typed block's opening, a
+ *  leaf directive and a text directive. Where no quote's marker opens the line, that start is the
+ *  line's own at every indentation; where one does, the strict read refuses the line only written
+ *  unindented, where it could open a block. */
+function refusedAsDirective(line: string): boolean {
+  return unsupportedDirectiveReason(line.trimStart(), 0) !== undefined;
 }
 
 /** Whether `readSyntax`, the engine's own reader, reads `line` right after `above` as one more
@@ -313,14 +235,12 @@ function engineKeepsLine(readSyntax: ReadSyntax, above: string, line: string): b
 
 /** Whether `line`, a later line of an HTML value without its leading whitespace, behind its
  *  containers' prefix with no indentation, changes the paragraph after the line above it as
- *  written (`above`): either reader ends the paragraph there or makes a heading or a table of the
- *  lines above, or Go's reader refuses it there. The engine's own reader is asked
- *  (`readSyntax`, through `engineKeepsLine`); by hand stand only Go's own readings, where goldmark
- *  opens a block of HTML and micromark does not (`opensGoldmarkOnlyBlock`), and where a quote's
- *  marker opens the line, a directive Go's reader refuses written unindented
- *  (`goReadsAsDirective`). `above` is undefined where the handler is not shown all of that line
- *  (`lineBefore`): a line the engine reads as a table's delimiter row under a head row of its own
- *  cells, which a delimiter row matches, then changes the paragraph, whatever stands above it. */
+ *  written (`above`): the engine ends the paragraph there or makes a heading or a table of the
+ *  lines above (`readSyntax`, through `engineKeepsLine`), or, where a quote's marker opens the
+ *  line, the strict read refuses it as a directive written unindented (`refusedAsDirective`).
+ *  `above` is undefined where the handler is not shown all of that line (`lineBefore`): a line
+ *  the engine reads as a table's delimiter row under a head row of its own cells, which a
+ *  delimiter row matches, then changes the paragraph, whatever stands above it. */
 function changesParagraph(
   readSyntax: ReadSyntax,
   line: string,
@@ -328,8 +248,7 @@ function changesParagraph(
   quoted: boolean
 ): boolean {
   return (
-    opensGoldmarkOnlyBlock(line, true) ||
-    (quoted && goReadsAsDirective(line)) ||
+    (quoted && refusedAsDirective(line)) ||
     !engineKeepsLine(readSyntax, above ?? "|", line) ||
     (above === undefined &&
       readSyntax(`|\n${line}\n${line}`).children.some((block) => block.type === "table"))
@@ -344,18 +263,17 @@ type ReadSyntax = (markdown: string) => Root;
 
 /** remark-stringify `html` handler, asking `readSyntax`. After a hard break that left its line
  *  ending to it (`breaksLineBeforeHtml`), it writes the line ending first, and four spaces before
- *  a value that would open a block of HTML there, a choice that can turn on what follows its first
- *  line (`firstLineEnds`). A value holding a line feed on the line a hard break opens
- *  (`breakLineHtml`) has each later line judged after the line above it as written: the line the
- *  HTML starts on (`lineBefore`), then each later line. A line of whitespace alone, a line Go's
- *  reader refuses at every indentation (a typed block's opening, and where no quote's marker opens
- *  the line, a directive: `goReadsAsDirective`) and every line after either are written as the
- *  value holds them: no text keeps such a value in the paragraph. Any other line loses its leading
- *  whitespace, and goes four columns past the paragraph's content where it would change the
- *  paragraph (`changesParagraph`): four in all, so the one space the browser's reader keeps of
- *  them, which takes at most three off, writes back as the same four. Each container puts its
- *  prefix before the line, as before any line it holds. Every other value is written as the
- *  default writes it. */
+ *  a value that would open a block of HTML there (`interruptsParagraph`). A value holding a line
+ *  feed on the line a hard break opens (`breakLineHtml`) has each later line judged after the line
+ *  above it as written: the line the HTML starts on (`lineBefore`), then each later line. A line
+ *  of whitespace alone, a line the strict read refuses at every indentation (a typed block's
+ *  opening, and where no quote's marker opens the line, a directive: `refusedAsDirective`) and
+ *  every line after either are written as the value holds them: no text keeps such a value in the
+ *  paragraph. Any other line loses its leading whitespace, and goes four columns past the
+ *  paragraph's content where it would change the paragraph (`changesParagraph`): four in all, so
+ *  the one space the engine keeps of them, which takes at most three off, writes back as the same
+ *  four. Each container puts its prefix before the line, as before any line it holds. Every other
+ *  value is written as the default writes it. */
 function htmlAfterBreakHandler(readSyntax: ReadSyntax) {
   const handler = (node: Html, parent: Parent | undefined, state: State, info: Info): string => {
     const cached = htmlWritten.get(state)?.get(node);
@@ -364,11 +282,7 @@ function htmlAfterBreakHandler(readSyntax: ReadSyntax) {
     if (parent === undefined) return value;
     const index = indexIn(parent, node, state);
     const afterBreak = breaksLineBeforeHtml(parent, index - 1, state, info);
-    const indent =
-      afterBreak &&
-      interruptsParagraph(value, firstLineEnds(value, parent, parent.children[index + 1]))
-        ? PAST_ANY_BLOCK
-        : "";
+    const indent = afterBreak && interruptsParagraph(value) ? PAST_ANY_BLOCK : "";
     const [first = "", ...later] = value.split("\n");
     let html = value;
     if (later.length > 0 && breakLineHtml.get(state)?.has(node) === true) {
@@ -379,7 +293,7 @@ function htmlAfterBreakHandler(readSyntax: ReadSyntax) {
       let held = false;
       for (const line of later) {
         const bare = line.replace(/^[\t ]+/, "");
-        held ||= bare === "" || TYPED_OPENING.test(bare) || (!quoted && goReadsAsDirective(bare));
+        held ||= bare === "" || TYPED_OPENING.test(bare) || (!quoted && refusedAsDirective(bare));
         const written = held
           ? line
           : changesParagraph(readSyntax, bare, above, quoted)

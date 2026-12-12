@@ -1,42 +1,18 @@
-// collect-inputs.ts - the inputs of the side-by-side run, as JSONL sets with stable ids.
-//
-//   bun collect-inputs.ts --root <repository> --out <dir> [--sets corpus,splices,...]
-//       [--test-sources <file>] [--exhaustive-length <n>]
-//
-// Writes <out>/<set>.jsonl for each set, each line {id, source, md} (a Markdown text) or
-// {id, source, tree, expect?} (a ProseMirror document the editor holds, with the reading its
-// fixture declares), and <out>/sources.tsv, the count of inputs of each source. The sets:
-//
-//   corpus       pmdoc/testdata/corpus, corpus-display and corpus-errors, one text a file
-//   splices      pmdoc/testdata/splices.json: each case's Markdown, replacement and engine tree
-//   inventories  the trees of the inline-writer fixtures, of the touching-marks probe's
-//                generator and of the review's probe trees (probe-trees.ts), each
-//                inline-unicode-boundaries fixture's seed Markdown, and plan v88's web-address
-//                trees, main's spellings of them and the undecided candidate spellings
-//                (url-end-inputs.ts)
-//   generated    the documents of pmdoc/gen's corpus generators
-//   tests        every string of the test files test-sources.txt names (literals.ts)
-//   operations   plan v92's document-edit operation inputs, {id, source, op: {document, edits}},
-//                each compared by the operation's refusal or stored tree (ops/docs_dump_test.go)
-//
-// Every generator is deterministic, so two runs at one commit write the same files.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
+import { attentionCases } from "./attention-corpus.ts";
 import type { JSONNode } from "./engine.ts";
 import { jsonlWriter } from "./jsonl.ts";
 import { goStringLiterals, jsonInputs, tsStringLiterals } from "./literals.ts";
 import { firstSetTrees, linkTrees, twoMarkTrees } from "./probe-trees.ts";
+import { REQUIRED_TEXTS, requiredTrees } from "./required-inputs.ts";
+import { testSources } from "./test-sources.ts";
 import { URL_END_CANDIDATES, URL_END_TREES, URL_END_WRITTEN } from "./url-end-inputs.ts";
 
 const SETS = ["corpus", "splices", "inventories", "generated", "tests", "operations"] as const;
 
-/** Plan v92's document-edit operation inputs (dispatch://LINUX-3461/comment/7ebe2be3-3437-4e26-8601-96f23f8b6eec):
- *  a replacement of a task item selected by its marker with the marker and a box alone (main
- *  refuses it), a replacement by one inline-HTML tag alone (main refuses it; the engine stores a
- *  paragraph), and an insert at an anchor inside a table cell (main puts a paragraph after the
- *  table). Each is compared by the operation's refusal or stored tree. */
 const OPERATIONS = [
   {
     name: "marker-only task box",
@@ -53,6 +29,47 @@ const OPERATIONS = [
     document: "| h |\n| - |\n| anchor |\n",
     edits: [{ op: "insert", after: "anchor", markdown: "Inserted paragraph" }],
   },
+  {
+    name: "named paragraph insert after the containing table",
+    document: "| Key | Value |\n| --- | --- |\n| A10 | old |\n\nAfter.\n",
+    edits: [{ op: "insert", after: "A10", markdown: "Inserted paragraph" }],
+  },
+  {
+    name: "explicit table row insert",
+    document: "| Key | Value |\n| --- | --- |\n| A10 | old |\n\nAfter.\n",
+    edits: [{ op: "insert", after: "A10", markdown: "| A11 | new |" }],
+  },
+  ...["- ", "1. "].flatMap((marker) =>
+    ["[ ] ", "[x] "].flatMap((box) =>
+      ["", marker, marker + "[ ] ", marker + "[x] ", marker + "[ ] next", marker + "[x] next"].map(
+        (with_, index) => ({
+          name: `task replacement:${marker}:${box}:${index}`,
+          document: `${marker}${box}deploy\n`,
+          edits: [{ op: "replace", find: `${marker}${box}deploy`, with: with_ }],
+        })
+      )
+    )
+  ),
+  ...["- ", "1. "].flatMap((marker) =>
+    [marker, marker + "[ ] ", marker + "[x] ", "", marker + "next"].map((with_, index) => ({
+      name: `plain item replacement:${marker}:${index}`,
+      document: `${marker}deploy\n`,
+      edits: [{ op: "replace", find: `${marker}deploy`, with: with_ }],
+    }))
+  ),
+  ...[
+    ["Intro.\n\nBody.\n", "<div>x</div>"],
+    ["Intro.\n\nBody.\n", "<!-- note -->"],
+    ["- Body.\n", "<div>x</div>"],
+    ["Intro.\n\nBody.\n", "<br>after"],
+    ["Intro.\n\nfoo Body. bar\n", "<br>"],
+    ["| h |\n| --- |\n| Body. |\n", "<br>"],
+    ["# Body.\n", "<br>"],
+  ].map(([document, with_], index) => ({
+    name: `HTML replacement control:${index}`,
+    document: document as string,
+    edits: [{ op: "replace", find: "Body.", with: with_ }],
+  })),
 ];
 
 const { values } = parseArgs({
@@ -63,6 +80,7 @@ const { values } = parseArgs({
     "test-sources": { type: "string", default: join(import.meta.dir, "test-sources.txt") },
     "base-root": { type: "string" },
     "exhaustive-length": { type: "string", default: "6" },
+    base: { type: "string" },
   },
 });
 if (!values.root || !values.out) {
@@ -84,14 +102,15 @@ function writer(set: string) {
   const output = jsonlWriter(join(out, `${set}.jsonl`));
   const seen = new Map<string, Set<string>>();
   return {
-    /** Writes one input, unless its source already holds the same text or tree. */
     put(input: Input) {
       const key =
         "md" in input ? `m${input.md}` : JSON.stringify("tree" in input ? input.tree : input.op);
       const held = seen.get(input.source) ?? new Set<string>();
       seen.set(input.source, held);
-      if (held.has(key)) return;
-      held.add(key);
+      if (!input.source.startsWith("attention:")) {
+        if (held.has(key)) return;
+        held.add(key);
+      }
       output.write(input);
       counts.set(input.source, (counts.get(input.source) ?? 0) + 1);
     },
@@ -139,9 +158,6 @@ interface WriterTree {
   readsBack?: unknown;
 }
 
-/** A fixture's runs as the document the editor holds: one paragraph, in a bullet list's one
- *  item or a quote where the fixture says so (tests/inline-unicode-boundaries.test.ts,
- *  paragraphDocument). */
 function paragraphDocument(runs: TreeRun[], block?: WriterTree["block"]): JSONNode {
   const content = runs.map(({ text, marks }): JSONNode => {
     if (marks.length === 0) return { type: "text", text };
@@ -174,6 +190,28 @@ function putWriterTrees(put: (input: Input) => void, source: string, rows: Write
 }
 
 function collectInventories(put: (input: Input) => void) {
+  for (const row of readJSON(join(import.meta.dir, "fixtures/url-probes.json")) as {
+    probe: number;
+    name: string;
+    tree: JSONNode;
+    written: string[];
+  }[]) {
+    const source = `probe:url-${row.probe}`;
+    put({ id: `${source}:${row.name}`, source, tree: row.tree });
+    for (const [index, md] of row.written.entries()) {
+      put({ id: `${source}-written:${row.name}:${index}`, source: `${source}-written`, md });
+    }
+  }
+  for (const row of attentionCases()) {
+    const source = `attention:${row.family}`;
+    put({ id: `attention:${row.id}`, source, tree: row.projection });
+  }
+  for (const { name, tree } of requiredTrees()) {
+    put({ id: `probe:required:${name}`, source: "probe:required", tree });
+  }
+  for (const { name, md } of REQUIRED_TEXTS) {
+    put({ id: `probe:required:${name}`, source: "probe:required", md });
+  }
   const unicode = readJSON(join(fixtures, "inline-unicode-boundaries.json")) as {
     fixtures: { name: string; input: JSONNode; seed: string; text: string; range: number[] }[];
   };
@@ -227,7 +265,6 @@ function collectInventories(put: (input: Input) => void) {
   }
 }
 
-/** Runs a Bun script with `args`, failing where it fails. */
 function run(args: string[]) {
   const result = Bun.spawnSync(["bun", ...args], { stdout: "ignore", stderr: "inherit" });
   if (result.exitCode !== 0)
@@ -261,15 +298,8 @@ function collectGenerated(put: (input: Input) => void) {
   }
 }
 
-/** Every string and tree of the test files test-sources.txt names, in this checkout and, with
- *  --base-root, in the base revision's tree: a test the change deletes or rewrites keeps the
- *  inputs its base held. An input both hold is written once; one only the base holds has `base`
- *  in its id. */
 function collectTests(put: (input: Input) => void) {
-  const patterns = readFileSync(values["test-sources"], "utf8")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line !== "" && !line.startsWith("#"));
+  const patterns = testSources(root, values["test-sources"], values.base);
   const roots: [string, string][] = [[root, ""]];
   if (values["base-root"]) roots.push([values["base-root"], "base"]);
   for (const [directory, tag] of roots) {

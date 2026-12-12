@@ -245,6 +245,52 @@ func TestAnElementRefusalNamesTheLineThatPassesTheLimit(t *testing.T) {
 	}
 }
 
+// A write's elements are weighed before the schema holds its markdown: past the limit, a typed
+// block the schema does not know is refused for the elements on either side of the line that
+// passes it. A long list stops the parse once the blocks it has opened weigh more than the limit,
+// so only what stands before that line is read again to name the refusal: a block or a typed block
+// nested past its bound there keeps its own refusal, and where the lines read weigh past the limit
+// the refusal names the line that passes it. Text nested past the inline bound leaves the stop's
+// refusal, which names the line the parse stopped at; nesting after the list is never read.
+func TestAWritesElementsAreWeighedBeforeTheSchemaHoldsIt(t *testing.T) {
+	t.Parallel()
+	inline := strings.Repeat("**", 101) + "x" + strings.Repeat("**", 101)
+	lists := strings.Repeat("- a\n", 70_000)
+	headings := strings.Repeat("# a\n", 22_000)
+	blocks := strings.Repeat("> ", 101) + "x\n"
+	typed := strings.Repeat(":::callout{}\n", 33) + "x\n" + strings.Repeat(":::\n", 33)
+	unknown := ":::nothing{}\nx\n:::\n"
+	for _, write := range []struct {
+		name, markdown string
+		want           error
+		says           string
+	}{
+		// The list's 21,846th item takes the three elements each item weighs at least past the
+		// limit; of the lines before it, the list and its first 9,362 items, seven elements each,
+		// weigh past it.
+		{"inline nesting before a list", inline + "\n\n" + lists, ErrTooManyElements, "too many to read past line 21848;"},
+		{"inline nesting after a list", lists + "\n\n" + inline, ErrTooManyElements, "passing that at line 9362;"},
+		{"block nesting before a list", blocks + "\n" + lists, ErrSchema, "line 1 opens a block inside 100 blocks"},
+		{"block nesting after a list", lists + "\n" + blocks, ErrTooManyElements, "passing that at line 9362;"},
+		{"typed nesting before a list", typed + "\n" + lists, ErrSchema, "line 33 opens a typed block inside 32 typed blocks"},
+		{"typed nesting after a list", lists + "\n" + typed, ErrTooManyElements, "passing that at line 9362;"},
+		// The typed block weighs seven elements and each heading four.
+		{"an unknown typed block before headings", unknown + "\n" + headings, ErrTooManyElements, "passing that at line 16387;"},
+		{"an unknown typed block after headings", headings + "\n" + unknown, ErrTooManyElements, "passing that at line 16385;"},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := ParseForWrite(write.markdown, nil)
+			if !errors.Is(err, write.want) || !strings.Contains(err.Error(), write.says) {
+				t.Fatalf("%v, want %v saying %q", err, write.want, write.says)
+			}
+		})
+	}
+	if _, err := ParseForWrite(unknown+"\n"+strings.Repeat("# a\n", 100), nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), `unknown typed block "nothing"`) {
+		t.Fatalf("an unknown typed block within the limit: %v, want its schema refusal", err)
+	}
+}
+
 // A bare-row insert is parsed under a header the server writes at the table's width, which is not
 // the caller's markdown: it charges the write nothing, so a row costs its own weight - the row, its
 // cells and their text - and a refusal names a line of the caller's markdown, never the header's.

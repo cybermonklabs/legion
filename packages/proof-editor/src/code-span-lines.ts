@@ -20,13 +20,12 @@ function codeLines(value: string, state: State): string {
     // Only `atBreak` patterns look at a line's start; each starts its match at the line ending.
     if (!pattern.atBreak) continue;
     const expression = state.compilePattern(pattern);
-    let match: RegExpExecArray | null;
-    while ((match = expression.exec(written))) {
+    for (let match = expression.exec(written); match !== null; match = expression.exec(written)) {
       const lineStart = match.index + 1;
       if (pattern.character === "<") {
         const end = written.indexOf("\n", lineStart);
         const line = written.slice(lineStart, end < 0 ? undefined : end).replace(/^[\t ]+/, "");
-        if (!interruptsParagraph(line, true)) continue;
+        if (!interruptsParagraph(line)) continue;
       }
       // A CR LF is one line ending, which the patterns find by either character.
       const position =
@@ -46,7 +45,10 @@ const inlineCode: Handle = (node, _parent, state) => {
   while (new RegExp(`(^|[^\`])${sequence}([^\`]|$)`).test(value)) sequence += "`";
   // Code that is not only spaces and line endings, opening and ending with one or opening or
   // ending with a backtick, is padded with a space on each side, which the reader strips.
-  if (/[^ \r\n]/.test(value) && ((/^[ \r\n]/.test(value) && /[ \r\n]$/.test(value)) || /^`|`$/.test(value))) {
+  if (
+    /[^ \r\n]/.test(value) &&
+    ((/^[ \r\n]/.test(value) && /[ \r\n]$/.test(value)) || /^`|`$/.test(value))
+  ) {
     value = ` ${value} `;
   }
   const written = sequence + codeLines(value, state) + sequence;

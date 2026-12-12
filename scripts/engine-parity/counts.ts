@@ -12,8 +12,16 @@ import {
   type AutolinkEnds,
   QUOTE_MARKER_LINE_CLASS,
 } from "./autolink-ends.ts";
-import { HTML_AFTER_BREAK_CLASS, type HtmlAfterBreak } from "./html-after-break.ts";
-import { HTML_TAG_ALONE_CLASS, type TagAlone } from "./html-paragraph.ts";
+import {
+  HTML_AFTER_BREAK_CLASS,
+  HTML_BLOCK_LINE_CLASS,
+  type HtmlAfterBreak,
+} from "./html-after-break.ts";
+import {
+  HTML_TAG_ALONE_CLASS,
+  type ReplacementConsequence,
+  type TagAlone,
+} from "./html-paragraph.ts";
 import { BOUNDARY_MARKS, type BoundaryRange } from "./nel-boundary.ts";
 import { TABLE_ROW_LINE_CLASS, type TableRowLine } from "./table-row-line.ts";
 
@@ -34,6 +42,8 @@ export interface RecordResult {
   nel?: { pmdoc: BoundaryRange[]; engine: BoundaryRange[] };
   /** The hard-break HTML class, where either tree holds a value in it. */
   html?: HtmlAfterBreak;
+  htmlBlockLine?: HtmlAfterBreak;
+  brReplacement?: ReplacementConsequence;
   /** The two autolink paragraph-end classes in each tree. */
   autolink?: { pmdoc: AutolinkEnds; engine: AutolinkEnds };
   /** "A paragraph read as HTML or as text": a paragraph of one inline-HTML tag alone. */
@@ -93,7 +103,9 @@ export class Counts {
   labels: Record<string, number> = {};
   boundaries: Record<string, Boundary> = {};
   html: Record<string, HardBreakHtml> = {};
+  htmlBlockLines: Record<string, HardBreakHtml> = {};
   tagAlone: Record<string, Record<TagAlone | "texts", number>> = {};
+  brReplacements: Record<string, Partial<Record<ReplacementConsequence, number>>> = {};
   tableRowLine: Record<string, Record<TableRowLine | "texts", number>> = {};
   autolink: Record<string, Record<string, Presence>> = {
     [AUTOLINK_BREAK_CLASS]: {},
@@ -146,12 +158,16 @@ export class Counts {
         }
       }
     }
-    this.html[group] ??= { ...presence(), differs: 0, indentationAlone: 0 };
-    const html = result.html;
-    if (html) {
-      countPresence(this.html[group], html.pmdoc, html.engine);
-      if (html.differs) this.html[group].differs++;
-      if (html.indentationAlone) this.html[group].indentationAlone++;
+    for (const [table, html] of [
+      [this.html, result.html],
+      [this.htmlBlockLines, result.htmlBlockLine],
+    ] as const) {
+      table[group] ??= { ...presence(), differs: 0, indentationAlone: 0 };
+      if (html) {
+        countPresence(table[group], html.pmdoc, html.engine);
+        if (html.differs) table[group].differs++;
+        if (html.indentationAlone) table[group].indentationAlone++;
+      }
     }
     for (const [name, flag] of [
       [AUTOLINK_BREAK_CLASS, "hardBreak"],
@@ -168,6 +184,11 @@ export class Counts {
     if (result.tagAlone) {
       this.tagAlone[group].texts++;
       this.tagAlone[group][result.tagAlone]++;
+    }
+    if (result.brReplacement) {
+      this.brReplacements[group] ??= {};
+      const table = this.brReplacements[group];
+      table[result.brReplacement] = (table[result.brReplacement] ?? 0) + 1;
     }
     this.tableRowLine[group] ??= {
       texts: 0,
@@ -241,6 +262,14 @@ export class Counts {
     for (const [group, counts] of byKey(this.html)) {
       lines.push(`${presenceRow(group, counts)}\t${counts.differs}\t${counts.indentationAlone}`);
     }
+    lines.push(
+      "",
+      `${HTML_BLOCK_LINE_CLASS}: inline HTML with a later block-opening line at zero to three columns`,
+      `${presenceHeading}\tread differently\tindentation alone differs`
+    );
+    for (const [group, counts] of byKey(this.htmlBlockLines)) {
+      lines.push(`${presenceRow(group, counts)}\t${counts.differs}\t${counts.indentationAlone}`);
+    }
     for (const name of [AUTOLINK_BREAK_CLASS, QUOTE_MARKER_LINE_CLASS]) {
       lines.push("", `${name}: ${AUTOLINK_END_HEADINGS[name]}`, presenceHeading);
       for (const [group, counts] of byKey(this.autolink[name] ?? {})) {
@@ -257,6 +286,14 @@ export class Counts {
       lines.push(
         `${group}\t${row.texts}\t${row.refuses}\t${row.both}\t${row.engine}\t${row.pmdoc}\t${row.other}`
       );
+    }
+    lines.push(
+      "",
+      "html-tag-alone-paragraph: document-edit replacement consequence",
+      "input class\tcaller outcome\ttexts"
+    );
+    for (const [group, row] of byKey(this.brReplacements)) {
+      for (const [outcome, count] of byKey(row)) lines.push(`${group}\t${outcome}\t${count}`);
     }
     lines.push(
       "",

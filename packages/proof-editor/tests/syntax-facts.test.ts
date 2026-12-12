@@ -242,6 +242,25 @@ test("a content start inside a tab carries the column the parse counts for the r
   expect(directive?.facts?.contentColumns).toEqual([8]);
 });
 
+/** The value-lead facts of each node of `type` in `markdown`, in document order. */
+async function valueLeadsOf(markdown: string, type: string): Promise<unknown[]> {
+  return (await syntaxOf(markdown))
+    .filter((node) => node.type === type)
+    .map((node) => [node.facts?.valueStarts, node.facts?.valueLeads]);
+}
+
+// A quote's prefix takes one column of the tab after `>`, so a line of code, or of a code span,
+// starts with the tab's other two columns, which the code holds as spaces, and the second tab,
+// which it holds as a tab: the line starts past the first tab's byte, its spaces and tabs reach
+// six columns, two of them the first tab's rest. A line starting with neither records nothing.
+test("a code block's and a code span's lines carry where and how their spaces and tabs start", async () => {
+  const fenced = "> ```\n>\t\tcode\n> ```";
+  expect(await valueLeadsOf(fenced, "code")).toEqual([[[8], [{ lead: 6, rest: 2 }]]]);
+  const span = "> a `x\n>\ty`";
+  expect(await valueLeadsOf(span, "inlineCode")).toEqual([[[9], [{ lead: 2, rest: 2 }]]]);
+  expect(await valueLeadsOf("```\ncode\n```", "code")).toEqual([[undefined, undefined]]);
+});
+
 // The header row and each body row carry their dividers; an escaped `|` divides nothing, and a
 // line without a `|` that the table reads as a row carries none.
 test("a table row carries where each `|` that delimits its cells stands", async () => {

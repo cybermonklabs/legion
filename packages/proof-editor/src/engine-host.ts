@@ -20,6 +20,7 @@ import type { BlockSchema } from "./block-schema.js";
 import { type DocumentJSON, documentFromJSON } from "./document-json.js";
 import { blockIdOf } from "./editor/schema/block-ids.js";
 import { countElements, type ElementBudget } from "./element-budget.js";
+import { EarlyElementStop, waitingRefusal, weighing } from "./element-stop.js";
 import type { EngineReadOptions } from "./engine-read-options.js";
 import { joinSplitReferences } from "./inline-attention.js";
 import {
@@ -31,6 +32,7 @@ import {
 import { TYPED_BLOCK_OPENING } from "./paragraph-lines.js";
 import type { MarkdownParsedSpec } from "./proof-schema.js";
 import { closeUnchecked, type ParserStackLike, readRefusal } from "./server-checks.js";
+import { refusesTypedNesting } from "./strict-typed-refusals.js";
 import { closingFenceOf, markdownSource, openingLineOf } from "./typed-block-drawing.js";
 
 /** What the host throws to end a syntax-only read once the remark steps have left their tree. */
@@ -47,7 +49,12 @@ export type TypedBlocks = "strict" | "readOnly" | "live" | "none";
  *  stored-version reads (./engine-read-options.ts). `elements` is the read's share of its write's
  *  element budget (./element-budget.ts): the read weighs the syntax tree against it before it
  *  builds the document, refuses with the kind `elements` and the byte offset that passed it, and
- *  otherwise answers the weight. */
+ *  otherwise answers the weight. A strict read with a budget also counts what its parse makes as
+ *  it goes, and gives the weight's refusal before the schema's (./element-stop.ts): where the
+ *  count stops the parse, it answers the read of the markdown up to the end of the line it stopped
+ *  on, without the count, where that read refuses a block or typed block nested past the bound or
+ *  markdown past the budget, and otherwise the refusal of markdown past the budget, `stopped`, at
+ *  the byte offset of the stop. */
 export interface ReadPolicy extends EngineReadOptions {
   readonly softBreaks: SoftBreaks | "inline";
   readonly rawHtml: RawHtml;
@@ -203,7 +210,14 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     return engine;
   };
 
-  const read = (markdown: string, policy: ReadPolicy, syntax: boolean): EngineAnswer => {
+  /** `count` says whether a strict read with an element budget counts what its parse makes while
+   *  it parses (./element-stop.ts); the read of a stopped read's first lines does not. */
+  const read = (
+    markdown: string,
+    policy: ReadPolicy,
+    syntax: boolean,
+    count = true
+  ): EngineAnswer => {
     const engine = assembly(policy.typedBlocks, policy.mintIds);
     const trace = new ReadTrace(
       markdown,
@@ -212,28 +226,56 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
       policy.syntaxOnly === true,
       policy.elements
     );
-    tracer.read = trace;
-    let doc: ProseMirrorNode;
-    try {
-      // The assembly of the policy's `mintIds` mints or keeps ids itself (`blockId: null`), so
-      // the parse's own `mintIds` stays at its default.
-      doc = engine.parseMarkdown(markdown, policy.softBreaks, policy.rawHtml, true, {
-        inline: policy.inline,
-        stored: policy.stored,
-      });
-    } catch (error) {
-      if (error === SYNTAX_READ && trace.syntax !== undefined) {
+    const parse = (): { doc: ProseMirrorNode } | { answer: EngineAnswer } | { stop: number } => {
+      tracer.read = trace;
+      try {
+        // The assembly of the policy's `mintIds` mints or keeps ids itself (`blockId: null`), so
+        // the parse's own `mintIds` stays at its default.
         return {
-          doc: { type: "doc", content: [{ type: "paragraph" }] },
-          blocks: [],
-          syntax: trace.syntax,
-          askBlocks: readAskBlocks(trace.syntax, currentSchema),
+          doc: engine.parseMarkdown(markdown, policy.softBreaks, policy.rawHtml, true, {
+            inline: policy.inline,
+            stored: policy.stored,
+          }),
         };
+      } catch (error) {
+        if (error instanceof EarlyElementStop) return { stop: error.at };
+        if (error === SYNTAX_READ && trace.syntax !== undefined) {
+          return {
+            answer: {
+              doc: { type: "doc", content: [{ type: "paragraph" }] },
+              blocks: [],
+              syntax: trace.syntax,
+              askBlocks: readAskBlocks(trace.syntax, currentSchema),
+            },
+          };
+        }
+        // The refusal a weighed read kept for after its weight is the one it gives, unless the
+        // weight is refused: a step after the check that refused it met a tree no read had
+        // reached before.
+        const waiting = waitingRefusal();
+        const weightRefused =
+          error instanceof Error && "kind" in error && error.kind === "elements";
+        if (waiting !== undefined && !weightRefused) {
+          return { answer: refusalOrError(waiting, true) };
+        }
+        return {
+          answer: refusalOrError(
+            error,
+            policy.typedBlocks === "strict" && trace.root === undefined
+          ),
+        };
+      } finally {
+        tracer.read = undefined;
       }
-      return refusalOrError(error, policy.typedBlocks === "strict" && trace.root === undefined);
-    } finally {
-      tracer.read = undefined;
-    }
+    };
+    const budget = policy.elements;
+    const parsed =
+      budget === undefined || policy.typedBlocks !== "strict"
+        ? parse()
+        : weighing(budget, utf16Offset(markdown, budget.server), count, parse);
+    if ("answer" in parsed) return parsed.answer;
+    if ("stop" in parsed) return pastTheStop(markdown, policy, parsed.stop);
+    const doc = parsed.doc;
     const blocks = trace.blocks();
     const json = doc.toJSON();
     const elements = trace.elements === undefined ? {} : { elements: trace.elements };
@@ -248,6 +290,28 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           askBlocks: readAskBlocks(trace.syntax, currentSchema),
           ...elements,
         };
+  };
+
+  /** The answer of a strict read whose early count stopped its parse at `at`, a UTF-16 offset of
+   *  `markdown` (`ReadPolicy` says which). */
+  const pastTheStop = (markdown: string, policy: ReadPolicy, at: number): EngineAnswer => {
+    const lineFeed = markdown.indexOf("\n", at);
+    const carriageReturn = markdown.indexOf("\r", at);
+    const lineEnd = Math.min(
+      lineFeed < 0 ? markdown.length : lineFeed,
+      carriageReturn < 0 ? markdown.length : carriageReturn
+    );
+    const first = read(markdown.slice(0, lineEnd), policy, false, false);
+    if ("refusal" in first) {
+      const { kind, message } = first.refusal;
+      if (kind === "nesting" || kind === "elements" || refusesTypedNesting(message)) return first;
+    }
+    return {
+      refusal: {
+        message: JSON.stringify({ at: utf8Offsets(markdown)(at), stopped: true }),
+        kind: "elements",
+      },
+    };
   };
 
   const write = (json: DocumentJSON): EngineAnswer => {
@@ -299,7 +363,9 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     const opener = trace.opener;
     const open = opener?.indexOf("{") ?? -1;
     if (opener === undefined || open < 0 || !opener.endsWith("}")) {
-      throw new Error(`the writer wrote no attributes on the opening line ${JSON.stringify(opener)}`);
+      throw new Error(
+        `the writer wrote no attributes on the opening line ${JSON.stringify(opener)}`
+      );
     }
     return { attributes: opener.slice(open + 1, -1) };
   };
@@ -575,6 +641,17 @@ function utf8Width(text: string, index: number): number {
   return 3;
 }
 
+/** The UTF-16 offset into `text` of the UTF-8 byte offset `bytes`, or `text`'s length where it
+ *  holds fewer bytes. */
+function utf16Offset(text: string, bytes: number): number {
+  let at = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (at >= bytes) return index;
+    at += utf8Width(text, index);
+  }
+  return text.length;
+}
+
 /** The fields of an mdast node a syntax node carries where the node has them, its `value` among
  *  them: a text's, a code block's, a code span's, raw HTML's or front matter's characters. */
 const SYNTAX_FIELDS = [
@@ -644,7 +721,8 @@ class ReadTrace {
   }
 
   /** Takes the tree the remark plugins left. A read with an element budget weighs it here, before
-   *  the document is built from it, and refuses markdown that passes the budget. */
+   *  the document is built from it, and refuses markdown that passes the budget, before the
+   *  schema refusal a weighed read kept for after the weight (./element-stop.ts). */
   enterRoot(root: MdastNode): void {
     this.root = root;
     const budget = this.elementBudget;
@@ -657,6 +735,8 @@ class ReadTrace {
     if (count.passedAt >= 0) {
       throw readRefusal(JSON.stringify({ at: count.passedAt }), "elements");
     }
+    const waiting = waitingRefusal();
+    if (waiting !== undefined) throw waiting;
     this.elements = count.weight;
   }
 
@@ -869,7 +949,11 @@ class WriteTrace {
       const tag = node[BLOCK];
       if (tag === undefined || this.#tables > 0) return handle(node, parent, state, info);
       const opening = this.opening;
-      if (opening !== undefined && node.type === "containerDirective" && this.opener === undefined) {
+      if (
+        opening !== undefined &&
+        node.type === "containerDirective" &&
+        this.opener === undefined
+      ) {
         // A copy with the node's own tag, which a spread copies with its other own properties.
         node = { ...node, name: opening.name, attributes: opening.attributes };
         this.opener = "";
@@ -952,7 +1036,9 @@ class WriteTrace {
         if (written !== "") {
           while (!value.startsWith(written, cursor) && cursor > pipe + 1) cursor--;
           if (!value.startsWith(written, cursor)) {
-            throw new Error(`the writer's table does not hold its recorded cell at offset ${cursor}`);
+            throw new Error(
+              `the writer's table does not hold its recorded cell at offset ${cursor}`
+            );
           }
           start = cursor;
           cursor += written.length;
@@ -1030,7 +1116,12 @@ class WriteTrace {
     });
 
     const out: BlockSpan[] = [];
-    const visit = (node: ProseMirrorNode, path: number[], at: { from: number }, insideTable: boolean): void => {
+    const visit = (
+      node: ProseMirrorNode,
+      path: number[],
+      at: { from: number },
+      insideTable: boolean
+    ): void => {
       const children: { node: ProseMirrorNode; path: number[] }[] = [];
       node.forEach((child, _offset, index) => {
         if (child.isBlock) children.push({ node: child, path: [...path, index] });

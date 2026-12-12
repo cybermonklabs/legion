@@ -26,10 +26,10 @@ export interface ElementBudget {
 }
 
 const INLINE = 1;
-const BLOCK = 3;
+export const BLOCK = 3;
 const IMPLIED_BLOCK = BLOCK;
-const TABLE_CELL = 4;
-const HARD_BREAK = 3;
+export const TABLE_CELL = 4;
+export const HARD_BREAK = 3;
 const RAW_HTML = 2;
 const IMAGE = 3;
 const FOOTNOTE_REFERENCE = 2;

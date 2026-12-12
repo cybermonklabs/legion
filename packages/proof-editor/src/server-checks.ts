@@ -22,9 +22,11 @@
  *   document's first block, which the service words itself.
  * - Nesting past the service's bounds is refused before anything else, as the service refuses it
  *   while it parses. Every other refusal here, of the strict reader's typed-block and
- *   paragraph-line rules included, is the first the tree holds in document order. The parse counts
- *   inline marks before images flatten their labels, and builds no more delimiter marks than the
- *   refusal needs (`capInlineNesting`).
+ *   paragraph-line rules included, is the first the tree holds in document order; under a read
+ *   that weighs its elements against a write's budget it waits for that weight, which the service
+ *   refuses first (./element-stop.ts). The parse counts inline marks before images flatten their
+ *   labels, and builds no more delimiter marks than the refusal needs (`capInlineNesting`); the
+ *   parse of a weighed read counts what it makes as it goes, and stops past the budget.
  * - A typed block whose content breaks its content rule is kept as written, and a node Milkdown
  *   cannot build around its children is built without the content check (`closeUnchecked`), so the
  *   service holds the tree to its rules itself and refuses it in its own words.
@@ -34,6 +36,7 @@ import type { NodeType, Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 import type { Processor } from "unified";
 import { type BlockSchema, typedBlockRefusal, unsupportedDirectiveReason } from "./block-schema.js";
+import { afterElementWeight, elementCountExtension } from "./element-stop.js";
 import { firstRefusedParagraphLine, TYPED_BLOCK_OPENING } from "./paragraph-lines.js";
 import {
   firstRefusedTypedDefinition,
@@ -259,6 +262,7 @@ function capInlineNesting(processor: Processor): WeakSet<object> {
   const syntax = data as { micromarkExtensions?: unknown[] };
   syntax.micromarkExtensions ??= [];
   syntax.micromarkExtensions.push({ attentionNestingCap: { null: [INLINE_NESTING_CAP.depth] } });
+  syntax.micromarkExtensions.push(elementCountExtension);
   data.fromMarkdownExtensions ??= [];
   data.fromMarkdownExtensions.push({
     inlineNestingCap: INLINE_NESTING_CAP,
@@ -293,84 +297,86 @@ export function remarkServerRefusals(
     refuseNesting(tree, source, pastInlineBound);
     const bound = typedNestingBoundRefusal(tree, file);
     if (bound !== undefined) throw new Error(bound);
-    const paragraph = firstRefusedParagraphLine(tree, source, unsupportedDirectiveReason);
-    let paragraphOffset = Infinity;
-    if (paragraph !== undefined) {
-      const target = Number(/^line (\d+):/.exec(paragraph)?.[1]);
-      let line = 1;
-      paragraphOffset = 0;
-      for (const ending of source.matchAll(/\r\n|\r|\n/g)) {
-        if (line >= target) break;
-        paragraphOffset = ending.index + ending[0].length;
-        line++;
-      }
-    }
-    const unclosed = unclosedTypedBlock(tree, file);
-    const definition = firstRefusedTypedDefinition(tree);
-    let refusedDefinition = tree;
-    for (const index of definition?.path ?? [])
-      refusedDefinition = refusedDefinition.children![index]!;
-    const visit = (node: BlockNode, inDefinition: boolean): void => {
-      for (const [index, child] of (node.children ?? []).entries()) {
-        if (paragraph !== undefined && paragraphOffset <= (child.position?.start?.offset ?? -1)) {
-          throw new Error(paragraph);
+    afterElementWeight(() => {
+      const paragraph = firstRefusedParagraphLine(tree, source, unsupportedDirectiveReason);
+      let paragraphOffset = Infinity;
+      if (paragraph !== undefined) {
+        const target = Number(/^line (\d+):/.exec(paragraph)?.[1]);
+        let line = 1;
+        paragraphOffset = 0;
+        for (const ending of source.matchAll(/\r\n|\r|\n/g)) {
+          if (line >= target) break;
+          paragraphOffset = ending.index + ending[0].length;
+          line++;
         }
-        if (node === tree && unclosed?.index === index) throw new Error(unclosed.reason);
-        if (definition !== undefined && child === refusedDefinition)
-          throw new Error(definition.reason);
-        if (child.type === "table") {
-          const width = child.children?.[0]?.children?.length ?? 0;
-          for (const row of child.children?.slice(1) ?? []) {
-            if (row.children?.slice(width).some((cell) => (cell.children?.length ?? 0) > 0)) {
-              const from = row.position?.start?.offset ?? 0;
-              const to = row.position?.end?.offset ?? from;
-              throw readRefusal(
-                JSON.stringify({
-                  cells: row.children.length,
-                  width,
-                  written: source.slice(from, to).trim(),
-                  firstBlock: node === tree && index === 0,
-                }),
-                "wideRow"
-              );
+      }
+      const unclosed = unclosedTypedBlock(tree, file);
+      const definition = firstRefusedTypedDefinition(tree);
+      let refusedDefinition = tree;
+      for (const index of definition?.path ?? [])
+        refusedDefinition = refusedDefinition.children![index]!;
+      const visit = (node: BlockNode, inDefinition: boolean): void => {
+        for (const [index, child] of (node.children ?? []).entries()) {
+          if (paragraph !== undefined && paragraphOffset <= (child.position?.start?.offset ?? -1)) {
+            throw new Error(paragraph);
+          }
+          if (node === tree && unclosed?.index === index) throw new Error(unclosed.reason);
+          if (definition !== undefined && child === refusedDefinition)
+            throw new Error(definition.reason);
+          if (child.type === "table") {
+            const width = child.children?.[0]?.children?.length ?? 0;
+            for (const row of child.children?.slice(1) ?? []) {
+              if (row.children?.slice(width).some((cell) => (cell.children?.length ?? 0) > 0)) {
+                const from = row.position?.start?.offset ?? 0;
+                const to = row.position?.end?.offset ?? from;
+                throw readRefusal(
+                  JSON.stringify({
+                    cells: row.children.length,
+                    width,
+                    written: source.slice(from, to).trim(),
+                    firstBlock: node === tree && index === 0,
+                  }),
+                  "wideRow"
+                );
+              }
             }
           }
-        }
-        if (child.type === "html" && !oneTagAlone(child.value ?? "")) {
-          const line = lineAt(source, child.position?.start?.offset ?? 0);
-          throw readRefusal(`line ${line}: ${BLOCK_HTML_REFUSAL}`, "blockHtml");
-        }
-        if (child.type === "definition") {
-          const footnoteLike = (child.label ?? "").startsWith("^");
-          throw readRefusal(
-            footnoteLike ? SPACED_FOOTNOTE_REFUSAL : DEFINITION_REFUSAL,
-            "unsupportedBlock"
-          );
-        }
-        if (child.type === "footnoteDefinition" && inDefinition) {
-          throw readRefusal(NESTED_DEFINITION_REFUSAL, "unsupportedBlock");
-        }
-        if (child.type === "containerDirective") {
-          const line = openingLineOf(child, source);
-          const bare = BARE_OPENING.exec(line)?.[1];
-          const opens =
-            TYPED_BLOCK_OPENING.test(line) ||
-            (checks.stored && bare !== undefined && declared.has(bare));
-          if (!opens) throw new Error(MALFORMED_OPENING);
-          if (blockSchema !== undefined) {
-            const reason = typedBlockRefusal(blockSchema, child);
-            if (reason !== undefined) throw new Error(reason);
+          if (child.type === "html" && !oneTagAlone(child.value ?? "")) {
+            const line = lineAt(source, child.position?.start?.offset ?? 0);
+            throw readRefusal(`line ${line}: ${BLOCK_HTML_REFUSAL}`, "blockHtml");
+          }
+          if (child.type === "definition") {
+            const footnoteLike = (child.label ?? "").startsWith("^");
+            throw readRefusal(
+              footnoteLike ? SPACED_FOOTNOTE_REFUSAL : DEFINITION_REFUSAL,
+              "unsupportedBlock"
+            );
+          }
+          if (child.type === "footnoteDefinition" && inDefinition) {
+            throw readRefusal(NESTED_DEFINITION_REFUSAL, "unsupportedBlock");
+          }
+          if (child.type === "containerDirective") {
+            const line = openingLineOf(child, source);
+            const bare = BARE_OPENING.exec(line)?.[1];
+            const opens =
+              TYPED_BLOCK_OPENING.test(line) ||
+              (checks.stored && bare !== undefined && declared.has(bare));
+            if (!opens) throw new Error(MALFORMED_OPENING);
+            if (blockSchema !== undefined) {
+              const reason = typedBlockRefusal(blockSchema, child);
+              if (reason !== undefined) throw new Error(reason);
+            }
+          }
+          if (BLOCK_CONTAINERS[child.type] === true) {
+            visit(child, inDefinition || child.type === "footnoteDefinition");
           }
         }
-        if (BLOCK_CONTAINERS[child.type] === true) {
-          visit(child, inDefinition || child.type === "footnoteDefinition");
-        }
-      }
-    };
-    visit(tree, false);
-    if (paragraph !== undefined) throw new Error(paragraph);
-    refuseLabelMatches(tree);
-    if (blockSchema !== undefined) refuseMisplaced(tree, blockSchema);
+      };
+      visit(tree, false);
+      if (paragraph !== undefined) throw new Error(paragraph);
+      refuseLabelMatches(tree);
+      if (blockSchema !== undefined) refuseMisplaced(tree, blockSchema);
+    });
   };
 }
 
