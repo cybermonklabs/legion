@@ -457,8 +457,7 @@ func prepare(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options,
 		if _, err = db.BuildSearchIndexes(ctx); err != nil {
 			return db, name, dsn, err
 		}
-	}
-	if which == "seed" {
+	} else {
 		// Keep ordinary autovacuum from changing a control's relfrozenxid. No wraparound is
 		// forced in this corpus measurement, and no instance setting is changed.
 		rows, read := db.Pool.Query(ctx, `select n.nspname,c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace where exists(select from pg_index i join pg_class idx on idx.oid=i.indexrelid join pg_am a on a.oid=idx.relam where i.indrelid=c.oid and a.amname='hnsw')`)
@@ -543,7 +542,7 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 		return stopped
 	}
 	logs := func() string { raw, _ := os.ReadFile(logPath); return string(raw) }
-	url := ""
+	baseURL := ""
 	listening := false
 	err = freezetest.Await(ctx, "actual server readiness ("+label+")", func() (bool, error) {
 		select {
@@ -551,7 +550,7 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 			return false, fmt.Errorf("server exited: %v (see %s)", exit, logPath)
 		default:
 		}
-		if url == "" {
+		if baseURL == "" {
 			raw, read := os.ReadFile(portFile)
 			if read != nil {
 				return false, nil
@@ -560,17 +559,17 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 			if parse != nil {
 				return false, parse
 			}
-			url = "http://127.0.0.1:" + strconv.Itoa(port)
+			baseURL = "http://127.0.0.1:" + strconv.Itoa(port)
 			say("stage=%s/%s/readiness port-discovered", which, label)
 		}
-		if !strings.Contains(logs(), `msg="dispatch: listening"`) {
-			return false, nil
-		}
 		if !listening {
+			if !strings.Contains(logs(), `msg="dispatch: listening"`) {
+				return false, nil
+			}
 			say("stage=%s/%s/readiness listening", which, label)
 			listening = true
 		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/healthz", nil)
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/healthz", nil)
 		if err != nil {
 			return false, err
 		}
@@ -586,5 +585,5 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 		_ = stop()
 		return freezetest.Process{}, err
 	}
-	return freezetest.Process{Logs: logs, Stop: stop, URL: url}, nil
+	return freezetest.Process{Logs: logs, Stop: stop, URL: baseURL}, nil
 }
