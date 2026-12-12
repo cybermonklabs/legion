@@ -1,7 +1,9 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
+import type { DisplayTree } from "../web/src/api/types";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
+import { wordsOf } from "../web/src/features/refs/tree-fragment";
 import { createComment, createIssue, createProject, editArtifact, getArtifact } from "./api";
 import { PROJECT } from "./issue-layout-seed-support";
 import { requirementBlockId, specDocument } from "./issue-layout-seed-text";
@@ -437,4 +439,15 @@ export async function wheelPastTop(
     0
   );
   return { box, headsBottom };
+}
+
+/** The words of each block of a decision's own content as the server read it: its reading
+ *  (`DecisionEntry.text_tree`, which a read sent with `Dispatch-Trees: 1` carries) is its one
+ *  `decision` block, and the page draws the decision's node from that block's content, so these
+ *  are the words of each block of it that holds any, in order. */
+export function decisionBlockWords(tree: DisplayTree | undefined): string[] {
+  const content = (tree?.content ?? []) as readonly DisplayTree[];
+  const only = content.length === 1 ? content[0] : undefined;
+  const blocks = (only?.type === "decision" ? (only.content ?? []) : content) as DisplayTree[];
+  return blocks.map((block) => wordsOf(block).trim()).filter((words) => words !== "");
 }

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { graphNode } from "../../__tests__/graph-fixture";
 import type {
   ArtifactBlock,
@@ -8,6 +8,7 @@ import type {
   IssueDecisions,
 } from "../../api/types";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   changedSinceRead,
   readLineText,
@@ -16,6 +17,12 @@ import {
   specBlockParts,
   staleSpecBlocks,
 } from "./spec-marks";
+
+// A heading part the read sent no reading of, as the ones below, is read by the one parser, which
+// loads lazily; the rows run in random order, so the file loads it before its first row.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 function block(id: string, type: string, from: number): ArtifactBlock {
   return {

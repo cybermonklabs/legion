@@ -1,7 +1,6 @@
 /** @stack real the Spec view reads the server's stored decisions, ties and results */
 import type { Locator, Page } from "@playwright/test";
 
-import { ownWords as ownDecisionWords } from "../web/src/features/issue/decision-words";
 import { firstLineOf } from "../web/src/features/issue-page/first-line";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
@@ -111,6 +110,7 @@ import {
   checksDrawn,
   contentsLineFaults,
   decidedByCells,
+  decisionBlockWords,
   drawnContentsEntries,
   expectOnScreen,
   focusBranchControl,
@@ -1050,7 +1050,8 @@ test("a spec node shows the decisions that shaped it at every version", async ({
         { message: "the decisions read does not name the person's decision first" }
       )
       .toBe(true);
-    const stored = (await getIssueDecisions(seeded.key)).entries ?? [];
+    const stored =
+      (await getIssueDecisions(seeded.key, { headers: { "Dispatch-Trees": "1" } })).entries ?? [];
     expect(
       stored.some((one) => one.kind === "person" && one.node.id === personId),
       "the server does not read the answered ask as a person's decision"
@@ -1061,15 +1062,12 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     const quote = firstLineOf(answer).line;
     // An agent's decision is quoted by its first block's line, as every one-line place cuts a
     // node's (`lineWords`): for a decision that is its own heading, never the heading run into
-    // the paragraph under it.
+    // the paragraph under it. Its blocks are the server's reading of its own content
+    // (`decisionBlockWords`), where a heading holds its words and no `#`.
     const agent = stored.find(
       (one) => one.kind === "agent" && one.text.includes("Chosen so the page makes no request")
     );
-    const opening =
-      ownDecisionWords(agent?.text ?? "")
-        .trimStart()
-        .split(/\n\s*\n/u)[0] ?? "";
-    const agentQuote = firstLineOf(/^#{1,6} +(.*)/u.exec(opening)?.[1] ?? opening).line;
+    const agentQuote = firstLineOf(decisionBlockWords(agent?.text_tree)[0] ?? "").line;
     expect(agentQuote, "the seed holds no agent's decision to quote").not.toBe("");
 
     const traffic = watchApiRequests(page);

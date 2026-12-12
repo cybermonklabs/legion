@@ -20,7 +20,7 @@ import {
   useState,
 } from "react";
 
-import { api, isRefusal, type WriteRequest } from "../../api/client";
+import { api, isRefusal, type WriteBounds, type WriteRequest } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { agentMessagesQuery, inboxQuery } from "../../api/queries";
 import { holdReadThrough } from "../../api/read-bound";
@@ -30,6 +30,7 @@ import { pastDeadlineKey } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
 import { readInboxAfterSend } from "../inbox/inbox-read-back";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
+import { loadedEngine, type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { partyMention } from "../refs/party-mention";
 import {
   endedWithoutVerdict,
@@ -507,9 +508,17 @@ function restoredRequest({ draft, edit, editSave, ...request }: KeptSentRequest)
  *  a negative one from the end, and a resumed send whose `wire` is null sends the body this
  *  writes. Every store that keeps a draft across a reload reads it back through this: a held
  *  send's, and the drafts a composer keeps for an address (`unsent-drafts.ts`). */
-export function restoredDraft({ body, mentions, replacement }: KeptDraft): SentDraft {
+export function restoredDraft(
+  { body, mentions, replacement }: KeptDraft,
+  engine: MarkdownEngine | undefined = loadedEngine()
+): KeptDraft {
   if (mentions === undefined) {
     return { body, replacement };
+  }
+  // A party's mention is the one serializer's to write: before the engine has loaded the record
+  // is kept as it was read, its `mentions` beside its body, for a rewrite once it has.
+  if (engine === undefined) {
+    return { body, mentions, replacement };
   }
   const written = [...mentions]
     .sort((one, other) => other.start - one.start)
@@ -523,10 +532,28 @@ export function restoredDraft({ body, mentions, replacement }: KeptDraft): SentD
       if (text.slice(start, end) !== words) {
         return text;
       }
-      const link = partyMention(mention.target, mention.text) ?? words;
+      const link = partyMention(engine, mention.target, mention.text) ?? words;
       return `${text.slice(0, start)}${link}${text.slice(end)}`;
     }, body);
   return { body: written, replacement };
+}
+
+/** The mentions a draft read back before the engine loaded still holds beside its body, as the
+ *  record the build before this one kept them (`restoredDraft`); none for any other draft. */
+export function owedMentions(draft: SentDraft): KeptDraft["mentions"] {
+  return (draft as KeptDraft).mentions;
+}
+
+/** The attempt that sends `request` (`sendAttempt`). A request whose draft still holds an older
+ *  record's mentions (`owedMentions`) is made only once the engine has loaded and written them
+ *  into its body as the mentions that name their parties, so no such record is posted without
+ *  its links; a failed load refuses the send. */
+function restoredAttempt(request: SentRequest): (bounds: WriteBounds) => Promise<unknown> {
+  if (owedMentions(request.draft) === undefined) return sendAttempt(request);
+  return async (bounds) => {
+    if (loadedEngine() === undefined) await warmMarkdownRenderer();
+    return sendAttempt({ ...request, draft: restoredDraft(request.draft) })(bounds);
+  };
 }
 
 /** The Inbox dialog's multi-recipient issue comment. */
@@ -635,7 +662,7 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
     const { edit } = request;
     if (edit?.olderBuild === true) return checkKeptEdit(edit.id, draft.draft.body);
     return edit !== undefined || wire === null
-      ? sendAttempt(request)
+      ? restoredAttempt(request)
       : (bounds) => api.send(wire, bounds);
   },
   started: (client, write, settled, late) => {
@@ -993,7 +1020,7 @@ export class HeldSends {
         ...(save !== undefined
           ? { request: save.request, write: editAttempt(save.edit, save.request, body) }
           : wire === undefined
-            ? { method, write: sendAttempt(request) }
+            ? { method, write: restoredAttempt(request) }
             : { request: wire }),
       })
       .catch(() => {});

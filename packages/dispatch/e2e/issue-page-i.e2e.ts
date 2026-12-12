@@ -3,7 +3,6 @@ import AxeBuilder from "@axe-core/playwright";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 import { KEPT_SCROLLER } from "../web/src/components/scroll-box-names";
 import { SCROLLER_LABELS, STAGED_DOCUMENT_LABEL } from "../web/src/components/scroller-labels";
-import { ownWords } from "../web/src/features/issue/decision-words";
 import { firstLineOf } from "../web/src/features/issue-page/first-line";
 import {
   FOOT_HEIGHT_PROPERTY,
@@ -145,6 +144,7 @@ import {
   treeActiveDescendant,
   treeText,
 } from "./issue-page-i";
+import { decisionBlockWords } from "./issue-page-j";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { onBody } from "./keyboard-issue";
@@ -628,12 +628,13 @@ async function seededOutline(seeded: WholeIssueSeed): Promise<SeededOutline> {
     if (requirement.checks === 0) frontier.add(id);
   }
   // Each decision is a `decision` block of a document of the issue, which the decisions read's
-  // entry names (`document`), drawn under that block's node with its own content's words
-  // (`ownWords`); an entry that names no document is an ask, read above.
-  for (const entry of (await getIssueDecisions(seeded.key)).entries ?? []) {
+  // entry names (`document`), drawn under that block's node with its own content's words, as the
+  // server read them (`decisionBlockWords`); an entry that names no document is an ask, read above.
+  const decisions = await getIssueDecisions(seeded.key, { headers: { "Dispatch-Trees": "1" } });
+  for (const entry of decisions.entries ?? []) {
     if (entry.document === null) continue;
     const id = blockNodeId(slug(entry.document.artifact_id), entry.document.block_id);
-    add(id, ownWords(entry.text));
+    add(id, decisionBlockWords(entry.text_tree).join("\n\n"));
     if (entry.waiting_review) frontier.add(id);
   }
   for (const check of (await getIssueResults(seeded.key)).checks ?? []) {

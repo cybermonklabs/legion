@@ -1,6 +1,20 @@
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { blockQuestionMarkdown } from "./block-question";
+
+// The question is read by the one parser, which loads lazily; the rows run in random order, so
+// the file loads it before its first row.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+/** The engine the page reads with, which the file loads once. */
+function engine() {
+  const loaded = loadedEngine();
+  if (loaded === undefined) throw new Error("the Markdown engine did not load");
+  return loaded;
+}
 
 const markdown = [
   "# Cold start",
@@ -21,12 +35,12 @@ const blocks = [{ from, id: "cold-start", to: markdown.lastIndexOf(":::") + 3, t
 
 describe("blockQuestionMarkdown", () => {
   test("is the block's question as the document holds it, its marks kept and its options left out", () => {
-    expect(blockQuestionMarkdown(markdown, blocks, "cold-start")).toBe(
+    expect(blockQuestionMarkdown(engine(), markdown, blocks, "cold-start")).toBe(
       "Should a cold start replay the whole ledger?\n\n**Recommended: from the snapshot.** The mirror is back sooner."
     );
   });
 
   test("is undefined where the document holds no such decision block", () => {
-    expect(blockQuestionMarkdown(markdown, blocks, "other")).toBeUndefined();
+    expect(blockQuestionMarkdown(engine(), markdown, blocks, "other")).toBeUndefined();
   });
 });

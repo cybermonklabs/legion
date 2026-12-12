@@ -1,9 +1,17 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import type { DecisionEntry } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { fromEntry } from "./adapters";
 import { decisionRef, KEY } from "./decision-fixture";
+
+// An entry these rows build carries no reading of its text, which the one engine reads in its
+// place (its own words, its name); it loads lazily, and the rows run in random order, so the file
+// loads it before its first row.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 /** An entry of the Decisions read (`entries`) for an agent's `decision` block of the spec, whose
  *  `from_ask` and `shaped` the read left out (`null`), whose maker was unsure of it. */

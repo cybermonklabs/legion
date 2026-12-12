@@ -1218,9 +1218,9 @@ test("a decision whose first block holds inline code, emphasis, a mention, an im
   }
 });
 
-// An answer with no reading of its text names the decision by the first line of its markdown
-// (`decisionName`). A first paragraph that runs over two lines is more than that name, so the body
-// still draws the whole paragraph: hiding it would lose every line after the first.
+// An answer with no reading of its text names the decision as the server's reading does, by the
+// words of the first block of its own content, which the one engine reads (`decisionName`): a
+// first paragraph that runs over two lines is named whole, so no line of it is lost.
 test("a decision with no reading whose first paragraph spans two lines keeps its words", async () => {
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
     waitingView({
@@ -1231,13 +1231,10 @@ test("a decision with no reading whose first paragraph spans two lines keeps its
   try {
     renderPanel();
     const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
-    expect(within(waiting).getByRole("heading", { level: 3 }).textContent).toBe(
-      "Keep a log for each run"
-    );
     await waitFor(() => expect(within(waiting).getByText("A log is enough.")).toBeDefined());
-    expect(
-      within(waiting).getByText(/^Keep a log for each run\s+and rotate it weekly\.$/)
-    ).toBeDefined();
+    expect(within(waiting).getByRole("heading", { level: 3 }).textContent).toMatch(
+      /^Keep a log for each run\s+and rotate it weekly\.$/
+    );
   } finally {
     read.mockRestore();
   }

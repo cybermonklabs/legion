@@ -11,6 +11,7 @@ import {
 
 import type { ArtifactOwner } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
+import { loadedEngine } from "../refs/markdown-engine";
 import {
   type AskOptionDraft,
   type Draft,
@@ -28,7 +29,7 @@ import {
   type ReplyTarget,
 } from "./composer-model";
 import { WRITTEN_ELSEWHERE_WORDS } from "./composer-words";
-import type { HeldSend } from "./held-sends";
+import { type HeldSend, type KeptDraft, owedMentions } from "./held-sends";
 import {
   type Address,
   addressWords,
@@ -133,6 +134,9 @@ export interface MountDraft {
   readonly body: string;
   /** An edit that waits beside the newer body the field opens on (`changedUnder`). */
   readonly changed: SentDraft | undefined;
+  /** The mentions a draft an older build kept still holds beside its body, read back before the
+   *  engine loaded (`owedMentions`), which the composer writes into the body once it has. */
+  readonly mentions?: KeptDraft["mentions"];
   readonly replacement: string;
   /** The field took a draft - a held send's, or one kept under the send name or for the
    *  address - which the reply prefill must not replace. */
@@ -208,6 +212,7 @@ export function mountDraft({
       away: false,
       body: held.draft.draft.body,
       changed: undefined,
+      mentions: owedMentions(held.draft.draft),
       replacement: held.draft.draft.replacement,
       taken: true,
     };
@@ -221,6 +226,7 @@ export function mountDraft({
       away: unsentHere === undefined,
       body: kept.draft.body,
       changed: undefined,
+      mentions: owedMentions(kept.draft),
       replacement: kept.draft.replacement,
       taken: true,
     };
@@ -425,6 +431,7 @@ export function useKeptDrafts({
   intake,
   kind,
   listingOf,
+  mentionsOwed,
   mountedHeld,
   moves,
   outgoing,
@@ -433,6 +440,7 @@ export function useKeptDrafts({
   replaceDraft,
   replyTo,
   seedMentions,
+  seedOwed,
   seeds,
   standing,
   statement,
@@ -460,10 +468,16 @@ export function useKeptDrafts({
     readonly listingOf: (reply: ReplyTarget) => ReplyListing;
     readonly mountedHeld: RefObject<boolean>;
     readonly moves: number;
+    /** The mentions an older build's draft the field took still owes (`MountDraft.mentions`):
+     *  set where an arrival takes such a draft, and cleared where it takes any other. */
+    readonly mentionsOwed: RefObject<KeptDraft["mentions"]>;
     readonly outgoing: ComposerSend;
     readonly replaceAsk: (ask: SentRequest["ask"]) => void;
     readonly replaceDraft: (draft: Draft) => void;
     readonly seedMentions: readonly { readonly target: string; readonly title: string }[];
+    /** Whether the draft owes a seed the engine was not loaded to write (`MentionComposer`):
+     *  set where an arrival writes the channel's seed, and cleared where it takes a kept draft. */
+    readonly seedOwed: RefObject<boolean>;
     /** The issue page's box's mentions written in front of the reply's draft the field shows
      *  (`SentRequest.seeds`), as the box remembers them: those the reader's edits have not yet
      *  left the draft no longer opening with (`openingSeeds`); undefined for every other
@@ -727,7 +741,15 @@ export function useKeptDrafts({
   const keepsUnsent = wroteOver("");
   useEffect(() => {
     if (unsentName === undefined || (holdsSend && !refusedElsewhere)) return;
-    unsent.write(unsentName, keepsUnsent ? { body, replacement } : undefined);
+    // An older build's mentions the field still owes stay beside its words, so a reload before
+    // the engine loads reads them back too.
+    const mentions = mentionsOwed.current;
+    unsent.write(
+      unsentName,
+      keepsUnsent
+        ? { body, replacement, ...(mentions === undefined ? {} : { mentions }) }
+        : undefined
+    );
   }, [body, holdsSend, keepsUnsent, refusedElsewhere, replacement, unsent, unsentName]);
   // A refusal lives at the address its send went to, or the one the reader has carried it to
   // since (`sameAddress`; the own moves below). A host can move the composer to another while it
@@ -843,17 +865,21 @@ export function useKeptDrafts({
     // Leaving the refusal's address, the field holds its draft as the reader left it, which the
     // held send has only from the write above on.
     const refusalHere = refusalAt(address);
-    const next = refusalHere
+    const taken = refusalHere
       ? heldRefusal?.draft.draft
-      : (kept?.draft ??
-        (offRefusal ? leaving : heldRefusal?.draft.draft) ??
-        (replyTo === null ? { body: seededDraft(seedMentions, "", owner) } : undefined));
+      : (kept?.draft ?? (offRefusal ? leaving : heldRefusal?.draft.draft));
+    const seeded = !refusalHere && taken === undefined && replyTo === null;
+    const next = seeded ? { body: seededDraft(seedMentions, "", owner) } : taken;
     if (seeds !== undefined) {
       seeds.current = refusalHere ? heldSeeds(heldRefusal?.request) : (kept?.seeds ?? []);
     }
     // Arriving at a reply that keeps nothing, with no refusal held, is a new reply: the prefill
     // fills the field.
     if (next === undefined) return;
+    // An arrival that writes the channel's seed owes it while the engine has not loaded; one that
+    // takes a draft owes none, but the mentions an older build's draft holds beside it.
+    seedOwed.current = seeded && loadedEngine() === undefined;
+    mentionsOwed.current = taken === undefined ? undefined : owedMentions(taken);
     replaceDraft(next);
     // Only a reply's prefill reads the mark, as the reply changes, so an arrival at no reply -
     // the issue, or a statement of the box's - leaves it unset.
@@ -897,6 +923,7 @@ export function useKeptDrafts({
     },
     takeAway: (away) => {
       if (awayTakes !== "here" || awayName === undefined) return;
+      seedOwed.current = loadedEngine() === undefined;
       replaceDraft({
         body: seededDraft(seedMentions, away.draft.body, owner),
         replacement: away.draft.replacement,

@@ -1,9 +1,10 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 
 import { referenceTargetsQuery } from "../../api/queries";
 import type { DecisionEntry } from "../../api/types";
 import type { QueryErrorProps } from "../../components/QueryError";
+import { useLoadedMarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { EVENT_FRESH } from "../refs/reference-target";
 import type { StatementWords } from "./adapters";
 import { blockWords } from "./block-words";
@@ -56,15 +57,22 @@ export function useStatementExcerpts(
     placeholderData: keepPreviousData,
   });
   const targets = read.data?.targets;
+  // A typed block's directive is read by the one parser (`blockWords`): the names are made again
+  // once it has loaded, which the read's answer warms.
+  const engine = useLoadedMarkdownEngine();
+  const answered = (targets?.length ?? 0) > 0;
+  useEffect(() => {
+    if (answered && engine === undefined) void warmMarkdownRenderer().catch(() => undefined);
+  }, [answered, engine]);
   const statementOf = useMemo(() => {
     const named = new Map((targets ?? []).map((target) => [target.ref, target]));
     return (reference: string) => {
       const target = named.get(reference);
       return target === undefined || target.gone
         ? NO_WORDS
-        : { text: blockWords(target.name), text_tree: target.text_tree };
+        : { text: blockWords(target.name, engine), text_tree: target.text_tree };
     };
-  }, [targets]);
+  }, [engine, targets]);
   return {
     failure: read.isError
       ? { error: read.error, onRetry: () => void read.refetch(), retrying: read.isFetching }

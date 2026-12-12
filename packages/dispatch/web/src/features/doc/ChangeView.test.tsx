@@ -1,9 +1,16 @@
-import { expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { render, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ChangeView } from "./ChangeView";
 import * as changeSet from "./change-set";
+
+// The view's blocks are the one parser's, which loads lazily; the rows run in random order, so
+// the file loads it before its first row and every view draws its blocks as it mounts.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 /**
  * The marks a block carries, in order: `del` for what the earlier version held, `ins` for what

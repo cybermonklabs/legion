@@ -1,5 +1,7 @@
 import { mentionName } from "@legion/contracts/dispatch-mention-sign";
 
+import { selectionMarkdown } from "../threads/selection-markdown";
+import type { MarkdownEngine } from "./markdown-engine";
 import type { PartyRoute } from "./routes";
 
 /**
@@ -75,44 +77,36 @@ export function partyReference(route: PartyRoute): string {
   }
 }
 
-/** What Markdown reads as markup in a link's words: the brackets that would end them, the
- *  backslash that escapes, the delimiters of emphasis, strong, code and strikethrough, which over
- *  a part of the words would make them their author's words rather than a mention
- *  (`@legion/contracts`'s `isMentionWords`), and the `<` and `&` that open inline HTML and a
- *  character reference: `Fix <Suspense> fallback` written as it is reads `<Suspense>` as a tag,
- *  which holds none of the words, and `&amp;` reads as `&`. */
-const LINK_WORDS_MARKUP = /[[\]\\*_`~<&]/gu;
-
-/** A party's name as a link's words, each character Markdown would read as markup written
- *  escaped: a session title is whatever its holder typed - `Planner [2]`, `fix *the* cache`,
- *  `Fix <Suspense> fallback` - and every reader of the link takes the escaped words as exactly
- *  those characters. */
-function linkWords(label: string): string {
-  return label.replace(LINK_WORDS_MARKUP, (character) => `\\${character}`);
-}
-
 /** The mention of a party: a link whose words are the mention sign and its name and whose
  *  address names it (R4), so the stored text reads as the person, session or role it mentions
  *  and still names it after an edit of the words. A link whose words start with the sign and
  *  whose address names a party reads as the sign and that party's current name wherever it is
  *  shown (`@legion/contracts`'s `mentionName`); a link whose words its author wrote another way
- *  keeps those words (R8). The name is written as literal words (`linkWords`), so a name that
- *  holds a formatting character is still a mention's plain words and reads as the party's
+ *  keeps those words (R8). The link is built as a tree and written by the one serializer
+ *  (`engine`), which escapes every character of the name Markdown would read as markup - a
+ *  session title is whatever its holder typed: `Planner [2]`, `fix *the* cache`,
+ *  `Fix <Suspense> fallback` - so the words read back as exactly the name, and as the party's
  *  current name after a rename. The one writer of that shape, read by the picker's pick
  *  (`ref-picker.ts`), by the live composer's (`ReferenceTriggers`) and by the seed a channel owes
  *  its own party and a kept draft's rewrite (`partyMention`). */
-export function partyLink(name: string, reference: string): string {
-  return `[${mentionName(linkWords(name))}](${reference})`;
+export function partyLink(engine: MarkdownEngine, name: string, reference: string): string {
+  const link = { attrs: { href: reference }, type: "link" };
+  const words = { marks: [link], text: mentionName(name), type: "text" };
+  return selectionMarkdown(engine, [{ content: [words], type: "paragraph" }]);
 }
 
-/** The mention of the party at `target`, written as the link that names it: the mention sign
- *  and `title` for the words, or the sign and the address itself where the party has no name
- *  that fits on one line. Undefined for an address that names no party, which is then mentioned
- *  by nothing. */
-export function partyMention(target: string, title: string): string | undefined {
+/** The mention of the party at `target`, written as the link that names it (`partyLink`): the
+ *  mention sign and `title` for the words, or the sign and the address itself where the party has
+ *  no name that fits on one line. Undefined for an address that names no party, which is then
+ *  mentioned by nothing. */
+export function partyMention(
+  engine: MarkdownEngine,
+  target: string,
+  title: string
+): string | undefined {
   const route = partyOfAddress(target);
   if (route === undefined) return undefined;
   const named = title.trim();
   const words = named === "" || /[\r\n]/.test(named) ? target : named;
-  return partyLink(words, partyReference(route));
+  return partyLink(engine, words, partyReference(route));
 }

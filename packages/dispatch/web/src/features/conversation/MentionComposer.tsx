@@ -67,7 +67,11 @@ import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
 import { type AgentText, useAgentText } from "../refs/AgentName";
-import { useLoadedMarkdownEngine } from "../refs/markdown-engine";
+import {
+  loadedEngine,
+  useLoadedMarkdownEngine,
+  warmMarkdownRenderer,
+} from "../refs/markdown-engine";
 import { type MentionOption, mentionOptions } from "../refs/party-options";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
@@ -113,6 +117,8 @@ import {
   type AskOptionDraft,
   type Draft,
   openingSeeds,
+  prefillMentions,
+  replyPrefill,
   type SeededMention,
   seededDraft,
   seedHostedDraft,
@@ -169,6 +175,7 @@ import {
 } from "./composer-words";
 import { draftSource, useDraftPills } from "./draft-pills";
 import { sendOnEnter } from "./held-composer";
+import { type KeptDraft, restoredDraft } from "./held-sends";
 import type { GoneReplyWords, KeptReplyWords } from "./KeptReply";
 import { MentionField, type MentionFieldChange, type MentionFieldHandle } from "./MentionField";
 import { OutlineKindChips } from "./OutlineKindChips";
@@ -685,11 +692,14 @@ export interface HostDraft {
   readonly onChange: (body: string) => void;
   /** Discards every send the host owns, not just the one in this editor. */
   readonly onDiscard: () => void;
-  /** Prepares the Inbox's issue comment, including its required recipient and send refusal. */
+  /** Prepares the Inbox's issue comment, including its required recipient and send refusal.
+   *  `waiting` while the mention it owes cannot be written yet, before the engine has loaded:
+   *  a Send then waits for it. */
   readonly prepareComment?: (body: string) => {
     body: string;
     parties: DraftParties;
     refusal: string | null;
+    waiting?: boolean;
   };
   /** Clears the host's discard prompt once the write starts. */
   readonly onSend?: () => void;
@@ -980,6 +990,17 @@ export function MentionComposer({
   // (`onBodyChange`), so a link the reader writes in its place is theirs.
   const replySeeds = useRef<readonly SeededMention[]>(heldSeeds(outgoing.held?.request));
   const hostSeeds = useRef<readonly SeededMention[]>(initial.seeds);
+  // Whether the draft owes a seed - the channel's mentions, a reply's prefill or a host's
+  // address - that could not be written before the engine loaded (`composer-draft.ts`): the
+  // mount's, and since then a cleared draft's, a new address's or a new reply's. It is written
+  // once the engine loads, in front of what the reader typed meanwhile (`engine`, below).
+  const seedOwed = useRef(
+    loadedEngine() === undefined &&
+      !initial.taken &&
+      edit === undefined &&
+      (seedMentions.length > 0 || replyTo !== null)
+  );
+  const mentionsOwed = useRef<KeptDraft["mentions"]>(initial.mentions);
   const [body, setBody] = useState(initial.body);
   // Every body the field holds goes to a host that keeps the draft itself (`hostDraft`).
   const reportBody = useRef(hostDraft?.onChange);
@@ -1053,6 +1074,7 @@ export function MentionComposer({
     replacement,
     replacementField,
     replySeedsRef: replySeeds,
+    seedOwedRef: seedOwed,
     seedMentions,
     setAskOptions,
     setBody,
@@ -1098,6 +1120,7 @@ export function MentionComposer({
   useLayoutEffect(() => {
     if (seededFor.current === seedKey) return;
     seededFor.current = seedKey;
+    seedOwed.current = loadedEngine() === undefined;
     if (hostDraft === undefined) {
       replaceDraft({ body: seededDraft(seedMentions, body, owner) });
     } else {
@@ -1201,6 +1224,7 @@ export function MentionComposer({
     replyKept,
     replySeedsRef: replySeeds,
     replyTo,
+    seedOwedRef: seedOwed,
     standing,
   });
   // After the reply prefill above, which a Quote reply that names a new reply runs in the same
@@ -1291,6 +1315,7 @@ export function MentionComposer({
     intake,
     kind,
     listingOf,
+    mentionsOwed,
     mountedHeld,
     moves: ownMoves + cancels,
     outgoing,
@@ -1299,6 +1324,7 @@ export function MentionComposer({
     replaceDraft,
     replyTo,
     seedMentions,
+    seedOwed,
     seeds: outlined ? replySeeds : undefined,
     standing,
     statement,
@@ -1364,6 +1390,46 @@ export function MentionComposer({
     () => preparedParties ?? draftParties(body),
     [body, engine, preparedParties]
   );
+  /** The draft as the seed the engine's load wrote left it (`seedOwed`), which a Send that waited
+   *  for the load is made over (`pressWaits`); undefined where no seed was written since. */
+  const seedLanded = useRef<string | undefined>(undefined);
+  // The seed the draft owes (`seedOwed`), written once the engine has loaded, in front of what the
+  // reader typed meanwhile, as a seed is always written, and once: the host's address
+  // (`seedHostedDraft`), a new reply's prefill (`replyPrefill`) or the channel's mentions
+  // (`seededDraft`), each but for a party the draft names already.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the engine's load is the trigger; the draft and its seed are read as they stand at it
+  useLayoutEffect(() => {
+    if (engine === undefined || (!seedOwed.current && mentionsOwed.current === undefined)) return;
+    let seeded = body;
+    if (mentionsOwed.current !== undefined) {
+      seeded = restoredDraft({ body, mentions: mentionsOwed.current, replacement }, engine).body;
+      mentionsOwed.current = undefined;
+    }
+    if (seedOwed.current) {
+      seedOwed.current = false;
+      if (hostDraft !== undefined) {
+        const seed = seedHostedDraft(
+          withoutOpeningSeeds(seeded, hostSeeds.current),
+          seedMentions[0]
+        );
+        hostSeeds.current = seed.seeds;
+        seeded = seed.body;
+      } else if (replyTo !== null) {
+        if (outlined) replySeeds.current = prefillMentions(replyTo, seeded);
+        seeded = replyPrefill(replyTo, seeded).body;
+        if (body === "") prefilled.current = seeded;
+      } else if (seedMentions.length > 0) {
+        seeded = seededDraft(seedMentions, seeded, owner);
+      }
+    }
+    seedLanded.current = seeded;
+    if (seeded !== body) replaceDraft({ body: seeded, replacement });
+  }, [engine]);
+  /** A Send pressed while the draft owed its seed, or while the host's comment waited for the
+   *  engine (`HostDraft.prepareComment`'s `waiting`): made again once the engine has loaded and
+   *  the seed stands in the field (`send`). */
+  const [pressWaits, setPressWaits] = useState(false);
+  const waitingPress = useRef<Event | undefined>(undefined);
   const preparedBody = preparedComment?.body ?? body;
   const { targetOptions, plainMode } = resolvePlainDelivery(owner, replyTo, sendParties, options);
   /** The send as the composer's own state addresses and shapes it (`composeRequest`). */
@@ -1463,6 +1529,15 @@ export function MentionComposer({
     const visible = readBody();
     const prepared = visible === body ? preparedComment : prepareComment(visible);
     if (prepared !== undefined && prepared.refusal !== null) return;
+    if (seedOwed.current || mentionsOwed.current !== undefined || prepared?.waiting === true) {
+      // A mention the draft owes is the one serializer's to write: the press waits for the
+      // engine, the draft as typed meanwhile, and is made again once the seed stands in it.
+      seedLanded.current = undefined;
+      waitingPress.current = press;
+      setPressWaits(true);
+      void warmMarkdownRenderer().catch(() => setPressWaits(false));
+      return;
+    }
     outgoing.send(
       (refused) => {
         hostDraft?.onSend?.();
@@ -1488,6 +1563,23 @@ export function MentionComposer({
       prepared === undefined ? undefined : { body: visible, replacement }
     );
   };
+  // The Send that waited for the engine (`pressWaits`), made at the first render after the load
+  // whose draft holds the seed the load wrote, if it wrote one.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the press is made once, by the render the load and its seed bring
+  useEffect(() => {
+    if (
+      !pressWaits ||
+      engine === undefined ||
+      seedOwed.current ||
+      mentionsOwed.current !== undefined
+    ) {
+      return;
+    }
+    if (seedLanded.current !== undefined && seedLanded.current !== body) return;
+    setPressWaits(false);
+    seedLanded.current = undefined;
+    send(waitingPress.current);
+  }, [body, engine, pressWaits]);
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     const press = submitPress.take(event);
     event.preventDefault();

@@ -1,8 +1,22 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { cutDecisionBlocks } from "./decision-blocks";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { cutDecisionBlocks as cutWith } from "./decision-blocks";
+
+// Where the blocks stand is the one parser's to say, which loads lazily; the rows run in random
+// order, so the file loads it before its first row.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+/** `markdown` with its decision blocks cut as the engine the page reads with cuts them. */
+function cutDecisionBlocks(markdown: string): string {
+  const engine = loadedEngine();
+  if (engine === undefined) throw new Error("the Markdown engine did not load");
+  return cutWith(engine, markdown);
+}
 
 /** One of the decision-block fixtures this cut and the Go server's share. */
 function fixture(name: string): string {
@@ -70,12 +84,13 @@ test("a block opening on a list marker's own line closes at the marker's width",
   );
 });
 
-test("a typed block nested inside a decision block goes with it", () => {
-  expect(
-    cutDecisionBlocks(
-      '::::ask{#outer}\nWhich?\n:::callout{kind="note"}\nA note.\n:::\n::::\n\nAfter.\n'
-    )
-  ).toBe("After.\n");
+// An ask holding a callout whose content its rule refuses is no decision block to the one
+// parser: the read-only parse draws it as its literal lines, as a reader is shown it, so nothing
+// of it is cut. The server refuses such a block, so no stored version holds one.
+test("a decision block whose content its rule refuses is its lines and stays", () => {
+  const refused =
+    '::::ask{#outer}\nWhich?\n:::callout{kind="note"}\nA note.\n:::\n::::\n\nAfter.\n';
+  expect(cutDecisionBlocks(refused)).toBe(refused);
 });
 
 test("a block no line closes is left as it is", () => {
@@ -107,9 +122,9 @@ test("a tilde fence, a fence inside a quote and a fence nothing closes are kept 
   expect(cutDecisionBlocks(quoted)).toBe(quoted);
   const unclosed = "Before.\n\n```\n:::ask{#x}\nQ?\n:::\n";
   expect(cutDecisionBlocks(unclosed)).toBe(unclosed);
-  // A fence whose info string holds a backtick is not one to CommonMark, but the renderer writes
-  // a code block's language that way and nothing else opens a line with such a run, so the lines
-  // it encloses are code and a block written inside them stays.
+  // A fence whose info string holds a backtick is no fence to CommonMark, so the one parser reads
+  // its line as a paragraph and the decision block after it as the block it is, which goes; the
+  // closing run then opens a fence of its own.
   const backtickInfo = "``` `lang`\n:::ask{#x}\nQ?\n:::\n```\n\nAfter.\n";
-  expect(cutDecisionBlocks(backtickInfo)).toBe(backtickInfo);
+  expect(cutDecisionBlocks(backtickInfo)).toBe("``` `lang`\n```\n\nAfter.\n");
 });

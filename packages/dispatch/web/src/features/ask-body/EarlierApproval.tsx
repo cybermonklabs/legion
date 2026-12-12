@@ -11,6 +11,7 @@ import { dangerText, pageQuietText, textMutedOnSurface } from "../../theme/shell
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { ChangeView } from "../doc/ChangeView";
 import { cutDecisionBlocks } from "../doc/decision-blocks";
+import { useLoadedMarkdownEngine, useWarmMarkdownEngineAfterPaint } from "../refs/markdown-engine";
 import { AskAgent } from "./ask-agent";
 import { ASK_APPROVAL_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, ownPart, type TextMarks } from "./ask-text";
@@ -60,15 +61,22 @@ function ApprovedChangeView({
   const compared = comparedTexts(before, after);
   // The cut runs once per fetched pair, not once per render: the card re-renders on every
   // keystroke in its reason field while the diff stays open. It is keyed by the two texts, never
-  // by the object `comparedTexts` answers, which is new at every render.
+  // by the object `comparedTexts` answers, which is new at every render. Where the decision blocks
+  // stand is the one parser's to say, which the view warms as it mounts: until it has loaded, the
+  // diff is still loading.
+  const engine = useLoadedMarkdownEngine();
+  useWarmMarkdownEngineAfterPaint();
   const beforeMarkdown = typeof compared === "string" ? undefined : compared.before;
   const afterMarkdown = typeof compared === "string" ? undefined : compared.after;
   const cut = useMemo(
     () =>
-      beforeMarkdown === undefined || afterMarkdown === undefined
+      beforeMarkdown === undefined || afterMarkdown === undefined || engine === undefined
         ? undefined
-        : { after: cutDecisionBlocks(afterMarkdown), before: cutDecisionBlocks(beforeMarkdown) },
-    [afterMarkdown, beforeMarkdown]
+        : {
+            after: cutDecisionBlocks(engine, afterMarkdown),
+            before: cutDecisionBlocks(engine, beforeMarkdown),
+          },
+    [afterMarkdown, beforeMarkdown, engine]
   );
   if (compared === "failed") {
     return (

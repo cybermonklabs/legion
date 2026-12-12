@@ -1,5 +1,5 @@
 import { DISPATCH_FILE_PICKER_UPLOAD_SOURCE } from "@legion/contracts/dispatch-api-limits";
-import { isPictureType, pictureCaption } from "@legion/contracts/dispatch-text-rules";
+import { isPictureType } from "@legion/contracts/dispatch-text-rules";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
   type ChangeEvent,
@@ -39,7 +39,9 @@ import {
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
+import { loadedEngine, type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
+import { selectionMarkdown } from "../threads/selection-markdown";
 import { retriesUnderItsKey, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { endedStopped, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -253,17 +255,19 @@ export function appendToDraft(draft: string, text: string): string {
 
 /**
  * What an uploaded file adds to its draft. A picture (a PNG, JPEG, GIF or WebP by the browser's
- * reading of its type, the four kinds the server stores as a picture and a model is shown) is
- * Markdown's image syntax captioned with the file's name and addressed by
- * its own reference at the version the upload created -
+ * reading of its type, the four kinds the server stores as a picture and a model is shown) is a
+ * picture captioned with the file's name and addressed by its own reference at the version the
+ * upload created, as the one serializer (`engine`) writes it -
  * `![shot.png](dispatch://CORE-1/artifact/shot-png@v1)` - so the picture is part of what is sent
  * and shows wherever the text renders. Any other file, an SVG included, is its plain reference.
+ * Undefined for a picture while no engine has loaded, which the caller awaits.
  */
 export function uploadedFileText(
+  engine: MarkdownEngine | undefined,
   owner: ArtifactOwner,
   file: File,
   { artifact, version }: UploadResult
-): string {
+): string | undefined {
   const pinned = isPictureType(file.type) ? version.number : undefined;
   const route: DispatchReferenceRoute =
     "issue" in owner
@@ -274,8 +278,16 @@ export function uploadedFileText(
   if (pinned === undefined) {
     return buildDispatchReference(route);
   }
-  const caption = pictureCaption(file.name || artifact.name);
-  return `![${caption}](${buildDispatchReference({ ...route, version: pinned })})`;
+  if (engine === undefined) return undefined;
+  // A caption is one line of words: a file name's runs of white space are one space each.
+  const picture = {
+    attrs: {
+      alt: (file.name || artifact.name).replace(/\s+/g, " "),
+      src: buildDispatchReference({ ...route, version: pinned }),
+    },
+    type: "image",
+  };
+  return selectionMarkdown(engine, [{ content: [picture], type: "paragraph" }]);
 }
 
 /** Files selected, pasted or dropped into a draft's field, each uploaded and its text added to
@@ -379,7 +391,28 @@ export function useDraftUploadWithCounter<Draft = void>({
       void refreshOwnerArtifacts(queryClient, owner);
     },
     onSettled: (landed, _error, { draft, file, owner }) => {
-      settle(landed ? uploadedFileText(owner, file, landed) : undefined, draft);
+      if (!landed) {
+        settle(undefined, draft);
+      } else {
+        const result = landed;
+        const text = uploadedFileText(loadedEngine(), owner, file, result);
+        if (text !== undefined) {
+          settle(text, draft);
+        } else {
+          // A picture is written by the one serializer: the draft keeps its text, and the upload
+          // counts as out, until the engine has loaded.
+          void warmMarkdownRenderer().then(
+            () => settle(uploadedFileText(loadedEngine(), owner, file, result), draft),
+            (error: unknown) => {
+              console.error(
+                "The Markdown engine did not load to write the uploaded picture",
+                error
+              );
+              settle(undefined, draft);
+            }
+          );
+        }
+      }
       retryGuard.release();
     },
   });

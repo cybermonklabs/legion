@@ -1,6 +1,7 @@
 import { type ReactNode, useMemo } from "react";
 
 import type { DecisionEntry, DisplayTree } from "../../api/types";
+import { useLoadedMarkdownEngine } from "../refs/markdown-engine";
 import { usePlainHeadline } from "../refs/plain-text";
 import type { TextSource } from "../refs/text-references";
 import { firstWordedBlock } from "../refs/tree-fragment";
@@ -50,7 +51,11 @@ export function useDecisionHeadingWords(
   source: TextSource | undefined
 ): { reads: ReactNode; tree: DisplayTree | undefined; words: string } {
   const headingTree = useMemo(() => decisionHeadingTree(decision), [decision]);
-  const heading = useMemo(() => decisionHeading(decision), [decision]);
+  // A decision whose answer carried no reading is named by the one engine's reading of it
+  // (`decisionName`), so its heading is read again once the engine loads.
+  const engine = useLoadedMarkdownEngine();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the engine's load is a trigger; `decisionName` reads the loaded engine itself
+  const heading = useMemo(() => decisionHeading(decision), [decision, engine]);
   const { reads, text } = usePlainHeadline(headingTree, heading, {
     source,
     surface: "decision-heading-words",

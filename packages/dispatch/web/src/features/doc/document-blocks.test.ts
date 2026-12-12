@@ -1,6 +1,20 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 
-import { splitBlocks } from "./document-blocks";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { splitBlocks as splitWith } from "./document-blocks";
+
+// The blocks are the one parser's, which loads lazily; the rows run in random order, so the file
+// loads it before its first row.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+/** `markdown`'s blocks as the engine the page reads with splits them (`splitBlocks`). */
+function splitBlocks(markdown: string) {
+  const engine = loadedEngine();
+  if (engine === undefined) throw new Error("the Markdown engine did not load");
+  return splitWith(engine, markdown);
+}
 
 test("a fenced code block holding a decision block as an example stays one code block", () => {
   const fenced = [
@@ -18,7 +32,11 @@ test("a fenced code block holding a decision block as an example stays one code 
   expect(blocks[1].source).toBe(fenced);
 });
 
-test("a decision block holding a nested colon run stays one ask block", () => {
+// An ask holding a callout whose content its rule refuses is no decision block to the one
+// parser: the read-only parse draws it as its literal lines, as a reader is shown it, so its
+// lines are the blocks they read as, no `ask`, and none of them is lost. The server refuses such
+// a block, so no stored version holds one.
+test("a decision block whose content its rule refuses splits as the lines it is drawn as", () => {
   const ask = [
     '::::ask{#outer urgency="med"}',
     "Which region goes first?",
@@ -30,8 +48,9 @@ test("a decision block holding a nested colon run stays one ask block", () => {
   ].join("\n");
   const blocks = splitBlocks(`${ask}\n\nAfter.\n`);
 
-  expect(blocks.map((block) => block.kind)).toEqual(["ask", "paragraph"]);
-  expect(blocks[0].source).toBe(ask);
+  expect(blocks.map((block) => block.kind)).not.toContain("ask");
+  const held = (text: string) => text.split("\n").filter((line) => line !== "");
+  expect(blocks.flatMap((block) => held(block.source))).toEqual(held(`${ask}\n\nAfter.`));
 });
 
 test("a table is one block, its header row with it", () => {

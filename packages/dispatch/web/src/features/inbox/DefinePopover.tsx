@@ -24,6 +24,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
+import { useLoadedMarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   buildReferencePath,
   type DispatchReferenceRoute,
@@ -138,7 +139,8 @@ async function citedText(route: DispatchReferenceRoute) {
 
 /** How Define's citation reads: the document, then the block it cites by what
  *  the block carries (`citationLabel`), "PANE-5 spec · R3"; the document alone where the
- *  citation names no block, and the reference's own short form until the document is read. */
+ *  citation names no block, and the reference's own short form until the document is read and
+ *  the one parser that reads its block has loaded, which the document's arrival warms. */
 function useCitationName(route: PagedReferenceRoute): string {
   const blockId = "block" in route ? route.block?.id : undefined;
   const text = useQuery({
@@ -146,10 +148,15 @@ function useCitationName(route: PagedReferenceRoute): string {
     queryFn: () => citedText(route),
     queryKey: ["define-citation", buildReferencePath(route)],
   }).data;
+  const engine = useLoadedMarkdownEngine();
+  const read = text !== undefined;
+  useEffect(() => {
+    if (read && engine === undefined) void warmMarkdownRenderer().catch(() => undefined);
+  }, [engine, read]);
   const document = shortForm({ ...route, block: undefined } as DispatchReferenceRoute);
   if (blockId === undefined) return document;
-  if (text === undefined) return shortForm(route);
-  return `${document} · ${citationLabel(text.markdown, text.blocks ?? [], blockId)}`;
+  if (text === undefined || engine === undefined) return shortForm(route);
+  return `${document} · ${citationLabel(engine, text.markdown, text.blocks ?? [], blockId)}`;
 }
 
 /** A link of the record to the place that defines the words: a `dispatch://` reference opens

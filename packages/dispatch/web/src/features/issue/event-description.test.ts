@@ -128,13 +128,20 @@ const closedPullRequest: Extract<DispatchEvent, { type: "issue.pull_request_clos
   type: "issue.pull_request_closed",
 };
 
+/** The part a close line names its pull request by: the link's words, and the tree that draws
+ *  them as a link to `url`. */
+function pullRequestLink(words: string, url: string) {
+  const text = { marks: [{ attrs: { href: url }, type: "link" }], text: words, type: "text" };
+  return {
+    prose: words,
+    source: undefined,
+    tree: { content: [{ content: [text], type: "paragraph" }], type: "doc" },
+  };
+}
+
 test("both event views name the closed pull request and why Dispatch closed it", () => {
   const { since } = closedPullRequest.payload;
-  const link = {
-    prose: "[acme/widgets#42](https://github.com/acme/widgets/pull/42)",
-    source: undefined,
-    tree: undefined,
-  };
+  const link = pullRequestLink("acme/widgets#42", "https://github.com/acme/widgets/pull/42");
   for (const [rule, status, reason] of [
     ["done", "done", `its issue had been done since ${since}`],
     ["backlog", "backlog", `its issue had been in backlog since ${since}`],
@@ -149,18 +156,14 @@ test("both event views name the closed pull request and why Dispatch closed it",
   }
 });
 
-test("a close line escapes its link label and keeps an unsafe URL as plain text", () => {
+test("a close line's link holds its label's characters as they are, and an unsafe URL is plain text", () => {
   const closed = {
     ...closedPullRequest,
     payload: { ...closedPullRequest.payload, repo: "acme/[a](b)\\c" },
   };
   expect(activityDescription(closed)).toEqual([
     "closed pull request ",
-    {
-      prose: "[acme/\\[a\\]\\(b\\)\\\\c#42](https://github.com/acme/widgets/pull/42)",
-      source: undefined,
-      tree: undefined,
-    },
+    pullRequestLink("acme/[a](b)\\c#42", "https://github.com/acme/widgets/pull/42"),
     ": its issue had been done since 2026-09-10T12:00:00Z",
   ]);
   for (const url of [

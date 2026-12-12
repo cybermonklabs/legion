@@ -1,11 +1,18 @@
 import type { AskOption } from "../../api/types";
+import { loadedEngine } from "../refs/markdown-engine";
 import { partyMention } from "../refs/party-mention";
 import { draftParties, partyMentionSpan } from "../refs/party-references";
 import type { ComposerOwner, ReplyTarget } from "./composer-model";
 
 /** The composer's draft as its field holds it, and what a draft starts from at an address: the
  *  channel's seed and a new reply's prefill. `MentionComposer` and the hooks that keep its drafts
- *  (`useKeptDrafts.ts`) both read these, so neither of the two imports the other. */
+ *  (`useKeptDrafts.ts`) both read these, so neither of the two imports the other.
+ *
+ *  A seed is a party's mention, which the one serializer writes (`partyMention`), and who a draft
+ *  already names is read by the one parser (`draftParties`). Before the engine has loaded neither
+ *  can be done, so a seed writes nothing and the draft is as the reader left it; the composer
+ *  writes the seed it owes once the engine loads (`MentionComposer`'s `seedOwed`), in front of
+ *  whatever was typed meanwhile, as a seed is always written. */
 
 /** A draft as the composer holds it: the text, and, when it is a suggestion, its replacement.
  *  Who it addresses is in that text, written there as a reference (R4). */
@@ -70,12 +77,16 @@ function writtenInFront(mentions: readonly string[], body: string): string {
  *   its words and its separating space with it. A trip back seeds it again.
  * - Seeding is by party, not by position: a mention this channel owes is added only when the
  *   text does not name that party already, wherever in it that mention sits.
+ *
+ * Before the engine has loaded the draft is returned as it is (the module's note).
  */
 export function seededDraft(
   seedMentions: readonly { readonly target: string; readonly title: string }[],
   draft: string,
   owner: ComposerOwner
 ): string {
+  const engine = loadedEngine();
+  if (engine === undefined) return draft;
   let body = draft;
   const own = ownTarget(owner);
   const addressed = own === null ? undefined : partyMentionSpan(body, own);
@@ -86,26 +97,23 @@ export function seededDraft(
   }
   const named = new Set(draftParties(body).targets);
   const owed = seedMentions.flatMap((mention) =>
-    named.has(mention.target) ? [] : (partyMention(mention.target, mention.title) ?? [])
+    named.has(mention.target) ? [] : (partyMention(engine, mention.target, mention.title) ?? [])
   );
   return writtenInFront(owed, body);
 }
 
 /** What a new reply to `replyTo` starts with: the parties its parent was delivered to, each
  *  mentioned once, as the links that name them, and the one space after them that a seed ends
- *  with (`writtenInFront`). The reply's own mentions are its words, and the reader edits them as
- *  words. A mention the parent was delivered to twice is one party, and the draft they are
- *  written into is empty, which is what a channel's own seed is written into (`seededDraft`). */
-export function replyPrefill(replyTo: ReplyTarget): Draft {
-  const carried = replyTo.mentions ?? [];
-  const deduplicated = carried.filter(
-    (mention, index) =>
-      carried.findIndex((candidate) => candidate.target === mention.target) === index
-  );
+ *  with (`writtenInFront`). They are written in front of `typed`, which is what the reader wrote
+ *  before the prefill could be written (the module's note), and a party `typed` names is not
+ *  mentioned again. The reply's own mentions are its words, and the reader edits them as words.
+ *  A mention the parent was delivered to twice is one party, and the draft they are written into
+ *  is otherwise empty, which is what a channel's own seed is written into (`seededDraft`). */
+export function replyPrefill(replyTo: ReplyTarget, typed = ""): Draft {
   return {
     body: writtenInFront(
-      deduplicated.flatMap((mention) => partyMention(mention.target, mention.title) ?? []),
-      ""
+      prefillMentions(replyTo, typed).map((mention) => mention.text),
+      typed
     ),
   };
 }
@@ -115,15 +123,19 @@ export function replyPrefill(replyTo: ReplyTarget): Draft {
 export type SeededMention = { readonly target: string; readonly text: string };
 
 /** The mentions a new reply to `replyTo` starts with: the parties its parent was delivered to,
- *  each mentioned once, as the link that names it. A mention the parent was delivered to twice is
- *  one party. The issue page's box remembers exactly these, while they open the draft
- *  (`openingSeeds`), for the reader's own move off the reply to take out (`useKeptDrafts`'
- *  `seeds`). */
-export function prefillMentions(replyTo: ReplyTarget): readonly SeededMention[] {
+ *  each mentioned once, as the link that names it, but for one `typed` already names. A mention
+ *  the parent was delivered to twice is one party. The issue page's box remembers exactly these,
+ *  while they open the draft (`openingSeeds`), for the reader's own move off the reply to take
+ *  out (`useKeptDrafts`' `seeds`). None before the engine has loaded (the module's note). */
+export function prefillMentions(replyTo: ReplyTarget, typed = ""): readonly SeededMention[] {
+  const engine = loadedEngine();
+  if (engine === undefined) return [];
   const carried = replyTo.mentions ?? [];
+  const named = typed === "" ? [] : draftParties(typed).targets;
   return carried.flatMap((mention, index) => {
     if (carried.findIndex((candidate) => candidate.target === mention.target) !== index) return [];
-    const text = partyMention(mention.target, mention.title);
+    if (named.includes(mention.target)) return [];
+    const text = partyMention(engine, mention.target, mention.title);
     return text === undefined ? [] : [{ target: mention.target, text }];
   });
 }
@@ -174,13 +186,19 @@ export function withoutOpeningSeeds(draft: string, seeds: readonly SeededMention
   return openingSeeds(draft, seeds).reduce(afterSeed, draft);
 }
 
-/** The one visible address an Inbox issue draft starts with, if the box actually wrote it. */
+/** The one visible address an Inbox issue draft starts with, if the box actually wrote it: none
+ *  before the engine has loaded (the module's note), or where `body` names the party already. */
 export function seedHostedDraft(
   body: string,
   mention: { readonly target: string; readonly title: string } | undefined
 ): { body: string; seeds: readonly SeededMention[] } {
-  if (mention !== undefined && !draftParties(body).targets.includes(mention.target)) {
-    const text = partyMention(mention.target, mention.title);
+  const engine = loadedEngine();
+  if (
+    engine !== undefined &&
+    mention !== undefined &&
+    !draftParties(body).targets.includes(mention.target)
+  ) {
+    const text = partyMention(engine, mention.target, mention.title);
     if (text !== undefined) {
       return { body: `${text} ${body}`, seeds: [{ target: mention.target, text }] };
     }

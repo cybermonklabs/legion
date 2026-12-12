@@ -1,6 +1,6 @@
 import type { BlockMark } from "@legion/proof-editor";
 import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { api, documentReadRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
@@ -8,22 +8,32 @@ import type {
   Artifact,
   ArtifactBlock,
   DecisionEntry,
+  DisplayTree,
   GraphReferences,
   IssueDecisions,
 } from "../../api/types";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import { isDecisionEntry, withEntries } from "../issue/decision-entries";
+import {
+  loadedEngine,
+  type MarkdownEngine,
+  useLoadedMarkdownEngine,
+  warmMarkdownRenderer,
+} from "../refs/markdown-engine";
+import { wordsOf } from "../refs/tree-fragment";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 
 /** What a stale block says when the reader rests on it. */
 export const STALE_BLOCK_TITLE = "A decision that shaped this block changed after it.";
 
 /** One block of the spec as its `part_of` edge reads it: the version in which its text last
- *  changed (none where the server never recorded one) and the head of its text. */
+ *  changed (none where the server never recorded one), the head of its text, and the server's
+ *  reading of that head where the read sent one. */
 export interface SpecBlockPart {
   readonly blockId: string;
   readonly changedVersion: number | null;
   readonly text: string;
+  readonly tree?: DisplayTree;
 }
 
 /** The blocks that changed since the version the person last read, in document order, and the
@@ -105,26 +115,45 @@ export function specBlockParts(references: GraphReferences): SpecBlockPart[] {
   return (references.edges ?? []).flatMap((edge) => {
     const blockId = edge.node.block_id;
     if (edge.kind !== "part_of" || edge.node.kind !== "block" || blockId === undefined) return [];
+    const tree = edge.excerpt?.text_tree;
     return [
       {
         blockId,
         changedVersion: edge.node.changed_version ?? null,
         text: edge.excerpt?.text ?? "",
+        ...(tree === undefined ? {} : { tree }),
       },
     ];
   });
 }
 
+/** The first line of `text`, as written. */
+function firstLine(text: string): string {
+  return text.split("\n", 1)[0]?.trim() ?? "";
+}
+
+/** A heading block's words: those of its reading, the server's where the read sent one and the
+ *  one parser's (`engine`) where it sent none, so a heading reads as its words and never as the
+ *  `#`s or the marks that write it. Until the engine has loaded, a heading the read sent no
+ *  reading of is its first line as written, and the caller draws again once it loads. */
+function headingWords(part: SpecBlockPart | undefined, engine: MarkdownEngine | undefined): string {
+  if (part === undefined) return "";
+  const reading = part.tree ?? (engine?.read(part.text)?.toJSON() as DisplayTree | undefined);
+  return reading === undefined ? firstLine(part.text) : wordsOf(reading).trim();
+}
+
 /**
  * The blocks whose text changed in a version above `readVersion`, read from the spec's blocks in
  * document order (`blocks`, the listing, by position) and their parts. Each is named by the
- * heading of the section it sits in - itself, for a heading - or, before the first heading, by
- * its own first line. Undefined when the person has read no version, or nothing changed since.
+ * heading of the section it sits in - itself, for a heading (`headingWords`) - or, before the
+ * first heading, by its own first line. Undefined when the person has read no version, or nothing
+ * changed since.
  */
 export function changedSinceRead(
   blocks: readonly ArtifactBlock[],
   parts: readonly SpecBlockPart[],
-  readVersion: number | null
+  readVersion: number | null,
+  engine: MarkdownEngine | undefined = loadedEngine()
 ): ChangedSinceRead | undefined {
   if (readVersion === null) return undefined;
   const partOf = new Map(parts.map((part) => [part.blockId, part]));
@@ -133,13 +162,12 @@ export function changedSinceRead(
   let section: string | undefined;
   for (const block of [...blocks].sort((left, right) => left.from - right.from)) {
     const part = partOf.get(block.id);
-    // A heading's words: its markdown without the leading `#`s.
-    if (block.type === "heading") section = (part?.text ?? "").replace(/^#{1,6}\s+/u, "").trim();
+    if (block.type === "heading") section = headingWords(part, engine);
     if (part === undefined || part.changedVersion === null || part.changedVersion <= readVersion) {
       continue;
     }
     blockIds.push(block.id);
-    const name = section ?? part.text.split("\n", 1)[0]?.trim() ?? "";
+    const name = section ?? firstLine(part.text);
     if (!headings.includes(name)) headings.push(name);
   }
   return blockIds.length === 0 ? undefined : { blockIds, headings, version: readVersion };
@@ -207,12 +235,21 @@ export function useSpecMarks({
     queryFn: () => api.getArtifactBlocks(artifact.id),
     queryKey: ["artifact", artifact.id, "blocks"],
   });
+  // A heading the read sent no reading of is read by the one parser: the line draws again once
+  // the engine has loaded, which the page warms only where the read sent a text with no reading.
+  const engine = useLoadedMarkdownEngine();
+  const unread =
+    parts.data !== undefined &&
+    specBlockParts(parts.data).some((part) => part.tree === undefined && part.text !== "");
+  useEffect(() => {
+    if (unread && loadedEngine() === undefined) void warmMarkdownRenderer().catch(() => undefined);
+  }, [unread]);
   const changed = useMemo(
     () =>
       parts.data === undefined || blocks.data === undefined
         ? undefined
-        : changedSinceRead(blocks.data, specBlockParts(parts.data), readVersion),
-    [blocks.data, parts.data, readVersion]
+        : changedSinceRead(blocks.data, specBlockParts(parts.data), readVersion, engine),
+    [blocks.data, engine, parts.data, readVersion]
   );
   const marks = useMemo(() => {
     if (!enabled) return NO_MARKS;

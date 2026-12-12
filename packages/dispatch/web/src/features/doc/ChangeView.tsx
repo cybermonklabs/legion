@@ -3,6 +3,7 @@ import { type ReactNode, useMemo, useState } from "react";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { diffAddedBg, diffAddedText, diffRemovedBg, diffRemovedText } from "../../theme/classes";
 import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
+import { useLoadedMarkdownEngine, useWarmMarkdownEngineAfterPaint } from "../refs/markdown-engine";
 import {
   type ChangeKind,
   type ChangePair,
@@ -203,13 +204,20 @@ const DELETED = `line-through ${diffRemovedBg} ${diffRemovedText}`;
  * section a change sits in is drawn above it when the text above does not already show it.
  *
  * A diff draws the characters each version holds, never their rendering: a rendered `**` or `[`
- * would hide the change it is. Why is the reading list's `change-view-diff`.
+ * would hide the change it is. Why is the reading list's `change-view-diff`. The blocks are the
+ * one parser's (`splitBlocks`), which the view warms as it mounts; until it has loaded the view
+ * draws no block.
  */
 export function ChangeView({ after, before }: ChangeViewProps): ReactNode {
   const [opened, setOpened] = useState<ReadonlySet<number>>(() => new Set<number>());
+  const engine = useLoadedMarkdownEngine();
+  useWarmMarkdownEngineAfterPaint();
   const entries = useMemo(
-    () => changeEntries(splitBlocks(before), splitBlocks(after)),
-    [after, before]
+    () =>
+      engine === undefined
+        ? []
+        : changeEntries(splitBlocks(engine, before), splitBlocks(engine, after)),
+    [after, before, engine]
   );
   const rows = useMemo(() => buildRows(entries, opened), [entries, opened]);
   const toggle = (run: number): void =>

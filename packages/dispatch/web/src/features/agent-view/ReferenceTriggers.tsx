@@ -22,6 +22,7 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
 import { RefKindIcon } from "../refs/kind-icons";
+import { loadedEngine } from "../refs/markdown-engine";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
   insertionText,
@@ -316,15 +317,17 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
   }, []);
   // What each row writes, by the one rule every box writes a pick by: a party as a link naming
   // it, every other kind as its bare address, and any kind as its bare address where its door
-  // stands in a link's address.
+  // stands in a link's address. A door opens only once the engine has loaded (`readTrigger`), so
+  // a pick always has it.
   const formatters = useMemo<Record<RefPickerDoor, Unstable_DirectiveFormatter>>(() => {
     const formatter = (door: RefPickerDoor): Unstable_DirectiveFormatter => ({
       parse: (value: string) => [{ kind: "text" as const, text: value }],
       serialize: (item: Unstable_TriggerItem) => {
         const row = rows.get(item.id);
-        return row === undefined
+        const engine = loadedEngine();
+        return row === undefined || engine === undefined
           ? item.label
-          : insertionText(row, { inAddress: doors.current.inAddress[door] });
+          : insertionText(engine, row, { inAddress: doors.current.inAddress[door] });
       },
     });
     return { all: formatter("all"), issues: formatter("issues"), parties: formatter("parties") };

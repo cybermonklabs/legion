@@ -2,6 +2,7 @@ import { mentionName } from "@legion/contracts/dispatch-mention-sign";
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { DisplayTree, SearchResultKind } from "../../api/types";
+import { loadedEngine, type MarkdownEngine, syntaxRoot, walkSyntax } from "./markdown-engine";
 import { partyLink } from "./party-mention";
 import type { AgentStateWords } from "./SessionName";
 import type { TextSource } from "./text-references";
@@ -278,19 +279,76 @@ function atWordBoundary(before: string, start: number): boolean {
   return /[\s([{"']/u.test(before.charAt(start - 1));
 }
 
-/** The text after a caret that stands in a link's words: the rest of those words, then the `](`
- *  that closes them. The words hold no line break and no bracket but an escaped one
- *  (`partyLink`), so text after a caret that only comes before some later link does not match. */
-const LINK_WORDS_AHEAD = /^(?:[^[\]\\\n]|\\.)*\]\(/u;
+/** Where one inline link or picture of a text stands, as the one parser reads it: its first
+ *  character, the `]` its words end at, and its address (the `resource` fact of its syntax
+ *  node). */
+interface WrittenLink {
+  readonly start: number;
+  readonly wordsEnd: number;
+  readonly address: { readonly start: number; readonly end: number };
+}
 
-/** The text before a caret that stands in a link's address: the `](` that opens it, then no
- *  space and no `)` since. Read of the text before a trigger, it says the trigger was typed in a
- *  link's address. */
-const LINK_ADDRESS_BEHIND = /\]\([^\s)]*$/u;
+/** Every inline link and picture of `text`, in document order, as `engine` reads it. */
+function writtenLinks(engine: MarkdownEngine, text: string): WrittenLink[] {
+  const tree = engine.syntax(text);
+  const links: WrittenLink[] = [];
+  if (tree === undefined) return links;
+  walkSyntax(syntaxRoot(tree), (node) => {
+    const resource = node.data?.resource;
+    const start = node.position?.start.offset;
+    if (resource !== undefined && start !== undefined) {
+      links.push({ address: resource.destination, start, wordsEnd: resource.labelEnd });
+    }
+    return true;
+  });
+  return links;
+}
 
-/** The text after a caret that ends the address the caret stands in: the space, the line break
- *  or the `)` that ends it, or the end of the text. */
-const ADDRESS_END_AHEAD = /^(?:[\s)]|$)/u;
+/** Where the caret stands among a text's links: nowhere a door may open (`undefined`: in a link's
+ *  words, or before the rest of an address), or else the start of the address it ends, if it
+ *  ends one, and the addresses of the links the text writes, in which a trigger the caret has
+ *  left opens nothing. */
+interface CaretAmongLinks {
+  readonly address: number | undefined;
+  readonly written: readonly WrittenLink[];
+}
+
+/** The last caret `caretAmongLinks` read and its answer: the three doors of the live composer
+ *  and the picker of every other box each ask about one text and caret in turn. */
+let lastCaret:
+  | { readonly text: string; readonly caret: number; readonly at: CaretAmongLinks | undefined }
+  | undefined;
+
+/**
+ * Where the caret at `caret` stands among the links of `text` (`CaretAmongLinks`), read by the
+ * one parser. A link the reader is still writing has no `)` yet, and the parser reads no link
+ * without one: `[the plan](#pl` is text until it is closed. So each question is put to the parser
+ * with a `)` written after the text it asks about, and the link's `resource` fact answers it:
+ * the text before the caret with a `)` after it holds a link whose address ends at the caret
+ * where the caret ends an address, written or still being written; and the whole text with a
+ * `)` after it holds every link the text writes or has begun, so the caret stands in one's words
+ * where it falls after the link's first character and at or before the `]` its words end at,
+ * and before the rest of one's address where it falls inside that address.
+ */
+function caretAmongLinks(
+  engine: MarkdownEngine,
+  text: string,
+  caret: number
+): CaretAmongLinks | undefined {
+  if (lastCaret?.text === text && lastCaret.caret === caret) return lastCaret.at;
+  const written = writtenLinks(engine, `${text})`);
+  const inside = written.some(
+    (link) =>
+      (link.start < caret && caret <= link.wordsEnd) ||
+      (link.address.start <= caret && caret < link.address.end)
+  );
+  const ended = inside
+    ? undefined
+    : writtenLinks(engine, `${text.slice(0, caret)})`).find((link) => link.address.end === caret);
+  const at = inside ? undefined : { address: ended?.address.start, written };
+  lastCaret = { at, caret, text };
+  return at;
+}
 
 /** How a host's text holds a link. `markdown`: a textarea or an assistant-ui composer,
  *  whose text is the Markdown the reader types, so a link's words and its address are
@@ -311,33 +369,38 @@ export type RefPickerLinks = "markdown" | "marks";
  * `[the plan]([[go` - and says so (`inAddress`), so its pick writes the address alone; a trigger
  * before the address's first character is not this door, which is why the caret in a mention's
  * own address opens nothing. A pick writes over the trigger through the caret and no further, so
- * such a door stands only where the caret ends the address - at the end of the text, or before
- * the space or the `)` that ends it - where the pick writes the address whole: before the rest
- * of an address it would leave that rest behind its own (`[the plan](dispatch://CORE-1an)`),
- * and once the caret is past the `)` that closes an address, a trigger in that address is no
- * door at all (`[the plan](#plan)` with the caret at its end). A host whose links are marks has
- * no link in its text to stand in, so none of this reads it and no trigger stands in an
- * address. The caret defaults to the end of the text.
+ * such a door stands only where the caret ends the address, where the pick writes the address
+ * whole: before the rest of an address it would leave that rest behind its own
+ * (`[the plan](dispatch://CORE-1an)`), and once the caret is past the `)` that closes an address,
+ * a trigger in that address is no door at all (`[the plan](#plan)` with the caret at its end).
+ * Where links stand is the one parser's to say (`caretAmongLinks`), so in a host whose links are
+ * Markdown no door opens before the engine has loaded; the host warms it at its first paint and
+ * at its focus. A host whose links are marks has no link in its text to stand in, so none of
+ * this reads it and no trigger stands in an address. The caret defaults to the end of the text.
  */
 export function readTrigger(
   text: string,
   caret = text.length,
   links: RefPickerLinks = "markdown"
 ): RefPickerTrigger | undefined {
-  const markdown = links === "markdown";
-  if (markdown && LINK_WORDS_AHEAD.test(text.slice(caret))) return undefined;
+  let among: CaretAmongLinks | undefined = { address: undefined, written: [] };
+  if (links === "markdown") {
+    const engine = loadedEngine();
+    among = engine === undefined ? undefined : caretAmongLinks(engine, text, caret);
+  }
+  if (among === undefined) return undefined;
+  const { address, written } = among;
   const before = text.slice(0, caret);
-  // The address the caret stands in begins after the `](` that opens it.
-  const opened = markdown ? LINK_ADDRESS_BEHIND.exec(before) : null;
-  if (opened !== null && !ADDRESS_END_AHEAD.test(text.slice(caret))) return undefined;
-  const address = opened === null ? undefined : opened.index + "](".length;
   let found: RefPickerTrigger | undefined;
   for (const { chars, door } of REF_PICKER_TRIGGERS) {
     const start = before.lastIndexOf(chars);
     if (start < 0 || (found !== undefined && start < found.start)) continue;
     if (address !== undefined && start < address) continue;
     // A trigger typed in an address the caret has since left, past its `)`.
-    if (markdown && address === undefined && LINK_ADDRESS_BEHIND.test(before.slice(0, start))) {
+    if (
+      address === undefined &&
+      written.some((link) => link.address.start <= start && start < link.address.end)
+    ) {
       continue;
     }
     if (!atWordBoundary(before, start)) continue;
@@ -360,40 +423,49 @@ export interface RefPickerInsertion {
    *  document other writers share hands them on, so a stretch that has moved under the open
    *  list is refused rather than written over (`RefPickerTrigger.chars`). */
   readonly trigger: string;
-  /** A mention's pick, for a host that writes marks rather than Markdown: the words the mention
-   *  shows and the address it names (R4). `text` is that same mention written as Markdown,
-   *  which is what a textarea host writes; a ProseMirror host writes these two instead, a
-   *  link mark over the words, since plain text holding that Markdown is stored escaped. A party
-   *  picked in a link's address is its bare address, as any other pick is, and carries none. */
+  /** A mention's pick: the words the mention shows and the address it names (R4). In a host
+   *  whose links are Markdown, `text` is that same mention as the one serializer writes it,
+   *  which is what a textarea host writes; a host whose links are marks writes these two
+   *  instead, a link mark over the words, and `text` is the words alone. A party picked in a
+   *  link's address is its bare address, as any other pick is, and carries none. */
   readonly link?: { readonly href: string; readonly words: string };
 }
 
-/** The text a pick of `row` at `trigger` inserts: a party as its mention (`partyLink`); every
- *  other kind, and any kind in a link's address, as the bare address, which the renderer draws by
- *  its target's own title (R8) and which there completes the link the reader is writing. */
+/** The text a pick of `row` at `trigger` writes into Markdown: a party as its mention, as the one
+ *  serializer (`engine`) writes it (`partyLink`); every other kind, and any kind in a link's
+ *  address, as the bare address, which the renderer draws by its target's own title (R8) and
+ *  which there completes the link the reader is writing. */
 export function insertionText(
+  engine: MarkdownEngine,
   row: RefPickerRow,
   trigger: Pick<RefPickerTrigger, "inAddress">
 ): string {
   return isPartyKind(row.kind) && !trigger.inAddress
-    ? partyLink(row.label, row.reference)
+    ? partyLink(engine, row.label, row.reference)
     : row.reference;
 }
 
-/** The insertion a pick of `row` makes in a draft whose caret is at `caret`. */
+/** The insertion a pick of `row` makes in a draft whose caret is at `caret`, in a host whose
+ *  links are `links`. Undefined for a mention in a Markdown host while no engine has loaded,
+ *  where no door opens either (`readTrigger`). */
 export function insertionFor(
   row: RefPickerRow,
   trigger: RefPickerTrigger,
-  caret: number
-): RefPickerInsertion {
-  const text = insertionText(row, trigger);
-  const insertion = { end: caret, start: trigger.start, text, trigger: trigger.chars };
-  // A pick that writes more than its bare address writes a mention, which a host that writes
-  // marks takes apart. Its words are the characters of the mark's text, which the document's own
-  // Markdown writer escapes as it stores them, so they are the name as it is.
-  return text === row.reference
-    ? insertion
-    : { ...insertion, link: { href: row.reference, words: mentionName(row.label) } };
+  caret: number,
+  links: RefPickerLinks = "markdown"
+): RefPickerInsertion | undefined {
+  const insertion = { end: caret, start: trigger.start, trigger: trigger.chars };
+  if (!isPartyKind(row.kind) || trigger.inAddress) {
+    return { ...insertion, text: row.reference };
+  }
+  // A mention's words are the characters of the name, which a host that writes marks puts
+  // under the link mark and the document's own Markdown writer escapes as it stores them.
+  const link = { href: row.reference, words: mentionName(row.label) };
+  if (links === "marks") return { ...insertion, link, text: link.words };
+  const engine = loadedEngine();
+  return engine === undefined
+    ? undefined
+    : { ...insertion, link, text: insertionText(engine, row, trigger) };
 }
 
 /** `insertion` applied to a plain string, with the caret that follows it: what a textarea
