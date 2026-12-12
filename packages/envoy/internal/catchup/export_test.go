@@ -26,9 +26,12 @@ type Hooks struct {
 	// ReadSubscribed is called when such a read holds its subscription and has read the store
 	// again, finding nothing, with the subject it reads.
 	ReadSubscribed func(ctx context.Context, subject string)
-	// RecordWriting is called before each conditional write of a context record, after its reads,
-	// with the record's subject.
+	// RecordWriting is called before each conditional write of a context record or a dead-letter
+	// record, after its reads, with the record's subject.
 	RecordWriting func(ctx context.Context, subject string)
+	// NoticePublishing is called once a dead-letter record that names a notice is durable, before
+	// its notice is published, with the dead-letter subject.
+	NoticePublishing func(ctx context.Context, subject string)
 	// RetentionTTL is the session copy TTL the retention rule reads, zero for 72 hours.
 	RetentionTTL time.Duration
 }
@@ -36,14 +39,15 @@ type Hooks struct {
 // SetHooks gives cfg the hooks h, which the service New makes of cfg calls.
 func SetHooks(cfg *Config, h Hooks) {
 	cfg.hooks = hooks{
-		started:        h.Started,
-		captured:       h.Captured,
-		framed:         h.Framed,
-		answering:      h.Answering,
-		answered:       h.Answered,
-		readWaits:      h.ReadWaits,
-		readSubscribed: h.ReadSubscribed,
-		recordWriting:  h.RecordWriting,
-		retentionTTL:   h.RetentionTTL,
+		started:          h.Started,
+		captured:         h.Captured,
+		framed:           h.Framed,
+		answering:        h.Answering,
+		answered:         h.Answered,
+		readWaits:        h.ReadWaits,
+		readSubscribed:   h.ReadSubscribed,
+		recordWriting:    h.RecordWriting,
+		noticePublishing: h.NoticePublishing,
+		retentionTTL:     h.RetentionTTL,
 	}
 }

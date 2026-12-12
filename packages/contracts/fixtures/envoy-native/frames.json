@@ -102,6 +102,54 @@
       ]
     },
     {
+      "name": "a live role frame takes its Nats-Last-Sequence from Envoy-Role-Predecessor, not from the copy's own Nats-Expected-Last-Subject-Sequence",
+      "input": {
+        "kind": "role",
+        "stored": {
+          "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect",
+          "sequence": "31",
+          "stored_at_ns": "1765492620123456789",
+          "headers": [
+            ["Nats-TTL", "never"],
+            [
+              "Nats-Msg-Id",
+              "role-copy:d29d6e23df5d2890ecc69499512c6a7556bf62c9afc5ad324fe6f4c546d5885a"
+            ],
+            ["Nats-Expected-Last-Subject-Sequence", "27"],
+            [
+              "Envoy-Publication-Digest",
+              "d29d6e23df5d2890ecc69499512c6a7556bf62c9afc5ad324fe6f4c546d5885a"
+            ],
+            ["Envoy-Origin-Subject", "notifications.role.INFRA.legion-infra-architect"],
+            ["Envoy-Origin-Project", "INFRA"],
+            ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+            ["Envoy-Role-Predecessor", "28"]
+          ]
+        },
+        "read_stream_id": "0123456789abcdef0123456789abcdef",
+        "holder": "ses_a",
+        "holder_generation": "1",
+        "holder_epoch": "1765492620123456"
+      },
+      "headers": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        ["Nats-Subject", "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
+        ["Nats-Sequence", "31"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
+        ["Nats-Last-Sequence", "28"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Frame", "role"],
+        ["Envoy-Frame-Request", "ses_a.1.1765492620123456"],
+        [
+          "Envoy-Publication-Digest",
+          "d29d6e23df5d2890ecc69499512c6a7556bf62c9afc5ad324fe6f4c546d5885a"
+        ],
+        ["Envoy-Origin-Subject", "notifications.role.INFRA.legion-infra-architect"],
+        ["Envoy-Origin-Project", "INFRA"],
+        ["Envoy-Role-Predecessor", "28"]
+      ]
+    },
+    {
       "name": "a catch-up frame of a role copy, chained to the request's previous frame",
       "input": {
         "kind": "catchup",
@@ -3290,6 +3338,17 @@
       "mailbox_stream_id": "0123456789abcdef0123456789abcdef",
       "current_seq": "30",
       "digest": "4fe8fad610ebe744db456fd85c1e73b91f93b855b17b00f20a7065ab40dd914b"
+    },
+    {
+      "name": "a settled copy the role service deleted takes no lost marker's sequence",
+      "covered": {
+        "seq": "30",
+        "copy": "deleted",
+        "lost_marker_seq": "37"
+      },
+      "role_mailbox_subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect",
+      "mailbox_stream_id": "0123456789abcdef0123456789abcdef",
+      "refused": true
     },
     {
       "name": "a message inside the recovered history keeps its own sequence",

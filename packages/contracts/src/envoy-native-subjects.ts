@@ -125,7 +125,8 @@ export function legionTokenProject(token: string): string | undefined {
 }
 
 function refuse(what: string, value: unknown): never {
-  throw new Error(`${what}: ${JSON.stringify(value)}`);
+  // JSON.stringify writes no bigint, and NaN or an infinity as null; String writes each as itself.
+  throw new Error(`${what}: ${typeof value === "string" ? JSON.stringify(value) : String(value)}`);
 }
 
 /** `sid`, refused unless it is a session id of the native path. */
@@ -147,11 +148,27 @@ function bounded(subject: string): string {
   return subject;
 }
 
-function partitionToken(partition: number): string {
-  if (!Number.isSafeInteger(partition) || partition < 0) {
+/** The largest fence partition: the Go builders take a partition as a uint64. */
+const PARTITION_MAX = 2n ** 64n - 1n;
+
+/**
+ * A fence partition's token, the decimal the Go builders write for the same uint64: a bigint from
+ * 0 to 2^64 − 1, or a number that is a whole number in that range, 2^53 and past included. A
+ * number goes through BigInt, which writes its exact value, where String writes the shortest
+ * decimal that reads back as the number (1152921504606847000 for 2^60). A negative value, a
+ * fraction, NaN, an infinity and a value past 2^64 − 1 are refused.
+ */
+function partitionToken(partition: number | bigint): string {
+  const value =
+    typeof partition === "bigint"
+      ? partition
+      : Number.isInteger(partition)
+        ? BigInt(partition)
+        : undefined;
+  if (value === undefined || value < 0n || value > PARTITION_MAX) {
     refuse("not a partition number", partition);
   }
-  return String(partition);
+  return value.toString();
 }
 
 function legionToken(token: string): string {
@@ -214,11 +231,11 @@ export function underSessionContext(prefix: string, sid: string, ctx: string): s
   return bounded(`${prefix}${sessionAndContext(sid, ctx)}`);
 }
 
-export function copyFenceSubject(partition: number): string {
+export function copyFenceSubject(partition: number | bigint): string {
   return `${ENVOY_COPY_FENCE_PREFIX}${partitionToken(partition)}`;
 }
 
-export function mailboxFenceSubject(partition: number): string {
+export function mailboxFenceSubject(partition: number | bigint): string {
   return `${ENVOY_MAILBOX_FENCE_PREFIX}${partitionToken(partition)}`;
 }
 

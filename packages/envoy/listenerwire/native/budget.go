@@ -19,7 +19,8 @@ import (
 // whose doc comments give each derivation, and generated into this package;
 // fixtures/envoy-native/budgets.json holds them and these functions' values for both languages.
 // Every header block they bound stays under JetStreamHeaderMaxBytes for every admitted source and
-// context cap, whatever that source's own header block holds, since no builder copies it.
+// context cap, whatever that source's own header block holds, since no builder copies it. Each
+// function refuses an input whose budget would pass JSONSequenceMax (checkBudget).
 
 func checkSourceLimit(sourceLimit int64) error {
 	if sourceLimit < 1 || sourceLimit > JSONSequenceMax {
@@ -28,9 +29,21 @@ func checkSourceLimit(sourceLimit int64) error {
 	return nil
 }
 
+// checkBudget returns budget, the budget an input of value bytes gives, and refuses it past
+// JSONSequenceMax (2^53 − 1): the TypeScript twins compute each budget as a JavaScript number,
+// which past it no longer holds every whole number, so both languages refuse the input rather than
+// answer apart. An input is at most JSONSequenceMax, so no budget here overflows an int64.
+func checkBudget(budget int64, input string, value int64) (int64, error) {
+	if budget > JSONSequenceMax {
+		return 0, fmt.Errorf("native: %s %d gives a budget past %d bytes", input, value, int64(JSONSequenceMax))
+	}
+	return budget, nil
+}
+
 // MailboxMaxMsgSize is ENVOY_MAILBOXES' max_msg_size for the source limit and the context cap: a
 // copy is its rebuilt header block, at most CopyHeaderMaxBytes(contextCap), and the source's body,
-// which the source limit bounds.
+// which the source limit bounds. A source limit whose budget passes JSONSequenceMax is refused
+// (checkBudget).
 func MailboxMaxMsgSize(sourceLimit int64, contextCap int) (int64, error) {
 	if err := checkSourceLimit(sourceLimit); err != nil {
 		return 0, err
@@ -39,18 +52,19 @@ func MailboxMaxMsgSize(sourceLimit int64, contextCap int) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return int64(header) + sourceLimit, nil
+	return checkBudget(int64(header)+sourceLimit, "source limit", sourceLimit)
 }
 
 // RepublishedFrameMaxBytes is the largest message NATS republishes from ENVOY_MAILBOXES: a
 // session copy at the mailbox limit and the five headers NATS adds, at most
-// RepublishHeaderGrowthBytes.
+// RepublishHeaderGrowthBytes. A source limit whose budget passes JSONSequenceMax is refused
+// (checkBudget).
 func RepublishedFrameMaxBytes(sourceLimit int64, contextCap int) (int64, error) {
 	size, err := MailboxMaxMsgSize(sourceLimit, contextCap)
 	if err != nil {
 		return 0, err
 	}
-	return size + RepublishHeaderGrowthBytes, nil
+	return checkBudget(size+RepublishHeaderGrowthBytes, "source limit", sourceLimit)
 }
 
 // ServiceFrameHeaderMaxBytes is the exact encoded maximum of a service frame's header block under
@@ -67,7 +81,8 @@ func ServiceFrameHeaderMaxBytes(contextCap int) (int, error) {
 
 // ServiceFrameMaxBytes is the largest service frame under the source limit and the context cap:
 // its header block at ServiceFrameHeaderMaxBytes(contextCap) and the stored copy's body, which the
-// source limit bounds.
+// source limit bounds. A source limit whose budget passes JSONSequenceMax is refused
+// (checkBudget).
 func ServiceFrameMaxBytes(sourceLimit int64, contextCap int) (int64, error) {
 	if err := checkSourceLimit(sourceLimit); err != nil {
 		return 0, err
@@ -76,7 +91,7 @@ func ServiceFrameMaxBytes(sourceLimit int64, contextCap int) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return int64(header) + sourceLimit, nil
+	return checkBudget(int64(header)+sourceLimit, "source limit", sourceLimit)
 }
 
 // StoredReadItem is one message of a stored-read page.
@@ -192,6 +207,7 @@ func StoredReadItemBytes(item StoredReadItem) (int64, error) {
 // envelopeBytes bytes, computed from the codec: seq at JSONSequenceMax's digits; subject at
 // SubjectMaxBytes with every byte at its longest JSON escape, six bytes (\u00xx); stored_at at 30
 // characters; and the envelope's base64, four characters for every three bytes or part of three.
+// An envelope size whose bound passes JSONSequenceMax is refused (checkBudget).
 func StoredReadItemMaxBytes(envelopeBytes int64) (int64, error) {
 	if envelopeBytes < 0 || envelopeBytes > JSONSequenceMax {
 		return 0, fmt.Errorf("native: %d is not a byte count", envelopeBytes)
@@ -199,18 +215,22 @@ func StoredReadItemMaxBytes(envelopeBytes int64) (int64, error) {
 	const shape = `{"seq":,"subject":"","stored_at":"","envelope":""}`
 	digits := len(strconv.FormatInt(JSONSequenceMax, 10))
 	stamp := len("2006-01-02T15:04:05.999999999Z")
-	return int64(len(shape)+digits+6*SubjectMaxBytes+stamp) + 4*((envelopeBytes+2)/3), nil
+	return checkBudget(int64(len(shape)+digits+6*SubjectMaxBytes+stamp)+4*((envelopeBytes+2)/3), "envelope size", envelopeBytes)
 }
 
 // StoredReadPageBudgetBytes is the page budget for the source limit: page metadata at
 // StoredReadPageMetadataMaxBytes and one item holding a source of the largest admitted size, so
-// every page the budget allows fits one such source. The deployed reply limit is at least this.
+// every page the budget allows fits one such source. The deployed reply limit is at least this. A
+// source limit whose budget passes JSONSequenceMax is refused (checkBudget).
 func StoredReadPageBudgetBytes(sourceLimit int64) (int64, error) {
 	if err := checkSourceLimit(sourceLimit); err != nil {
 		return 0, err
 	}
 	item, err := StoredReadItemMaxBytes(sourceLimit)
-	return StoredReadPageMetadataMaxBytes + item, err
+	if err != nil {
+		return 0, err
+	}
+	return checkBudget(StoredReadPageMetadataMaxBytes+item, "source limit", sourceLimit)
 }
 
 // StoredReadPageTake is how many of the next items, whose encoded sizes are itemBytes in stored

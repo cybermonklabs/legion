@@ -164,6 +164,18 @@ test("each native family has a row of subjectProject, and each native subject na
   }
 });
 
+// A native family answers no project whatever its tokens hold, a project key among them: a row
+// that read a token after the family's prefix as a project would answer one here.
+test("each native family's names answer no project even where a token is a project key", () => {
+  for (const family of subjects.families.filter((candidate) => candidate.endsWith(">"))) {
+    const subject = `${family.slice(0, -1)}INFRA.INFRA`;
+    expect({ subject, read: subjectProject(subject) }).toEqual({
+      subject,
+      read: { project: NO_PROJECT, repo: "", ok: true },
+    });
+  }
+});
+
 test("a session id of the native path is one subject token of at most 253 bytes", () => {
   for (const { sid, valid } of subjects.sessionIds) {
     expect({ sid, valid: isEnvoySessionId(sid) }).toEqual({ sid, valid });
@@ -231,5 +243,50 @@ test("readNativeOrigin gives each copy its origin, or its agent_input_refused ca
           },
         };
     expect<unknown>({ name: row.name, got }).toEqual({ name: row.name, got: want });
+  }
+});
+
+// The Go builders take a fence partition as a uint64 (native.CopyFenceSubject and
+// native.MailboxFenceSubject), and buildFanoutMarkerHeader and buildFanoutCopyHeader here write the
+// mailbox fence of any bigint partition up to 2^64 - 1. These are the subjects the Go builders write
+// for 2^53 and 2^64 - 1; 2^64 - 1 is no number JavaScript holds exactly, so it goes in as a bigint.
+for (const [partition, copyFence, mailboxFence] of [
+  [
+    9007199254740992,
+    "notifications.envoy.fanout.owner.9007199254740992",
+    "notifications.envoy.mailbox.fence.9007199254740992",
+  ],
+  [
+    18446744073709551615n as unknown as number,
+    "notifications.envoy.fanout.owner.18446744073709551615",
+    "notifications.envoy.mailbox.fence.18446744073709551615",
+  ],
+] as const) {
+  test(`copyFenceSubject(${partition}) is the Go builder's subject`, () => {
+    expect(copyFenceSubject(partition)).toBe(copyFence);
+  });
+  test(`mailboxFenceSubject(${partition}) is the Go builder's subject`, () => {
+    expect(mailboxFenceSubject(partition)).toBe(mailboxFence);
+  });
+}
+
+// A number past 2^53 is written as the exact uint64 it holds, never as String's shortest decimal
+// (1152921504606847000 for 2^60), and a partition that is no uint64 is refused, whichever type it
+// comes in.
+test("a fence partition is written as its exact uint64, and one that is no uint64 is refused", () => {
+  expect(copyFenceSubject(2 ** 60)).toBe("notifications.envoy.fanout.owner.1152921504606846976");
+  expect(mailboxFenceSubject(0n)).toBe("notifications.envoy.mailbox.fence.0");
+  for (const partition of [
+    -1,
+    -1n,
+    0.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    2 ** 64,
+    2n ** 64n,
+  ]) {
+    expect(() => copyFenceSubject(partition)).toThrow();
+    expect(() => mailboxFenceSubject(partition)).toThrow();
   }
 });
