@@ -614,10 +614,10 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
 // one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
 // window's evaluator one more, the search items fill one more and the meaning vector fill one
-// more. A serving process now opens at most 125 connections (ConnectionsPerProcess). Three
-// such processes need 375 connections against the Dispatch deployment's configured 800; a
-// deployment must also account for terminating pods and other clients when checking its own
-// max_connections and roll size.
+// more. A serving process opens at most 125 connections (ConnectionsPerProcess). Three such
+// processes need 375 connections against the Dispatch deployment's configured 800. Four need 500,
+// exceeding the default tier's 497 non-superuser slots. A deployment must also account for
+// terminating pods and other clients when checking its own max_connections and roll size.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
