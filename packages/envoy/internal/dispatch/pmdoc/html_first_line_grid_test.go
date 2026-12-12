@@ -99,7 +99,7 @@ var htmlFirstLineKinds = []string{
 var htmlFirstLineComposites = []string{
 	"<div>x</div>", "<!-- a --><b>", "<pre>x</pre>", "<div>**x**</div>", "<div> text", "<!-- a --> b",
 	"<?x?> y", "<![CDATA[x]]> y", "<!X> y", "<script>a()</script>",
-	"<div> ", "</kbd> ", "</kbd>\t", "<kbd> ",
+	"<div> ", "</kbd> ", "</kbd>\t", "<kbd> ", "<?>x", "<?> tail",
 }
 
 // htmlFirstLineUnclosed are the values of the unclosed class, which stand in every container.

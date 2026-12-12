@@ -76,6 +76,14 @@ export interface PopulationValue {
   readonly listed?: string;
   readonly accepted?: string;
   readonly evidence?: { readonly go: ReaderEvidence; readonly engine: ReaderEvidence };
+  readonly measurement?: {
+    readonly at: string;
+    readonly source: string;
+    readonly ruling: string;
+    readonly markdown: string;
+    readonly go: DocumentJSON;
+    readonly engine: DocumentJSON;
+  };
 }
 
 export interface PopulationValues {
@@ -264,6 +272,7 @@ export function encodeValues({ values }: PopulationValues): string {
       ...(value.listed === undefined ? {} : { listed: value.listed }),
       ...(value.accepted === undefined ? {} : { accepted: value.accepted }),
       ...(value.evidence === undefined ? {} : { evidence: value.evidence }),
+      ...(value.measurement === undefined ? {} : { measurement: value.measurement }),
     };
     return `    ${JSON.stringify(ordered).replace(/[\u007f-\uffff]/g, escaped)}`;
   };
