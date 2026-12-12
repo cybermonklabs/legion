@@ -5864,7 +5864,7 @@ async function renderPlannerLiveView(listedAgents: Agent[] = agents) {
 
 /** Sends `body` from the open live view. */
 async function sendFromLiveView(user: UserEvent, body: string): Promise<void> {
-  await type(user, screen.getByPlaceholderText(/delivered as Aside/), body);
+  await type(user, within(screen.getByTestId("agent-composer")).getByRole("textbox"), body);
   await user.click(
     within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
   );
@@ -5892,7 +5892,9 @@ test("a live-view send that keeps failing outlives the view, under one key, unti
     expect(planner).toHaveAttribute("aria-hidden", "true");
     expect(within(planner).getByTestId("agent-send-held")).toHaveTextContent("Status please");
     const reviewer = within(screen.getByRole("region", { name: "Left pane" }));
-    expect(reviewer.getByPlaceholderText(/^Message Reviewer/)).toBeInTheDocument();
+    expect(
+      within(reviewer.getByTestId("agent-composer")).getByRole("textbox")
+    ).toHaveAccessibleName(/^Delivered as Aside — Message Reviewer/);
     expect(reviewer.queryByTestId("agent-send-held")).not.toBeInTheDocument();
     expect(
       within(reviewer.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
@@ -6001,7 +6003,7 @@ test("the Agents row's Retry of a live-view send re-sends it as it was", async (
   await waitFor(() => expect(mode.value).toBe("steer"));
   // The pick is made before the clock is held still, so a plain user makes it.
   await userEvent.setup().selectOptions(mode, "aside");
-  await screen.findByPlaceholderText(/delivered as Aside/);
+  await waitFor(() => expect(mode.value).toBe("aside"));
   jest.useFakeTimers();
   const user = userOnFakeClock();
 
@@ -6082,11 +6084,15 @@ test("the Agents row's composer warns about its own message, not a live-view sen
   try {
     const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
     await user.selectOptions(mode, "btw");
-    await screen.findByPlaceholderText(/delivered as BTW/);
+    await waitFor(() => expect(mode.value).toBe("btw"));
     page.createAgentMessage.mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
     );
-    await type(user, screen.getByPlaceholderText(/delivered as BTW/), "Status please");
+    await type(
+      user,
+      within(screen.getByTestId("agent-composer")).getByRole("textbox"),
+      "Status please"
+    );
     await user.click(
       within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
     );
