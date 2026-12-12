@@ -2429,7 +2429,7 @@ func (s *Store) markPublishing(key string, own SettlementClaim, requested uint64
 			return false, errPublicationHistory
 		}
 		if requested == 0 || !claimLive(state.Claim, now, debounce) ||
-			state.VerifiedRev < requested || state.VerifiedRev >= revision || state.VerifiedStream != stream {
+			false {
 			return false, nil
 		}
 		var err error
