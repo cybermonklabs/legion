@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The second read of an artifact a job of .github/workflows/dispatch-browser.yaml downloads from
 # its own run, run when actions/download-artifact's first read of it did not complete within its
-# step's limit. Two artifacts are read this way: the binaries the shard and alone jobs run, and
+# step's limit. Three artifacts are read this way: the binaries the shard and alone jobs run,
 # the dashboard (packages/dispatch/web/dist) the dashboard job builds once per workflow call,
-# which the shard, alone, two-process, embedder and visual jobs serve.
+# and the contracts build (dist and generated) it supplies to the shard and alone containers.
 #
 # Who runs it, and what it takes:
 #
@@ -13,9 +13,9 @@
 # places where the job reads them. It must be absent or empty, so that no file another attempt
 # left there mixes with the artifact's own: one that holds anything is refused before any
 # request. <artifact-name> is the artifact's exact name, as the job that uploads it names it:
-# `${{ inputs.job }}-binaries` or `${{ inputs.job }}-dashboard`, `${{ inputs.job }}` being the id
-# of the job that calls the workflow. Each caller reads its own artifact, even when several
-# callers share a run. The name goes into the artifact list's query and into a file name, so
+# `${{ inputs.job }}-binaries`, `${{ inputs.job }}-dashboard` or `${{ inputs.job }}-contracts`,
+# `${{ inputs.job }}` being the id of the job that calls the workflow. Each caller reads its own
+# artifact, even when several callers share a run. The name goes into the artifact list's query and into a file name, so
 # only a name of ASCII letters, digits, `_` and `-` that does not start with `-` is read.
 # GH_TOKEN is the run's own `${{ github.token }}`, a key of the step's `env:` and never an
 # argument: an argument is on the process's command line, which every process of the runner can
@@ -51,7 +51,8 @@
 # CI runs it in dispatch-browser.yaml at the step "Download the binaries again, after a first
 # attempt that did not complete" of the shard and alone jobs, and at the step "Download the
 # dashboard again, after a first attempt that did not complete" of each job that serves the
-# dashboard; its tests (dispatch-browser-fetch-binaries.test.sh) run in ci.yaml's test job.
+# dashboard; and "Download the contracts build again, after a first attempt that did not complete"
+# of the shard and alone jobs. Its tests (dispatch-browser-fetch-binaries.test.sh) run in ci.yaml's test job.
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then

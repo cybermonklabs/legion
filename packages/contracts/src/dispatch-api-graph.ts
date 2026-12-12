@@ -4,7 +4,7 @@ import type {
   GraphNode,
   IssueReferences,
   ReferenceLink,
-} from "./dispatch-api.generated";
+} from "../generated/dispatch-api-v1/index";
 
 /**
  * The reference graph: what points at what, read by `GET /api/v1/references`,

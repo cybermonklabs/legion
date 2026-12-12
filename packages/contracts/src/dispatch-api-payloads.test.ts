@@ -135,7 +135,9 @@ const CONSTANT_LIST_TYPES = [
 const TABLE_PAYLOAD_TYPES = ["Project"];
 
 /** Every module of the split, as one text with its whitespace collapsed, so a declaration Biome
- *  wrapped over several lines reads as the one line it is. */
+ *  wrapped over several lines reads as the one line it is. The generated modules live under
+ *  packages/contracts/generated/; a `.generated.ts` here is one an older checkout still holds
+ *  (the root .gitignore says why), and no module of the split. */
 const MODULES = readdirSync(SOURCE).filter(
   (entry) =>
     entry.startsWith("dispatch-api") &&
@@ -204,7 +206,7 @@ describe("every event payload is z.output of its own schema", () => {
           `${name} is imported from the generated module`
         ).toMatch(
           new RegExp(
-            String.raw`import type \{[^}]*\b${name}\b[^}]*\} from "\./dispatch-api\.generated";`
+            String.raw`import type \{[^}]*\b${name}\b[^}]*\} from "\.\./generated/dispatch-api-v1/index";`
           )
         );
         return;

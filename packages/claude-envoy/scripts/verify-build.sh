@@ -40,6 +40,11 @@
 # publishes.
 #
 # Run from packages/claude-envoy: bun run verify-build <tar outside the repository>
+# That package script runs `bun run contracts` at the repository root before this script, so the
+# builds read the generated contract files of this tree, in a fresh checkout too, and never a
+# missing or stale copy. That command writes every output the register names, the committed Go
+# files among them, and rewrites one that differs from its render (docs/contracts.md, "The
+# commands"). This script runs no generator of its own, and writes nothing into the checkout.
 set -euo pipefail
 
 [ $# -eq 1 ] || {

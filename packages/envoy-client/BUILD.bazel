@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "GENERATE_CONTRACTS", "bun_script_test", "bun_test")
 
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
 # test:long (bun_test_long). Each holds the script to those two first, so a run the script gains
@@ -23,6 +23,7 @@ _PACKAGE = glob(
 # packages they import, the shared fixtures of contracts and the Go side's tables they hold the
 # client to, the skills a notice cites and the guide for agents.
 _TEST_DATA = _PACKAGE + [
+    "//:contracts_generation_inputs",
     "//docs/site:src/content/docs/dispatch/for-agents.md",
     "//packages/cipher-client:srcs",
     "//packages/contracts:reads_envoy_client",
@@ -49,9 +50,7 @@ _LONG = [
 # runner's Docker (test/nats-server.ts): they talk to the runner's Docker daemon, so the target
 # runs outside the sandbox, as every target that uses Docker does. Its TMPDIR must be empty when
 # it ends (tmpdir_left_empty). The session-stall job's suites skip here: the two stack variables
-# are unset. test/route-answers.ts, which most suites import, reads
-# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so the copy assembles it first (GEN_API).
+# are unset. The public scripts generate the document their route-answer helpers read.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -59,7 +58,7 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _LONG,
     ),
-    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
+    before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA + _LONG,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
@@ -70,26 +69,32 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
-# Job envoy-client (unit envoy-client/envoy-client): the test script's second run (`bun run
-# test:long`), as bun_test, with the API document assembled as for bun_test (GEN_API).
+# Job envoy-client: the test script's second run (`bun run test:long`), with its own generation.
 bun_test(
     name = "bun_test_long",
     timeout = "long",
     srcs = _LONG,
-    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
+    before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},
     script = "test:long",
-    tags = ["requires-network"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
     tmpdir_left_empty = True,
 )
 
 # Job envoy-client (unit envoy-client/envoy-client): the typecheck (`bun run typecheck`:
-# contracts' gen-api.ts, then tsc).
+# the root contract command, then tsc).
 bun_script_test(
     name = "typecheck",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
@@ -97,8 +102,13 @@ bun_script_test(
 bun_script_test(
     name = "build",
     data = _PACKAGE + [
+        "//:contracts_generation_inputs",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
@@ -157,6 +167,7 @@ bun_test(
 bun_test(
     name = "bun_test_ci_results",
     srcs = ["src/__tests__/ci-results.live.test.ts"],
+    before = GENERATE_CONTRACTS,
     bun_args = ["src/__tests__/ci-results.live.test.ts"],
     data = _TEST_DATA + [
         "//:go_work",
@@ -173,6 +184,7 @@ bun_test(
 bun_test(
     name = "bun_test_nats_credential",
     srcs = ["src/__tests__/nats-credential.test.ts"],
+    before = GENERATE_CONTRACTS,
     bun_args = [
         "src/__tests__/nats-credential.test.ts",
         "-t",
@@ -189,15 +201,14 @@ bun_test(
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the fixture CI job's
 # results through ci-report, the two files below, which build ci-report and spec-check beside the
-# broker's stack. ci-report.live.test.ts imports test/route-answers.ts, so the copy assembles the
-# API document first (GEN_API).
+# broker's stack. Its direct Bun invocation prepares the registered inputs in its own copy.
 bun_test(
     name = "bun_test_ci_report",
     srcs = [
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
     ],
-    before = GEN_API,
+    before = GENERATE_CONTRACTS,
     bun_args = [
         "--preload",
         "@legion/test-fixtures/row-deadline",
@@ -235,6 +246,7 @@ bun_test(
     bun_test(
         name = "bun_test_" + lane,
         srcs = [test],
+        before = GENERATE_CONTRACTS,
         bun_args = [test],
         data = _TEST_DATA + [
             stack,
@@ -288,7 +300,7 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         ":srcs",
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
         "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/test-fixtures:srcs",
     ],

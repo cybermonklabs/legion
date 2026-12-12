@@ -26,7 +26,7 @@ The standalone actions that other repositories call without `binary` keep their 
 ## Which steps run in the pool, and in what order
 
 The job's tests, its service and helper builds and its darwin vet are the targets of its three Bazel units (`envoy-go-build`, `services` and `vet-darwin`), and each Bazel step runs its unit's reached targets beside each other.
-Four commands run in the harness pool, beside each other and beside the Bazel steps: the pack of the release's listener archives, the format check, the pmdoc differential and the migration lint (the first two also have a Bazel target each, [below](#the-bazel-targets-of-four-plain-steps)).
+Four commands run in the harness pool, beside each other and beside the Bazel steps: the pack of the release's listener archives, the format check, the pmdoc differential and the migration lint.
 Each is the body of an exported shell function, `pooled_<entry>`, that `bash -e -c` runs where its script is more than one command (.github/ci-notes/ci.md#the-harness-pool says why).
 The pack and the format check are queued after the remaining go-envoy-darwin-vet and go-envoy-linux-vet cache steps, longest first.
 The pack builds `./cmd/listener` for each release architecture with the host go, which reads the go-envoy entry restored before the paired checks.
@@ -38,18 +38,15 @@ That step is the job's one fetch with a depth, and a pooled command cannot write
 The link gate, a plain step, finishes before the Bazel steps start, so its refusal stops them.
 The pmdoc differential (`--minutes 3`) and the migration lint (`--minutes 3`), which take the same `base` output, are queued right after the base step.
 The README guard is not this job's: it runs in the file's second job, `readme-guard`, on a runner of its own (.github/ci-notes/ci.md#why-a-job-of-its-own-guards-the-dispatch-server-readme).
-Every step that runs bazel stays a plain step, the OpenAPI check, the spec-check guard and the edited-migrations check among them: one Bazel server runs one command at a time, so a pooled bazel command would wait for the Bazel step running beside it rather than run with it.
+Every step that runs bazel stays a plain step, the spec-check guard and the edited-migrations check among them: one Bazel server runs one command at a time, so a pooled bazel command would wait for the Bazel step running beside it rather than run with it.
 The setup, cache-restore and base steps stay plain steps too: each pooled command takes the PATH and caches left before it.
 The wait comes before the `legion-envoy-binaries-pr` upload, since the pack writes those archives in the pool.
+The full root contracts check replaces the separate Go-generation and OpenAPI snapshot checks (`.github/workflows/ci-job-contracts.yaml`).
+The pmdoc typecheck generates its own inputs in its Bazel runtime.
 
-## The Bazel targets of four plain steps
+## The Bazel target of the spec-file guard
 
-Four of the job's plain or pooled steps also have a Bazel target each, which the `envoy-go-build` unit runs beside its tests:
-
-- `//packages/envoy:pack_envoy_binaries` is "Pack envoy binaries": for each architecture that the `envoy` row of `.github/go-release-targets.json` lists, the host go builds `./cmd/listener`, the notices script (`scripts/go-third-party-notices.sh`) writes its `THIRD_PARTY_NOTICES`, and tar packs and lists the archive, which the target keeps among its test outputs.
-- `//packages/envoy:gofmt` is "Check Go formatting": `gofmt -l packages/envoy` from the root, failing when it lists a file. Its scope holds `packages/envoy/infra`, so it also ports the format check of envoy-infra-build (`.github/workflows/ci-job-envoy-infra-go.yaml`).
-- `//packages/envoy/cmd/dispatch:openapi_check` is "Check the OpenAPI document is generated from the route table": the dispatch binary's `openapi --check`, run over the committed entries of both documents.
-- `//packages/envoy/cmd/spec-check:guard_repository` is "Check that no CI file of this repository compares the spec files": `spec-check guard --root` over a copy of `.github/workflows`, `.github/actions`, `.github/scripts` and `scripts`.
-
-The first two run in the checkout with the host tools (`step_test`); the last two run sandboxed in a copy of their runfiles (`//bazel/sh:harness.sh`), so a run whose inputs did not change reuses their result.
-The steps stay until the job's checks run as Bazel targets alone.
+`//packages/envoy/cmd/spec-check:guard_repository` repeats "Check that no CI file of this repository compares the spec files": `spec-check guard --root` over a copy of `.github/workflows`, `.github/actions`, `.github/scripts` and `scripts`.
+It runs sandboxed in a copy of its runfiles (`//bazel/sh:harness.sh`), so a run whose inputs did not change reuses its result.
+The plain step stays until its check runs as a Bazel target alone.
+Packing and Go formatting run only in the harness pool, not again as Bazel targets.

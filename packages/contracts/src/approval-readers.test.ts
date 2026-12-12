@@ -191,11 +191,11 @@ const REPLAYS: Readonly<Record<string, readonly Replay[]>> = {
  * The five routes that answer the review a person or a plan review gives (G15), each with the API
  * version whose document declares it. The inventory reads them through the two documents the route
  * table generates: the route table writes each route's answer into both documents;
- * `TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites` and envoy-go-build's
- * `go run ./cmd/dispatch openapi --check` fail while a committed document is not what the route
- * table writes; and G15's own test fails while a committed document lacks one of these routes or
- * answers its 201 with anything but the review this build writes, or while G15's anchors are not
- * these routes in their documents followed by the Go routes of REVIEW_ROUTE_FILES.
+ * `TestTheOpenAPIWriterPreservesTheEmittersBytes` holds the whole-document writer to the emitter,
+ * and `contracts / check` checks the registered outputs before generating them. G15's own test
+ * fails while a generated document lacks one of these routes or answers its 201 with anything but
+ * the review this build writes, or while G15's anchors are not these routes in their documents
+ * followed by the Go routes of REVIEW_ROUTE_FILES.
  */
 const REVIEW_ROUTES = [
   ["v1", "/api/v1/artifacts/{id}/reviews"],
@@ -218,8 +218,8 @@ const REVIEW_ROUTE_FILES = [
 ] as const;
 /** Each version's generated document, relative to `packages/`. */
 const DOCUMENT_FILES = {
-  v1: "contracts/schemas/dispatch-openapi.json",
-  v2: "contracts/schemas/dispatch-openapi-v2.json",
+  v1: "contracts/generated/dispatch-api-v1/openapi.json",
+  v2: "contracts/generated/dispatch-api-v2/openapi.json",
 } as const;
 
 /** The member no release names that the parse-mode replays add. */
@@ -587,8 +587,8 @@ describe("the review routes' answers, as the route table generates them (G15)", 
     ]);
   });
 
-  // The negative control: copies of the committed documents, each with a change the route table
-  // could make, which the check must name. The committed documents are left as they are.
+  // The negative control: copies of the generated documents, each with a change the route table
+  // could make, which the check must name. The generated documents are left as they are.
   test("a document whose review route answers another shape or none fails the route check", () => {
     const gone = structuredClone(V1) as unknown;
     const paths = valueAt(gone, ["paths"]) as Json;
@@ -628,6 +628,107 @@ describe("the review routes' answers, as the route table generates them (G15)", 
     expect(reviewRouteProblems({ v1: V1, v2: added })).toEqual([
       `v2 ArtifactReview: members ${members}`,
       "v2 ArtifactReview: additionalProperties undefined",
+    ]);
+  });
+});
+
+/**
+ * The chain G16 reads in the /api/v1 document, from the caller's reviews route to the members its
+ * rows answer, as model.MyReviewsResponse, model.MyReviewRow and model.MyReviewDocument declare
+ * them: each `$ref` on the way, at its path, with the schema it must name. The route's 200 answer
+ * names MyReviewsResponse, whose `rows` items name MyReviewRow, whose `document` names
+ * MyReviewDocument.
+ */
+const MY_REVIEWS_REFS = [
+  [
+    [
+      "paths",
+      "/api/v1/me/reviews",
+      "get",
+      "responses",
+      "200",
+      "content",
+      "application/json",
+      "schema",
+      "$ref",
+    ],
+    "MyReviewsResponse",
+  ],
+  [
+    ["components", "schemas", "MyReviewsResponse", "properties", "rows", "items", "$ref"],
+    "MyReviewRow",
+  ],
+  [["components", "schemas", "MyReviewRow", "properties", "document", "$ref"], "MyReviewDocument"],
+] as const;
+/** The members G16 reads of those schemas, each at its path: the row's carried version, which the
+ *  row takes from the review it embeds, and the slug of the row's document. */
+const MY_REVIEWS_MEMBERS = [
+  ["components", "schemas", "MyReviewRow", "properties", "carries_version"],
+  ["components", "schemas", "MyReviewDocument", "properties", "slug"],
+] as const;
+
+/** Each way `document` differs from the chain G16 holds, named by its path: a `$ref` of
+ *  MY_REVIEWS_REFS that is gone or names another schema, and a member of MY_REVIEWS_MEMBERS its
+ *  schema does not declare. The check names each schema of the chain rather than following the
+ *  `$ref`s, so neither a member another schema declares nor a `$ref` that stands elsewhere in the
+ *  document stands in for the chain's own. */
+function myReviewsProblems(document: unknown): string[] {
+  const problems: string[] = [];
+  for (const [at, schema] of MY_REVIEWS_REFS) {
+    const ref = valueAt(document, at);
+    if (ref !== `#/components/schemas/${schema}`) problems.push(`${at.join(".")}: ${String(ref)}`);
+  }
+  for (const at of MY_REVIEWS_MEMBERS) {
+    if (valueAt(document, at) === undefined) problems.push(`${at.join(".")}: not declared`);
+  }
+  return problems;
+}
+
+describe("the caller's reviews route's answer, as the route table generates it (G16)", () => {
+  test("the caller's reviews route answers rows that declare the carried version and the document's slug", () => {
+    expect(myReviewsProblems(V1)).toEqual([]);
+  });
+
+  // The negative control: copies of the /api/v1 document, each with changes the route table could
+  // make that leave the member or the `$ref` standing elsewhere in the document, which the check
+  // must name by the chain's own path. The generated document is left as it is.
+  test("a document whose reviews chain names another schema or drops a member fails the chain check", () => {
+    // ArtifactReview still declares carries_version, and Artifact slug.
+    const dropped = structuredClone(V1) as unknown;
+    const rowMembers = valueAt(dropped, ["components", "schemas", "MyReviewRow", "properties"]);
+    Reflect.deleteProperty(rowMembers as Json, "carries_version");
+    const documentMembers = valueAt(dropped, [
+      "components",
+      "schemas",
+      "MyReviewDocument",
+      "properties",
+    ]);
+    Reflect.deleteProperty(documentMembers as Json, "slug");
+    expect(myReviewsProblems(dropped)).toEqual([
+      "components.schemas.MyReviewRow.properties.carries_version: not declared",
+      "components.schemas.MyReviewDocument.properties.slug: not declared",
+    ]);
+
+    // The caller's reviews and replies routes swap their answers, so the `$ref` to
+    // MyReviewsResponse still stands, under /api/v1/me/replies; and the row's document names
+    // InboxDocument, which declares slug too.
+    const retargeted = structuredClone(V1) as unknown;
+    const answered = ["get", "responses", "200", "content", "application/json", "schema"];
+    const reviews = valueAt(retargeted, ["paths", "/api/v1/me/reviews", ...answered]) as Json;
+    reviews.$ref = "#/components/schemas/MyRepliesResponse";
+    const replies = valueAt(retargeted, ["paths", "/api/v1/me/replies", ...answered]) as Json;
+    replies.$ref = "#/components/schemas/MyReviewsResponse";
+    const documentField = valueAt(retargeted, [
+      "components",
+      "schemas",
+      "MyReviewRow",
+      "properties",
+      "document",
+    ]) as Json;
+    documentField.$ref = "#/components/schemas/InboxDocument";
+    expect(myReviewsProblems(retargeted)).toEqual([
+      "paths./api/v1/me/reviews.get.responses.200.content.application/json.schema.$ref: #/components/schemas/MyRepliesResponse",
+      "components.schemas.MyReviewRow.properties.document.$ref: #/components/schemas/InboxDocument",
     ]);
   });
 });

@@ -8,7 +8,8 @@ name: CI job plugin-pack
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file). The two share a file because ci.yaml may
 # call no more reusable workflows (.github/scripts/check-workflow-files.sh, rule 5). They are also
 # the nearest pair: both run named tests of packages/daemon's internal/daemon on the real Oh My
-# Pi, off the same go-daemon cache family.
+# Pi (plugin-pack on go-envoy-test for its prepack's contract generation, step-models-chain on
+# go-daemon).
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
@@ -42,10 +43,12 @@ name: CI job plugin-pack
 #   * Oh My Pi at the pin .omp-pin names, which the tests install their plugins on
 #     (internal/testbin's OMP refuses on GitHub Actions without LEGION_TEST_OMP). It is installed
 #     by .github/actions/install-omp from the release archive, checked against its pinned sha256.
-#   * setup-go, and no Go cache restore. Bazel builds the tests' binary with its own Go SDK and
-#     the tests run no go; the host go runs `go env` for setup-bazel's export-go-env and
-#     bazel-test's `go tool test2json`, which builds the standard library's cmd/test2json and
-#     reads no module (.github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners).
+#   * setup-go and a restore of the go-envoy-test cache family. Bazel builds the tests' binary
+#     with its own Go SDK, while the pack runs pi-envoy's prepack (`bun run contracts`) in this
+#     checkout, whose registered emitters run `go run ./cmd/dispatch` on the host go in
+#     packages/envoy; the host go also runs `go env` for setup-bazel's export-go-env and
+#     bazel-test's `go tool test2json`
+#     (.github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners).
 # That job starts no database, no tmux, no uv and no container image.
 #
 # What the step-models-chain job runs is the e2e-tagged tests of the same package that
@@ -122,6 +125,18 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+
+      # go-envoy-test: pi-envoy's prepack runs `bun run contracts` in this checkout, whose
+      # registered emitters compile the Dispatch server with the host go.
+      # why: .github/ci-notes/ci.md#why-a-job-that-writes-the-contract-files-restores-go-envoy-test
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
 
       # The tests run the Oh My Pi the worker image ships and refuse on GitHub Actions without
       # one (internal/testbin's OMP). The pin is read from .omp-pin, the repository's one copy of

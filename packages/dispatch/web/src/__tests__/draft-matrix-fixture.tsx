@@ -11,7 +11,7 @@
  * stopped send is seeded with `stop-late-write.ts`.
  */
 import { expect, spyOn } from "bun:test";
-import type { CommentBodyBlockV2 } from "@legion/contracts/dispatch-api-v2";
+import type { CommentBodyBlockV2 } from "@legion/contracts/generated/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";

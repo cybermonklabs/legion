@@ -204,8 +204,8 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:files_all",  # keep
     "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     "//packages/contracts:files_fixtures_hash_gate_all",  # keep
-    "//packages/contracts:fixtures/capability-redaction.json",  # keep
     "//packages/daemon/internal/api:state_golden_test.go",  # keep
+    "//packages/daemon/internal/capabilities:testdata/cases/capability-redaction-branches.json",  # keep
     "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch-events/scratch-status-walk.json",  # keep
@@ -973,6 +973,7 @@ go_test(
         "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/capabilities/capabilitiestest",
+        "//packages/daemon/internal/capabilities/fixturetext",
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/classify",
@@ -1059,6 +1060,7 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/contracttest",
         "//packages/envoy/githubrate",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
@@ -1137,6 +1139,7 @@ go_test_part(
 )
 
 _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
+    "//:contracts_generation_inputs",
     "//:bun.lock",
     "//:package.json",
     "//packages/cipher-client:tree",

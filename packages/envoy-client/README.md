@@ -4,6 +4,18 @@ Shared HTTP transport, tool contract, inbound delivery renderer, and consumer de
 hosts. pi-envoy and claude-envoy consume these modules rather than maintaining host-specific
 envelope parsers.
 
+Each module directly in `src/` is the export of its own name (`src/transport.ts` is
+`@legion/envoy-client/transport`): the `types` and `bun` conditions load its source, and the
+`default` condition loads the `dist/<name>.js` that `bun run build` writes for every `src/*.ts`.
+So a module added there is an export, and a build entry, without a line of its own. A module
+there that no other package may import takes a `null` export of its own in `package.json` beside
+the others (`./nats-auth` among them); its `dist/` file is written, but no export names it.
+Nothing below `src/__tests__/` or `src/dispatch-commands/` is exported or built on its own: a
+module that imports a command carries it in its build. Of `test/`, the helpers other packages'
+tests import are each an export of their own, `./test/<name>` (Bun only, not built), and a `null`
+`./test/*` export refuses every other file there, which a test imports by path.
+`src/__tests__/package-exports.test.ts` resolves each kind through Bun's resolver.
+
 This package has no release of its own, so nothing renders its changelog entries: each stays
 readable as the fragment file that holds it, under `.changes/unreleased/`. `CHANGELOG.md` is the
 history before that and stops where the fragments begin.

@@ -413,6 +413,13 @@ ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 # it reads the language servers' versions out of theirs.
 
 # ------------------------------------------------------------------------------------------------
+# go-toolchain: the pinned Go image alone, named once. The plugin stage copies its /usr/local/go,
+# since each plugin's pack runs `bun run contracts` (docs/contracts.md), whose emitter steps compile
+# the Dispatch server; go-base below starts from it. It stands before the stages that copy from it.
+# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-toolchain
+
+# ------------------------------------------------------------------------------------------------
 # bun: the pinned Bun image alone. The two plugin stages build on it, and the runtime stage copies
 # its bun from here rather than from a plugin stage, so that layer reads the Bun pin alone: no
 # change to a lockfile or to the plugins' source reruns it, and BuildKit runs no plugin stage to
@@ -433,8 +440,9 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:1846adf22496bd711036aae8be147e57bdeb
 FROM bun AS plugin-deps
 WORKDIR /repo
 # jq: the same version, contract number and omp.extensions rewrites release.yaml's pi_envoy_build and pi_legion_build jobs run.
+# git: the `direct` fallback of the plugin stage's Go (go-base says why a Go stage needs it).
 # hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends jq \
+RUN apt-get update && apt-get install -y --no-install-recommends jq git \
     && rm -rf /var/lib/apt/lists/*
 COPY package.json bun.lock ./
 COPY patches patches
@@ -517,6 +525,28 @@ RUN mkdir -p /out \
 # plugin: the two packed plugins and claude-envoy, built on plugin-deps from this checkout's source.
 FROM plugin-deps AS plugin
 WORKDIR /repo
+# Each plugin's pack runs `bun run contracts` before it bundles anything: pi-envoy's prepack runs it
+# as that package's `build` does, and pi-legion's prepack runs its package's `build`, which runs it
+# first. The command's emitter steps compile the Dispatch server under the root workspace, and
+# gen-go.ts writes the committed Go outputs there again, byte for byte. The stage takes the
+# toolchain stage's Go (GOTOOLCHAIN=local forbids a downloaded replacement), then the workspace's
+# module inputs in a reusable layer before copying the sources.
+COPY --from=go-toolchain /usr/local/go /usr/local/go
+ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org|direct
+RUN go version && printf 'package main\n' | gofmt
+COPY go.work go.work.sum ./
+COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
+COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
+COPY packages/envoy/infra/go.mod packages/envoy/infra/go.sum packages/envoy/infra/
+COPY tools/go.mod tools/go.sum tools/
+# The go-modules stage below also builds legion-carry, so it keeps tools in its workspace.
+RUN go work edit -dropuse=./packages/envoy/infra -dropuse=./tools \
+    && cd packages/envoy && go mod download
+COPY bunfig.toml bunfig.toml
+COPY contracts contracts
+COPY scripts/contracts.ts scripts/contracts.ts
+COPY scripts/contracts scripts/contracts
+COPY packages/envoy packages/envoy
 COPY packages/contracts packages/contracts
 COPY packages/cipher-client packages/cipher-client
 COPY packages/envoy-client packages/envoy-client
@@ -719,9 +749,8 @@ RUN set -eu; \
     rm -rf "$t"
 
 # ------------------------------------------------------------------------------------------------
-# go-base: what the Go stages below share, the golang image, its GOPROXY and git.
-# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-base
+# go-base: what the Go stages below share, the toolchain stage's golang image, its GOPROXY and git.
+FROM go-toolchain AS go-base
 WORKDIR /src
 
 # A `|` between proxy entries makes a go command fall through to the next source after any error,
@@ -779,13 +808,13 @@ COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
 # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
 COPY tools/go.mod tools/go.sum tools/
-# go.work also uses packages/envoy/infra, which no stage of this image copies or compiles
-# (.dockerignore leaves it out of the context): the stage drops it from its go.work, since a go
-# command refuses a work file whose module it cannot read. tools stays in it, so the download
-# below fetches the modules legion-carry links with the daemon's and Envoy's. The three still
-# build with the versions the four-module workspace resolves: the test job's
-# .github/scripts/check-go-work-sum.sh fails when go work sync would change any module's go.mod,
-# so each go.mod holds that resolution.
+# go.work also uses packages/envoy/infra, which this stage does not copy or compile: the stage
+# drops it from its go.work, since a go command refuses a work file whose module it cannot read.
+# The plugin stage copies all four module pins; .dockerignore keeps infra's go.mod and go.sum.
+# tools stays in this stage's workspace, so the download below fetches the modules legion-carry
+# links with the daemon's and Envoy's. The three still build with the versions the four-module
+# workspace resolves: the test job's .github/scripts/check-go-work-sum.sh fails when go work sync
+# would change any module's go.mod, so each go.mod holds that resolution.
 RUN go work edit -dropuse=./packages/envoy/infra
 # The download writes an `@v/list` file for each module. That file names the versions this cache
 # holds, and no other. A file proxy answers a list request from it with no error, and a `|` in
@@ -1998,7 +2027,7 @@ LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 # initdb copies this sample into each cluster, including the browser harness's own cluster
 # (DISPATCH_E2E_PG_BIN). Copy only the installed extension files from the build stage. The sample
 # turns pg_textsearch's segment compression off for the reason
-# .github/pgvector-textsearch/pgvector-textsearch.Dockerfile gives: 1.5.1 cannot read a compressed
+# .github/scripts/postgres-service-settings.sh gives: 1.5.1 cannot read a compressed
 # posting block near a segment's end.
 COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/lib/postgresql/18/lib/pg_textsearch.so /usr/lib/postgresql/18/lib/
 COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/share/postgresql/18/extension/pg_textsearch.control /install/usr/share/postgresql/18/extension/pg_textsearch--*.sql /usr/share/postgresql/18/extension/

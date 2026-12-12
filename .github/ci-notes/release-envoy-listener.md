@@ -13,11 +13,15 @@ In the text moved here, "this workflow" and "this file" refer to
 Every file packages/envoy/docker/Dockerfile builds from: the Go module and the Dockerfile
 (packages/envoy/**), the web stage's frozen install (the root manifest, lockfile, patches and every
 root workspace's package.json), the Bun pin that stage holds its own Bun to, the sources it builds
-the SPA and the Go contracts from, the context's .dockerignore, and this workflow. A commit touching
+the SPA from, what its `bun run build:web` reads through `bun run contracts` before Vite runs (the
+register under contracts/, scripts/contracts.ts with its modules under scripts/contracts/, and
+packages/contracts; the emitter uses the root go.work and go.work.sum with the daemon, Envoy,
+Envoy infra and tools module/sum pins), the root bunfig preload configuration, the
+context's .dockerignore, and this workflow. A commit touching
 only one of them would otherwise publish no image, so no pin could name it.
 .github/scripts/check-image-trigger-paths.sh fails the build when this list misses a file the image
-build reads. The envoy-infra plugin's module (packages/envoy/infra) is no input of the image or of
-this release's binaries, and release-envoy-infra.yaml releases it.
+build reads. The envoy-infra plugin's sources are no input of the image or this release's
+binaries; only its module/sum files participate in workspace selection.
 
 ## Why only the newest waiting push builds, and why a dispatch is never replaced
 
@@ -73,8 +77,14 @@ release_publish releases only when it succeeded.
 The arguments of the one version computation, shared by release_build (which decides the version)
 and release_publish (which confirms it, --expect, inside the concurrency group): every notices
 script changes an artifact this release publishes, and the target lists decide the archives, so they
-take a patch release; packages/envoy/infra is excluded, since release-envoy-infra.yaml releases it
-and nothing this workflow publishes compiles it in.
+take a patch release; so do the register (contracts/) and scripts/contracts.ts with its modules
+under scripts/contracts/, which decide what the image's web stage generates before its SPA build,
+as packages/envoy/ and packages/contracts/ do.
+The root workspace, all four modules' pins and root bunfig also affect generation.
+The arguments exclude the infra module's source directories and root documentation separately,
+not the whole module: Git applies exclusions after positive paths, so a directory-wide exclusion
+would discard even an explicitly listed infra/go.mod or infra/go.sum.
+The independent infra release still owns its Pulumi sources.
 
 ## What the targets job reads and derives, and why it is a build job
 

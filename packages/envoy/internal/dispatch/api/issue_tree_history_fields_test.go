@@ -42,7 +42,7 @@ type historicalTreeMember struct {
 
 // historicalTreeShape is one object of the answer, by the Go type that writes it: its members by
 // their JSON names, or, for an object written as one of several forms, those forms' shapes (arms).
-// historicalTreeShapes, which `bun run gen:go` writes from packages/contracts'
+// historicalTreeShapes, which `bun run contracts` writes from packages/contracts'
 // HISTORICAL_TREE_SHAPES, holds one for each object.
 type historicalTreeShape struct {
 	members map[string]historicalTreeMember
@@ -447,7 +447,7 @@ func historicalEveryShape(t *testing.T) (displaymodel.HistoricalIssueTreeRead, [
 }
 
 // The answer of the issue tree at a stored version has one inventory of its members,
-// HISTORICAL_TREE_SHAPES in packages/contracts, which `bun run gen:go` writes into this package's
+// HISTORICAL_TREE_SHAPES in packages/contracts, which `bun run contracts` writes into this package's
 // tests (historicalTreeShapes), and the Go types that write the answer
 // (displaymodel.HistoricalIssueTreeRead) hold exactly its members: a field the inventory does not name, a
 // row that names no field, a row whose object or list is not the field's, a member that must always

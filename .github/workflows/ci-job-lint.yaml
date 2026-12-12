@@ -26,10 +26,13 @@ name: CI job lint
 # the quality report compare with that the checkout lacks, and setup-bazel, which puts bazel on
 # the PATH the Bazel commands take. Those two fetches are the job's only fetches
 # with a depth, which write the checkout's shallow file under a lock, so no second such fetch may
-# run beside either; after them none of those three fetches a commit. Before the four commands
-# that run go: setup-go and the go-notices restore, since each pooled command takes the PATH the
-# steps before it left, and no go command may write the module cache while the restore extracts
-# into it. After every pooled command is queued, and running while they do: the citation check,
+# run beside either; after them none of those three fetches a commit. Before the six late
+# commands are queued: setup-go, the go-notices restore, then `bun run contracts`. Each pooled
+# command takes the PATH the steps before it left, and no go command may write the module cache
+# while the restore extracts into it. Generation also writes the Go cache, so it runs after the
+# restore. The image-input check reads generated contracts, and the worker-tar test loads the
+# root freshness preload; the other four late commands run go. After every pooled command is
+# queued, and running while they do: the citation check,
 # the boundary step (golangci-lint over Dispatch's server), the quality
 # report's build and the worktree of HEAD the report reads.
 # The steps that ask Bazel about the tree are two pooled commands, each running its checks one
@@ -285,21 +288,6 @@ jobs:
       - name: Check the whole tree with Biome
         run: .github/scripts/harness-pool.sh start check-biome-tree .github/scripts/check-biome-tree.sh
 
-      # After the install, which is what lets each build resolve its packages: it builds every
-      # Bun build an image stage runs, with `bun build --metafile` or the build script's own report
-      # of what it read, and holds each file read to the COPY lines above that stage's build. Here
-      # because the image builds run only when a change reaches their inputs (the worker image's in
-      # a merge group alone) and after the merge, and this job runs on every change.
-      - name: Check each image stage copies every file its Bun builds read
-        run: .github/scripts/harness-pool.sh start check-image-build-inputs .github/scripts/check-image-build-inputs.sh
-
-      # The test runs the worker image's tar sources under packages/daemon/docker/tar:
-      # apply-patches.sh's header check and its application of Ubuntu's series, and tar-check.sh's
-      # ELF and jail checks. It runs here, on every change, and only here: the test job's bun test
-      # of scripts/e2e/lib leaves this file out.
-      - name: Test the worker image's tar patch applier and tar-check.sh
-        run: .github/scripts/harness-pool.sh start worker-tar-test .github/scripts/bun_test_run.py scripts-e2e-lib-worker-tar bun test scripts/e2e/lib/worker-tar.test.ts
-
       # The names census of the Dispatch web package, whose group is
       # packages/dispatch/web/scripts/census/groups/names.ts: no production file of its web/src
       # imports from a __tests__ directory, no file outside packages/dispatch imports its browser
@@ -456,6 +444,23 @@ jobs:
           key: go-notices-${{ runner.arch }}-${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-notices-{0}-{1}-', runner.arch, runner.os) }}
 
+      # After setup-go and the go-notices restore: check-image-build-inputs reads generated contracts,
+      # and the worker-tar test loads the root freshness preload.
+      - name: Write the generated contract files
+        run: bun run contracts
+
+      # Here because the image builds run only when a change reaches their inputs (the worker image's
+      # in a merge group alone) and after the merge, and this job runs on every change.
+      - name: Check each image stage copies every file its Bun builds read
+        run: .github/scripts/harness-pool.sh start check-image-build-inputs .github/scripts/check-image-build-inputs.sh
+
+      # The test runs the worker image's tar sources under packages/daemon/docker/tar:
+      # apply-patches.sh's header check and its application of Ubuntu's series, and tar-check.sh's
+      # ELF and jail checks. It runs here, on every change, and only here: the test job's bun test
+      # of scripts/e2e/lib leaves this file out.
+      - name: Test the worker image's tar patch applier and tar-check.sh
+        run: .github/scripts/harness-pool.sh start worker-tar-test .github/scripts/bun_test_run.py scripts-e2e-lib-worker-tar bun test scripts/e2e/lib/worker-tar.test.ts
+
       # Every Go archive a release ships carries THIRD_PARTY_NOTICES, written at build time with
       # the build's own GOOS, GOARCH and CGO_ENABLED (release.yaml's legion_build job and
       # release-envoy-listener.yaml, whose targets .github/go-release-targets.json lists for all of
@@ -552,7 +557,7 @@ jobs:
               else echo "::error::a BUILD.bazel is not the one Gazelle writes; run bazel run //:gazelle from the repository root and commit what it changes" >&2; fi
               failed=1
             }
-            timeout 10m .github/scripts/ci-bazel-jobs.test.sh every-job-has-a-class every-step-file-declared step-directories-declared ignored-directories-untracked every-test-target-in-a-unit tree-aggregates-complete lock-inputs pin-inputs go-name-lists || { s=$?; [ "$s" != 124 ] || echo "::error::.github/scripts/ci-bazel-jobs.test.sh ran past its 10 minutes"; failed=1; }
+            timeout 10m .github/scripts/ci-bazel-jobs.test.sh every-job-has-a-class every-step-file-declared step-directories-declared step-transitive-reads ignored-directories-untracked every-test-target-in-a-unit tree-aggregates-complete lock-inputs pin-inputs go-name-lists || { s=$?; [ "$s" != 124 ] || echo "::error::.github/scripts/ci-bazel-jobs.test.sh ran past its 10 minutes"; failed=1; }
             exit "$failed"
           }
           export -f pooled_bazel_go

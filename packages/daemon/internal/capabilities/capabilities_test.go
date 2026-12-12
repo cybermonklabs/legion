@@ -11,6 +11,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/contracttest"
+	"github.com/sjawhar/legion/daemon/internal/capabilities/fixturetext"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
@@ -254,62 +256,84 @@ func readFixture(t *testing.T, name string, into any) {
 	}
 }
 
-// redactionCase is one entry of packages/contracts/fixtures/capability-redaction.json's patterns:
-// a detail and what it reads cleaned, each prefixed with Pad letters `a` where it has one. The
-// plugin's cleanDetail is held to the same cases (packages/pi-legion/src/capability-report.test.ts).
-type redactionCase struct {
+// patternCase is the input of a case of capability-redaction-patterns.json: the credential shape or
+// cleanup rule the case is an example of, a detail, and Pad, the letters `a` the detail and the
+// case's want are pushed by, where it has one. The want is the detail cleaned, without the letters.
+type patternCase struct {
 	Pattern string `json:"pattern"`
-	Name    string `json:"name"`
-	Pad     int    `json:"pad"`
 	Detail  string `json:"detail"`
-	Want    string `json:"want"`
+	Pad     *int   `json:"pad"`
 }
 
-// Normalize cleans every detail as the shared fixture's cases say — one line, every credential
-// redacted, cut at MaxReportDetail — since a kept detail reaches the unauthenticated state route,
-// the log and the store whatever the session sent. Cleaning is idempotent: the session's plugin
-// cleans its report the same way before the daemon cleans it again, so each want stays as it is.
+// padding is the run of letters the case's detail and want are pushed by.
+func (c patternCase) padding() string {
+	if c.Pad == nil {
+		return ""
+	}
+	return strings.Repeat("a", *c.Pad)
+}
+
+// readCase decodes a case's input into into, and fails the case where the input is not of its
+// shape.
+func readCase(t *testing.T, input json.RawMessage, into any) {
+	t.Helper()
+	if err := fixturetext.Decode(input, into); err != nil {
+		t.Fatalf("decode the case's input %s: %v", input, err)
+	}
+}
+
+// Normalize cleans every detail as the cases of capability-redaction-patterns.json say — one line,
+// every credential redacted, cut at MaxReportDetail — since a kept detail reaches the
+// unauthenticated state route, the log and the store whatever the session sent. Each case's answer
+// is the detail Normalize keeps of its padded detail, less its padding. Cleaning is idempotent: a
+// daemon cleans a report it reads back from the store again, so what it kept stays as it is.
 func TestNormalizeCleansEachDetailAsTheSharedFixtureSays(t *testing.T) {
-	var fixture struct {
-		Patterns []redactionCase `json:"patterns"`
+	normalized := func(sent string) string {
+		kept, _ := Normalize([]claim.CapabilityRow{{Name: "github", OK: true, Detail: sent}})
+		return kept[slices.IndexFunc(kept, func(row Row) bool { return row.Name == GitHub })].Detail
 	}
-	readFixture(t, "capability-redaction.json", &fixture)
-	for _, testCase := range fixture.Patterns {
-		t.Run(testCase.Pattern+": "+testCase.Name, func(t *testing.T) {
-			padding := strings.Repeat("a", testCase.Pad)
-			want := padding + testCase.Want
-			for _, sent := range []string{padding + testCase.Detail, want} {
-				kept, _ := Normalize([]claim.CapabilityRow{{Name: "github", OK: true, Detail: sent}})
-				if got := kept[slices.IndexFunc(kept, func(row Row) bool { return row.Name == GitHub })].Detail; got != want {
-					t.Errorf("Normalize(%q) detail = %q\nwant %q", sent, got, want)
-				}
-			}
-		})
-	}
+	answer := fixturetext.Answers(t, "testdata/cases/capability-redaction-patterns.json")
+	contracttest.Cases(t, "packages/daemon/internal/capabilities/testdata/cases/capability-redaction-patterns.json", func(t *testing.T, input json.RawMessage) any {
+		var c patternCase
+		readCase(t, input, &c)
+		padding := c.padding()
+		kept := normalized(padding + c.Detail)
+		if again := normalized(kept); again != kept {
+			t.Errorf("Normalize(%q) detail = %q\nwant it as it came", kept, again)
+		}
+		cleaned, padded := strings.CutPrefix(kept, padding)
+		if !padded {
+			t.Errorf("Normalize(%q) detail = %q, which lost its padding", padding+c.Detail, kept)
+		}
+		return answer(t, cleaned)
+	})
 }
 
 // redactCredentials stops because its passes reach a fixed point, not because it ran out of them:
-// every detail and want of the shared fixture settles in fewer than maxRedactionPasses passes, the
-// userinfo an Authorization value opens among them, which takes a second pass to redact.
+// every detail of capability-redaction-patterns.json, and what it cleans to, its case's want,
+// settles in fewer than maxRedactionPasses passes, the userinfo an Authorization value opens among
+// them, which takes a second pass to redact.
 func TestRedactCredentialsReachesAFixedPointWithinItsBound(t *testing.T) {
-	var fixture struct {
-		Patterns []redactionCase `json:"patterns"`
-	}
-	readFixture(t, "capability-redaction.json", &fixture)
 	most := 0
-	for _, testCase := range fixture.Patterns {
-		for _, text := range []string{testCase.Detail, testCase.Want} {
+	answer := fixturetext.Answers(t, "testdata/cases/capability-redaction-patterns.json")
+	contracttest.Cases(t, "packages/daemon/internal/capabilities/testdata/cases/capability-redaction-patterns.json", func(t *testing.T, input json.RawMessage) any {
+		var c patternCase
+		readCase(t, input, &c)
+		padding := c.padding()
+		cleaned := strings.TrimPrefix(cleanDetail(padding+c.Detail), padding)
+		for _, text := range []string{c.Detail, cleaned} {
 			passes := 0
 			for next := redactOnce(text); next != text; next = redactOnce(text) {
 				text = next
 				passes++
 			}
 			if passes >= maxRedactionPasses {
-				t.Errorf("%s: %s: %q takes %d changing passes, the bound is %d", testCase.Pattern, testCase.Name, text, passes, maxRedactionPasses)
+				t.Errorf("%q takes %d changing passes, the bound is %d", text, passes, maxRedactionPasses)
 			}
 			most = max(most, passes)
 		}
-	}
+		return answer(t, cleaned)
+	})
 	if most < 2 {
 		t.Errorf("no case took a second changing pass (most %d), so nothing shows the passes repeat", most)
 	}
@@ -335,25 +359,26 @@ func cutBoundaryPads(cleaned int) []int {
 	return slices.Compact(pads)
 }
 
-// At the cut, cleaning keeps what came before it and is idempotent: every case of the shared
-// fixture, pushed by a run of letters so that the cut at MaxReportDetail lands at each boundary of
-// its cleaned text (cutBoundaryPads), still starts with those letters (as many as fit), is — for a
-// case with no pad of its own — a prefix of the letters and the case cleaned whole, and comes back
-// from a second cleaning as the first left it. A label the cut parts from its value is dropped,
-// not redacted only by the daemon's pass, and nothing before it goes with it.
+// At the cut, cleaning keeps what came before it and is idempotent: every case of
+// capability-redaction-patterns.json, pushed by a run of letters so that the cut at MaxReportDetail
+// lands at each boundary of its cleaned text (cutBoundaryPads), still starts with those letters (as
+// many as fit), is — for a case with no pad of its own — a prefix of the letters and the case
+// cleaned whole, and comes back from a second cleaning as the first left it. A label the cut parts
+// from its value is dropped, not redacted only by the daemon's pass, and nothing before it goes
+// with it. Each case's answer is its padded detail cleaned, less its padding.
 func TestCleanDetailKeepsWhatCameBeforeTheCutAndIsIdempotent(t *testing.T) {
-	var fixture struct {
-		Patterns []redactionCase `json:"patterns"`
-	}
-	readFixture(t, "capability-redaction.json", &fixture)
-	pushes := 0
-	for _, testCase := range fixture.Patterns {
-		whole := cleanDetail(testCase.Detail)
+	cases, pushes := 0, 0
+	answer := fixturetext.Answers(t, "testdata/cases/capability-redaction-patterns.json")
+	contracttest.Cases(t, "packages/daemon/internal/capabilities/testdata/cases/capability-redaction-patterns.json", func(t *testing.T, input json.RawMessage) any {
+		var c patternCase
+		readCase(t, input, &c)
+		cases++
+		whole := cleanDetail(c.Detail)
 		for _, letters := range cutBoundaryPads(len(whole)) {
 			pushes++
 			padding := strings.Repeat("a", letters)
-			once := cleanDetail(padding + " " + testCase.Detail)
-			label := fmt.Sprintf("%s: %s, pushed by %d letters", testCase.Pattern, testCase.Name, letters)
+			once := cleanDetail(padding + " " + c.Detail)
+			label := fmt.Sprintf("pushed by %d letters", letters)
 			if twice := cleanDetail(once); twice != once {
 				t.Errorf("%s: cleaned again\n %q\nwant\n %q", label, twice, once)
 			}
@@ -363,12 +388,53 @@ func TestCleanDetailKeepsWhatCameBeforeTheCutAndIsIdempotent(t *testing.T) {
 			// With no letters there is no space before the case either: cleaning drops that one
 			// separator, so what the push cleans to is the case cleaned whole.
 			pushed := strings.TrimPrefix(padding+" "+whole, " ")
-			if testCase.Pad == 0 && !strings.HasPrefix(pushed, once) {
+			if c.padding() == "" && !strings.HasPrefix(pushed, once) {
 				t.Errorf("%s: %q is not a prefix of the case cleaned whole, %q", label, once, whole)
 			}
 		}
-	}
-	t.Logf("%d cases, %d pushed cases in all", len(fixture.Patterns), pushes)
+		padding := c.padding()
+		return answer(t, strings.TrimPrefix(cleanDetail(padding+c.Detail), padding))
+	})
+	t.Logf("%d cases, %d pushed cases in all", cases, pushes)
+}
+
+// longInput is the input of a case of capability-redaction-long-inputs.json: a unit, and the
+// fewest UTF-8 bytes the text that repeats it holds.
+type longInput struct {
+	Unit         string `json:"unit"`
+	MinimumBytes int    `json:"minimum_bytes"`
+}
+
+// Each case of capability-redaction-long-inputs.json, its unit repeated to at least its minimum
+// bytes, cleans to its want, the answer the Go cleaner gave when the case was captured: valid
+// UTF-8 within MaxReportDetail, with no redaction marker, since no unit holds a credential, and a
+// second cleaning gives it back unchanged. A unit, repeated, would make a backtracking engine read
+// a run once per start in it; Go's regexp matches in time linear in its input, so no count of work
+// is asserted here, and TestRedactCredentialsReachesAFixedPointWithinItsBound holds the bound on
+// the passes.
+func TestCleanDetailKeepsLongNonCredentials(t *testing.T) {
+	contracttest.Cases(t, "packages/daemon/internal/capabilities/testdata/cases/capability-redaction-long-inputs.json", func(t *testing.T, input json.RawMessage) any {
+		var c longInput
+		readCase(t, input, &c)
+		if c.Unit == "" || c.MinimumBytes <= 0 {
+			t.Fatalf("the case's input %s names no unit or no length", input)
+		}
+		text := strings.Repeat(c.Unit, (c.MinimumBytes+len(c.Unit)-1)/len(c.Unit))
+		cleaned := cleanDetail(text)
+		if !utf8.ValidString(cleaned) {
+			t.Errorf("%d bytes cleaned to %q, which is no valid UTF-8", len(text), cleaned)
+		}
+		if len(cleaned) > MaxReportDetail {
+			t.Errorf("%d bytes cleaned to %d, past MaxReportDetail (%d)", len(text), len(cleaned), MaxReportDetail)
+		}
+		if strings.Contains(cleaned, "***") {
+			t.Errorf("%d bytes of no credential cleaned to %q, which redacts something", len(text), cleaned)
+		}
+		if again := cleanDetail(cleaned); again != cleaned {
+			t.Errorf("cleaned again\n %q\nwant\n %q", again, cleaned)
+		}
+		return cleaned
+	})
 }
 
 // truncate cuts where a character starts, looking back no further than one character, as
@@ -392,9 +458,10 @@ func TestTruncateCutsWhereACharacterStartsAndNoFurtherBack(t *testing.T) {
 	}
 }
 
-// What the session's plugin sends for the shared fixture's branches —
+// What the session's plugin sends —
 // packages/contracts/fixtures/capability-redaction-plugin-report.json, which the plugin's test
-// holds to what it sends — is already clean, so Normalize keeps every row of it as it came.
+// holds to what it sends, each row's already-redacted detail as its check found it — Normalize
+// keeps one row per live row, drops none, and leaves each detail unchanged.
 func TestNormalizeKeepsThePluginsReportAsItIs(t *testing.T) {
 	var sent struct {
 		Rows []claim.CapabilityRow `json:"rows"`

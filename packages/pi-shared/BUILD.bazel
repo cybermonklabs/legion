@@ -13,6 +13,7 @@ _SAME_TEST_SCRIPT = same_test_script(
 # that read the daemon's answers) and what skills-partition.test.ts reads (it stages the skills
 # with scripts/pi-plugin-prepack.sh and reads the daemon's prompts and release.yaml's skill lists).
 _LANE_DATA = glob(["**"]) + [
+    "//:contracts_generation_inputs",
     "//:reads_pi_shared",
     "//packages/claude-envoy:reads_pi_shared",
     "//packages/claude-envoy:reads_pi_shared_community",
@@ -40,6 +41,10 @@ bun_test(
     data = _LANE_DATA,
     git_index = True,
     script = "test:main",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # Job pi-shared (unit pi-shared/pi-shared): the test script's second command (`bun run test:jj`:
@@ -53,16 +58,24 @@ bun_test(
     before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,
     script = "test:jj",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
-# Job pi-shared (unit pi-shared/pi-shared): the typecheck (`bun run typecheck`: contracts'
-# gen-api.ts, then tsc).
+# Job pi-shared (unit pi-shared/pi-shared): the typecheck (`bun run typecheck`: the root contracts
+# command, then tsc).
 bun_script_test(
     name = "typecheck",
     data = glob(["**"]) + [
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
         "//packages/envoy-client:test_support",
         "//packages/test-fixtures:srcs",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 

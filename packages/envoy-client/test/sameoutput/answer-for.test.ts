@@ -1,0 +1,492 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { answer, isJson, routeOf } from "@legion/test-fixtures/contracts";
+import fc from "fast-check";
+import { callOf, type FakeDispatchOptions, fakeDispatchFetch } from "../fake-dispatch";
+import { answersOf, instance, type Schema } from "../route-answers";
+import { answerFor } from "./answer-for";
+
+/**
+ * R44, row N-7112-3 of `rows.json`: the v1 fake's old `answerFor` (`answer-for.ts`) beside its
+ * replacement, the fake's `answerFor` rewritten on `answer` of `@legion/test-fixtures/contracts`,
+ * reached through `fakeDispatchFetch`. An input is a call and the options the fake answers it
+ * under. The recorded inputs come first: each route table a test passed to `fakeDispatchFetch` or
+ * `startFakeDispatch` at the merge base (`recorded-routes.json`), with each call those tests made
+ * of it, a call to each pathname it names that none of them called, and a call to one it does not
+ * name. Then come the 1,000 calls fast-check makes from seed 6472: a method and a pathname of an
+ * /api/v1 operation, its parameters filled, which the route table names or does not; a query; a
+ * canned answer the operation's declared answer takes or refuses; and now and then a handler.
+ * Each answer is compared by its status, its `content-type` and its body bytes. A difference that
+ * `ALLOWED` does not allow fails the test, naming the input.
+ */
+
+const SEED = 6472;
+const GENERATED = 1_000;
+const BASE = "http://dispatch.test";
+/** The pathname each recorded table's extra call asks for, which no table names. */
+const UNNAMED = "/api/v1/issues/UNNAMED-1";
+const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
+
+interface Operations {
+  readonly [method: string]: {
+    readonly responses?: {
+      readonly [status: string]: { readonly content?: { readonly [mediaType: string]: unknown } };
+    };
+  };
+}
+
+/** The /api/v1 document both copies' answers are read against: the one the fake reads. */
+const DOCUMENT = JSON.parse(
+  readFileSync(
+    path.resolve(import.meta.dir, "../../../contracts/generated/dispatch-api-v1/openapi.json"),
+    "utf8"
+  )
+) as { readonly paths: { readonly [template: string]: Operations } };
+
+/** A handler's answer, held as data so that a named input prints it. */
+interface HandlerAnswer {
+  readonly status: number;
+  readonly contentType: string;
+  readonly body: string;
+}
+
+/** One input: a call, and the route table and handler the fake answers it under. */
+interface Input {
+  readonly name: string;
+  readonly method: string;
+  /** The call's pathname and query. */
+  readonly path: string;
+  readonly routes: Readonly<Record<string, unknown>>;
+  readonly handler?: HandlerAnswer;
+}
+
+function optionsOf(input: Input): FakeDispatchOptions {
+  const { handler } = input;
+  if (handler === undefined) return { routes: input.routes };
+  return {
+    handler: () =>
+      new Response(handler.body, {
+        headers: { "content-type": handler.contentType },
+        status: handler.status,
+      }),
+    routes: input.routes,
+  };
+}
+
+interface RecordedTable {
+  readonly tests: readonly string[];
+  readonly calls: readonly { readonly method: string; readonly path: string }[];
+  readonly routes: Readonly<Record<string, unknown>>;
+}
+
+const RECORDED_FILE = JSON.parse(
+  readFileSync(path.join(import.meta.dir, "recorded-routes.json"), "utf8")
+) as { readonly tables: readonly RecordedTable[] };
+const RECORDED = RECORDED_FILE.tables;
+
+/** The recorded inputs: each table's recorded calls; a call to each pathname it names that no
+ * recorded call asked for, with the first method the document declares there; and a call to
+ * `UNNAMED`. */
+function recordedInputs(): Input[] {
+  return RECORDED.flatMap((table, index) => {
+    const called = new Set(table.calls.map((call) => new URL(call.path, BASE).pathname));
+    const calls = [
+      ...table.calls,
+      ...Object.keys(table.routes)
+        .filter((pathname) => !called.has(pathname))
+        .map((pathname) => ({
+          method:
+            METHODS.find((method) => routeOf(DOCUMENT.paths, method, pathname) !== undefined) ??
+            "GET",
+          path: pathname,
+        })),
+      { method: "GET", path: UNNAMED },
+    ];
+    return calls.map((call) => ({
+      name: `recorded table ${index} (${table.tests.join(", ")}): ${call.method} ${call.path}`,
+      method: call.method,
+      path: call.path,
+      routes: table.routes,
+    }));
+  });
+}
+
+/** The status the row says a route of `method` on `template` answers with: 200 where its
+ * operation declares one, else the operation's lowest 2xx. */
+function declaredStatus(method: string, template: string): number {
+  const responses = DOCUMENT.paths[template]?.[method.toLowerCase()]?.responses ?? {};
+  const statuses = Object.keys(responses)
+    .filter((code) => /^2\d\d$/.test(code))
+    .map(Number)
+    .sort((a, b) => a - b);
+  return statuses.includes(200) ? 200 : (statuses[0] ?? 200);
+}
+
+/** The media types the operation of `method` on `template` declares at `status`. */
+function mediaTypes(method: string, template: string, status: number): string[] {
+  const response = DOCUMENT.paths[template]?.[method.toLowerCase()]?.responses?.[String(status)];
+  return Object.keys(response?.content ?? {});
+}
+
+/** What `instance` writes of `schema` to `extent`, or nothing where the schema holds a union
+ * below its top, which an instance does not write. */
+function written(schema: Schema, extent: "least" | "most"): unknown[] {
+  try {
+    return [instance(schema, extent)];
+  } catch {
+    return [];
+  }
+}
+
+/** An operation of the document, with the canned answers its declared status takes as the
+ * generator writes them: no body (`null`) where that status declares no content; the least and
+ * the most answer of each branch of a JSON answer, where `instance` writes it; and a text where
+ * it declares another media type. An operation none of those reach starts from `{}`. */
+interface Operation {
+  readonly method: string;
+  readonly template: string;
+  readonly answers: readonly unknown[];
+}
+
+function answersTaken(method: string, template: string): unknown[] {
+  const status = declaredStatus(method, template);
+  const types = mediaTypes(method, template, status);
+  if (types.length === 0) return [null];
+  const answers: unknown[] = [];
+  if (types.includes("application/json")) {
+    let branches: readonly { readonly status: number; readonly schema: Schema }[] = [];
+    try {
+      branches = answersOf(`${method} ${template}`);
+    } catch {
+      // Another 2xx of the operation declares no JSON body, which answersOf does not read.
+    }
+    for (const branch of branches) {
+      if (branch.status !== status) continue;
+      answers.push(...written(branch.schema, "least"), ...written(branch.schema, "most"));
+    }
+  }
+  if (types.some((type) => type !== "application/json")) answers.push("a canned answer's text");
+  return answers.length === 0 ? [{}] : answers;
+}
+
+const OPERATIONS: readonly Operation[] = Object.entries(DOCUMENT.paths).flatMap(
+  ([template, operations]) =>
+    METHODS.filter((method) => method.toLowerCase() in operations).map((method) => ({
+      method,
+      template,
+      answers: answersTaken(method, template),
+    }))
+);
+
+const PARAMETERS = Math.max(
+  ...Object.keys(DOCUMENT.paths).map((template) => template.split("{").length - 1)
+);
+
+/** How a generated canned answer is changed from one the operation takes. */
+const MUTATIONS = ["none", "another type", "a member dropped", "a member of another type"] as const;
+type Mutation = (typeof MUTATIONS)[number];
+
+/** A value of another JSON type than `value`'s. */
+function otherTyped(value: unknown): unknown {
+  if (typeof value === "string") return 7;
+  if (typeof value === "number") return "7";
+  if (typeof value === "boolean") return "true";
+  if (value === null) return 7;
+  return "a text";
+}
+
+/** `taken` changed by `mutation`, at its `pick`th member: of the answer, or of its first item
+ * where the answer is a list. `taken` itself is left as it is. */
+function mutated(taken: unknown, mutation: Mutation, pick: number): unknown {
+  const value = structuredClone(taken);
+  if (mutation === "none") return value;
+  if (mutation === "another type") {
+    if (value === null) return { unexpected: true };
+    return typeof value === "object" ? 7 : { text: value };
+  }
+  const target = Array.isArray(value) ? value[0] : value;
+  if (typeof target !== "object" || target === null || Array.isArray(target)) return value;
+  const record = target as Record<string, unknown>;
+  const keys = Object.keys(record);
+  const key = keys[pick % Math.max(keys.length, 1)];
+  if (key === undefined) return value;
+  if (mutation === "a member dropped") delete record[key];
+  else record[key] = otherTyped(record[key]);
+  return value;
+}
+
+/** A parameter's value: one segment, never a literal segment of the document, whose segments are
+ * lower-case words. */
+const PARAMETER = fc
+  .tuple(fc.constantFrom("LEG", "INFRA", "ACME", "x", "p"), fc.integer({ min: 1, max: 9_999 }))
+  .map(([prefix, number]) => `${prefix}-${number}`);
+
+const QUERY = fc.option(
+  fc
+    .array(
+      fc.tuple(
+        fc.constantFrom("limit", "since", "planned_or_rated", "q", "cursor"),
+        fc.stringMatching(/^[a-z0-9]{0,8}$/)
+      ),
+      { minLength: 1, maxLength: 3 }
+    )
+    .map((pairs) => `?${new URLSearchParams(pairs).toString()}`),
+  { nil: "" }
+);
+
+const HANDLER = fc.record({
+  status: fc.constantFrom(200, 201, 400, 401, 404, 409, 500, 502),
+  contentType: fc.constantFrom("application/json", "text/html", "text/plain;charset=utf-8"),
+  body: fc.constantFrom(
+    '{"code":"INTERNAL","error":"database is down"}',
+    "<html><body><h1>502 Bad Gateway</h1></body></html>",
+    "",
+    "not json"
+  ),
+});
+
+const CALL = fc.record({
+  operation: fc.constantFrom(...OPERATIONS),
+  parameters: fc.array(PARAMETER, { minLength: PARAMETERS, maxLength: PARAMETERS }),
+  named: fc.oneof(
+    { weight: 5, arbitrary: fc.constant(true) },
+    { weight: 1, arbitrary: fc.constant(false) }
+  ),
+  answer: fc.nat(),
+  mutation: fc.constantFrom<Mutation>(...MUTATIONS, "none"),
+  member: fc.nat(),
+  query: QUERY,
+  // One call in six has a handler, which the fake consults before its routes.
+  handler: fc.oneof(
+    { weight: 5, arbitrary: fc.constant(undefined) },
+    { weight: 1, arbitrary: HANDLER }
+  ),
+});
+
+/** The 1,000 inputs seed 6472 gives. */
+function generatedInputs(): Input[] {
+  return fc.sample(CALL, { seed: SEED, numRuns: GENERATED }).map((drawn, index) => {
+    const { operation } = drawn;
+    let filled = 0;
+    const pathname = operation.template.replace(
+      /\{[^}]+\}/g,
+      () => drawn.parameters[filled++] ?? "P-1"
+    );
+    const canned = mutated(
+      operation.answers[drawn.answer % operation.answers.length],
+      drawn.mutation,
+      drawn.member
+    );
+    return {
+      name: `generated ${index} (fast-check seed ${SEED}): ${operation.method} ${pathname}${drawn.query}`,
+      method: operation.method,
+      path: pathname + drawn.query,
+      routes: { [drawn.named ? pathname : `${pathname}-elsewhere`]: canned },
+      ...(drawn.handler === undefined ? {} : { handler: drawn.handler }),
+    };
+  });
+}
+
+/** What the row reads of an input before either copy answers it. A call the route table answers
+ * has its `route`: the status the row says its operation declares, whether that status declares
+ * content, the canned answer, and either the media type the shared `answer` holds the canned
+ * answer to there, none where the status declares no content, or, where the document does not
+ * declare the canned answer there, why not, as `answer` words it. A handler's call and a call to a
+ * pathname no route names have none. */
+interface Verdict {
+  readonly route?: {
+    readonly status: number;
+    readonly content: boolean;
+    readonly canned: unknown;
+    readonly mediaType?: string;
+    readonly refused?: string;
+  };
+}
+
+function verdictOf(input: Input): Verdict {
+  if (input.handler !== undefined) return {};
+  const pathname = new URL(input.path, BASE).pathname;
+  const canned = input.routes[pathname];
+  if (canned === undefined) return {};
+  const template = routeOf(DOCUMENT.paths, input.method, pathname);
+  const status = template === undefined ? 200 : declaredStatus(input.method, template);
+  const content = template !== undefined && mediaTypes(input.method, template, status).length > 0;
+  try {
+    const mediaType = answer(DOCUMENT, input.method, pathname, status, canned);
+    return {
+      route: { status, content, canned, ...(mediaType === undefined ? {} : { mediaType }) },
+    };
+  } catch (error) {
+    const refused = error instanceof Error ? error.message : String(error);
+    return { route: { status, content, canned, refused } };
+  }
+}
+
+/** An answer as the row compares it: its status, its `content-type` and its body bytes (base64);
+ * or the failure of the call. */
+type Outcome =
+  | { readonly status: number; readonly contentType: string | null; readonly bytes: string }
+  | { readonly failed: string };
+
+async function outcomeOf(answering: () => Promise<Response>): Promise<Outcome> {
+  try {
+    const response = await answering();
+    return {
+      status: response.status,
+      contentType: response.headers.get("content-type"),
+      bytes: Buffer.from(await response.arrayBuffer()).toString("base64"),
+    };
+  } catch (error) {
+    return { failed: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+const answered = (outcome: Outcome) => ("status" in outcome ? outcome : undefined);
+
+/** A difference the row allows: the findings and the requirement it names, the inputs it changes,
+ * and whether it allows the replacement's answer `now` where the old copy gave `old`. */
+interface AllowedDifference {
+  readonly names: readonly string[];
+  readonly inputs: string;
+  readonly allows: (verdict: Verdict, old: Outcome, now: Outcome) => boolean;
+}
+
+/** The findings and the requirement row N-7112-3 names for its differences. */
+const ROW_NAMES = ["F-contracts-233", "F-contracts-234", "R12"];
+const NAMES = ["F-contracts-233", "F-contracts-234", "R12 (dispatch://INFRA-7112/spec#b-r12)"];
+
+/** Every difference row N-7112-3 allows. Each names a finding or a requirement, or the test
+ * fails. */
+const ALLOWED: readonly AllowedDifference[] = [
+  {
+    names: NAMES,
+    inputs:
+      "a call to a route whose operation declares no 200, with a canned answer its declared status takes: the old copy answered it with 200, and the replacement with the declared status, 201 with the same body, or 204 with no body",
+    allows: ({ route }, old, now) => {
+      const before = answered(old);
+      const after = answered(now);
+      if (route === undefined || route.refused !== undefined || route.status === 200) return false;
+      if (before?.status !== 200 || after?.status !== route.status) return false;
+      return route.content
+        ? after.contentType === before.contentType && after.bytes === before.bytes
+        : after.contentType === null && after.bytes === "";
+    },
+  },
+  {
+    names: NAMES,
+    inputs:
+      "a call to a route whose canned answer the schema of its declared status refuses, or that is no operation the document declares: the old copy sent it with 200, and the replacement fails the call, naming the route and the member",
+    allows: ({ route }, old, now) =>
+      route?.refused !== undefined &&
+      answered(old)?.status === 200 &&
+      "failed" in now &&
+      now.failed.includes(route.refused),
+  },
+  {
+    names: NAMES,
+    inputs:
+      "a call to a route whose operation declares a media type that is not JSON, as text/event-stream for GET /api/v1/going/requests/{id}/stream, with a canned text that type takes: the old copy sent the text JSON-encoded with 200 and application/json, and the replacement sends the text's own bytes with the declared status and that media type",
+    allows: ({ route }, old, now) => {
+      const before = answered(old);
+      const after = answered(now);
+      if (route === undefined || route.refused !== undefined) return false;
+      const { canned, mediaType } = route;
+      if (mediaType === undefined || isJson(mediaType) || typeof canned !== "string") return false;
+      // An outcome holds its bytes as base64.
+      return (
+        before?.status === 200 &&
+        before.contentType === "application/json;charset=utf-8" &&
+        before.bytes === Buffer.from(JSON.stringify(canned)).toString("base64") &&
+        after?.status === route.status &&
+        after.contentType === mediaType &&
+        after.bytes === Buffer.from(canned).toString("base64")
+      );
+    },
+  },
+];
+
+/** `text` opens with a requirement (R12) or a finding (F-contracts-233). */
+const NAMES_A_REQUIREMENT = /^(R\d+|F-[a-z]+-\d+)\b/;
+
+/** What each input gave: none where both copies answered alike, else the index of the allowed
+ * difference that allows it, or -1 and why no difference does. */
+interface Compared {
+  readonly input: Input;
+  readonly verdict: Verdict;
+  readonly allowed?: number;
+  readonly failure?: string;
+}
+
+function shown(outcome: Outcome): string {
+  if ("failed" in outcome) return `a failure: ${outcome.failed}`;
+  const body = Buffer.from(outcome.bytes, "base64").toString("utf8");
+  return `${outcome.status} (${outcome.contentType ?? "no content-type"}) ${JSON.stringify(body.slice(0, 200))}`;
+}
+
+async function compared(input: Input): Promise<Compared> {
+  const verdict = verdictOf(input);
+  const url = `${BASE}${input.path}`;
+  const old = await outcomeOf(() =>
+    answerFor(optionsOf(input), callOf(url, { method: input.method }))
+  );
+  const now = await outcomeOf(() =>
+    fakeDispatchFetch(optionsOf(input)).fetchImpl(url, { method: input.method })
+  );
+  if (Bun.deepEquals(old, now)) return { input, verdict };
+  const allowed = ALLOWED.findIndex((difference) => difference.allows(verdict, old, now));
+  if (allowed !== -1) return { input, verdict, allowed };
+  return {
+    input,
+    verdict,
+    failure: `${input.name}: the old copy answered ${shown(old)}, and the replacement ${shown(now)}; no allowed difference allows that`,
+  };
+}
+
+describe("the old answerFor of row N-7112-3", () => {
+  test("each allowed difference names the finding or the requirement of its row, and the inputs it changes", () => {
+    for (const difference of ALLOWED) {
+      expect(difference.names.length, difference.inputs).toBeGreaterThan(0);
+      for (const name of difference.names) {
+        expect(name, difference.inputs).toMatch(NAMES_A_REQUIREMENT);
+        expect(ROW_NAMES, difference.inputs).toContain(name.split(" ")[0]);
+      }
+      expect(difference.inputs).not.toBe("");
+    }
+  });
+
+  test("the recorded tables name no pathname the extra call asks for", () => {
+    for (const table of RECORDED) expect(Object.keys(table.routes)).not.toContain(UNNAMED);
+  });
+
+  test("the replacement answers each recorded input as the old copy did, but where a difference is allowed", async () => {
+    const inputs = recordedInputs();
+    const results = await Promise.all(inputs.map(compared));
+    expect(
+      results.map(({ failure }) => failure).filter((failure) => failure !== undefined)
+    ).toEqual([]);
+    expect(results.length).toBeGreaterThan(RECORDED.length);
+  });
+
+  test("the replacement answers each of the 1,000 inputs of seed 6472 as the old copy did, but where a difference is allowed", async () => {
+    const inputs = generatedInputs();
+    expect(inputs.length).toBe(GENERATED);
+    const results = await Promise.all(inputs.map(compared));
+    expect(
+      results.map(({ failure }) => failure).filter((failure) => failure !== undefined)
+    ).toEqual([]);
+    // The seed reaches every kind of call the row names: a handler's, one to a pathname no route
+    // names, a route answered alike, and each allowed difference.
+    expect(results.some(({ input }) => input.handler !== undefined)).toBe(true);
+    expect(results.some(({ input, verdict }) => !input.handler && !verdict.route)).toBe(true);
+    expect(results.some(({ verdict, allowed }) => verdict.route && allowed === undefined)).toBe(
+      true
+    );
+    for (const [index, difference] of ALLOWED.entries()) {
+      expect(
+        results.some((result) => result.allowed === index),
+        difference.inputs
+      ).toBe(true);
+    }
+  });
+});

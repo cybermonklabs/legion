@@ -36,7 +36,7 @@ import {
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/generated/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,

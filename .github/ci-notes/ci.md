@@ -13,6 +13,45 @@ The router's inline `scope` body runs before checkout; [Scope before checkout](#
 In the text moved here, "this file" and "this workflow" refer to `.github/workflows/ci.yaml`,
 where every one of these comments first stood.
 
+## Contracts in the Bazel graph
+
+The contract rules are in `docs/contracts.md`.
+`//:contracts_generation_inputs` declares the root command, register, generators, preloads, pins, effective root Go workspace and source-only emitter closure.
+`//packages/contracts:generated` runs that command once as a Bazel action and publishes every registered output with its stamp as one tree artifact.
+The action uses `bazel/bun/runner.sh` with a declared source manifest, an isolated copy and the normal pinned Bun install.
+The action passes the target-configuration `//packages/envoy/cmd/dispatch:dispatch` binary to the write command, sharing its Bazel compile cache with the service build and Go tests.
+The binary's reuse and failure rules are in `docs/contracts.md`, "The commands".
+The action has `no-sandbox` and `requires-network`, since source discovery and generators still need host Go and module inputs, and fallback compilation uses the host build cache.
+The CI action environment forwards only the host PATH and the same named Go paths and proxy as the copied tests.
+Those environment values participate in the action key.
+CI installs the pinned host Go version; the action assumes that installation does not change in place during a run.
+The action does not hash undeclared host binaries.
+The write command separately checks the actual generator executables before reusing a stamp, so an unexpected replacement regenerates instead of serving stale outputs, but can lose the shared action's reuse.
+Copied Bun consumers that declare the generation or fixture inputs receive this tree through `bazel/bun/defs.bzl`.
+The runner places it in each copy before its package script or ordered `GENERATE_CONTRACTS` hook runs.
+That invocation checks the stamp and runs no generator when the inputs and outputs still match.
+The stamp keeps its original `written_at_ns` when copied; files whose metadata changed are hashed again.
+`//:contracts_generation_listing_inputs` shares the complete source populations of the watched Go directories, including child-package entries, so extra test and BUILD files in a consumer do not invalidate an otherwise identical listing.
+The stamp still refuses any changed listing; the compile closure remains an independent source-only declaration, not a compilation or a generated output.
+Installed dependencies and `bun install` generate nothing.
+
+The package unit `contracts/contracts` remains separate from the full root-check unit `contracts/check`.
+The latter runs `//scripts:bun_test_contracts_command` in the real checkout, with its complete Git index, tracked and unignored source population, landing-base ref and immutable comparison objects.
+It receives no generated-tree dependency and no runner overlay.
+Its ordered preparation runs `bun run contracts:check` before writing anything, then `bun run contracts`.
+Its final command runs every root command test with `--parallel=4` and JUnit reporting.
+The job and this target retain their 15-minute bound.
+The independent fixture Go decoder runs through `//.github/ci/jobs:contracts_gotypes`, in a separate later workflow-unit invocation with `GOWORK=off`, `-count=1` and gotestsum events.
+Target-list order supplies no execution ordering.
+
+## Why a job that writes the contract files restores go-envoy-test
+
+The registered OpenAPI emitter compiles the Dispatch server and the Go packages it imports.
+A workflow that restores `go-envoy-test` reuses objects built by the native Envoy test-cache fill, rather than the listener-only cache.
+A workflow that already restores another Go family keeps that family and restores it before generation.
+Copied Bun targets inherit the host Go cache paths through `setup-bazel`'s `export-go-env`, because their runner gives each copy a HOME of its own.
+
+
 ## How the changes job selects jobs and targets with Bazel
 
 No path filter or generated filter table is consulted for selection.
@@ -56,8 +95,9 @@ The `changes` job runs `bazel run --config=ci //tools/bazelci/cmd/bazel-shards -
 
 Each modelled sub-job downloads `configured-plan` and runs `.github/actions/bazel-test`, which
 invokes `bazel-shards list` and `bazel-shards run` using the same plan digest (`--selection`) and
-the existing `bazel-cache verdict` reader, writing `targets.txt`, `invocation.json`, `bep.json`,
-`verdict.json` and `testlogs/` into `bazel-bep-<job>-<unit>-<leg>`. A missing, malformed,
+the existing `bazel-cache verdict` reader. It writes into `bazel-bep-<job>-<unit>-<leg>` the target
+list `targets.txt`, the invocation identity `invocation.json`, the build events file `bep.json`, the
+verdict file `verdict.json` and the test log directory `testlogs/`. A missing, malformed,
 wrong-head, wrong-run or missing-group manifest fails, as does an invalid or future plan-producer attempt.
 A failed-only rerun may consume a retained plan from an earlier attempt of the same run; the action never reconstructs
 targets from workflow declarations or treats a missing plan as an empty pass.
@@ -245,9 +285,10 @@ of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-st
 envoy-refill, which build the same listener and natsd, listener-server-change and
 envoy-go-build, which builds the listener and the paired architecture-check and spec-check commands;
 envoy-go-build's readme-guard job builds the Dispatch server twice), go-envoy-test (envoy-go,
-whose Bazel tests start host go builds, the multiprocess
-and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
-that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
+whose Bazel tests start host go builds, plugin-pack, whose pi-envoy prepack runs
+`bun run contracts` on the host go and compiles the Dispatch server in this checkout, the
+multiprocess and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on
+out of that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
 whose ceiling step and twobuild test step build out of it too, the dispatch-memory job of
 ci-job-dispatch-memory.yaml (not its dispatch-memory-cistore, which restores no Go family), and
 dispatch-multiprocess; .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
@@ -1010,7 +1051,8 @@ It is a slow suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pu
 merge queue runs it on the tree the change lands as. Its steps are in
 .github/workflows/ci-job-plugin-pack.yaml, which it shares with plugin-pack. ci.yaml may call no
 more reusable workflows, and that file is the nearest one. Both jobs run named tests of
-internal/daemon on the real Oh My Pi, off the go-daemon cache family
+internal/daemon on the real Oh My Pi; step-models-chain restores the go-daemon cache family,
+while plugin-pack restores go-envoy-test for its pi-envoy prepack's native Go contract generation
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 
 Its step joins `-tags e2e` with `-run`, so it runs the tests that
@@ -1206,50 +1248,41 @@ A local run with no node_modules does not fail on that: Bun installs typescript 
 
 ## envoy-go's build and checks: held on pull requests
 
-envoy-go's build and checks (envoy-go-build: the format and generated-code checks, the vets,
+envoy-go's build and checks (envoy-go-build: the format and pmdoc generation checks, the vets,
 the migration check and the build and pack of the envoy commands), with each source producer's
 admission recorded in the configured catalog and measured placement policy.
-The admitted format, generated-code, OpenAPI, pmdoc and migration steps run under
+The admitted format, pmdoc and migration steps run under
 `envoy-go-build / envoy-go-build-share` when Bazel reaches their configured targets.
+The contracts' generated-code check and the two OpenAPI documents run in `contracts / check`, which writes every generated contract output through the register.
 The retired `envoy-go-build / envoy-go-build` name supplies no current proof.
 A `ci_check` that needs those steps waits for the matching stable aggregate in the completion pull request; it must not migrate to this change-dependent physical share.
 
 ## The stable proof names and what each one covers
 
 A job named for a runner share (`<job>-share`) reads a result for whichever tests its change selected, so no check may name one as proof of a fixed set of tests.
-Two native jobs give the OpenAPI comparison and the complete component-input tests a name that does not move.
-Each job's display name is `unit <workflow>/<unit>`.
+One native job gives the complete component-input tests a name that does not move.
+Its display name is `unit <workflow>/<unit>`.
 The canonical check name is `<ci.yaml caller> / unit <workflow>/<unit>`, without a `[n]` leg count.
 Here `<workflow>/<unit>` names the proof subject, not necessarily a single configuration in `.github/ci/configurations.json`.
+The two OpenAPI documents are build outputs that `contracts / check` writes through the register, so no stable OpenAPI proof job exists.
 
 `.github/ci/stable-proofs.json` declares each named test proof with its check `name`, its configured `unit` (a `<caller>/<unit>` source of `.github/ci/configurations.json`), and explicit Bazel `targets`, each mapped to the testcases it must report passed.
 The optional `refuse_name_filters` and `refuse_test_env` fields declare its command-line policy.
 `plan --proof <id>` and `evaluate --proof <id>` take the proof's check name and unit from that declaration.
 
-OpenAPI has no Bazel unit.
 The component subject consumes the declared unit `envoy-infra-build/envoy-infra-build`.
-`.github/scripts/ci_unit_results.py` decides each result as a step of that job.
-The component job runs it through `.github/actions/ci-unit-result`, and the OpenAPI job runs its `openapi` subcommand after it downloads the receipt artifact.
-Neither posts a check run: the job's own check is the result, in the suite of its own run.
+`.github/scripts/ci_unit_results.py` decides its result as a step of that job, which runs it through `.github/actions/ci-unit-result`.
+The job posts no check run: its own check is the result, in the suite of its own run.
 
 | Check | It passes only when | Source command or targets |
 | --- | --- | --- |
-| `envoy-go-build / unit envoy-go-build/openapi` | completed, exit-zero receipts from this run and attempt establish `dispatch openapi --check` execution over both API versions | the step "Check the OpenAPI document is generated from the route table" of `ci-job-envoy-go-build.yaml`, which runs the `//packages/envoy/cmd/dispatch:dispatch` binary through `ci_unit_results.py record-openapi` |
 | `envoy-infra-build / unit envoy-infra-build/component-inputs` | every planned leg of the unit `envoy-infra-build/envoy-infra-build` passed, and `//packages/envoy/infra/gcp:gcp_test` and `//packages/envoy/infra/provider:provider_test` each reported every case required of it in `.github/ci/stable-proofs.json` as passed | the unit `.github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/envoy-infra-build` |
 
 The component proof reads assertion-bearing tests, not a substitute selector.
 Both targets must already be in the configured plan.
 It requires exact subtests, so a parent-only result cannot stand in for the two credential forms or the other-secret mounts.
 
-OpenAPI's `needs: envoy-go-build` waits until the producer can upload its receipt.
-The producer's overall result is not native evidence.
-A later, unrelated check can fail without invalidating a completed OpenAPI command.
-Re-running only the OpenAPI consumer cannot use a receipt from an earlier attempt.
-The producer must execute again in the consumer's attempt.
-So when `unit envoy-go-build/openapi` fails while `envoy-go-build-share` passed, as when its download of `ci-unit-openapi` failed, "Re-run failed jobs" and `gh run rerun --failed` re-run only the consumer, which then refuses the earlier attempt's receipt.
-To recover, re-run `envoy-go-build-share` together with the consumer, or the whole run.
-`ci-ok` reads `needs.envoy-go-build.result`, the called workflow's combined result, so it stays red until then.
-Both stable jobs skip cancelled workflows, but still evaluate evidence after a failed dependency.
+The stable job skips cancelled workflows, but still evaluates evidence after a failed dependency.
 
 A result has one of four states.
 `proven`: the job succeeds.
@@ -1259,8 +1292,7 @@ Evidence that is missing, unsuccessful or truncated is refused.
 The result of the unit's producing job must be `success` whenever a leg is planned.
 It is one value for the job's whole matrix, so a leg that failed, was cancelled or was skipped refuses the unit.
 A planner that failed cannot prove a unit either: a plan whose `planner_failed` is not `false` is refused.
-An OpenAPI receipt from another run or attempt is refused; configured-plan evidence follows the separate plan-producer and invocation-execution identities below.
-So are unfinished commands and receipts whose commands do not together check both API versions.
+Configured-plan evidence follows the separate plan-producer and invocation-execution identities below.
 
 `absent`: the unit was not selected, or the selection omitted a required target of the proof.
 The component job is skipped when its plan is absent.
@@ -1272,7 +1304,7 @@ A failed planner, unreadable plan or repeated leg returns `refused` and fails th
 The planned legs come from the immutable `configured-plan` artifact (`configured-plan.json` and its
 digest-bound label files), never from whichever legs finished.
 Each leg's evidence is the `bazel-bep-<job>-<unit>-<leg>` artifact that `.github/actions/bazel-test`
-uploads: its `targets.txt`, `invocation.json`, `bep.json`, `verdict.json` and each target's native report.
+uploads: its target list `targets.txt`, its invocation identity `invocation.json`, its build events file `bep.json`, its verdict file `verdict.json` and each target's native report.
 The evaluator reads each from a directory of that artifact's name, refuses a planned leg that has
 none, so one artifact never proves two planned legs, and refuses mismatched head, run, plan digest, plan-producer attempt, workflow, entry or configuration.
 Each invocation's execution attempt must be at least the plan-producer attempt and at most the evaluator's current attempt.
@@ -1305,7 +1337,7 @@ It proves test units only: each nonempty leg must contain a successful Bazel `te
 The action's `state` output reports the plan state in plan mode and the evaluation state in evaluate mode.
 Evaluate mode succeeds only for `proven`.
 
-What a result does not prove: a neighbouring unit, `ci-ok`, a physical share and a skipped check each prove neither name.
+What a result does not prove: a neighbouring unit, `ci-ok`, a physical share and a skipped check each prove nothing for the stable name.
 A new test of the component's packages is outside the proof until its name is added to the appropriate target of `.github/ci/stable-proofs.json#component-inputs`.
 A listed test or subtest that is renamed or removed fails the proof, and so `ci-ok`, in each run that selects both targets, until its entry there is changed.
 A change to the test files of only one of the two packages selects only that package's target, so the change's own run skips the proof and can pass, and the failure comes in the next run that selects both: a later pull request's or merge group's, or the daily scheduled run, which selects every job whole.
@@ -1705,7 +1737,7 @@ Biome and no install moves it. These facts set the pin, and a move of it reads e
 - 2.5.2 to 2.5.4 can deadlock when a type-aware rule is on (#10931, fixed in 2.5.5), and
   `noFloatingPromises` is one.
 - From 2.5.14 Biome stops type inference at 200,000 types and says so in an internal warning.
-  packages/contracts/src/dispatch-api.generated.ts, which `bun install`'s postinstall writes, is
+  packages/contracts/generated/dispatch-api-v1/types.ts, which `bun run contracts` writes, is
   past it. The file is in .gitignore, but Biome still reads it as a module the checked files
   import, so biome.json leaves it out with `!!`; the whole tree's diagnostics are the same with
   and without it, less that warning.
@@ -2163,14 +2195,11 @@ gate.
 They are separate from the browser suite so each producer has its own configured population and
 measured placement. The policy holds `dispatch-ui` on pull requests while leaving its fast
 `dispatch-ui-harness` sibling eligible when Bazel reaches it.
-No Postgres service and no Go, but contracts is built
-before the suites: one case of the dashboard's harness lane spawns Playwright, whose own
-resolution reads contracts' built dist/ (the comment on the step "Build contracts for the
-suites that spawn Playwright" of .github/workflows/ci-job-dispatch-ui.yaml says what failed
-without it). tsc and
-bun read @legion/contracts through the workspace's "bun" export condition and the dashboard's
-Vite build reads its sources through the "browser" one, so that spawn is the whole of what the
-build is for.
+No Postgres service; Go is installed because the contracts command compiles the Dispatch emitters.
+The public package scripts generate contracts before checks that read them.
+The dashboard's harness lane also builds contracts' dist/ through its `build:contracts` package script before a case spawns Playwright.
+Playwright's Node resolution reads those built exports.
+tsc and Bun read @legion/contracts through the workspace's "bun" export condition, and Vite reads its sources through the "browser" condition.
 The checks run in two jobs of that file, at once, each on a runner of its own
 (.github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs says why and what each
 holds).
@@ -2304,7 +2333,7 @@ Budget. Both lanes share the shard job's 56-minute ceiling: the full lane's brow
 the pull-request lane's carries 14 in its own step, since the lane's own rows took 155 s at most
 over the 18 legs named above, with 3 more for the reference rows' step, the 92 s step's hang guard
 (.github/ci-notes/dispatch-browser.md#bazel-budgets has the sum).
-The full lane's documented sum is 56 minutes 9 seconds, 9 seconds above that ceiling; the pull-request lane's sum is 39 minutes 26 seconds.
+Both lanes keep that ceiling as a hard 56-minute deadline; .github/ci-notes/dispatch-browser.md#bazel-budgets gives their current known subtotals, which still lack a measurement of the contracts-placement step.
 `merge-references` carries `timeout-minutes: 5`.
 
 Permissions. dispatch-browser-pr's own block holds them: `contents: read` is every job's checkout,
@@ -2578,9 +2607,9 @@ holds it, written where each kind of build reads it:
   go.work), and the worker image's go and go-notices stages (packages/daemon/docker/worker.Dockerfile
   copies go.work). go_deps applies a go.work's replace after its version selection, so Bazel's
   targets build the held version too.
-- packages/envoy/go.mod, for the builds with no workspace: the server image
-  (packages/envoy/docker/Dockerfile copies packages/envoy and no go.work) and the GOWORK=off builds
-  of .github/scripts/build-envoy-command.sh.
+- packages/envoy/go.mod, for builds with no workspace: the server image's Go binary stage
+  (which copies packages/envoy and no go.work, unlike its web generation stage) and the
+  GOWORK=off builds of .github/scripts/build-envoy-command.sh.
 - packages/envoy/infra/go.mod, for the heldport wrapper image's build in module mode.
 - packages/daemon/go.mod, for a build of the daemon with no workspace, though no shipped one runs so.
 
@@ -3471,7 +3500,7 @@ header). The head and text of each same-repository pull request to main are chec
 checkout's own path, which runs the other two from its own directory, and check-pr-text.sh runs
 check-private-names.sh from its own directory.
 
-## The merge queue's cancel act. Main's queue builds each group on top
+## The merge queue's cancel act
 
 The merge queue's cancel act. Main's queue builds each group on top of the group below it,
 so when a group fails, every group built on it can no longer merge: the queue takes that
@@ -3896,8 +3925,8 @@ envoy-go-build restores go-envoy before its paired architecture-note and spec-fi
 The helper (.github/scripts/build-envoy-command.sh) uses the restored module and build stores,
 then passes the binaries to the actions; no second restore of those stores follows.
 No job restores `~/.bun/install/cache` or `node_modules`.
-The root `postinstall` runs `packages/contracts/scripts/gen-api.ts`, which assembles the two OpenAPI JSON documents under `packages/contracts/schemas/` and writes the two Dispatch API type modules under `packages/contracts/src/`, starting no Go command.
-Those outputs are not restored cache paths, so this `bun install` writes no restored path.
+Installation generates no contract files.
+The public build, typecheck and test scripts run `bun run contracts` before reading its outputs, after the job restores its Go caches.
 
 No check of the workflow text holds this rule. The go command lint's restore met was inside a test
 file a `bun test` step loads, which no reading of the step's `run:` sees. A rule that refuses a

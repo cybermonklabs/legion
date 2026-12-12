@@ -1,20 +1,18 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
 # Job sessions-script (unit sessions-script/sessions-script): the session message-wait script's
-# test (`bun test scripts/sessions` from the root). The suite creates a session-store database on
+# test (`bun test` from scripts/sessions). The suite creates a session-store database on
 # the server LEGION_TEST_PG_DSN names
 # (the job's postgres service; --config=ci passes it) and refuses without one, and spawns
 # message-wait.ts. Both import node: builtins and bun alone, so the job installs nothing and this
-# target runs with no install: a change to bun.lock or a manifest does not reach it.
+# target runs with no install. Its own cwd reads no root contract preload and no generated output.
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
-    bun_args = ["scripts/sessions"],
     data = glob(
         ["**"],
         exclude = ["**/*.test.ts"],
     ),
-    directory = "",
     install = False,
     script = None,
     tags = ["requires-network"],

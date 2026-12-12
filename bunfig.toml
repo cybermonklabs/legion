@@ -1,0 +1,6 @@
+[test]
+# A `bun test` started from the repository root fails at once when packages/contracts/generated is
+# missing or stale, naming `bun run contracts` (docs/contracts.md). Bun reads bunfig.toml from the
+# working directory only, so each package whose tests read a generated output names the same
+# preload in its own bunfig.toml.
+preload = ["./packages/contracts/scripts/stamp-preload.ts"]

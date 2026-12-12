@@ -7,16 +7,16 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/contracttest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
+	"github.com/sjawhar/legion/daemon/internal/capabilities/fixturetext"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -316,30 +316,37 @@ func TestReportsOfClaimsKeepsThisProjectsAlone(t *testing.T) {
 	}
 }
 
-// redactionBranch is one entry of packages/contracts/fixtures/capability-redaction.json's
-// branches: upstream text one of a session's checks quotes on a row, the credential in it, and that
+// redactionBranch is the input of a case of
+// packages/daemon/internal/capabilities/testdata/cases/capability-redaction-branches.json: upstream
+// text one of a session's checks quotes on a row, and the credential in it. The case's want is that
 // text redacted.
 type redactionBranch struct {
 	Row        string `json:"row"`
 	Upstream   string `json:"upstream"`
 	Credential string `json:"credential"`
-	Redacted   string `json:"redacted"`
 }
 
-// redactionBranches is the shared fixture's branches.
+// redacted is the branch's upstream text as the daemon cleans it (capabilities.NewRow).
+func (b redactionBranch) redacted() string {
+	return capabilities.NewRow(capabilities.Name(b.Row), false, b.Upstream).Detail
+}
+
+// redactionBranches is each branch of the case table, read through contracttest.Cases: a case's
+// answer is its upstream text as the daemon cleans it, which the case's want holds, so
+// wantStateRedacted, which holds the state to that cleaning, holds it to each case's want.
 func redactionBranches(t *testing.T) []redactionBranch {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "capability-redaction.json"))
-	if err != nil {
-		t.Fatalf("read the redaction fixture: %v", err)
-	}
-	var fixture struct {
-		Branches []redactionBranch `json:"branches"`
-	}
-	if err := json.Unmarshal(raw, &fixture); err != nil {
-		t.Fatalf("decode the redaction fixture: %v", err)
-	}
-	return fixture.Branches
+	var branches []redactionBranch
+	answer := fixturetext.Answers(t, "../capabilities/testdata/cases/capability-redaction-branches.json")
+	contracttest.Cases(t, "packages/daemon/internal/capabilities/testdata/cases/capability-redaction-branches.json", func(t *testing.T, input json.RawMessage) any {
+		var branch redactionBranch
+		if err := fixturetext.Decode(input, &branch); err != nil {
+			t.Fatalf("decode the case's input %s: %v", input, err)
+		}
+		branches = append(branches, branch)
+		return answer(t, branch.redacted())
+	})
+	return branches
 }
 
 // wantStateRedacted reads GET /legion/v1/state and requires that no branch's credential is anywhere
@@ -365,20 +372,20 @@ func wantStateRedacted(t *testing.T, d *daemon, issue string, branches []redacti
 		t.Fatalf("the state shows the architect as %+v, want its capability report", view)
 	}
 	for _, branch := range branches {
-		if want := (api.CapabilityGap{Name: branch.Row, Detail: branch.Redacted}); !slices.Contains(view.Capabilities.Open, want) {
+		if want := (api.CapabilityGap{Name: branch.Row, Detail: branch.redacted()}); !slices.Contains(view.Capabilities.Open, want) {
 			t.Errorf("the claim's view is open on %+v, want %+v", view.Capabilities.Open, want)
 		}
 		i := slices.IndexFunc(state.Capabilities, func(row api.CapabilityState) bool { return row.Name == branch.Row })
-		if i < 0 || state.Capabilities[i].Status != capabilities.StatusOpen || !strings.HasSuffix(state.Capabilities[i].Detail, ": "+branch.Redacted) {
-			t.Errorf("the deployment's rows are %+v, want %s open on %q", state.Capabilities, branch.Row, branch.Redacted)
+		if i < 0 || state.Capabilities[i].Status != capabilities.StatusOpen || !strings.HasSuffix(state.Capabilities[i].Detail, ": "+branch.redacted()) {
+			t.Errorf("the deployment's rows are %+v, want %s open on %q", state.Capabilities, branch.Row, branch.redacted())
 		}
 	}
 }
 
 // GET /legion/v1/state answers anyone who reaches the daemon's port, a worker pod included, so a
 // session's report reaches it redacted whatever the session sent: here a ready carries each
-// upstream text a check quotes as it came, credential and all, as a plugin from before its own
-// redaction, or a pod the daemon cannot trust, would send it.
+// upstream text a check quotes as it came, credential and all, as the Legion plugin, which cleans
+// nothing itself, or a pod the daemon cannot trust sends it.
 func TestStateShowsWhatASessionReportedRedacted(t *testing.T) {
 	t.Parallel()
 	branches := redactionBranches(t)

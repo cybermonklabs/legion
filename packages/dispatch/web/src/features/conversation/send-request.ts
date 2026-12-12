@@ -1,4 +1,4 @@
-import type { CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import type { CommentBodyV2 } from "@legion/contracts/generated/dispatch-api-v2";
 
 import {
   type AgentMessageSource,

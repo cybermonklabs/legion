@@ -2,7 +2,7 @@ load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "step_test")
 
-# Job docs (unit docs/docs): the site's typecheck (`bun run typecheck`: contracts' gen-api.ts,
+# Job docs (unit docs/docs): the site's typecheck (`bun run typecheck`: the root contract command,
 # then tsc over tsconfig.tools.json's scripts, generators and media scripts). The site's build and
 # its screenshots are the docs job's own target, :build below.
 bun_script_test(
@@ -15,10 +15,14 @@ bun_script_test(
             "media/.work/**",
         ],
     ) + [
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
         "//packages/contracts:srcs",
         "//packages/dispatch:e2e_files",
         "//packages/envoy-client:srcs",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
@@ -56,7 +60,7 @@ step_test(
         "//:deploy_kubernetes",
         "//.github/scripts:repo-paths.sh",
         "//:go_work",
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
         "//packages/dispatch:build_inputs",
         "//packages/envoy-client:srcs",
         "//packages/envoy/scripts:lib/pg-url.sh",

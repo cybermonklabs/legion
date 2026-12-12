@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "GENERATE_CONTRACTS", "bun_script_test", "bun_test")
 
 # Job test (unit test/test): the live proofs' libraries, the root manifest's test:e2e-lib script
 # (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without
@@ -11,9 +11,7 @@ load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 # start-settings.test.ts need the host go and the module proxy, which also keeps the target outside
 # the sandbox. They also read the shell libraries the e2e scripts source from other packages
 # (exec-env.sh, clients.sh).
-# dispatch-keyed-comment.test.ts imports envoy-client's route-answers.ts, which reads
-# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so the copy assembles it first (GEN_API).
+# The public script generates the document its route-answer helper reads.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -21,7 +19,6 @@ bun_test(
         ["**/*.test.ts"],
         exclude = ["worker-tar.test.ts"],
     ),
-    before = GEN_API,
     bun_args = ["--path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts"],
     data = glob(
         ["**"],
@@ -29,7 +26,7 @@ bun_test(
     ) + [
         "//:reads_scripts_e2e_lib",
         "//docs/site:reads_scripts_e2e_lib",
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
         "//packages/contracts:srcs",
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/daemon/internal/daemon:reads_scripts_e2e_lib",
@@ -60,9 +57,11 @@ bun_test(
 bun_test(
     name = "bun_test_worker_tar",
     srcs = ["worker-tar.test.ts"],
+    before = GENERATE_CONTRACTS,
     bun_args = ["scripts/e2e/lib/worker-tar.test.ts"],
     data = glob(["testdata/worker-tar/**"]) + [
         "script-functions.ts",
+        "//:contracts_generation_inputs",
         "//packages/daemon:reads_scripts_e2e_lib",
         "//packages/test-fixtures:srcs",
     ],
@@ -75,7 +74,7 @@ bun_test(
 # includes the drivers of scripts/e2e.
 bun_script_test(
     name = "typecheck",
-    before = GEN_API,
+    before = GENERATE_CONTRACTS,
     command = [
         "bun",
         "x",
@@ -89,8 +88,8 @@ bun_script_test(
     # stop drivers import claude-envoy's mod protocol and Claude rows, and
     # scripts/e2e/typed-block-parity.ts imports the proof editor's strict reader.
     data = glob(["**"]) + [
+        "//:contracts_generation_inputs",
         "//packages/claude-envoy:reads_scripts_e2e_lib",
-        "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
         "//packages/daemon:docker/omp-plugins/codegraph-text-forbidden.ts",
         "//packages/dispatch:e2e_files",
@@ -101,6 +100,10 @@ bun_script_test(
         "//scripts:e2e_files",
     ],
     directory = "",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # The scripts the harness lane of //packages/dispatch runs (its replace-blocks acceptance script

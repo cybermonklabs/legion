@@ -6,7 +6,7 @@ The Dispatch server serves the app's build, `web/dist` (`packages/envoy/ARCHITEC
 
 ## Dependencies
 
-- API types come from `@legion/contracts`; `web/src/api/hand-written-shapes.md` lists the hand-written ones.
+- API types come from `@legion/contracts` (`docs/contracts.md` at the repository root); `web/src/api/hand-written-shapes.md` lists the hand-written ones.
 
 - The document editor is `@legion/proof-editor`.
   Never write a class into editor DOM (ProseMirror reads it as an edit); use `ProofEditorHandle` decorations.

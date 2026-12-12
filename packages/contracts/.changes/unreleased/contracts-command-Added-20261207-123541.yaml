@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  oapi-codegen v2.9.0 is a pinned Go tool of `tools/go.mod`. A Go reader whose module cannot import
+  the owner's package reads the Go types a register step writes with it from the owner's OpenAPI
+  document (`generate: models`, `output-options: skip-prune: true`), one committed file per source
+  with Go's generated header; a Go reader whose module requires the owner's module imports its
+  package. `scripts/contracts/pins.test.ts` holds each Go tool's version to its row of
+  `docs/contracts.md`.
+time: 2026-12-07T12:35:41Z
+custom:
+  Issue: contracts-command

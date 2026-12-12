@@ -7,7 +7,7 @@
 // `dispatch-tools-constants.ts` beside the tool schemas.
 export * from "./dispatch-tools-constants";
 
-import type { GraphNode, NodeStateInput, PointerInput } from "./dispatch-api.generated";
+import type { GraphNode, NodeStateInput, PointerInput } from "../generated/dispatch-api-v1/index";
 import {
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_ISSUE_READ_EVENTS,
@@ -3238,9 +3238,12 @@ export const dispatchToolSpecs = [
       "Search every issue, document, comment, ask, and message for a keyword or phrase and get deep links. " +
       "Use it before creating an issue or a design document, and to find where a word was written. " +
       'Websearch syntax: "quoted phrase", -excluded, OR. Use two or three words: the subject and what is wrong. Try two or three wordings. OR searches alternatives, for example "reviewer threads OR review comments". ' +
-      "Any word of the query may match, and BM25 ranks the matches: an item scores higher for each word it holds, " +
-      "most for a rare one. A query that writes a quoted phrase, an excluded word or OR matches what " +
-      "Postgres's websearch_to_tsquery matches, so its other words are then required too. Keyword matches and meaning matches are fused by rank into one list across every kind, " +
+      "Any plain word of the query may match by keyword. BM25 ranks keyword matches higher for more query words, especially rare ones. " +
+      "A quoted phrase, an excluded word or OR applies Postgres's websearch_to_tsquery rules to keyword matches. " +
+      "Each OR branch is an alternative. Within each branch, unquoted words are required together, quoted phrases require word order, and -word excludes a word. " +
+      "For plain-word queries with no hits, try a synonym or another relevant word. Removing a plain word cannot add keyword matches. " +
+      "For required-term or phrase queries, remove a required term or relax a phrase. " +
+      "Keyword matches and meaning matches are fused by rank into one list across every kind, " +
       "and an issue key searched alone lists that issue first. " +
       "An ask hit says whether it is answered: an answered one shows the latest answer, who gave it, " +
       "when, the options chosen and its text; a closed one says it was closed with no answer, or " +
@@ -3287,7 +3290,7 @@ export const dispatchToolSpecs = [
         .optional(),
       as_of: asOfArgument(
         z,
-        "It searches the text that each item had at that time, by statements of its own: an item matches what Postgres's websearch_to_tsquery matches, so it holds every plain word of the query, and the answer counts every match, with no cap and no +. Dispatch refuses a time that its keyword table does not reach yet (409 AS_OF_SEARCH_NOT_FILLED), and names the time that it reaches."
+        "It searches the text that each item had at that time, by statements of its own. Its keyword legs use Postgres's websearch_to_tsquery rules. Plain words within each OR branch are required together. Meaning legs can contribute matches without those words. The answer counts every match, with no cap and no +. Dispatch refuses a time that its keyword table does not reach yet (409 AS_OF_SEARCH_NOT_FILLED). It names the time that the table reaches."
       ),
     }),
     // An empty project searches every project, as the server reads it; any other value is held

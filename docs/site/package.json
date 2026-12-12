@@ -7,10 +7,10 @@
   "scripts": {
     "dev": "bun run generate && astro dev",
     "generate": "bun scripts/generate.ts",
-    "build": "bun run generate && astro build",
+    "build": "bun run --cwd ../.. contracts && bun run generate && astro build",
     "preview": "astro preview",
     "lint": "biome check --error-on-warnings .",
-    "typecheck": "bun ../../packages/contracts/scripts/gen-api.ts && tsc --noEmit -p tsconfig.tools.json"
+    "typecheck": "bun run --cwd ../.. contracts && tsc --noEmit -p tsconfig.tools.json"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.42.5",
@@ -22,6 +22,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
+    "@legion/contracts": "workspace:*",
     "@legion/dispatch-e2e": "workspace:*",
     "@playwright/test": "^1.63.0",
     "@types/bun": "latest",

@@ -11,12 +11,13 @@
   "description": "Autonomous development swarm using Oh My Pi agents",
   "private": true,
   "scripts": {
-    "postinstall": "bun packages/contracts/scripts/gen-api.ts || { rm -f packages/contracts/schemas/dispatch-openapi.json packages/contracts/schemas/dispatch-openapi-v2.json packages/contracts/src/dispatch-api.generated.ts packages/contracts/src/dispatch-api-v2.generated.ts || exit 1; echo 'postinstall: packages/contracts/scripts/gen-api.ts failed (above); its OpenAPI aggregates and TypeScript modules were removed. Run `bun run gen:api` in packages/contracts before reading the Dispatch API outputs.' >&2; }",
+    "contracts": "bun scripts/contracts.ts",
+    "contracts:check": "bun scripts/contracts.ts --check",
     "dispatch:local": "cd packages/dispatch && bun run dispatch:local",
     "docs:dev": "cd docs/site && bun run dev",
     "docs:build": "cd docs/site && bun run build",
     "docs:media": "bun docs/site/media/shots.ts",
-    "test:e2e-lib": "bun test --parallel=8 --timeout 200000 scripts/e2e/lib"
+    "test:e2e-lib": "bun run contracts && bun test --parallel=8 --timeout 200000 scripts/e2e/lib"
   },
   "workspaces": [
     "packages/cipher-client",
@@ -62,6 +63,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
+    "@legion/contracts": "workspace:*",
     "@legion/dispatch-e2e": "workspace:*",
     "@legion/test-fixtures": "workspace:*",
     "@types/bun": "latest",

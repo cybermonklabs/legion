@@ -138,7 +138,7 @@ async function refuseMissingBrowsers(projects: readonly FullProject[]): Promise<
 // WHY `@legion/contracts` IS NOT BUILT HERE. The specs and `e2e/agents.ts` import that package,
 // Playwright loads them under Node, and Node takes the package's `default` export condition -
 // `dist/`, which is gitignored - where a `bun` run takes its source. A checkout that has never
-// built it dies with `Cannot find module @legion/contracts/dist/index.js`. This hook cannot cure
+// built it dies with `Cannot find module @legion/contracts/dist/src/index.js`. This hook cannot cure
 // that: `e2e/playwright.config.ts` imports `e2e/api.ts`, which imports the package, and
 // Playwright loads the config before it runs any hook, so the run is already dead when this file
 // is reached. The build belongs to whoever starts Playwright: `bun run e2e` and the package's

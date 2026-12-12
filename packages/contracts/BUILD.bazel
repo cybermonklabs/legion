@@ -1,8 +1,19 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "contracts_generation")
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
 
-# The Go files the package's tests and gen-go.ts --check hold the generators to: the committed
-# outputs and the Go side's tables, each read by relative path.
+# Every copied Bun consumer of //:contracts_generation_inputs receives this tree through its
+# existing runner. The root checkout checker has no dependency on it.
+contracts_generation(
+    name = "generated",
+    srcs = ["//:contracts_generation_inputs"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The committed outputs and Go source tables that generator and package tests read.
 _GO_READS = [
     "//packages/daemon/internal/dispatch:reads_contracts",
     "//packages/daemon/internal/intake:reads_contracts",
@@ -15,15 +26,11 @@ _GO_READS = [
     "//packages/envoy/listenerwire:reads_contracts",
 ]
 
-# Job contracts (unit contracts/contracts): the package's test script (`bun run test`). Two cases
-# of scripts/adopt-api-layout.test.ts run the host's jj (on PATH), and refuse on GitHub Actions
-# without one. Four tests of src/ import schemas/dispatch-openapi.json, which the root
-# postinstall assembles; the install of bazel/bun/repositories.bzl runs no postinstall
-# (--ignore-scripts), so the copy assembles it from the committed entries first (GEN_API).
+# The package suite generates its own inputs. Its fixtures and retained OpenAPI comparison use
+# host Go, and gen-api.test.ts reads the copied checkout's tracked-output index.
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
-    before = GEN_API,
     data = glob(
         ["**"],
         exclude = [
@@ -32,55 +39,86 @@ bun_test(
         ],
     ) + _GO_READS + [
         "//packages/test-fixtures:srcs",
+        "//:contracts_fixture_inputs",
         # src/dispatch-tools.test.ts checks that the skill dispatch_issue's spec names exists.
         "//skills:tree",
     ],
+    git_index = True,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
-# Job contracts (unit contracts/contracts): the typecheck (`bun run typecheck`: gen-api.ts, then
-# tsc over src/, whose tests import @legion/test-fixtures).
+# The package's typecheck includes its generator scripts and comparison/fixture tests.
 bun_script_test(
     name = "typecheck",
     data = glob(
         ["**"],
         exclude = ["dist/**"],
-    ) + ["//packages/test-fixtures:srcs"],
+    ) + [
+        "//:contracts_fixture_inputs",
+        "//packages/test-fixtures:srcs",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # Jobs contracts, envoy-client, pi-envoy, pi-legion, pi-legion-build and envoy-session-stall,
 # each beside its own targets: `bun run build` into the copy's dist/. A test that reads dist/
-# builds it in its own copy first (BUILD_CONTRACTS of bazel/bun/defs.bzl).
+# builds it in its own copy first through its public package script.
 bun_script_test(
     name = "build",
     data = glob(
         ["**"],
         exclude = ["dist/**"],
-    ),
+    ) + ["//:contracts_generation_inputs"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
-# Job envoy-go-build (unit envoy-go-build/envoy-go-build): the Go contracts' check (`bun run
-# check:go`): gen-go.ts renders every Go output, pipes each through the host's gofmt (on PATH)
-# and compares it with the committed file.
-bun_script_test(
-    name = "check_go",
-    data = glob(
-        ["**"],
-        exclude = ["dist/**"],
-    ) + _GO_READS,
-    script = "check:go",
-)
-
-# The entries and the scripts every typecheck that runs gen-api.ts reads: it assembles the
-# Dispatch API's documents (schemas/dispatch-openapi*.json) from the committed entries and renders
-# their types (src/dispatch-api*.generated.ts), all of which git ignores, in the copy.
+# Generator, preload, schema and source inputs of `bun run contracts`. Keep this independent of
+# :srcs and of the fixture groups so the production generation group has no consumer cycle.
 filegroup(
-    name = "api_documents",
+    name = "generation_sources",
+    srcs = glob(
+        [
+            "schemas/**",
+            "scripts/*.ts",
+            "src/**",
+            "*.json",
+            "scripts/*.json",
+        ],
+        allow_empty = True,
+        exclude = [
+            "**/*.test.ts",
+            "schemas/dispatch-openapi.json",
+            "schemas/dispatch-openapi-v2.json",
+            "src/dispatch-api.generated.ts",
+            "src/dispatch-api-v2.generated.ts",
+        ],
+    ) + _GO_READS + [
+        "bunfig.toml",
+        "fixtures/dispatch-frame-verdicts.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "fixture_sources",
     srcs = glob([
-        "schemas/dispatch-openapi/**",
-        "schemas/dispatch-openapi-v2/**",
+        "scripts/comparisondata/**",
+        "scripts/testdata/**",
+        "scripts/sameoutput/**",
     ]) + [
-        "scripts/gen-api.ts",
-        "scripts/openapi-files.ts",
+        "scripts/contracts-ajv.test.ts",
+        "//packages/test-fixtures:contracts_fixture_tests",
+        "//packages/test-fixtures:testdata/cases/integer-bounds-and-null-lists.json",
+        "//scripts:contracts_fixture_tests",
     ],
     visibility = ["//visibility:public"],
 )
@@ -111,9 +149,8 @@ filegroup(
     srcs = glob(["fixtures/live/**"]) + [
         # e2e/priorities.e2e.ts reads it when the harness lane's Playwright listing loads it.
         "fixtures/priority-ids.json",
-        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
-        # e2e/__tests__/stub-recordings.test.ts and e2e/visual-guard.ts read.
-        ":api_documents",
+        # The registered inputs that emit the document these harness rows read.
+        "//:contracts_generation_inputs",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -156,9 +193,7 @@ filegroup(
         "fixtures/envoy-session-no-interests.json",
         "fixtures/session-grant.json",
         "testdata/approval-readers.json",
-        # The entries gen-api.ts assembles both schemas/dispatch-openapi*.json documents from,
-        # which test/route-answers.ts reads.
-        ":api_documents",
+        "//:contracts_generation_inputs",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
 )
@@ -174,9 +209,7 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
-        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
-        # @legion/envoy-client/test/route-answers reads.
-        ":api_documents",
+        "//:contracts_generation_inputs",
     ],
     visibility = ["//packages/pi-envoy:__pkg__"],
 )
@@ -184,7 +217,6 @@ filegroup(
 filegroup(
     name = "reads_pi_legion",
     srcs = [
-        "fixtures/capability-redaction.json",
         "fixtures/capability-redaction-plugin-report.json",
         "fixtures/daemon-notice/controller-wake.json",
         "fixtures/whole-plan-refusals.json",
@@ -207,13 +239,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# What //packages/envoy/scripts/build-dispatch-build.sh reads of this package when it builds the
-# tree at HEAD for dispatch-two-builds-same: `bun run gen:go` (scripts/gen-go.ts and its helpers,
-# the schemas it renders, the one fixture it reads, fixtures/dispatch-frame-verdicts.json, and the
-# modules it imports) and `bun run build` (src/**). The tests and the other fixtures are read by no
-# step of that build (//.github/ci/jobs:dispatch-two-builds-same_steps). dispatch-two-builds' Go
-# step reads a part of it at HEAD too: its CLI rows run src/**
-# (//.github/ci/jobs:dispatch_two_builds_go_steps).
+# The archived-build owner's current-tree registered generation and package source inputs.
 filegroup(
     name = "head_build_inputs",
     srcs = [
@@ -225,7 +251,7 @@ filegroup(
             "scripts/**",
         ],
         exclude = ["**/*.test.ts"],
-    ),
+    ) + ["//:contracts_generation_inputs"],
     visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
@@ -351,18 +377,6 @@ exports_files(
 # keep
 exports_files(
     [
-        "fixtures/capability-redaction.json",
-    ],
-    visibility = [
-        "//packages/daemon/internal/capabilities:__pkg__",
-        "//packages/daemon/internal/daemon:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
         "fixtures/project-tokens.json",
     ],
     visibility = [
@@ -457,9 +471,7 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the step
-# target of //.github/ci/jobs whose job's openapi --check step reads the two documents
-# (envoy-go-build_steps).
+# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -469,7 +481,6 @@ exports_files(
         "fixtures/priority-ids.json",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )
@@ -669,21 +680,6 @@ filegroup(
     name = "files_fixtures_live_any",
     srcs = glob(["fixtures/live/*"]),
     visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test, and the step
-# target of //.github/ci/jobs whose job's openapi --check step reads the committed entries of both
-# documents (envoy-go-build_steps) and that step's own target
-# (//packages/envoy/cmd/dispatch:openapi_check).
-# keep
-filegroup(
-    name = "files_schemas_dispatch_openapiany_all",
-    srcs = glob(["schemas/dispatch-openapi*/**"]),
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )

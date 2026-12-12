@@ -1,0 +1,47 @@
+kind: Added
+body: |-
+  `docs/contracts.md`, "Integer bounds and null lists", says that a writer sends an empty list as
+  `[]` and that a list a released writer can send as `null` keeps `null` in its schema and its
+  generated types. One case table, read by a Go test and by a TypeScript test, holds that rule and
+  the int64 bound on the fixture contract: the generated check takes `[]`, takes `null` only where
+  the schema allows it, and the report fails an int64 member with no maximum at or below
+  9007199254740991.
+  The copy inventory keeps seven structural matches for the shared-case fixture-input wrapper,
+  whose body is a Thing payload rather than a Dispatch message, comment or wording string.
+  The fixture-text storage helper of the comparison test
+  `packages/pi-legion/src/sameoutput/clean-detail.test.ts` moved unchanged from
+  `packages/pi-legion/src/sameoutput` to `packages/pi-legion/src/comparisondata`, so each
+  declaration under that `sameoutput` directory is an old copy its `rows.json` names or the
+  comparison test.
+  The comparison test `packages/contracts/scripts/sameoutput/openapi-files.test.ts` of the
+  retained OpenAPI assembler reads the fixed boundary cases and 1,000 more documents generated
+  from seed 6472, the inputs the Go comparison writes.
+  The copy inventory locates `headRefsRow` in `text/mentions/runes_test.go` and lists
+  `ForwardMergeAnswer` as a `ForwardMergesResponse` copy. It lists `LensInvoked`, `LensFinding`
+  and `ReasoningAuthor` copies for both Dispatch API versions, and v2 lens and reasoning-endpoint
+  copies. Matches of `ForwardRead` and `ForwardMergeAnswer` on other schemas remain incidental.
+  The copy inventory lists the targeted-answer test's partial `SessionAnswer` expectations as copies
+  for both Dispatch API versions and keeps incidental matches on ECS container projections and the
+  hook's local refresh results.
+  Search tool descriptions explain OR alternatives and distinguish keyword rules from meaning matches at a past time.
+  No-hit guidance distinguishes plain any-word queries from required-term and phrase queries.
+  The instruction not to repeat a search after a server failure is unchanged.
+  The copy inventory follows moved and current declarations and distinguishes unrelated formats.
+  The copy scan recognizes `z.looseObject` parameter builders and reads finite caller shapes
+  through chained object methods. Caller matches retain the builder's own members and optional
+  literal members; opaque arguments and unknown spreads still fail by declaration.
+  Builders and shape-return helpers share one boundary for binding caller arguments: one direct
+  return, optionally preceded by proven read-only const aliases or literal construction using
+  pinned zod constructors. Assignments, mutations and unknown initializer calls cross that
+  boundary. Their own-member builder callers remain visible as unresolved, and their supplied
+  schema literals keep their separate checks.
+  Pure conditional and logical value operands retain parameter provenance, without borrowing
+  it from a conditional's condition or an opaque call's arguments. Value alternatives do not
+  become a falsely finite union of caller members.
+  Calls that bind parameters and unmodeled bodies within those frames isolate their inputs and
+  memo entries and increment evaluation depth.
+  The `/api/v1` report keeps `closed-objects` and `closed-sets` off until `dispatch-v1-end`
+  removes the routes and emitted document.
+time: 2026-12-11T09:38:33Z
+custom:
+  Issue: contracts-command

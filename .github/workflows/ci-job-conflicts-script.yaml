@@ -32,6 +32,9 @@ on:
         type: string
         required: true
 
+env:
+  GOPROXY: https://proxy.golang.org|direct
+
 jobs:
   conflicts-script:
     name: conflicts-script-share
@@ -44,10 +47,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: conflicts-script
+          export-go-env: 'true'
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}

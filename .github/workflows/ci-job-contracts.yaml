@@ -1,19 +1,16 @@
 name: CI job contracts
 
-# The steps of `.github/workflows/ci.yaml#contracts` job, in a file of its own.
-# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# The package unit and the full root check are separate. The full check uses the real checkout,
+# index and landing-base history, then writes outputs, runs every root command test with four
+# workers, and only then runs the independent GOWORK=off Go decoder in a second ordered unit.
+# .github/ci/configurations.json owns each unit's targets and flags.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# Keeping ci.yaml's contracts steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
 # (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
-#
-# The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
-# decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
-# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
     # why: .github/ci-notes/ci-caches.md#the-remote-cache
@@ -31,10 +28,21 @@ on:
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
+      migration-base:
+        description: >-
+          On a workflow_dispatch run, the commit main pointed at before the push this run tests.
+          A main dispatch must name it. A branch dispatch with none reads its merge base with main.
+        type: string
+        required: false
+        default: ''
+
+env:
+  GOPROXY: https://proxy.golang.org|direct
 
 jobs:
   contracts:
     name: contracts-share
+    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['contracts']['contracts'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -44,26 +52,102 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # scripts/adopt-api-layout.test.ts runs the real jj in scratch repositories for two cases, and
-      # refuses on GitHub Actions without one.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
       - uses: ./.github/actions/install-jj
-      - name: Set up Bazel
+      - &setup_bazel
+        name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: contracts
+          export-go-env: 'true'
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # The typecheck, the tests and the build of packages/contracts, each a target that runs on
       # Bazel's own Bun and install, so the checkout needs no install of its own.
-      - name: Run the reached contracts targets with Bazel
+      - name: Run the reached contracts package targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
           job: contracts
           changes: ${{ inputs.ci-ok-changes }}
           unit: contracts
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: contracts
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
 
+  check:
+    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['contracts']['check'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['contracts']['gotypes'] != null
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      CONFIGURED_GROUP: contracts/check
+      CONFIGURED_GROUP_2: contracts/gotypes
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: ./.github/actions/install-jj
+      - uses: ./.github/actions/install-gotestsum
+      - *setup_bazel
+      - name: Point origin/main at the commit this run's tree lands onto
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          base=$(.github/scripts/edited-migrations-base.sh --require-ancestor)
+          git update-ref refs/remotes/origin/main "$base"
+      - name: Fetch immutable comparison sources
+        run: |
+          sources=$(bun scripts/contracts/comparison-sources.ts)
+          while IFS= read -r source; do
+            if [[ -n "$source" ]]; then
+              .github/scripts/fetch-depth-if-shallow.sh --depth=1 --no-tags origin "$source"
+            fi
+          done <<< "$sources"
+      # The checkout target's before runs contracts:check while the tree is pristine, then
+      # contracts; its final command is every root command test, with --parallel=4 and JUnit.
+      - name: Check, generate and test the root contracts command
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: contracts
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: check
+      # A later action invocation, not target-list order, supplies the execution ordering.
+      - name: Prepare the Go test event directory
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['contracts']['gotypes'] != null
+        run: mkdir -p "$RUNNER_TEMP/go-test-events"
+      - name: Test the independent Go contract reader
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['contracts']['gotypes'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: contracts
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: gotypes
+      - name: Upload the go test events
+        if: always() && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['contracts']['gotypes'] != null)
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

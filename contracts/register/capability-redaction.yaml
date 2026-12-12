@@ -1,0 +1,33 @@
+id: capability-redaction
+family: daemon
+owner: daemon
+release: [legion-v]
+baseline_path: {none: "a case table: the table is its record"}
+source:
+  symbol: packages/daemon/internal/capabilities/capabilities.go#cleanDetail
+  paths:
+    - packages/daemon/internal/capabilities/capabilities.go
+    - packages/daemon/internal/capabilities/testdata/cases/capability-redaction-patterns.json
+    - packages/daemon/internal/capabilities/testdata/cases/capability-redaction-branches.json
+    - packages/daemon/internal/capabilities/testdata/cases/capability-redaction-long-inputs.json
+writers:
+  - {path: packages/daemon/internal/capabilities, releases: [legion-v]}
+readers:
+  - {path: packages/daemon/internal/capabilities, releases: [legion-v]}
+  - {path: packages/daemon/internal/daemon, releases: [legion-v]}
+report_off: {}
+cases:
+  - path: packages/daemon/internal/capabilities/testdata/cases/capability-redaction-patterns.json
+    readers: [packages/daemon/internal/capabilities/capabilities_test.go]
+  - path: packages/daemon/internal/capabilities/testdata/cases/capability-redaction-branches.json
+    readers: [packages/daemon/internal/daemon/capability_reports_test.go]
+  - path: packages/daemon/internal/capabilities/testdata/cases/capability-redaction-long-inputs.json
+    readers: [packages/daemon/internal/capabilities/capabilities_test.go]
+compatibility:
+  none: >-
+    Only Go performs redaction: the daemon's cleanDetail cleans every detail a session reports, and
+    the Legion plugin sends its rows as its checks found them, so no second implementation remains
+    to compare with these case tables.
+copies: []
+kept_names: []
+kept_matches: []

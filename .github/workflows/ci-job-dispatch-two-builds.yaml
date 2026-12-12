@@ -360,11 +360,10 @@ jobs:
           # bazel-test's name for the step's leg: <job>-<unit>-<leg>.
           LEG: dispatch-two-builds-basebuild-1
         run: .github/scripts/require-go-test-pass.sh
-      # dispatch-browser.yaml's shard job's step of this name, for the reason
+      # Playwright's Node runner reads `@legion/contracts` out of a build this checkout has to make
+      # before the config loads, as
       # .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
-      # gives: Playwright's
-      # Node runner reads `@legion/contracts` out of a build this checkout has to make before the
-      # config loads, and the entries Dispatch imports are all it needs. `build:dispatch` bundles
+      # explains. The entries Dispatch imports are all it needs. `build:dispatch` bundles
       # those and so compiles no module outside what the browser suite needs. It is the
       # job's one contracts build: the browser steps below run `e2e:multiprocess:run`, not
       # `e2e:multiprocess`, whose build:contracts would make it again

@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { namesMissing } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
-import document from "../schemas/dispatch-openapi.json";
+import document from "../generated/dispatch-api-v1/openapi.json";
 import {
   ISSUE_LABEL_MAX,
   ISSUE_TITLE_MAX,
@@ -2360,7 +2360,7 @@ describe("dispatchToolSpecs", () => {
 });
 
 /** The Go the server's catalogue (GET /api/v1/going/catalogue) and every Go host read the tools
- *  from, as `bun run gen:go` writes it. */
+ *  from, as `bun run contracts` writes it. */
 const generatedTools = dispatchToolSpecs
   .map((spec) =>
     readFileSync(

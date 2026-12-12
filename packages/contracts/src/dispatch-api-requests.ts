@@ -11,7 +11,7 @@ import type {
   StatusChangeEntry,
   TargetCandidate,
   WriteAdvice,
-} from "./dispatch-api.generated";
+} from "../generated/dispatch-api-v1/index";
 import type { DisplayTree } from "./dispatch-api-core";
 import type { DispatchEvent } from "./dispatch-api-events";
 

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -30,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -50,25 +48,23 @@ var traversalWords = []string{
 	"node", "nodes", "relation", "relations", "traverse", "via",
 }
 
-// contractsModule and contractsModuleV2 are the modules the dashboard's wire shapes are declared
-// in, relative to the repository root, one per version: the module every consumer of /api/v1
-// imports, and the one a client of /api/v2 imports. Each re-exports the module generated from its
-// version's document, rendered by local postinstall or explicit CI generation and not held in git
-// (packages/contracts/scripts/gen-api.ts), so this package reads the document instead.
-const (
-	contractsModule   = "packages/contracts/src/dispatch-api.ts"
-	contractsModuleV2 = "packages/contracts/src/dispatch-api-v2.ts"
-)
+// contractsModule is the module the dashboard's /api/v1 wire shapes are declared in, relative to
+// the repository root: the module every consumer of /api/v1 imports. It re-exports the types
+// `bun run contracts` renders from the version's document into packages/contracts/generated/,
+// which git does not hold, so this package reads the document instead. A client of /api/v2
+// imports those types directly (`@legion/contracts/generated/dispatch-api-v2`), so no module of
+// that version stands between them.
+const contractsModule = "packages/contracts/src/dispatch-api.ts"
 
 // versionContracts is the module of one version's wire shapes and the specifier of the generated
 // module it re-exports whole.
 type versionContracts struct{ module, generated string }
 
-// contractsOf is each version's contracts module: a route is held to that of the version it is
-// mounted under, as it is held to that version's document (openAPIDocumentPathOf).
+// contractsOf is each version's contracts module, where it has one: a route is held to that of
+// the version it is mounted under, as it is held to that version's document
+// (openAPIDocumentPathOf).
 var contractsOf = map[apiVersion]versionContracts{
-	apiV1: {module: contractsModule, generated: "./dispatch-api.generated"},
-	apiV2: {module: contractsModuleV2, generated: "./dispatch-api-v2.generated"},
+	apiV1: {module: contractsModule, generated: "../generated/dispatch-api-v1/index"},
 }
 
 // TestTheStoreAddsNoReachAndNoReadChangesShape is this child's negative control. The node and
@@ -355,31 +351,29 @@ func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 
 // declaredShapesUnchanged walks every route the table held before this child and reads the shape
 // it answers out of what the contracts package declares for the version it is mounted under: an
-// /api/v1 route out of `schemas/dispatch-openapi.json`, which `dispatch-api.ts` publishes, an
-// /api/v2 route out of `schemas/dispatch-openapi-v2.json`, which `dispatch-api-v2.ts` publishes.
+// /api/v1 route out of its generated document, which `dispatch-api.ts` publishes, and an
+// /api/v2 route out of its generated document, whose rendered types a client imports.
 //
-// The chain is three links for each version. The emitter renders the version's rows of the table
-// into its document, so a committed document that differs from a fresh render is a table whose
-// shapes nobody published; this test holds that link, and every route below to a path and a
-// method of its version's document. The version's generated module (`dispatch-api.generated.ts`,
-// `dispatch-api-v2.generated.ts`) is rendered from that document explicitly in CI and by a
-// developer's root postinstall, and committed nowhere, so it cannot be left stale beside a table
-// that moved, and
-// packages/contracts/scripts/gen-api.test.ts holds the generator to declaring every path and
-// every schema of each document, field for field. And the version's module re-exports its
-// generated module whole, which this test holds, so what a consumer imports is what the table
-// answers.
+// The emitter supplies each version's current document.
+// This test holds every route below to a path and method of that document.
+// The version's types (packages/contracts/generated/<id>/) are
+// rendered from that document by `bun run contracts` and committed nowhere, so they cannot be
+// left stale beside a table that moved, and packages/contracts/scripts/gen-api.test.ts holds the
+// generator to declaring every path and every schema of each document, field for field. And the
+// /api/v1 module re-exports its version's types whole, which this test holds, so what a consumer
+// imports is what the table answers.
 func declaredShapesUnchanged(t *testing.T) {
 	root := repositoryRoot(t)
 	routes := routesBeforeThisChild(t, true)
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
-		files := contractsOf[version]
 		documentPath := openAPIDocumentPathOf(version)
-		document := committedDocument(t, root, version)
-		module := readRepositoryFile(t, root, files.module)
-		if !strings.Contains(module, `export type * from "`+files.generated+`";`) {
-			t.Fatalf("%s no longer re-exports the generated module, so what it declares is not what the table answers",
-				files.module)
+		document := renderedDocument(t, version)
+		if files, wrapped := contractsOf[version]; wrapped {
+			module := readRepositoryFile(t, root, files.module)
+			if !strings.Contains(module, `export type * from "`+files.generated+`";`) {
+				t.Fatalf("%s no longer re-exports the generated module, so what it declares is not what the table answers",
+					files.module)
+			}
 		}
 		for _, route := range servedAt(version, routes) {
 			operations, held := document.Paths[route.Pattern]
@@ -395,18 +389,16 @@ func declaredShapesUnchanged(t *testing.T) {
 	})
 }
 
-// committedOpenAPIShapes is the committed document as this test reads it: what each path serves,
-// and each schema as far as an answer is held to it. The name is the shapes and not the document
-// because committedOpenAPI is already this package's reader of the document's own bytes
-// (openapi_test.go).
-type committedOpenAPIShapes struct {
+// renderedOpenAPIShapes is the rendered document as this test reads it: what each path serves,
+// and each schema as far as an answer is held to it.
+type renderedOpenAPIShapes struct {
 	Paths      map[string]map[string]json.RawMessage `json:"paths"`
 	Components struct {
 		Schemas map[string]openAPISchema `json:"schemas"`
 	} `json:"components"`
 }
 
-// openAPISchema is one schema of the committed document, as far as an answer is held to it: the
+// openAPISchema is one schema of the rendered document, as far as an answer is held to it: the
 // fields an object declares and the ones it always carries, the schema of an array's rows, the
 // branches of a union, and the component a reference names.
 type openAPISchema struct {
@@ -418,31 +410,19 @@ type openAPISchema struct {
 	OneOf      []openAPISchema          `json:"oneOf"`
 }
 
-// committedDocument is the committed OpenAPI document of version, which that version's contracts
-// module is generated from, held to a fresh render of the route table first: a committed document
-// that differs from the render is a table whose shapes nobody published, and every comparison
-// below would be against the wrong thing.
-func committedDocument(t *testing.T, root string, version apiVersion) committedOpenAPIShapes {
+// renderedDocument decodes one version's render for the shape comparisons below.
+func renderedDocument(t *testing.T, version apiVersion) renderedOpenAPIShapes {
 	t.Helper()
-	documentPath := openAPIDocumentPathOf(version)
-	rendered := renderOpenAPI(t, version)
-	committed, err := openapifiles.Read(filepath.Join(root, filepath.FromSlash(documentPath)))
-	if err != nil {
-		t.Fatalf("read the committed /api/v%d OpenAPI document: %v", version, err)
-	}
-	if !bytes.Equal(committed, rendered) {
-		t.Fatalf("%s is not what the table renders: run `envoy-dispatch openapi --version %d`", documentPath, version)
-	}
-	var document committedOpenAPIShapes
-	if err := json.Unmarshal(committed, &document); err != nil {
-		t.Fatalf("decode the committed /api/v%d OpenAPI document: %v", version, err)
+	var document renderedOpenAPIShapes
+	if err := json.Unmarshal(renderOpenAPI(t, version), &document); err != nil {
+		t.Fatalf("decode the rendered /api/v%d OpenAPI document: %v", version, err)
 	}
 	return document
 }
 
 // schemaFields is every schema of the document with the sorted names of its own fields: what the
 // module rendered from the document declares for each (gen-api.test.ts holds the two equal).
-func schemaFields(document committedOpenAPIShapes) map[string][]string {
+func schemaFields(document renderedOpenAPIShapes) map[string][]string {
 	schemas := make(map[string][]string, len(document.Components.Schemas))
 	for name, schema := range document.Components.Schemas {
 		schemas[name] = slices.Sorted(maps.Keys(schema.Properties))
@@ -1591,8 +1571,7 @@ func readsUnchanged(t *testing.T) {
 	}
 	settledCommentDeliveries(t, database, comment.ID)
 
-	root := repositoryRoot(t)
-	document := committedDocument(t, root, apiV1)
+	document := renderedDocument(t, apiV1)
 	declared := schemaFields(document)
 	for _, read := range []struct{ name, target string }{
 		{"GET /api/v1/comments/{id}", "/api/v1/comments/" + comment.ID},
@@ -1632,12 +1611,12 @@ func readsUnchanged(t *testing.T) {
 // componentSchemaRef is how the document refers to one of its own component schemas.
 const componentSchemaRef = "#/components/schemas/"
 
-// answerFieldPaths holds one answer of a GET route to the schema the committed document declares
+// answerFieldPaths holds one answer of a GET route to the schema the rendered document declares
 // for its 200, at every depth, and answers the path of every field the answer carries
 // (readAnswerPaths). Each object is held to the schema its field declares, through a reference
 // or a union, as the top-level one is: a field that schema does not declare fails, and so does a
 // field it requires and the answer leaves out.
-func answerFieldPaths(t *testing.T, document committedOpenAPIShapes, declared map[string][]string, route string, body []byte) []string {
+func answerFieldPaths(t *testing.T, document renderedOpenAPIShapes, declared map[string][]string, route string, body []byte) []string {
 	t.Helper()
 	method, pattern, _ := strings.Cut(route, " ")
 	operation, served := document.Paths[pattern][strings.ToLower(method)]
@@ -1671,7 +1650,7 @@ func answerFieldPaths(t *testing.T, document committedOpenAPIShapes, declared ma
 // to, and the path of every field it has met.
 type answerWalk struct {
 	t        *testing.T
-	document committedOpenAPIShapes
+	document renderedOpenAPIShapes
 	declared map[string][]string
 	paths    map[string]bool
 }

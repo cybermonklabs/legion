@@ -85,7 +85,7 @@ func renderV2OpenAPIDocument(routes []apiRoute) ([]byte, error) {
 	return encodeOpenAPISpec(apiV2, spec)
 }
 
-// openAPIDocumentFor builds the document of version from routes: the table for a committed file
+// openAPIDocumentFor builds the document of version from routes: the table for the build output
 // or a server's mounts for the served one. It marks the test hooks among them x-test-hook.
 func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
 	emitter, bothDirections := newOpenAPIEmitter(version, routes)

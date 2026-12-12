@@ -16,6 +16,7 @@ import {
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { fakeDispatchFetch } from "@legion/envoy-client/test/fake-dispatch";
+import { routeAnswer } from "@legion/envoy-client/test/route-answers";
 import {
   createLegionDaemonClient,
   LegionDaemonApiError,
@@ -1005,12 +1006,25 @@ const ownAsk = (
   answer?: { readonly user: string; readonly at: string }
 ) => ({
   id: "ask-b-1",
+  issue_key: "LEGION-208",
+  artifact_id: ROOT_SPEC,
   kind: "question",
   block_id: "b-1",
-  block_artifact: { id: ROOT_SPEC },
+  block_artifact: { id: ROOT_SPEC, slug: "spec", primary: true },
+  author: { kind: "agent", id: "architect-208" },
   state,
   question: OPEN_QUESTION,
-  ...(answer === undefined ? {} : { answer: { ...answer, selected: [], text: null } }),
+  options: [],
+  multiple: false,
+  urgency: "med",
+  anchor: null,
+  answer: answer === undefined ? null : { ...answer, selected: [], text: null },
+  created_at: "2026-11-20T09:00:00Z",
+  edited_at: null,
+  asked_of: null,
+  asked_of_by: null,
+  asked_of_at: null,
+  last_reply: null,
 });
 
 /** The root's one ask block, b-1, as a Dispatch serves it: `asks`, the issue's asks list;
@@ -1058,49 +1072,64 @@ const ANCESTOR_READ = "/api/v1/issues/LEGION-100?referenced_by_count=none";
  * tool sent it.
  */
 function treeDispatch(block?: AskBlock) {
-  const document = (id: string, slug: string, name: string, primary: boolean, latest: number) => ({
-    id,
-    slug,
-    name,
-    kind: "doc",
-    primary,
-    approval: { state: "draft", latest_version: latest },
-  });
+  const document = (id: string, slug: string, name: string, primary: boolean, latest: number) =>
+    routeAnswer("GET /api/v1/artifacts/{id}", {
+      id,
+      slug,
+      name,
+      kind: "doc",
+      primary,
+      approval: { state: "draft", latest_version: latest },
+    });
   const board = fakeDispatchFetch({
     routes: {
-      "/api/v1/issues/LEGION-208": {
+      "/api/v1/issues/LEGION-208": routeAnswer("GET /api/v1/issues/{key}", {
         key: "LEGION-208",
         primary_artifact_id: ROOT_SPEC,
         artifacts: [
           document(ROOT_SPEC, "spec", "spec.md", true, 4),
           document(ROOT_VERIFICATION, "verification-md", "verification.md", false, 2),
         ],
-      },
-      "/api/v1/issues/LEGION-100": {
+      }),
+      "/api/v1/issues/LEGION-100": routeAnswer("GET /api/v1/issues/{key}", {
         key: "LEGION-100",
         primary_artifact_id: ANCESTOR_SPEC,
         artifacts: [
           document(ANCESTOR_SPEC, "spec", "spec.md", true, 3),
           document(ANCESTOR_VERIFICATION, "verification-md", "verification.md", false, 5),
         ],
-      },
+      }),
       [`/api/v1/artifacts/${ROOT_SPEC}/blocks`]:
-        block === undefined ? [] : [{ id: "b-1", type: "ask", from: 0, to: 90 }],
+        block === undefined
+          ? []
+          : [
+              {
+                id: "b-1",
+                type: "ask",
+                from: 0,
+                to: 90,
+                token: "sha256:b-1",
+                references: { comments: 0, asks: 1 },
+              },
+            ],
       [`/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`]: [],
       ...(block === undefined
         ? {}
         : {
             "/api/v1/issues/LEGION-208/asks": block.asks,
-            [`/api/v1/artifacts/${ROOT_SPEC}/versions/4`]: {
-              number: 4,
-              markdown: `## Export\n\n${block.versionOpener}\n${OPEN_QUESTION}\n:::`,
-            },
-            [`/api/v1/artifacts/${ROOT_SPEC}/text`]: {
-              markdown: `## Export\n\n${block.liveOpener ?? ':::ask{#b-1 urgency="med" multiple="false"}'}\n${OPEN_QUESTION}\n:::`,
-              token: "sha256:live",
-              version: 4,
-              ...(block.liveAsks === undefined ? {} : { asks: block.liveAsks }),
-            },
+            [`/api/v1/artifacts/${ROOT_SPEC}/versions/4`]: routeAnswer(
+              "GET /api/v1/artifacts/{id}/versions/{number}",
+              { number: 4, markdown: `## Export\n\n${block.versionOpener}\n${OPEN_QUESTION}\n:::` }
+            ),
+            [`/api/v1/artifacts/${ROOT_SPEC}/text`]: routeAnswer(
+              "GET /api/v1/artifacts/{id}/text",
+              {
+                markdown: `## Export\n\n${block.liveOpener ?? ':::ask{#b-1 urgency="med" multiple="false"}'}\n${OPEN_QUESTION}\n:::`,
+                token: "sha256:live",
+                version: 4,
+                ...(block.liveAsks === undefined ? {} : { asks: block.liveAsks }),
+              }
+            ),
             ...block.routes,
           }),
     },
@@ -1503,7 +1532,7 @@ test("register_gate on a basis waits for the saved version to record an answered
   // The copy's source ask as a Dispatch of the release before serves it
   // (`GET /api/v1/asks/{id}`) once the source holds the answer given at `at`.
   const sourceAnswered = (at: string) => ({
-    "/api/v1/asks/ask-source": {
+    "/api/v1/asks/ask-source": routeAnswer("GET /api/v1/asks/{id}", {
       ask: {
         id: "ask-source",
         kind: "question",
@@ -1513,7 +1542,7 @@ test("register_gate on a basis waits for the saved version to record an answered
         question: OPEN_QUESTION,
         answer: { user: answer.user, at, selected: [], text: null },
       },
-    },
+    }),
   });
 
   // Control: an unanswered own ask is refused before calling the daemon.
@@ -1731,7 +1760,7 @@ test("register_gate on a basis waits for a copy whose source's answer changed on
   // The source ask and its document as a Dispatch of the release before serves them once the
   // source holds the answer given at `at`.
   const source = (answer: { readonly user: string; readonly at: string }) => ({
-    "/api/v1/asks/ask-source": {
+    "/api/v1/asks/ask-source": routeAnswer("GET /api/v1/asks/{id}", {
       ask: {
         id: "ask-source",
         kind: "question",
@@ -1741,12 +1770,12 @@ test("register_gate on a basis waits for a copy whose source's answer changed on
         question: OPEN_QUESTION,
         answer: { ...answer, selected: [], text: null },
       },
-    },
-    [`/api/v1/artifacts/${ANCESTOR_SPEC}/text`]: {
+    }),
+    [`/api/v1/artifacts/${ANCESTOR_SPEC}/text`]: routeAnswer("GET /api/v1/artifacts/{id}/text", {
       markdown: `## Source\n\n:::ask{#b-src urgency="med" multiple="false"${recorded(answer.at)}}\n${OPEN_QUESTION}\n:::`,
       token: "sha256:source",
       version: 3,
-    },
+    }),
   });
   const runWith = async (block: AskBlock) => {
     const { calls, daemon } = recordingDaemon({});
@@ -1809,19 +1838,19 @@ test("register_plan takes the document reference the Dispatch tools take and ans
   // The pane's Dispatch holds LEGION-209 with its plan document, which a reference is looked up in.
   const board = fakeDispatchFetch({
     routes: {
-      "/api/v1/issues/LEGION-209": {
+      "/api/v1/issues/LEGION-209": routeAnswer("GET /api/v1/issues/{key}", {
         key: "LEGION-209",
         artifacts: [
-          {
+          routeAnswer("GET /api/v1/artifacts/{id}", {
             id: plan,
             slug: "plan-md",
             name: "plan.md",
             kind: "doc",
             primary: false,
             approval: { state: "draft", latest_version: 3 },
-          },
+          }),
         ],
-      },
+      }),
     },
   });
   const { calls, daemon } = recordingDaemon({ answers: { planRegister: taken } });

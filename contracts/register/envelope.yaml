@@ -1,0 +1,104 @@
+id: envelope
+family: envelope
+owner: envoy
+release: [legion-envoy-v]
+baseline_path: packages/contracts/schemas/envelope.schema.json
+source:
+  symbol: packages/contracts/schemas/envelope.schema.json#Envelope
+  paths: [packages/contracts/schemas/envelope.schema.json]
+steps:
+  - id: gen-go-envelope
+    kind: generator
+    generator: {kind: script, script: packages/contracts/scripts/gen-go.ts}
+    run: "bun packages/contracts/scripts/gen-go.ts --only packages/envoy/internal/contracts/generated.go,packages/envoy/listenerwire/envelope_generated.go,packages/daemon/internal/dispatch/keyed_generated.go,packages/envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go --out-root {out}"
+    list: "bun packages/contracts/scripts/gen-go.ts --list-outputs"
+    inputs:
+      ts_closure: packages/contracts/scripts/gen-go.ts
+      paths:
+        - packages/contracts/schemas/envelope.schema.json
+        - packages/contracts/schemas/block-schema.schema.json
+        - packages/contracts/src/dashboard-pages.json
+    outputs:
+      - path: packages/envoy/internal/contracts/generated.go
+        exception: {child: closed-sets}
+        multiple_sources: {child: closed-sets}
+        sources:
+          - packages/contracts/schemas/envelope.schema.json
+          - packages/contracts/src/agent-stream.ts
+          - packages/contracts/src/dispatch-api.ts
+          - packages/contracts/src/dispatch-tools.ts
+          - packages/contracts/src/envelope.ts
+          - packages/contracts/src/envoy-session.ts
+          - packages/contracts/src/going.ts
+          - packages/contracts/src/legion-roles.ts
+          - packages/contracts/src/subject.ts
+      - path: packages/envoy/listenerwire/envelope_generated.go
+        exception: {child: envelope}
+        multiple_sources: {child: closed-sets}
+        sources:
+          - packages/contracts/schemas/envelope.schema.json
+          - packages/contracts/src/subject.ts
+      - path: packages/daemon/internal/dispatch/keyed_generated.go
+        exception: {child: closed-sets}
+        sources:
+          - packages/contracts/src/dispatch-api.ts
+      - path: packages/envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go
+        exception: {child: closed-sets}
+        sources:
+          - packages/contracts/src/dispatch-api-history-absent.ts
+  - id: envelope-types
+    kind: generator
+    generator: {kind: npm, package: json-schema-to-typescript, pin: packages/contracts/package.json}
+    run: "bun packages/contracts/scripts/gen-api.ts --module envelope --document packages/contracts/schemas/envelope.schema.json --out-root {out}"
+    list: "bun packages/contracts/scripts/gen-api.ts --list-outputs"
+    inputs:
+      ts_closure: packages/contracts/scripts/gen-api.ts
+      paths: [packages/contracts/schemas/envelope.schema.json]
+    outputs:
+      - path: packages/contracts/generated/envelope/types.ts
+      - path: packages/contracts/generated/envelope/index.ts
+writers:
+  - {path: packages/envoy/cmd/listener, releases: [legion-envoy-v]}
+  - {path: packages/envoy/internal/dispatch/outbox, releases: [legion-envoy-v]}
+  - {path: packages/envoy/internal/dispatch/startup, releases: [legion-envoy-v]}
+  - {path: packages/envoy/internal/cistore, releases: [legion-envoy-v]}
+  - {path: packages/envoy/internal/mcpbridge, releases: [legion-envoy-v]}
+readers:
+  - {path: packages/envoy/cmd/listener, releases: [legion-envoy-v]}
+  - {path: packages/envoy/internal/dispatch/outbox, releases: [legion-envoy-v]}
+  - {path: packages/daemon/internal/intake, releases: [legion-v]}
+  - {path: packages/daemon/internal/dispatch, releases: [legion-v]}
+  - {path: packages/envoy-client/src/delivery.ts, releases: [pi-envoy-v, pi-legion-v, claude-envoy-v]}
+  - {path: packages/envoy-client/src/stream-topics.ts, releases: [pi-envoy-v, claude-envoy-v]}
+  - {path: packages/claude-envoy/src, releases: [claude-envoy-v]}
+  - {path: packages/pi-envoy/extensions, releases: [pi-envoy-v]}
+report_off:
+  closed-objects: "the envelope's Go-source cut (envelope) opens the envelope's objects"
+  closed-sets: "the envelope's Go-source cut (envelope) opens the envelope's sets"
+compatibility: corpus
+notes: >-
+  The shared gen-go-envelope step also writes the Dispatch keyed-write constants (the IDEMPOTENCY_*
+  names packages/contracts/src/dispatch-api.ts exports): into packages/envoy/internal/contracts/generated.go,
+  and into packages/daemon/internal/dispatch/keyed_generated.go for the daemon's own Go module,
+  which cannot import envoy's internal packages.
+  The same step writes packages/envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go
+  from packages/contracts/src/dispatch-api-history-absent.ts, the inventory of the issue tree's
+  members at a stored version, which only the api package's tests compile.
+copies:
+  - {path: "packages/contracts/src/envelope.ts", symbol: "Envelope", schema: "Envelope", child: "envelope"}
+  - {path: "packages/contracts/src/envelope.ts", symbol: "EnvelopeSchema", schema: "Envelope", child: "envelope"}
+  - {path: "packages/daemon/internal/daemon/state_events_test.go", symbol: "listenerEnvelope", schema: "Envelope", child: "envelope"}
+  - {path: "packages/daemon/internal/intake/decode.go", symbol: "envoyEnvelope", schema: "Envelope", child: "envelope"}
+  - {path: "packages/envoy-client/src/__tests__/transport.test.ts", symbol: "released", schema: "Envelope", child: "envelope"}
+  - {path: "packages/envoy-client/src/transport.ts", symbol: "EnvelopeResponseSchema", schema: "Envelope", child: "envelope"}
+  - {path: "packages/envoy-client/src/transport.ts", symbol: "PublishResponseSchema", schema: "Envelope", child: "envelope"}
+  - {path: "packages/envoy/cmd/listener/legion_handoff_test.go", symbol: "handedRepeatAnswer", schema: "Envelope", child: "envelope"}
+  - {path: "packages/envoy/cmd/listener/role_keep_test.go", symbol: "keptPublishAnswer", schema: "Envelope", child: "envelope"}
+  - {path: "packages/envoy/cmd/listener/stored_copy_answer_test.go", symbol: "ownCopyAnswer", schema: "Envelope", child: "envelope"}
+  - {path: "packages/envoy/cmd/listener/finished_role_handoff_test.go", symbol: "handedPublishAnswer", schema: "Envelope", child: "listener-api"}
+kept_names:
+  - {path: "packages/envoy/internal/dispatch/startup/started.go", symbol: "Envelope", reason: "Builds `contracts.Envelope{EventID, Source, SourceEventID, Topic, DedupeKey, IssuedAt, PayloadSummary, Payload, TraceID}`, then `item.Validate()`. `contracts.Envelope = listenerwire.Envelope` (internal/contracts/generated.go:20), generated in listenerwire/envelope_generated.go:10"}
+kept_matches:
+  - {path: "packages/envoy/listenerwire/listenerwire.go", symbol: "KeptSendResponse", schema: "Envelope", reason: "Compose / keep — embeds generated Envelope, then adds keep/holder response fields; does not hand-declare the envelope."}
+  - {path: "packages/envoy/listenerwire/listenerwire.go", symbol: "PublishResponse", schema: "Envelope", reason: "Compose / keep — embeds generated Envelope, adding publish/recipient/keep results."}
+  - {path: "packages/envoy/listenerwire/listenerwire.go", symbol: "SendResponse", schema: "Envelope", reason: "Compose / keep for the envelope pair — embedded envelope."}

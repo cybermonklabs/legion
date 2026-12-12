@@ -32,6 +32,9 @@ on:
         type: string
         required: true
 
+env:
+  GOPROXY: https://proxy.golang.org|direct
+
 jobs:
   pi-shared:
     name: pi-shared-share
@@ -46,11 +49,18 @@ jobs:
           persist-credentials: false
       # src/jj-attribution.test.ts runs the real jj in scratch repositories for two cases, and
       # refuses on GitHub Actions without one.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
       - uses: ./.github/actions/install-jj
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: pi-shared
+          export-go-env: 'true'
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}

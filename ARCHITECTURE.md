@@ -34,7 +34,7 @@ A measurement outranks any line here.
 
 - Make invalid input impossible to represent.
 
-- Change a contract so that the clients already deployed can still read it: no rollout updates both sides at once.
+- Change a contract between programs as `docs/contracts.md` says: the readers already deployed can still read it, and no rollout updates both sides at once.
 
 ## Components
 

@@ -32,6 +32,12 @@ skills/AGENTS.md
 
 # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-leaves-out-daemon-test-files-and-testdata
 packages/daemon/**/*_test.go
+
+# The files `bun run contracts` writes and its stamp, which .gitignore ignores: each image writes
+# its own in the stage that runs that command (docs/contracts.md), and a host's copy, which Docker
+# would otherwise send, could stand in for that stage's or make its freshness check pass.
+packages/contracts/generated/
+
 # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
 tools/**/*_test.go
 tools/moves/internal/testrepo/
@@ -41,13 +47,11 @@ packages/envoy/**/*_test.go
 packages/envoy/internal/integration/
 packages/envoy/internal/smoke/
 packages/envoy/deploy/
-# The envoy-infra Pulumi plugin's module, which no image builds, so the context leaves it out.
-# The worker image's target (//packages/daemon:worker_image) still holds it in its data, through
-# //packages/envoy:context_tree, so a merge group whose change touches only it builds the worker
-# image in ci.yaml's worker-image job: a run that costs runner time and misses no test. On main,
-# release.yaml's push paths match it (packages/envoy/**), and every release.yaml run on main
-# builds the worker image.
-packages/envoy/infra/
+# Keep only this module's selection inputs: generation stages use the root workspace's module
+# selection convention without copying the Pulumi sources into their contexts.
+packages/envoy/infra/*
+!packages/envoy/infra/go.mod
+!packages/envoy/infra/go.sum
 
 # Every package's changelog fragments, which no build reads: a pull request writes its changelog
 # entry as a fragment under packages/<pkg>/.changes/unreleased/, where it stays, and the release

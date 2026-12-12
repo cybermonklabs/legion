@@ -1,0 +1,155 @@
+{
+  "//": "R44 (dispatch://INFRA-6472/spec#b-same-output): each old copy this directory holds, by its row of the Verification table \"Same output (R44)\", its path at the merge base and its symbol. clean-detail.ts holds them, moved unchanged from lines 548 to 994 of that path, under their own names; clean-detail.test.ts is the comparison test.",
+  "merge_base": "f038551e7c3440bf5c3a087b4471834a6b65f95a",
+  "comparison": [{ "file": "clean-detail.test.ts", "row": "10a" }],
+  "rows": [
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "MAX_DETAIL_BYTES"
+    },
+    { "row": "10a", "path": "packages/pi-legion/src/capability-report.ts", "symbol": "HELD" },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "C1_INTRODUCER"
+    },
+    { "row": "10a", "path": "packages/pi-legion/src/capability-report.ts", "symbol": "OPENER" },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "HELD_READINGS"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "HELD_SEQUENCE"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "JWT_FIRST_HELD_SEQUENCE"
+    },
+    { "row": "10a", "path": "packages/pi-legion/src/capability-report.ts", "symbol": "isSpace" },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "truncateUtf8"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "CredentialRule"
+    },
+    { "row": "10a", "path": "packages/pi-legion/src/capability-report.ts", "symbol": "replacing" },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "URL_USERINFO"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "redactUserinfo"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "JWT_FIRST_UNHELD"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "JWT_FIRST_AFTER_HELD"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "JWT_FIRST_AFTER_SEQUENCE"
+    },
+    { "row": "10a", "path": "packages/pi-legion/src/capability-report.ts", "symbol": "JWT_SECOND" },
+    { "row": "10a", "path": "packages/pi-legion/src/capability-report.ts", "symbol": "JWT_THIRD" },
+    { "row": "10a", "path": "packages/pi-legion/src/capability-report.ts", "symbol": "isHexDigit" },
+    { "row": "10a", "path": "packages/pi-legion/src/capability-report.ts", "symbol": "isJwtValue" },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "escapeEndsAt"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "percentEndsAt"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "parametersEndAt"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "sequenceEndsAt"
+    },
+    { "row": "10a", "path": "packages/pi-legion/src/capability-report.ts", "symbol": "jwtStartAt" },
+    { "row": "10a", "path": "packages/pi-legion/src/capability-report.ts", "symbol": "matchEnd" },
+    { "row": "10a", "path": "packages/pi-legion/src/capability-report.ts", "symbol": "jwtEnd" },
+    { "row": "10a", "path": "packages/pi-legion/src/capability-report.ts", "symbol": "redactJwts" },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "LABELED_WORD"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "CREDENTIAL_RULES"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "CLEAN_DETAIL_PATTERNS"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "MAX_REDACTION_PASSES"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "ruleCharactersHanded"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "trimCharactersHanded"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "credentialRuleCharacters"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "trailingSpaceTrimCharacters"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "redactCredentials"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "withoutTrailingSpaces"
+    },
+    {
+      "row": "10a",
+      "path": "packages/pi-legion/src/capability-report.ts",
+      "symbol": "withoutLastCodePoint"
+    },
+    { "row": "10a", "path": "packages/pi-legion/src/capability-report.ts", "symbol": "cleanDetail" }
+  ]
+}

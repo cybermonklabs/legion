@@ -1,6 +1,64 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "GENERATE_CONTRACTS", "bun_script_test", "bun_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
+
+# The root contract command's modules. Root-command tests run in a real checkout, never an index
+# made from a subset of copied inputs: their copy scan reads the full tracked/unignored tree.
+filegroup(
+    name = "contracts_command",
+    srcs = ["contracts.ts"] + glob(
+        [
+            "contracts/**",
+            "tsconfig*.json",
+            "jsconfig*.json",
+            "package.json",
+            "bunfig.toml",
+        ],
+        allow_empty = True,
+        exclude = ["**/*.test.ts"],
+    ),
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "contracts_fixture_tests",
+    srcs = ["contracts/fixture-register.test.ts"],
+    visibility = ["//packages/contracts:__pkg__"],
+)
+
+# scripts/contracts/ as the worker image's build context keeps it, its test files among it and
+# none of the testdata the root .dockerignore drops: the files its `COPY scripts/contracts` reads
+# (//packages/daemon:worker_image).
+filegroup(
+    name = "contracts_context_files",
+    srcs = glob(
+        ["contracts/**"],
+        exclude = ["**/testdata/**"],
+    ),
+    visibility = ["//packages/daemon:__pkg__"],
+)
+
+bun_test(
+    name = "bun_test_contracts_command",
+    timeout = "long",
+    srcs = ["contracts-replay.test.ts"] + glob(["contracts/*.test.ts"]),
+    before = "bun run contracts:check\nbun run contracts",
+    bun_args = [
+        "--parallel=4",
+        "./scripts/contracts/",
+        "./scripts/contracts-replay.test.ts",
+    ],
+    checkout = True,
+    data = ["//:tree"],
+    directory = "",
+    install = False,
+    script = None,
+    tags = [
+        "no-cache",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
 
 # Job daemon-go (unit daemon-go/legs): the Stage 1 live proof (`bash
 # scripts/e2e/stage1-skeleton.sh`). It builds the daemon's legion with the host go, checks its vcs
@@ -81,15 +139,15 @@ harness_test(
 # Not a target: daemon-contract-convert.test.sh, which no job runs (bazel/test-inventory.sh's
 # EXCLUDED).
 
-# Job test (unit test/test): the third-party notices' test (`bun test
-# scripts/third-party-notices.test.ts` from the root). It lists the typeface the Dispatch web app
-# ships and reads its package.json and license.
+# Job test (unit test/test): bundled-dependency discovery and third-party notices.
+# The notices test also lists the Dispatch web app's typeface and reads its manifest and license.
 bun_test(
     name = "bun_test_third_party_notices",
     srcs = [
         "bundled-dependencies.test.ts",
         "third-party-notices.test.ts",
     ],
+    before = GENERATE_CONTRACTS,
     bun_args = [
         "scripts/third-party-notices.test.ts",
         "scripts/bundled-dependencies.test.ts",
@@ -97,10 +155,15 @@ bun_test(
     data = [
         "bundled-dependencies.ts",
         "third-party-notices.ts",
+        "//:contracts_generation_inputs",
         "//packages/dispatch:reads_scripts",
     ],
     directory = "",
     script = None,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # Job test (unit test/test): the semantic line-break checker's test (`bun test
@@ -108,10 +171,18 @@ bun_test(
 bun_test(
     name = "bun_test_semantic_line_breaks",
     srcs = ["semantic-line-breaks.test.ts"],
+    before = GENERATE_CONTRACTS,
     bun_args = ["scripts/semantic-line-breaks.test.ts"],
-    data = ["semantic-line-breaks.ts"],
+    data = [
+        "semantic-line-breaks.ts",
+        "//:contracts_generation_inputs",
+    ],
     directory = "",
     script = None,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # Job tooling-checks (unit tooling-checks/tooling-checks): the guides' semantic line breaks (`bun
@@ -119,17 +190,23 @@ bun_test(
 bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     srcs = ["semantic-line-breaks.guides.test.ts"],
+    before = GENERATE_CONTRACTS,
     bun_args = ["scripts/semantic-line-breaks.guides.test.ts"],
     data = [
         "e2e/README.md",
         "semantic-line-breaks.ts",
         ":e2e_files",
+        "//:contracts_generation_inputs",
         "//:reads_scripts_guides",
         "//packages/envoy:reads_scripts_guides",
         "//packages/envoy/cmd/dispatch:reads_scripts_guides",
     ],
     directory = "",
     script = None,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # Job tooling-checks (unit tooling-checks/tooling-checks): the typecheck of the guides' layout

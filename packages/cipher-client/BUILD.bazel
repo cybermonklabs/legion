@@ -8,6 +8,7 @@ bun_test(
         ["**"],
         exclude = ["**/*.test.ts"],
     ) + [
+        "//:contracts_generation_inputs",
         # The workspace packages it imports: @legion/contracts (and bunfig.toml's preload of its
         # held-secrets preload) and @legion/test-fixtures (the test script's --preload).
         "//packages/contracts:srcs",
@@ -23,16 +24,24 @@ bun_test(
         "//packages/envoy/internal/ciphertoken:testdata/connection-proof-go.json",
         "//packages/envoy/internal/ciphertoken:testdata/connection-proof-ts.json",
     ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # Job broker-client (unit broker-client/broker-client): the package's typecheck (`bun run
-# typecheck`: contracts' gen-api.ts, then tsc over src/, test/ and scripts/).
+# typecheck`: the root contract command, then tsc over src/, test/ and scripts/).
 bun_script_test(
     name = "typecheck",
     data = glob(["**"]) + [
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
         "//packages/contracts:srcs",
         "//packages/test-fixtures:srcs",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 

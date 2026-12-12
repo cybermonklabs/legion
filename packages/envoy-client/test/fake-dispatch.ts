@@ -6,6 +6,14 @@
 //   * `startFakeDispatch` — a real loopback server over that same handler, with the `/ws/live`
 //     upgrade the live socket opens.
 //
+// The route table answers only what Dispatch declares: each route's canned answer is held to the
+// status and the schema its operation declares in the /api/v1 document, through the shared
+// `answer` of `@legion/test-fixtures/contracts`, so a stub cannot serve an answer Dispatch cannot
+// give. It is served as the media type `answer` held it to:
+// a JSON type's as JSON, and any other type's, such as a stream's `text/event-stream`, as the text
+// itself. A `handler` is not held to the document, so a test can serve a legacy or malformed
+// answer on purpose.
+//
 // Two stand-ins of their own sit beside them, each for one call a package makes of Dispatch and
 // neither over the route table:
 //
@@ -15,6 +23,7 @@
 //
 // `RecordClient` and `LatestHandoff` live in packages that depend on this one, so the shapes they
 // need are declared here structurally rather than imported back.
+import { readFileSync } from "node:fs";
 import {
   type CreateArtifactInput,
   type EditArtifactInput,
@@ -22,6 +31,7 @@ import {
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_KEY_REUSED,
 } from "@legion/contracts";
+import { answer, isJson, routeOf } from "@legion/test-fixtures/contracts";
 import type { ServerWebSocket } from "bun";
 import {
   DispatchServiceError,
@@ -49,7 +59,11 @@ export interface FakeDispatchCall {
   readonly signal: AbortSignal | undefined;
 }
 
-/** Each route's body, by pathname, answered as JSON; a pathname no route names is a 404. */
+/**
+ * Each route's canned answer, by pathname: a JSON body; a text, for a route whose operation
+ * declares a type that is not JSON, such as a stream's `text/event-stream`; or `null` for a route
+ * whose operation answers with no body (204). A pathname no route names is a 404.
+ */
 export type FakeDispatchRoutes = Readonly<Record<string, unknown>>;
 
 /** What a caller may change about the requests a fake Dispatch answers. */
@@ -61,8 +75,14 @@ export interface FakeDispatchOptions {
    */
   readonly handler?: (call: FakeDispatchCall) => Response | Promise<Response>;
   /**
-   * Each route's body by pathname, answered as JSON with 200. A pathname no route names is
-   * `404 {code:"NOT_FOUND", error:<pathname>}`, as Dispatch's own router answers one.
+   * Each route's canned answer by pathname, answered with the status its operation declares in
+   * the /api/v1 document: 200 where it declares one, else its lowest 2xx (201, or 204 with no
+   * body). The answer must be one the document declares for that status: a body its schema
+   * refuses, or a route of no operation the document declares for the call's method, fails the
+   * call, naming the route and the member. It is served as the first of the status's media types,
+   * in sorted order, that takes it: a JSON type's answer as JSON, and any other type's as the text
+   * itself, with that type as its `content-type`. A pathname no route names is `404
+   * {code:"NOT_FOUND", error:<pathname>}`, as Dispatch's own router answers one.
    */
   readonly routes?: FakeDispatchRoutes;
 }
@@ -101,13 +121,67 @@ export function callOf(input: FetchInput, init?: RequestInit): FakeDispatchCall 
   };
 }
 
-/** `call`'s answer: the catch-all, else the route table, else Dispatch's own no-route 404. */
+/** The OpenAPI document of Dispatch's /api/v1, as far as the route table reads it. */
+interface DispatchDocument {
+  readonly paths: {
+    readonly [template: string]: {
+      readonly [method: string]: { readonly responses?: { readonly [status: string]: unknown } };
+    };
+  };
+}
+
+let v1Document: DispatchDocument | undefined;
+
+/** The /api/v1 document the server emits, `packages/contracts/generated/dispatch-api-v1/openapi.json`,
+ *  which `bun run contracts` writes from the Go route table and the test preload's stamp check
+ *  holds fresh. It is read at the first canned answer, so a test that serves none reads no document. */
+function dispatchDocument(): DispatchDocument {
+  v1Document ??= JSON.parse(
+    readFileSync(
+      new URL("../../contracts/generated/dispatch-api-v1/openapi.json", import.meta.url),
+      "utf8"
+    )
+  ) as DispatchDocument;
+  return v1Document;
+}
+
+/** The status a call of `method` to `pathname` is answered with: 200 where its operation declares
+ *  one, else the operation's lowest 2xx; 200 where the document declares no such operation, which
+ *  `answer` then refuses, naming the method and the path. */
+function declaredStatus(paths: DispatchDocument["paths"], method: string, pathname: string) {
+  const template = routeOf(paths, method, pathname);
+  const responses = template === undefined ? undefined : paths[template]?.[method.toLowerCase()];
+  const statuses = Object.keys(responses?.responses ?? {})
+    .filter((code) => /^2\d\d$/.test(code))
+    .map(Number)
+    .sort((a, b) => a - b);
+  return statuses.includes(200) ? 200 : (statuses[0] ?? 200);
+}
+
+/** `call`'s answer: the catch-all, else the route's canned answer with the status its operation
+ *  declares, held to the /api/v1 document and served as the media type it holds to, else
+ *  Dispatch's own no-route 404. */
 async function answerFor(options: FakeDispatchOptions, call: FakeDispatchCall): Promise<Response> {
   if (options.handler !== undefined) return await options.handler(call);
-  const body = options.routes?.[call.url.pathname];
-  return body === undefined
-    ? Response.json({ code: "NOT_FOUND", error: call.url.pathname }, { status: 404 })
-    : Response.json(body);
+  const { pathname } = call.url;
+  const body = options.routes?.[pathname];
+  if (body === undefined) {
+    return Response.json({ code: "NOT_FOUND", error: pathname }, { status: 404 });
+  }
+  const declared = dispatchDocument();
+  const status = declaredStatus(declared.paths, call.method, pathname);
+  let mediaType: string | undefined;
+  try {
+    mediaType = answer(declared, call.method, pathname, status, body);
+  } catch (error) {
+    throw new Error(
+      `the fake Dispatch's route ${pathname} answers ${call.method} ${pathname} with an answer the /api/v1 document does not declare: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  if (mediaType === undefined) return new Response(null, { status });
+  if (isJson(mediaType)) return Response.json(body, { status });
+  // `answer` holds a body to a type that is not JSON only where the body is a text.
+  return new Response(String(body), { headers: { "content-type": mediaType }, status });
 }
 
 /**

@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `bun run contracts:check` holds the case tables a register entry names under `cases`: each
+  table is `{rule, source, cases}` at `<package>/testdata/cases/<rule>.json`, each reader it names
+  calls `contracttest.Cases` or `cases` with that path, an entry whose compatibility is `cases`
+  names a table with a Go reader and a TypeScript reader, and a case is only added. The check
+  compares the cases with `origin/main`, and fails, naming it, where git cannot read it. The
+  register also reads `checks`, `report_off`, `copies`, `kept_names` and `kept_matches`, and refuses
+  a row of them it cannot type, naming the row.
+time: 2026-12-07T10:00:00Z
+custom:
+  Issue: contracts-command

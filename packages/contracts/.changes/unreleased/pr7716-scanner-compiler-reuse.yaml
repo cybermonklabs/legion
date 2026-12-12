@@ -1,0 +1,93 @@
+kind: Changed
+body: |-
+  The TypeScript copy scan of `bun run contracts:check` groups files by `tsconfig.json` and
+  reuses parsed sources and module resolutions within each configuration. Up to 64 external
+  modules share a program and checker when their import closures add no global effects.
+  Scripts, ambient augmentations and files without a configuration keep single-root programs.
+  Each chunk releases its program and checker. Moving to the next configuration releases
+  the preceding configuration's compiler state. The scan discovers builder templates before
+  checking reachable callers and filters plain literals by required member names. Imported
+  caller literals, spreads, computed keys and stable locators retain their checks.
+  The `contracts / check` job runs its command test files with `--parallel=4` on its
+  configured runner and within its configured timeout.
+
+  Workspace imports use the most specific matching export pattern: the longest prefix before
+  `*`, then the longest key. Exact exports win; a selected `null` export blocks the import
+  instead of falling back to a broader pattern.
+
+  Code outside `packages/contracts` no longer imports a Dispatch area module
+  (`src/dispatch-api-*.ts`) by a relative path into `packages/contracts/src`: the imports that did
+  now go through the package's exports.
+  Import those names from `@legion/contracts/dispatch-api` or the appropriate documented public subpath.
+  The imported names and values do not change.
+
+  Biome's generated-contract exemption covers every imported descendant.
+
+  Schema-literal spreads report a runtime builder when the scan follows the returned map
+  to schema-valued writes at nonliteral keys on that same binding. Calls and aliases retain
+  that proof. Each unresolved spread needs its own proof; opaque calls, unrelated writes and
+  unselected values leave the declaration unresolved.
+
+  Schema factories selected at run time retain that provenance even when the checker narrows
+  the callable to one known callback. Fixed selections follow only their selected value, and
+  opaque calls gain no builder exemption. Schema-valued callback literals are structural
+  candidates at their source.
+
+  `bun run contracts:check` fails on each copy-scan match that no `copies`, `kept_names` or
+  `kept_matches` row covers and no `sameoutput` metadata row exempts. A register file that writes
+  none of those keys covers no match. The base register's keys do not change which matches fail.
+
+  `docs/contracts.md` states the per-pair classification rules for entry-schema/declaration
+  pairs: which rows list real copies, when an incidental pair may use a kept row, and why a
+  canonical producer of another registered contract is not a copy.
+
+  The copy inventory records historical readers and scenario declarations by entry-schema pair,
+  including same-declaration own-contract copies for incidental kept matches. Relocated Bazel
+  event identities and shared scenario evidence retain their existing schema obligations.
+  New and repaired inventory rows omit `at` selectors when their path and symbol identify one declaration.
+  The inventory records unrelated name and structural matches for review-clone replay records,
+  topology measurements and rule versions, and the coverage parser's generic helper.
+
+  The Dispatch frame schema's definitions take the names of the zod schemas they are rendered
+  from. The public definition names `DispatchEvent`, `DispatchTargetedMessageDelivery`,
+  `DispatchTargetedCommentDelivery`, `DispatchTargetedMessagePayload` and
+  `DispatchTargetedCommentPayload` replace `event`, `messageDelivery`, `commentDelivery`,
+  `messagePayload` and `commentPayload`, respectively. The types exported by
+  `@legion/contracts/generated/dispatch-frame` use those same names. This rename preserves
+  the frame's wire members and the edge listener's verdict on each payload.
+  The frame's writer inventory lists both `packages/envoy/internal/dispatch/api` and
+  `packages/envoy/internal/dispatch/outbox` under `legion-envoy-v`, because both packages
+  produce frames.
+
+  The fixture-register test runs the full contract check on a miniature repository with
+  the real fixture entries, emitter and reader generator sources, pins, committed Go output
+  and replay recordings. Its generation and scanning are confined to that miniature repository.
+  The root contract command checks the whole repository.
+
+  The Bazel package checks share one contracts generation action. `bun run contracts` safely
+  reuses fresh outputs when its stamp proves the recorded inputs, toolchains and outputs
+  match; otherwise it regenerates them. Consumers run the command before reading outputs.
+  The separate `contracts / check` target compares the pristine checkout, generates outputs and
+  runs the command tests, followed by the independent `GOWORK=off` decoder. Installation
+  generates nothing. Both Dispatch documents are generated whole under `generated/dispatch-api-v1`
+  and `generated/dispatch-api-v2`.
+
+  The stamp `bun run contracts` writes is version 3. It also records what the freshness check
+  reads of each register entry: its file and each step's output paths, `ts_closure` and input
+  path patterns. The test preload and the dashboard's Vite build take those entries from the
+  stamp, and parse no register YAML, while the register files, the register's listing and the
+  register reader with its pins hold what the stamp records; otherwise they parse the register
+  and report what they reported before. A version 2 stamp is unreadable, so the next
+  `bun run contracts` writes every output and a new stamp. The command hashes the register before
+  it parses it and writes no stamp when the register changed after that, naming the file.
+
+  The CI test inventory, `bazel/coverage-list.py`, reads a Bun script that runs one `bun test`
+  after the contracts prefix its package's depth allows as `.github/scripts/bun_test_run.py` runs
+  it: that `bun test` alone, with the step's or the target's own arguments. So the native step and
+  the Bazel target of such a suite, the root `test:e2e-lib` among them, hold the same test files,
+  and the step's exclusions hold on both. A script of two bun tests, or of a bun test after another
+  command, is still no such suite. The contracts caller's step target holds the step files of its
+  check job too, and each job whose Go setup reads `packages/envoy/go.mod` holds that file.
+time: 2026-12-08T12:50:28Z
+custom:
+  Issue: pr7716

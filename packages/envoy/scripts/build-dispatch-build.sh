@@ -3,10 +3,11 @@
 # app, its `dispatch` command, and the test data the two-build test (cmd/dispatch/twobuild_*_test.go,
 # `go test -tags twobuild`) reads from it. It builds from `git archive` of the commit, so it makes
 # no worktree, branch or checkout. The server and its web app take the steps the commit's image
-# build takes (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile --ignore-scripts`, the contracts'
-# Go codegen, `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<sha>, so one commit
-# builds the same web app wherever it runs), and `go build` of ./cmd/dispatch with
-# `-X main.buildCommit`.
+# build takes (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile --ignore-scripts`, the commit's own
+# generation of the contracts (`bun run contracts` where its root package.json has that script,
+# else its packages/contracts' Go codegen), `bun run build:web` (stamped with the commit,
+# DISPATCH_BUILD=<sha>, so one commit builds the same web app wherever it runs), and `go build` of
+# ./cmd/dispatch with `-X main.buildCommit`.
 # The image does not build the `dispatch` command: the script builds the contracts bundle, then
 # runs the commit's own build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto`, so a
 # commit that needs another Go toolchain gets it.
@@ -17,9 +18,10 @@
 #   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --resolve
 #   packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 #
-# --web-only builds only the web app (web/) and COMMIT, without go, the server binary, the CLI
-# bundle, or the server floor-release check. --repo <git-dir> requires --web-only and reads
-# --commit from that repository instead of this checkout, bypassing the ancestor-of-HEAD check.
+# --web-only builds only the web app (web/) and COMMIT, without the server binary, the CLI
+# bundle, or the server floor-release check. Its commit's contract generation may still need Go.
+# --repo <git-dir> requires --web-only and reads --commit from that repository instead of this
+# checkout, bypassing the ancestor-of-HEAD check.
 # A shallow scratch repository must fetch the requested commit before this script runs.
 # --previous-release builds the newest legion-envoy-v* tag that is an ancestor of
 # `git merge-base HEAD origin/main`: the release production ran before this branch. --commit HEAD
@@ -173,25 +175,40 @@ readonly src=$out/src
 
 # The JavaScript parts: the install, the Go contracts the server compiles (regenerated, never the
 # copy in the tree) and the contracts bundle, then the web app and the command. The install, the
-# codegen and the web app are in the order the commit's image build makes them.
-(cd -- "$src" && bun install --frozen-lockfile --ignore-scripts) || fail "bun install --frozen-lockfile --ignore-scripts failed in the archive of $sha."
-(cd -- "$src/packages/contracts" && bun run gen:go && bun run build) ||
-  fail "the contracts build (gen:go, build) of $sha failed."
+# codegen and the web app are in the order the commit's image build makes them. A commit whose root
+# package.json has the `contracts` script generates with it, and its build scripts run it first;
+# an older commit runs the Go codegen of its own packages/contracts.
+(cd -- "$src" && env -u GOWORK bun install --frozen-lockfile --ignore-scripts) || fail "bun install --frozen-lockfile --ignore-scripts failed in the archive of $sha."
+contracts_probe=0
+(cd -- "$src" && bun -e 'process.exit(require("./package.json").scripts?.contracts ? 0 : 10)') || contracts_probe=$?
+case $contracts_probe in
+  0)
+    (cd -- "$src/packages/contracts" && env -u GOWORK bun run build) ||
+      fail "the contracts build (bun run build) of $sha failed."
+    ;;
+  10)
+    (cd -- "$src/packages/contracts" && env -u GOWORK bun run gen:go && env -u GOWORK bun run build) ||
+      fail "the contracts build (gen:go, build) of $sha failed."
+    ;;
+  *)
+    fail "could not read the scripts of $sha's package.json (bun exited $contracts_probe)."
+    ;;
+esac
 # The web app is stamped with the commit it builds from (`__DISPATCH_BUILD__` in
 # packages/dispatch/web/vite.config.ts, which reads DISPATCH_BUILD before GITHUB_SHA and the
 # clock), so a build of one commit has the same bytes wherever it runs, and no build of an earlier
 # commit carries the stamp of the run that builds it, which this tree's own dashboard carries too.
-(cd -- "$src/packages/dispatch" && DISPATCH_BUILD="$sha" bun run build:web) || fail "the web build (bun run build:web) of $sha failed."
+(cd -- "$src/packages/dispatch" && env -u GOWORK DISPATCH_BUILD="$sha" bun run build:web) || fail "the web build (bun run build:web) of $sha failed."
 [[ -f "$src/packages/dispatch/web/dist/index.html" ]] || fail "the web build of $sha wrote no web/dist/index.html."
 cp -R -- "$src/packages/dispatch/web/dist" "$out/web"
 if [[ -z "$web_only" ]]; then
   cli_script=$src/packages/envoy-client/scripts/build-dispatch-cli.sh
   [[ -f "$cli_script" ]] ||
     fail "$sha has no packages/envoy-client/scripts/build-dispatch-cli.sh. This script builds the dispatch command only with that script."
-  bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
+  env -u GOWORK bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
 
   (cd -- "$src/packages/envoy" &&
-    GOTOOLCHAIN=auto go build -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
+    env -u GOWORK GOTOOLCHAIN=auto go build -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
     fail "go build ./cmd/dispatch of $sha failed."
 
   readonly dispatch_dir=$src/packages/envoy/internal/dispatch

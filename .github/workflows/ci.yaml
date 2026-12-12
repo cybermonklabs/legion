@@ -14,9 +14,10 @@ on:
       migration-base:
         description: >-
           The commit main pointed at before the push this run tests. A run on main must name it.
-          With none, a run on another branch compares envoy-go-build's migrations and
-          text-checks' move registry with the branch's merge base with main, and the clone gate
-          of dispatch-ui compares the head's clone baseline with the head's own.
+          With none, a run on another branch compares envoy-go-build's migrations,
+          text-checks' move registry and contracts' case tables with the branch's merge base
+          with main, and the clone gate of dispatch-ui compares the head's clone baseline with
+          the head's own.
         type: string
         required: false
       every-job:
@@ -448,6 +449,7 @@ jobs:
     uses: ./.github/workflows/ci-job-contracts.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+      migration-base: ${{ inputs.migration-base }}
 
   # why: .github/ci-notes/ci.md#shared-source-packages
   test-fixtures:
@@ -970,7 +972,7 @@ jobs:
           base=$(.github/scripts/edited-migrations-base.sh)
           .github/scripts/check-changelog-fragments.py "$base" HEAD
 
-  # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top
+  # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act
   cancel-started:
     if: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' }}
     runs-on: ubuntu-24.04-arm

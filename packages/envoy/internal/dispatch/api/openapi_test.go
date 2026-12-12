@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -18,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 )
 
 // openAPIVersions are the versions of the API a document is emitted for (RenderOpenAPI).
@@ -78,7 +78,7 @@ func eachOpenAPIVersion(t *testing.T, check func(t *testing.T, version apiVersio
 	}
 }
 
-// The documents are committed artifacts and a generator's input, so two runs on one tree must
+// The documents are build outputs and a generator's input, so two runs on one tree must
 // write the same bytes: a map walked in its own order would make every run a diff, and no reader
 // could tell a real change from the walk.
 func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
@@ -329,53 +329,63 @@ func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	})
 }
 
-// The committed artifacts are what the clients' types are rendered from, so a tree whose document
-// has moved on fails `go test` as well as `envoy-dispatch openapi --check`: nobody has to remember
-// to run the command.
-func TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites(t *testing.T) {
+// The complete build-output writer preserves the emitter's bytes. The root contracts check
+// holds generated files and their consumers; native Go tests need no Bun install to read them.
+func TestTheOpenAPIWriterPreservesTheEmittersBytes(t *testing.T) {
 	t.Parallel()
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
-		if !bytes.Equal(committedOpenAPIOf(t, version), renderOpenAPI(t, version)) {
-			t.Fatalf("%s entries are stale: run `go run ./cmd/dispatch openapi` in packages/envoy and commit the entries",
-				openAPIDocumentPathOf(version))
+		if !bytes.Equal(writtenOpenAPIOf(t, version), renderOpenAPI(t, version)) {
+			t.Fatalf("the whole-document writer changed the /api/v%d emitter's bytes", version)
 		}
 	})
 }
 
-// committedOpenAPI reads the /api/v1 document this repository holds, which is what every
-// generated client of /api/v1 is written from and so what a test about the contract a client is
-// given reads.
-func committedOpenAPI(t testing.TB) []byte {
+// writtenOpenAPI reads the /api/v1 build-output document written through the production
+// whole-document writer from the current route table.
+func writtenOpenAPI(t testing.TB) []byte {
 	t.Helper()
-	return committedOpenAPIOf(t, apiV1)
+	return writtenOpenAPIOf(t, apiV1)
 }
 
-// Each test reads the same snapshot. Assemble its entries once, not once per
-// assertion or parallel test, so the split does not multiply filesystem reads.
-var committedOpenAPIEntries = sync.OnceValues(func() (map[apiVersion][]byte, error) {
-	documents := make(map[apiVersion][]byte, len(openAPIVersions))
-	for _, version := range openAPIVersions {
-		path := filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(openAPIDocumentPathOf(version)))
-		data, err := openapifiles.Read(path)
+// Materialize both documents once through the production writer, then read its complete files.
+// The temporary directory is removed before returning; no generated file in the checkout is
+// needed or modified by a native Go test.
+var writtenOpenAPIEntries = sync.OnceValues(func() (map[apiVersion][]byte, error) {
+	files, err := renderedOpenAPI()
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.MkdirTemp("", "dispatch-openapi-documents-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(root) }()
+	documents := make(map[apiVersion][]byte, len(files))
+	for _, file := range files {
+		path := filepath.Join(root, fmt.Sprintf("v%d.json", file.Version))
+		if err := WriteDocument(path, file.Bytes); err != nil {
+			return nil, err
+		}
+		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
 		}
-		documents[version] = data
+		documents[apiVersion(file.Version)] = data
 	}
 	return documents, nil
 })
 
-// committedOpenAPIOf reads the committed document of version.
-func committedOpenAPIOf(t testing.TB, version apiVersion) []byte {
+// writtenOpenAPIOf reads the complete build-output document of version.
+func writtenOpenAPIOf(t testing.TB, version apiVersion) []byte {
 	t.Helper()
-	documents, err := committedOpenAPIEntries()
+	documents, err := writtenOpenAPIEntries()
 	if err != nil {
-		t.Fatalf("read the committed /api/v%d document: %v", version, err)
+		t.Fatalf("read the written /api/v%d document: %v", version, err)
 	}
 	return documents[version]
 }
 
-// Each route that answers as_of (asOfAnswers) declares the query parameter as_of in the committed
+// Each route that answers as_of (asOfAnswers) declares the query parameter as_of in the generated
 // OpenAPI document, which every generated client is written from, and no other GET operation
 // declares it. A client written from the document would otherwise send no cut to a route that
 // answers one, or offer a cut to a route that refuses it 400 AS_OF_NOT_SERVED. The read class
@@ -403,8 +413,8 @@ func TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument(t *testing.T) {
 			Get *operation `json:"get"`
 		} `json:"paths"`
 	}
-	if err := json.Unmarshal(committedOpenAPI(t), &document); err != nil {
-		t.Fatalf("decode the committed document: %v", err)
+	if err := json.Unmarshal(writtenOpenAPI(t), &document); err != nil {
+		t.Fatalf("decode the written document: %v", err)
 	}
 	get := func(name string) *operation {
 		return document.Paths[strings.TrimPrefix(name, http.MethodGet+" ")].Get
@@ -710,7 +720,7 @@ func openAPITaggedRequired(goType reflect.Type) []string {
 // an answer is required exactly when its json tag carries neither omitempty nor omitzero and no
 // embedded pointer carries it, a pointer among them required and nullable and a value that is no
 // pointer, slice, map or interface never null; every other field is optional; and the object holds
-// no member its type does not declare. So every schema the committed document declares for an
+// no member its type does not declare. So every schema the generated document declares for an
 // answer's Go type, but one whose type writes its own JSON, is walked against that type's fields as
 // encoding/json reads them, and a document that marks one required field optional, or that drifts
 // from its types any other way, fails here naming the schema and the field. In the same document
@@ -723,10 +733,10 @@ func TestTheV2DocumentRequiresWhatTheStructsTag(t *testing.T) {
 		t.Fatalf("emit the documents: %v", err)
 	}
 	emitter := documents[apiV2].emitter
-	committed := committedOpenAPIOf(t, apiV2)
+	written := writtenOpenAPIOf(t, apiV2)
 	var document openAPIDocumentForTest
-	if err := json.Unmarshal(committed, &document); err != nil {
-		t.Fatalf("read the committed /api/v2 document: %v", err)
+	if err := json.Unmarshal(written, &document); err != nil {
+		t.Fatalf("read the written /api/v2 document: %v", err)
 	}
 	schemaOf := func(name string) map[string]any {
 		var schema map[string]any
@@ -780,8 +790,8 @@ func TestTheV2DocumentRequiresWhatTheStructsTag(t *testing.T) {
 	}
 
 	var tree map[string]any
-	if err := json.Unmarshal(committed, &tree); err != nil {
-		t.Fatalf("read the committed /api/v2 document: %v", err)
+	if err := json.Unmarshal(written, &tree); err != nil {
+		t.Fatalf("read the written /api/v2 document: %v", err)
 	}
 	transitions := 0
 	for _, route := range openAPIRoutes(apiV2) {
@@ -1008,8 +1018,8 @@ func openAPIAnyOfRefs(schema map[string]any) []string {
 func TestTheV2DocumentListsEveryCodeItCanAnswer(t *testing.T) {
 	t.Parallel()
 	var document openAPIDocumentForTest
-	if err := json.Unmarshal(committedOpenAPIOf(t, apiV2), &document); err != nil {
-		t.Fatalf("read the committed /api/v2 document: %v", err)
+	if err := json.Unmarshal(writtenOpenAPIOf(t, apiV2), &document); err != nil {
+		t.Fatalf("read the written /api/v2 document: %v", err)
 	}
 	want := map[string]any{}
 	for _, code := range apicode.All() {
@@ -1081,8 +1091,8 @@ func TestTheV2DocumentListsEveryCodeItCanAnswer(t *testing.T) {
 func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 	t.Parallel()
 	var document map[string]any
-	if err := json.Unmarshal(committedOpenAPIOf(t, apiV2), &document); err != nil {
-		t.Fatalf("read the committed /api/v2 document: %v", err)
+	if err := json.Unmarshal(writtenOpenAPIOf(t, apiV2), &document); err != nil {
+		t.Fatalf("read the written /api/v2 document: %v", err)
 	}
 	resolve := func(schema map[string]any) map[string]any {
 		for {
@@ -1114,7 +1124,7 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 	}
 }
 
-// TestTheIssueBodiesDescribeTheDueDateAsANullableDay holds both committed OpenAPI documents to
+// TestTheIssueBodiesDescribeTheDueDateAsANullableDay holds both generated OpenAPI documents to
 // describing due_date on the create and PATCH request bodies of v1 and v2 as the openAPIDay
 // fragment beside null (never {}), and on Issue and IssueSummary as a nullable string listed in
 // required.
@@ -1123,8 +1133,8 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 	const dayPattern = "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		var document map[string]any
-		if err := json.Unmarshal(committedOpenAPIOf(t, version), &document); err != nil {
-			t.Fatalf("read the committed /api/v%d document: %v", version, err)
+		if err := json.Unmarshal(writtenOpenAPIOf(t, version), &document); err != nil {
+			t.Fatalf("read the written /api/v%d document: %v", version, err)
 		}
 		resolve := func(schema map[string]any) map[string]any {
 			for {

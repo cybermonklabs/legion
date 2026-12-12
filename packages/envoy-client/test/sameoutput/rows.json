@@ -1,0 +1,12 @@
+{
+  "//": "R44 (dispatch://INFRA-6472/spec#b-same-output): each old copy this directory holds, by its row of the Verification table \"Same output (R44)\", its path at the merge base and its symbol. answer-for.ts holds it, moved unchanged from lines 104 to 111 of that path, under its own name; answer-for.test.ts is the comparison test, over recorded-routes.json, the route tables the tests passed to the fake at the merge base, and the 1,000 calls fast-check makes from seed 6472.",
+  "merge_base": "e1406d7c2db599fec9c590e69fcacfdd88fc0b37",
+  "comparison": [{ "file": "answer-for.test.ts", "row": "N-7112-3" }],
+  "rows": [
+    {
+      "row": "N-7112-3",
+      "path": "packages/envoy-client/test/fake-dispatch.ts",
+      "symbol": "answerFor"
+    }
+  ]
+}

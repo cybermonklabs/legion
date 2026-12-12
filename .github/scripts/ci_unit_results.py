@@ -5,19 +5,16 @@ No selector, pass cache or check-run API lives here. plan and evaluate judge one
 requested legs, and a proof declared in .github/ci/stable-proofs.json judges its required cases
 after that unit's evaluation; .github/actions/ci-unit-result runs both as steps of a workflow job.
 Each leg's invocation.json names the run, plan and attempt that produced it, so a leg that passed in
-an earlier attempt of the plan's run still counts after a rerun of the failed jobs. record-openapi
-runs the OpenAPI command and writes its receipt, and openapi judges the receipts. plan exits
-non-zero only for a refused plan, and evaluate and openapi exit 0 only for proven. For each
-result's meaning, see .github/ci-notes/ci.md, "The stable proof names and what each one covers".
+an earlier attempt of the plan's run still counts after a rerun of the failed jobs. plan exits
+non-zero only for a refused plan, and evaluate exits 0 only for proven. For each result's meaning,
+see .github/ci-notes/ci.md, "The stable proof names and what each one covers".
 """
 
 import argparse
 import json
 import os
 from pathlib import Path, PurePosixPath
-import subprocess
 import sys
-import time
 from typing import NamedTuple
 from urllib.parse import unquote, urlparse
 import xml.etree.ElementTree as ET
@@ -28,7 +25,6 @@ from bazel_patterns import ConfigurationsFailed, parse_attempt, read_configured_
 
 
 PROOFS_FILE = Path(__file__).resolve().parents[2] / ".github" / "ci" / "stable-proofs.json"
-OPENAPI_NAME = "envoy-go-build / unit envoy-go-build/openapi"
 
 
 class Proof(NamedTuple):
@@ -55,7 +51,7 @@ def artifact_prefix(unit):
 def new_result(name, unit=None):
     """The one result envelope every judgement prints, refused until the judgement completes."""
     return {"schema": 1, "name": name, "unit": unit, "state": "refused", "planned_legs": [],
-            "legs": {}, "assertions": {}, "receipts": [], "reasons": []}
+            "legs": {}, "assertions": {}, "reasons": []}
 
 
 def refuse(result, error):
@@ -453,83 +449,9 @@ def verdict(name, unit, plan_path, proof, evidence, producer, head, run_id, atte
     return result
 
 
-def openapi_versions(argv):
-    if len(argv) < 3 or Path(argv[0]).name != "dispatch" or argv[1] != "openapi":
-        raise Refused("native receipt did not execute the dispatch binary's openapi command")
-    args = argv[2:]
-    if args == ["--check"]:
-        return {1, 2}
-    if len(args) == 3 and args[0:2] == ["--check", "--version"] and args[2] in ("1", "2"):
-        return {int(args[2])}
-    raise Refused("native receipt is not openapi --check over committed entries")
-
-
-def openapi_verdict(receipts, run_id, run_attempt):
-    """Judge the OpenAPI command's receipts: completed, exit 0, of this run and attempt, and over
-    both API versions together. No Bazel result and no producer job result counts."""
-    result = new_result(OPENAPI_NAME)
-    try:
-        files = sorted(Path(receipts).glob("*.json"))
-        if not files:
-            raise Refused("the native OpenAPI command has no receipt")
-        covered, rows = set(), []
-        for path in files:
-            row = read_json(path)
-            if row.get("schema") != 1 or row.get("kind") != "openapi":
-                raise Refused(f"{path}: unexpected native receipt schema")
-            if (row.get("run_id"), row.get("run_attempt")) != (run_id, run_attempt):
-                raise Refused(f"{path}: the receipt belongs to another run or attempt")
-            if row.get("state") != "completed" or type(row.get("exit_code")) is not int or row["exit_code"] != 0:
-                raise Refused(f"{path}: the native command did not complete successfully")
-            versions = openapi_versions(row["argv"])
-            if row.get("versions") != sorted(versions):
-                raise Refused(f"{path}: version coverage differs from the recorded command")
-            covered.update(versions)
-            rows.append(row)
-        if covered != {1, 2}:
-            raise Refused("the native OpenAPI command did not check both API versions")
-        result.update(state="proven", receipts=rows)
-    except FAULTS as error:
-        refuse(result, error)
-    return result
-
-
-def record_openapi(args):
-    argv = args.command
-    if argv[:1] == ["--"]:
-        argv = argv[1:]
-    versions = openapi_versions(argv)
-    path = Path(args.receipt)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # Invalidate an old receipt before invocation. Cancellation cannot leave a pass.
-    row = {"schema": 1, "kind": "openapi", "run_id": args.run_id,
-           "run_attempt": args.run_attempt, "state": "started", "argv": argv,
-           "versions": sorted(versions), "exit_code": None, "started_ns": time.time_ns()}
-    path.write_text(json.dumps(row) + "\n")
-    try:
-        code = subprocess.run(argv, check=False).returncode
-    except OSError as error:
-        row["error"] = str(error)
-        code = 127
-    row.update(state="completed", exit_code=code, finished_ns=time.time_ns())
-    path.write_text(json.dumps(row) + "\n")
-    return code if code >= 0 else 1
-
-
 def main():
-    run = argparse.ArgumentParser(add_help=False)
-    run.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
-    run.add_argument("--run-attempt", default=os.environ.get("GITHUB_RUN_ATTEMPT", ""))
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="mode", required=True)
-    record = commands.add_parser("record-openapi", parents=[run],
-                                 help="execute the OpenAPI command and record its real exit status")
-    record.add_argument("--receipt", required=True)
-    record.add_argument("command", nargs=argparse.REMAINDER)
-    openapi = commands.add_parser("openapi", parents=[run],
-                                  help="judge the OpenAPI command's receipts of this run and attempt")
-    openapi.add_argument("--receipts", type=Path, required=True)
-    openapi.set_defaults(github_output=None)
     plan = commands.add_parser("plan", help="read the unit's plan: planned, absent or refused")
     evaluate = commands.add_parser("evaluate", help="judge every planned leg's artifact: proven, absent or refused")
     for sub in (plan, evaluate):
@@ -547,46 +469,37 @@ def main():
     evaluate.add_argument("--result", default="",
                           help="the result of the unit's producing job, needs.<job>.result: success whenever a leg is planned")
     args = parser.parse_args()
-    if args.mode == "record-openapi":
-        try:
-            return record_openapi(args)
-        except (Refused, OSError) as error:
-            parser.error(str(error))
-    if args.mode == "openapi":
-        result = openapi_verdict(args.receipts, args.run_id, args.run_attempt)
-        outputs, passed = [], result["state"] == "proven"
+    result = None
+    if args.proof is None:
+        unit, proof = args.unit, None
+        if not valid_unit(unit):
+            parser.error("--unit must be caller/unit without [legs]")
+        name = f"{unit.split('/', 1)[0]} / unit {unit}"
     else:
-        result = None
-        if args.proof is None:
-            unit, proof = args.unit, None
-            if not valid_unit(unit):
-                parser.error("--unit must be caller/unit without [legs]")
-            name = f"{unit.split('/', 1)[0]} / unit {unit}"
+        try:
+            # Only a named proof reads the declarations: a generic unit aggregate judges the
+            # configured plan alone, so no fault of that file decides it.
+            proofs = load_proofs(args.proofs)
+            if args.proof not in proofs:
+                raise Refused(f"{args.proofs}: unknown proof id {args.proof!r}")
+            proof = proofs[args.proof]
+        except FAULTS as error:
+            result = new_result(args.proof)
+            refuse(result, error)
         else:
-            try:
-                # Only a named proof reads the declarations: a generic unit aggregate judges the
-                # configured plan alone, so no fault of that file decides it.
-                proofs = load_proofs(args.proofs)
-                if args.proof not in proofs:
-                    raise Refused(f"{args.proofs}: unknown proof id {args.proof!r}")
-                proof = proofs[args.proof]
-            except FAULTS as error:
-                result = new_result(args.proof)
-                refuse(result, error)
-            else:
-                name, unit = proof.name, proof.unit
-        if result is None:
-            result = verdict(name, unit, args.plan, proof, args.evidence, args.result,
-                             args.head, args.run_id, args.run_attempt)
-        outputs = [f"state={result['state']}"]
-        if args.mode == "plan":
-            # The download steps of .github/actions/ci-unit-result/action.yml read these.
-            legs = result["planned_legs"]
-            outputs += [f"artifact-name={artifact_prefix(unit)}-{legs[0]}" if len(legs) == 1 else "artifact-name=",
-                        f"artifact-pattern={artifact_prefix(unit)}-*" if len(legs) > 1 else "artifact-pattern="]
-            passed = result["state"] != "refused"
-        else:
-            passed = result["state"] == "proven"
+            name, unit = proof.name, proof.unit
+    if result is None:
+        result = verdict(name, unit, args.plan, proof, args.evidence, args.result,
+                         args.head, args.run_id, args.run_attempt)
+    outputs = [f"state={result['state']}"]
+    if args.mode == "plan":
+        # The download steps of .github/actions/ci-unit-result/action.yml read these.
+        legs = result["planned_legs"]
+        outputs += [f"artifact-name={artifact_prefix(unit)}-{legs[0]}" if len(legs) == 1 else "artifact-name=",
+                    f"artifact-pattern={artifact_prefix(unit)}-*" if len(legs) > 1 else "artifact-pattern="]
+        passed = result["state"] != "refused"
+    else:
+        passed = result["state"] == "proven"
     print(json.dumps(result, sort_keys=True))
     if args.github_output:
         with args.github_output.open("a") as output:

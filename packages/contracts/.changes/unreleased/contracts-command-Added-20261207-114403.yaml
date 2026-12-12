@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  An entry that lists `checks` gets a reader module from `packages/contracts/scripts/gen-reader.ts`:
+  `@legion/contracts/generated/<id>` exports its types, `is<Name>` for each answer check and
+  `isRequest<Name>` for each request check, compiled by Ajv 8.20.0 with ajv-formats 3.0.1, and
+  `values`, the typed data of its `values` output. An answer check opens every closed object, so it
+  takes a member it does not know, and a request check reads the schema as the writer emits it.
+  `bun run contracts:check` reports the closed objects, the closed sets and the int64 members with
+  no safe maximum of each schema a reader reads, and fails on each part an entry does not turn off
+  in `report_off` with its reason.
+time: 2026-12-07T11:44:03Z
+custom:
+  Issue: contracts-command

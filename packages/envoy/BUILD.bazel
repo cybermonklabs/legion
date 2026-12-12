@@ -95,6 +95,11 @@ filegroup(
         "//packages/envoy/cmd/spec-check:all_files",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/consumernames/pgstore:all_files",
+        "//packages/envoy/contracttest:all_files",
+        "//packages/envoy/contracttest/internal/fixturedoc:all_files",
+        "//packages/envoy/contracttest/internal/fixturedoc/cmd/emit:all_files",
+        "//packages/envoy/contracttest/internal/replayfixture:all_files",
+        "//packages/envoy/contracttest/internal/replayfixture/cmd/record:all_files",
         "//packages/envoy/deploy/scripts:all_files",
         "//packages/envoy/dispatchblocks:all_files",
         "//packages/envoy/dispatchbody:all_files",
@@ -285,6 +290,9 @@ filegroup(
         "//packages/envoy/internal/dispatch/modelpace:all_files",
         "//packages/envoy/internal/dispatch/modeltest:all_files",
         "//packages/envoy/internal/dispatch/openapifiles:all_files",
+        "//packages/envoy/internal/dispatch/openapifiles/comparisondata:all_files",
+        "//packages/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split:all_files",
+        "//packages/envoy/internal/dispatch/openapifiles/sameoutput:all_files",
         "//packages/envoy/internal/dispatch/outbox:all_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:all_files",
         "//packages/envoy/internal/dispatch/platform/routing:all_files",
@@ -496,6 +504,11 @@ filegroup(
         "//packages/envoy/cmd/spec-check:context_files",
         "//packages/envoy/consumernames:context_files",
         "//packages/envoy/consumernames/pgstore:context_files",
+        "//packages/envoy/contracttest:context_files",
+        "//packages/envoy/contracttest/internal/fixturedoc:context_files",
+        "//packages/envoy/contracttest/internal/fixturedoc/cmd/emit:context_files",
+        "//packages/envoy/contracttest/internal/replayfixture:context_files",
+        "//packages/envoy/contracttest/internal/replayfixture/cmd/record:context_files",
         "//packages/envoy/deploy/scripts:context_files",
         "//packages/envoy/dispatchblocks:context_files",
         "//packages/envoy/dispatchbody:context_files",
@@ -686,6 +699,9 @@ filegroup(
         "//packages/envoy/internal/dispatch/modelpace:context_files",
         "//packages/envoy/internal/dispatch/modeltest:context_files",
         "//packages/envoy/internal/dispatch/openapifiles:context_files",
+        "//packages/envoy/internal/dispatch/openapifiles/comparisondata:context_files",
+        "//packages/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split:context_files",
+        "//packages/envoy/internal/dispatch/openapifiles/sameoutput:context_files",
         "//packages/envoy/internal/dispatch/outbox:context_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:context_files",
         "//packages/envoy/internal/dispatch/platform/routing:context_files",
@@ -969,6 +985,7 @@ step_test(
         # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
         # workspace manifest the web stage copies.
         "//:bun_install_inputs",
+        "//:contracts_generation_inputs",
         "//packages/contracts:all_files",
         "//packages/dispatch:all_files",
         "//packages/proof-editor:tree",
@@ -1307,6 +1324,26 @@ go_srcs(
     ],
 )
 
+# The registered production emitter's complete repository Go/embed closure, with no compile.
+# keep
+go_srcs(
+    name = "contracts_go_srcs",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/cmd/dispatch"],
+)
+
+# Fixture writers and the retained old Split driver used only by comparison/fixture tests.
+# keep
+go_srcs(
+    name = "contracts_fixture_go_srcs",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/contracttest/internal/fixturedoc/cmd/emit",
+        "//packages/envoy/contracttest/internal/replayfixture/cmd/record",
+        "//packages/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split",
+    ],
+)
+
 # What .github/scripts/pg-connection-ceiling.sh builds with `go run`
 # (//.github/ci/jobs:pg_connection_ceiling): the connections command's sources, compiling nothing.
 # keep
@@ -1359,6 +1396,11 @@ go_srcs(
         "//packages/envoy/cmd/spec-check",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
+        "//packages/envoy/contracttest",
+        "//packages/envoy/contracttest/internal/fixturedoc",
+        "//packages/envoy/contracttest/internal/fixturedoc/cmd/emit",
+        "//packages/envoy/contracttest/internal/replayfixture",
+        "//packages/envoy/contracttest/internal/replayfixture/cmd/record",
         "//packages/envoy/dispatchblocks",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchwire/live",
@@ -1524,7 +1566,9 @@ go_srcs(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/modeltest",
-        "//packages/envoy/internal/dispatch/openapifiles",
+        "//packages/envoy/internal/dispatch/openapifiles/comparisondata",
+        "//packages/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split",
+        "//packages/envoy/internal/dispatch/openapifiles/sameoutput",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/platform/routing",
@@ -1730,6 +1774,11 @@ filegroup(
         "//packages/envoy/cmd/spec-check:go_files",
         "//packages/envoy/consumernames:go_files",
         "//packages/envoy/consumernames/pgstore:go_files",
+        "//packages/envoy/contracttest:go_files",
+        "//packages/envoy/contracttest/internal/fixturedoc:go_files",
+        "//packages/envoy/contracttest/internal/fixturedoc/cmd/emit:go_files",
+        "//packages/envoy/contracttest/internal/replayfixture:go_files",
+        "//packages/envoy/contracttest/internal/replayfixture/cmd/record:go_files",
         "//packages/envoy/deploy/scripts:go_files",
         "//packages/envoy/dispatchblocks:go_files",
         "//packages/envoy/dispatchbody:go_files",
@@ -1900,6 +1949,9 @@ filegroup(
         "//packages/envoy/internal/dispatch/modelpace:go_files",
         "//packages/envoy/internal/dispatch/modeltest:go_files",
         "//packages/envoy/internal/dispatch/openapifiles:go_files",
+        "//packages/envoy/internal/dispatch/openapifiles/comparisondata:go_files",
+        "//packages/envoy/internal/dispatch/openapifiles/comparisondata/cmd/split:go_files",
+        "//packages/envoy/internal/dispatch/openapifiles/sameoutput:go_files",
         "//packages/envoy/internal/dispatch/outbox:go_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:go_files",
         "//packages/envoy/internal/dispatch/platform/routing:go_files",

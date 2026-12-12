@@ -1,5 +1,5 @@
 load("//bazel/go:srcs.bzl", "go_srcs")
-load("//bazel/sh:defs.bzl", "job_steps_test")
+load("//bazel/sh:defs.bzl", "job_steps_test", "step_test")
 
 # The step files of each selected caller in ci.yaml, including native fallbacks.
 # The catalog attaches modelled units to their caller's _steps target, so changed step inputs
@@ -452,6 +452,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-broker-client.yaml",
+        "//packages/envoy:go.mod",
     ],
 )
 
@@ -522,6 +523,7 @@ job_steps_test(
         ":action_setup_bazel",
         ":action_setup_bun",
         "//:.github/workflows/ci-job-claude-envoy.yaml",
+        "//packages/envoy:go.mod",
     ],
 )
 
@@ -533,18 +535,78 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-conflicts-script.yaml",
+        "//packages/envoy:go.mod",
     ],
 )
 
-# contracts: .github/workflows/ci-job-contracts.yaml.
+# contracts: .github/workflows/ci-job-contracts.yaml. The walk reads the steps of both its jobs, the
+# package unit's and the full check's, so this target holds the check's step files too;
+# contracts_check_steps holds the check job's own, for its unit.
 job_steps_test(
     name = "contracts_steps",
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_upload",
+        ":action_install_gotestsum",
         ":action_install_jj",
         ":action_setup_bazel",
+        ":action_setup_bun",
         "//:.github/workflows/ci-job-contracts.yaml",
+        "//.github/scripts:edited-migrations-base.sh",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
+        "//:go_work",
+        "//scripts:contracts_command",
+    ],
+)
+
+job_steps_test(
+    name = "contracts_check_steps",
+    data = [
+        ":action_bazel_test",
+        ":action_ci_ok_report",
+        ":action_go_test_events_upload",
+        ":action_install_gotestsum",
+        ":action_install_jj",
+        ":action_setup_bazel",
+        ":action_setup_bun",
+        "//:.github/workflows/ci-job-contracts.yaml",
+        "//:bun_install_inputs",
+        "//.github/scripts:edited-migrations-base.sh",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
+        "//.github/scripts:gh-read.sh",
+        "//:go_work",
+        "//scripts:contracts_command",
+    ],
+)
+
+# The generated fixture reader is a separate module, excluded from Gazelle by the repository's
+# testdata rule. Execute its decoder independently of the fixture regeneration tests.
+step_test(
+    name = "contracts_gotypes",
+    timeout = "long",
+    command = [
+        "gotestsum",
+        "--jsonfile",
+        "$${RUNNER_TEMP}/go-test-events/contracts-gotypes.jsonl",
+        "--format",
+        "standard-quiet",
+        "--raw-command",
+        "--",
+        "go",
+        "test",
+        "-json",
+        "-count=1",
+        "./...",
+    ],
+    # This decoder is the second half of the full root check, not a narrower package check.
+    # Holding the same checkout makes both ordered units reach every root-check change.
+    data = ["//:tree"],
+    directory = "packages/contracts/scripts/testdata/gotypes",
+    env = {"GOWORK": "off"},
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
@@ -594,6 +656,7 @@ job_steps_test(
         "//.github/scripts:dispatch-browser-alone-suite.sh",
         "//.github/scripts:dispatch-browser-fetch-artifact.sh",
         "//.github/scripts:dispatch-browser-merge-reports.sh",
+        "//.github/scripts:dispatch-browser-place-artifact.sh",
         "//.github/scripts:dispatch-browser-postgres.sh",
         "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
         "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
@@ -606,7 +669,7 @@ job_steps_test(
         "//.github/scripts:fetch-main-history.sh",
         # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
         # The multiprocess job's step "Find the retention pair the roll rows need".
         "//packages/dispatch:e2e/tools/retention-pair.ts",
         "//packages/envoy:go.mod",
@@ -632,6 +695,7 @@ job_steps_test(
         "//:.github/workflows/dispatch-browser.yaml",
         "//.github/scripts:dispatch-browser-fetch-artifact.sh",
         "//.github/scripts:dispatch-browser-merge-reports.sh",
+        "//.github/scripts:dispatch-browser-place-artifact.sh",
         "//.github/scripts:dispatch-browser-postgres.sh",
         "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
         "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
@@ -640,7 +704,7 @@ job_steps_test(
         "//.github/scripts:dispatch-browser-verdict.sh",
         # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
         "//packages/envoy:go.mod",
     ],
 )
@@ -713,6 +777,7 @@ job_steps_test(
         "//:reads_dispatch_census",
         "//docs/site:src/content/docs/dispatch/running-dispatch.md",
         "//packages/envoy:deploy/compose/dispatch.acceptance.compose.yml",
+        "//packages/envoy:go.mod",
         "//packages/envoy/cmd/dispatch:README.md",
     ],
 )
@@ -742,6 +807,7 @@ job_steps_test(
         ":action_pull_test_images",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-client.yaml",
+        "//packages/envoy:go.mod",
     ],
 )
 
@@ -809,14 +875,11 @@ job_steps_test(
     ],
 )
 
-# envoy-go-build: .github/workflows/ci-job-envoy-go-build.yaml. Its step "Check the OpenAPI
-# document is generated from the route table" runs `openapi --check` of the dispatch binary, which
-# reads the committed entries of the two documents from the checkout; its architecture-check and
-# spec-check steps judge the actions' default directories (.dispatch/architecture and
-# .dispatch/spec); its spec-check guard step reads every regular file under .github/workflows,
-# .github/actions, .github/scripts and scripts (spec-check/guard.go, ciDirs); and its migration lint
-# reads .squawk.toml from the checkout. The walk does not reach those directories, OpenAPI entries
-# or configuration, so they are named here.
+# envoy-go-build: its architecture-check and spec-check steps judge the actions' default
+# directories (.dispatch/architecture and .dispatch/spec). The spec-check guard reads every
+# regular file under .github/workflows, .github/actions, .github/scripts and scripts, and the
+# migration lint reads .squawk.toml from the checkout. Directory walks and configuration are
+# declared here because the step reader cannot infer their files.
 # The full Envoy tree below holds the declarations that the link gate reads and the Go closure of
 # the server the README guard's job builds, so an unlinked operating_limits.go selects the job.
 job_steps_test(
@@ -825,7 +888,6 @@ job_steps_test(
         ":action_architecture_check",
         ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_ci_unit_result",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":action_spec_check",
@@ -841,7 +903,6 @@ job_steps_test(
         "//.github/scripts:fetch-depth-if-shallow.sh",
         "//:github_workflows",
         "//:go_work",
-        "//packages/contracts:files_schemas_dispatch_openapiany_all",
         "//packages/envoy:tree",
         "//packages/envoy/internal/dispatch/pmdoc/gen:differential.sh",
         "//scripts:go-third-party-notices.sh",
@@ -1112,6 +1173,7 @@ job_steps_test(
         ":action_install_tmux",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-pi-envoy.yaml",
+        "//packages/envoy:go.mod",
     ],
 )
 
@@ -1138,6 +1200,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-pi-legion.yaml",
+        "//packages/envoy:go.mod",
     ],
 )
 
@@ -1150,6 +1213,7 @@ job_steps_test(
         ":action_install_jj",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-pi-shared.yaml",
+        "//packages/envoy:go.mod",
     ],
 )
 
@@ -1241,6 +1305,7 @@ job_steps_test(
         ":action_setup_bazel",
         ":action_setup_bun",
         "//:bun_install_inputs",
+        "//:contracts_generation_inputs",
         "//.github/actions/bun-test-reports-upload:all_files",
         "//.github/actions/harness-times-upload:all_files",
         "//.github/scripts:bun_test_record.py",
@@ -1252,7 +1317,6 @@ job_steps_test(
         "//.github/scripts:harness_line_times.py",
         "//.github/scripts:test-lib.sh",
         "//:go_work",
-        "//packages/contracts:api_documents",
         "//packages/daemon:go.mod",
     ],
 )
@@ -1265,6 +1329,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-test-fixtures.yaml",
+        "//packages/envoy:go.mod",
     ],
 )
 
@@ -1359,6 +1424,7 @@ job_steps_test(
         ":action_install_changie",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-test.yaml",
+        "//packages/envoy:go.mod",
     ],
 )
 
@@ -1505,8 +1571,7 @@ job_steps_test(
 # dispatch-two-builds-same (ci-job-dispatch-two-builds.yaml), its unit same: the step "Build this
 # tree as the previous build" runs //packages/envoy/scripts:dispatch_previous_build with
 # PREVIOUS_COMMIT=HEAD, and build-dispatch-build.sh builds this tree from its `git archive`:
-# `bun install --frozen-lockfile --ignore-scripts` (the install's inputs alone: it runs no
-# postinstall), the contracts' `bun run gen:go` and `bun run build`,
+# `bun install --frozen-lockfile --ignore-scripts`, this commit's `bun run contracts` and contracts build,
 # `bun run build:web` in packages/dispatch, `go build ./cmd/dispatch` in packages/envoy under the
 # root Go workspace, the dispatch command's bundle by packages/envoy-client's build-dispatch-cli.sh,
 # and copies of pmdoc's corpus and block manifest and of text's testdata. The unit's Go suite reads

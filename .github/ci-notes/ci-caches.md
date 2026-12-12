@@ -87,7 +87,8 @@ go-daemon (typecheck, text-checks, daemon-go, step-models-chain and pi-legion), 
 and envoy-refill, the embedder and ask-card jobs of .github/workflows/dispatch-browser.yaml,
 the re-record job of .github/workflows/dispatch-browser-nightly.yaml, and ci-caches.yaml's
 envoy, envoy-darwin-vet and envoy-linux-vet jobs), go-envoy-test
-(envoy-go, the multiprocess and
+(envoy-go, plugin-pack, whose pi-envoy prepack runs `bun run contracts` on the host go and
+compiles the Dispatch server in this checkout, the multiprocess and
 visual jobs of .github/workflows/dispatch-browser.yaml, which run on its full lane alone, the
 lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it with: those two
 build the Dispatch server with cgo on, whose packages
@@ -112,13 +113,11 @@ build job of release-envoy-infra.yaml).
 
 A job restores a family only where its own host go reads one: a run step's go build, run, test or
 vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`),
-such as daemon_test's builds of the Envoy binaries or a go vet target. Bazel compiles a job's own
-Go tests with its own Go SDK and reads no family. Two jobs restore none. plugin-pack's tests run
-Oh My Pi, `bun pm pack` and tar; its host go runs `go env` and bazel-test's
-`go tool test2json`, which reads no module and builds the standard library's cmd/test2json into
-an empty build cache in each run, so the job pays for that build rather than for a restore of
-the whole go-daemon entry. envoy-go-checks' unit holds no go_test, and its harnesses that name
-go put a stand-in go on PATH, so its host go runs `go env` and nothing else.
+such as daemon_test's builds of the Envoy binaries, plugin-pack's pi-envoy prepack running
+`bun run contracts` in the checkout, or a go vet target. Bazel compiles a job's own
+Go tests with its own Go SDK and reads no family. One job restores none: envoy-go-checks' unit
+holds no go_test, and its harnesses that name go put a stand-in go on PATH, so its host go runs
+`go env` and nothing else.
 
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
@@ -126,7 +125,7 @@ objects. So each family is filled on every architecture one of its readers runs 
 leg per runner: go-notices and go-envoy-race on ubuntu-24.04-arm alone, where lint and the race
 lane run; go-daemon, go-envoy, go-envoy-test and go-envoy-infra on ubuntu-24.04-arm and on
 ubuntu-24.04 both, since each has a reader on each (typecheck, text-checks and the envoy lanes but one on the
-first; daemon-go, step-models-chain, pi-legion, envoy-go-build,
+first; daemon-go, plugin-pack, step-models-chain, pi-legion, envoy-go-build,
 the browser lane, the two-build jobs and the release builds on the second);
 and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where
 envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that

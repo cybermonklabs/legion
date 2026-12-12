@@ -659,9 +659,9 @@ Links between plugins use names such as `skill://using-dispatch`, which resolve 
 
 `scripts/pi-plugin-prepack.sh` at the repository root is both plugins' `prepack` and says which
 skills each ships: a new skill of this package joins its list there, and a Legion skill joins a
-row of `packages/pi-shared/src/role-skills.json`. It builds this
-package's one entry, writes the notices, stages this package's partition into `dist/skills`,
-and takes group and other write from every
+row of `packages/pi-shared/src/role-skills.json`. It runs `bun run contracts`, as this package's
+`build` does, builds this package's one entry, writes the notices, stages this package's partition
+into `dist/skills`, and takes group and other write from every
 path the pack ships (each `files` entry, the manifest and the root's README and licence files),
 so the tarball's modes do not depend on the packer's umask. The published manifest exposes
 `dist/envoy.js` for `omp.extensions` (only `omp.skills` ships as committed, since `dist/skills` is

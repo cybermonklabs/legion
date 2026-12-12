@@ -32,8 +32,7 @@ go_test(
         "image_test.go",
         "overlays_test.go",
     ],
-    data = [
-        "//packages/contracts:fixtures/capability-redaction.json",  # keep
+    data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/capability-redaction-plugin-report.json",  # keep
         "//packages/daemon:files_docker_claude_code_all",  # keep
     ],
@@ -41,9 +40,34 @@ go_test(
     deps = [
         "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/capabilities/capabilitiestest",
+        "//packages/daemon/internal/capabilities/fixturetext",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/runtime",
+        "//packages/envoy/contracttest",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/cases/capability-redaction-branches.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/capabilities/sameoutput:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/cases/capability-redaction-patterns.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/capabilities/sameoutput:__pkg__",
     ],
 )

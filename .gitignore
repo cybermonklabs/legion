@@ -172,13 +172,14 @@ packages/*/dist/
 # rest of the package, and `npm pack` reads package.json's "files" list rather than git, so an
 # ignored path is packed all the same.
 packages/claude-envoy/legion/
-# The Dispatch API's TypeScript types, one module per API version. The developer root
-# postinstall assembles the documents from committed per-path/component entries and
-# renders these modules; CI's --ignore-scripts installs use explicit producers.
-# Only type checks read the modules; Bun erases their type-only exports.
+# What `bun run contracts` writes and no commit holds: every generated file that is not Go, and
+# its stamp of the inputs it read (docs/contracts.md).
+packages/contracts/generated/
+# Where installation wrote generated modules and documents before `bun run contracts` moved them
+# under packages/contracts/generated/: an older checkout still holds them, and nothing deletes
+# a file in a checkout.
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts
-# OpenAPI aggregates are assembled from the committed per-path/component entries.
 packages/contracts/schemas/dispatch-openapi.json
 packages/contracts/schemas/dispatch-openapi-v2.json
 

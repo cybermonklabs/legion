@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/sh:defs.bzl", "step_test")
 
 # The package's `test` script is four `bun run`s, and each is a target of this file: the
@@ -15,6 +15,7 @@ _SAME_TEST_SCRIPT = same_test_script("packages/dispatch", _TEST_SCRIPT)
 # with the fixture table beside it, and the notices script web/vite.config.ts imports (which the
 # scripts program, web/tsconfig.scripts.json, lists).
 _LANE_LABELS = [
+    "//:contracts_generation_inputs",
     "//packages/cipher-client:srcs",
     "//packages/contracts:srcs",
     "//packages/envoy-client:test_support",
@@ -52,7 +53,6 @@ _WEB_DATA = _LANE_DATA + glob([
     "//.github/scripts:edited-migrations-base.sh",
     "//.github/scripts:fetch-depth-if-shallow.sh",
     "//.github/scripts:reads_dispatch_harness",
-    "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
     "//packages/envoy/internal/dispatch/api:reads_dispatch",
     "//packages/envoy/internal/dispatch/text:reads_dispatch",
@@ -60,10 +60,7 @@ _WEB_DATA = _LANE_DATA + glob([
 
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui): the web lane
 # (`bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx`), eight
-# workers in random order (bunfig.toml). Its web/src/features/refs/surface-lists.test.ts reads the
-# contract's stored texts out of packages/contracts/src/dispatch-api.generated.ts, which the root
-# postinstall writes; the install of bazel/bun/repositories.bzl runs no postinstall
-# (--ignore-scripts), so the lane writes it in its copy first (GEN_API).
+# workers in random order (bunfig.toml). The public script emits its own registered inputs.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -74,7 +71,7 @@ bun_test(
         ],
         exclude = ["web/src/app-sign-out.test.tsx"],
     ),
-    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
+    before = _SAME_TEST_SCRIPT,
     bun_args = [
         "web/src",
         "--path-ignore-patterns",
@@ -82,7 +79,11 @@ bun_test(
     ],
     data = _WEB_DATA,
     script = "test:web",
-    tags = ["cpu:8"],
+    tags = [
+        "cpu:8",
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui): the sign-out lane
@@ -92,7 +93,7 @@ bun_test(
     name = "bun_test_web_sign_out",
     timeout = "long",
     srcs = ["web/src/app-sign-out.test.tsx"],
-    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
+    before = _SAME_TEST_SCRIPT,
     bun_args = [
         "--timeout",
         "410000",
@@ -100,6 +101,10 @@ bun_test(
     ],
     data = _WEB_DATA,
     script = "test:web",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): the harness lane (`bun run test:harness
@@ -114,14 +119,12 @@ bun_test(
 # it ignores, so the copy is a repository whose index holds what the checkout's does, with the
 # root's .gitignore; editor-import-rule.test.ts copies biome.json into each tree it lints;
 # manifest-resolution.test.ts reads pmdoc's generator's tsconfig.json as tsc does.
-# stub-recordings.test.ts and visual-guard.test.ts (through e2e/visual-guard.ts) read
-# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so the copy assembles it first (GEN_API).
+# The public harness script builds Node-compatible contracts in this target's own copy.
 bun_test(
     name = "bun_test_harness",
     timeout = "long",
     srcs = glob(["e2e/**/*.test.ts"]),
-    before = _SAME_TEST_SCRIPT + GEN_API + "\ncd packages/dispatch && bun run build:contracts\n",
+    before = _SAME_TEST_SCRIPT,
     bun_args = ["e2e/__tests__"],
     data = _LANE_DATA + glob([
         "web/**/*.test.ts",
@@ -144,11 +147,15 @@ bun_test(
     ],
     git_index = True,
     script = "test:harness",
-    tags = ["cpu:8"],
+    tags = [
+        "cpu:8",
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): the dashboard's typecheck (`bun run
-# typecheck`: contracts' gen-api.ts, then `tsc -b` over tsconfig.json, the solution whose
+# typecheck`: the root contract command, then `tsc -b` over tsconfig.json, the solution whose
 # references are the package's four programs: web/tsconfig.app.json, web/tsconfig.test.json,
 # web/tsconfig.scripts.json and e2e/tsconfig.json). The test and e2e programs take the test files
 # of web/src and e2e too, so the copy holds them and the contracts fixtures they import
@@ -162,8 +169,12 @@ bun_script_test(
         "web/**/*.test.ts",
         "web/**/*.test.tsx",
     ]) + [
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
         "//packages/contracts:reads_dispatch_web",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
@@ -203,6 +214,10 @@ bun_script_test(
         "scripts/build-checks.sh",
     ],
     data = _BUILD_DATA,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # What the web app's build (:build) reads from the sources, without the Bun toolchain and the
@@ -259,8 +274,8 @@ filegroup(
     srcs = [
         ":e2e_inputs",
         "//:bun_install_inputs",
+        "//:contracts_generation_inputs",
         "//:go_work",
-        "//packages/contracts:api_documents",
         "//packages/contracts:reads_dispatch_harness",
         "//packages/envoy:dispatch_e2e_binaries",
         "//packages/envoy-client:dispatch_cli",

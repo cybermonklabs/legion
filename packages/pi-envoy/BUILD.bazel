@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "GENERATE_CONTRACTS", "bun_script_test", "bun_test")
 
 _PACKAGE = glob(
     ["**"],
@@ -11,6 +11,7 @@ _PACKAGE = glob(
 # What the plugin's pack reads beside the package: the prepack script, which bundles envoy.ts and
 # the Dispatch CLI, writes the notices and stages the skills, and the sources it bundles.
 _PACK_DATA = _PACKAGE + [
+    "//:contracts_generation_inputs",
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:srcs",
@@ -37,16 +38,13 @@ _TEST_DATA = _PACK_DATA + [
 # four of them (card-delivery, live-stop, session-surface, tmux-place) deliver through the job's
 # NATS service (LEGION_TEST_NATS_URL, which --config=ci passes). The Docker row talks to the
 # runner's Docker daemon, so the target runs outside the sandbox, as every target that uses Docker
-# does. @legion/envoy-client/test/route-answers, which envoy.test.ts and the stand-ins import,
-# reads packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall
-# assembles from the committed entries, so the copy assembles it first (GEN_API).
+# does. The public script generates the document its route-answer helpers read.
 # The retention regression's real role takeover preflight checks bin/envoy-channel.ts for
 # readability; the fixture exits at trap installation without running the server.
 bun_test(
     name = "bun_test",
     timeout = "long",
     srcs = glob(["**/*.test.ts"]),
-    before = GEN_API,
     data = _TEST_DATA + [
         "//packages/claude-envoy:bin/envoy-channel.ts",
     ],
@@ -57,12 +55,16 @@ bun_test(
     ],
 )
 
-# Job pi-envoy (unit pi-envoy/pi-envoy): the typecheck (`bun run typecheck`: contracts'
-# gen-api.ts, then tsc).
+# Job pi-envoy (unit pi-envoy/pi-envoy): the typecheck (`bun run typecheck`: the root contracts
+# command, then tsc).
 bun_script_test(
     name = "typecheck",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
@@ -75,6 +77,10 @@ bun_script_test(
         "scripts/pack-check.sh",
     ],
     data = _PACK_DATA,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # The session-stall job's suites of this package: each starts the Envoy stack of
@@ -89,12 +95,10 @@ bun_script_test(
 # pi-envoy, the test script on extensions/envoy.test.ts (one test, by name). The `--timeout` after
 # the script's own is the suite's guard: bun takes the
 # last `--timeout` of its command line (.github/workflows/ci-job-envoy-session-stall.yaml's
-# comment on its Bazel step says how it was sized). envoy.test.ts imports route-answers, so the
-# copy assembles the API document first, as for bun_test (GEN_API).
+# comment on its Bazel step says how it was sized).
 bun_test(
     name = "bun_test_stall",
     srcs = ["extensions/envoy.test.ts"],
-    before = GEN_API,
     bun_args = [
         "extensions/envoy.test.ts",
         "-t",
@@ -146,6 +150,7 @@ bun_test(
 # above do.
 bun_script_test(
     name = "smoke_role_takeover",
+    before = GENERATE_CONTRACTS,
     command = [
         "bash",
         "packages/pi-envoy/scripts/smoke-role-takeover.sh",

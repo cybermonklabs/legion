@@ -216,14 +216,20 @@
       "id": "G15",
       "reads": "the review routes of both versions and the plan-review routes, which answer a review: each route's declaration answers the whole review (Response: model.ArtifactReview{}), whose schema in both documents holds every member the review's JSON writes, carries_version among them, so none drops a member; the review's JSON never holds event_seq, which the approval read answers as seq",
       "anchors": [
-        ["contracts/schemas/dispatch-openapi.json", "\"/api/v1/artifacts/{id}/reviews\""],
+        ["contracts/generated/dispatch-api-v1/openapi.json", "\"/api/v1/artifacts/{id}/reviews\""],
         [
-          "contracts/schemas/dispatch-openapi.json",
+          "contracts/generated/dispatch-api-v1/openapi.json",
           "\"/api/v1/artifacts/{id}/versions/{number}/reviews\""
         ],
-        ["contracts/schemas/dispatch-openapi.json", "\"/api/v1/artifacts/{id}/plan-reviews\""],
-        ["contracts/schemas/dispatch-openapi-v2.json", "\"/api/v2/artifacts/{id}/reviews\""],
-        ["contracts/schemas/dispatch-openapi-v2.json", "\"/api/v2/artifacts/{id}/plan-reviews\""],
+        [
+          "contracts/generated/dispatch-api-v1/openapi.json",
+          "\"/api/v1/artifacts/{id}/plan-reviews\""
+        ],
+        ["contracts/generated/dispatch-api-v2/openapi.json", "\"/api/v2/artifacts/{id}/reviews\""],
+        [
+          "contracts/generated/dispatch-api-v2/openapi.json",
+          "\"/api/v2/artifacts/{id}/plan-reviews\""
+        ],
         [
           "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_reviews+post.go",
           "Response: model.ArtifactReview{}"
@@ -257,7 +263,7 @@
         ],
         [
           "envoy/internal/dispatch/api/openapi_test.go",
-          "TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites"
+          "TestTheOpenAPIWriterPreservesTheEmittersBytes"
         ]
       ],
       "later": ["api#TestApprovalDetailsAcrossV1AndV2"]
@@ -275,23 +281,10 @@
           "envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go",
           "Response: model.MyReviewsResponse{}"
         ],
-        [
-          "contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fme%2Freviews.json",
-          "\"$ref\": \"#/components/schemas/MyReviewsResponse\""
-        ],
-        [
-          "contracts/schemas/dispatch-openapi/components/schemas/MyReviewsResponse.json",
-          "\"$ref\": \"#/components/schemas/MyReviewRow\""
-        ],
-        [
-          "contracts/schemas/dispatch-openapi/components/schemas/MyReviewRow.json",
-          "\"carries_version\""
-        ],
-        [
-          "contracts/schemas/dispatch-openapi/components/schemas/MyReviewRow.json",
-          "\"$ref\": \"#/components/schemas/MyReviewDocument\""
-        ],
-        ["contracts/schemas/dispatch-openapi/components/schemas/MyReviewDocument.json", "\"slug\""]
+        ["contracts/generated/dispatch-api-v1/openapi.json", "\"/api/v1/me/reviews\""],
+        ["contracts/generated/dispatch-api-v1/openapi.json", "\"MyReviewsResponse\""],
+        ["contracts/generated/dispatch-api-v1/openapi.json", "\"MyReviewRow\""],
+        ["contracts/generated/dispatch-api-v1/openapi.json", "\"MyReviewDocument\""]
       ],
       "mode": "go typed",
       "held": [
@@ -305,8 +298,16 @@
           "TestTheCrossOwnerReviewOrderExceptionIsNamedAndOrdered"
         ],
         [
+          "contracts/src/approval-readers.test.ts",
+          "the caller's reviews route answers rows that declare the carried version and the document's slug"
+        ],
+        [
+          "contracts/src/approval-readers.test.ts",
+          "a document whose reviews chain names another schema or drops a member fails the chain check"
+        ],
+        [
           "envoy/internal/dispatch/api/openapi_test.go",
-          "TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites"
+          "TestTheOpenAPIWriterPreservesTheEmittersBytes"
         ]
       ],
       "later": ["api#TestMyReviewsFilters with carries_version"]
@@ -595,8 +596,11 @@
       "id": "C7",
       "reads": "the generated ArtifactReview and ArtifactApproval types of both documents",
       "anchors": [
-        ["contracts/src/dispatch-api.ts", "export type * from \"./dispatch-api.generated\";"],
-        ["contracts/src/dispatch-api-v2.ts", "export type * from \"./dispatch-api-v2.generated\";"]
+        [
+          "contracts/src/dispatch-api.ts",
+          "export type * from \"../generated/dispatch-api-v1/index\";"
+        ],
+        ["contracts/package.json", "\"types\": \"./generated/*/index.ts\""]
       ],
       "mode": "types only",
       "held": [
@@ -610,7 +614,9 @@
     {
       "id": "C8",
       "reads": "the /api/v1 document's review, approval, wrapper and version schemas",
-      "anchors": [["contracts/schemas/dispatch-openapi.json", "\"ArtifactApprovalWithTrees\""]],
+      "anchors": [
+        ["contracts/generated/dispatch-api-v1/openapi.json", "\"ArtifactApprovalWithTrees\""]
+      ],
       "mode": "json schema open",
       "held": [
         [
@@ -628,7 +634,7 @@
       "id": "C9",
       "reads": "the /api/v2 document's review, approval, wrapper and version schemas",
       "anchors": [
-        ["contracts/schemas/dispatch-openapi-v2.json", "\"ArtifactApprovalWithTrees\""],
+        ["contracts/generated/dispatch-api-v2/openapi.json", "\"ArtifactApprovalWithTrees\""],
         ["envoy/internal/dispatch/api/openapi.go", "additionalProperties"]
       ],
       "mode": "json schema closed",

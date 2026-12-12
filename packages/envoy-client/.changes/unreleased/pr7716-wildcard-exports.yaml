@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  `package.json` exports each module directly in `src/` as the subpath of its own name through one
+  `./*` export, with the `types`, `bun` and `default` targets each subpath had, and `bun run build`
+  builds every `src/*.ts`, so a new module is an export and a build entry without a line of its
+  own. The modules no other package may import each keep a `null` export; `dist/` now also holds
+  their builds, which no export names. Files below `src/__tests__/` and `src/dispatch-commands/`
+  are refused, as is every file of `test/` but the helpers exported by a name of their own.
+  The declared public subpaths retain their targets and conditions, with private roots and
+  subtrees excluded by `null` entries.
+  The README names `test/dispatch-stack.ts` and `test/dispatch-cli-live.ts` by path: neither is an
+  export.
+custom:
+  Issue: pr7716

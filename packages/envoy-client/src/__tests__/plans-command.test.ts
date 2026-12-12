@@ -240,9 +240,14 @@ function plansPath(project: string): string {
 }
 
 /** `dispatch_plans` with `args` over a fake Dispatch whose plans route of INFRA answers `answer`:
- *  the result, and each request the fake saw as `<method> <pathname><search>`. */
-async function readPlans(args: Record<string, unknown>, answer: ProjectPlans) {
-  const dispatch = fakeDispatchFetch({ routes: { [plansPath("INFRA")]: answer } });
+ *  the result, and each request the fake saw as `<method> <pathname><search>`. The fake holds a
+ *  route's answer to the /api/v1 document, which declares what this tree's Dispatch answers. An
+ *  `older` Dispatch's answer lacks a member a later release added, so the fake's handler serves
+ *  it, which holds no answer to the document. */
+async function readPlans(args: Record<string, unknown>, answer: ProjectPlans, older = false) {
+  const dispatch = fakeDispatchFetch(
+    older ? { handler: () => Response.json(answer) } : { routes: { [plansPath("INFRA")]: answer } }
+  );
   const result = await executeDispatchTool({
     tool: "dispatch_plans",
     args,
@@ -425,7 +430,8 @@ describe("dispatch plans", () => {
 
     const { result } = await readPlans(
       { project: "INFRA" },
-      { project: "INFRA", issues: [older as FinishedIssue] }
+      { project: "INFRA", issues: [older as FinishedIssue] },
+      true
     );
 
     expect(result.text.split("\n")[1]).toEndWith(
@@ -444,7 +450,7 @@ describe("dispatch plans", () => {
       issues: [noCount as FinishedIssue, { ...unrated, fixes: 0 }],
     };
 
-    const { result } = await readPlans({ project: "INFRA" }, answer);
+    const { result } = await readPlans({ project: "INFRA" }, answer, true);
 
     expect(result.text.split("\n")).toEqual([
       defaultHeader("INFRA", 2, 2, 2),
@@ -490,7 +496,8 @@ describe("dispatch plans", () => {
       const { [member]: _left, ...kept } = drawn;
       const { result } = await readPlans(
         { project: "INFRA" },
-        { project: "INFRA", issues: [kept as FinishedIssue] }
+        { project: "INFRA", issues: [kept as FinishedIssue] },
+        true
       );
 
       expect(result.text.split("\n")[1], member).toBe(whole.replace(part, printed));

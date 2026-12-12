@@ -40,6 +40,9 @@ on:
         type: string
         required: true
 
+env:
+  GOPROXY: https://proxy.golang.org|direct
+
 jobs:
   dispatch-ui:
     name: dispatch-ui-share
@@ -62,6 +65,12 @@ jobs:
       # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Both run the workspace's
       # own packages (typescript, jscpd), so the job installs it. //.github/ci/jobs:dispatch-ui_steps
       # holds what the two read beyond the files this job's targets hold.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
       # The census groups guidance and scripts (packages/dispatch/web/scripts/census/groups) read
@@ -74,6 +83,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: dispatch-ui
+          export-go-env: 'true'
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
@@ -131,6 +141,12 @@ jobs:
       # outside-edge-refusals-input.test.ts the edge-refusal check, each of which must refuse to run
       # and name bash; each skips that row where zsh is missing, and the runner image has no zsh
       # (dash, the other shell they run under, is Ubuntu's /bin/sh).
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
       - name: Install zsh
         timeout-minutes: 1
         uses: ./.github/actions/install-zsh
@@ -158,7 +174,7 @@ jobs:
       # in its copy first (the script's first command, `bun run build:contracts`), since
       # e2e/__tests__/row-configurations.test.ts spawns Playwright, whose Node resolution reads
       # contracts' built dist/ (packages/dispatch/BUILD.bazel says which entries and why), and runs
-      # in random order, printing its own seed; the typecheck is contracts' gen-api.ts, then
+      # in random order, printing its own seed; the typecheck runs the root contracts command, then
       # `tsc -b` over the dashboard's four programs (packages/dispatch/tsconfig.json's references:
       # web/tsconfig.app.json, web/tsconfig.test.json, web/tsconfig.scripts.json and
       # e2e/tsconfig.json). The census of the programs CI typechecks (`bun run check:programs`,

@@ -12,6 +12,23 @@ A blank line separates list items.
 Add a new item next to the item it belongs with, never at the end of a list unless it belongs there, so two pull requests that add items or change different sentences do not conflict.
 `bun scripts/semantic-line-breaks.ts packages/envoy/cmd/dispatch/README.md` checks the layout, and `--write` fixes it.
 
+## Adopting the route-file layout
+
+A branch made before routes moved into files (one `internal/dispatch/api/route_<path>+<method>.go` per route) adopts that layout with `dispatch-route-adopt`.
+The command makes the merge of main itself, so do not merge first.
+It writes the branch's route changes into route files and lists what is left for the person to finish.
+The branch does not hold the command, so run it from `packages/envoy` of a checkout that holds it (a checkout of `main` does), with `-C` naming the branch's worktree:
+
+```sh
+go run ./cmd/dispatch-route-adopt -C <worktree>             # merges origin/main, or main@origin under jj
+go run ./cmd/dispatch-route-adopt -C <worktree> <revision>  # merges that revision instead
+```
+
+The worktree must be clean: the command refuses one that is mid-merge or has changes, and names the commands to run before trying again.
+The route rule in `cmd/dispatch/AGENTS.md` lists the same commands.
+Returning a mid-merge worktree that way loses every resolution already made in that merge.
+The package comment of `cmd/dispatch-route-adopt/main.go` gives each step and the exit statuses.
+
 ## Required configuration
 
 Each Dispatch setting has a row declared in one `cmd/dispatch/settings_<feature>.go` file, and `cmd/dispatch/settings.go` orders the rows into one table.
@@ -2018,9 +2035,9 @@ Each step of a rotation (Identity, above) passes the check beside processes stil
 A process whose heartbeat lapsed (frozen, or cut from the database, for longer than the live window) or whose row was pruned drops out of the registry while it runs, so a process started meanwhile is checked without it;
 the first one checks its keys again before it counts as live once more, and beside a live process whose keys it does not share it logs `msg="dispatch: this server process no longer shares its signing keys with a live server process"` at ERROR, stops serving as a SIGTERM stops it (the listener closes at once, the requests in flight are answered, its row is deleted), and exits 1.
 
-**Every release keeps the build before it working** (Two builds at once, below):
+**Contract changes follow [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner)** (Two builds at once, below):
 a rolling update runs the old build and the new build against one database and one NATS at once, and the page and the `dispatch` command of either build reach either process.
-A release is an exception to it only where this document says so, and each exception is named here or in the section that owns it.
+This document names exceptions to rolling deployment here or in the section that owns each exception.
 Each crossing before this rule is named where it happened rather than counted here:
 the migrations the Database migrations section below marks as deployed with no server of the earlier release running, which a deployment still on a release before them crosses with Dispatch stopped;
 the release that introduced the process registry (`server.started`, below), deployed with no process of the release before it serving beside it;
@@ -2028,9 +2045,9 @@ and the release that moves live updates to `/ws/live` and adds keyed writes (INF
 An exception still to come rather than past is named where it belongs too: an upgrade of ygo that changes its update encoding (Two builds at once, Stored documents, below), which no build can roll through because the build that cannot read the new encoding is already serving when it arrives.
 Turning `DISPATCH_PARENT_STATUS_RULE` on is a crossing of its own, which a setting makes rather than a release (below).
 
-**A build keeps the earlier build's requests answerable while both serve** (Two builds at once, below, states this surface by surface).
-A route either build serves answers a body either build sends: a member one build does not declare is ignored rather than refused, so a request still does what it asks for, and a member whose loss would change what a request does ships as a route of its own instead.
-A route is added freely and removed only in the release after the one that stops calling it, and a page or command that reaches a build without a route it wants is answered `404 NOT_FOUND` with `no route for <METHOD> <path>`, which it retries so that the next attempt can reach the other build.
+**Request-body and route changes follow [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner)** (Two builds at once, below, describes these surfaces).
+A route either build serves answers a body either build sends: a member one build does not declare is ignored rather than refused, so a request still does what it asks for.
+A page or command that reaches a build without a route it wants is answered `404 NOT_FOUND` with `no route for <METHOD> <path>`, which it retries so that the next attempt can reach the other build.
 So the two surfaces a client crosses a roll on, the body it sends and the route it sends it to, are the earlier build's as much as this one's for the length of the roll.
 
 **The release that moves live updates to `/ws/live` and adds keyed writes (INFRA-258) deploys with no server of the earlier release running**, because of its API rather than its schema.
@@ -2444,10 +2461,10 @@ A load balancer that takes longer than 5 seconds to stop sending requests to a s
 ### Two builds at once
 
 A release rolls: while build N serves, build N+1 starts beside it on the same Postgres and NATS, and a page or a `dispatch` command of either build can reach a process of either build.
-So for each surface the two builds share, this is what build N+1 may change while build N serves:
+The sections below describe how each shared surface behaves during a roll:
 
 - **Request bodies.**
-  A new member is additive and ignorable.
+  Request-body changes follow [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner).
   A route decodes a body into the members it declares and ignores every other one (`api/server.go`, `decodeJSON`;
   the JSON upload, `jsonArtifactUpload`), and logs the ignored top-level names at debug with the route.
   So a member whose loss changes what a request does (a precondition, a guard, a member that makes the request do something else) ships as a new route, never as a new member:
@@ -2457,31 +2474,31 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A test hook (`/_test/…`, mounted only under `DISPATCH_TEST_HOOKS`) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
 
 - **Routes.**
-  A route is added freely.
+  Route changes follow [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner).
   Build N answers a route that only build N+1 serves with the JSON `404 NOT_FOUND` `no route for <METHOD> <path>`, and it answers a known path asked with a method it does not serve the same way (see `internal/dispatch/routes` package documentation).
   The page (`web/src/api/client.ts`) and the `dispatch` command (`packages/envoy-client/src/dispatch-http.ts`) send that request again, with the same body, after 1, 2 and 4 seconds, each wait jittered by a quarter:
   no handler ran, and the next attempt can reach the other build.
   After the last attempt they say that the action is not offered yet because a release is in progress.
-  A route is removed only in the release after the one that stops calling it, so no page or command still serving calls a route that is gone.
 
-- **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
-  The release that reads a new value or token shape ships before the release that sends or mints it.
+- **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query).
+  Changes follow [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner).
   A reader that meets a value it does not know answers without it where it can:
   `GET /api/v1/references?kind=` answers no edges of a kind this build does not emit and lists that kind in `unknown_kinds`.
 
 - **Socket frames.**
-  A new member is additive: the delivery socket (`/ws/delivery`) ignores a member a frame does not declare (`decodeSocketClientFrame`).
+  The delivery socket (`/ws/delivery`) ignores a member a frame does not declare (`decodeSocketClientFrame`).
   A new frame type or view kind degrades on build N, which answers it `INVALID_FRAME`:
   the page then closes the socket and reconnects with the backoff of a lost socket (`web/src/api/delivery-live.ts`), until it reaches a process that serves the frame.
   A subscribe frame's `resume` is the exception to the ignoring:
   it is the point the view restarts from, so a member the view's resume does not take is refused by name (`decodeLiveResume`) rather than dropped, which would restart the view somewhere else.
 
 - **Response members.**
-  A new member is optional to every reader: a page or command of build N+1 works when build N answers without it.
-  A member is removed only once no page or command still serving reads it.
+  Response-member changes follow [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner).
+  A page or command of build N+1 works when build N answers without the new member.
 
 - **Stored documents.**
-  Reader-first, by the schema manifest (`internal/dispatch/pmdoc/schema/blocks.json`).
+  Stored-document changes follow [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner).
+  The schema manifest is `internal/dispatch/pmdoc/schema/blocks.json`.
   Every node, mark, typed block, attribute and enum value carries `since`, the schema version from which a build reads it, and `creatable_since`, the version from which a build creates it;
   both are 1 where the manifest names neither.
   A new element is readable one release before it is creatable, unless the page admission below gates it: `legion-envoy-v29.1.0` first declares `requirement`, `plan_task` and `check`, at manifest version 3, and this build gives them `since` 3 and `creatable_since` 3 (Generations and holds, below).
@@ -2509,7 +2526,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   settlement writes no version of it and leaves an approval to carry over to a build that reads it; and the excerpt reconciliation leaves its mentions owed.
 
 - **Stored documents: renderings.**
-  A renderer change (the markdown a tree renders as) and a reference-grammar change (what a body's references parse as) are reader-first too:
+  Renderer changes (the markdown a tree renders as) and reference-grammar changes (what a body's references parse as) follow [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner):
   a build whose renderer writes an unchanged document differently writes no new version of it, and a rewrite of a body keeps the reference edges to node kinds this build does not know.
   The writer preserves a carriage return as `&#13;` in a text node outside code, in a link or image title and in an image alt.
   It doubles a literal backslash right before a character it writes as a reference, in text, in a link or image destination and in a footnote label.
@@ -2532,7 +2549,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   the close frame goes out once the message the server has in flight on that socket is out, which it waits at most a second for, so a peer too slow to take it in that second gets no close frame at all and reads the end as `1006`;
   the provider reconnects on either, the new socket is admitted again, and the reconnect's sync restores what was in flight, so the second is a bound on the close code a page reads and on nothing else.
   The same close ends a document socket whose upgrade's IAP assertion has expired (Identity, above), with the same reconnect.
-  A change of ygo's own update encoding is the one stored-document change no build can answer and no test here proves: a build that meets history written with an encoding it does not know cannot decode it, and the build that cannot is already serving when the new encoding arrives, so the reader-first rule above has nothing to act on.
+  A change of ygo's own update encoding is the one stored-document change no build can answer and no test here proves: a build that meets history written with an encoding it does not know cannot decode it, and the build that cannot is already serving when the new encoding arrives, so [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner) has nothing to act on.
   An upgrade of that dependency that changes the encoding is therefore a release deployed with no server of the earlier release running, like the migrations that took that exception, rather than a roll.
   What this build does answer is an element it does not know (`DOC_NEWER_CONTENT`, above) and the encodings two deployed builds already speak, which the two-build documents test drives; neither is the upgrade.
   This is the one statement of that rule; the other documents point here for it.
@@ -2543,12 +2560,13 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A build that finds a higher generation deployed leaves the stream as it is and recreates a durable with the deployed config, so build N never reverts what build N+1 set.
   Dispatch keeps the stream's deployed replica count, and keeps its deployed consumer cap where that is higher than its own (`streamMaxConsumers`): the cap, like the replica count and the byte limit, is only ever raised, so it takes no generation and the two builds never lower each other's.
   Every ensure keeps a deployed subject it does not know, unless it overlaps a subject of its own, and each client publishes a topic on the transport the deployed stream's subjects call for (`bus.Client.UsesCoreTransport`), so build N publishes a topic under a subject only build N+1 adds to the stream too, with its message id; a topic build N stores itself is never sent over core NATS, and while the deployed stream does not capture it the publish sends nothing and fails with `bus.ErrSubjectNotDeployed`, so the queue of a message to a session no listener holds settles failed and the build announcer leaves its announcement unpublished for the next pass.
-  No subject is retired while a running build publishes to it: retiring one is an operator step (`internal/bus/stream.go`, `streamReconciliation`).
+  Subject retirement follows [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner).
+  Retiring a subject is an operator step (`internal/bus/stream.go`, `streamReconciliation`).
   Each delivery durable has one intake holder at a time, the process that holds its `duty.Hold` (above).
 
 - **Messages.**
-  Envelope and payload members are additive:
-  the members of the Dispatch events the outbox publishes (`internal/dispatch/outbox/publisher.go`, `envelope`), of `server.started` (`internal/dispatch/startup`) and of the GitHub envelopes the delivery intakes read (`internal/contracts/normalize.go`).
+  Message changes follow [the contract-change agreement rule](../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner).
+  The messages include the Dispatch events the outbox publishes (`internal/dispatch/outbox/publisher.go`, `envelope`), `server.started` (`internal/dispatch/startup`) and the GitHub envelopes the delivery intakes read (`internal/contracts/normalize.go`).
   Every consumer ignores a member it does not know.
   The listener decodes an envelope into the members it declares and hands the payload on unread (`cmd/listener/delivery.go`, `listenerDeliveryHandler`).
   The session plugins parse the envelope and the Dispatch event with schemas that drop or carry through every other member (`packages/envoy-client/src/delivery.ts`, `renderInbound`;
@@ -2561,9 +2579,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The session plugins refuse no type either: they show an event of a type they do not know with its type and payload as they came (`dispatchPayload`).
   So a member whose loss changes what a message means ships as a new type or kind, never as a new member:
   a consumer that does not know the member would act on the message without it.
-  A member or a kind is removed only after no running build reads it.
-  A new envelope `source`, `urgency` or `expects_reply` value is reader-first:
-  the listener drops an envelope that holds a value it does not know and delivers it to no session (`internal/contracts/generated.go`, `Envelope.Validate`).
+  The listener drops an envelope whose `source`, `urgency` or `expects_reply` value it does not know and delivers it to no session (`internal/contracts/generated.go`, `Envelope.Validate`).
 
 - **Settings.**
   A loop interval may change: a periodic loop records its passes per lease and period (`duty_passes`, the row `<lease>/<period_ns>`;
@@ -3551,7 +3567,7 @@ The bound after `D` holds while the watch can read: where its dial or its query 
 The race: Postgres can grant the lock between the watch's read of `pg_locks` and the moment the cancel takes effect, in which case the cancel interrupts the statement's own work; a transactional attempt rolls back and the next start runs the migration again.
 So the guarantee is that every wait that holds readers, which the watch sees from `D` on, is cancelled, and no such wait outlasts `D` by more than `deadlineInterval` (100 ms) plus the cleanup — not a promise that no work is ever interrupted.
 The cleanup bound after `D` is the sum of `pgmigrate`'s own constants on that path: the cancel query's timeout (`deadlineCancelTimeout`, 1 s, covering the watch's dial too where it has none yet) + the close of the watch's connection (`watchCloseTimeout`, 1 s) + the deferred diagnosis ([`pgmigrate.LockTimeout`](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) plus `diagnosisCleanupTimeout`, 1 s) = `deadlineCleanup`, plus the rollback of the attempt's already-aborted transaction (one round trip on the attempt's open connection, which no constant bounds) and, in Dispatch, the release of the migration advisory key (`duty.FreeSessionLockThenReset`, each call under `duty`'s `LeaseCall` timeout).
-For a concurrent build or drop, `ExecNonTransactional` also restores session settings under `diagnosisCleanupTimeout` (1 s), and Dispatch's `closeBounded` closes its connection under `pgmigrate.LockTimeout`.
+For a concurrent build or drop, `ExecNonTransactional` also restores session settings under `diagnosisCleanupTimeout` (1 s), and Dispatch's `closeAndDrop` closes its connection under `pgmigrate.LockTimeout`.
 A start that a cancel fails therefore fails by `D` + `deadlineInterval` + `deadlineCleanup` (the cut, the interval and the cleanup), plus `diagnosisCleanupTimeout` and the close of its connection for a build or a drop, plus the rollback (and, in Dispatch, the key's release): `TestARunsBudgetCutCancelsALockWait` asserts that bound for an attempt begun with none of the budget spent, the budget + `deadlineInterval` + `deadlineCleanup`.
 
 So the budget bounds the time a start spends in attempts that time out and in the pauses between them, not the start.
@@ -6198,17 +6214,23 @@ Every indexed text, headline, and duplicate-title comparison passes through `sea
 A document's markdown, and so an issue's spec, passes through `search_document_text` (`20261121060636`), which removes the ask blocks and then applies `search_text`:
 removed after it, a block between two runs joined them into one run that nothing broke, which the text-search parser read again from each letter, so 41,000 bytes of `a_` runs between ask blocks took 5 s per vector.
 The document and issue triggers, the related-item check and the duplicate check each call it, so the text each compares with a stored vector is built as every vector written since that migration was.
-A query is not normalised and is limited to 1,000 characters.
-`websearch_to_tsquery` ANDs a person's words, so a question of theirs answers nothing as soon as one of its words is in no item at all.
-That AND is what every search runs, whatever the question's length, and a question it answers is answered from it and nothing else.
-Only a question it answers nothing at all for is searched a second time, for the `searchBroadenWords` (5) rarest words of the question ORed, each stemmed by the same `websearch_to_tsquery`, the words the question excludes ANDed onto them so that a `-word` still leaves its rows out (`searchRarestWords`).
-Rarest is the document frequency the project's own term statistics hold (`search_term_stats`, the counts the related-item check weighs its terms by: `relatedCoordinationRank`), and a word those statistics do not know is kept only once the words they do know are spent.
-The bound is what keeps that second search a search:
-ORing all thirty of one ask's own words matched about 43,000 items of a corpus of 79,555, where the AND of them matched the one ask the question was written from, and with each leg read `contracts.SearchKindDepth` deep that ask left the page altogether.
-`ts_rank_cd` ranks what either search matched, which puts a row holding all of the words first.
-The operator forms a person writes — a `"phrase"`, an `OR`, a `-word` — are `websearch_to_tsquery`'s own reading throughout, and the answer names the ones it read (`query.operators`, `contracts.SearchOperator*`) and whether that second search is what answered (`query.broadened`).
+A query is limited to 1,000 UTF-16 units (`contracts.SearchQueryMax`).
+At the present, the keyword half ranks matches by BM25 over `search_items` (`readSearchEngine`, `readBM25`).
+A query without operators can match any of its analyzed words.
+An item scores higher for each query word it holds, especially a rare one.
+A quoted phrase, an exclusion or OR applies PostgreSQL's `websearch_to_tsquery` conditions.
+Each OR branch is an alternative, with unquoted indexable words required together within that branch.
+Quoted phrases require word order, and an exclusion rejects its word or phrase.
+Present-time meaning candidates also meet an operator query's conditions (`searchBM25MeaningPage`).
+At a cut, the keyword legs always use `websearch_to_tsquery`, including its AND between plain words.
+Meaning legs at a cut can contribute matches without those words.
+An empty result never triggers a second search over fewer or rarer words.
+A meaning timeout can still trigger the keyword fallback described below.
+The answer names the operators it read (`query.operators`, `contracts.SearchOperator*`).
+It retains `query.broadened: false` at the present and at a cut for clients that require that field.
 
-Three filters narrow every leg of a search beside `project`, each in the arm itself rather than over the page, so a filtered search reads its own matches as deep as any other search reads (`searchRowFilters`):
+Three filters narrow search beside `project`, before candidate limits, so a filtered search reads its own matches rather than filtering a page:
+the present uses `searchBM25Filters` and the meaning-arm filters, while cut-time keyword legs use `searchRowFilters`.
 `status` is the status of the issue a row belongs to, and a row whose kind has no issue — a project document, and a comment or ask on one — matches no status at all;
 `author` is the actor that wrote the item the row names, matched on its id (a person's login or a session's id), an issue's and a document's being their creator;
 and `updated_since` (RFC 3339) is when the item itself was last written, not when anything on its issue moved, since an issue's `updated_at` moves whenever anything on it does.
@@ -6230,7 +6252,6 @@ Each test is written as a null test of its value (`searchPlanNeutral`), which th
 The issue arm also tests, over the issues it reads by key above its limit, each issue's own project, so no answer rests on a vector's label alone.
 A search naming several projects binds only those of them the caller may read (`projectArgument`), so it reads none of the rows of the others; one naming none the caller may read binds them as named, and every arm answers nothing.
 A search at a past time reads the caller's access as it stands today, never the access tables at the cut.
-The rarest-words fallback counts the statistics of those projects alone, so the words it broadens by are the ones it would choose were that project never written.
 A row of no project, a comment or an ask on an agent conversation's file, passes by its owner's rule (`access.OwnedRowClause`, the rule `access.ItemOwnerClause` states, over the owner the arm has joined: `searchOwnedReadable`): to the conversation's own session whatever project is private, and to the readers the session and content rules admit (`access.PartyClause`).
 A search at a past time reads that rule over the document as the cut gives it, and the rule's own reads, of the session's ties and projects, as they stand today.
 The present's meaning ask arm tests that rule above its candidate limit, over its candidates alone (`searchMeaningAskOwnerRule`), and inside its walk lets an ask of no project through: the rule's reads are no walk of an index, and inside the walk they kept it off `embeddings_cosine_ask_part`.
@@ -6239,8 +6260,10 @@ A personal token reads what its own list lets it read, and that list names no pr
 
 Search covers issue titles, the latest settled document text, comments, asks (questions, option labels and descriptions, free-text answers and the options an answer chose), and messages.
 The document arms' selection rules are described in [the search implementation](../../internal/dispatch/api/search.go).
-An issue's own vector carries its key and its title at weight `A`, as `0088` left them, and the markdown of the latest version of its primary document at weight `C` (`20261105145242`), so an issue whose title holds none of its spec's words is still found by them, and below every issue whose key or title holds them:
-`ts_rank_cd`, which ranks every keyword arm, scores `A` at 1.0 and `C` at 0.2.
+An issue's own vector carries its key and title at weight `A`, and its primary document's latest markdown at weight `C` (`0088`, `20261105145242`).
+Its spec can therefore match a query even when its title holds none of those words.
+Cut-time keyword legs use `ts_rank_cd`, which scores `A` at 1.0 and `C` at 0.2.
+Present searches rank the issue's text and name by BM25, then fuse list positions as described below.
 The spec is read as the document arm reads that same document, through `search_document_text`.
 A new spec version refreshes the issue's keyword index and schedules embedding work.
 The [store](../../internal/dispatch/store/README.md) and [embedding queue](../../internal/dispatch/embedqueue/) packages define enqueueing.
@@ -6261,15 +6284,23 @@ Meaning search, where an embedder is configured (below), ranks by the embedding 
 Comments and documents have no vector index of their own kind, as issues, asks and messages have (migrations `20261206023335` to `20261206023337`), so a comment or document meaning arm reads every vector of its kind or walks `embeddings_cosine`, which holds every kind's vectors, and on a corpus of production's size that read alone outlasts the meaning statement's 15 s bound.
 Until those kinds have an index of their own, every meaning statement of the present, search's and the related-item check's, leaves the comment and document arms out (`searchMeaningUnindexedKinds`, `internal/dispatch/api/search.go`).
 It finds issues, asks and messages by meaning and by their words, and comments and documents by their words alone: one that shares no word with the query is not found until those kinds have an index of their own.
-Each comment and document its kind's keyword arm keeps (its best 100) takes its meaning term from its own windows (`searchOwnWindowLegs`): the cosine of its nearest window at or above the floor, weighted as a meaning hit's, and that window's best block as `block_id`, which a document hit's `href` links as `#b-<block>`.
-It takes those candidates in keyword-rank order and reads their windows through the index of each window's owner: one statement reads at most 250 document vectors and 50 comment vectors (`searchOwnWindowDocumentWindows`, `searchOwnWindowCommentWindows`), and counts at most one window more than that of each kind to decide which candidates fit, so a cold statement reads a few hundred vectors; a search that matches nothing and runs again for its rarest words spends the budget again.
+Each comment or document among its kind's best 100 keyword candidates can also enter the meaning list (`searchOwnWindowLegs`).
+Its nearest visible window at or above the meaning floor supplies the cosine similarity and the best block as `block_id`.
+A document hit's `href` links that block as `#b-<block>`.
+Candidates are read in keyword-rank order through the index of each window's owner.
+One statement reads at most 250 document vectors and 50 comment vectors (`searchOwnWindowDocumentWindows`, `searchOwnWindowCommentWindows`).
+It counts at most one extra visible window per kind to decide which candidates fit.
 A window counts, for the term and for the budget, only where the reader may see every block it covers, by the same check that decides which covered block a hit names: a window over a block its author keeps to themselves gives a reader who may not see it no meaning term and spends none of their budget, so a hidden block changes nothing that reader's search answers.
 The count tests each window it reads for that, so a candidate with many windows the reader may not see costs reads of those windows' rows beside the budget's, though never their vectors.
 A candidate whose visible windows do not fit in what earlier candidates of its kind left, and every later candidate of the same kind, scores on its words alone and carries no `block_id`, so an issue, ask or message the query matches by meaning can rank above it; each kind has its own walk and budget, so a document that does not fit stops no comment's term.
 Which candidates take the term depends on the query, the corpus and the reader alone, never on `offset` or `limit`, so the pages of one query over an unchanged corpus walk one order.
 A match within the budget scores and names the block its kind's meaning arm gave it, wherever that arm kept its nearest window and the reader may see every block of it.
 The answerer's searches for an answer run (Answering a question, below) run search's statements over every kind at the present (`goingSearch`), so they too find comments and documents by their words alone and rank them so.
-A search whose `kind` names comments, documents or both and no other kind runs this meaning statement when one of the process's meaning slots is free, under that slot, and while every slot is held it answers by its keyword statement, unmarked and with no embedding call, where any other search is refused `503 SEARCH_BUSY`; on a server with no embedder it is answered `degraded: embedder_unavailable`, as every search there is.
+A present search requesting meaning, restricted to comments, documents or both, takes a meaning slot only if one is free.
+If every slot is held, it runs its keyword statement without a degraded mark or an embedding call.
+Other interactive searches wait for a slot, then run keywords if that wait expires.
+That path marks hits `degraded: embedder_unavailable`, or answers `503 SEARCH_BUSY` when the keyword search finds none (`runKeywordBusy`).
+A search requesting meaning on a server with no embedder answers by keywords with `degraded: embedder_unavailable`.
 A search at a past time (`as_of`) is unchanged: it still reads comment and document windows by meaning.
 
 **Issue heap pages reserve room for updates.**
@@ -6393,22 +6424,32 @@ its pass drops every vector the old identity made, and search finds by meaning o
 a new place that cannot embed leaves the old vectors in the database, unused by search, until it can.
 A model change on Azure takes a new deployment name, since the identity names the deployment, not the model behind it.
 
-Every match is ranked on one list across the kinds, by one score, rather than on a list of its own merged with the others by the position it holds there.
-Each leg contributes its own score — the keyword leg's `ts_rank_cd` with length normalisation (flag 32), the meaning leg's cosine similarity — weighted onto the one scale the two can be added on (`searchKeywordWeight` 1, `searchMeaningWeight` 0.4), and the sum is divided by 61, the score reciprocal rank fusion gave the first row of a list, which is the scale `rank` has been published on since LEGION-386.
-A row both legs find scores the sum of both, which is above what either leg alone gives it.
+Search ranks hits across kinds rather than putting each kind's results ahead of the next.
+At the present, the body and title lists rank by BM25, and the meaning list ranks by cosine similarity.
+Each list spans all kinds.
+Reciprocal rank fusion sums `1 / (60 + place)` over the lists holding each distinct hit (`searchBM25FusedSQL`).
+An issue also ranks at least `searchIssueAboveItsDocument` (1e-9) above its best matching document.
+At a cut, each keyword leg contributes length-normalized `ts_rank_cd` (flag 32), and each meaning leg contributes cosine similarity.
+Those scores are weighted by `searchKeywordWeight` (1) and `searchMeaningWeight` (0.4), summed per hit, then divided by 61 (`searchFusedSQL`).
+A hit both legs find receives both contributions.
 No kind is ranked ahead of another, in the legs or in the page: a kind leads only by scoring highest.
 Hits that score alike are ordered by recency and id, so the order is total and consecutive `offset`s walk it once while the corpus holds still.
 An issue the query names by key leads the page by `searchOwnKeyLead`, which is above every score the legs can reach together.
 A query that is one issue key is read in each form a person writes it (`searchKeyForms`): `INFRA-1042`, `infra-1042`, `INFRA 1042` with a space where the hyphen is, and the number alone.
-Only the first two match an issue's own vector, which holds its key as one hyphenated lexeme (`'infra' <-> '-1042'`), so the statement is given the keys themselves (`q.own_keys`) and its issue arm matches an issue named by key as well as one its tsquery finds.
+The statement receives the resolved keys in `q.own_keys`, so the issue arm includes a named issue even without a keyword match.
 The number alone names the issue of that number in the project the request reads it in, or in every project at once, and then every one of them heads the list, in project order, before any other row.
 That project is `project` when the request narrows by one, since an issue the filter leaves out cannot be on the page whatever else a request says, and otherwise `number_project`, the project of the page the search was made from.
 `number_project` narrows nothing: a search carrying it answers every project's rows, as a search carrying nothing does, and the answer's `filters` never echoes it.
 It is the one thing the page a person searches from decides, so the bar can search everything from an issue page and still put that issue first for its own number.
 The forms are read in Go rather than by a pattern inside the statement, because the statement then matches a list of keys against the issues primary key, which an index answers, where a pattern tested over every row of `issues` is a scan of that table on every search.
 A number alone is the one form that costs a read of its own (`searchOwnIssueKeys`), since only `issues` knows which projects hold that number.
-Each leg keeps its best `contracts.SearchKindDepth` (100) hits:
-the answer's `total` counts every match of every kind, and `reachable` the hits the pages can return, so an `offset` at or past `reachable` answers no hits with both counts.
+At the present, each kind contributes its best `contracts.SearchKindDepth` (100) hits per body, title or meaning list.
+At a cut, each kind contributes its best 100 hits per keyword or meaning leg.
+The present-time `total` counts keyword matches up to `contracts.SearchTotalCap` (1,000), then adds reachable hits that count omitted (`searchBM25Totals`).
+The answer sets `total_capped` when the keyword count stopped at that cap.
+A search at a cut counts every match without that cap.
+`reachable` counts the hits the pages can return.
+An `offset` at or past `reachable` answers no hits with both counts.
 Meaning search can walk a vector index for each kind.
 For issues, asks and messages, a walk that stops before its candidate limit checks whether more rows qualify.
 If the walk already covers the qualifying rows, its scored rows are reused; otherwise an exact sort replaces it.
@@ -6435,12 +6476,25 @@ an answerer search names the caller and the client of the request that asked the
 It holds the words, made storable the same way and cut to their first 1,000 UTF-16 units (`contracts.SearchQueryMax`, the longest query a search route takes), with `words_cut` true where the search's words were longer, as an answerer search's can be: a question holds up to 2,000 units and the model's later queries have no bound, and the cut keeps every row within 9,000 bytes and changes nothing the search ran or answered.
 It holds in `filters` what the search narrowed by, each left out where it named none: the first 10 projects it names with `project_count`, how many it names, `number_project`, `status`, `author`, the window's `since` and `until`, the kinds, and `as_of`, the cut of a search at a past time.
 It holds `keywords_only`, `page_limit`, `page_offset`, `total` (null where the search failed), `broadened`, and `shape`, the statement's shape as the request line names it (`keyword`, `meaning-every`, `none` and the rest).
+New records store `broadened: false` (`searchRecordBroadened`).
+Older stored records can carry `broadened: true`, steps named `rarest_words` and `broadened_statement`, or a shape ending in `+broadened`.
 It holds the ranked results as each result's kind and id in rank order, with no title, snippet or other text, so the largest row stays under 9,000 bytes.
 `fallback_reason` is why the meaning half fell back to keywords, read from the contexts and not from the error's text, and null where it did not:
 `no_embedder`; `embed_timeout`, the query embedding's own 3 s bound ended it; `embed_cancelled`, the search's own context ended while it embedded, as when a person types on in the command bar or an answer run's deadline passes; or `embed_failed`, an embedder's error or a wrong number of vectors.
-The fifth, `meaning_timeout`, is a meaning statement that reached its 15 s bound followed by the one keyword read of at most 1 s after it (`runMeaningSearchWithFallback`), whatever that read found: the search that answers the read's hits with `degraded: "meaning_timeout"` and the one that answers `503 SEARCH_TIMEOUT` because it found none both hold it, and a search with under 1 ms left for the read runs none and holds no reason.
+The fifth, `meaning_timeout`, means a meaning statement timed out and a keyword fallback ran, whatever that read found.
+Its hits answer with `degraded: meaning_timeout`, while an empty or failed fallback keeps the timeout refusal.
+Without hedging, a present-time meaning statement has a 15 s bound, followed by a keyword read of at most 1 s.
+At a cut, those statements share 15 s: 9 s for meaning and 6 s reserved for keywords (`searchBoundsAtACut`).
+A present-time hedge starts the keyword read alongside meaning, under the remaining shared bound (`runHedgedMeaningSearch`).
+With less than 1 ms left for an ordinary fallback, no keyword read runs and no fallback reason is recorded.
 `embedder` and `text_version` name the vector set the meaning statement read, the embedder's identity and `refs.EmbeddedTextVersion`, and are both null for a search that read none: a keyword-only one, one that fell back, and one that ran no statement.
-`steps` lists each step that ran, in order, as `{name, us, outcome}`: `keys`, `numnode`, `embed`, `statement`, `rarest_words` and `broadened_statement`, `keyword_fallback` (the keyword read right after a meaning statement its bound ended, whose own step ends `timed_out`), `post_marks`, and on a route `asks_at_cut` and `display`.
+`steps` lists each step that ran, in order, as `{name, us, outcome}`.
+The current names are `keys`, `numnode`, `meaning_slot`, `embed`, `statement`, `keyword_fallback`, `post_marks`, and, on routes, `asks_at_cut` and `display`.
+`numnode` checks a query that names no issue key.
+`meaning_slot` records an interactive wait only when no slot was immediately free.
+`keyword_fallback` follows a timed-out meaning statement with the keyword read's outcome.
+With hedging, that step measures from the meaning statement's end, even if the keyword read started earlier.
+Empty pages run neither `asks_at_cut` nor `display`, and steps that did not run are absent (`searchAnswer`, `search_record.go`).
 No two overlap, so their sum is at most `total_us`, which for a route search is its handler's whole time, and `embed_us` is the `embed` step's.
 `status` is `ok`, `timed_out` (a statement its bound ended, which a route answers `503 SEARCH_TIMEOUT`), `canceled` (the search's own context ended) or `failed`, a failure after `runSearch` answered included;
 `http_status` is the status the route wrote, 499 where the request's access-log line names 499 (a failure that was its client's own close, `accesslog.MarkedClosedByClient`), and null for an answerer search.
@@ -7045,8 +7099,31 @@ Each item below names a field of the line, then what it holds.
 - `search_shape`
 
   Only on a search's line: the statement the search chose, named before it ran, so a search answered `503 SEARCH_TIMEOUT` or closed by its client names it too.
-  `keyword` (`keywords_only`, or a search whose `kind` names only comments, documents or both, answered by keywords because the process's four meaning slots were all held), `keyword-degraded` (keywords because no embedder answered), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done), each followed by `+broadened` when a query that matched nothing ran a second time over its rarest words; `none` for a query of stop words alone, which runs no statement; `busy` for a meaning search answered `503 SEARCH_BUSY` because the process's four meaning slots were all held, which calls no embedder and runs no statement.
-  A search at a past time (`as_of`) names `keyword` or `keyword-degraded` for the keyword statement at its cut, and for the meaning statement it runs at its cut `meaning-as-of-scoped` (of one project, once the embeddings' project fill is done, whatever filter it names) or `meaning-as-of` (of every project, or of one project before that fill is done), and is never broadened.
+  Current searches use these shapes (`search.go`):
+
+  - `keyword`: `keywords_only`, or a present search restricted to comments, documents or both that found no meaning slot immediately free.
+
+  - `keyword-degraded`: keywords because no embedder was configured or the query embedding failed.
+
+  - `keyword-busy`: an interactive meaning-slot wait expired, so the search ran keywords.
+    Hits are marked `degraded: embedder_unavailable`.
+    No keyword match means `503 SEARCH_BUSY`.
+
+  - `meaning-every`: an unfiltered present search with no project scope.
+
+  - `meaning-scoped`: an unfiltered present search of one or several projects after the embeddings' project-label fill finished.
+
+  - `meaning-joined`: a present search filtered by status, author or either time-window bound, or scoped to projects before that fill finished.
+
+  - `meaning-as-of-scoped`: a search at a cut of one project after that fill finished, with or without filters.
+
+  - `meaning-as-of`: a search at a cut with no project, or of one project before that fill finished.
+
+  - `none`: no issue key was named and the query yielded no tsquery node, so no search statement ran.
+
+  A keyword search at a cut uses the same keyword shapes.
+  Current shapes have no `+broadened` suffix.
+  A failure before shape selection can leave a stored record's shape empty.
 
 - `search_fallback`
 
@@ -7202,7 +7279,7 @@ It also refuses `asOfCaller` on each row but `GET /api/v1/whoami` and `GET /api/
   The descriptions on the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) name the members each of these routes can leave out.
   Each declares `as_of` on its query struct (`internal/dispatch/api/routes_shapes.go`), but `GET /api/v1/search`.
   A client sends a search at a cut to `GET /api/v1/search/results`, as it sends there each member that `GET /api/v1/search` does not declare (`everyBuildReadsSearch`, `packages/contracts/src/dispatch-api-constants.ts`).
-  `TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument` holds the committed OpenAPI document to these declarations.
+  `TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument` holds the generated OpenAPI document to these declarations.
 
 - *No history* (`asOfNoHistory`): each other GET row but whoami and `GET /api/v2/me`, every `/api/v2` row among them: `/api/v2` stands at main's freeze (R2 of dispatch://INFRA-4071/spec).
   Such a route answers the present only, and refuses `as_of` with `400 AS_OF_NOT_SERVED` before its handler runs.

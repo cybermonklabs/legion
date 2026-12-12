@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "fixturetext",
+    srcs = ["text.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/capabilities/fixturetext",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "fixturetext_test",
+    srcs = ["text_test.go"],
+    embed = [":fixturetext"],
+)
