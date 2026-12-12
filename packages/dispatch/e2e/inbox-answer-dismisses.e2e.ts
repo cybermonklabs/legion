@@ -21,10 +21,10 @@ import { row } from "./dismissed-view";
 import { describeFocus, frameAndTask, holdsFocus, tabWalk } from "./focus";
 import {
   backToList,
-  headControls,
   inboxList,
   inboxPane,
   listScrollTop,
+  paneCardOf,
   paneScroller,
   readingViewOf,
   selectedRow,
@@ -266,16 +266,20 @@ for (const width of [SPLIT_WIDTH, 390] as const) {
       await expectHandedTo(page, approval);
       await expectDismissed(alice, replyRowId(ask));
 
-      // The Approve, at the head of the approval request's pane, or under the reading view's More,
-      // on the row the Inbox selected: no row of the request stays, the Inbox selects the comment
-      // thread with no select in between, and the request's thread stands in the Dismissed view.
+      // The Approve of the approval request's own card, on the row the Inbox selected, in the
+      // pane beside the list or in the phone's reading view: the frame head draws none, so it is
+      // the one in the card's answer line (`AskBody`'s `approvalActions`), and the press is
+      // scoped to that request's card, where no other card's Approve can stand in for it. No row
+      // of the request stays, the Inbox selects the comment thread with no select in between,
+      // and the request's thread stands in the Dismissed view.
       const approved = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
           new URL(response.url()).pathname === `/api/v1/asks/${approval}/answer`
       );
       const afterApprove = inboxReadAfter(page, approved);
-      await (await headControls(page))
+      await paneCardOf(page, approval)
+        .locator("[data-ask-box-controls]")
         .getByRole("button", { exact: true, name: "Approve" })
         .click();
       expect((await approved).ok()).toBe(true);
