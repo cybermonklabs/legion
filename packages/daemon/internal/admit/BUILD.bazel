@@ -257,12 +257,12 @@ go_test(
 # keep
 go_test_part(
     name = "admit_operation_race_test",
+    timeout = "short",
     of = "admit_test",
     args = [
         "-test.run",
         anchored(OPERATION_RACE_TESTS),
     ],
-    timeout = "short",
 )
 
 # Files the tests of other packages read, each named in the data of that test.
