@@ -1,18 +1,12 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { afterOpeners, splitMarks, stripsSpace, unitEdge } from "./textarea-list-inline";
-import {
-  blocksColumn,
-  changesNothing,
-  itemTabEdit,
-  joinEdits,
-  keepLinesOut,
-  moveItem,
-  shiftLines,
-} from "./textarea-list-move";
+import { changesNothing, itemTabEdit, joinEdits, moveItem, shiftLines } from "./textarea-list-move";
+import { type MovedBlock, readsBack } from "./textarea-list-readback";
 import {
   type Block,
   blockLines,
+  boxBlocks,
   caretLineItem,
   contentIndent,
   continuedLine,
@@ -42,7 +36,6 @@ import {
   quotedBlankLine,
   quotePrefixLength,
   type SourceEdit,
-  selectionMarker,
   TABLES,
   tableBlocks,
 } from "./textarea-list-source";
@@ -268,10 +261,9 @@ function sublistAt(item: Item, at: number, original: (offset: number) => number)
  *  moves it (`itemTabEdit`), and the caret ends at the end of its marker line. A bare marker gets
  *  the space after it that typing into the item needs, and an empty task stays a task with an
  *  unchecked box and a space after it, as the editor lifts one, so the words typed there are the
- *  task's. Where the parent item holds blocks after the sublist, they go in an item of their own
- *  right after the moved item, as the editor's lift puts them, with no blank line between the two,
- *  and none between the moved item and the item before it where it goes on the parent's list
- *  (`liftItems`). Any other empty item loses its marker, a task's box with it, and its line
+ *  task's. Where the parent item holds blocks after the sublist, the key changes nothing: the
+ *  editor's Enter there puts them in a new item after the moved one, whose marker would go on a
+ *  line of those blocks. Any other empty item loses its marker, a task's box with it, and its line
  *  becomes a paragraph line: in a sublist, of the parent item, at that item's content column; at
  *  the first level, outside the list. A blank line, inside the item's quotes, then goes between
  *  that line and each line with words right before and after it, so the words typed there are a
@@ -280,18 +272,10 @@ function sublistAt(item: Item, at: number, original: (offset: number) => number)
  *  line, the marker of another item, its parent's, as in `- - `, or that of an item a quote on the
  *  line stands in, as in `- > - `, that line is the other item's marker line, and the key removes
  *  only the empty item's marker: the caret ends where that marker was, and the words typed there
- *  are the other item's, or its quote's. Where an empty item comes after another item, the later
- *  items of its list and the blocks after the list stood where CommonMark read them: out of the
- *  item before, which the empty item's marker ended, and out of the empty item, which holds
- *  nothing, as a blank line after its marker line ends it. Once its marker goes, an item or a block
- *  at or past the content column of the item before would go on with that item, so each moves to
- *  the column of the blocks that hold the list, where the editor writes it: the list's own column
- *  at the first level, the parent's content column in a sublist, as Tab and Shift+Tab keep the
- *  lines after an item they move out of the item they put right before them (`keepLinesOut` in
- *  `textarea-list-move.ts`). Where any of these changes would take a later line out of the place
- *  CommonMark gave it, and no change of its leading spaces keeps it there, as indented code after
- *  the list, the key changes nothing: the text and the caret stay, as Tab and Shift+Tab leave
- *  them. */
+ *  are the other item's, or its quote's. No later line changes: where the text the key writes
+ *  would read any other block otherwise (`readsBack`), as where a later item or block that the
+ *  empty item kept apart would go on with the item before it, the key changes nothing, and the
+ *  text and the caret stay, as Tab and Shift+Tab leave them. */
 function emptyItemEdit(
   text: string,
   start: number,
@@ -302,7 +286,8 @@ function emptyItemEdit(
   const { found, original } = located;
   const still = { caret, end: caret, start: caret, text: "" };
   if (found.parent !== undefined && found.list.children.at(-1) === found.item) {
-    const lift = itemTabEdit(text, start, located, true, true);
+    if (found.after.length > 0) return still;
+    const lift = itemTabEdit(text, start, located, true);
     if (lift !== undefined) {
       if (changesNothing(lift)) return still;
       // What follows the marker, nothing or a task's box and blanks, ends the moved line as it
@@ -319,8 +304,11 @@ function emptyItemEdit(
       };
     }
   }
+  // The empty item leaves no block.
+  const gone: MovedBlock[] = [{ at: head.at, to: { kind: "gone" } }];
   if (/[^ \t>]/.test(text.slice(start, head.at))) {
-    return { caret: head.at, end: head.end, start: head.at, text: "" };
+    const edit = { end: head.end, start: head.at, text: "" };
+    return readsBack(text, [edit], gone) ? { ...edit, caret: head.at } : still;
   }
   const from = start + head.prefixEnd;
   let indent = "";
@@ -340,19 +328,8 @@ function emptyItemEdit(
   if (next > 0 && holdsWords(text, next, found.quotes)) {
     edits.push({ end: next, start: next, text: blank });
   }
-  const previous =
-    found.previous === undefined
-      ? undefined
-      : selectionMarker(text, found.previous, found.quotes, original);
-  const index = found.list.children.indexOf(found.item) + 1;
-  const container = blocksColumn(text, found.parent, found.quotes, original);
-  const column = previous === undefined ? undefined : contentIndent(previous);
-  const kept =
-    column === undefined
-      ? undefined
-      : keepLinesOut(text, found, index, column, container, found.quotes, original, edits);
-  if (kept === false) return still;
-  const joined = joinEdits(text, edits[0].start, kept ?? edits[edits.length - 1].end, edits);
+  if (!readsBack(text, edits, gone)) return still;
+  const joined = joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits);
   return {
     caret: from + (above ? blank.length : 0) + indent.length,
     end: joined.end,
@@ -615,18 +592,20 @@ function continuationEscape(
  *  widen the new marker's padding, and five or more would make the new item's words code.
  *  Undefined on any other line: on a line that is no list item line (`blockLines`), a line of a
  *  heading, a quote, a table or code inside the item, its marker line included where that block
- *  starts there, and on a marker that GFM reads as the underline of a heading the item's words
- *  make. Only a line after a marker line can go on with an item's words, so on a line with no
- *  marker the text's tree is read only where one comes before it (`markerBefore`). `tables` is the
- *  text's blocks with its tables read (`tableBlocks`). */
+ *  starts there. The key reads the whole text as the box reads it (`boxBlocks`, with
+ *  `ITEM_WORDS`), so a line of markers alone under an item's words holds the empty items the box
+ *  reads there, and each item stands in the item the box puts it in. Only a line after a marker
+ *  line can go on with an item's words, so on a line with no marker the text is read only where
+ *  one comes before it (`markerBefore`). `tables` is the text's blocks with its tables read
+ *  (`tableBlocks`). */
 function newlineItem(text: string, caret: number) {
   const caretLine = lineStart(text, caret);
   const candidate = markerLine(text, caretLine);
   if (candidate === undefined && !markerBefore(text, caretLine)) return undefined;
-  const tree = fromMarkdown(text, ITEM_WORDS).children;
+  const tree = boxBlocks(text, ITEM_WORDS);
   const tables = tableBlocks(text, tree);
   if (blockLines(text, tables).has(caretLine)) return undefined;
-  const continued = continuedLine(text, caretLine, candidate, tree, true);
+  const continued = continuedLine(text, caretLine, tree, true);
   if (continued !== undefined) {
     const own = ownLineItem(text, continued.item, tree);
     const { words } = continued;
@@ -647,7 +626,7 @@ function newlineItem(text: string, caret: number) {
     };
   }
   if (candidate === undefined || caret > candidate.end) return undefined;
-  const located = caretLineItem(text, caretLine, caret, candidate, tree);
+  const located = caretLineItem(text, caretLine, caret, tree);
   if (located === undefined) return undefined;
   const opening = openingWords(text, located.found.item, located.head, located.original);
   if (opening !== undefined) return newlineItem(text, opening);

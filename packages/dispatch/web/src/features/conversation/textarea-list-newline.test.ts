@@ -2243,20 +2243,6 @@ for (const [before, after, items, typed] of [
     ],
   ],
   [
-    "- Alpha\n  +|\n- Charlie",
-    "- Alpha\n  +\n- |\n- Charlie",
-    [
-      ["Alpha\n+", null, 1, null],
-      ["", null, 1, null],
-      ["Charlie", null, 1, null],
-    ],
-    [
-      ["Alpha\n+", null, 1, null],
-      ["Zed", null, 1, null],
-      ["Charlie", null, 1, null],
-    ],
-  ],
-  [
     "- Alpha\n  2. Bravo|\n- Charlie",
     "- Alpha\n  2. Bravo\n- |\n- Charlie",
     [

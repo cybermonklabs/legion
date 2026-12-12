@@ -1,0 +1,88 @@
+import { expect, test } from "bun:test";
+
+import { type Destination, type MovedBlock, readsBack } from "./textarea-list-readback";
+import type { SourceEdit } from "./textarea-list-source";
+
+/** The edit that puts `spaces` in at `at`, as an indent before a marker. */
+function indent(at: number, spaces: string): readonly SourceEdit[] {
+  return [{ end: at, start: at, text: spaces }];
+}
+
+// The read-back passes a plan only where every block of the text it writes reads as the plan
+// means it to, and a plan names each block it moves with where it then stands. Driven here with
+// plans written by hand, outside any key: Tab's plan for `b` in `- a\n- b`, which puts two spaces
+// before its marker and names `b` as going into `a`, passes, and so does Shift+Tab's plan for `b`
+// in `- a\n  - b`, which takes the two spaces out and names `b` as going beside `a`.
+for (const [text, edits, to] of [
+  ["- a\n- b", indent(4, "  "), { item: 0, kind: "into" }],
+  ["- a\n  - b", [{ end: 6, start: 4, text: "" }], { item: 0, kind: "beside" }],
+] satisfies readonly (readonly [string, readonly SourceEdit[], Destination])[]) {
+  test(`the read-back passes a plan whose moved item reads at its new place: ${JSON.stringify(text)}`, () => {
+    const at = text.indexOf("- b");
+    expect(readsBack(text, edits, [{ at, to }])).toBe(true);
+  });
+}
+
+// It refuses a plan whose moved item would not read as that item at its new place: Tab's edit of
+// `b` named as staying where it stood, beside `a`, or as going nowhere; six spaces before `b`'s
+// marker, where CommonMark reads the line as more of `a`'s words; the same edit with no block named
+// as moved; and a block named at an offset where no block starts.
+for (const [name, edits, moved] of [
+  [
+    "names its moved item beside its old place",
+    indent(4, "  "),
+    [{ at: 4, to: { item: 0, kind: "beside" } }],
+  ],
+  ["names its moved item gone", indent(4, "  "), [{ at: 4, to: { kind: "gone" } }]],
+  [
+    "puts its moved item where it reads as words",
+    indent(4, "      "),
+    [{ at: 4, to: { item: 0, kind: "into" } }],
+  ],
+  ["names no block moved", indent(4, "  "), []],
+  ["names a block where none starts", indent(4, "  "), [{ at: 5, to: { item: 0, kind: "into" } }]],
+] satisfies readonly (readonly [string, readonly SourceEdit[], readonly MovedBlock[]])[]) {
+  test(`the read-back refuses a plan that ${name}`, () => {
+    expect(readsBack("- a\n- b", edits, moved)).toBe(false);
+  });
+}
+
+// It refuses a plan that would read a block outside the moved items otherwise: Tab's edit of the
+// empty item in `- a\n-\n\n  - x`, named as going into `a`, would put `x`, written two spaces in
+// after the blank line, in `a` too, where it was an item of the list; the same plan passes where
+// `x` stands at the list's margin, out of `a`.
+for (const [text, reads] of [
+  ["- a\n-\n\n  - x", false],
+  ["- a\n-\n\n- x", true],
+] as const) {
+  test(`the read-back passes a plan only where a later block keeps its place: ${JSON.stringify(text)}`, () => {
+    const at = text.indexOf("-\n");
+    const moved: readonly MovedBlock[] = [{ at, to: { item: 0, kind: "into" } }];
+    expect(readsBack(text, indent(at, "  "), moved)).toBe(reads);
+  });
+}
+
+// It refuses a plan that names a moved item's place more than one level from where it stood, even
+// where the text it writes reads so: `y`, in `b` in `a`, with its indent taken out and named as
+// going beside `a`, out of two items; and `b`, an item of the first level, indented under `x`, an
+// item of `a`'s sublist, and named as going into `x`, which did not stand beside it.
+for (const [text, edits, to] of [
+  ["- a\n  - b\n    - y", [{ end: 14, start: 10, text: "" }], { item: 0, kind: "beside" }],
+  ["- a\n  - x\n- b", indent(10, "    "), { item: 6, kind: "into" }],
+] satisfies readonly (readonly [string, readonly SourceEdit[], Destination])[]) {
+  test(`the read-back refuses a plan that moves an item two levels: ${JSON.stringify(text)}`, () => {
+    expect(readsBack(text, edits, [{ at: text.lastIndexOf("- "), to }])).toBe(false);
+  });
+}
+
+// It reads GFM's tables as tables: Tab's plan for `b` passes where a table after the list keeps
+// its place and its rows, and a plan that moves nothing but indents a table's delimiter row four
+// spaces, where CommonMark reads the rows as a paragraph with the same words, is refused.
+test("the read-back passes a plan that keeps a table after the list", () => {
+  const text = "- a\n- b\n\n| h |\n| - |\n| c |";
+  expect(readsBack(text, indent(4, "  "), [{ at: 4, to: { item: 0, kind: "into" } }])).toBe(true);
+});
+
+test("the read-back refuses a plan that reads a table's rows as a paragraph", () => {
+  expect(readsBack("| h |\n| - |\n| c |", indent(6, "    "), [])).toBe(false);
+});

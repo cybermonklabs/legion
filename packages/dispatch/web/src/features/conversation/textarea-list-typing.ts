@@ -49,7 +49,7 @@ function sublistOpening(text: string, caret: number) {
   const next = markerLine(text, place, 0);
   if (next?.at !== place) return undefined;
   // The item whose words start at the place, an inner one where three markers share the line.
-  let located = caretLineItem(text, start, place, candidate);
+  let located = caretLineItem(text, start, place);
   if (located === undefined) return undefined;
   if (!opensSublist(located, place)) {
     // CommonMark read the marker at the place as the item's words: an empty item's marker, with
@@ -65,7 +65,7 @@ function sublistOpening(text: string, caret: number) {
     }
     // The probe goes in after the place, so the offsets up to it are the same in both sources.
     const probed = fromMarkdown(withProbes(text, [probeAfter(next)]).source).children;
-    located = caretLineItem(text, start, place, candidate, probed);
+    located = caretLineItem(text, start, place, probed);
     if (
       located === undefined ||
       !opensSublist(located, place) ||

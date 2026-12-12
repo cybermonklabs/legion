@@ -467,25 +467,36 @@ function itemParagraphs(markdown: string, words: string): readonly string[] | un
 }
 
 // Shift+Tab lifts an item out of its parent with what follows it there: the later items of its
-// list, and the parent's later blocks, such as another sublist or a paragraph. Those blocks move
-// by as far as the lifted item's content column stands from the parent's, so they stay in the
-// lifted item, where the Proof editor puts them. A sublist there whose first item cannot interrupt
-// a paragraph, an empty one or one numbered other than 1, would come right under the lifted item's
-// words and be more of them: a blank line, inside the line's quotes, goes before it, as the editor
-// writes it (`* Bravo\n\n  *`). A parent whose marker ends its line has its content one column
-// past the marker, whatever spaces follow it. A caret in Bravo and a selection from Alpha's line
-// start into Bravo's words both lift Bravo alone, and each later word keeps its characters.
+// list, and the parent's later blocks, such as another sublist or a paragraph, which go in the
+// lifted item, where the Proof editor puts them. Those blocks' lines stay as they are, so they read
+// in the lifted item where they stand at or past its content column, less than four columns past
+// it, as at the parent's content column under a parent of the same marker width, or two columns
+// further in under `-   Alpha`. A sublist there whose first item cannot interrupt a paragraph, an
+// empty one or one numbered other than 1, would come right under the lifted item's words and be
+// more of them: a blank line, inside the line's quotes, goes before it, as the editor writes it
+// (`* Bravo\n\n  *`). A parent whose marker ends its line has its content one column past the
+// marker, whatever spaces follow it. A line of one marker under the parent's later paragraph, which
+// the box reads as an empty item there and GFM as that paragraph's underline, goes in the lifted
+// item with it. A caret in Bravo and a selection from Alpha's line start into Bravo's words both
+// lift Bravo alone, and each later word keeps its characters.
 for (const [before, after, items, paragraphs] of [
   [
-    "- Alpha\n  1. Bravo\n  - [ ] Charlie\n- Delta",
-    "- Alpha\n1. Bravo\n   - [ ] Charlie\n- Delta",
+    "- Alpha\n  - Bravo\n\n  Para",
+    "- Alpha\n- Bravo\n\n  Para",
     [
       ["Alpha", null],
       ["Bravo", null],
-      ["[ ] Charlie", "Bravo"],
-      ["Delta", null],
     ],
-    ["Bravo"],
+    ["Bravo", "Para"],
+  ],
+  [
+    "-   Alpha\n    - Bravo\n\n    Para",
+    "-   Alpha\n- Bravo\n\n    Para",
+    [
+      ["Alpha", null],
+      ["Bravo", null],
+    ],
+    ["Bravo", "Para"],
   ],
   [
     "- Alpha\n  - Bravo\n  1. Charlie\n- Delta",
@@ -499,16 +510,6 @@ for (const [before, after, items, paragraphs] of [
     ["Bravo"],
   ],
   [
-    "- Alpha\n  1. Bravo\n\n  more\n- Delta",
-    "- Alpha\n1. Bravo\n\n   more\n- Delta",
-    [
-      ["Alpha", null],
-      ["Bravo", null],
-      ["Delta", null],
-    ],
-    ["Bravo", "more"],
-  ],
-  [
     "-  \n  - Bravo\n\n  more",
     "-  \n- Bravo\n\n  more",
     [
@@ -516,6 +517,15 @@ for (const [before, after, items, paragraphs] of [
       ["Bravo", null],
     ],
     ["Bravo", "more"],
+  ],
+  [
+    "- Alpha\n  - Bravo\n\n  Para\n  -",
+    "- Alpha\n- Bravo\n\n  Para\n  -",
+    [
+      ["Alpha", null],
+      ["Bravo", null],
+    ],
+    ["Bravo"],
   ],
   [
     "- Alpha\n  - Bravo\n  +\n- Delta",
@@ -571,6 +581,32 @@ for (const [before, after, items, paragraphs] of [
   }
 }
 
+// Where the parent's later blocks, whose lines stay, would not read in the lifted item, Shift+Tab
+// changes nothing, as on an item at the first level: the text and the caret, or the selection,
+// stay as they were. A lifted `1. Bravo` has its content three columns in, past the parent's later
+// blocks two columns in, which would end it and stand outside the list; under `1.    Alpha` the
+// paragraph six columns in stands four columns past a lifted `- Bravo`'s content column, where it
+// would read as indented code. A caret in Bravo and a selection from the text's start into Bravo's
+// words alike.
+for (const before of [
+  "- Alpha\n  1. Bravo\n  - [ ] Charlie\n- Delta",
+  "- Alpha\n  1. Bravo\n\n  more\n- Delta",
+  "1.    Alpha\n      - Bravo\n\n      Para",
+]) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} Shift+Tab changes nothing where the parent's later blocks would not read in the lifted item: ${JSON.stringify(before)}`, () => {
+      const caret = before.indexOf("Bravo") + 3;
+      const edit =
+        mode === "caret"
+          ? listTabEdit(before, caret, true)
+          : listSelectionTabEdit(before, 0, caret, true);
+      if (edit === undefined) throw new Error("The key was not taken");
+      expect(applyEdit(before, edit)).toBe(before);
+      expect([edit.map(0), edit.map(caret)]).toEqual([0, caret]);
+    });
+  }
+}
+
 // An empty lifted item that ends its list and holds nothing beyond its marker line, its marker on
 // a line of its own or after its parent's, would end at a blank line after it and leave the
 // parent's later blocks out of the list. The editor's Shift+Tab keeps them in the lifted item,
@@ -582,6 +618,20 @@ for (const [before, after, items, paragraphs] of [
 // caret ends at the end of its marker line, where `Zed` typed joins that paragraph (`typed`), the
 // one way the box's words differ from the editor's there.
 for (const [before, after, caret, items, lifted, typed] of [
+  [
+    "- Alpha\n  -\n\n  Para",
+    "- Alpha\n- \n  Para",
+    10,
+    [
+      ["Alpha", null, 1, null],
+      ["Para", null, 1, null],
+    ],
+    ["Para", ["Para"]],
+    [
+      ["Alpha", null, 1, null],
+      ["Zed\nPara", null, 1, null],
+    ],
+  ],
   [
     "- Alpha\n- Echo\n\n    - \n\n  Para\n- Charlie",
     "- Alpha\n- Echo\n\n- \n  Para\n- Charlie",

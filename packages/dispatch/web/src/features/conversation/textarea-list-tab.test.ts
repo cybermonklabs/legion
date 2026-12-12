@@ -298,38 +298,28 @@ for (const [key, before, after, typed] of [
   });
 }
 
-// Those rows hold the one marker Tab writes there, the parent's bullet or 1 with its delimiter.
-// Any other marker on a line of an item's words after their first, one that cannot interrupt a
-// paragraph, is more of those words to CommonMark: `+` or `*` under a `-` item, `1.` under a
-// bullet, `1)` under `1.`, or `2.`, with words after it or none. The Proof editor holds it as
-// those words, and stores `* Alpha +\n* Charlie` for the first row, so the keys move the item whose
-// words they are, as the editor moves the item its caret stands in, in a quote, in a sublist,
-// inside markers that share a line or in a later paragraph alike. The caret stays where the person
-// put it, moved only with the text the key changes. GFM reads the item's words with the line break
-// the editor holds as a space. `|` marks the caret, before and after the key.
+// A line of markers alone directly under an item's words reads as empty items in the box,
+// whichever markers it holds: a single `+`, `*`, `1.`, `1)` or `2.` as well as the parent's
+// marker. Tab on the first item of that sublist changes nothing; Shift+Tab lifts it beside its
+// parent. An item under such an empty item stands in it, so Shift+Tab lifts it beside that empty
+// item, one level, where GFM reads the line of one `-` as the underline of the words above. A
+// marker with words that cannot interrupt a paragraph, such as `2. Bravo`, still reads as the
+// parent's words, and the keys move that parent. GFM reads a marker-only line as words until the
+// key lifts it, where it reads as an item. `|` marks the caret before and after the key.
 for (const [key, before, after, items] of [
   [
     "Shift+Tab",
     "- Alpha\n  +|\n- Charlie",
-    "- Alpha\n  +|\n- Charlie",
+    "- Alpha\n+ |\n- Charlie",
     [
-      ["Alpha\n+", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
       ["Charlie", null, 1, null],
     ],
   ],
   [
     "Tab",
     "- Zulu\n- Alpha\n  +|\n- Charlie",
-    "- Zulu\n  - Alpha\n    +|\n- Charlie",
-    [
-      ["Zulu", null, 1, null],
-      ["Alpha\n+", "Zulu", 2, null],
-      ["Charlie", null, 1, null],
-    ],
-  ],
-  [
-    "Shift+Tab",
-    "- Zulu\n- Alpha\n  +|\n- Charlie",
     "- Zulu\n- Alpha\n  +|\n- Charlie",
     [
       ["Zulu", null, 1, null],
@@ -339,29 +329,42 @@ for (const [key, before, after, items] of [
   ],
   [
     "Shift+Tab",
-    "- Alpha\n  *|\n- Charlie",
-    "- Alpha\n  *|\n- Charlie",
+    "- Zulu\n- Alpha\n  +|\n- Charlie",
+    "- Zulu\n- Alpha\n+ |\n- Charlie",
     [
-      ["Alpha\n*", null, 1, null],
+      ["Zulu", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- Alpha\n  *|\n- Charlie",
+    "- Alpha\n* |\n- Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
       ["Charlie", null, 1, null],
     ],
   ],
   [
     "Shift+Tab",
     "- Alpha\n  1.|\n- Charlie",
-    "- Alpha\n  1.|\n- Charlie",
+    "- Alpha\n1. |\n- Charlie",
     [
-      ["Alpha\n1.", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
       ["Charlie", null, 1, null],
     ],
   ],
   [
     "Tab",
     "- Zulu\n- Alpha\n  2.|\n- Charlie",
-    "- Zulu\n  - Alpha\n    2.|\n- Charlie",
+    "- Zulu\n- Alpha\n  2.|\n- Charlie",
     [
       ["Zulu", null, 1, null],
-      ["Alpha\n2.", "Zulu", 2, null],
+      ["Alpha\n2.", null, 1, null],
       ["Charlie", null, 1, null],
     ],
   ],
@@ -378,71 +381,86 @@ for (const [key, before, after, items] of [
   [
     "Shift+Tab",
     "1. Alpha\n   1)|\n2. Charlie",
-    "1. Alpha\n   1)|\n2. Charlie",
+    "1. Alpha\n1) |\n2. Charlie",
     [
-      ["Alpha\n1)", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
       ["Charlie", null, 1, null],
     ],
   ],
   [
     "Shift+Tab",
     "1. Alpha\n   +|\n2. Charlie",
-    "1. Alpha\n   +|\n2. Charlie",
+    "1. Alpha\n+ |\n2. Charlie",
     [
-      ["Alpha\n+", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
       ["Charlie", null, 1, null],
     ],
   ],
   [
     "Shift+Tab",
     "- [ ] Alpha\n  +|\n- [x] Charlie",
-    "- [ ] Alpha\n  +|\n- [x] Charlie",
+    "- [ ] Alpha\n+ |\n- [x] Charlie",
     [
-      ["Alpha\n+", null, 1, false],
+      ["Alpha", null, 1, false],
+      ["", null, 1, null],
       ["Charlie", null, 1, true],
     ],
   ],
   [
     "Shift+Tab",
     "> - Alpha\n>   +|\n> - Charlie",
-    "> - Alpha\n>   +|\n> - Charlie",
+    "> - Alpha\n> + |\n> - Charlie",
     [
-      ["Alpha\n+", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
       ["Charlie", null, 1, null],
     ],
   ],
   [
     "Shift+Tab",
     "- Alpha\n  - Bravo\n    +|\n- Charlie",
-    "- Alpha\n- Bravo\n  +|\n- Charlie",
+    "- Alpha\n  - Bravo\n  + |\n- Charlie",
     [
       ["Alpha", null, 1, null],
-      ["Bravo\n+", null, 1, null],
+      ["Bravo", "Alpha", 2, null],
+      ["", "Alpha", 2, null],
       ["Charlie", null, 1, null],
     ],
   ],
   [
     "Shift+Tab",
     "- - Alpha\n    +|\n- Charlie",
-    "-\n- Alpha\n  +|\n- Charlie",
+    "- - Alpha\n  + |\n- Charlie",
     [
       ["", null, 1, null],
-      ["Alpha\n+", null, 1, null],
+      ["Alpha", "", 2, null],
+      ["", "", 2, null],
       ["Charlie", null, 1, null],
     ],
   ],
   [
     "Tab",
     "- Zulu\n- Alpha\n\n  Para\n  +|\n- Charlie",
-    "- Zulu\n  - Alpha\n\n    Para\n    +|\n- Charlie",
+    "- Zulu\n- Alpha\n\n  Para\n  +|\n- Charlie",
     [
       ["Zulu", null, 1, null],
-      ["Alpha", "Zulu", 2, null],
+      ["Alpha", null, 1, null],
       ["Charlie", null, 1, null],
     ],
   ],
+  [
+    "Shift+Tab",
+    "- Alpha\n  -\n    - Bravo|",
+    "- Alpha\n  -\n  - Bravo|",
+    [
+      ["", null, 1, null],
+      ["Bravo", "", 2, null],
+    ],
+  ],
 ] as const) {
-  test(`${key} with the caret on a line of an item's words that looks like a marker moves that item: ${JSON.stringify(before)}`, () => {
+  test(`${key} reads a marker-only line as empty items and a marker with words as words: ${JSON.stringify(before)}`, () => {
     const field = markedBox(before);
     const caret = field.selectionStart;
     const edit = listTabEdit(field.value, caret, key === "Shift+Tab");
@@ -984,14 +1002,14 @@ for (const [key, before, after, items] of [
 // An empty item that opens with a blank line holds nothing more: a paragraph after the blank line
 // is no part of it, in GFM and in the editor, but a block of what holds the list. Tab moves only
 // its marker line, whether it lands under Zero's words or after Zero's sublist, and the paragraph
-// stays where GFM read it, written at the column of the blocks that hold the list, where the item
-// Tab makes the list's last does not take it in: the editor stores the first row as `* Zero\n\n
+// stays where GFM read it, at the column of the blocks that hold the list, where the item Tab
+// makes the list's last does not take it in: the editor stores the first row as `* Zero\n\n
 // *\n\nmore\n\n* Bravo`. While the moved item is empty, GFM reads its marker under Zero's words as a
 // heading underline, where the editor writes a blank line before it; `typed` is GFM's reading with
-// `Zed` typed at the caret, the editor's, and `blocks` the kinds of the blocks of the text.
+// `Zed` typed at the caret, the editor's, and the kinds of the blocks of the text follow.
 for (const [before, after, typed] of [
   [
-    "- Zero\n- |\n\n  more\n- Bravo",
+    "- Zero\n- |\n\nmore\n- Bravo",
     "- Zero\n  - |\n\nmore\n- Bravo",
     [
       ["Zero", null, 1, null],
@@ -1000,7 +1018,7 @@ for (const [before, after, typed] of [
     ],
   ],
   [
-    "- Zero\n  - Kid\n- |\n\n  more\n- Bravo",
+    "- Zero\n  - Kid\n- |\n\nmore\n- Bravo",
     "- Zero\n  - Kid\n  - |\n\nmore\n- Bravo",
     [
       ["Zero", null, 1, null],
@@ -1052,18 +1070,21 @@ function outline(markdown: string): string {
   return (tree.children ?? []).map(show).join(" / ");
 }
 
-// Indented code after an empty item that opens with a blank line is a block of what holds the
-// list, as the paragraph above is. Where Tab would make the item before it the list's last, no
-// change of the code's leading spaces keeps the code there: as code it needs four columns past the
-// column of the blocks that hold the list, and there that item would take it in. So Tab changes
-// nothing, as on the first item of a list: the text and the caret stay, and GFM reads the items
-// and the blocks as before. The Proof editor moves the item and writes the code fenced, `* a\n  *
-// k\n  *\n\n```\ncode\n```\n\nmore` for the first row, which the box would do only by writing more
-// than leading spaces. The same holds where a later item of the list, which the key keeps out of
-// the item before it, would take the code in once it moves, and for Shift+Tab, whose lifted item
-// would take in the code after its parent's list, also over a selection. `|` marks the caret, or
-// the selection's ends.
+// Tab and Shift+Tab change only the lines of the items they move, with the items under them and,
+// for Shift+Tab, the later items and blocks it puts in the lifted item, and the blank lines that go
+// where an item goes into an empty item: no later line moves to keep its place. The box reads back
+// the text the key would write, as it reads its own text (`readsBack`). Where a block outside the
+// moved items would then stand in another item, read as another kind of block or with other
+// words, or a moved item would not read as that item at its new place with its words, the key
+// changes nothing, as on the first item of a list: the text and the caret, or the selection, stay
+// as they were. The Proof editor moves the item there and writes some of those blocks otherwise,
+// as indented code it writes fenced; a key that changes nothing is held to no editor result. `|`
+// marks the caret, or the selection's ends.
 for (const [key, before] of [
+  // Indented code after an empty item that a blank line ends is a block of what holds the list.
+  // The item Tab makes the list's last would take it in, at any column that keeps it code, and so
+  // would a later item of the list that the code would then come after, or the item Shift+Tab
+  // lifts out of its parent, whose content column it stands four columns past.
   ["Tab", "- a\n  - k\n-|\n\n    code\n\n  more"],
   ["Tab", "1. a\n   1. k\n2.|\n\n    code\n\n   more"],
   ["Tab", "- Zero\n  - a\n    - k\n  -|\n\n      code\n\n    more\n- Bravo"],
@@ -1077,8 +1098,86 @@ for (const [key, before] of [
   ["Tab", "- a\n- |b\n- |\n\n    - x"],
   ["Shift+Tab", "-    a\n     - b|\n\n    code"],
   ["Shift+Tab", "-    a\n     - |b\n     - c|\n\n    code"],
+  // A later item of the list written at or past the content column of the item Tab then puts
+  // right before it, after an empty item that a blank line ends or after an item whose content
+  // starts further right, is an item of that list to GFM, and would go on with that item; so
+  // would a later item of the parent's list after the item Shift+Tab lifts, and a block after
+  // the list. `- a\n-\n\n  - x` is R2's own case.
+  ["Tab", "- a\n-|\n\n  - x"],
+  ["Tab", "- a\n-|\n\n  - x\n\n  p"],
+  ["Tab", "- a\n-|\n\n   - x\n\n   p"],
+  ["Tab", "- a\n  - k\n-|\n\n  - x\n\n  p"],
+  ["Tab", "- a\n-|\n\n  - x\n - y"],
+  ["Tab", "- a\n-|\n\n  - x\n   - y"],
+  ["Tab", "1. a\n2.|\n\n   3. x\n\n   p"],
+  ["Tab", "- a\n-|\n\n  - x\n\n    more"],
+  ["Tab", "> - a\n> -|\n>\n>   - x\n>\n>   p"],
+  ["Tab", "- z\n  - a\n  -|\n\n    - x\n\n    p"],
+  ["Tab", "- a\n-   b|\n   - x"],
+  ["Tab", "1. a\n2.  b|\n   3. x"],
+  ["Tab", "- a\n- |b\n-|\n\n  - x"],
+  ["Shift+Tab", "-   a\n    - b|\n  - c"],
+  ["Shift+Tab", "10. a\n    1. b|\n   11. c"],
+  ["Shift+Tab", "-   a\n    - b|\n\n  p"],
+  ["Shift+Tab", "-   a\n    - |b\n    - c|\n  - d"],
+  ["Shift+Tab", "-   a\n    - |b\n  - c\n    - d|"],
+  ["Shift+Tab", "10. a\n    1. |b\n   11. c\n       1. d|"],
+  ["Shift+Tab", "> -   a\n>     - |b\n>   - c\n>     - d|"],
+  // A block after the list, written at or past the content column of the item the key makes the
+  // list's last or lifts, would go on with that item: a paragraph, an HTML block, a list of
+  // another kind with the blocks its items would take in, fenced code and a quote whose later
+  // lines stand left of their first, and items of such a list that a selection also reaches. A
+  // line after such a paragraph that opens with block syntax, four columns in, is more of its
+  // words, and in a quote so is a lazy line after it.
+  ["Tab", "- Zero\n- |\n\n  more\n- Bravo"],
+  ["Tab", "- Zero\n  - Kid\n- |\n\n  more\n- Bravo"],
+  ["Tab", "- a\n-|\n\n  <div>\n</div>"],
+  ["Tab", "- a\n-|\n\n  para\n    - x"],
+  ["Tab", "> - p\n>   - a\n>   -|\n>\n>     para\n    - x"],
+  ["Tab", "- a\n-   |b\n\n  para\n\n    code"],
+  ["Tab", "- a\n-\n\n  - |b\n\n  para\n\n    code"],
+  ["Shift+Tab", "-    a\n     - |b\n\n  para\n\n    code"],
+  ["Tab", "- |a\n-   b|\n\n  para\n\n    code"],
+  ["Tab", "- a\n-   |b\n\n  para\n\n  more"],
+  ["Tab", "1. a\n   1. k\n2.|\n\n   - x\n\n  more"],
+  ["Tab", "- p\n  - a\n    - k\n  -|\n\n    ```\n  x\n    ```"],
+  ["Tab", "- p\n  - a\n    - k\n  -|\n\n    > q\n  > r"],
+  ["Tab", "- p\n  - a\n    - k\n  -|\n\n    * c\n  * d\n\n    dd"],
+  ["Tab", "- p\n  - |a\n    - k\n  -|\n\n    * Charlie\n  * Delta\n\n    more"],
+  ["Tab", "- p\n  - |a\n    - k\n  -|\n\n    ```\n  x\n    ```"],
+  ["Tab", "- p\n  - |a\n    - k\n  -|\n\n    > q\n  > r"],
+  ["Shift+Tab", "-    |a\n     - b|\n\n  * Charlie\n* Delta\n\n  more"],
+  ["Shift+Tab", "-    |a\n     - b|\n\n  ```\nx\n  ```"],
+  ["Shift+Tab", "-    |a\n     - b|\n\n  > q\n> r"],
+  ["Tab", "- p\n  - |a\n  -   b\n\n    * Charlie\n  * Delta\n  * Echo|"],
+  ["Shift+Tab", "-  Alpha\n   - |Bravo\n\n  + Charlie\n    + Delta\n   +   Echo|\n\n    Zulu"],
+  ["Shift+Tab", "-  Alpha\n   - |Bravo\n\n  + Charlie\n    + Delta\n   + Echo|"],
+  ["Tab", "- a\n  - k\n|-\n\n  + x\n  + y|"],
+  ["Tab", "- a\n  - k\n|-\n\n  + x\n  + y\n    + z|"],
+  ["Tab", "- a\n  - k\n|-\n\n  1. x\n  2. y|"],
+  ["Tab", "- a\n  - k\n|-\n\n  + x\n  +\n    more|"],
+  ["Tab", "- a\n  - k\n|-\n\n  + x\n    * k1\n\n    *|\n\n      more"],
+  ["Tab", "1. a\n   1. k\n|2.\n\n   - x\n   -   y|\n\n  more"],
+  ["Tab", "- a\n- |b\n-|\n\n  para"],
+  ["Shift+Tab", "-   a\n    - |b\n    - c|\n\n  para"],
+  // An item written after an empty item and a blank line goes into that item on Tab (below), but
+  // a paragraph after the list at or past the empty item's content column would then go on with
+  // it, for a caret and for a selection.
+  ["Tab", "- Alpha\n-\n\n  - Bra|vo\n\n  Para"],
+  ["Tab", "- Alpha\n-\n\n   - Bra|vo\n\n   Para"],
+  ["Tab", "1. Alpha\n2.\n\n   3. Bra|vo\n\n   Para"],
+  ["Tab", "> - Alpha\n> -\n>\n>   - Bra|vo\n>\n>   Para"],
+  ["Tab", "> - Alpha\n> -\n>\n>    - Bra|vo\n>\n>    Para"],
+  ["Tab", "- Alpha\n-\n\n|  - Bravo\n\n  Para"],
+  ["Tab", "- Alpha\n-\n\n  - Bravo|\n\n  Para"],
+  ["Tab", "- Alpha\n-\n\n  - |Bra|vo\n\n  Para"],
+  ["Tab", "1. Alpha\n2.\n\n   3. B|rav|o\n\n   Para"],
+  ["Tab", "- Al|pha\n-\n\n  - Bra|vo\n\n  Para"],
+  ["Tab", "- Alpha\n-|\n\n  - Bra|vo\n\n  Para"],
+  ["Tab", "1. Al|pha\n2.\n\n   3. Bra|vo\n\n   Para"],
+  ["Tab", "> - Al|pha\n> -\n>\n>   - Bra|vo\n>\n>   Para"],
 ] as const) {
-  test(`${key} changes nothing where only more than leading spaces would keep code where GFM read it: ${JSON.stringify(before)}`, () => {
+  test(`${key} changes nothing where the text it would write reads a block otherwise: ${JSON.stringify(before)}`, () => {
     const field = markedBox(before);
     const { selectionEnd, selectionStart, value } = field;
     const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
@@ -1089,590 +1188,6 @@ for (const [key, before] of [
   });
 }
 
-// Where a paragraph after the list comes first, the key moves only that paragraph to the column of
-// the blocks that hold the list: once there it closes the item before it, and the blocks after it,
-// indented code among them, read as they read before the key, so no other line changes. Tab puts
-// `b` under `a`, or under the empty item before it, and Shift+Tab lifts it out of `a`, also over a
-// selection, as the editor does, which stores the first row as `* a\n  * b`, the paragraph and the
-// code, which it writes fenced. GFM reads the blocks as the editor's after the key (`blocks`), and
-// with `Zed` typed at the caret (`typed`), where the key leaves a caret. `|` marks the caret, or
-// the selection's ends, before and after the key.
-for (const [key, before, after, blocks, typed] of [
-  [
-    "Tab",
-    "- a\n-   |b\n\n  para\n\n    code",
-    "- a\n  -   |b\n\npara\n\n    code",
-    'list[item(p:"a", list[item(p:"b")])] / p:"para" / code:"code"',
-    'list[item(p:"a", list[item(p:"Zedb")])] / p:"para" / code:"code"',
-  ],
-  [
-    "Tab",
-    "- a\n-\n\n  - |b\n\n  para\n\n    code",
-    "- a\n-\n  - |b\n\npara\n\n    code",
-    'list[item(p:"a"), item(list[item(p:"b")])] / p:"para" / code:"code"',
-    'list[item(p:"a"), item(list[item(p:"Zedb")])] / p:"para" / code:"code"',
-  ],
-  [
-    "Shift+Tab",
-    "-    a\n     - |b\n\n  para\n\n    code",
-    "-    a\n- |b\n\npara\n\n    code",
-    'list[item(p:"a"), item(p:"b")] / p:"para" / code:"code"',
-    'list[item(p:"a"), item(p:"Zedb")] / p:"para" / code:"code"',
-  ],
-  [
-    "Tab",
-    "- |a\n-   b|\n\n  para\n\n    code",
-    "- |a\n  -   b|\n\npara\n\n    code",
-    'list[item(p:"a", list[item(p:"b")])] / p:"para" / code:"code"',
-    undefined,
-  ],
-  [
-    "Tab",
-    "- a\n-   |b\n\n  para\n\n  more",
-    "- a\n  -   |b\n\npara\n\n  more",
-    'list[item(p:"a", list[item(p:"b")])] / p:"para" / p:"more"',
-    'list[item(p:"a", list[item(p:"Zedb")])] / p:"para" / p:"more"',
-  ],
-] as const) {
-  test(`${key} moves only the first block after the list where it closes the item before it: ${JSON.stringify(before)}`, () => {
-    const field = markedBox(before);
-    const { selectionEnd, selectionStart, value } = field;
-    const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
-    if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(value, edit);
-    field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
-    expectMarked(field, after);
-    expect(outline(field.value)).toBe(blocks);
-    if (typed === undefined) return;
-    const end = field.selectionEnd;
-    expect(outline(`${field.value.slice(0, end)}Zed${field.value.slice(end)}`)).toBe(typed);
-  });
-}
-
-// A list of another kind after an empty item that opens with a blank line is a block of what
-// holds the list too. Where Tab makes the item before it the list's last, it moves that list, and
-// a block after it that it would then take in, to the column of the blocks that hold the list, as
-// the Proof editor stores them. Fenced code, a quote and such a list whose later lines stand left
-// of their first line move by their leading spaces only, each line where CommonMark read it: a
-// later line moves less than the first, as far as that column and no further, and an item of the
-// list as far as its own marker can, with its lines, so GFM reads the same code, quote and items.
-// GFM reads the items and the blocks as the editor's stored Markdown, and `typed`, with `Zed`
-// typed at the caret, as the editor's after typing.
-for (const [before, after, items, blocks, typed] of [
-  [
-    "1. a\n   1. k\n2.|\n\n   - x\n\n  more",
-    "1. a\n   1. k\n   2. |\n\n- x\n\nmore",
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["", "a", 2, null],
-      ["x", null, 1, null],
-    ],
-    'list(ordered)[item(p:"a", list(ordered)[item(p:"k"), item()])] / list[item(p:"x")] / p:"more"',
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["Zed", "a", 2, null],
-      ["x", null, 1, null],
-    ],
-  ],
-  [
-    "- p\n  - a\n    - k\n  -|\n\n    ```\n  x\n    ```",
-    "- p\n  - a\n    - k\n    - |\n\n  ```\n  x\n  ```",
-    [
-      ["p", null, 1, null],
-      ["a", "p", 2, null],
-      ["k", "a", 3, null],
-      ["", "a", 3, null],
-    ],
-    'list[item(p:"p", list[item(p:"a", list[item(p:"k"), item()])], code:"x")]',
-    [
-      ["p", null, 1, null],
-      ["a", "p", 2, null],
-      ["k", "a", 3, null],
-      ["Zed", "a", 3, null],
-    ],
-  ],
-  [
-    "- p\n  - a\n    - k\n  -|\n\n    > q\n  > r",
-    "- p\n  - a\n    - k\n    - |\n\n  > q\n  > r",
-    [
-      ["p", null, 1, null],
-      ["a", "p", 2, null],
-      ["k", "a", 3, null],
-      ["", "a", 3, null],
-    ],
-    'list[item(p:"p", list[item(p:"a", list[item(p:"k"), item()])], quote[p:"q\\nr"])]',
-    [
-      ["p", null, 1, null],
-      ["a", "p", 2, null],
-      ["k", "a", 3, null],
-      ["Zed", "a", 3, null],
-    ],
-  ],
-  [
-    "- p\n  - a\n    - k\n  -|\n\n    * c\n  * d\n\n    dd",
-    "- p\n  - a\n    - k\n    - |\n\n  * c\n  * d\n\n    dd",
-    [
-      ["p", null, 1, null],
-      ["a", "p", 2, null],
-      ["k", "a", 3, null],
-      ["", "a", 3, null],
-      ["c", "p", 2, null],
-      ["d", "p", 2, null],
-    ],
-    'list[item(p:"p", list[item(p:"a", list[item(p:"k"), item()])], list[item(p:"c"), item(p:"d", p:"dd")])]',
-    [
-      ["p", null, 1, null],
-      ["a", "p", 2, null],
-      ["k", "a", 3, null],
-      ["Zed", "a", 3, null],
-      ["c", "p", 2, null],
-      ["d", "p", 2, null],
-    ],
-  ],
-] as const) {
-  test(`Tab keeps the blocks after an empty item out of the list: ${JSON.stringify(before)}`, () => {
-    const field = markedBox(before);
-    const caret = field.selectionStart;
-    const edit = listTabEdit(field.value, caret, false);
-    if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(field.value, edit);
-    field.setSelectionRange(edit.map(caret), edit.map(caret));
-    expectMarked(field, after);
-    expect(gfmItems(field.value)).toEqual(items);
-    expect(outline(field.value)).toBe(blocks);
-    const end = field.selectionEnd;
-    expect(gfmItems(`${field.value.slice(0, end)}Zed${field.value.slice(end)}`)).toEqual(typed);
-  });
-}
-
-// Over a selection from the item before through the item the key moves, Tab and Shift+Tab move
-// the same lines as the caret does in that item: the item before stays, the first item of its
-// list under Tab and an item of the first level under Shift+Tab, and the block after the list
-// that the moved item would take in moves by its leading spaces only, each line where CommonMark
-// read it, a list item by item with its own lines and a quote's or a fence's later lines no
-// further left than the column of the blocks around it. The text after the key is the one the
-// caret at the selection's end gives, and GFM reads the items (`items`) and the blocks (`blocks`)
-// as the Proof editor holds them. `|` marks the selection's ends, before the key and after it.
-for (const [key, before, after, items, blocks] of [
-  [
-    "Tab",
-    "- p\n  - |a\n    - k\n  -|\n\n    * Charlie\n  * Delta\n\n    more",
-    "- p\n  - |a\n    - k\n    - |\n\n  * Charlie\n  * Delta\n\n    more",
-    [
-      ["p", null, 1, null],
-      ["a", "p", 2, null],
-      ["k", "a", 3, null],
-      ["", "a", 3, null],
-      ["Charlie", "p", 2, null],
-      ["Delta", "p", 2, null],
-    ],
-    'list[item(p:"p", list[item(p:"a", list[item(p:"k"), item()])], list[item(p:"Charlie"), item(p:"Delta", p:"more")])]',
-  ],
-  [
-    "Tab",
-    "- p\n  - |a\n    - k\n  -|\n\n    ```\n  x\n    ```",
-    "- p\n  - |a\n    - k\n    - |\n\n  ```\n  x\n  ```",
-    [
-      ["p", null, 1, null],
-      ["a", "p", 2, null],
-      ["k", "a", 3, null],
-      ["", "a", 3, null],
-    ],
-    'list[item(p:"p", list[item(p:"a", list[item(p:"k"), item()])], code:"x")]',
-  ],
-  [
-    "Tab",
-    "- p\n  - |a\n    - k\n  -|\n\n    > q\n  > r",
-    "- p\n  - |a\n    - k\n    - |\n\n  > q\n  > r",
-    [
-      ["p", null, 1, null],
-      ["a", "p", 2, null],
-      ["k", "a", 3, null],
-      ["", "a", 3, null],
-    ],
-    'list[item(p:"p", list[item(p:"a", list[item(p:"k"), item()])], quote[p:"q\\nr"])]',
-  ],
-  [
-    "Shift+Tab",
-    "-    |a\n     - b|\n\n  * Charlie\n* Delta\n\n  more",
-    "-    |a\n- b|\n\n* Charlie\n* Delta\n\n  more",
-    [
-      ["a", null, 1, null],
-      ["b", null, 1, null],
-      ["Charlie", null, 1, null],
-      ["Delta", null, 1, null],
-    ],
-    'list[item(p:"a"), item(p:"b")] / list[item(p:"Charlie"), item(p:"Delta", p:"more")]',
-  ],
-  [
-    "Shift+Tab",
-    "-    |a\n     - b|\n\n  ```\nx\n  ```",
-    "-    |a\n- b|\n\n```\nx\n```",
-    [
-      ["a", null, 1, null],
-      ["b", null, 1, null],
-    ],
-    'list[item(p:"a"), item(p:"b")] / code:"x"',
-  ],
-  [
-    "Shift+Tab",
-    "-    |a\n     - b|\n\n  > q\n> r",
-    "-    |a\n- b|\n\n> q\n> r",
-    [
-      ["a", null, 1, null],
-      ["b", null, 1, null],
-    ],
-    'list[item(p:"a"), item(p:"b")] / quote[p:"q\\nr"]',
-  ],
-] as const) {
-  test(`${key} over a selection from the item before keeps the block after the list as the caret does: ${JSON.stringify(before)}`, () => {
-    const field = markedBox(before);
-    const { selectionEnd, selectionStart, value } = field;
-    const outdent = key === "Shift+Tab";
-    const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, outdent);
-    if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(value, edit);
-    field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
-    expectMarked(field, after);
-    const caret = listTabEdit(value, selectionEnd, outdent);
-    if (caret === undefined) throw new Error("The key was not taken at the caret");
-    expect(applyEdit(value, caret)).toBe(field.value);
-    expect(gfmItems(field.value)).toEqual(items);
-    expect(outline(field.value)).toBe(blocks);
-  });
-}
-
-// Where the selection also reaches into such a list, Tab moves each item it touches there from
-// where the item then stands: Delta and Echo, which stayed where they were while Charlie moved
-// left, go in Charlie's sublist at Charlie's new content column. GFM reads Delta and Echo as
-// Charlie's items, and the paragraph b and the list as the Proof editor holds them.
-test("Tab over a selection that reaches into a list it moved item by item moves each touched item from where it stands", () => {
-  const field = markedBox("- p\n  - |a\n  -   b\n\n    * Charlie\n  * Delta\n  * Echo|");
-  const { selectionEnd, selectionStart, value } = field;
-  const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, false);
-  if (edit === undefined) throw new Error("The key was not taken");
-  field.value = applyEdit(value, edit);
-  field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
-  expectMarked(field, "- p\n  - |a\n    -   b\n\n  * Charlie\n    * Delta\n    * Echo|");
-  expect(gfmItems(field.value)).toEqual([
-    ["p", null, 1, null],
-    ["a", "p", 2, null],
-    ["b", "a", 3, null],
-    ["Charlie", "p", 2, null],
-    ["Delta", "Charlie", 3, null],
-    ["Echo", "Charlie", 3, null],
-  ]);
-});
-
-// Where a Shift+Tab selection then lifts an item out of an item of a list it moved, as Delta out of
-// Charlie once Bravo's lift moved Charlie's list left, the items after the lifted one are read from
-// where they then stand, as the caret's presses on Bravo and then on Delta read them. Echo, one
-// column in after its list moved, stands left of Delta's new content column, so it stays where it
-// is, and the code after the list stays code; read from where Echo stood before its list moved,
-// it would move to the list's column and the code after it would have to move too, which no change
-// of its leading spaces allows, so the key would change nothing. GFM reads the items, each of the
-// first level, and the blocks (`blocks`). `|` marks the selection's ends, before the key and after
-// it.
-for (const [before, after, blocks] of [
-  [
-    "-  Alpha\n   - |Bravo\n\n  + Charlie\n    + Delta\n   +   Echo|\n\n    Zulu",
-    "-  Alpha\n- |Bravo\n\n+ Charlie\n+ Delta\n +   Echo|\n\n    Zulu",
-    'list[item(p:"Alpha"), item(p:"Bravo")] / list[item(p:"Charlie"), item(p:"Delta"), item(p:"Echo")] / code:"Zulu"',
-  ],
-  [
-    "-  Alpha\n   - |Bravo\n\n  + Charlie\n    + Delta\n   + Echo|",
-    "-  Alpha\n- |Bravo\n\n+ Charlie\n+ Delta\n + Echo|",
-    'list[item(p:"Alpha"), item(p:"Bravo")] / list[item(p:"Charlie"), item(p:"Delta"), item(p:"Echo")]',
-  ],
-] as const) {
-  test(`Shift+Tab over a selection keeps the items after a lift inside a list it moved where they then stand: ${JSON.stringify(before)}`, () => {
-    const field = markedBox(before);
-    const { selectionEnd, selectionStart, value } = field;
-    const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, true);
-    if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(value, edit);
-    field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
-    expectMarked(field, after);
-    const bravo = listTabEdit(value, value.indexOf("Bravo"), true);
-    if (bravo === undefined) throw new Error("The key was not taken at Bravo");
-    const lifted = applyEdit(value, bravo);
-    const delta = listTabEdit(lifted, lifted.indexOf("Delta"), true);
-    if (delta === undefined) throw new Error("The key was not taken at Delta");
-    expect(applyEdit(lifted, delta)).toBe(field.value);
-    expect(gfmItems(field.value)).toEqual(
-      ["Alpha", "Bravo", "Charlie", "Delta", "Echo"].map((words) => [words, null, 1, null])
-    );
-    expect(outline(field.value)).toBe(blocks);
-  });
-}
-
-// An item of the list written further in than the item before it, after an empty item that a
-// blank line closes, is an item of that list to GFM, and so is a paragraph after the list written
-// as far in a block of what holds the list. Tab puts the empty item in the sublist of the item
-// before it, whose content column such a later item would then stand at or past, so GFM would
-// read it as more of that item; the Proof editor keeps it where it stood. Only its leading spaces
-// change: it moves, with its own lines, to the column of the blocks that hold the list, and a
-// later item and a block after the list that it would then take in move there too. A later item
-// left of that column, as one written one space in under a `-` item, stays as it is: no item's
-// content column is less than two columns past its marker. The editor stores the first row as `*
-// a\n\n  *\n\n* x\n\np`. While the moved item is empty, GFM reads its marker under a's words as a
-// heading underline, where the editor writes a blank line before it; `typed` is GFM's reading with
-// `Zed` typed at the caret, the editor's, and `blocks` the blocks it reads then. `|` marks the
-// caret, before and after the key.
-for (const [before, after, typed, blocks] of [
-  [
-    "- a\n-|\n\n  - x\n\n  p",
-    "- a\n  - |\n\n- x\n\np",
-    [
-      ["a", null, 1, null],
-      ["Zed", "a", 2, null],
-      ["x", null, 1, null],
-    ],
-    'list[item(p:"a", list[item(p:"Zed")]), item(p:"x")] / p:"p"',
-  ],
-  [
-    "- a\n-|\n\n   - x\n\n   p",
-    "- a\n  - |\n\n- x\n\np",
-    [
-      ["a", null, 1, null],
-      ["Zed", "a", 2, null],
-      ["x", null, 1, null],
-    ],
-    'list[item(p:"a", list[item(p:"Zed")]), item(p:"x")] / p:"p"',
-  ],
-  [
-    "- a\n  - k\n-|\n\n  - x\n\n  p",
-    "- a\n  - k\n  - |\n\n- x\n\np",
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["Zed", "a", 2, null],
-      ["x", null, 1, null],
-    ],
-    'list[item(p:"a", list[item(p:"k"), item(p:"Zed")]), item(p:"x")] / p:"p"',
-  ],
-  [
-    "- a\n-|\n\n  - x\n - y",
-    "- a\n  - |\n\n- x\n - y",
-    [
-      ["a", null, 1, null],
-      ["Zed", "a", 2, null],
-      ["x", null, 1, null],
-      ["y", null, 1, null],
-    ],
-    'list[item(p:"a", list[item(p:"Zed")]), item(p:"x"), item(p:"y")]',
-  ],
-  [
-    "- a\n-|\n\n  - x\n   - y",
-    "- a\n  - |\n\n- x\n- y",
-    [
-      ["a", null, 1, null],
-      ["Zed", "a", 2, null],
-      ["x", null, 1, null],
-      ["y", null, 1, null],
-    ],
-    'list[item(p:"a", list[item(p:"Zed")]), item(p:"x"), item(p:"y")]',
-  ],
-  [
-    "1. a\n2.|\n\n   3. x\n\n   p",
-    "1. a\n   1. |\n\n3. x\n\np",
-    [
-      ["a", null, 1, null],
-      ["Zed", "a", 2, null],
-      ["x", null, 1, null],
-    ],
-    'list(ordered)[item(p:"a", list(ordered)[item(p:"Zed")]), item(p:"x")] / p:"p"',
-  ],
-  [
-    "- a\n-|\n\n  - x\n\n    more",
-    "- a\n  - |\n\n- x\n\n  more",
-    [
-      ["a", null, 1, null],
-      ["Zed", "a", 2, null],
-      ["x", null, 1, null],
-    ],
-    'list[item(p:"a", list[item(p:"Zed")]), item(p:"x", p:"more")]',
-  ],
-  [
-    "> - a\n> -|\n>\n>   - x\n>\n>   p",
-    "> - a\n>   - |\n>\n> - x\n>\n> p",
-    [
-      ["a", null, 1, null],
-      ["Zed", "a", 2, null],
-      ["x", null, 1, null],
-    ],
-    'quote[list[item(p:"a", list[item(p:"Zed")]), item(p:"x")], p:"p"]',
-  ],
-  [
-    "- z\n  - a\n  -|\n\n    - x\n\n    p",
-    "- z\n  - a\n    - |\n\n  - x\n\n  p",
-    [
-      ["z", null, 1, null],
-      ["a", "z", 2, null],
-      ["Zed", "a", 3, null],
-      ["x", "z", 2, null],
-    ],
-    'list[item(p:"z", list[item(p:"a", list[item(p:"Zed")]), item(p:"x")], p:"p")]',
-  ],
-] as const) {
-  test(`Tab keeps a later item of the list where GFM read it: ${JSON.stringify(before)}`, () => {
-    const field = markedBox(before);
-    const caret = field.selectionStart;
-    const edit = listTabEdit(field.value, caret, false);
-    if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(field.value, edit);
-    field.setSelectionRange(edit.map(caret), edit.map(caret));
-    expectMarked(field, after);
-    const end = field.selectionEnd;
-    const words = `${field.value.slice(0, end)}Zed${field.value.slice(end)}`;
-    expect(gfmItems(words)).toEqual(typed);
-    expect(outline(words)).toBe(blocks);
-  });
-}
-
-// The same holds for an item with words, after an item whose content starts further right than
-// the later item's marker, in a bullet and a numbered list, and for Shift+Tab, which lifts an item
-// out of its parent to the parent's marker column: a later item of the parent's list that stands
-// at or past the lifted item's content column, and a block after that list, move to the column of
-// the blocks that hold that list. Over a selection Tab and Shift+Tab keep the same lines out. Where
-// Shift+Tab over a selection lifts items out of two items of a list, the second written further in
-// than the first's content column, it keeps the second item out of the first's lifted item before
-// it lifts the second's items, from where that item then stands, as the editor's Shift+Tab leaves
-// all four at the first level. The Proof editor stores the first row as `* a\n  * b\n* x`, the
-// first Shift+Tab row as `* a\n* b\n* c`, and the first row over two items' sublists as
-// `* a\n* b\n* c\n* d`. GFM reads the items and the blocks after the key as the editor's. `|` marks
-// the caret, or the selection's ends, before and after the key.
-for (const [key, before, after, items, blocks] of [
-  [
-    "Tab",
-    "- a\n-   b|\n   - x",
-    "- a\n  -   b|\n- x",
-    [
-      ["a", null, 1, null],
-      ["b", "a", 2, null],
-      ["x", null, 1, null],
-    ],
-    'list[item(p:"a", list[item(p:"b")]), item(p:"x")]',
-  ],
-  [
-    "Tab",
-    "1. a\n2.  b|\n   3. x",
-    "1. a\n   1.  b|\n3. x",
-    [
-      ["a", null, 1, null],
-      ["b", "a", 2, null],
-      ["x", null, 1, null],
-    ],
-    'list(ordered)[item(p:"a", list(ordered)[item(p:"b")]), item(p:"x")]',
-  ],
-  [
-    "Shift+Tab",
-    "-   a\n    - b|\n  - c",
-    "-   a\n- b|\n- c",
-    [
-      ["a", null, 1, null],
-      ["b", null, 1, null],
-      ["c", null, 1, null],
-    ],
-    'list[item(p:"a"), item(p:"b"), item(p:"c")]',
-  ],
-  [
-    "Shift+Tab",
-    "10. a\n    1. b|\n   11. c",
-    "10. a\n1. b|\n11. c",
-    [
-      ["a", null, 1, null],
-      ["b", null, 1, null],
-      ["c", null, 1, null],
-    ],
-    'list(ordered)[item(p:"a"), item(p:"b"), item(p:"c")]',
-  ],
-  [
-    "Shift+Tab",
-    "-   a\n    - b|\n\n  p",
-    "-   a\n- b|\n\np",
-    [
-      ["a", null, 1, null],
-      ["b", null, 1, null],
-    ],
-    'list[item(p:"a"), item(p:"b")] / p:"p"',
-  ],
-  [
-    "Tab",
-    "- a\n- |b\n-|\n\n  - x",
-    "- a\n  - |b\n  - |\n\n- x",
-    [
-      ["a", null, 1, null],
-      ["b", "a", 2, null],
-      ["", "a", 2, null],
-      ["x", null, 1, null],
-    ],
-    'list[item(p:"a", list[item(p:"b"), item()]), item(p:"x")]',
-  ],
-  [
-    "Shift+Tab",
-    "-   a\n    - |b\n    - c|\n  - d",
-    "-   a\n- |b\n- c|\n- d",
-    [
-      ["a", null, 1, null],
-      ["b", null, 1, null],
-      ["c", null, 1, null],
-      ["d", null, 1, null],
-    ],
-    'list[item(p:"a"), item(p:"b"), item(p:"c"), item(p:"d")]',
-  ],
-  [
-    "Shift+Tab",
-    "-   a\n    - |b\n  - c\n    - d|",
-    "-   a\n- |b\n- c\n- d|",
-    [
-      ["a", null, 1, null],
-      ["b", null, 1, null],
-      ["c", null, 1, null],
-      ["d", null, 1, null],
-    ],
-    'list[item(p:"a"), item(p:"b"), item(p:"c"), item(p:"d")]',
-  ],
-  [
-    "Shift+Tab",
-    "10. a\n    1. |b\n   11. c\n       1. d|",
-    "10. a\n1. |b\n11. c\n1. d|",
-    [
-      ["a", null, 1, null],
-      ["b", null, 1, null],
-      ["c", null, 1, null],
-      ["d", null, 1, null],
-    ],
-    'list(ordered)[item(p:"a"), item(p:"b"), item(p:"c"), item(p:"d")]',
-  ],
-  [
-    "Shift+Tab",
-    "> -   a\n>     - |b\n>   - c\n>     - d|",
-    "> -   a\n> - |b\n> - c\n> - d|",
-    [
-      ["a", null, 1, null],
-      ["b", null, 1, null],
-      ["c", null, 1, null],
-      ["d", null, 1, null],
-    ],
-    'quote[list[item(p:"a"), item(p:"b"), item(p:"c"), item(p:"d")]]',
-  ],
-] as const) {
-  test(`${key} keeps the lines after the items it moves where GFM read them: ${JSON.stringify(before)}`, () => {
-    const field = markedBox(before);
-    const { selectionEnd, selectionStart, value } = field;
-    const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
-    if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(value, edit);
-    field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
-    expectMarked(field, after);
-    expect(gfmItems(field.value)).toEqual(items);
-    expect(outline(field.value)).toBe(blocks);
-  });
-}
-
 // An item written after an empty item and a blank line is an item of the empty item's list to GFM,
 // though it stands at or past the empty item's content column: an item that holds nothing ends at
 // a blank line under its marker line. Tab on such an item puts it in the empty item, as the Proof
@@ -1680,9 +1195,10 @@ for (const [key, before, after, items, blocks] of [
 // it: the item goes to the empty item's content column from one, two or three spaces in, in a
 // bullet and a numbered list and in a quote, wherever the caret stands on its line and for a
 // selection of its words alone, and never stays outside with a new indent. A paragraph after the
-// list that the empty item would then take in moves to the column of the blocks that hold the
-// list. The editor stores the bullet rows as `* Alpha\n\n* * Bravo\n\nPara` and the numbered rows
-// as `1. Alpha\n\n2. 1. Bravo\n\nPara`. GFM reads the items and the blocks as the editor's, right
+// list stays where it stands, left of the empty item's content column, where it stays out of the
+// list; one at or past that column would go on with the item and Tab changes nothing (above). The
+// editor stores the bullet rows as `* Alpha\n\n* * Bravo\n\nPara` and the numbered rows as
+// `1. Alpha\n\n2. 1. Bravo\n\nPara`. GFM reads the items and the blocks as the editor's, right
 // after the key and with `Zed` typed at the caret or over the selection, where Bravo's words then
 // read `typed`. `|` marks the caret, or the selection's ends, before and after the key.
 for (const [before, after, blocks, typed] of [
@@ -1693,13 +1209,13 @@ for (const [before, after, blocks, typed] of [
     "BraZedvo",
   ],
   [
-    "- Alpha\n-\n\n  - Bra|vo\n\n  Para",
+    "- Alpha\n-\n\n  - Bra|vo\n\nPara",
     "- Alpha\n-\n  - Bra|vo\n\nPara",
     'list[item(p:"Alpha"), item(list[item(p:"Bravo")])] / p:"Para"',
     "BraZedvo",
   ],
   [
-    "- Alpha\n-\n\n   - Bra|vo\n\n   Para",
+    "- Alpha\n-\n\n   - Bra|vo\n\nPara",
     "- Alpha\n-\n  - Bra|vo\n\nPara",
     'list[item(p:"Alpha"), item(list[item(p:"Bravo")])] / p:"Para"',
     "BraZedvo",
@@ -1717,7 +1233,7 @@ for (const [before, after, blocks, typed] of [
     "BraZedvo",
   ],
   [
-    "1. Alpha\n2.\n\n   3. Bra|vo\n\n   Para",
+    "1. Alpha\n2.\n\n   3. Bra|vo\n\nPara",
     "1. Alpha\n2.\n   1. Bra|vo\n\nPara",
     'list(ordered)[item(p:"Alpha"), item(list(ordered)[item(p:"Bravo")])] / p:"Para"',
     "BraZedvo",
@@ -1729,37 +1245,37 @@ for (const [before, after, blocks, typed] of [
     "BraZedvo",
   ],
   [
-    "> - Alpha\n> -\n>\n>   - Bra|vo\n>\n>   Para",
+    "> - Alpha\n> -\n>\n>   - Bra|vo\n>\n> Para",
     "> - Alpha\n> -\n>   - Bra|vo\n>\n> Para",
     'quote[list[item(p:"Alpha"), item(list[item(p:"Bravo")])], p:"Para"]',
     "BraZedvo",
   ],
   [
-    "> - Alpha\n> -\n>\n>    - Bra|vo\n>\n>    Para",
+    "> - Alpha\n> -\n>\n>    - Bra|vo\n>\n> Para",
     "> - Alpha\n> -\n>   - Bra|vo\n>\n> Para",
     'quote[list[item(p:"Alpha"), item(list[item(p:"Bravo")])], p:"Para"]',
     "BraZedvo",
   ],
   [
-    "- Alpha\n-\n\n|  - Bravo\n\n  Para",
+    "- Alpha\n-\n\n|  - Bravo\n\nPara",
     "- Alpha\n-\n  - |Bravo\n\nPara",
     'list[item(p:"Alpha"), item(list[item(p:"Bravo")])] / p:"Para"',
     "ZedBravo",
   ],
   [
-    "- Alpha\n-\n\n  - Bravo|\n\n  Para",
+    "- Alpha\n-\n\n  - Bravo|\n\nPara",
     "- Alpha\n-\n  - Bravo|\n\nPara",
     'list[item(p:"Alpha"), item(list[item(p:"Bravo")])] / p:"Para"',
     "BravoZed",
   ],
   [
-    "- Alpha\n-\n\n  - |Bra|vo\n\n  Para",
+    "- Alpha\n-\n\n  - |Bra|vo\n\nPara",
     "- Alpha\n-\n  - |Bra|vo\n\nPara",
     'list[item(p:"Alpha"), item(list[item(p:"Bravo")])] / p:"Para"',
     "Zedvo",
   ],
   [
-    "1. Alpha\n2.\n\n   3. B|rav|o\n\n   Para",
+    "1. Alpha\n2.\n\n   3. B|rav|o\n\nPara",
     "1. Alpha\n2.\n   1. B|rav|o\n\nPara",
     'list(ordered)[item(p:"Alpha"), item(list(ordered)[item(p:"Bravo")])] / p:"Para"',
     "BZedo",
@@ -1791,34 +1307,33 @@ for (const [before, after, blocks, typed] of [
 // A selection from Alpha's words, or from the empty item, to the words of such a later item moves
 // both into Alpha, as the Proof editor does: the empty item goes in Alpha's sublist, and the later
 // item, which then stands at Alpha's content column after it, goes there too with no change of its
-// indent, where the key moved it out of the list before. The paragraph after the list moves to the
-// column of the blocks that hold the list. The editor stores the first row as `* Alpha\n\n  *\n  *
-// Bravo\n\nPara`. Until words are typed in the empty item, GFM reads its marker under Alpha's words
-// as a heading underline, or a number there as more of those words, where the editor writes a
-// blank line before it, and Bravo already stands in Alpha's item there. With `Zed` typed in the
-// empty item, whose line `empty` is, GFM reads the items and the blocks as the editor's. `|` marks
-// the selection's ends, before and after the key.
+// indent. The paragraph after the list stays where it stands, out of the list. The editor stores
+// the first row as `* Alpha\n\n  *\n  * Bravo\n\nPara`. Until words are typed in the empty item,
+// GFM reads its marker under Alpha's words as a heading underline, or a number there as more of
+// those words, where the editor writes a blank line before it, and Bravo already stands in Alpha's
+// item there. With `Zed` typed in the empty item, whose line `empty` is, GFM reads the items and
+// the blocks as the editor's. `|` marks the selection's ends, before and after the key.
 for (const [before, after, empty, blocks] of [
   [
-    "- Al|pha\n-\n\n  - Bra|vo\n\n  Para",
+    "- Al|pha\n-\n\n  - Bra|vo\n\nPara",
     "- Al|pha\n  -\n\n  - Bra|vo\n\nPara",
     "  -",
     'list[item(p:"Alpha", list[item(p:"Zed"), item(p:"Bravo")])] / p:"Para"',
   ],
   [
-    "- Alpha\n-|\n\n  - Bra|vo\n\n  Para",
+    "- Alpha\n-|\n\n  - Bra|vo\n\nPara",
     "- Alpha\n  - |\n\n  - Bra|vo\n\nPara",
     "  - ",
     'list[item(p:"Alpha", list[item(p:"Zed"), item(p:"Bravo")])] / p:"Para"',
   ],
   [
-    "1. Al|pha\n2.\n\n   3. Bra|vo\n\n   Para",
+    "1. Al|pha\n2.\n\n   3. Bra|vo\n\nPara",
     "1. Al|pha\n   1.\n\n   1. Bra|vo\n\nPara",
     "   1.",
     'list(ordered)[item(p:"Alpha", list(ordered)[item(p:"Zed"), item(p:"Bravo")])] / p:"Para"',
   ],
   [
-    "> - Al|pha\n> -\n>\n>   - Bra|vo\n>\n>   Para",
+    "> - Al|pha\n> -\n>\n>   - Bra|vo\n>\n> Para",
     "> - Al|pha\n>   -\n>\n>   - Bra|vo\n>\n> Para",
     ">   -",
     'quote[list[item(p:"Alpha", list[item(p:"Zed"), item(p:"Bravo")])], p:"Para"]',
@@ -1840,104 +1355,6 @@ for (const [before, after, empty, blocks] of [
       ["Bravo", "Alpha", 2, null],
     ]);
     expect(outline(typed)).toBe(blocks);
-  });
-}
-
-// A selection Tab moves the blocks after a list out of the item it makes the list's last, and
-// moves the items it touches in those blocks too: each move there starts from where the blocks
-// then stand, so its edit of a line takes the place of the edit that moved the blocks, and the
-// text and the selection's ends agree. `y` goes under `x` at `x`'s new content column, as the
-// Proof editor stores the first row, `* a\n  * k\n  *\n\n- x\n  * y`; an item there whose words
-// are on the line under its marker gets them on its marker line, a list in an item moved out
-// moves the blocks after it out of that item's last item in turn, and a block after a list moved
-// left that would go on with that list's last item, once Tab has put `y` in `x`, goes left too.
-// GFM reads the items and the blocks as the editor's stored Markdown.
-for (const [before, after, items, blocks] of [
-  [
-    "- a\n  - k\n|-\n\n  + x\n  + y|",
-    "- a\n  - k\n  - |\n\n+ x\n  + y|",
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["", "a", 2, null],
-      ["x", null, 1, null],
-      ["y", "x", 2, null],
-    ],
-    'list[item(p:"a", list[item(p:"k"), item()])] / list[item(p:"x", list[item(p:"y")])]',
-  ],
-  [
-    "- a\n  - k\n|-\n\n  + x\n  + y\n    + z|",
-    "- a\n  - k\n  - |\n\n+ x\n  + y\n    + z|",
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["", "a", 2, null],
-      ["x", null, 1, null],
-      ["y", "x", 2, null],
-      ["z", "y", 3, null],
-    ],
-    'list[item(p:"a", list[item(p:"k"), item()])] / list[item(p:"x", list[item(p:"y", list[item(p:"z")])])]',
-  ],
-  [
-    "- a\n  - k\n|-\n\n  1. x\n  2. y|",
-    "- a\n  - k\n  - |\n\n1. x\n   1. y|",
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["", "a", 2, null],
-      ["x", null, 1, null],
-      ["y", "x", 2, null],
-    ],
-    'list[item(p:"a", list[item(p:"k"), item()])] / list(ordered)[item(p:"x", list(ordered)[item(p:"y")])]',
-  ],
-  [
-    "- a\n  - k\n|-\n\n  + x\n  +\n    more|",
-    "- a\n  - k\n  - |\n\n+ x\n  + more|",
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["", "a", 2, null],
-      ["x", null, 1, null],
-      ["more", "x", 2, null],
-    ],
-    'list[item(p:"a", list[item(p:"k"), item()])] / list[item(p:"x", list[item(p:"more")])]',
-  ],
-  [
-    "- a\n  - k\n|-\n\n  + x\n    * k1\n\n    *|\n\n      more",
-    "- a\n  - k\n  - |\n\n+ x\n  * k1\n\n    * |\n\n  more",
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["", "a", 2, null],
-      ["x", null, 1, null],
-      ["k1", "x", 2, null],
-      ["", "k1", 3, null],
-    ],
-    'list[item(p:"a", list[item(p:"k"), item()])] / list[item(p:"x", list[item(p:"k1", list[item()])], p:"more")]',
-  ],
-  [
-    "1. a\n   1. k\n|2.\n\n   - x\n   -   y|\n\n  more",
-    "1. a\n   1. k\n   2. |\n\n- x\n  -   y|\n\nmore",
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["", "a", 2, null],
-      ["x", null, 1, null],
-      ["y", "x", 2, null],
-    ],
-    'list(ordered)[item(p:"a", list(ordered)[item(p:"k"), item()])] / list[item(p:"x", list[item(p:"y")])] / p:"more"',
-  ],
-] as const) {
-  test(`Tab over a selection moves the items in the blocks it keeps out of the list from where they then stand: ${JSON.stringify(before)}`, () => {
-    const field = markedBox(before);
-    const [from, to] = [field.selectionStart, field.selectionEnd];
-    const edit = listSelectionTabEdit(field.value, from, to, false);
-    if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(field.value, edit);
-    field.setSelectionRange(edit.map(from), edit.map(to));
-    expectMarked(field, after);
-    expect(gfmItems(field.value)).toEqual(items);
-    expect(outline(field.value)).toBe(blocks);
   });
 }
 

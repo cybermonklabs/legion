@@ -261,11 +261,11 @@ for (const [before, tabbed, typed, items] of [
 // words, on a line of one marker, its start included, on a task's line, whose box GFM reads as the
 // outer item's and whose words then hold the dash, its start included, on a line of three dashes,
 // which is a rule, under an item's words too, and in code. A dash that CommonMark reads as an
-// item's words stays words where no blank follows it, as a dash typed as a word reads, after a
-// task's box, and where the item stands in no other item. Where the editor has a place there, the
-// start of an item's first paragraph, the box's own typing writes what GFM reads as the Markdown
-// the editor writes after the same typing; `item` counts that item in document order, or is null,
-// as where the browser types before a marker and the editor at the start of its item's words.
+// item's words stays words after a task's box and where the item stands in no other item. Where
+// the editor has a place there, the start of an item's first paragraph, the box's own typing
+// writes what GFM reads as the Markdown the editor writes after the same typing; `item` counts
+// that item in document order, or is null, as where the browser types before a marker and the
+// editor at the start of its item's words.
 for (const [before, item] of [
   ["- -| Bravo", null],
   ["- - |Bravo", 1],
@@ -282,7 +282,6 @@ for (const [before, item] of [
   ["```\n|- - Bravo", null],
   ["    - |- Bravo", null],
   ["|    - - Bravo", null],
-  ["- Alpha\n  - |-\n- Charlie", 1],
   ["- Alpha\n  - [ ] |- \n- Charlie", 1],
   ["Para\n- |- ", 0],
   ["> Para\n> - |- ", 0],
@@ -297,6 +296,27 @@ for (const [before, item] of [
     );
   });
 }
+
+// A line of two markers alone right under an item's words reads in the box as an empty item that
+// holds an empty item, as Tab writes them there, though GFM reads the inner marker as the outer
+// item's words. Words typed at the start of the outer item's words, right before the inner
+// marker, go into the outer item, and its empty item moves to a line of its own after a blank
+// line, inside the line's quotes, as after Tab (above). `|` marks the caret before the typing.
+test("typing before the inner marker of a line of markers under an item's words writes the outer item's words", () => {
+  const before = "- Alpha\n  - |-\n- Charlie";
+  const caret = before.indexOf("|");
+  const text = before.replace("|", "");
+  const edit = listTypingEdit(text, caret, "Zed");
+  if (edit === undefined) throw new Error("No typing edit");
+  const typed = "- Alpha\n  - Zed\n\n    -\n- Charlie";
+  expect(applyNewlineEdit(text, edit)).toEqual({ caret: caret + 3, text: typed });
+  expect(gfmItems(typed)).toEqual([
+    ["Alpha", null, 1, null],
+    ["Zed", "Alpha", 2, null],
+    ["", "Zed", 3, null],
+    ["Charlie", null, 1, null],
+  ]);
+});
 
 // Blanks alone, spaces or tabs, typed at the start of the outer item's words on a line of two
 // markers, or before those words on their line, add nothing: the edit puts nothing in place of

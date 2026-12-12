@@ -10,7 +10,6 @@ import { expect, test } from "bun:test";
 
 import { gfmItems, type MarkdownItems, markdownItems } from "../../__tests__/markdown-list-items";
 import { applyEdit, expectMarked, markedBox } from "./textarea-list-fixture";
-import { changesNothing } from "./textarea-list-move";
 import { listSelectionTabEdit } from "./textarea-list-tab";
 
 // The editor has no place inside a picture, so an end of a selection inside one stands at its
@@ -549,16 +548,23 @@ for (const [before, from, to, outdent, after, items] of [
   });
 }
 
-// CommonMark reads `- - ` under A as an item whose words are `-`. An end at its line's start
-// stands at the start of those words and holds none of them, so the selection touches A alone,
-// which is in no other item: Shift+Tab is taken and moves nothing, and the selection stays where
-// the person put it.
-test("a selection ending at the start of a line of markers leaves that line's item", () => {
+// The box reads `- - ` under A as an item with an empty first paragraph that holds an empty item.
+// An end at its line's start reaches that item's one place, so the selection touches it, and
+// Shift+Tab lifts it, with its empty item, beside A, where it takes in Tail, the later item of A's
+// list; A, which stands in no other item, stays. The start before A's words goes to their start.
+test("a selection ending at the start of a line of markers lifts that line's item", () => {
   const text = "- A\n  - - \n  - Tail";
   const edit = listSelectionTabEdit(text, 0, 4, true);
   if (edit === undefined) throw new Error("The key was not taken");
-  expect(changesNothing(edit)).toBe(true);
-  expect([edit.map(0), edit.map(4)]).toEqual([0, 4]);
+  const moved = applyEdit(text, edit);
+  expect(moved).toBe("- A\n- - \n  - Tail");
+  expect(markdownItems(moved)).toEqual([
+    ["A", null],
+    ["", null],
+    ["", ""],
+    ["Tail", ""],
+  ]);
+  expect([edit.map(0), edit.map(4)]).toEqual([2, 6]);
 });
 
 // GFM's words start one space or tab after a task's box, so of the two spaces after Three's box
@@ -579,22 +585,24 @@ for (const stop of ["- [ ]  Three", "]  Three", "  Three"]) {
   });
 }
 
-// A line that only looks like a marker is no item: a list that starts at 2 cannot interrupt a
-// paragraph, so CommonMark reads `2.` under A as more of A's words. An end at that line's start
-// stays inside those words, so Tab moves A and B under Z.
-test("a selection starting on a line that only looks like a marker keeps its start", () => {
+// `2.` alone under A's words reads as an empty item of A in the box, though CommonMark reads it as
+// more of A's words, since a list that starts at 2 cannot interrupt a paragraph. A selection from
+// that line's start to B touches that empty item, the first of its list, which Tab leaves, and B,
+// which goes into A after it. The start goes to the empty item's one place, past the space the key
+// writes after its bare marker.
+test("a selection starting on a marker-only line under an item's words moves the items after it", () => {
   const text = "- Z\n- A\n  2.\n- B";
   const from = text.indexOf("2.") - 2;
   const edit = listSelectionTabEdit(text, from, text.length, false);
   if (edit === undefined) throw new Error("The key was not taken");
   const moved = applyEdit(text, edit);
-  expect(moved).toBe("- Z\n  - A\n    2.\n  - B");
+  expect(moved).toBe("- Z\n- A\n  2. \n  - B");
   expect(markdownItems(moved)).toEqual([
     ["Z", null],
-    ["A\n2.", "Z"],
-    ["B", "Z"],
+    ["A\n2.", null],
+    ["B", "A\n2."],
   ]);
-  expect(edit.map(from)).toBe(moved.indexOf("\n    2.") + 1);
+  expect(edit.map(from)).toBe(moved.indexOf("2. ") + 3);
 });
 
 // A later line of an item's words, lazy or indented, holds those words, as the editor's paragraph

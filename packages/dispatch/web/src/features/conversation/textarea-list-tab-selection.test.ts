@@ -560,108 +560,126 @@ test("a selection moves a bare nested marker as the caret does", () => {
   }
 });
 
-// That marker is the one Tab writes there, the parent's bullet. Any other bare marker on a line of
-// an item's words after their first is more of those words, as for a caret: `+` or `*` under a
-// `-` item, `1.` under a bullet, `1)` under `1.`. The Proof editor holds it as those words, and
-// stores `* Alpha +\n* Charlie` for the first two rows, so a selection over it touches the item
-// whose words they are and moves no item of its own, in a numbered list, a task list, a quote or
-// a sublist alike. GFM reads the item's words with the line break the editor holds as a space.
-// `|` marks the selection's ends, before and after the key.
+// A line of markers alone under an item's words reads as an empty item of that item, whichever
+// marker it holds: `+` or `*` under a `-` item, `1.` under a bullet, `1)` under `1.`. A selection
+// that reaches it touches that empty item, so Shift+Tab lifts it beside its parent, also where the
+// selection starts in the parent's words, which stays at the first level, and Tab leaves it, as
+// the first item of its list. An item under that empty item stands in it, and a selection in its
+// words lifts it beside the empty item, one level. `|` marks the selection's ends, before and
+// after the key.
 for (const [key, before, after, items] of [
   [
     "Shift+Tab",
     "- |Alpha\n  +|\n- Charlie",
-    "- |Alpha\n  +|\n- Charlie",
+    "- |Alpha\n+ |\n- Charlie",
     [
-      ["Alpha\n+", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
       ["Charlie", null, 1, null],
     ],
   ],
   [
     "Shift+Tab",
     "- |Alpha\n  +\n- Charlie|",
-    "- |Alpha\n  +\n- Charlie|",
+    "- |Alpha\n+\n- Charlie|",
     [
-      ["Alpha\n+", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
       ["Charlie", null, 1, null],
     ],
   ],
   [
     "Shift+Tab",
     "- |Alpha\n  *|\n- Charlie",
-    "- |Alpha\n  *|\n- Charlie",
+    "- |Alpha\n* |\n- Charlie",
     [
-      ["Alpha\n*", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
       ["Charlie", null, 1, null],
     ],
   ],
   [
     "Shift+Tab",
     "- |Alpha\n  1.|\n- Charlie",
-    "- |Alpha\n  1.|\n- Charlie",
+    "- |Alpha\n1. |\n- Charlie",
     [
-      ["Alpha\n1.", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
       ["Charlie", null, 1, null],
     ],
   ],
   [
     "Shift+Tab",
     "1. |Alpha\n   1)\n2. Charlie|",
-    "1. |Alpha\n   1)\n2. Charlie|",
+    "1. |Alpha\n1)\n2. Charlie|",
     [
-      ["Alpha\n1)", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
       ["Charlie", null, 1, null],
     ],
   ],
   [
     "Shift+Tab",
     "1. |Alpha\n   +\n2. Charlie|",
-    "1. |Alpha\n   +\n2. Charlie|",
+    "1. |Alpha\n+\n2. Charlie|",
     [
-      ["Alpha\n+", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
       ["Charlie", null, 1, null],
     ],
   ],
   [
     "Shift+Tab",
     "- [ ] |Alpha\n  +\n- [x] Charlie|",
-    "- [ ] |Alpha\n  +\n- [x] Charlie|",
+    "- [ ] |Alpha\n+\n- [x] Charlie|",
     [
-      ["Alpha\n+", null, 1, false],
+      ["Alpha", null, 1, false],
+      ["", null, 1, null],
       ["Charlie", null, 1, true],
     ],
   ],
   [
     "Shift+Tab",
     "> - |Alpha\n>   +|\n> - Charlie",
-    "> - |Alpha\n>   +|\n> - Charlie",
+    "> - |Alpha\n> + |\n> - Charlie",
     [
-      ["Alpha\n+", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
       ["Charlie", null, 1, null],
     ],
   ],
   [
     "Shift+Tab",
     "- Alpha\n  - Bravo\n    |+|\n- Charlie",
-    "- Alpha\n- Bravo\n  |+|\n- Charlie",
+    "- Alpha\n  - Bravo\n  + |\n- Charlie",
     [
       ["Alpha", null, 1, null],
-      ["Bravo\n+", null, 1, null],
+      ["Bravo", "Alpha", 2, null],
+      ["", "Alpha", 2, null],
       ["Charlie", null, 1, null],
     ],
   ],
   [
     "Tab",
     "- Zulu\n- Alpha\n  |+|\n- Charlie",
-    "- Zulu\n  - Alpha\n    |+|\n- Charlie",
+    "- Zulu\n- Alpha\n  |+|\n- Charlie",
     [
       ["Zulu", null, 1, null],
-      ["Alpha\n+", "Zulu", 2, null],
+      ["Alpha\n+", null, 1, null],
       ["Charlie", null, 1, null],
     ],
   ],
+  [
+    "Shift+Tab",
+    "- Alpha\n  -\n    - |Bravo|",
+    "- Alpha\n  -\n  - |Bravo|",
+    [
+      ["", null, 1, null],
+      ["Bravo", "", 2, null],
+    ],
+  ],
 ] as const) {
-  test(`${key} over a line of an item's words that looks like a marker moves that item: ${JSON.stringify(before)}`, () => {
+  test(`${key} over a marker-only line under an item's words, or an item in it, moves that item: ${JSON.stringify(before)}`, () => {
     const field = markedBox(before);
     const [from, to] = [field.selectionStart, field.selectionEnd];
     const edit = listSelectionTabEdit(field.value, from, to, key === "Shift+Tab");

@@ -14,14 +14,15 @@ import { gfmTable } from "micromark-extension-gfm-table";
  * caret enters an item from its marker line (`itemPlace`), on the next line where the marker line
  * holds none of its words (`openingWords`, `wordsPlace`, `itemWordsPlace`), the task's box that
  * opens an item's words there (`markerLineBox`), a marker and its columns (`markerLine`, `marker`,
- * `selectionMarker`), the probes that show a bare marker's list
- * context (`withProbes`, `nestedByTab`), the paragraph an item's line opens right after or
- * continues (`lineParagraph`, `lineContinuesParagraph`), the blank line inside a line's quotes
- * (`quotedBlankLine`), and the lines that are no list item line (`blockLines`). It plans no edit,
- * but names the shapes of the plans' edits (`SourceEdit`, `NewlineEdit`): the item moves both keys
- * plan with are in `textarea-list-move.ts`, the places in an item's words in
- * `textarea-list-inline.ts`, and each key's plan in `textarea-list-tab.ts`,
- * `textarea-list-newline.ts` and `textarea-list-typing.ts`.
+ * `selectionMarker`), the probes that show a bare marker's list context (`withProbes`), the lines
+ * of markers alone the box reads as empty items under an item's words (`emptyItemChain`), the
+ * whole text as the box reads it (`boxBlocks`), which the read-back of `textarea-list-readback.ts`
+ * compares, the paragraph an item's line opens right after or continues (`lineParagraph`,
+ * `lineContinuesParagraph`), the blank line inside a line's quotes (`quotedBlankLine`), and the
+ * lines that are no list item line (`blockLines`). It plans no edit, but names the shapes of the
+ * plans' edits (`SourceEdit`, `NewlineEdit`): the item moves both keys plan with are in
+ * `textarea-list-move.ts`, the places in an item's words in `textarea-list-inline.ts`, and each
+ * key's plan in `textarea-list-tab.ts`, `textarea-list-newline.ts` and `textarea-list-typing.ts`.
  */
 
 boundBlockNesting();
@@ -58,6 +59,15 @@ export const TABLES: Options = {
   mdastExtensions: [gfmTableFromMarkdown()],
 };
 
+/** CommonMark with the marks and units the list keys read (`ITEM_WORDS`) and GFM's tables
+ *  (`TABLES`): how the box reads its whole text back before a key writes it (`boxBlocks`), each
+ *  block with its kind, a table's rows as a table, and a task's box as words, as the keys read
+ *  it. */
+const BOX_READING: Options = {
+  extensions: [...(ITEM_WORDS.extensions ?? []), ...(TABLES.extensions ?? [])],
+  mdastExtensions: [...(ITEM_WORDS.mdastExtensions ?? []), ...(TABLES.mdastExtensions ?? [])],
+};
+
 /** The blocks of `text` with its tables read (`TABLES`): `tree`, `text`'s own read with
  *  `ITEM_WORDS`, which reads a table's rows as a paragraph, where `text` holds no `|`, as every
  *  table does, and `text` read again with GFM's tables where it holds one. */
@@ -68,7 +78,7 @@ export function tableBlocks(text: string, tree: readonly Block[]): readonly Bloc
 /** Whether `node`, a block of a list item, is words of the item as the list keys read them: a
  *  paragraph, or a heading whose underline is a line that holds a list marker alone. GFM reads
  *  `-` there as a setext underline, but the keys read the item's words above it as a paragraph and
- *  the marker as an empty item, as Tab writes it there (`nestedByTab`). */
+ *  the marker as an empty item, as Tab writes it there (`emptyItemChain`). */
 function itemWords(text: string, node: Block): boolean {
   if (node.type === "paragraph") return true;
   const end = node.position?.end.offset;
@@ -114,14 +124,6 @@ export function blockLines(text: string, blocks: readonly Block[]): ReadonlySet<
   return lines;
 }
 
-/** A list where the blocks that hold it place it: the list, the blocks after it there, and the item
- *  those blocks are in, undefined for blocks in no item. */
-export interface PlacedList {
-  readonly list: List;
-  readonly after: readonly Block[];
-  readonly parent: Item | undefined;
-}
-
 export interface Located {
   readonly item: Item;
   readonly previous: Item | undefined;
@@ -135,20 +137,15 @@ export interface Located {
   /** The item whose marker opens `item`'s line, where `item`'s marker follows others on it
    *  (`caretItem`). */
   readonly lineFirst?: Located;
-  /** Where `parent` stands, where `item` is in one: its list, the blocks after that list and the
-   *  item that holds them, where Shift+Tab puts `item` (`itemTabEdit`). */
-  readonly outer?: PlacedList;
 }
 
-/** Uses CommonMark's containers, so code, thematic breaks and separate lists are not siblings.
- *  `outer` is where `parent` stands. */
+/** Uses CommonMark's containers, so code, thematic breaks and separate lists are not siblings. */
 function locate(
   nodes: readonly Block[],
   line: number,
   parent?: Item,
   quotes = 0,
-  depth = 0,
-  outer?: PlacedList
+  depth = 0
 ): Located | undefined {
   for (const node of nodes) {
     if (node.type === "blockquote") {
@@ -156,24 +153,21 @@ function locate(
       if (nested !== undefined) return nested;
     }
     if (node.type !== "list") continue;
-    const after = nodes.slice(nodes.indexOf(node) + 1);
     for (let index = 0; index < node.children.length; index++) {
       const item = node.children[index];
       if (item.position?.start.line === line) {
         return {
-          after,
+          after: nodes.slice(nodes.indexOf(node) + 1),
           before: nodes[nodes.indexOf(node) - 1],
           depth: depth + 2,
           item,
           list: node,
-          outer,
           parent,
           previous: node.children[index - 1],
           quotes,
         };
       }
-      const placed = { after, list: node, parent };
-      const nested = locate(item.children, line, item, quotes, depth + 2, placed);
+      const nested = locate(item.children, line, item, quotes, depth + 2);
       if (nested !== undefined) return nested;
     }
   }
@@ -377,13 +371,49 @@ export function probeAfter(candidate: ListMarker): Probe {
   return { at: candidate.end, text: candidate.padding === "" ? " x" : "x" };
 }
 
-/** A bare nested marker can be a lazy paragraph continuation, and one with no space after it a
- *  setext underline. With content after it, the marker `candidate` reads on `line` is the item
- *  it is being typed as, kept only where that item is nested in another item. */
-function probeLine(text: string, line: number, candidate: ListMarker) {
-  const { original, source } = withProbes(text, [probeAfter(candidate)]);
-  const found = locate(fromMarkdown(source).children, line);
-  return found?.parent === undefined ? undefined : { found, original };
+/** A place in the source a block was read from, as `fromMarkdown` writes it. */
+type Point = NonNullable<Block["position"]>["start"];
+
+/** A node of a tree `fromMarkdown` reads, as far as `inText` rewrites its place. */
+interface Placed {
+  position?: { start: Point; end: Point };
+  readonly children?: readonly Placed[];
+}
+
+/** `text` with `probes` put in (`withProbes`), read with `options`, and each node's place written
+ *  back as the place in `text` it stands at: its offset, and its line and column there, so the
+ *  blocks read as `text`'s own. A probe puts in a blank line, which holds no node
+ *  (`chainProbe`). */
+function probedBlocks(
+  text: string,
+  probes: readonly Probe[],
+  options: Options
+): readonly Block[] {
+  const { original, source } = withProbes(text, probes);
+  const blocks = fromMarkdown(source, options).children;
+  const lineStarts = [0];
+  for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) {
+    lineStarts.push(at + 1);
+  }
+  const place = (point: Point): Point => {
+    const offset = original(point.offset ?? 0);
+    let low = 0;
+    let high = lineStarts.length - 1;
+    while (low < high) {
+      const mid = (low + high + 1) >>> 1;
+      if (lineStarts[mid] <= offset) low = mid;
+      else high = mid - 1;
+    }
+    return { column: offset - lineStarts[low] + 1, line: low + 1, offset };
+  };
+  const visit = (node: Placed) => {
+    if (node.position !== undefined) {
+      node.position = { end: place(node.position.end), start: place(node.position.start) };
+    }
+    for (const child of node.children ?? []) visit(child);
+  };
+  for (const block of blocks) visit(block);
+  return blocks;
 }
 
 /** A list item a key finds on its own line, and how an offset of the source it was read from
@@ -393,20 +423,17 @@ export interface LineItem {
   readonly original: (offset: number) => number;
 }
 
-/** The list item whose own line starts at `start`, where `candidate` reads that line's marker.
- *  `tree` is `text`'s own, read with `ITEM_WORDS`, where the caller has already parsed it. */
+/** The list item whose own line starts at `start` in `tree`, `text`'s own as the box reads it
+ *  (`boxBlocks`, with `ITEM_WORDS`), where the caller has already read it: a line of markers alone
+ *  right under an item's words holds the chain of empty items the box reads there, so a caret past
+ *  the first marker's start stands in the inner item (`caretItem`). */
 function locateLine(
   text: string,
   start: number,
-  candidate: ListMarker,
-  tree: readonly Block[] = fromMarkdown(text, ITEM_WORDS).children
+  tree: readonly Block[] = boxBlocks(text, ITEM_WORDS)
 ): LineItem | undefined {
-  const line = text.slice(0, start).split("\n").length;
-  const found = locate(tree, line);
-  if (found !== undefined) return { found, original: sameOffset };
-  // Probe a bare marker's list context with content, but build the edit only from the original,
-  // still-empty source.
-  return candidate.empty ? probeLine(text, line, candidate) : undefined;
+  const found = locate(tree, text.slice(0, start).split("\n").length);
+  return found === undefined ? undefined : { found, original: sameOffset };
 }
 
 /** Where the paragraph `item` ends with ends in `text`; undefined where the item ends with another
@@ -737,17 +764,60 @@ function continuedItem(
   return undefined;
 }
 
-/** Whether `candidate`, a bare marker on a line of the words of `holder` (`continuedItem`), is the
- *  one Tab writes for an empty item it nests under those words (`sinkItem`, `itemTabEdit`):
- *  `holder`'s own bullet, or in a numbered list 1 with `holder`'s delimiter. CommonMark reads it
- *  as more of those words, or `-` as a setext underline, but the list keys read it as the item
- *  Tab made, which the Proof editor holds as an empty item. Any other marker there is the words
- *  the editor reads. */
-function nestedByTab(text: string, holder: Item, candidate: ListMarker): boolean {
-  const at = holder.position?.start.offset;
-  const token = at === undefined ? undefined : markerLine(text, at, 0)?.token;
-  if (token === undefined) return false;
-  return candidate.token === (/^\d/.test(token) ? `1${token.at(-1)}` : token);
+/** Whether the line from `candidate`, its first marker, on holds only list markers, one or more,
+ *  that CommonMark, reading them alone at the start of a block, takes as a chain of list items,
+ *  each holding only the next, the last holding nothing: the empty items Tab writes for an item it
+ *  nests under an item's words, or for an item whose sublist opens with an empty item on its
+ *  marker line (`- - `), whichever markers they are. A line that CommonMark reads otherwise even
+ *  alone, as a thematic break (`- - -`) or as code after a marker and five spaces, is none. */
+function emptyItemChain(text: string, candidate: ListMarker): boolean {
+  // Only a line whose first marker has nothing after it, or another marker, holds markers alone.
+  const words = candidate.at + candidate.token.length + candidate.padding.length;
+  if (words < candidate.end && markerLine(text, words, 0)?.at !== words) return false;
+  let blocks: readonly Block[] = fromMarkdown(text.slice(candidate.at, candidate.end)).children;
+  for (;;) {
+    const list = blocks.length === 1 ? blocks[0] : undefined;
+    if (list?.type !== "list" || list.children.length !== 1) return false;
+    blocks = list.children[0].children;
+    if (blocks.length === 0) return true;
+  }
+}
+
+/** Whether CommonMark reads the line `line` of `tree` right under an item's words: as more of
+ *  them (`continuedItem`), or as the first item of a list the item holds right after its
+ *  paragraph, as it reads a line of markers alone there whose first marker has more after it. */
+function underItemWords(tree: readonly Block[], line: number): boolean {
+  if (continuedItem(tree, line, false) !== undefined) return true;
+  const found = locate(tree, line);
+  const before = found?.previous === undefined ? found?.before : undefined;
+  return (
+    found?.parent !== undefined &&
+    before?.type === "paragraph" &&
+    before.position?.end.line === line - 1
+  );
+}
+
+/** Whether the line `line` of `text`, whose first marker `candidate` reads, holds markers alone
+ *  right under an item's words in `tree`, `text`'s own (`underItemWords`), that the box reads as a
+ *  chain of empty items (`emptyItemChain`), where CommonMark reads a lone marker as more of those
+ *  words, or `-` as a setext underline, and the markers after the first as the first item's words.
+ *  The box reads the empty items where its probe puts them in another item (`chainProbe`,
+ *  `boxBlocks`). */
+function emptyItemsLine(
+  text: string,
+  line: number,
+  candidate: ListMarker,
+  tree: readonly Block[]
+): boolean {
+  return emptyItemChain(text, candidate) && underItemWords(tree, line);
+}
+
+/** A blank line inside the quotes of the line that starts at `start`, whose first marker
+ *  `candidate` reads, put before that line (`withProbes`): CommonMark then ends the words above it
+ *  there and reads each marker of a line of empty items (`emptyItemsLine`) as an item, the last
+ *  holding nothing, which a blank line right after it ends, as an empty item. */
+function chainProbe(text: string, start: number, candidate: ListMarker): Probe {
+  return { at: start, text: quotedBlankLine(text, start, candidate) };
 }
 
 /** Whether a line before the one that starts at `start` reads as a list marker's line
@@ -762,21 +832,66 @@ export function markerBefore(text: string, start: number): boolean {
 
 /** The list item whose words the line that starts at `start` goes on with after their first
  *  line, a line that looks like a marker included, and the block of those words that holds it
- *  (`continuedItem`, in `tree`, `text`'s own), and where `opening`, the item whose first paragraph
- *  opens on that line after a marker line that holds nothing after its marker. A caret there
- *  stands in that item's words, as the Proof editor's does. Undefined where the line goes on with
- *  no item's words, and where `candidate`, the marker that line holds if any, is the bare one Tab
- *  writes there for an empty item (`nestedByTab`): the line is that item's own. */
+ *  (`continuedItem`, in `tree`, `text`'s own as the box reads it, `boxBlocks`), and where
+ *  `opening`, the item whose first paragraph opens on that line after a marker line that holds
+ *  nothing after its marker. A caret there stands in that item's words, as the Proof editor's
+ *  does. Undefined where the line goes on with no item's words, as a line of markers alone that
+ *  the box reads as empty items under an item's words, which is those items' own. */
 export function continuedLine(
   text: string,
   start: number,
-  candidate: ListMarker | undefined,
   tree: readonly Block[],
   opening = false
 ) {
-  const continued = continuedItem(tree, text.slice(0, start).split("\n").length, opening);
-  if (continued === undefined) return undefined;
-  return candidate?.empty && nestedByTab(text, continued.item, candidate) ? undefined : continued;
+  return continuedItem(tree, text.slice(0, start).split("\n").length, opening);
+}
+
+/** The marker offsets of the items of `nodes` that stand in another item. */
+function nestedItems(
+  nodes: readonly Block[],
+  found = new Set<number>(),
+  inItem = false
+): Set<number> {
+  for (const node of nodes) {
+    if (node.type === "blockquote") nestedItems(node.children, found, false);
+    if (node.type !== "list") continue;
+    for (const item of node.children) {
+      const at = item.position?.start.offset;
+      if (inItem && at !== undefined) found.add(at);
+      nestedItems(item.children, found, true);
+    }
+  }
+  return found;
+}
+
+/** The blocks of the whole of `text` as the box reads them, with `options`, each in its place in
+ *  `text`: the read-back with GFM's tables too (`BOX_READING`), and the keys' plans with
+ *  `ITEM_WORDS`, so that each key plans its moves in the tree the read-back reads, a table's rows
+ *  aside. A line of markers alone right under an item's words (`emptyItemsLine`), which CommonMark
+ *  reads as more of those words, as a setext underline or as an item whose words are the markers
+ *  after its own, holds the chain of empty items the box reads there, and the items and blocks
+ *  after it stand where that chain puts them: a blank line inside that line's quotes goes before
+ *  it in the source read (`chainProbe`). Markers that are then no item in another item, as ones
+ *  indented as far as code, stay what CommonMark reads. */
+export function boxBlocks(text: string, options: Options = BOX_READING): readonly Block[] {
+  const tree = fromMarkdown(text, options).children;
+  const candidates: { readonly at: number; readonly probe: Probe }[] = [];
+  for (let start = 0, line = 1; ; line++) {
+    const candidate = markerLine(text, start);
+    if (candidate !== undefined && emptyItemsLine(text, line, candidate, tree)) {
+      candidates.push({ at: candidate.at, probe: chainProbe(text, start, candidate) });
+    }
+    const newline = text.indexOf("\n", start);
+    if (newline === -1) break;
+    start = newline + 1;
+  }
+  if (candidates.length === 0) return tree;
+  const probed = probedBlocks(text, candidates.map(({ probe }) => probe), options);
+  const nested = nestedItems(probed);
+  const kept = candidates.filter(({ at }) => nested.has(at));
+  if (kept.length === candidates.length) return probed;
+  if (kept.length === 0) return tree;
+  return probedBlocks(text, kept.map(({ probe }) => probe), options);
 }
 
 /** Whether `node` and every block in it stay within `maxBlockNesting` with `node` `depth` blocks
@@ -910,7 +1025,6 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
       item: inner,
       lineFirst,
       list: first,
-      outer: item,
       parent: item.item,
       previous: undefined,
       quotes: item.quotes,
@@ -922,19 +1036,17 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
 }
 
 /** The item whose words the caret at `caret` stands in (`caretItem`), on the line that starts at
- *  `start`, whose marker `candidate` reads (`locateLine`, in `tree` where given): that item, as
- *  `LineItem`, with its marker `head`, what goes before a new marker of its list (`lead`), and the
- *  words of its first paragraph (`nodes`), none where it opens with another block. */
+ *  `start` (`locateLine`, in `tree` where given): that item, as `LineItem`, with its marker `head`,
+ *  what goes before a new marker of its list (`lead`), and the words of its first paragraph
+ *  (`nodes`), none where it opens with another block. */
 export function caretLineItem(
   text: string,
   start: number,
   caret: number,
-  candidate: ListMarker,
   tree?: readonly Block[]
 ) {
-  const located = locateLine(text, start, candidate, tree);
+  const located = locateLine(text, start, tree);
   if (located === undefined) return undefined;
-  // The item starts before the probe `locateLine` may add, where both sources are one.
   const lineHead = marker(text, located.found.item, located.found.quotes);
   if (lineHead === undefined) return undefined;
   const { found, head, lead } = caretItem(text, start, caret, located.found, lineHead);
@@ -956,7 +1068,7 @@ export function ownLineItem(text: string, item: Item, tree: readonly Block[]) {
   const candidate = markerLine(text, start);
   if (candidate === undefined) return undefined;
   const words = head.at + head.token.length + head.padding.length;
-  const own = caretLineItem(text, start, words, candidate, tree);
+  const own = caretLineItem(text, start, words, tree);
   return own?.found.item === item ? { ...own, start } : undefined;
 }
 
