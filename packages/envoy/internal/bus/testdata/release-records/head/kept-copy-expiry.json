@@ -1,0 +1,95 @@
+{
+  "tag": "head",
+  "command": "go test ./internal/bus -run '^TestTheDeployedReleaseReadsTheHeadsExpiryNotice$' -update",
+  "record": "kept-copy-expiry",
+  "cases": [
+    {
+      "name": "outbox-copy",
+      "key": "notifications.envoy.kept.expired.lead-reviewer",
+      "bytes": "{\"event_id\":\"evt-head-outbox\",\"source_event_id\":\"4242\",\"role\":\"lead-reviewer\",\"attempt\":1,\"dedupe_key\":\"dispatch-4242\",\"sequence\":17,\"kept_at\":1796845400000,\"dropped_at\":1796845700000}",
+      "reading": {
+        "fields": {
+          "Attempt": 1,
+          "DedupeKey": "dispatch-4242",
+          "DroppedAt": 1796845700000,
+          "EventID": "evt-head-outbox",
+          "ForwardUnconfirmed": null,
+          "KeepFor": null,
+          "KeptAt": 1796845400000,
+          "Role": "lead-reviewer",
+          "Sequence": 17,
+          "SourceEventID": "4242"
+        },
+        "derived": {
+          "copy_kind": 2
+        }
+      }
+    },
+    {
+      "name": "dispatch-delivery",
+      "key": "notifications.envoy.kept.expired.lead-reviewer",
+      "bytes": "{\"event_id\":\"evt-head-delivery\",\"source_event_id\":\"dispatch-post:comment:3f6a1c2e-8b7d-4e5f-9a0b-1c2d3e4f5a6b\",\"role\":\"lead-reviewer\",\"attempt\":3,\"dedupe_key\":\"publish.3f6a1c2e-8b7d-4e5f-9a0b-1c2d3e4f5a6b\",\"sequence\":18,\"kept_at\":1796845400000,\"dropped_at\":1796845700000,\"forward_unconfirmed\":true}",
+      "reading": {
+        "fields": {
+          "Attempt": 3,
+          "DedupeKey": "publish.3f6a1c2e-8b7d-4e5f-9a0b-1c2d3e4f5a6b",
+          "DroppedAt": 1796845700000,
+          "EventID": "evt-head-delivery",
+          "ForwardUnconfirmed": true,
+          "KeepFor": null,
+          "KeptAt": 1796845400000,
+          "Role": "lead-reviewer",
+          "Sequence": 18,
+          "SourceEventID": "dispatch-post:comment:3f6a1c2e-8b7d-4e5f-9a0b-1c2d3e4f5a6b"
+        },
+        "derived": {
+          "copy_kind": 3
+        }
+      }
+    },
+    {
+      "name": "dispatch-kept",
+      "key": "notifications.envoy.kept.expired.lead-reviewer",
+      "bytes": "{\"event_id\":\"evt-head-kept\",\"source_event_id\":\"src-head-kept\",\"role\":\"lead-reviewer\",\"attempt\":1,\"dedupe_key\":\"dispatch-send-head\",\"sequence\":19,\"kept_at\":1796845400000,\"dropped_at\":1796845700000,\"keep_for\":\"2h0m0s\"}",
+      "reading": {
+        "fields": {
+          "Attempt": 1,
+          "DedupeKey": "dispatch-send-head",
+          "DroppedAt": 1796845700000,
+          "EventID": "evt-head-kept",
+          "ForwardUnconfirmed": null,
+          "KeepFor": "2h0m0s",
+          "KeptAt": 1796845400000,
+          "Role": "lead-reviewer",
+          "Sequence": 19,
+          "SourceEventID": "src-head-kept"
+        },
+        "derived": {
+          "copy_kind": 4
+        }
+      }
+    },
+    {
+      "name": "unknown-field",
+      "key": "notifications.envoy.kept.expired.lead-reviewer",
+      "bytes": "{\"attempt\":1,\"dedupe_key\":\"dispatch-4242\",\"dropped_at\":1796845700000,\"event_id\":\"evt-head-outbox\",\"kept_at\":1796845400000,\"later_release_field\":{\"held\":\"by a later release\"},\"role\":\"lead-reviewer\",\"sequence\":17,\"source_event_id\":\"4242\"}",
+      "reading": {
+        "fields": {
+          "Attempt": 1,
+          "DedupeKey": "dispatch-4242",
+          "DroppedAt": 1796845700000,
+          "EventID": "evt-head-outbox",
+          "ForwardUnconfirmed": null,
+          "KeepFor": null,
+          "KeptAt": 1796845400000,
+          "Role": "lead-reviewer",
+          "Sequence": 17,
+          "SourceEventID": "4242"
+        },
+        "derived": {
+          "copy_kind": 2
+        }
+      }
+    }
+  ]
+}

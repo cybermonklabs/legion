@@ -1,0 +1,251 @@
+{
+  "tag": "head",
+  "command": "go test ./listenerwire -run '^TestTheDeployedReleaseReadsTheHeadsEnvelopes$' -update",
+  "record": "envelope",
+  "cases": [
+    {
+      "name": "agent-old-form",
+      "bytes": "{\"event_id\":\"evt-head-agent\",\"source\":\"agent\",\"source_event_id\":\"src-head-agent\",\"source_session\":\"ses-head-sender\",\"topic\":\"notifications.agent.ses-head-recipient\",\"dedupe_key\":\"dedupe-head-agent\",\"issued_at\":1796845400000,\"expires_at\":1796845900000,\"kept_at\":1796845500000,\"mention_dedupe_keys\":{\"ses-head-mentioned\":\"dedupe-head-mention\"},\"role\":\"lead-reviewer\",\"payload_summary\":\"the head's agent message\",\"payload_ref\":\"ref-head\",\"payload\":\"{\\\"text\\\":\\\"from the head\\\"}\",\"trace_id\":\"trace-head\",\"sender\":{\"session_id\":\"ses-head-sender\",\"machine\":\"machine-head\",\"cwd\":\"/work/head\",\"title\":\"the head's sender\",\"roles\":[\"lead-reviewer\"]},\"in_reply_to\":\"evt-head-earlier\",\"supersedes\":\"evt-head-superseded\",\"urgency\":\"high\",\"expects_reply\":\"required\"}",
+      "reading": {
+        "fields": {
+          "DedupeKey": "dedupe-head-agent",
+          "EventID": "evt-head-agent",
+          "ExpectsReply": "required",
+          "ExpiresAt": 1796845900000,
+          "InReplyTo": "evt-head-earlier",
+          "IssuedAt": 1796845400000,
+          "KeptAt": 1796845500000,
+          "MentionDedupeKeys": {
+            "ses-head-mentioned": "dedupe-head-mention"
+          },
+          "Payload": "{\"text\":\"from the head\"}",
+          "PayloadRef": "ref-head",
+          "PayloadSummary": "the head's agent message",
+          "Role": "lead-reviewer",
+          "Sender": {
+            "session_id": "ses-head-sender",
+            "machine": "machine-head",
+            "cwd": "/work/head",
+            "title": "the head's sender",
+            "roles": [
+              "lead-reviewer"
+            ]
+          },
+          "Source": "agent",
+          "SourceEventID": "src-head-agent",
+          "SourceSession": "ses-head-sender",
+          "Supersedes": "evt-head-superseded",
+          "Topic": "notifications.agent.ses-head-recipient",
+          "TraceID": "trace-head",
+          "Urgency": "high"
+        },
+        "derived": {
+          "topic_forms": [
+            "notifications.agent.ses-head-recipient",
+            "notifications.agent.*.ses-head-recipient"
+          ]
+        }
+      }
+    },
+    {
+      "name": "agent-project-form",
+      "bytes": "{\"event_id\":\"evt-head-agent\",\"source\":\"agent\",\"source_event_id\":\"src-head-agent\",\"source_session\":\"ses-head-sender\",\"topic\":\"notifications.agent.INFRA.ses-head-recipient\",\"dedupe_key\":\"dedupe-head-agent\",\"issued_at\":1796845400000,\"expires_at\":1796845900000,\"kept_at\":1796845500000,\"mention_dedupe_keys\":{\"ses-head-mentioned\":\"dedupe-head-mention\"},\"role\":\"lead-reviewer\",\"payload_summary\":\"the head's agent message\",\"payload_ref\":\"ref-head\",\"payload\":\"{\\\"text\\\":\\\"from the head\\\"}\",\"trace_id\":\"trace-head\",\"sender\":{\"session_id\":\"ses-head-sender\",\"machine\":\"machine-head\",\"cwd\":\"/work/head\",\"title\":\"the head's sender\",\"roles\":[\"lead-reviewer\"]},\"in_reply_to\":\"evt-head-earlier\",\"supersedes\":\"evt-head-superseded\",\"urgency\":\"high\",\"expects_reply\":\"required\"}",
+      "reading": {
+        "fields": {
+          "DedupeKey": "dedupe-head-agent",
+          "EventID": "evt-head-agent",
+          "ExpectsReply": "required",
+          "ExpiresAt": 1796845900000,
+          "InReplyTo": "evt-head-earlier",
+          "IssuedAt": 1796845400000,
+          "KeptAt": 1796845500000,
+          "MentionDedupeKeys": {
+            "ses-head-mentioned": "dedupe-head-mention"
+          },
+          "Payload": "{\"text\":\"from the head\"}",
+          "PayloadRef": "ref-head",
+          "PayloadSummary": "the head's agent message",
+          "Role": "lead-reviewer",
+          "Sender": {
+            "session_id": "ses-head-sender",
+            "machine": "machine-head",
+            "cwd": "/work/head",
+            "title": "the head's sender",
+            "roles": [
+              "lead-reviewer"
+            ]
+          },
+          "Source": "agent",
+          "SourceEventID": "src-head-agent",
+          "SourceSession": "ses-head-sender",
+          "Supersedes": "evt-head-superseded",
+          "Topic": "notifications.agent.INFRA.ses-head-recipient",
+          "TraceID": "trace-head",
+          "Urgency": "high"
+        },
+        "derived": {
+          "topic_forms": [
+            "notifications.agent.INFRA.ses-head-recipient",
+            "notifications.agent.ses-head-recipient"
+          ]
+        }
+      }
+    },
+    {
+      "name": "agent-no-project-form",
+      "bytes": "{\"event_id\":\"evt-head-agent\",\"source\":\"agent\",\"source_event_id\":\"src-head-agent\",\"source_session\":\"ses-head-sender\",\"topic\":\"notifications.agent._.ses-head-recipient\",\"dedupe_key\":\"dedupe-head-agent\",\"issued_at\":1796845400000,\"expires_at\":1796845900000,\"kept_at\":1796845500000,\"mention_dedupe_keys\":{\"ses-head-mentioned\":\"dedupe-head-mention\"},\"role\":\"lead-reviewer\",\"payload_summary\":\"the head's agent message\",\"payload_ref\":\"ref-head\",\"payload\":\"{\\\"text\\\":\\\"from the head\\\"}\",\"trace_id\":\"trace-head\",\"sender\":{\"session_id\":\"ses-head-sender\",\"machine\":\"machine-head\",\"cwd\":\"/work/head\",\"title\":\"the head's sender\",\"roles\":[\"lead-reviewer\"]},\"in_reply_to\":\"evt-head-earlier\",\"supersedes\":\"evt-head-superseded\",\"urgency\":\"high\",\"expects_reply\":\"required\"}",
+      "reading": {
+        "fields": {
+          "DedupeKey": "dedupe-head-agent",
+          "EventID": "evt-head-agent",
+          "ExpectsReply": "required",
+          "ExpiresAt": 1796845900000,
+          "InReplyTo": "evt-head-earlier",
+          "IssuedAt": 1796845400000,
+          "KeptAt": 1796845500000,
+          "MentionDedupeKeys": {
+            "ses-head-mentioned": "dedupe-head-mention"
+          },
+          "Payload": "{\"text\":\"from the head\"}",
+          "PayloadRef": "ref-head",
+          "PayloadSummary": "the head's agent message",
+          "Role": "lead-reviewer",
+          "Sender": {
+            "session_id": "ses-head-sender",
+            "machine": "machine-head",
+            "cwd": "/work/head",
+            "title": "the head's sender",
+            "roles": [
+              "lead-reviewer"
+            ]
+          },
+          "Source": "agent",
+          "SourceEventID": "src-head-agent",
+          "SourceSession": "ses-head-sender",
+          "Supersedes": "evt-head-superseded",
+          "Topic": "notifications.agent._.ses-head-recipient",
+          "TraceID": "trace-head",
+          "Urgency": "high"
+        },
+        "derived": {
+          "topic_forms": [
+            "notifications.agent._.ses-head-recipient",
+            "notifications.agent.ses-head-recipient"
+          ]
+        }
+      }
+    },
+    {
+      "name": "required-only",
+      "bytes": "{\"event_id\":\"evt-head-dispatch\",\"source\":\"dispatch\",\"source_event_id\":\"src-head-dispatch\",\"topic\":\"notifications.dispatch.issue.INFRA.INFRA-1.comment.created\",\"dedupe_key\":\"dedupe-head-dispatch\",\"issued_at\":1796845400000,\"payload_summary\":\"the head's issue event\",\"trace_id\":\"trace-head-dispatch\"}",
+      "reading": {
+        "fields": {
+          "DedupeKey": "dedupe-head-dispatch",
+          "EventID": "evt-head-dispatch",
+          "ExpectsReply": null,
+          "ExpiresAt": null,
+          "InReplyTo": null,
+          "IssuedAt": 1796845400000,
+          "KeptAt": null,
+          "MentionDedupeKeys": null,
+          "Payload": null,
+          "PayloadRef": null,
+          "PayloadSummary": "the head's issue event",
+          "Role": null,
+          "Sender": null,
+          "Source": "dispatch",
+          "SourceEventID": "src-head-dispatch",
+          "SourceSession": null,
+          "Supersedes": null,
+          "Topic": "notifications.dispatch.issue.INFRA.INFRA-1.comment.created",
+          "TraceID": "trace-head-dispatch",
+          "Urgency": null
+        },
+        "derived": {
+          "topic_forms": [
+            "notifications.dispatch.issue.INFRA.INFRA-1.comment.created",
+            "notifications.dispatch.issue.INFRA-1.comment.created"
+          ]
+        }
+      }
+    },
+    {
+      "name": "expects-no-reply",
+      "bytes": "{\"event_id\":\"evt-head-dispatch\",\"source\":\"agent\",\"source_event_id\":\"src-head-dispatch\",\"topic\":\"notifications.agent.INFRA.ses-head-recipient\",\"dedupe_key\":\"dedupe-head-dispatch\",\"issued_at\":1796845400000,\"payload_summary\":\"the head's issue event\",\"trace_id\":\"trace-head-dispatch\",\"expects_reply\":false}",
+      "reading": {
+        "fields": {
+          "DedupeKey": "dedupe-head-dispatch",
+          "EventID": "evt-head-dispatch",
+          "ExpectsReply": false,
+          "ExpiresAt": null,
+          "InReplyTo": null,
+          "IssuedAt": 1796845400000,
+          "KeptAt": null,
+          "MentionDedupeKeys": null,
+          "Payload": null,
+          "PayloadRef": null,
+          "PayloadSummary": "the head's issue event",
+          "Role": null,
+          "Sender": null,
+          "Source": "agent",
+          "SourceEventID": "src-head-dispatch",
+          "SourceSession": null,
+          "Supersedes": null,
+          "Topic": "notifications.agent.INFRA.ses-head-recipient",
+          "TraceID": "trace-head-dispatch",
+          "Urgency": null
+        },
+        "derived": {
+          "topic_forms": [
+            "notifications.agent.INFRA.ses-head-recipient",
+            "notifications.agent.ses-head-recipient"
+          ]
+        }
+      }
+    },
+    {
+      "name": "unknown-field",
+      "bytes": "{\"dedupe_key\":\"dedupe-head-agent\",\"event_id\":\"evt-head-agent\",\"expects_reply\":\"required\",\"expires_at\":1796845900000,\"in_reply_to\":\"evt-head-earlier\",\"issued_at\":1796845400000,\"kept_at\":1796845500000,\"later_release_field\":{\"held\":\"by a later release\"},\"mention_dedupe_keys\":{\"ses-head-mentioned\":\"dedupe-head-mention\"},\"payload\":\"{\\\"text\\\":\\\"from the head\\\"}\",\"payload_ref\":\"ref-head\",\"payload_summary\":\"the head's agent message\",\"role\":\"lead-reviewer\",\"sender\":{\"session_id\":\"ses-head-sender\",\"machine\":\"machine-head\",\"cwd\":\"/work/head\",\"title\":\"the head's sender\",\"roles\":[\"lead-reviewer\"]},\"source\":\"agent\",\"source_event_id\":\"src-head-agent\",\"source_session\":\"ses-head-sender\",\"supersedes\":\"evt-head-superseded\",\"topic\":\"notifications.agent.INFRA.ses-head-recipient\",\"trace_id\":\"trace-head\",\"urgency\":\"high\"}",
+      "reading": {
+        "fields": {
+          "DedupeKey": "dedupe-head-agent",
+          "EventID": "evt-head-agent",
+          "ExpectsReply": "required",
+          "ExpiresAt": 1796845900000,
+          "InReplyTo": "evt-head-earlier",
+          "IssuedAt": 1796845400000,
+          "KeptAt": 1796845500000,
+          "MentionDedupeKeys": {
+            "ses-head-mentioned": "dedupe-head-mention"
+          },
+          "Payload": "{\"text\":\"from the head\"}",
+          "PayloadRef": "ref-head",
+          "PayloadSummary": "the head's agent message",
+          "Role": "lead-reviewer",
+          "Sender": {
+            "session_id": "ses-head-sender",
+            "machine": "machine-head",
+            "cwd": "/work/head",
+            "title": "the head's sender",
+            "roles": [
+              "lead-reviewer"
+            ]
+          },
+          "Source": "agent",
+          "SourceEventID": "src-head-agent",
+          "SourceSession": "ses-head-sender",
+          "Supersedes": "evt-head-superseded",
+          "Topic": "notifications.agent.INFRA.ses-head-recipient",
+          "TraceID": "trace-head",
+          "Urgency": "high"
+        },
+        "derived": {
+          "topic_forms": [
+            "notifications.agent.INFRA.ses-head-recipient",
+            "notifications.agent.ses-head-recipient"
+          ]
+        }
+      }
+    }
+  ]
+}

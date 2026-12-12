@@ -1,0 +1,190 @@
+{
+  "tag": "head",
+  "command": "go test ./internal/cistore -run '^TestTheDeployedReleaseReadsTheHeadsCIRecords$' -update",
+  "record": "state",
+  "cases": [
+    {
+      "name": "full",
+      "key": "octo-org.octo-repo.pr42.0123456789abcdef0123456789abcdef01234567",
+      "bytes": "{\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"number\":\"42\",\"sha\":\"0123456789abcdef0123456789abcdef01234567\",\"checks\":{\"go-test\":{\"name\":\"go-test\",\"check_run_id\":9001,\"app_id\":\"15368\",\"merge_window\":true,\"url\":\"https://github.com/octo-org/octo-repo/runs/9001\",\"status\":\"completed\",\"conclusion\":\"success\",\"observed_at\":\"2026-12-12T10:00:00Z\"}},\"suites\":{\"7001\":{\"id\":\"7001\",\"app_id\":\"15368\",\"status\":\"completed\",\"conclusion\":\"success\",\"observed_at\":\"2026-12-12T10:00:01Z\",\"no_pull_request\":true}},\"statuses\":{\"ci/external\":{\"context\":\"ci/external\",\"state\":\"success\",\"created_at\":\"2026-12-12T09:59:00Z\",\"url\":\"https://ci.example/builds/1\",\"description\":\"passed\",\"observed_at\":1796845400000}},\"last_event_at\":1796845400000,\"generation\":3,\"emitted_count\":2,\"settled_emitted\":true,\"claim\":{\"id\":\"claim-head\",\"hash\":\"head-claim-hash\",\"generation\":3,\"claimed_at\":1796845500000,\"verify\":true},\"settled_hash\":\"head-settled-hash\",\"overflowed\":true,\"webhook\":true,\"webhook_at\":1796845450000,\"schema\":1,\"verified_rev\":12,\"verified_stream\":1796840000000,\"verify_stopped\":\"head-stopped-hash\",\"verify_stops\":2,\"verify_retry_at\":1796846000000}",
+      "reading": {
+        "fields": {
+          "Checks": {
+            "go-test": {
+              "name": "go-test",
+              "check_run_id": 9001,
+              "app_id": "15368",
+              "merge_window": true,
+              "url": "https://github.com/octo-org/octo-repo/runs/9001",
+              "status": "completed",
+              "conclusion": "success",
+              "observed_at": "2026-12-12T10:00:00Z"
+            }
+          },
+          "Claim": {
+            "id": "claim-head",
+            "hash": "head-claim-hash",
+            "generation": 3,
+            "claimed_at": 1796845500000,
+            "verify": true
+          },
+          "EmittedCount": 2,
+          "Generation": 3,
+          "LastEventAt": 1796845400000,
+          "Number": "42",
+          "Overflowed": true,
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "0123456789abcdef0123456789abcdef01234567",
+          "Schema": 1,
+          "SettledEmitted": true,
+          "SettledHash": "head-settled-hash",
+          "Statuses": {
+            "ci/external": {
+              "context": "ci/external",
+              "state": "success",
+              "created_at": "2026-12-12T09:59:00Z",
+              "url": "https://ci.example/builds/1",
+              "description": "passed",
+              "observed_at": 1796845400000
+            }
+          },
+          "Suites": {
+            "7001": {
+              "id": "7001",
+              "app_id": "15368",
+              "status": "completed",
+              "conclusion": "success",
+              "observed_at": "2026-12-12T10:00:01Z",
+              "no_pull_request": true
+            }
+          },
+          "VerifiedRev": 12,
+          "VerifiedStream": 1796840000000,
+          "VerifyRetryAt": 1796846000000,
+          "VerifyStopped": "head-stopped-hash",
+          "VerifyStops": 2,
+          "Webhook": true,
+          "WebhookAt": 1796845450000
+        },
+        "derived": {
+          "hash": "d80311ef2b5ab2c980a551c49184d3b1f33755d3eeb9fb44c56f9ea7ec5c2e06",
+          "kept": true
+        }
+      }
+    },
+    {
+      "name": "minimal",
+      "key": "octo-org.octo-repo.pr42.0123456789abcdef0123456789abcdef01234567",
+      "bytes": "{\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"number\":\"42\",\"sha\":\"0123456789abcdef0123456789abcdef01234567\",\"checks\":{\"lint\":{\"name\":\"lint\",\"url\":\"https://github.com/octo-org/octo-repo/runs/9002\",\"status\":\"queued\",\"conclusion\":\"\",\"observed_at\":\"\"}},\"suites\":null,\"last_event_at\":1796845400000,\"generation\":0,\"emitted_count\":0,\"settled_emitted\":false,\"schema\":1}",
+      "reading": {
+        "fields": {
+          "Checks": {
+            "lint": {
+              "name": "lint",
+              "url": "https://github.com/octo-org/octo-repo/runs/9002",
+              "status": "queued",
+              "conclusion": "",
+              "observed_at": ""
+            }
+          },
+          "Claim": null,
+          "EmittedCount": null,
+          "Generation": null,
+          "LastEventAt": 1796845400000,
+          "Number": "42",
+          "Overflowed": null,
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "0123456789abcdef0123456789abcdef01234567",
+          "Schema": 1,
+          "SettledEmitted": null,
+          "SettledHash": null,
+          "Statuses": null,
+          "Suites": null,
+          "VerifiedRev": null,
+          "VerifiedStream": null,
+          "VerifyRetryAt": null,
+          "VerifyStopped": null,
+          "VerifyStops": null,
+          "Webhook": null,
+          "WebhookAt": null
+        },
+        "derived": {
+          "hash": "8281b762d012a90b3f0a7cdde1d4f2d0d4e45cc3159a50ef733068be51bfa468",
+          "kept": true
+        }
+      }
+    },
+    {
+      "name": "unknown-field",
+      "key": "octo-org.octo-repo.pr42.0123456789abcdef0123456789abcdef01234567",
+      "bytes": "{\"checks\":{\"go-test\":{\"name\":\"go-test\",\"check_run_id\":9001,\"app_id\":\"15368\",\"merge_window\":true,\"url\":\"https://github.com/octo-org/octo-repo/runs/9001\",\"status\":\"completed\",\"conclusion\":\"success\",\"observed_at\":\"2026-12-12T10:00:00Z\"}},\"claim\":{\"id\":\"claim-head\",\"hash\":\"head-claim-hash\",\"generation\":3,\"claimed_at\":1796845500000,\"verify\":true},\"emitted_count\":2,\"generation\":3,\"last_event_at\":1796845400000,\"later_release_field\":{\"held\":\"by a later release\"},\"number\":\"42\",\"overflowed\":true,\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"schema\":1,\"settled_emitted\":true,\"settled_hash\":\"head-settled-hash\",\"sha\":\"0123456789abcdef0123456789abcdef01234567\",\"statuses\":{\"ci/external\":{\"context\":\"ci/external\",\"state\":\"success\",\"created_at\":\"2026-12-12T09:59:00Z\",\"url\":\"https://ci.example/builds/1\",\"description\":\"passed\",\"observed_at\":1796845400000}},\"suites\":{\"7001\":{\"id\":\"7001\",\"app_id\":\"15368\",\"status\":\"completed\",\"conclusion\":\"success\",\"observed_at\":\"2026-12-12T10:00:01Z\",\"no_pull_request\":true}},\"verified_rev\":12,\"verified_stream\":1796840000000,\"verify_retry_at\":1796846000000,\"verify_stopped\":\"head-stopped-hash\",\"verify_stops\":2,\"webhook\":true,\"webhook_at\":1796845450000}",
+      "reading": {
+        "fields": {
+          "Checks": {
+            "go-test": {
+              "name": "go-test",
+              "check_run_id": 9001,
+              "app_id": "15368",
+              "merge_window": true,
+              "url": "https://github.com/octo-org/octo-repo/runs/9001",
+              "status": "completed",
+              "conclusion": "success",
+              "observed_at": "2026-12-12T10:00:00Z"
+            }
+          },
+          "Claim": {
+            "id": "claim-head",
+            "hash": "head-claim-hash",
+            "generation": 3,
+            "claimed_at": 1796845500000,
+            "verify": true
+          },
+          "EmittedCount": 2,
+          "Generation": 3,
+          "LastEventAt": 1796845400000,
+          "Number": "42",
+          "Overflowed": true,
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "0123456789abcdef0123456789abcdef01234567",
+          "Schema": 1,
+          "SettledEmitted": true,
+          "SettledHash": "head-settled-hash",
+          "Statuses": {
+            "ci/external": {
+              "context": "ci/external",
+              "state": "success",
+              "created_at": "2026-12-12T09:59:00Z",
+              "url": "https://ci.example/builds/1",
+              "description": "passed",
+              "observed_at": 1796845400000
+            }
+          },
+          "Suites": {
+            "7001": {
+              "id": "7001",
+              "app_id": "15368",
+              "status": "completed",
+              "conclusion": "success",
+              "observed_at": "2026-12-12T10:00:01Z",
+              "no_pull_request": true
+            }
+          },
+          "VerifiedRev": 12,
+          "VerifiedStream": 1796840000000,
+          "VerifyRetryAt": 1796846000000,
+          "VerifyStopped": "head-stopped-hash",
+          "VerifyStops": 2,
+          "Webhook": true,
+          "WebhookAt": 1796845450000
+        },
+        "derived": {
+          "hash": "d80311ef2b5ab2c980a551c49184d3b1f33755d3eeb9fb44c56f9ea7ec5c2e06",
+          "kept": true
+        }
+      }
+    }
+  ]
+}

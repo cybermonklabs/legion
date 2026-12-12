@@ -1,0 +1,41 @@
+{
+  "tag": "head",
+  "command": "go test ./internal/cistore -run '^TestTheDeployedReleaseReadsTheHeadsCIRecords$' -update",
+  "record": "read-request",
+  "cases": [
+    {
+      "name": "request",
+      "key": "read.octo-org.octo-repo.pr42.0123456789abcdef0123456789abcdef01234567",
+      "bytes": "{\"kind\":\"read\",\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"number\":\"42\",\"sha\":\"0123456789abcdef0123456789abcdef01234567\"}",
+      "reading": {
+        "fields": {
+          "Kind": "read",
+          "Number": "42",
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "0123456789abcdef0123456789abcdef01234567"
+        },
+        "derived": {
+          "names_its_key": true
+        }
+      }
+    },
+    {
+      "name": "unknown-field",
+      "key": "read.octo-org.octo-repo.pr42.0123456789abcdef0123456789abcdef01234567",
+      "bytes": "{\"kind\":\"read\",\"later_release_field\":{\"held\":\"by a later release\"},\"number\":\"42\",\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"sha\":\"0123456789abcdef0123456789abcdef01234567\"}",
+      "reading": {
+        "fields": {
+          "Kind": "read",
+          "Number": "42",
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "0123456789abcdef0123456789abcdef01234567"
+        },
+        "derived": {
+          "names_its_key": true
+        }
+      }
+    }
+  ]
+}
