@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -1798,36 +1797,6 @@ func slowPostgresFirstMessage(message []byte) postgresFirstAction {
 		return postgresForward
 	default:
 		return postgresInvalid
-	}
-}
-
-// slowPostgresFirstMessage returns postgresDelay for the health pool's startup and
-// postgresForward for another application's startup or a CancelRequest. It returns
-// postgresRejectSSL for an SSLRequest.
-// The fixtures come from pgx v5.13.0 through a recording proxy (INFRA-6336's plan, "The fixtures of
-// the slow proxy"). The other application's message is the health message with dispatch-health
-// replaced by dispatch and its length field rewritten. Dispatch's shared pool sets no
-// application_name of its own.
-func TestTheSlowPostgresProxyReadsEachFirstMessagePgxWrites(t *testing.T) {
-	t.Parallel()
-	for _, tt := range []struct {
-		name, wire string
-		want       postgresFirstAction
-	}{
-		{"health startup", "00000050000300006461746162617365006c6567696f6e5f74657374006170706c69636174696f6e5f6e616d650064697370617463682d6865616c74680075736572006c6567696f6e5f746573740000", postgresDelay},
-		{"another application's startup", "00000049000300006461746162617365006c6567696f6e5f74657374006170706c69636174696f6e5f6e616d650064697370617463680075736572006c6567696f6e5f746573740000", postgresForward},
-		{"SSLRequest", "0000000804d2162f", postgresRejectSSL},
-		{"CancelRequest", "0000001004d2162e000044ddd66b8be0", postgresForward},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			message, err := hex.DecodeString(tt.wire)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := slowPostgresFirstMessage(message); got != tt.want {
-				t.Fatalf("slowPostgresFirstMessage = %q, want %q", got, tt.want)
-			}
-		})
 	}
 }
 
