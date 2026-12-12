@@ -59,7 +59,7 @@ const (
 	FanoutOwnerMaxBytes          = 381
 	FanoutFenceMaxBytes          = 339
 	FanoutLivenessMaxBytes       = 290
-	FanoutCheckpointMaxBytes     = 32122
+	FanoutCheckpointMaxBytes     = 32203
 	FanoutContextStateMaxBytes   = 2061709
 	FanoutAuthorityStateMaxBytes = 1047552
 )
@@ -147,12 +147,12 @@ type FanoutFence struct {
 
 // FanoutCheckpoint is the value of envoy_fanout's key checkpoint.<partition>: the last source of
 // the partition every copy of which is stored, the identities it was read and copied under, the
-// restore it last passed, the agent-input cut mapped to the current source identity, and the nonces
-// recorded before a re-store. The role service reads it, with FanoutPartition, to release a sender
-// notice only once its partition's checkpoint passed it. Compatibility: a field added later is
-// optional; a reader keeps each field it does not know in Unknown and writes it back unchanged
-// after its own fields when it writes the record again, and refuses a record that lacks a required
-// field.
+// restore it last passed, the agent-input cut mapped to the current source identity, the newest
+// authority pass record the partition applied, and the nonces recorded before a re-store. The role
+// service reads it, with FanoutPartition, to release a sender notice only once its partition's
+// checkpoint passed it. Compatibility: a field added later is optional; a reader keeps each field
+// it does not know in Unknown and writes it back unchanged after its own fields when it writes the
+// record again, and refuses a record that lacks a required field.
 type FanoutCheckpoint struct {
 	// The identity of ENVOY_NOTIFICATIONS that source_seq is a sequence of.
 	SourceStreamID string `json:"source_stream_id"`
@@ -170,6 +170,14 @@ type FanoutCheckpoint struct {
 	CutStreamID string `json:"cut_stream_id,omitempty"`
 	// The cut's sequence under cut_stream_id: a family source above it is routed.
 	CutSeq *uint64 `json:"cut_seq,omitempty"`
+	// The sequence in ENVOY_NOTIFICATIONS of the newest authority pass record the partition applied at
+	// or before source_seq, whatever projects it names read or failed; absent before any. The
+	// authority rule holds a GitHub source for the first pass after it only when no pass record was
+	// stored in the 60 seconds before it, so a restart reads this to decide as the owner before it
+	// did.
+	LastPassSeq *uint64 `json:"last_pass_seq,omitempty"`
+	// That pass record's stored time.
+	LastPassAt time.Time `json:"last_pass_at,omitzero"`
 	// The re-stores recorded before their publish, each id once and in ascending order, at most
 	// FanoutCheckpointNoncesMax.
 	Nonces []FanoutNonce `json:"nonces"`
@@ -282,7 +290,7 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "phase", goName: "Phase", kind: fanoutEnum, list: "phase"},
 		{json: "fence_seq", goName: "FenceSeq", kind: fanoutSeq, min: 0},
 	}},
-	"FanoutCheckpoint": {together: [][]string{{"recovery_id", "restored_through"}, {"cut_stream_id", "cut_seq"}}, fields: []fanoutField{
+	"FanoutCheckpoint": {together: [][]string{{"recovery_id", "restored_through"}, {"cut_stream_id", "cut_seq"}, {"last_pass_seq", "last_pass_at"}}, fields: []fanoutField{
 		{json: "source_stream_id", goName: "SourceStreamID", kind: fanoutStreamID},
 		{json: "source_seq", goName: "SourceSeq", kind: fanoutSeq, min: 0},
 		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: fanoutStreamID},
@@ -290,6 +298,8 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "restored_through", goName: "RestoredThrough", kind: fanoutSeq, min: 0, optional: true},
 		{json: "cut_stream_id", goName: "CutStreamID", kind: fanoutStreamID, optional: true},
 		{json: "cut_seq", goName: "CutSeq", kind: fanoutSeq, min: 0, optional: true},
+		{json: "last_pass_seq", goName: "LastPassSeq", kind: fanoutSeq, min: 1, optional: true},
+		{json: "last_pass_at", goName: "LastPassAt", kind: fanoutTime, optional: true},
 		{json: "nonces", goName: "Nonces", kind: fanoutList, item: &fanoutField{kind: fanoutObject, shape: "FanoutNonce"}, minItems: 0, maxItems: 256, sorted: true, by: "copy_id"},
 	}},
 	"FanoutNonce": {fields: []fanoutField{

@@ -16,6 +16,7 @@ filegroup(
     srcs = [
         ":all_files",
         "//packages/envoy/internal/fanout/fanouttest:all_files",
+        "//packages/envoy/internal/fanout/protocol:all_files",
     ],
     visibility = ["//visibility:public"],
 )

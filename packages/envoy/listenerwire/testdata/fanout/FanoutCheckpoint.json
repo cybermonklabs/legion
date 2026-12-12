@@ -14,12 +14,32 @@
       "value": "{\"source_stream_id\":\"src-2\",\"source_seq\":1,\"mailbox_stream_id\":\"mbx-2026b\",\"recovery_id\":\"r\\\"é\",\"restored_through\":0,\"nonces\":[]}"
     },
     {
+      "name": "a partition that has applied a pass record, its newest pass of any kind",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"last_pass_seq\":874,\"last_pass_at\":\"2026-12-12T04:00:30.5Z\",\"nonces\":[]}"
+    },
+    {
       "name": "a kept field in a nonce and in the checkpoint",
       "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":3,\"mailbox_stream_id\":\"mbx-2026a\",\"nonces\":[{\"tries\":2,\"copy_id\":\"0a7ed724dd6d991acd16de7f6d6b68f03cf26a7c6c1e5e0c2a7c4f3a6b1d9e01\",\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\"}],\"batch\":{\"at\":3}}",
       "encoded": "{\"source_stream_id\":\"src-1\",\"source_seq\":3,\"mailbox_stream_id\":\"mbx-2026a\",\"nonces\":[{\"copy_id\":\"0a7ed724dd6d991acd16de7f6d6b68f03cf26a7c6c1e5e0c2a7c4f3a6b1d9e01\",\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"tries\":2}],\"batch\":{\"at\":3}}"
     }
   ],
   "refused": [
+    {
+      "name": "a last pass sequence without its stored time",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"last_pass_seq\":874,\"nonces\":[]}"
+    },
+    {
+      "name": "a last pass stored time without its sequence",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"last_pass_at\":\"2026-12-12T04:00:30.5Z\",\"nonces\":[]}"
+    },
+    {
+      "name": "a last pass sequence of 0",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"last_pass_seq\":0,\"last_pass_at\":\"2026-12-12T04:00:30.5Z\",\"nonces\":[]}"
+    },
+    {
+      "name": "a last pass stored time that is not a canonical time",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"last_pass_seq\":874,\"last_pass_at\":\"2026-12-12 04:00:30Z\",\"nonces\":[]}"
+    },
     {
       "name": "no nonces",
       "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":0,\"mailbox_stream_id\":\"mbx-2026a\"}"

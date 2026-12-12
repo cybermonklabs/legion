@@ -176,9 +176,10 @@ func TestTheLargestFanoutLivenessEncodesWithinItsStatedBytes(t *testing.T) {
 }
 
 // The checkpoint with every field at its longest, three stream identities of StreamIDMaxBytes,
-// three sequences of JSONSequenceMax, a recovery id of FanoutRecoveryIDMaxBytes each one JSON writes
-// as two and FanoutCheckpointNoncesMax nonces, encodes to exactly FanoutCheckpointMaxBytes. One
-// nonce more, and a recovery id one byte longer, are refused.
+// four sequences of JSONSequenceMax, a recovery id of FanoutRecoveryIDMaxBytes each one JSON writes
+// as two, a last pass time with nine fraction digits and FanoutCheckpointNoncesMax nonces, encodes
+// to exactly FanoutCheckpointMaxBytes. One nonce more, and a recovery id one byte longer, are
+// refused.
 func TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
 	nonces := func(n int) []listenerwire.FanoutNonce {
@@ -196,6 +197,8 @@ func TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes(t *testing.T) {
 		RestoredThrough: &maximalSeq,
 		CutStreamID:     maximalStreamID,
 		CutSeq:          &maximalSeq,
+		LastPassSeq:     &maximalSeq,
+		LastPassAt:      maximalTime,
 		Nonces:          nonces(listenerwire.FanoutCheckpointNoncesMax),
 	}
 	size := fanoutEncodedSize(t, checkpoint)

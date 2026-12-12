@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  `internal/fanout/protocol` is fan-out's protocol core: a partition's state machine that takes one
+  stored source at a time and answers the copies, markers, retirement records and wakes it owes and
+  its new state, with no I/O and no clock but stored times and the stream time its owner gives it.
+  It classifies each source by its subject alone, one row for each family; applies context records
+  by the rule in force, and authority change and pass records at their sequences; decides each
+  GitHub source by the freshness rule, holding it for the first pass after it while the writer was
+  down; routes direct mail, project-less direct mail, sender notices and the agent-input family
+  above its cut, mapped through the recovery chain; plans a moved session's activation backfill;
+  and runs each context's absence clock. What a scope permits is the predicate it is given, with
+  each origin project's visibility from the reader it is given. `listenerwire.FanoutCheckpoint`
+  gains `last_pass_seq` and `last_pass_at`, the partition's newest pass record of any kind, so a new
+  owner decides freshness as the owner before it did.
+time: 2026-12-12T07:01:50Z
+custom:
+    Issue: INFRA-8633

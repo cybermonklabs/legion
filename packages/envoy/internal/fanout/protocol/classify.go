@@ -1,0 +1,224 @@
+package protocol
+
+import (
+	"regexp"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
+)
+
+// Class is what a source's subject alone says it is to fan-out.
+type Class string
+
+const (
+	// ClassContextRecord is a context record, applied at its sequence.
+	ClassContextRecord Class = "context_record"
+	// ClassAuthorityChange is a repository authority change record, applied at its sequence.
+	ClassAuthorityChange Class = "authority_change"
+	// ClassAuthorityPass is an authority pass record, applied at its sequence.
+	ClassAuthorityPass Class = "authority_pass"
+	// ClassCutBarrier is the agent-input cut's barrier, which copies nothing.
+	ClassCutBarrier Class = "cut_barrier"
+	// ClassOwnRecord is a record fan-out writes itself: a copy or marker, a fence, a key of its state
+	// bucket or liveness bucket, a wake or a readiness report. It is never routed.
+	ClassOwnRecord Class = "own_record"
+	// ClassServiceRecord is another service's record that is no session's mail: a role mailbox's
+	// copy, a dead letter, a transfer key, a role lane, and the listener's own lanes. It is never
+	// routed.
+	ClassServiceRecord Class = "service_record"
+	// ClassCILane is the dedicated CI lane, never copied.
+	ClassCILane Class = "ci_lane"
+	// ClassDirect is direct mail of one session under a project, notifications.agent.<project>.<sid>:
+	// every registered context of the session whose scope sees the project.
+	ClassDirect Class = "direct"
+	// ClassProjectlessDirect is a project-less direct message, notifications.agent._.<sid>: every
+	// registered context of the session, whatever its scope, with no origin project.
+	ClassProjectlessDirect Class = "projectless_direct"
+	// ClassAgentInput is the daemon's agent-input family: direct mail of the session it addresses,
+	// above the cut, in each context whose scope sees the token's project.
+	ClassAgentInput Class = "agent_input"
+	// ClassAgentInputMalformed is a subject under the family's prefix that does not parse: copied
+	// nowhere.
+	ClassAgentInputMalformed Class = "agent_input_malformed"
+	// ClassSenderNotice is a role-service sender notice,
+	// notifications.envoy.kept.session.<project>.<sid>: direct mail of the session in each of its
+	// contexts, the one settling write.
+	ClassSenderNotice Class = "sender_notice"
+	// ClassGitHub is a repository's event, decided by the repository authority rule.
+	ClassGitHub Class = "github"
+	// ClassTopic is every other notification: each registered context whose scope sees its project
+	// and whose accepted topics hold it.
+	ClassTopic Class = "topic"
+	// ClassUnroutable is a subject no row names, or one a row names whose form it does not take:
+	// copied nowhere.
+	ClassUnroutable Class = "unroutable"
+)
+
+// Classification is what Classify reads from a subject.
+type Classification struct {
+	Class Class
+	// Family is the row that named the subject, as the pattern naming all of its family.
+	Family string
+	// Session is the session a context record, direct mail, agent input or sender notice names.
+	Session string
+	// Context is the context a context record names.
+	Context string
+	// Project is the origin project of direct mail, agent input, a sender notice and a topic; empty
+	// for a subject of no project.
+	Project string
+	// Key is a GitHub source's or an authority change record's repository key, <owner>.<repo> in the
+	// GitHub producers' lower-case encoding.
+	Key string
+	// Reason is why an agent-input subject is malformed, or a row did not take a subject's form.
+	Reason string
+}
+
+// classRow reads the subjects of one family: family is the pattern naming all of it, and read is
+// handed the subject and the tokens after the family's literal prefix.
+type classRow struct {
+	family string
+	read   func(subject string, rest []string) Classification
+}
+
+var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
+
+func classOnly(class Class) func(string, []string) Classification {
+	return func(string, []string) Classification { return Classification{Class: class} }
+}
+
+func unroutable(reason string) Classification {
+	return Classification{Class: ClassUnroutable, Reason: reason}
+}
+
+// topicOf is a topic of the project contracts.SubjectProject reads from subject, empty for none.
+func topicOf(subject string, _ []string) Classification {
+	project, _, ok := contracts.SubjectProject(subject)
+	if !ok || project == contracts.NoProject {
+		project = ""
+	}
+	return Classification{Class: ClassTopic, Project: project}
+}
+
+// classRows is one row for each family a source, a mailbox record or a native control record can
+// arrive on. No two rows overlap, and every family of native.Families,
+// contracts.SubjectProjectFamilies and bus.StreamCarriedSubjects lies under exactly one
+// (classify_live_test.go). A subject under no row is copied nowhere.
+var classRows = []classRow{
+	// Fan-out's copies and markers, and the role service's role copies.
+	{native.SessionMailboxPrefix + ">", classOnly(ClassOwnRecord)},
+	{native.RoleMailboxPrefix + ">", classOnly(ClassServiceRecord)},
+	{native.MailboxFencePrefix + ">", classOnly(ClassOwnRecord)},
+	{native.ContextPrefix + ">", func(_ string, rest []string) Classification {
+		if len(rest) != 2 || !native.ValidSessionID(rest[0]) || !native.ValidContextID(rest[1]) {
+			return unroutable("a context subject is <sid>.<ctx>")
+		}
+		return Classification{Class: ClassContextRecord, Session: rest[0], Context: rest[1]}
+	}},
+	{native.AuthorityRecordPrefix + ">", func(_ string, rest []string) Classification {
+		if len(rest) != 2 {
+			return unroutable("an authority subject is <owner>.<repo>")
+		}
+		return Classification{Class: ClassAuthorityChange, Key: rest[0] + "." + rest[1]}
+	}},
+	{native.AuthorityPassSubject, classOnly(ClassAuthorityPass)},
+	{native.CopyFencePrefix + ">", classOnly(ClassOwnRecord)},
+	{native.DeadLetterPrefix + ">", classOnly(ClassServiceRecord)},
+	{native.AgentInputCutSubject, classOnly(ClassCutBarrier)},
+	// The keys of fan-out's state and liveness buckets, and the move tool's transfer keys, which
+	// fan-out never reads.
+	{"$KV." + topology.FanoutStateBucket + ".>", classOnly(ClassOwnRecord)},
+	{"$KV." + topology.FanoutLivenessBucket + ".>", classOnly(ClassOwnRecord)},
+	{"$KV." + native.TransfersBucket + ".>", classOnly(ClassServiceRecord)},
+	// The kept lane: the role service's sender notices, by this subject family alone, and the
+	// listener's kept role messages and cursors.
+	{bus.KeptTopicPrefix + ">", func(_ string, rest []string) Classification {
+		if rest[0] != "session" {
+			return Classification{Class: ClassServiceRecord}
+		}
+		if len(rest) != 3 || !projectKey.MatchString(rest[1]) || !native.ValidSessionID(rest[2]) {
+			return unroutable("a sender notice is notifications.envoy.kept.session.<project>.<sid>")
+		}
+		return Classification{Class: ClassSenderNotice, Project: rest[1], Session: rest[2]}
+	}},
+	{bus.ExceptionTopicPrefix + ">", classOnly(ClassServiceRecord)},
+	{bus.SessionResumeSubjectPrefix + ">", classOnly(ClassServiceRecord)},
+	{bus.TakeoverSubjectPrefix + ">", classOnly(ClassServiceRecord)},
+	{"notifications.ci.>", classOnly(ClassCILane)},
+	// One session's direct mail, under a project or under none.
+	{contracts.AgentTopicPrefix + ">", func(_ string, rest []string) Classification {
+		if len(rest) != 2 || !native.ValidSessionID(rest[1]) {
+			return unroutable("direct mail is notifications.agent.<project>.<sid>")
+		}
+		switch {
+		case rest[0] == contracts.NoProject:
+			return Classification{Class: ClassProjectlessDirect, Session: rest[1]}
+		case projectKey.MatchString(rest[0]):
+			return Classification{Class: ClassDirect, Session: rest[1], Project: rest[0]}
+		}
+		return unroutable("direct mail names a project key or the project-less token")
+	}},
+	// The Legion daemon's lanes: its agent-input family, the wake lanes fan-out and the listener
+	// publish, and every other lane a topic.
+	{"notifications.legion.>", func(subject string, rest []string) Classification {
+		switch parse := native.ParseAgentInputSubject(subject); parse.Class {
+		case native.AgentInputInFamily:
+			return Classification{Class: ClassAgentInput, Session: parse.Input.Session, Project: parse.Input.Project}
+		case native.AgentInputMalformed:
+			return Classification{Class: ClassAgentInputMalformed, Reason: parse.Reason}
+		}
+		if rest[len(rest)-1] == "wake" && len(rest) <= 2 {
+			return Classification{Class: ClassOwnRecord}
+		}
+		return topicOf(subject, rest)
+	}},
+	// A private project's wake lane, which fan-out publishes.
+	{"private.*.notifications.legion.*.wake", classOnly(ClassOwnRecord)},
+	{"notifications.github.>", func(_ string, rest []string) Classification {
+		if len(rest) < 2 {
+			return unroutable("a repository's event names its owner and repository")
+		}
+		subject, err := native.RepositoryAuthoritySubject(rest[0], rest[1])
+		if err != nil {
+			return unroutable(err.Error())
+		}
+		return Classification{Class: ClassGitHub, Key: strings.TrimPrefix(subject, native.AuthorityRecordPrefix)}
+	}},
+	{bus.DispatchTopicPrefix + ">", topicOf},
+	// A role's lane, which the stream does not carry: role mail travels through the role service.
+	{contracts.RoleTopicPrefix + ">", classOnly(ClassServiceRecord)},
+	{"notifications.slack.>", topicOf},
+	{"notifications.ghostwispr.>", topicOf},
+	{"notifications.whatsapp.>", topicOf},
+	{"notifications.team.>", topicOf},
+}
+
+// Families is the family of each classification row, as the pattern naming all of it, in the
+// rows' order. Each call returns a fresh slice.
+func Families() []string {
+	families := make([]string, len(classRows))
+	for i, row := range classRows {
+		families[i] = row.family
+	}
+	return families
+}
+
+// Classify reads what subject is to fan-out, from the subject alone: the row of the one family it
+// lies under, or ClassUnroutable under none.
+func Classify(subject string) Classification {
+	for _, row := range classRows {
+		if !bus.SubjectContains(row.family, subject) {
+			continue
+		}
+		var rest []string
+		if prefix, wildcard := strings.CutSuffix(row.family, ">"); wildcard {
+			rest = strings.Split(subject[len(prefix):], ".")
+		}
+		c := row.read(subject, rest)
+		c.Family = row.family
+		return c
+	}
+	return unroutable("no row names the subject")
+}

@@ -116,9 +116,10 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  * - FanoutOwner: a term, a holder, a phase and two fence sequences, every one at its longest.
  * - FanoutFence: a term, a holder, a phase and a fence sequence, every one at its longest.
  * - FanoutLiveness: a holder and a term, each at its longest.
- * - FanoutCheckpoint: two stream identities and a cut identity of STREAM_ID_MAX_BYTES each, three
- *   sequences, a recovery id of FANOUT_LIMITS.recovery_id_bytes bytes each one JSON writes as two,
- *   and FANOUT_LIMITS.checkpoint_nonces nonces, each a 64-character id and a 32-character nonce.
+ * - FanoutCheckpoint: two stream identities and a cut identity of STREAM_ID_MAX_BYTES each, four
+ *   sequences, a last pass time, a recovery id of FANOUT_LIMITS.recovery_id_bytes bytes each one
+ *   JSON writes as two, and FANOUT_LIMITS.checkpoint_nonces nonces, each a 64-character id and a
+ *   32-character nonce.
  * - FanoutContextState: a record sequence, the status `registered`, a presence time, an absence
  *   clock, and FANOUT_LIMITS.context_topics followed subjects of CATCHUP_LIMITS.topic_bytes each,
  *   every byte past `notifications.` one JSON writes as two. It is held with the context record,
@@ -128,7 +129,7 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
 export const FANOUT_OWNER_MAX_BYTES = 381;
 export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
-export const FANOUT_CHECKPOINT_MAX_BYTES = 32122;
+export const FANOUT_CHECKPOINT_MAX_BYTES = 32203;
 export const FANOUT_CONTEXT_STATE_MAX_BYTES = 2061709;
 
 /**
@@ -276,8 +277,9 @@ export const FANOUT_SHAPES = {
     together: [
       ["recovery_id", "restored_through"],
       ["cut_stream_id", "cut_seq"],
+      ["last_pass_seq", "last_pass_at"],
     ],
-    doc: "The value of envoy_fanout's key checkpoint.<partition>: the last source of the partition every copy of which is stored, the identities it was read and copied under, the restore it last passed, the agent-input cut mapped to the current source identity, and the nonces recorded before a re-store. The role service reads it, with FanoutPartition, to release a sender notice only once its partition's checkpoint passed it.",
+    doc: "The value of envoy_fanout's key checkpoint.<partition>: the last source of the partition every copy of which is stored, the identities it was read and copied under, the restore it last passed, the agent-input cut mapped to the current source identity, the newest authority pass record the partition applied, and the nonces recorded before a re-store. The role service reads it, with FanoutPartition, to release a sender notice only once its partition's checkpoint passed it.",
     fields: [
       {
         name: "source_stream_id",
@@ -324,6 +326,20 @@ export const FANOUT_SHAPES = {
         type: seq(0),
         optional: true,
         doc: "The cut's sequence under cut_stream_id: a family source above it is routed.",
+      },
+      {
+        name: "last_pass_seq",
+        go: "LastPassSeq",
+        type: seq(1),
+        optional: true,
+        doc: "The sequence in ENVOY_NOTIFICATIONS of the newest authority pass record the partition applied at or before source_seq, whatever projects it names read or failed; absent before any. The authority rule holds a GitHub source for the first pass after it only when no pass record was stored in the 60 seconds before it, so a restart reads this to decide as the owner before it did.",
+      },
+      {
+        name: "last_pass_at",
+        go: "LastPassAt",
+        type: { of: "time" },
+        optional: true,
+        doc: "That pass record's stored time.",
       },
       {
         name: "nonces",
@@ -491,6 +507,8 @@ export interface FanoutCheckpoint extends Kept {
   readonly restored_through?: number;
   readonly cut_stream_id?: string;
   readonly cut_seq?: number;
+  readonly last_pass_seq?: number;
+  readonly last_pass_at?: string;
   readonly nonces: readonly FanoutNonce[];
 }
 

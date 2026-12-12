@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `FanoutCheckpoint` in `src/envoy-fanout.ts` gains `last_pass_seq` and `last_pass_at`, optional
+  and together: the newest authority pass record of any kind the partition applied, which the
+  freshness rule reads to tell a writer that ran from one that was down. `FANOUT_CHECKPOINT_MAX_BYTES`
+  is 32,203, and the committed vectors hold the pair and refuse either alone.
+time: 2026-12-12T07:01:50Z
+custom:
+    Issue: INFRA-8633

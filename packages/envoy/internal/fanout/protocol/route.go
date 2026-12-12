@@ -1,0 +1,301 @@
+package protocol
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// recipient is one context a source is copied to: the copy's origin project, the projects whose
+// wake lanes an absent session is woken on, and whether the copy is a sender notice's.
+type recipient struct {
+	key      ContextKey
+	project  string
+	wake     []string
+	settling bool
+}
+
+// step decides src, which Step took in order.
+func (p *Partition) step(src Source) (Result, error) {
+	cls := Classify(src.Subject)
+	result := Result{Source: src.Position(), Class: cls.Class}
+	var recipients []recipient
+	switch cls.Class {
+	case ClassContextRecord:
+		return p.applyContext(src, cls, result)
+	case ClassGitHub:
+		return p.github(src, cls, result)
+	case ClassAuthorityChange:
+		result.Unreadable = p.applyChange(src, cls)
+	case ClassAuthorityPass:
+		result.Unreadable = p.applyPass(src)
+	case ClassAgentInputMalformed:
+		result.AgentInput = AgentInputMalformed
+	case ClassAgentInput:
+		if !p.aboveCut(src) {
+			result.AgentInput = AgentInputBeforeCut
+			break
+		}
+		recipients = p.sessionRecipients(src, cls, false)
+	case ClassDirect, ClassProjectlessDirect:
+		recipients = p.sessionRecipients(src, cls, false)
+	case ClassSenderNotice:
+		recipients = p.sessionRecipients(src, cls, true)
+	case ClassTopic:
+		recipients = p.topicRecipients(src, cls)
+	}
+	writes, err := p.copies(src, recipients, nil)
+	if err != nil {
+		return Result{}, err
+	}
+	result.Writes = writes
+	p.state.Applied = src.Position()
+	return result, nil
+}
+
+// resume decides the held source with read.
+func (p *Partition) resume(read Read) (Result, error) {
+	switch p.held.pending.Kind {
+	case PendingPass:
+		return p.resumePass(read)
+	case PendingBackfill:
+		return p.resumeBackfill(read)
+	}
+	return Result{}, fmt.Errorf("protocol: a hold of kind %q", p.held.pending.Kind)
+}
+
+// registered reports whether st takes copies of a source at seq: its record in force registers it,
+// and seq is above its cut.
+func registered(st ContextState, seq uint64) bool {
+	return st.Status == listenerwire.FanoutContextStatusRegistered && seq > st.Cut
+}
+
+// follows reports whether one of topics holds subject.
+func follows(topics []string, subject string) bool {
+	for _, topic := range topics {
+		if bus.SubjectContains(topic, subject) {
+			return true
+		}
+	}
+	return false
+}
+
+// permits asks the contracts' predicate whether st's scope permits a copy of project and subject,
+// with the project's visibility from the reader.
+func (p *Partition) permits(st ContextState, project, subject string) bool {
+	visibility := VisibilityNoProject
+	if project != "" {
+		visibility = p.cfg.Visibility.Visibility(project)
+	}
+	return p.cfg.ScopePermits(st.Scope.Scope, st.Scope.ReadOnly, st.Scope.Projects, project, subject, visibility)
+}
+
+// sessionContexts are the keys of session sid's contexts, in ascending order.
+func (p *Partition) sessionContexts(sid string) []ContextKey {
+	start, _ := slices.BinarySearchFunc(p.order, sid, func(key ContextKey, sid string) int { return cmp.Compare(key.Session, sid) })
+	end := start
+	for end < len(p.order) && p.order[end].Session == sid {
+		end++
+	}
+	return p.order[start:end]
+}
+
+// sessionRecipients are the contexts direct mail of cls.Session reaches: each registered one whose
+// scope permits the copy, or, for a sender notice, each registered one.
+func (p *Partition) sessionRecipients(src Source, cls Classification, notice bool) []recipient {
+	if !p.sessionPartition(cls.Session) {
+		return nil
+	}
+	var out []recipient
+	for _, key := range p.sessionContexts(cls.Session) {
+		st := p.state.Contexts[key]
+		if !registered(st, src.Seq) || (!notice && !p.permits(st, cls.Project, src.Subject)) {
+			continue
+		}
+		out = append(out, recipient{key: key, project: cls.Project, wake: wakeProjects(cls.Project, st), settling: notice})
+	}
+	return out
+}
+
+// topicRecipients are the contexts a topic reaches: each registered context of the partition whose
+// accepted topics hold it and whose scope permits it.
+func (p *Partition) topicRecipients(src Source, cls Classification) []recipient {
+	var out []recipient
+	for _, key := range p.order {
+		st := p.state.Contexts[key]
+		if !registered(st, src.Seq) || !follows(st.Topics, src.Subject) || !p.permits(st, cls.Project, src.Subject) {
+			continue
+		}
+		out = append(out, recipient{key: key, project: cls.Project, wake: wakeProjects(cls.Project, st)})
+	}
+	return out
+}
+
+// wakeProjects are the lanes a copy of project wakes an absent session on: the project's own, or,
+// for a copy of no project, each project of the context's scope.
+func wakeProjects(project string, st ContextState) []string {
+	if project != "" {
+		return []string{project}
+	}
+	return st.Scope.Projects
+}
+
+// copies are the writes recipients owe for src, in recipient order: each copy with its session's
+// contexts the source is copied to, then markers, the source's other mailbox writes, then one wake
+// of each session that has had no presence for WakeAfter, on the lanes of the projects its copies
+// carry.
+func (p *Partition) copies(src Source, recipients []recipient, markers []Write) ([]Write, error) {
+	if len(recipients) == 0 {
+		return markers, nil
+	}
+	stamps := map[string][]string{}
+	for _, r := range recipients {
+		stamps[r.key.Session] = append(stamps[r.key.Session], r.key.Context)
+	}
+	writes := make([]Write, 0, len(recipients)+len(markers)+1)
+	wakes := map[string][]string{}
+	var woken []string
+	for _, r := range recipients {
+		mailbox, err := native.SessionMailboxSubject(r.key.Session, r.key.Context)
+		if err != nil {
+			return nil, err
+		}
+		writes = append(writes, Write{
+			Kind: WriteCopy, Session: r.key.Session, Context: r.key.Context, Mailbox: mailbox,
+			Source: src.Position(), OriginSubject: src.Subject, OriginProject: r.project,
+			SessionContexts: stamps[r.key.Session], Settling: r.settling,
+		})
+		if !p.absent(r.key.Session, src) {
+			continue
+		}
+		if _, ok := wakes[r.key.Session]; !ok {
+			woken = append(woken, r.key.Session)
+		}
+		wakes[r.key.Session] = append(wakes[r.key.Session], r.wake...)
+	}
+	writes = append(writes, markers...)
+	for _, sid := range woken {
+		writes = append(writes, Write{Kind: WriteWake, Session: sid, Source: src.Position(), Projects: slices.Compact(slices.Sorted(slices.Values(wakes[sid])))})
+	}
+	return writes, nil
+}
+
+// absent reports whether session sid has had no presence for WakeAfter at src's stored time.
+func (p *Partition) absent(sid string, src Source) bool {
+	at, ok := p.state.Presence[sid]
+	return !ok || src.StoredAt.Sub(at) >= WakeAfter
+}
+
+// reorder rebuilds the ascending order of the partition's context keys.
+func (p *Partition) reorder() {
+	p.order = slices.SortedFunc(func(yield func(ContextKey) bool) {
+		for key := range p.state.Contexts {
+			if !yield(key) {
+				return
+			}
+		}
+	}, func(a, b ContextKey) int {
+		return cmp.Or(cmp.Compare(a.Session, b.Session), cmp.Compare(a.Context, b.Context))
+	})
+}
+
+// applyContext applies a context record at its sequence by the rule in force, and owes the
+// registration marker of a registration that applies: a first one, or one again after the context
+// was retired or unknown. A registration that activates a transfer is held for its backfill.
+func (p *Partition) applyContext(src Source, cls Classification, result Result) (Result, error) {
+	rec := src.Context
+	if rec == nil {
+		result.Unreadable = errors.New("protocol: a context record the store's adapter did not read")
+		p.state.Applied = src.Position()
+		return result, nil
+	}
+	if !p.sessionPartition(cls.Session) {
+		p.state.Applied = src.Position()
+		return result, nil
+	}
+	key := ContextKey{Session: cls.Session, Context: cls.Context}
+	before := p.state.Contexts[key]
+	st := before
+	switch rec.Kind {
+	case RecordRegistration, RecordFollow, RecordUnfollow:
+		st.Status = listenerwire.FanoutContextStatusRegistered
+		st.RecordSeq = src.Seq
+		st.Cut = rec.Cut
+		if st.Cut == 0 && rec.Kind == RecordRegistration {
+			st.Cut = src.Seq
+		}
+		st.Scope = Scope{Scope: rec.Scope.Scope, ReadOnly: rec.Scope.ReadOnly, Projects: slices.Clone(rec.Scope.Projects)}
+		st.Topics = slices.Clone(rec.Topics)
+	case RecordRetirement:
+		st.Status = listenerwire.FanoutContextStatusRetired
+		st.RecordSeq = src.Seq
+	case RecordOwnerRetirement:
+		// An owner retirement takes effect only when the record it read is still the newest of the
+		// context's subject; otherwise the record before it stays in force.
+		if before.LastSeq != 0 && rec.NamedSeq == before.LastSeq {
+			st.Status = listenerwire.FanoutContextStatusRetired
+			st.RecordSeq = src.Seq
+		}
+	default:
+		result.Unreadable = fmt.Errorf("protocol: a context record of kind %q", rec.Kind)
+		p.state.Applied = src.Position()
+		return result, nil
+	}
+	st.LastSeq = src.Seq
+	wasRegistered := before.Status == listenerwire.FanoutContextStatusRegistered
+	if rec.Kind == RecordRegistration && !wasRegistered && rec.Transfer != nil {
+		pending := p.backfillPending(src, key, *rec.Transfer)
+		p.held = &held{pending: pending, source: src, cls: cls, key: key, context: st}
+		result.Pending = &pending
+		return result, nil
+	}
+	p.storeContext(key, st, wasRegistered, src)
+	if rec.Kind == RecordRegistration && !wasRegistered {
+		marker, err := registrationMarker(key, src)
+		if err != nil {
+			return Result{}, err
+		}
+		result.Writes = append(result.Writes, marker)
+	}
+	p.state.Applied = src.Position()
+	return result, nil
+}
+
+// storeContext stores key's new state st, applied at src: a context that becomes registered starts
+// its absence clock at the record's stored time, and one that leaves it stops its clock.
+func (p *Partition) storeContext(key ContextKey, st ContextState, wasRegistered bool, src Source) {
+	if p.state.Contexts == nil {
+		p.state.Contexts = map[ContextKey]ContextState{}
+	}
+	_, known := p.state.Contexts[key]
+	switch {
+	case st.Status != listenerwire.FanoutContextStatusRegistered:
+		delete(p.marks, key)
+		delete(p.owed, key)
+	case !wasRegistered:
+		st.Absence = 0
+		p.marks[key] = src.StoredAt
+		delete(p.owed, key)
+	}
+	p.state.Contexts[key] = st
+	if !known {
+		p.reorder()
+	}
+}
+
+// registrationMarker is the registration marker of key's registration record src.
+func registrationMarker(key ContextKey, src Source) (Write, error) {
+	mailbox, err := native.SessionMailboxSubject(key.Session, key.Context)
+	if err != nil {
+		return Write{}, err
+	}
+	return Write{
+		Kind: WriteMarker, Marker: native.MarkerRegistration, Session: key.Session, Context: key.Context,
+		Mailbox: mailbox, Source: src.Position(),
+	}, nil
+}

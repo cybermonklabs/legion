@@ -1,0 +1,50 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "protocol",
+    srcs = [
+        "absence.go",
+        "agentinput.go",
+        "authority.go",
+        "backfill.go",
+        "classify.go",
+        "eligibility.go",
+        "protocol.go",
+        "route.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/protocol",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+    ],
+)
+
+go_test(
+    name = "protocol_test",
+    srcs = [
+        "absence_live_test.go",
+        "agentinput_live_test.go",
+        "authority_live_test.go",
+        "backfill_live_test.go",
+        "classify_live_test.go",
+        "eligibility_live_test.go",
+        "rig_live_test.go",
+    ],
+    # The agent-input cut's table reads native's committed parse vectors.
+    data = [
+        # keep
+        "//packages/contracts:fixtures/envoy-native/agent-input.json",  # keep
+    ],
+    deps = [
+        ":protocol",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+    ],
+)

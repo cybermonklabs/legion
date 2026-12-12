@@ -1,0 +1,306 @@
+//go:build natslive
+
+// Repository authority: change and pass records applied at their sequences, and each GitHub
+// source decided by the freshness rule, held for the first pass after it while the writer was down.
+
+package protocol_test
+
+import (
+	"slices"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// The project names of the table: P and Q the projects a set names, R a project of another scope.
+const (
+	projectP = "PROJP"
+	projectQ = "PROJQ"
+	projectR = "PROJR"
+)
+
+// authorityEvent is a record of a freshness row: a change record of a key's set, or a pass record.
+type authorityEvent struct {
+	at     int
+	set    []string // a change record of acme/widget's set, when pass is false
+	pass   bool
+	read   []string
+	failed []string
+	// repo is the change record's repository, acme/widget when empty.
+	repo string
+}
+
+// The state table "Authority freshness", one row each. Times are stored times in seconds; a
+// context of scope P follows the repository's events, and a context of scope Q does too where a row
+// names Q. Each row stores its records before the source, then the source, then the records after
+// it: a source held for the first pass after it is resumed with the records its owner would read
+// after it, and the later records are then stored in order behind it.
+func TestAuthorityFreshnessDecidesEachCase(t *testing.T) {
+	const githubTopic = "notifications.github.>"
+	rows := []struct {
+		name   string
+		before []authorityEvent
+		source int
+		// subject is the source's subject, acme/widget's push when empty.
+		subject string
+		after   []authorityEvent
+		// scopes are the following contexts' scopes, by name.
+		scopes map[string][]string
+		// wantHeld is whether the source is held for the first pass after it.
+		wantHeld bool
+		// wantCopied, wantMarked and wantWithheld name the contexts the source is copied to, the
+		// contexts it owes a repository_withheld marker, and each context it is withheld from with
+		// the reason.
+		wantCopied   []string
+		wantMarked   []string
+		wantWithheld map[string]protocol.WithheldReason
+	}{
+		{
+			name:       "a pass naming P read at t=0; a source at t=59: copied (fresh)",
+			before:     []authorityEvent{{at: 0, set: []string{projectP}}, {at: 0, pass: true, read: []string{projectP}}},
+			source:     59,
+			scopes:     map[string][]string{"cP": {projectP}},
+			wantCopied: []string{"cP"},
+		},
+		{
+			// The writer runs on, every 30 s, and no later pass reads P: the plan's "none after".
+			name: "a pass naming P read at t=0, none after it reading P; a source at t=61: withheld with repository_withheld (stale)",
+			before: []authorityEvent{
+				{at: 0, set: []string{projectP}}, {at: 0, pass: true, read: []string{projectP}},
+				{at: 30, pass: true, failed: []string{projectP}}, {at: 60, pass: true, failed: []string{projectP}},
+			},
+			source:       61,
+			scopes:       map[string][]string{"cP": {projectP}},
+			wantMarked:   []string{"cP"},
+			wantWithheld: map[string]protocol.WithheldReason{"cP": protocol.WithheldStale},
+		},
+		{
+			name: "passes at t=0 (P read) and t=30 (P failed); a source at t=31: copied, a pass that read P was stored in the 60 s before",
+			before: []authorityEvent{
+				{at: 0, set: []string{projectP}}, {at: 0, pass: true, read: []string{projectP}},
+				{at: 30, pass: true, failed: []string{projectP}},
+			},
+			source:     31,
+			scopes:     map[string][]string{"cP": {projectP}},
+			wantCopied: []string{"cP"},
+		},
+		{
+			name:       "a pass at t=0 (P read), the writer down, the next pass at t=300 (P read, the set now Q); a source at t=30: decided by the pass at t=0, copied under P",
+			before:     []authorityEvent{{at: 0, set: []string{projectP}}, {at: 0, pass: true, read: []string{projectP, projectQ}}},
+			source:     30,
+			after:      []authorityEvent{{at: 300, set: []string{projectQ}}, {at: 300, pass: true, read: []string{projectP, projectQ}}},
+			scopes:     map[string][]string{"cP": {projectP}, "cQ": {projectQ}},
+			wantCopied: []string{"cP"},
+			wantWithheld: map[string]protocol.WithheldReason{
+				"cQ": protocol.WithheldOutsideProjects,
+			},
+		},
+		{
+			name:       "the same; a source at t=90: no pass in the 60 s before, held until the pass at t=300 and decided by it, copied under Q alone",
+			before:     []authorityEvent{{at: 0, set: []string{projectP}}, {at: 0, pass: true, read: []string{projectP, projectQ}}},
+			source:     90,
+			after:      []authorityEvent{{at: 300, set: []string{projectQ}}, {at: 300, pass: true, read: []string{projectP, projectQ}}},
+			scopes:     map[string][]string{"cP": {projectP}, "cQ": {projectQ}},
+			wantHeld:   true,
+			wantCopied: []string{"cQ"},
+			wantWithheld: map[string]protocol.WithheldReason{
+				"cP": protocol.WithheldOutsideProjects,
+			},
+		},
+		{
+			name:         "a pass at t=0, the next pass at t=300 naming P failed; a source at t=90: withheld with repository_withheld",
+			before:       []authorityEvent{{at: 0, set: []string{projectP}}, {at: 0, pass: true, read: []string{projectP}}},
+			source:       90,
+			after:        []authorityEvent{{at: 300, pass: true, failed: []string{projectP}}},
+			scopes:       map[string][]string{"cP": {projectP}},
+			wantHeld:     true,
+			wantMarked:   []string{"cP"},
+			wantWithheld: map[string]protocol.WithheldReason{"cP": protocol.WithheldStale},
+		},
+		{
+			name:         "fresh passes, a set in force naming no project of the scope; a source at t=10: withheld, no marker (outside the scope's projects)",
+			before:       []authorityEvent{{at: 0, set: []string{projectR}}, {at: 0, pass: true, read: []string{projectP, projectR}}},
+			source:       10,
+			scopes:       map[string][]string{"cP": {projectP}},
+			wantWithheld: map[string]protocol.WithheldReason{"cP": protocol.WithheldOutsideProjects},
+		},
+		{
+			name:         "an unknown repository (no set in force): copied to nobody, counted withheld",
+			before:       []authorityEvent{{at: 0, pass: true, read: []string{projectP}}},
+			source:       10,
+			scopes:       map[string][]string{"cP": {projectP}},
+			wantWithheld: map[string]protocol.WithheldReason{"cP": protocol.WithheldUnknownRepository},
+		},
+		{
+			// The writer gives repositories that share a key the intersection of their sets, and
+			// both spellings of the repository's subject read that one key.
+			name: "repositories acme/a.b and acme/a_b share a key, sets {P, R} and {P}: the key's set is {P}",
+			before: []authorityEvent{
+				{at: 0, repo: "a.b", set: []string{projectP}},
+				{at: 0, pass: true, read: []string{projectP, projectR}},
+			},
+			source:     10,
+			subject:    "notifications.github.Acme.A_B.push",
+			scopes:     map[string][]string{"cP": {projectP}, "cR": {projectR}},
+			wantCopied: []string{"cP"},
+			wantWithheld: map[string]protocol.WithheldReason{
+				"cR": protocol.WithheldOutsideProjects,
+			},
+		},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := onePartition(t, protocol.Config{})
+				names := map[string]string{}
+				var contextNames []string
+				for name := range row.scopes {
+					contextNames = append(contextNames, name)
+				}
+				slices.Sort(contextNames)
+				seq := uint64(0)
+				for i, name := range contextNames {
+					seq++
+					names[ctxID(i+1)] = name
+					step(t, p, contextSource(t, seq, "ses_"+name, ctxID(i+1), t0.Add(-time.Hour), protocol.ContextRecord{
+						Kind: protocol.RecordRegistration, Scope: scope(row.scopes[name]...), Topics: []string{githubTopic},
+					}))
+				}
+				record := func(e authorityEvent) protocol.Source {
+					seq++
+					if e.pass {
+						return passRecord(t, seq, at(e.at), e.read, e.failed)
+					}
+					return authorityChange(t, seq, at(e.at), "acme", cmpOr(e.repo, "widget"), e.set...)
+				}
+				for _, e := range row.before {
+					step(t, p, record(e))
+				}
+				seq++
+				src := source(seq, cmpOr(row.subject, "notifications.github.acme.widget.push"), at(row.source))
+				result := step(t, p, src)
+				var ahead []protocol.Source
+				for _, e := range row.after {
+					ahead = append(ahead, record(e))
+				}
+				if held := result.Pending != nil; held != row.wantHeld {
+					t.Fatalf("the source is held: %t, want %t", held, row.wantHeld)
+				}
+				if result.Pending != nil {
+					if result.Pending.Kind != protocol.PendingPass || result.Pending.After != src.Seq {
+						t.Fatalf("the source is held for %+v, want the authority records after %d", *result.Pending, src.Seq)
+					}
+					if _, err := p.Step(source(seq+100, "notifications.team.alpha", at(row.source+1))); err == nil {
+						t.Fatal("the partition took a later source while one is held")
+					}
+					resumed, err := p.Resume(protocol.Read{Sources: ahead})
+					if err != nil {
+						t.Fatalf("Resume: %v", err)
+					}
+					result = resumed
+				}
+				if result.Pending != nil {
+					t.Fatalf("the source is still held after its deciding pass")
+				}
+				var copied, marked []string
+				for _, w := range writesOf(result.Writes, protocol.WriteCopy) {
+					copied = append(copied, names[w.Context])
+				}
+				for _, w := range writesOf(result.Writes, protocol.WriteMarker) {
+					if w.Marker != native.GapKindRepositoryWithheld || w.Source != src.Position() {
+						t.Errorf("marker %q for %+v, want repository_withheld for the source", w.Marker, w.Source)
+					}
+					marked = append(marked, names[w.Context])
+				}
+				withheld := map[string]protocol.WithheldReason{}
+				for _, w := range result.Withheld {
+					withheld[names[w.Context]] = w.Reason
+				}
+				if !slices.Equal(copied, row.wantCopied) {
+					t.Errorf("copied to %q, want %q", copied, row.wantCopied)
+				}
+				if !slices.Equal(marked, row.wantMarked) {
+					t.Errorf("repository_withheld markers in %q, want %q", marked, row.wantMarked)
+				}
+				if len(withheld) != len(row.wantWithheld) {
+					t.Errorf("withheld from %v, want %v", withheld, row.wantWithheld)
+				}
+				for name, reason := range row.wantWithheld {
+					if withheld[name] != reason {
+						t.Errorf("withheld from %s as %q, want %q", name, withheld[name], reason)
+					}
+				}
+				// The records read ahead are stored after the source, and the partition applies them
+				// there in order, with the source's writes already decided before theirs.
+				for _, rec := range ahead {
+					step(t, p, rec)
+				}
+			})
+		})
+	}
+}
+
+// cmpOr is value, or otherwise when value is empty.
+func cmpOr(value, otherwise string) string {
+	if value == "" {
+		return otherwise
+	}
+	return value
+}
+
+// The authority state is each project's own: the keys whose set in force names it and the last
+// pass that read it, as FanoutAuthorityState stores it, and a change record that drops a project
+// from a key's set drops the key from that project's state alone.
+func TestTheAuthorityStateIsEachProjectsKeysAndLastSuccessfulPass(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := onePartition(t, protocol.Config{})
+		step(t, p, authorityChange(t, 1, at(0), "acme", "widget", projectP, projectQ))
+		step(t, p, authorityChange(t, 2, at(0), "acme", "zeta", projectP))
+		step(t, p, passRecord(t, 3, at(0), []string{projectP}, []string{projectQ}))
+		step(t, p, authorityChange(t, 4, at(30), "acme", "widget", projectQ))
+		state := p.State()
+		if got := state.Authority[projectP].Keys; !slices.Equal(got, []string{"acme.zeta"}) {
+			t.Errorf("P's keys are %q, want acme.zeta alone", got)
+		}
+		if got := state.Authority[projectQ].Keys; !slices.Equal(got, []string{"acme.widget"}) {
+			t.Errorf("Q's keys are %q, want acme.widget", got)
+		}
+		if pass := state.Authority[projectP]; pass.PassSeq == nil || *pass.PassSeq != 3 || !pass.PassAt.Equal(at(0)) {
+			t.Errorf("P's last successful pass is %v at %v, want 3 at t=0", pass.PassSeq, pass.PassAt)
+		}
+		if pass := state.Authority[projectQ]; pass.PassSeq != nil {
+			t.Errorf("Q, whose read failed, has a last successful pass %d", *pass.PassSeq)
+		}
+		if state.LastPass == nil || state.LastPass.Seq != 3 || !state.LastPass.At.Equal(at(0)) {
+			t.Errorf("the partition's newest pass is %+v, want 3 at t=0", state.LastPass)
+		}
+	})
+}
+
+// A new owner recovers the partition's newest pass of any kind with its state, so it decides a
+// GitHub source as the owner before it did: with failed passes stored in the 60 s before the
+// source, it withholds the source at once rather than holding it for the first pass after.
+func TestARecoveredPartitionDecidesFreshnessAsItsOwnerDid(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first := onePartition(t, protocol.Config{})
+		step(t, first, registration(t, 1, "ses_a", ctxID(1), scope(projectP), "notifications.github.>"))
+		step(t, first, authorityChange(t, 2, at(0), "acme", "widget", projectP))
+		step(t, first, passRecord(t, 3, at(0), []string{projectP}, nil))
+		step(t, first, passRecord(t, 4, at(30), nil, []string{projectP}))
+		step(t, first, passRecord(t, 5, at(60), nil, []string{projectP}))
+		recovered, err := protocol.New(config(protocol.Config{}, 0, 1), first.State())
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := step(t, recovered, source(6, "notifications.github.acme.widget.push", at(61)))
+		if result.Pending != nil {
+			t.Fatalf("the recovered partition holds the source for %+v, want it decided at once", *result.Pending)
+		}
+		if got := markersIn(result.Writes, map[string]string{ctxID(1): "c1"}); !slices.Equal(got, []string{native.GapKindRepositoryWithheld + "@ses_a/c1"}) {
+			t.Fatalf("the recovered partition owes markers %q, want repository_withheld in c1", got)
+		}
+	})
+}

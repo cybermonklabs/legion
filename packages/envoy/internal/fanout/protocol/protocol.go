@@ -1,0 +1,372 @@
+// Package protocol is fan-out's protocol core: what each stored source of ENVOY_NOTIFICATIONS makes,
+// decided with no I/O. Both benchmark arms and the production service run it, and the model replay
+// drives it one step at a time. A Partition takes one stored source at a time, in stream order, and
+// answers the writes the source owes, in the order they are owed, and its new state. It reads no
+// clock: every time it weighs is a stored time, or the active-owner stream-time clock its caller
+// gives Tick. Where a decision needs a read it cannot make, it holds the source and names the read
+// (Pending), and its caller gives the read back through Resume.
+//
+// The context record reaches the core as a value of its own, ContextRecord, which the store's
+// adapter fills from the stored record: the core depends on no shape of the stored context record,
+// whose redesign replaces it, and it reads no follow state at an earlier source position. The
+// repository authority change and pass records are listenerwire's
+// CatchupRepositoryAuthorityRecord and CatchupPassRecord, which it decodes itself. What a context's
+// scope permits is the contracts' predicate the core is given (Config.ScopePermits), with each
+// origin project's visibility from the reader it is given; the core holds no scope rule of its own.
+package protocol
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// The spec's times the core decides by, each on stored times or the active-owner stream-time
+// clock.
+const (
+	// FreshnessWindow is how long before a GitHub source a pass record decides its authority.
+	FreshnessWindow = 60 * time.Second
+	// WakeAfter is how long a session has had no presence before a copy to it owes a wake.
+	WakeAfter = 60 * time.Second
+	// AbsenceLimit is the absence after which a context owes its fenced retirement record.
+	AbsenceLimit = 72 * time.Hour
+)
+
+// Position is a message's place in a stream: the stream's identity and the sequence.
+type Position struct {
+	StreamID string
+	Seq      uint64
+}
+
+// Source is one stored message of ENVOY_NOTIFICATIONS as a partition owner read it. The core
+// classifies it by Subject alone and never by Header or Data; it decodes Data only for an
+// authority change or pass record.
+type Source struct {
+	// StreamID is the identity of the stream that stored the source, and Seq its sequence there.
+	StreamID string
+	Seq      uint64
+	Subject  string
+	// StoredAt is the server's stored time of the source.
+	StoredAt time.Time
+	Header   map[string][]string
+	Data     []byte
+	// Context is the context record a source on a context subject holds, as the store's adapter
+	// read it; nil on every other subject. Its sequence and stored time are the source's.
+	Context *ContextRecord
+}
+
+// Position is the source's place in its stream.
+func (s Source) Position() Position {
+	return Position{StreamID: s.StreamID, Seq: s.Seq}
+}
+
+// Config is what a partition's owner runs the core with.
+type Config struct {
+	// Partition is the partition this core decides, of Partitions (native.FanoutPartition).
+	Partition  uint32
+	Partitions uint32
+	// AgentInputAfter is the program's agent_input_after setting, the cut above which an
+	// agent-input family source is routed; nil routes none.
+	AgentInputAfter *Position
+	// Recovery is the source stream's chain of recovery records, read before writers resumed; nil
+	// is a chain with no link.
+	Recovery RecoveryChain
+	// ScopePermits is the contracts' predicate of what a context's scope permits, which decides
+	// each copy of an agent input, direct mail, a project-less direct message and a topic, and the
+	// projects of a GitHub source's set in force a context sees; required.
+	ScopePermits ScopePermits
+	// Visibility reads each origin project's visibility, which the core passes to ScopePermits;
+	// required.
+	Visibility VisibilityReader
+}
+
+// WriteKind is what a write is.
+type WriteKind string
+
+const (
+	// WriteCopy is a copy of a source into a session context's mailbox.
+	WriteCopy WriteKind = "copy"
+	// WriteMarker is a marker in a session context's mailbox: a registration marker or a gap marker.
+	WriteMarker WriteKind = "marker"
+	// WriteRetirement is the owner's fenced retirement record of an absent context.
+	WriteRetirement WriteKind = "retirement"
+	// WriteWake is a wake of a session that has had no presence for WakeAfter.
+	WriteWake WriteKind = "wake"
+)
+
+// Write is one write a source, a resumed read or a tick owes. Its store builds the message from
+// these fields and the source it names.
+type Write struct {
+	Kind    WriteKind
+	Session string
+	// Context is the context a copy, marker or retirement is for; empty on a wake.
+	Context string
+	// Mailbox is a copy's or marker's session mailbox subject (native.SessionMailboxSubject).
+	Mailbox string
+	// Source is the source a copy copies, the registration record a registration marker stands for,
+	// the source a repository_withheld marker withholds, or the source a wake is for.
+	Source Position
+	// OriginSubject is a copy's stored source subject, and OriginProject its origin project, empty
+	// for a source of no project.
+	OriginSubject string
+	OriginProject string
+	// SessionContexts is a copy's Envoy-Session-Contexts: every context of the copy's session the
+	// same source is copied to, this one included, in ascending order. A marker carries none.
+	SessionContexts []string
+	// Settling marks the copy of a role-service sender notice, the one settling write of fan-out's
+	// copies.
+	Settling bool
+	// Marker is a marker's kind: native.MarkerRegistration or native.GapKindRepositoryWithheld.
+	Marker string
+	// NamedSeq is a retirement record's named record: the newest record of the context's subject
+	// the owner read, which must still come just before the retirement for it to take effect.
+	NamedSeq uint64
+	// Projects are the projects whose wake lanes a wake goes to, each once and in ascending order.
+	Projects []string
+}
+
+// WithheldReason is why a GitHub source was copied to no context that follows its subject.
+type WithheldReason string
+
+const (
+	// WithheldStale is a source a project of the context's scope is stale for, which owes a
+	// repository_withheld marker in that context's mailbox.
+	WithheldStale WithheldReason = "repository_withheld"
+	// WithheldOutsideProjects is a source whose set in force names no project of the context's scope
+	// while each of them is fresh: outside its projects, with no marker.
+	WithheldOutsideProjects WithheldReason = "outside_projects"
+	// WithheldUnknownRepository is a source whose repository has no set in force.
+	WithheldUnknownRepository WithheldReason = "unknown_repository"
+)
+
+// Withheld is one context a GitHub source was withheld from.
+type Withheld struct {
+	Session, Context string
+	Reason           WithheldReason
+}
+
+// The outcomes of an agent-input family source copied nowhere, the series' outcome labels.
+const (
+	AgentInputBeforeCut = "before_cut"
+	AgentInputMalformed = "malformed"
+)
+
+// PendingKind is the read a held source waits for.
+type PendingKind string
+
+const (
+	// PendingPass holds a GitHub source that no pass record was stored in the FreshnessWindow
+	// before: its caller reads the authority change and pass records stored after the source, up to
+	// and including the first pass record, and resumes with them.
+	PendingPass PendingKind = "pass"
+	// PendingBackfill holds a registration that activates a transfer: its caller reads the retained
+	// sources stored after Pending.After and before the registration, and the stream's first
+	// sequence, and resumes with them.
+	PendingBackfill PendingKind = "backfill"
+)
+
+// Pending is a held source and the read it waits for. Until it resumes, the partition takes no
+// further source, so every mailbox keeps source order.
+type Pending struct {
+	Kind   PendingKind
+	Source Position
+	// After is the sequence after which the read starts: the held GitHub source's own, or for a
+	// backfill the lower of the transfer's start and the agent-input cut, 0 under floor_unknown.
+	After uint64
+	// Before is a backfill's registration sequence, which the read stops before.
+	Before uint64
+	// Subjects are a backfill's followed subjects, which with the session's agent-input family are
+	// the subjects its read takes.
+	Subjects []string
+	// Session and Context are a backfill's registering context.
+	Session, Context string
+}
+
+// Read is what a caller read for a Pending source.
+type Read struct {
+	// Sources are the stored messages read, in stored order.
+	Sources []Source
+	// FirstSeq is the source stream's first sequence, which a backfill under floor_unknown starts
+	// before.
+	FirstSeq uint64
+}
+
+// Result is what one source makes.
+type Result struct {
+	Source Position
+	Class  Class
+	// Writes are the writes the source owes, in the order they are owed.
+	Writes []Write
+	// Withheld are the contexts a GitHub source was withheld from.
+	Withheld []Withheld
+	// AgentInput is AgentInputBeforeCut or AgentInputMalformed for a family source copied nowhere.
+	AgentInput string
+	// Pending is set when the source is held: its writes come from Resume.
+	Pending *Pending
+	// Unreadable is why a control record the core could not read applied nothing.
+	Unreadable error
+}
+
+// ContextKey names one context of one session.
+type ContextKey struct {
+	Session, Context string
+}
+
+// Pass is a pass record the partition applied: its sequence and stored time.
+type Pass struct {
+	Seq uint64
+	At  time.Time
+}
+
+// State is a partition's eligibility, authority and absence state as of its last applied source:
+// what its owner's state batch stores, and what a new owner recovers it from.
+type State struct {
+	// Applied is the last source the partition decided.
+	Applied Position
+	// Contexts is each context of the partition that a record names.
+	Contexts map[ContextKey]ContextState
+	// Presence is the stored time of each session's newest presence record the owner read.
+	Presence map[string]time.Time
+	// Authority is each project's repository keys in force and last successful pass
+	// (FanoutAuthorityState, stored under authority.<partition>.<project>).
+	Authority map[string]listenerwire.FanoutAuthorityState
+	// LastPass is the newest pass record of any kind the partition applied (FanoutCheckpoint's
+	// last_pass_seq and last_pass_at); nil before any.
+	LastPass *Pass
+	// Cut is the agent-input cut mapped to the source identity of the newest family source decided
+	// (FanoutCheckpoint's cut_stream_id and cut_seq); nil with no cut or no chain.
+	Cut *Position
+}
+
+// Clone is a copy of s that shares nothing with it.
+func (s State) Clone() State {
+	out := s
+	out.Contexts = make(map[ContextKey]ContextState, len(s.Contexts))
+	for key, ctx := range s.Contexts {
+		ctx.Scope.Projects = slices.Clone(ctx.Scope.Projects)
+		ctx.Topics = slices.Clone(ctx.Topics)
+		out.Contexts[key] = ctx
+	}
+	out.Presence = maps.Clone(s.Presence)
+	if out.Presence == nil {
+		out.Presence = map[string]time.Time{}
+	}
+	out.Authority = make(map[string]listenerwire.FanoutAuthorityState, len(s.Authority))
+	for project, state := range s.Authority {
+		state.Keys = slices.Clone(state.Keys)
+		state.Unknown = maps.Clone(state.Unknown)
+		if state.PassSeq != nil {
+			seq := *state.PassSeq
+			state.PassSeq = &seq
+		}
+		out.Authority[project] = state
+	}
+	if s.LastPass != nil {
+		pass := *s.LastPass
+		out.LastPass = &pass
+	}
+	if s.Cut != nil {
+		cut := *s.Cut
+		out.Cut = &cut
+	}
+	return out
+}
+
+// Partition is one partition's protocol core, for one owner activation: the eligibility,
+// authority and absence state it recovered or built, and the absence marks of this activation.
+type Partition struct {
+	cfg   Config
+	state State
+	// held is the source a Pending holds, with what its resumption needs.
+	held *held
+	// tailRead is whether the owner read the presence bucket to its tail in this activation.
+	tailRead bool
+	// marks is the stream time up to which each context's absence is counted in this activation.
+	marks map[ContextKey]time.Time
+	// owed is the record each context's retirement record named, so a tick owes one retirement
+	// for each record read.
+	owed map[ContextKey]uint64
+	// order is every context key in ascending order, rebuilt after a context is added.
+	order []ContextKey
+}
+
+// held is a source a Pending holds.
+type held struct {
+	pending Pending
+	source  Source
+	cls     Classification
+	// followers are a held GitHub source's following contexts, as the state at its position says.
+	followers []ContextKey
+	// key and context are a held registration's context and the state it takes once its backfill
+	// is resumed, which the partition stores only then, so its state never runs ahead of the
+	// source it decided last.
+	key     ContextKey
+	context ContextState
+}
+
+// errOrder refuses a source out of its stream's order or while another is held.
+var errOrder = errors.New("protocol: a source out of order")
+
+// New is a partition's core for an owner activation that recovered state.
+func New(cfg Config, state State) (*Partition, error) {
+	if cfg.Partitions == 0 || cfg.Partition >= cfg.Partitions {
+		return nil, fmt.Errorf("protocol: partition %d of %d", cfg.Partition, cfg.Partitions)
+	}
+	if cfg.ScopePermits == nil || cfg.Visibility == nil {
+		return nil, errors.New("protocol: a core takes the contracts' ScopePermits predicate and a project visibility reader, and one was not given")
+	}
+	p := &Partition{
+		cfg:   cfg,
+		state: state.Clone(),
+		marks: map[ContextKey]time.Time{},
+		owed:  map[ContextKey]uint64{},
+	}
+	p.reorder()
+	return p, nil
+}
+
+// State is the partition's state as of its last decided source, a copy the caller may keep.
+func (p *Partition) State() State {
+	return p.state.Clone()
+}
+
+// Pending is the held source's read, or nil when no source is held.
+func (p *Partition) Pending() *Pending {
+	if p.held == nil {
+		return nil
+	}
+	pending := p.held.pending
+	return &pending
+}
+
+// Step decides src, the next stored source of the partition's stream. A source the core holds
+// answers a Result with Pending set, and the partition takes no further source until Resume
+// decides it.
+func (p *Partition) Step(src Source) (Result, error) {
+	if p.held != nil {
+		return Result{}, fmt.Errorf("%w: source %d while %d is held", errOrder, src.Seq, p.held.source.Seq)
+	}
+	if src.StreamID == p.state.Applied.StreamID && src.Seq <= p.state.Applied.Seq {
+		return Result{}, fmt.Errorf("%w: source %d at or below the applied %d", errOrder, src.Seq, p.state.Applied.Seq)
+	}
+	return p.step(src)
+}
+
+// Resume decides the held source with read, what its caller read for its Pending. A pass read
+// that holds no pass record leaves the source held.
+func (p *Partition) Resume(read Read) (Result, error) {
+	if p.held == nil {
+		return Result{}, errors.New("protocol: no source is held")
+	}
+	return p.resume(read)
+}
+
+// sessionPartition reports whether sid is a session of this partition.
+func (p *Partition) sessionPartition(sid string) bool {
+	return native.FanoutPartition(sid, p.cfg.Partitions) == p.cfg.Partition
+}
