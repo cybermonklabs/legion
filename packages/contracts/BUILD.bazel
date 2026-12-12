@@ -685,6 +685,7 @@ filegroup(
         "//.github/ci/jobs:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/loadtest:__pkg__",
     ],
 )
 

@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -801,7 +802,7 @@ func newestFileVersion(ctx context.Context, q queryer, kind, artifactID string) 
 	version, err := scanVersion(q.QueryRow(ctx, `
 		select `+versionColumns+`
 		from artifact_versions v where v.artifact_id = $1 order by v.number desc limit 1
-	`, artifactID))
+	`, artifactID), nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Version{}, nil
 	}
@@ -1334,7 +1335,13 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
+	withBlocks := r.URL.Query().Get("blocks") == "true"
+	var shape readShape
+	shape.flag("blocks", withBlocks)
+	noteReadShape(r.Context(), shape)
+	// The answer is the document's text, which carries none of its versions and none of its
+	// approval, so the read takes the artifact's row alone.
+	artifact, err := s.loadArtifactRowForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1343,7 +1350,7 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
-	answer, err := s.artifactTextBody(r, artifact.ID)
+	answer, err := s.artifactTextBody(r, artifact.ID, withBlocks)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1377,9 +1384,9 @@ func readsAsks(r *http.Request) bool {
 }
 
 // artifactTextBody is what the text routes answer, in the form the request reads (readsAsks), with
-// the blocks for a request that asked for them with ?blocks=true (documentText).
-func (s *server) artifactTextBody(r *http.Request, artifactID string) (artifactText, error) {
-	return s.documentText(r.Context(), artifactID, r.URL.Query().Get("blocks") == "true", !readsAsks(r))
+// the blocks where withBlocks, the request's ?blocks=true, asks for them (documentText).
+func (s *server) artifactTextBody(r *http.Request, artifactID string, withBlocks bool) (artifactText, error) {
+	return s.documentText(r.Context(), artifactID, withBlocks, !readsAsks(r))
 }
 
 // documentText is a document's markdown, with no server-owned attribute on any ask block for a
@@ -1390,8 +1397,9 @@ func (s *server) artifactTextBody(r *http.Request, artifactID string) (artifactT
 // version stores an ask block in the kept form (R5), so the version is named by the markdown in that
 // form (docs.AskedText.Kept), which a reader that reads asks reads with the kept attributes taken
 // off. It is what the /api/v1 text routes answer and what include=text adds to a /api/v2 artifact
-// row, with the blocks where include names blocks too; include=blocks alone reads documentBlocks
-// instead (artifactRowsV2). The markdown, the token and the blocks come from one rendering of one
+// row, with the blocks where include names blocks too, and what a list reads for its page's
+// documents at once (documentTexts); include=blocks alone reads documentBlocks instead
+// (artifactRowsV2). The markdown, the token and the blocks come from one rendering of one
 // tree, so a write by another session cannot leave a listing's byte ranges indexing markdown they
 // were not computed over; nil blocks for a read that asked for none, which pays for none of that
 // rendering. At a cut they come from the document's newest version then, in the same form, and the
@@ -1421,13 +1429,7 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 			if err := s.describeBlocks(ctx, artifactID, text.Blocks); err != nil {
 				return artifactText{}, err
 			}
-			// A document with no blocks answers the empty list, never a missing key: the key is
-			// absent only where the request asked for no blocks.
-			listed := text.Blocks
-			if listed == nil {
-				listed = []model.ArtifactBlock{}
-			}
-			blocks = &listed
+			blocks = textBlocks(text.Blocks)
 		}
 	}
 	// kept for one release: stored-ask-state
@@ -1435,9 +1437,146 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 	if err != nil {
 		return artifactText{}, err
 	}
+	return answeredText(text, blocks, version, unsettled), nil
+}
+
+// textBlocks is blocks as a text read that asked for them answers them: a document with no
+// blocks answers the empty list, never a missing key, which is absent only where the request
+// asked for no blocks.
+func textBlocks(blocks []model.ArtifactBlock) *[]model.ArtifactBlock {
+	if blocks == nil {
+		blocks = []model.ArtifactBlock{}
+	}
+	return &blocks
+}
+
+// answeredText is documentText's answer of text, the document's text as the document service
+// served it, with blocks, its blocks as listed (nil for a read that asked for none), and the
+// version versionOfText names beside its markdown.
+func answeredText(text docs.AskedText, blocks *[]model.ArtifactBlock, version *int, unsettled bool) artifactText {
 	return artifactText{
 		Asks: text.Asks, Markdown: text.Markdown, Token: text.Token, Unsettled: unsettled, Version: version, Blocks: blocks,
-	}, nil
+	}
+}
+
+// documentTexts is documentText of each document artifactIDs names, in their order, as
+// artifactRowsV2 reads a page's documents. On the present, four of the reads a document's text
+// makes are sent for all of the documents at once rather than one document after another: the
+// document service reads in one batch the stamp of each document that no transaction's fork and
+// no room of this process holds (docs.TextsWithAsks, or docs.KeptTexts where kept), and
+// describedTexts sends in a second each document's block references and its blocks' embedding
+// states where withBlocks, and the version named beside its text, each by the statement
+// documentText sends, so each answer is documentText's. Each batch is sent in a read-only
+// transaction of the pool it reads through - the rooms pool for the stamps, the shared pool for
+// the rest - whose reads share one snapshot and in which Postgres refuses any write, and a
+// rollback ends it, never a commit: a read-only transaction has nothing to commit, and a commit of
+// the shared pool's under a keyed request would take the request's commit step, which writes.
+// Those reads wait for at most six round trips - each batch's BEGIN, the batch and its
+// rollback - in place of up to four a document. The document service's other reads stay one
+// document after another: a room-held document's stored head (readStoredHead) and, without
+// blocks, its stored version text (storedText); the history load of a document the read cache
+// does not hold at its stamp (coldReadAt, LoadDocument); and the asks of a document with an ask
+// block (textAsks). Its error is the one documentText meets first, reading the documents in turn.
+//
+// At a cut, and for one document, documentText reads each document itself: at a cut no room is
+// read (artifactTextAtTheCut), and one document - the row of GET /api/v2/artifacts/{id} - keeps the
+// read of its version a statement of its own, which TestADocumentTextReadNamesTheVersionOfItsText
+// puts another session's write in front of from a query tracer, and a batch's statements reach no
+// query tracer.
+func (s *server) documentTexts(ctx context.Context, artifactIDs []string, withBlocks, kept bool) ([]artifactText, error) {
+	if _, atCut := asof.CutFrom(ctx); atCut || len(artifactIDs) == 1 {
+		texts := make([]artifactText, len(artifactIDs))
+		for index, artifactID := range artifactIDs {
+			text, err := s.documentText(ctx, artifactID, withBlocks, kept)
+			if err != nil {
+				return nil, err
+			}
+			texts[index] = text
+		}
+		return texts, nil
+	}
+	read := s.deps.Docs.TextsWithAsks
+	// kept for one release: stored-ask-state
+	if kept {
+		read = s.deps.Docs.KeptTexts
+	}
+	// asked holds the texts of the documents before the first whose text failed, if one did:
+	// documentText reads their blocks and versions before it reads that text, so a failure of
+	// theirs is the error it meets first.
+	asked, askErr := read(ctx, artifactIDs, withBlocks)
+	texts, err := s.describedTexts(ctx, artifactIDs[:len(asked)], asked, withBlocks)
+	if err != nil {
+		return nil, err
+	}
+	if askErr != nil {
+		return nil, askErr
+	}
+	return texts, nil
+}
+
+// describedTexts is documentText's answer of each of texts, the text of the document artifactIDs
+// names at its index as the document service served it (docs.TextsWithAsks): its blocks described
+// where withBlocks (describeBlocksFrom), and the version versionOfText names beside its kept
+// markdown. One batch sends every statement, each document's in the order documentText sends
+// them - its block references (blockReferencesStatement) and its blocks' embedding states
+// (refs.QueueBlockEmbeddingStates), then its version (versionOfTextStatement) - so the batch ends
+// at the first that fails, with the error documentText answers for that statement. The batch is
+// sent in a repeatable-read read-only transaction of the shared pool, so its reads share one
+// snapshot and Postgres refuses any write in it. A rollback ends that transaction, never a commit:
+// under a keyed request a commit of a transaction of the shared pool first takes the request's
+// commit step (store.WithBeforeCommit), which writes, while a rollback takes no step, and a
+// read-only transaction has nothing to commit. A batch refused before any statement answers (no
+// connection, a BEGIN that fails, a statement it cannot prepare) answers that refusal as it is, as
+// every other batch of this package does.
+func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts []docs.AskedText, withBlocks bool) ([]artifactText, error) {
+	if len(texts) == 0 {
+		return nil, nil
+	}
+	// textRead is what the batch reads of one document: its block references and its blocks'
+	// embedding states where withBlocks, and the version named beside its text.
+	type textRead struct {
+		references map[string]model.BlockReferences
+		embedding  map[string]string
+		version    *int
+		unsettled  bool
+	}
+	reads := make([]textRead, len(texts))
+	batch := &pgx.Batch{}
+	for index, artifactID := range artifactIDs {
+		if withBlocks {
+			batch.Queue(blockReferencesStatement, artifactID).Query(func(rows pgx.Rows) error {
+				var err error
+				reads[index].references, err = scanBlockReferences(rows)
+				return err
+			})
+			refs.QueueBlockEmbeddingStates(batch, refs.DocumentWindowKind, artifactID, &reads[index].embedding)
+		}
+		// kept for one release: stored-ask-state
+		batch.Queue(versionOfTextStatement, artifactID, texts[index].Kept).QueryRow(func(row pgx.Row) error {
+			var err error
+			reads[index].version, reads[index].unsettled, err = scanVersionOfText(row)
+			return err
+		})
+	}
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, err
+	}
+	answers := make([]artifactText, len(texts))
+	for index, text := range texts {
+		read := &reads[index]
+		var blocks *[]model.ArtifactBlock
+		if withBlocks {
+			describeBlocksFrom(text.Blocks, read.references, read.embedding)
+			blocks = textBlocks(text.Blocks)
+		}
+		answers[index] = answeredText(text, blocks, read.version, read.unsettled)
+	}
+	return answers, nil
 }
 
 func (s *server) getArtifactBlocks(w http.ResponseWriter, r *http.Request) {
@@ -1502,6 +1641,14 @@ func (s *server) describeBlocks(ctx context.Context, artifactID string, blocks [
 	if err != nil {
 		return err
 	}
+	describeBlocksFrom(blocks, references, embedding)
+	return nil
+}
+
+// describeBlocksFrom is describeBlocks's write onto each block of blocks, from references, the
+// comments and asks anchored to each block of the document (blockReferences), and embedding,
+// where meaning search stands on each (refs.BlockEmbeddingStates).
+func describeBlocksFrom(blocks []model.ArtifactBlock, references map[string]model.BlockReferences, embedding map[string]string) {
 	for index := range blocks {
 		counts := references[blocks[index].ID]
 		for _, descendantID := range blocks[index].DescendantIDs {
@@ -1512,7 +1659,6 @@ func (s *server) describeBlocks(ctx context.Context, artifactID string, blocks [
 		blocks[index].References = counts
 		blocks[index].Embedding = blockEmbedding(embedding, blocks[index].ID)
 	}
-	return nil
 }
 
 func (s *server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
@@ -1536,13 +1682,11 @@ func (s *server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, path)
 }
 
-// blockReferences counts the comments and asks anchored directly to each block.
-// getArtifactBlocks adds a table's descendant-cell counts before it serves the
-// table block. The predicate is two conjuncts (is not null, then not the empty
-// string) rather than nullif(...) is not null so the planner can use the partial
-// comments_/asks_anchor_block_id_idx indexes.
-func (s *server) blockReferences(ctx context.Context, artifactID string) (map[string]model.BlockReferences, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+// blockReferencesStatement counts the comments and asks anchored directly to each block of
+// document $1. The predicate is two conjuncts (is not null, then not the empty string) rather
+// than nullif(...) is not null so the planner can use the partial comments_/asks_anchor_block_id_idx
+// indexes.
+const blockReferencesStatement = `
 		select anchor_block_id,
 		       count(*) filter (where kind = 'comment'),
 		       count(*) filter (where kind = 'ask')
@@ -1556,10 +1700,22 @@ func (s *server) blockReferences(ctx context.Context, artifactID string) (map[st
 			where anchor->>'artifact_id' = $1 and anchor->>'block_id' is not null and anchor->>'block_id' <> ''
 		) anchored
 		group by anchor_block_id
-	`, artifactID)
+	`
+
+// blockReferences counts the comments and asks anchored directly to each block
+// (blockReferencesStatement). getArtifactBlocks adds a table's descendant-cell counts before it
+// serves the table block.
+func (s *server) blockReferences(ctx context.Context, artifactID string) (map[string]model.BlockReferences, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, blockReferencesStatement, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("list block references: %w", err)
 	}
+	return scanBlockReferences(rows)
+}
+
+// scanBlockReferences reads rows, the answer of blockReferencesStatement, as blockReferences
+// answers it.
+func scanBlockReferences(rows pgx.Rows) (map[string]model.BlockReferences, error) {
 	defer rows.Close()
 
 	references := make(map[string]model.BlockReferences)
@@ -1636,7 +1792,8 @@ func parseVersionNumber(text string) (int, bool) {
 
 // getArtifactVersion answers one version of an artifact on all four version routes: a document's
 // text as artifactVersionText, or as its Markdown under its file name at the download address,
-// and a file's or an image's bytes (serveFileVersion).
+// and a file's or an image's bytes (serveFileVersion). It reads the artifact's row alone, and a
+// number that names no version of it answers 404 NOT_FOUND, the row it is not.
 func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1651,32 +1808,42 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 	// same way here.
 	download := r.URL.Query().Get("download") == "true"
 	withBlocks := r.URL.Query().Get("blocks") == "true"
-	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
+	var shape readShape
+	shape.flag("blocks", withBlocks)
+	shape.flag("download", download)
+	noteReadShape(r.Context(), shape)
+	artifact, err := s.loadArtifactRowForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	successorValue(r, "id", artifact.ID)
-	s.serveArtifactVersion(w, r, artifact, number, download, withBlocks)
+	s.serveArtifactVersion(w, r, artifact, number, download, withBlocks, nil)
 }
 
-// serveArtifactVersion answers version number of artifact, read with its versions: the work of
+// serveArtifactVersion answers version number of artifact, read as its row alone: the work of
 // the /api/v1 version routes (getArtifactVersion) and of GET
 // /api/v2/artifacts/{id}/versions/{number} (getArtifactVersionV2). download answers a document's
 // Markdown, and every kind's bytes, as a download. withBlocks adds to a document version's JSON
 // that version's typed blocks (docs.VersionBlocks), /api/v1's `blocks=true` and /api/v2's
-// `include=blocks`. What the version stores decides how it is served, not the artifact's kind: a
-// document holds a version that stores bytes and no Markdown when an upload made a file or an image
-// that document (storeArtifact), and that version is served as the file it was. The version of the
-// route that called it (requestAPIVersion) decides the validator of a download and of a file's
-// bytes: /api/v2 tags each with versionETag and answers it 304, while /api/v1's answers do not
-// change (a file keeps its bare stored hash, a download carries no ETag, and neither reads
-// If-None-Match). A document version's JSON on /api/v2 is tagged by the conditional-read layer
-// (tagAnswers).
-func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, download, withBlocks bool) {
-	latest := 0
-	for _, version := range artifact.Versions {
-		latest = max(latest, version.Number)
+// `include=blocks`. missing is what a number that names no version of artifact answers, nil for
+// the row it is not (pgx.ErrNoRows, which is /api/v1's 404 NOT_FOUND). What the version stores
+// decides how it is served, not the artifact's kind: a document holds a version that stores bytes
+// and no Markdown when an upload made a file or an image that document (storeArtifact), and that
+// version is served as the file it was. Of the artifact's other versions it reads one fact, and
+// only for an answer that carries a file name: whether a newer one follows (versionName). The
+// version of the route that called it (requestAPIVersion) decides the validator of a download and
+// of a file's bytes: /api/v2 tags each with versionETag and answers it 304, while /api/v1's
+// answers do not change (a file keeps its bare stored hash, a download carries no ETag, and
+// neither reads If-None-Match). A document version's JSON on /api/v2 is tagged by the
+// conditional-read layer (tagAnswers).
+func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, download, withBlocks bool, missing error) {
+	ctx, pool := r.Context(), s.deps.Store.Pool
+	refuse := func(err error) {
+		if missing != nil && errors.Is(err, pgx.ErrNoRows) {
+			err = missing
+		}
+		s.writeHandlerError(w, r, err)
 	}
 	// A document's version is read with its Markdown, which is nil for a version that stores a
 	// file's bytes instead; a version of a file or an image stores bytes.
@@ -1684,17 +1851,19 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	var stored *string
 	if artifact.Kind == "doc" {
 		var err error
-		if version, stored, err = s.loadVersion(r.Context(), s.deps.Store.Pool, artifact.ID, number); err != nil {
-			s.writeHandlerError(w, r, err)
+		if version, stored, err = s.loadVersion(ctx, pool, artifact.ID, number); err != nil {
+			refuse(err)
 			return
 		}
 	}
-	// The file name is the artifact's name as this read finds it, so a renamed document downloads
-	// under its new name, and an older version's carries its number (versionFilename).
-	filename := versionFilename(artifact.Name, stored != nil, number, latest)
 	if stored != nil {
 		markdown := *stored
 		if download {
+			filename, err := s.versionName(ctx, artifact, true, number)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 			// The download is the Markdown file itself, not the JSON that wraps it: the text the
 			// JSON's `markdown` field holds, with no display tree read. /api/v2 tags it with the
 			// entity-tag of that text, its file name and its type (versionETag) and answers a reader
@@ -1756,13 +1925,53 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	var content []byte
 	var contentType, sha *string
 	var size *int64
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `
-		select content, mime, sha256, size from artifact_versions where artifact_id = $1 and number = $2
-	`, artifact.ID, number).Scan(&content, &contentType, &sha, &size); err != nil {
-		s.writeHandlerError(w, r, err)
+	var newer bool
+	if err := pool.QueryRow(ctx, `
+		select content, mime, sha256, size, `+newerVersionProbe+`
+		from artifact_versions where artifact_id = $1 and number = $2
+	`, artifact.ID, number).Scan(&content, &contentType, &sha, &size, &newer); err != nil {
+		refuse(err)
 		return
 	}
+	filename := versionNameFor(artifact.Name, false, number, newer)
 	s.serveFileVersion(w, r, artifact.ID, filename, number, download, content, contentType, sha, size)
+}
+
+// newerVersionProbe answers whether the artifact $1 holds a version numbered above $2, by one
+// probe of artifact_versions' (artifact_id, number) index: at the present it reads the next
+// version by number and stops there. At a cut the versions are those made at or before it
+// (asof.Bind puts the shadow of artifact_versions in the table's place), so the same probe walks
+// the versions numbered above $2 and stops at the first one made by the cut: it reads the versions
+// made after the cut and one more at most. It asks for the next number in order rather than
+// `exists (...)`: Postgres drops an order and a limit inside exists, and where it expects many
+// versions above $2 it may answer one by a scan of the whole table, which the order by number,
+// the index's own, rules out.
+const newerVersionProbe = `(select newer.number from artifact_versions newer where newer.artifact_id = $1 and newer.number > $2 order by newer.number limit 1) is not null`
+
+// newerVersionStatement is newerVersionProbe as a standalone statement for a Markdown download
+// (versionName).
+const newerVersionStatement = `select ` + newerVersionProbe
+
+// versionName is the name version number of artifact saves under (versionFilename), markdown for a
+// version that stores Markdown: the artifact's name as this read finds it, so a renamed document
+// downloads under its new name, and with the version's number where a newer version follows it
+// (newerVersionStatement), the one fact of the artifact's other versions a version read needs.
+// The latest versionFilename compares number with is number itself where no newer version
+// follows, and above it where one does.
+func (s *server) versionName(ctx context.Context, artifact model.Artifact, markdown bool, number int) (string, error) {
+	var newer bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, newerVersionStatement, artifact.ID, number).Scan(&newer); err != nil {
+		return "", fmt.Errorf("read whether a newer version follows: %w", err)
+	}
+	return versionNameFor(artifact.Name, markdown, number, newer), nil
+}
+
+func versionNameFor(name string, markdown bool, number int, newer bool) string {
+	latest := number
+	if newer {
+		latest = number + 1
+	}
+	return versionFilename(name, markdown, number, latest)
 }
 
 // storedVersion is what one version of a document stores, as the change set and the footnote read
@@ -2379,10 +2588,11 @@ func artifactIDs(artifacts []*model.Artifact) []string {
 // them in once the batch is closed. The statements are queued in that order wherever artifacts
 // are read with their details: the issue read queues them beside its other reads
 // (readIssueDetails), and a read of its own sends them as a batch of its own (loadArtifactDetails).
-// The apply fills the versions first, since an approval's state reads them (applyApprovals), and
-// leaves an artifact with no version a non-nil empty list (applyVersions). No artifact queues
-// nothing and its apply fills nothing. ctx is the read's: a read at a cut reads the open approval
-// requests as they stood then (queueApprovals).
+// The apply fills the versions first, since an approval's state is judged at the newest of them
+// (applyApprovals, newestListedVersion), and leaves an artifact with no version a non-nil empty
+// list (applyVersions). No artifact queues nothing and its apply fills nothing. ctx is the read's:
+// a read at a cut reads the open approval requests as they stood then (queueApprovals). A /api/v2
+// read queues each artifact's head in place of its versions (queueArtifactHeads).
 func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact) func() {
 	versions := map[string][]model.Version{}
 	if ids := artifactIDs(artifacts); len(ids) > 0 {
@@ -2390,7 +2600,7 @@ func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.
 			return scanVersionsByArtifact(rows, versions)
 		})
 	}
-	approvals := queueApprovals(ctx, b, artifacts)
+	approvals := queueApprovals(ctx, b, artifacts, newestListedVersion)
 	return func() {
 		applyVersions(artifacts, versions)
 		approvals()
@@ -2415,6 +2625,109 @@ func loadArtifactDetails(ctx context.Context, q queryer, artifacts []*model.Arti
 	return nil
 }
 
+// artifactHead is what a /api/v2 row says of an artifact's versions (artifactV2) in place of the
+// versions themselves: the number, the time and the size (model.VersionSize, the size every
+// version read reports) of its newest version, each nil for an artifact with no version and the
+// size nil for a version that records none, and how many versions it holds
+// (artifactHeadsStatement).
+type artifactHead struct {
+	number    *int
+	writtenAt *time.Time
+	size      *int
+	count     int
+}
+
+// newest is the number of the artifact's newest version, 0 for an artifact with none: the
+// version an approval is judged at where a read holds the head and no list (queueArtifactHeads).
+func (head artifactHead) newest() int {
+	if head.number == nil {
+		return 0
+	}
+	return *head.number
+}
+
+// artifactHeadsStatement reads the head (artifactHead) of every artifact whose id is in $1, one
+// row each: its newest version's number, time and size by one probe of artifact_versions'
+// (artifact_id, number) index, and the count it keeps (model.KeptVersionCount). An artifact with
+// no version answers a null newest version and the count 0. It reads no version but the newest,
+// so a /api/v2 row costs the same for a document of one version and of a thousand.
+const artifactHeadsStatement = `
+		select artifacts.id::text, newest.number, newest.created_at, newest.size, ` + model.KeptVersionCount + `
+		from artifacts
+		left join lateral (
+			select v.number, v.created_at, ` + model.VersionSize + ` as size
+			from artifact_versions v where v.artifact_id = artifacts.id order by v.number desc limit 1
+		) newest on true
+		where artifacts.id = any($1::uuid[])
+	`
+
+// scanArtifactHeads reads the rows artifactHeadsStatement returns into heads, keyed by artifact id.
+func scanArtifactHeads(rows pgx.Rows, heads map[string]artifactHead) error {
+	for rows.Next() {
+		var id string
+		var head artifactHead
+		if err := rows.Scan(&id, &head.number, &head.writtenAt, &head.size, &head.count); err != nil {
+			return err
+		}
+		heads[id] = head
+	}
+	return rows.Err()
+}
+
+// queueArtifactHeads is queueArtifactDetails for a /api/v2 read, whose rows carry each artifact's
+// head and none of its versions: it queues in b every artifact's head in one statement
+// (artifactHeadsStatement) in place of its versions, and every document's latest review and open
+// approval request (queueApprovals), and returns the apply that fills each document's approval,
+// judged at the newest version its head names, once the batch is closed. heads is filled by then,
+// keyed by artifact id; no artifact's Versions are read or set. The issue read queues them beside
+// its other reads (readIssueDetails), and a read of its own sends them as a batch of its own
+// (loadArtifactHeads). No artifact queues nothing and its apply fills nothing.
+func queueArtifactHeads(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact, heads map[string]artifactHead) func() {
+	if ids := artifactIDs(artifacts); len(ids) > 0 {
+		b.Queue(artifactHeadsStatement, ids).Query(func(rows pgx.Rows) error {
+			return scanArtifactHeads(rows, heads)
+		})
+	}
+	return queueApprovals(ctx, b, artifacts, func(artifact *model.Artifact) int { return heads[artifact.ID].newest() })
+}
+
+// loadArtifactHeads sends queueArtifactHeads's statements as a batch of their own on q and answers
+// the heads, keyed by artifact id, for a /api/v2 read that queues nothing else: a list of artifacts
+// (answerArtifactList), one artifact read by id (getArtifactV2) and an upload's answer, read on its
+// transaction (uploadArtifactV2). Each document's approval is filled in place.
+func loadArtifactHeads(ctx context.Context, q queryer, artifacts []*model.Artifact) (map[string]artifactHead, error) {
+	heads := make(map[string]artifactHead, len(artifacts))
+	batch := &pgx.Batch{}
+	apply := queueArtifactHeads(ctx, batch, artifacts, heads)
+	if batch.Len() == 0 {
+		return heads, nil
+	}
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, err
+	}
+	apply()
+	return heads, nil
+}
+
+// readArtifactHeads reads the heads of the artifacts ids name (artifactHeadsStatement) alone,
+// keyed by id, for a /api/v2 row whose approval is read elsewhere or not at all: the rename's
+// answer (renameArtifactV2) and a cited document's (listArtifactReferencesV2).
+func readArtifactHeads(ctx context.Context, q queryer, ids []string) (map[string]artifactHead, error) {
+	heads := make(map[string]artifactHead, len(ids))
+	if len(ids) == 0 {
+		return heads, nil
+	}
+	rows, err := q.Query(ctx, artifactHeadsStatement, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if err := scanArtifactHeads(rows, heads); err != nil {
+		return nil, err
+	}
+	return heads, nil
+}
+
 func validateArtifactRequestRef(r *http.Request) error {
 	if r.PathValue("key") != "" {
 		return nil
@@ -2431,40 +2744,63 @@ func parseArtifactID(id string) (string, error) {
 	return parsed.String(), nil
 }
 
-// loadArtifactForRequest reads the artifact the request's path names: an agent conversation's file
-// by its slug, an issue's or a project's document by its slug or filename, whichever the route's
-// row names as the owner a slug is read among (routeRow.DocumentOwner), or an artifact by its id.
+// artifactLookup reads one artifact by the key it is given, its ref_key or its id.
+type artifactLookup func(ctx context.Context, q queryer, key string) (model.Artifact, error)
+
+// loadArtifactForRequest reads the artifact the request's path names, with the details every
+// artifact read carries (loadArtifact, loadArtifactByRefKey): an agent conversation's file by its
+// slug, an issue's or a project's document by its slug or filename, whichever the route's row names
+// as the owner a slug is read among (routeRow.DocumentOwner), or an artifact by its id.
 func (s *server) loadArtifactForRequest(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
+	return s.artifactForRequest(ctx, q, r, s.loadArtifactByRefKey, s.loadArtifact,
+		func(matched model.Artifact) (model.Artifact, error) { return s.loadArtifact(ctx, q, matched.ID) })
+}
+
+// loadArtifactRowForRequest is loadArtifactForRequest's artifact as its row alone, without its
+// versions and its approval (loadArtifactRowByRefKey, loadArtifactRowByID), for a read that answers
+// neither: the text routes (getArtifactText) and the version routes (getArtifactVersion).
+func (s *server) loadArtifactRowForRequest(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
+	return s.artifactForRequest(ctx, q, r, loadArtifactRowByRefKey, loadArtifactRowByID,
+		func(matched model.Artifact) (model.Artifact, error) { return matched, nil })
+}
+
+// artifactForRequest finds the artifact the request's path names as loadArtifactForRequest says,
+// reading it by byRefKey where the path names it by its owner and its slug, by byID where it
+// names its id, and through onMatch where a filename fallback matched one document row.
+func (s *server) artifactForRequest(
+	ctx context.Context,
+	q queryer,
+	r *http.Request,
+	byRefKey, byID artifactLookup,
+	onMatch func(matched model.Artifact) (model.Artifact, error),
+) (model.Artifact, error) {
 	if r.PathValue("session_id") != "" {
-		return s.loadAgentArtifact(ctx, q, r)
+		return s.loadAgentArtifact(ctx, q, r, byRefKey)
 	}
 	key := r.PathValue("key")
 	if key == "" {
-		return s.loadArtifact(ctx, q, r.PathValue("id"))
+		return byID(ctx, q, r.PathValue("id"))
 	}
 	var owner documentOwnerKind
 	if route, mounted := mountedRoute(r.Context()); mounted {
 		owner = route.DocumentOwner
 	}
+	var target artifactTarget
 	switch owner {
 	case documentOwnerIssue:
-		return s.loadArtifactByDocumentReference(ctx, q, artifactTarget{IssueKey: &key}, r.PathValue("slug"))
+		target = artifactTarget{IssueKey: &key}
 	case documentOwnerProject:
-		return s.loadArtifactByDocumentReference(ctx, q, artifactTarget{Project: key}, r.PathValue("slug"))
+		target = artifactTarget{Project: key}
+	default:
+		return model.Artifact{}, fmt.Errorf("%s reads a document by its path's {key} and the row names no owner of its documents (routeRow.DocumentOwner)", r.Pattern)
 	}
-	return model.Artifact{}, fmt.Errorf("%s reads a document by its path's {key} and the row names no owner of its documents (routeRow.DocumentOwner)", r.Pattern)
+	return resolveDocumentReferenceMatch(ctx, s, q, target, r.PathValue("slug"),
+		func(refKey string) (model.Artifact, error) { return byRefKey(ctx, q, refKey) },
+		onMatch,
+	)
 }
 
 const documentHintLimit = 8
-
-// loadArtifactByDocumentReference reads an issue's or a project's artifact at slug reference, or
-// the one document whose filename it is.
-func (s *server) loadArtifactByDocumentReference(ctx context.Context, q queryer, target artifactTarget, reference string) (model.Artifact, error) {
-	return resolveDocumentReference(ctx, s, q, target, reference,
-		func(refKey string) (model.Artifact, error) { return s.loadArtifactByRefKey(ctx, q, refKey) },
-		func(id string) (model.Artifact, error) { return s.loadArtifact(ctx, q, id) },
-	)
-}
 
 // resolveDocumentReference is the one resolution of an issue's or a project's document reference,
 // shared by the full read and the summary: the artifact at slug reference (byRefKey, given the
@@ -2478,6 +2814,20 @@ func resolveDocumentReference[T any](
 	reference string,
 	byRefKey func(refKey string) (T, error),
 	byID func(id string) (T, error),
+) (T, error) {
+	return resolveDocumentReferenceMatch(ctx, s, q, target, reference, byRefKey, func(matched model.Artifact) (T, error) {
+		return byID(matched.ID)
+	})
+}
+
+func resolveDocumentReferenceMatch[T any](
+	ctx context.Context,
+	s *server,
+	q queryer,
+	target artifactTarget,
+	reference string,
+	byRefKey func(refKey string) (T, error),
+	onMatch func(matched model.Artifact) (T, error),
 ) (T, error) {
 	found, err := byRefKey(target.refPrefix() + "/" + reference)
 	if err == nil || !isArtifactNotFound(err) {
@@ -2498,7 +2848,7 @@ func resolveDocumentReference[T any](
 	case 0:
 		return none, documentReferenceError(contextAPIVersion(ctx), target, reference, documents)
 	case 1:
-		return byID(matches[0].ID)
+		return onMatch(matches[0])
 	default:
 		return none, ambiguousDocumentReferenceError(target, reference, matches)
 	}
@@ -2710,11 +3060,20 @@ func (s *server) loadArtifact(ctx context.Context, q queryer, id string) (model.
 	return artifact, nil
 }
 
-func (s *server) loadArtifactByRefKey(ctx context.Context, q queryer, refKey string) (model.Artifact, error) {
-	return s.loadArtifactRow(ctx, q, q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+`
+// artifactByRefKeyStatement reads the artifact whose ref_key is $1, its row alone.
+const artifactByRefKeyStatement = `
+		select ` + docs.ArtifactColumns + `
 		from artifacts where ref_key = $1
-	`, refKey))
+	`
+
+func (s *server) loadArtifactByRefKey(ctx context.Context, q queryer, refKey string) (model.Artifact, error) {
+	return s.loadArtifactRow(ctx, q, q.QueryRow(ctx, artifactByRefKeyStatement, refKey))
+}
+
+// loadArtifactRowByRefKey is loadArtifactByRefKey's artifact as its row alone, without its
+// versions and its approval, as loadArtifactRowByID reads one by id.
+func loadArtifactRowByRefKey(ctx context.Context, q queryer, refKey string) (model.Artifact, error) {
+	return scanArtifactOrNotFound(q.QueryRow(ctx, artifactByRefKeyStatement, refKey))
 }
 
 // loadArtifactRow reads one artifact from the row a lookup by ref_key or by any other column
@@ -2736,8 +3095,8 @@ func (s *server) loadArtifactRow(ctx context.Context, q queryer, row pgx.Row) (m
 // answers for a row that is not there, the one these routes' ID names. It is the step
 // both reads of an artifact share: the one that goes on to carry the versions and the approval
 // (loadArtifactRow) and the one that takes the row alone (loadArtifactRowByID).
-func scanArtifactOrNotFound(row pgx.Row) (model.Artifact, error) {
-	artifact, err := docs.ScanArtifact(row)
+func scanArtifactOrNotFound(row pgx.Row, extra ...any) (model.Artifact, error) {
+	artifact, err := docs.ScanArtifact(row, extra...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, errorf(apicode.ArtifactNotFound, "artifact not found")
 	}
@@ -2749,7 +3108,9 @@ func scanArtifactOrNotFound(row pgx.Row) (model.Artifact, error) {
 
 // loadArtifactRowByID reads one artifact's own row by id, without the versions and the approval
 // loadArtifactRow carries: a write to one artifact reads neither, before its owner's lock or
-// under it (beginArtifactWrite), so each of its two reads costs one round trip rather than two.
+// under it (beginArtifactWrite), so each of its two reads costs one round trip rather than two;
+// nor does a read that answers one version or the live text (loadArtifactRowForRequest), and a
+// /api/v2 row reads the artifact's head in place of its versions (loadArtifactHeads).
 // The id is a whole one: the prefix layer resolved a short one into the path before the handler
 // saw it (resolveIDPrefixes), and parseArtifactID answers the same 404 as a row that is not
 // there for anything that is no uuid.
@@ -2818,32 +3179,60 @@ const artifactVersionsStatement = `
 		from artifact_versions v where v.artifact_id = any($1::uuid[]) order by v.artifact_id, v.number
 	`
 
-// scanVersion reads versionColumns from row; extra receives the columns after them. It states no
-// token: the caller, which knows the artifact's kind, does (model.StateFileTokens).
-func scanVersion(row pgx.Row, extra ...any) (model.Version, error) {
+// versionAuthors decodes the authors of the versions one read scans, each distinct stored value
+// once, and gives every version whose authors are the same bytes the same decoded list, as
+// loadArtifactsByRefKey's authorsByJSON does: a document's versions are mostly written by the same
+// few actors, so a read of a thousand of them decodes a handful of lists. The lists are shared, so
+// what such a read returns is read and encoded, never changed; each is clipped, so an append to
+// one copies it. A nil versionAuthors decodes each value it is given, for a read of one version.
+type versionAuthors map[string][]model.Actor
+
+// decode is the list raw holds, decoded where no earlier version of the read stored the same bytes.
+func (decoded versionAuthors) decode(raw []byte) ([]model.Actor, error) {
+	if authors, held := decoded[string(raw)]; held {
+		return authors, nil
+	}
+	var authors []model.Actor
+	if err := json.Unmarshal(raw, &authors); err != nil {
+		return nil, fmt.Errorf("decode version authors: %w", err)
+	}
+	authors = slices.Clip(authors)
+	if decoded != nil {
+		decoded[string(raw)] = authors
+	}
+	return authors, nil
+}
+
+// scanVersion reads versionColumns from row, its authors by authors (versionAuthors); extra
+// receives the columns after them. It states no token: the caller, which knows the artifact's
+// kind, does (model.StateFileTokens).
+func scanVersion(row pgx.Row, authors versionAuthors, extra ...any) (model.Version, error) {
 	var version model.Version
-	var authors []byte
+	var stored []byte
 	targets := make([]any, 0, 8+len(extra))
 	targets = append(targets,
-		&version.Number, &version.Named, &version.Summary, &authors,
+		&version.Number, &version.Named, &version.Summary, &stored,
 		&version.CreatedAt, &version.Size, &version.MIME, &version.SHA256,
 	)
 	targets = append(targets, extra...)
 	if err := row.Scan(targets...); err != nil {
 		return model.Version{}, err
 	}
-	if err := json.Unmarshal(authors, &version.Authors); err != nil {
-		return model.Version{}, fmt.Errorf("decode version authors: %w", err)
+	decoded, err := authors.decode(stored)
+	if err != nil {
+		return model.Version{}, err
 	}
+	version.Authors = decoded
 	return version, nil
 }
 
 // scanVersionsByArtifact reads the rows artifactVersionsStatement returns into versions, keyed by
-// artifact id.
+// artifact id, decoding each distinct stored authors value once (versionAuthors).
 func scanVersionsByArtifact(rows pgx.Rows, versions map[string][]model.Version) error {
+	authors := versionAuthors{}
 	for rows.Next() {
 		var artifactID string
-		version, err := scanVersion(rows, &artifactID)
+		version, err := scanVersion(rows, authors, &artifactID)
 		if err != nil {
 			return err
 		}
@@ -2866,6 +3255,8 @@ func applyVersions(artifacts []*model.Artifact, byArtifact map[string][]model.Ve
 	}
 }
 
+// loadVersions reads every version of artifactID, oldest first, decoding each distinct stored
+// authors value once (versionAuthors).
 func (s *server) loadVersions(ctx context.Context, q queryer, artifactID string) ([]model.Version, error) {
 	rows, err := q.Query(ctx, `
 		select `+versionColumns+`
@@ -2876,8 +3267,9 @@ func (s *server) loadVersions(ctx context.Context, q queryer, artifactID string)
 	}
 	defer rows.Close()
 	versions := []model.Version{}
+	authors := versionAuthors{}
 	for rows.Next() {
-		version, err := scanVersion(rows)
+		version, err := scanVersion(rows, authors)
 		if err != nil {
 			return nil, err
 		}

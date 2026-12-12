@@ -82,12 +82,21 @@ func settledVersionNumber(ctx context.Context, q queryer, artifactID string) (in
 // lengths before it reads them, so a version of another length costs the match no read of its
 // markdown. One statement, so the newest version and the match are of one snapshot.
 func versionOfText(ctx context.Context, q queryer, artifactID, markdown string) (version *int, unsettled bool, err error) {
-	var matched, latest *int
-	if err := q.QueryRow(ctx, `
+	return scanVersionOfText(q.QueryRow(ctx, versionOfTextStatement, artifactID, markdown))
+}
+
+// versionOfTextStatement is the read versionOfText sends of document $1 by the markdown $2 its
+// read answers: the newest version that stores $2, and the newest version.
+const versionOfTextStatement = `
 		select
 			(select number from artifact_versions where artifact_id = $1 and markdown = $2 order by number desc limit 1),
 			(select max(number) from artifact_versions where artifact_id = $1)
-	`, artifactID, markdown).Scan(&matched, &latest); err != nil {
+	`
+
+// scanVersionOfText reads row, the answer of versionOfTextStatement, as versionOfText answers it.
+func scanVersionOfText(row pgx.Row) (version *int, unsettled bool, err error) {
+	var matched, latest *int
+	if err := row.Scan(&matched, &latest); err != nil {
 		return nil, false, fmt.Errorf("read the version of the document's text: %w", err)
 	}
 	if matched != nil {
@@ -125,13 +134,10 @@ const latestReviewsOrder = `)
 // (docs.ReviewOrder decides which); scanLatestReviews reads its rows.
 const latestReviewsStatement = latestReviewsSelect + `$1::uuid[]` + latestReviewsOrder
 
-// openApprovalAsksHead is the select list, the from and the head of the lateral join that both
-// statements of the open approval requests share, so the two scan alike
-// (scanOpenApprovalRequests). Each statement goes on with the documents it joins.
-const openApprovalAsksHead = `
-		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', ` + waitingOnExpression + `
-		from asks a` + lastReplyJoin + `
-		cross join lateral jsonb_array_elements(`
+// openApprovalAsksSelect is the select list shared by the present and historical
+// request reads, in scanOpenApprovalRequests order.
+const openApprovalAsksSelect = `
+		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', ` + waitingOnExpression
 
 // openApprovalAsksStatement reads the open approval requests naming any document in $1, with the
 // turn waitingOnExpression gives each; scanOpenApprovalRequests reads its rows. One row per
@@ -142,11 +148,29 @@ const openApprovalAsksHead = `
 // node from graphstore.CurrentTupleRead.
 var openApprovalAsksStatement = openApprovalAsksFor(`$1::text[]`)
 
+// openApprovalAsksFor is openApprovalAsksStatement over ids, an SQL array of document ids: $1, or
+// the documents of the gate's issues (gateOpenAsksStatement). It picks the pairs first: each open
+// approval request and each document it names in ids, read from the request's row alone in a
+// derived table that offset 0 fences, so the node's read of the open state (askOpenOf) and the
+// newest reply (lastReplyJoin) run for the matches only, never for every open request. The row's
+// kind and state keep the pick on the indexes of open approval requests; the table answers the
+// request's whole row (a.*) and the document under the names openApprovalAsksSelect,
+// waitingOnExpression, lastReplyJoin and askOpenOf read. A document is compared with = any(ids),
+// not looked up with ?| in the GIN index of the documents' ids: a generic plan, which cannot see
+// the array's length, reads that index and probes it once for every id. With = any, a target id
+// named twice repeats no row, where a join on the ids' unnest would. PostgreSQL hashes a constant
+// array; against a parameter it searches the array once for each document the open requests name.
 func openApprovalAsksFor(ids string) string {
-	return openApprovalAsksHead + `a.approval -> 'documents') document
-		where a.kind = 'approval' and ` + askOpenOf("a") + `
-		  and ` + docs.ApprovalDocumentsJSONPath + ` ?| ` + ids + `
-		  and document ->> 'artifact_id' = any(` + ids + `)
+	return openApprovalAsksSelect + `
+		from (
+			select a.*, named.document
+			from asks a
+			cross join lateral jsonb_array_elements(a.approval -> 'documents') named(document)
+			where a.kind = 'approval' and a.state = '` + asks.StateOpen + `'
+			  and named.document ->> 'artifact_id' = any(` + ids + `)
+			offset 0
+		) a` + lastReplyJoin + `
+		where ` + askOpenOf("a") + `
 	`
 }
 
@@ -155,15 +179,21 @@ func openApprovalAsksFor(ids string) string {
 // whose newest event at the cut is older than the documents of approval requests (event 186,599)
 // holds no documents there: migration 20261102110100 filled them in the row with no event. Such a
 // request named one document, its approval.artifact_id, and the statement finds the request by
-// that document, with null documents (scanOpenApprovalRequests). The shadow is a relation of its
-// own, which the index asks_open_approval_documents does not serve, so the statement does not test
-// the path of the documents.
+// that document, with null documents (scanOpenApprovalRequests). Candidate IDs come
+// from matching historical events before the asks shadow reconstructs their state.
+// The fenced lateral keeps that reconstruction per candidate, as issueCandidateChildren
+// does for issues. The shadow's state and membership still decide the answer.
 var openApprovalAsksAtCutStatement = openApprovalAsksAtCutFor(`$1::text[]`)
 
 func openApprovalAsksAtCutFor(ids string) string {
-	return openApprovalAsksHead + `coalesce(a.approval -> 'documents',
+	return openApprovalAsksSelect + `
+		from (select distinct candidate_id from (` + asof.ApprovalAsksNamingDocuments(ids) + `) matching) candidate
+		cross join lateral (
+			select a.* from asks a where a.id = ` + store.CanonicalUUID("candidate.candidate_id") + ` and a.kind = 'approval' offset 0
+		) a` + lastReplyJoin + `
+		cross join lateral jsonb_array_elements(coalesce(a.approval -> 'documents',
 			jsonb_build_array(jsonb_build_object('artifact_id', a.approval -> 'artifact_id')))) document
-		where a.kind = 'approval' and a.state = 'open'
+		where a.state = 'open'
 		  and document ->> 'artifact_id' = any(` + ids + `)
 	`
 }
@@ -250,7 +280,9 @@ type approvalFacts struct {
 }
 
 // applyApprovals is the state rule for both artifact reads and issue approval gates. An
-// artifact read gets latest from the version metadata it already reads and retired from its row
+// artifact read gets latest from what it already reads, the number of the document's newest
+// version (queueApprovals' newest: newestListedVersion where it holds the version list,
+// artifactHead.newest where it holds the head), and retired from its row
 // (model.Artifact.Retired); a gate reads only those two facts (gateVersionsStatement). A retired
 // document's approval is superseded by its retirement (docs.RetireDocument), which writes no
 // version, so it reads stale at its latest version as an approval a later version left behind
@@ -293,13 +325,24 @@ func applyApprovals(id string, latest int, retired bool, facts approvalFacts) *m
 	return approval
 }
 
+// newestListedVersion is the number of the newest of the versions artifact was read with, 0 for
+// none: the version an approval is judged at where a read holds the list (queueArtifactDetails).
+func newestListedVersion(artifact *model.Artifact) int {
+	newest := 0
+	for _, version := range artifact.Versions {
+		newest = max(newest, version.Number)
+	}
+	return newest
+}
+
 // queueApprovals queues in b the latest review and the open approval request of every document in
-// artifacts, and returns the apply that fills each document's Approval once the batch is closed.
-// The apply reads each document's Versions (applyApprovals), so a caller that queues those too
-// applies them first (queueArtifactDetails). No document queues nothing and its apply fills
-// nothing. A read at the cut ctx carries finds the open requests then, with each request whose
-// documents no record at the cut gives (openApprovalAsksAtCutStatement).
-func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact) func() {
+// artifacts, and returns the apply that fills each document's Approval once the batch is closed,
+// judged at the version newest names for it: the newest of its Versions where the read holds them
+// (newestListedVersion), so a caller that queues those too applies them first
+// (queueArtifactDetails), or the one its head names (queueArtifactHeads). No document queues
+// nothing and its apply fills nothing. A read at the cut ctx carries finds the open requests then,
+// with each request whose documents no record at the cut gives (openApprovalAsksAtCutStatement).
+func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact, newest func(*model.Artifact) int) func() {
 	ids := approvalTargets(artifacts)
 	if len(ids) == 0 {
 		return func() {}
@@ -310,10 +353,7 @@ func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifa
 			if artifact.Kind != "doc" {
 				continue
 			}
-			latest := 0
-			for _, version := range artifact.Versions {
-				latest = max(latest, version.Number)
-			}
+			latest := newest(artifact)
 			artifact.Approval = applyApprovals(artifact.ID, latest, artifact.Retired, facts)
 		}
 	}
@@ -341,7 +381,7 @@ func queueApprovalFacts(ctx context.Context, b *pgx.Batch, keys []string, review
 // queues nothing and reads nothing.
 func (s *server) attachApprovals(ctx context.Context, q queryer, artifacts []*model.Artifact) error {
 	batch := &pgx.Batch{}
-	apply := queueApprovals(ctx, batch, artifacts)
+	apply := queueApprovals(ctx, batch, artifacts, newestListedVersion)
 	if batch.Len() == 0 {
 		return nil
 	}
@@ -819,7 +859,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	var now time.Time
 	var issueSpec *string
 	batch := &pgx.Batch{}
-	applyApproval := queueApprovals(r.Context(), batch, []*model.Artifact{&artifact})
+	applyApproval := queueApprovals(r.Context(), batch, []*model.Artifact{&artifact}, newestListedVersion)
 	batch.Queue(`select now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).QueryRow(func(row pgx.Row) error { return row.Scan(&now, &issueSpec) })
 	if err := tx.SendBatch(r.Context(), batch).Close(); err != nil {
 		s.writeHandlerError(w, r, err)

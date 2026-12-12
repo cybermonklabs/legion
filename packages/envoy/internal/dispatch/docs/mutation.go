@@ -1578,13 +1578,6 @@ func (s *Service) readDocument(ctx context.Context, artifactID string) (*documen
 	return s.readDocumentMode(ctx, artifactID, readRendered)
 }
 
-// readDocumentForAsks is readDocument for askedText: on a resident room whose entry holds an ask
-// block, it also reads an owned tree inside the same live-document read (residentRead), so the
-// resident entry keeps no tree and askedText drops the tree when the call returns.
-func (s *Service) readDocumentForAsks(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
-	return s.readDocumentMode(ctx, artifactID, readRenderedWithAsks)
-}
-
 func (s *Service) readDocumentMode(ctx context.Context, artifactID string, mode documentReadMode) (*documentRead, *pmdoc.Node, error) {
 	read, tree, held, err := s.heldDocument(ctx, artifactID, mode)
 	if err != nil || held {

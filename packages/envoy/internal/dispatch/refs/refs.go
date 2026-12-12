@@ -959,12 +959,7 @@ func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID 
 		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
 		left join artifacts a on a.ref_key = case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end
 		left join artifact_versions v on v.artifact_id = a.id
-		where e.from_kind = 'artifact' and e.from_id = $1 and e.kind = 'mentions' and e.to_kind = any($2)
-		  and e.to_kind not in `+itemBlockKinds+`
-		  and (e.to_kind <> 'block' or d.node_id is not null)
-		  and `+VisibleKind("artifact", `(select s.ref_key from artifacts s where s.id = $1::text::uuid)`, "$3")+`
-		  and `+VisibleEnd(AnyKind, "e.to_kind", "e.to_id", true, "$3")+`
-		  and (e.to_kind <> 'block' or `+VisibleKind("artifact", "a.ref_key", "$3")+`)
+		`+outgoingMentionsWhere()+`
 		order by e.to_kind, e.to_id, v.number
 	`, artifactID, nodeKinds, VisibilityArg(who))
 	if err != nil {
@@ -1032,6 +1027,85 @@ func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID 
 		if reference.Artifact != nil {
 			model.StateFileTokens(reference.Artifact.Kind, reference.Artifact.Versions)
 		}
+	}
+	return outgoing, nil
+}
+
+// outgoingMentionsWhere is the WHERE clause Outgoing and OutgoingRows share, over graph_edges e,
+// document_blocks d and artifacts a. It keeps each mention the artifact $1 writes of a node of a
+// kind of $2. It leaves out a block of an ask, a comment or a message, and a block no version
+// holds. It keeps a mention only where the viewer $3 may see the document that writes it, the
+// target, and a block's document. It is built at each call, since VisibleKind and VisibleEnd
+// read the node registry, which the package's init fills.
+func outgoingMentionsWhere() string {
+	return `where e.from_kind = 'artifact' and e.from_id = $1 and e.kind = 'mentions' and e.to_kind = any($2)
+		  and e.to_kind not in ` + itemBlockKinds + `
+		  and (e.to_kind <> 'block' or d.node_id is not null)
+		  and ` + VisibleKind("artifact", `(select s.ref_key from artifacts s where s.id = $1::text::uuid)`, "$3") + `
+		  and ` + VisibleEnd(AnyKind, "e.to_kind", "e.to_id", true, "$3") + `
+		  and (e.to_kind <> 'block' or ` + VisibleKind("artifact", "a.ref_key", "$3") + `)`
+}
+
+// OutgoingRows is Outgoing without the artifact_versions join or version columns: the same edges,
+// order, visibility and de-duplication by to_id, with each resolved Artifact holding its own row
+// alone (Versions nil), for callers that read heads separately (listArtifactReferencesV2).
+func OutgoingRows(ctx context.Context, q store.Queryer, who model.Actor, artifactID string) ([]model.OutgoingReference, error) {
+	rows, err := q.Query(ctx, `
+		select e.to_kind, e.to_id,
+		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, coalesce(a.ref_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), coalesce(a.kind, ''), coalesce(a.is_primary, false),
+		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch')
+		from graph_edges e
+		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
+		left join artifacts a on a.ref_key = case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end
+		`+outgoingMentionsWhere()+`
+		order by e.to_kind, e.to_id
+	`, artifactID, nodeKinds, VisibilityArg(who))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	outgoing := []model.OutgoingReference{}
+	seen := make(map[string]struct{})
+	for rows.Next() {
+		var reference model.OutgoingReference
+		var artifactIDValue *string
+		var artifact model.Artifact
+		var createdBy []byte
+		if err := rows.Scan(
+			&reference.Kind,
+			&reference.ToID,
+			&artifactIDValue,
+			&artifact.IssueKey,
+			&artifact.Project,
+			&artifact.SessionID,
+			&artifact.RefKey,
+			&artifact.Slug,
+			&artifact.Name,
+			&artifact.Kind,
+			&artifact.Primary,
+			&createdBy,
+			&artifact.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if artifactIDValue == nil {
+			outgoing = append(outgoing, reference)
+			continue
+		}
+		if _, found := seen[reference.ToID]; found {
+			continue
+		}
+		artifact.ID = *artifactIDValue
+		if err := json.Unmarshal(createdBy, &artifact.CreatedBy); err != nil {
+			return nil, fmt.Errorf("decode artifact author: %w", err)
+		}
+		reference.Artifact = &artifact
+		seen[reference.ToID] = struct{}{}
+		outgoing = append(outgoing, reference)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return outgoing, nil
 }

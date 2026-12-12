@@ -131,6 +131,12 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			index:     "events_ask_state",
 		},
 		{
+			name:      "the historical approval candidates",
+			statement: asof.ApprovalAsksNamingDocuments("$1::text[]"),
+			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}},
+			index:     "events_approval_documents",
+		},
+		{
 			// Which comments' anchors no record dates at the cut (api's commentsAtTheCut).
 			name:      "the comment anchors orphaned with no event",
 			statement: asof.CommentAnchorsOrphanedNotGivenStatement,
@@ -643,6 +649,7 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 		{"events_issue_parent", asof.IssueStateTypes()},
 		{"events_issue_blocked_by", asof.IssueStateTypes()},
 		{"events_ask_state", asof.AskStateTypes()},
+		{"events_approval_documents", asof.AskStateTypes()},
 		{"events_issue_activity", asof.IssueStateTypes()},
 		{"events_project_setting", asof.ProjectSettingTypes()},
 		{"events_comment_state", asof.CommentStateTypes()},

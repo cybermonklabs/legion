@@ -215,10 +215,14 @@ func (rl *routeLatency) add(r requestLine) {
 	}
 }
 
-// nearestRank is the p-th percentile of sorted by nearest rank: the value at rank ⌈p/100 × n⌉.
-func nearestRank(sorted []int64, p int) int64 {
+// nearestRank is the p-th percentile of sorted by nearest rank: the value at rank ⌈p/100 × n⌉,
+// and 0 for no values. The server-latency and issue-read reports both read their percentiles by it.
+func nearestRank[T int | int64](sorted []T, p int) T {
+	if len(sorted) == 0 {
+		return 0
+	}
 	rank := (p*len(sorted) + 99) / 100
-	return sorted[max(rank, 1)-1]
+	return sorted[min(max(rank, 1), len(sorted))-1]
 }
 
 // malformedLine is a request line in the window that did not parse, by its line number.

@@ -219,6 +219,49 @@ func (p *PgVersioned) DocumentStamp(ctx context.Context, room string) (DocumentS
 	return readDocumentStamp(ctx, rooms, room)
 }
 
+// DocumentStamps is DocumentStamp of each room of rooms, in their order, read through the pool
+// that owns loads by DocumentStamp's own statement (documentStampSQL), every room's in one batch,
+// so a list's read of many documents no room holds (Service.askedTexts) waits for three round
+// trips - the BEGIN, the batch and the rollback - in place of one a document. The batch is sent in
+// a repeatable-read read-only transaction of that pool, so its reads share one snapshot and
+// Postgres refuses any write in it, and a rollback ends it, never a commit: a read-only
+// transaction has nothing to commit. It answers the stamps of the rooms before the first whose
+// read failed, and that failure as DocumentStamp answers it; a BEGIN that fails answers no stamp
+// and its error as the batch's. A batch that fails only at its end, once every room's row was
+// read, is the last room's failure: the read of that room alone ends there.
+func (p *PgVersioned) DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error) {
+	if len(rooms) == 0 {
+		return nil, nil
+	}
+	pool, err := p.store.Pool.Rooms()
+	if err != nil {
+		return nil, err
+	}
+	stamps := make([]DocumentStamp, 0, len(rooms))
+	batch := &pgx.Batch{}
+	for _, room := range rooms {
+		batch.Queue(documentStampSQL, room).QueryRow(func(row pgx.Row) error {
+			stamp, err := scanDocumentStamp(row)
+			if err == nil {
+				stamps = append(stamps, stamp)
+			}
+			return err
+		})
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("read document stamp: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		if len(stamps) == len(rooms) {
+			stamps = stamps[:len(stamps)-1]
+		}
+		return stamps, fmt.Errorf("read document stamp: %w", err)
+	}
+	return stamps, nil
+}
+
 // AppendUpdate validates and stores one incremental V1 update as content: a batch of one
 // (AppendUpdatesWithCredit), with no credit, gated on the room cursor ctx is marked with, if any.
 func (p *PgVersioned) AppendUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
