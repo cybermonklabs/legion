@@ -60,6 +60,8 @@ export interface NativePeriods {
   readonly reconnectMs: number;
   /** How long a request other than catch-up waits for its answer before its result is unknown. */
   readonly requestTimeoutMs: number;
+  /** The wait before the library asks its host again about a copy or gap it answered `wait`. */
+  readonly hostRetryMs: number;
   /** The least time between two watermark moves of one context. */
   readonly watermarkMinIntervalMs: number;
   readonly [periodsBrand]: true;
@@ -87,6 +89,9 @@ export const NATIVE_PERIOD_DEFAULTS: Readonly<Record<NativePeriodName, number>> 
   reconnectMs: 2_000,
   // The bound one envoy-client call to the listener waits for its answer.
   requestTimeoutMs: LISTENER_CALL_TIMEOUT_MS,
+  // A host answers `wait` while its authority is away; asking again at the interval catch-up
+  // gives its own `unavailable` neither floods the authority nor holds mail long once it is back.
+  hostRetryMs: CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
   // The watermark rule: at most one move an hour for each context.
   watermarkMinIntervalMs: WATERMARK_MIN_INTERVAL_MS,
 };

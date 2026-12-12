@@ -103,8 +103,9 @@ const EVENTS_FILE = "host-events.jsonl";
 /**
  * The key a gap is recorded under: a role gap's gap identity (its scalar or range digest, which
  * names no kind, so one message reported under two kinds is one entry); a session mailbox's gap by
- * its mailbox, stream identity, kind and first sequence; a context's gap by its kind and
- * retirement record. Only a role gap has a contracts digest.
+ * its mailbox, stream identity, kind and first sequence; a replaced stream by the mailbox and the
+ * new identity; a context's gap by its kind and retirement record. Only a role gap has a contracts
+ * digest.
  */
 export function gapKey(gap: NativeGapReport): string {
   switch (gap.mailbox) {
@@ -112,6 +113,8 @@ export function gapKey(gap: NativeGapReport): string {
       return gap.identity.digest;
     case "session":
       return `session ${gap.subject} ${gap.mailboxStreamId} ${gap.kind} ${gap.firstSeq}`;
+    case "stream":
+      return `stream ${gap.subject} ${gap.mailboxStreamId} ${gap.kind}`;
     case "context":
       return gap.kind === "context_retired"
         ? `context ${gap.kind} ${gap.retirementSeq}`

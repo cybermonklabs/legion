@@ -50,8 +50,9 @@ import { mailboxesState, msgHeaders, nativeHeaders } from "./cluster";
  * transfer or dead-letter record in any stream (a record's sequence is a count of its own); no
  * topic limit, context cap, scope, transfer key or profile check; no merged-view floor, filter or
  * eligibility (a merged view under another identity is a `stream_replaced` gap from its first
- * copy); no retention gap of its own, no page bound, and no sender budget (a reservation is always
- * counted, a settle refunds what was not stored). A request of a verb it does not serve
+ * copy); no retention gap of its own (a test hands the next read's answer one with
+ * `answerGap`), no page bound, and no sender budget (a reservation is always counted, a settle
+ * refunds what was not stored). A request of a verb it does not serve
  * (`follow`, `unfollow`, `read`), or one that does not decode, is recorded and not answered.
  */
 
@@ -142,6 +143,9 @@ export interface CatchupStandIn {
   /** Leaves one frame out of the next catch-up read that sends any; its answer still names the
    *  read's last frame. */
   dropFrame(which: DroppedFrame): void;
+  /** Puts `gap` in the answer of the next catch-up read, as a read that returned no copy above
+   *  the context's watermark reports a retention gap. */
+  answerGap(gap: CatchupGap): void;
   /** What the context's tail checks answer from now on. */
   tailState(sid: string, ctx: string, state: TailState): void;
   /** The first watermark the context's registrations return from now on, in place of the
@@ -195,6 +199,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   const watermarks = new Map<string, Watermark>();
   const registrations = new Map<string, CatchupRegisterResult>();
   let droppedFrame: DroppedFrame | undefined;
+  let answerGap: CatchupGap | undefined;
   let recordSeq = 0;
 
   function send(answer: Answer): void {
@@ -286,7 +291,10 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       if (index !== drop) connection.publish(live, item.data, { headers: msgHeaders(frame.value) });
     }
     let gap: CatchupGap | null = null;
-    if (merged && request.mailbox_stream_id !== identity) {
+    if (answerGap !== undefined) {
+      gap = answerGap;
+      answerGap = undefined;
+    } else if (merged && request.mailbox_stream_id !== identity) {
       gap = { kind: "stream_replaced", first_seq: BigInt(items[0]?.seq ?? tail + 1) };
     }
     return {
@@ -444,6 +452,9 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     dropAnswer: (verb, times = 1) => drops.add(verb, true, times),
     dropFrame(which) {
       droppedFrame = which;
+    },
+    answerGap(next) {
+      answerGap = next;
     },
     tailState(sid, ctx, state) {
       tailStates.set(`${sid}.${ctx}`, state);

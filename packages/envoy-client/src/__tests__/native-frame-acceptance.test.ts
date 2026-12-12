@@ -317,6 +317,17 @@ describe("the mailbox stream's identity", () => {
     // An answer to a request sent before the one answered last is stale.
     expect(said(m.tailAnswered(TAIL_1, tail(IDENTITY_N)))).toEqual(["drop stale_answer"]);
   });
+
+  test("a tail request that gets no usable answer is forgotten: a frame of an identity not held then starts the next tail read, and an unknown request changes nothing", () => {
+    const m = holding();
+    expect(said(m.receive(live(own(11n, 10n, IDENTITY_Y))))).toEqual(["buffer", "start_tail_read"]);
+    m.tailSent(TAIL_1);
+    expect(said(m.tailLost(TAIL_2))).toEqual([]);
+    expect(said(m.tailLost(TAIL_1))).toEqual(["start_tail_read"]);
+    m.tailSent(TAIL_2);
+    expect(said(m.tailAnswered(TAIL_2, tail(IDENTITY_I)))).toEqual(["drop other_identity"]);
+    expect(said(m.receive(live(own(11n, 10n))))).toEqual(["deliver republished 11"]);
+  });
 });
 
 describe("stored order", () => {
@@ -460,6 +471,24 @@ describe("catch-up", () => {
     ]);
   });
 
+  test("the pending attempt is named from catchupSent until its chain ends, and no longer after a break", () => {
+    const m = holding();
+    expect(m.pendingCatchup()).toBeUndefined();
+    m.catchupSent(REQUEST_A, 10n);
+    expect(m.pendingCatchup()).toBe(REQUEST_A);
+    const frame = (seq: bigint, last: bigint, requestId = REQUEST_A) =>
+      live(catchupFrame(sessionCopyHeaders(seq), seq, last, { requestId }));
+    expect(said(m.receive(frame(11n, 10n)))).toEqual(["deliver catchup 11"]);
+    expect(said(m.catchupAnswered(REQUEST_A, answer(11)))).toEqual([]);
+    expect(m.pendingCatchup()).toBeUndefined();
+    m.catchupSent(REQUEST_B, 11n);
+    expect(said(m.receive(frame(13n, 12n, REQUEST_B)))).toEqual([
+      "drop broken_chain",
+      "catchup_chain_break break",
+    ]);
+    expect(m.pendingCatchup()).toBeUndefined();
+  });
+
   test("catch-up frames release the live frames that waited on them, and a copy delivered twice is dropped as a repeat", () => {
     const m = holding();
     expect(said(m.receive(live(own(13n, 12n))))).toEqual(["buffer", "read_gap own after 10"]);
@@ -471,7 +500,10 @@ describe("catch-up", () => {
       "deliver catchup 12",
       "deliver republished 13",
     ]);
-    expect(said(m.receive(frame(13n, 12n)))).toEqual(["drop repeat"]);
+    // The repeat names the mailbox its copy was stored on, so the session counts it there.
+    expect(m.receive(frame(13n, 12n))).toEqual([
+      { type: "drop", reason: "repeat", subject: OWN_MAILBOX },
+    ]);
   });
 
   test("a replay frame is given as a replay and moves no position", () => {

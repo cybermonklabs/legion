@@ -27,6 +27,7 @@ describe("the native periods", () => {
       unavailableRetryMs: CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
       reconnectMs: 2_000,
       requestTimeoutMs: LISTENER_CALL_TIMEOUT_MS,
+      hostRetryMs: CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
       watermarkMinIntervalMs: WATERMARK_MIN_INTERVAL_MS,
     });
     expect(nativePeriods().catchupAnswerWaitMs).toBe(30 * 60 * 1000);

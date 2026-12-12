@@ -96,6 +96,17 @@ export type NativeGapReport =
       readonly firstSeq: bigint;
       readonly reload: "session_mail";
     }
+  /** The mailbox stream was replaced under the context: a tail answer named a new identity. It
+   *  names the new identity alone, since nothing gives the replacement a first sequence. */
+  | {
+      readonly session: string;
+      readonly mailbox: "stream";
+      readonly subject: string;
+      readonly kind: "stream_replaced";
+      /** The new mailbox stream identity. */
+      readonly mailboxStreamId: string;
+      readonly reload: "session_mail";
+    }
   | {
       readonly session: string;
       readonly mailbox: "context";

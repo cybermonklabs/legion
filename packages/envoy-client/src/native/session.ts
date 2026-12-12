@@ -1,0 +1,1081 @@
+import {
+  AGENT_INPUT_REFUSAL_CASES,
+  AGENT_INPUT_REFUSED,
+  AGENT_STREAM_PROTOCOL,
+  type AgentInputRefusalCase,
+  type AgentStreamControlMessage,
+  type AgentStreamHistoryRequest,
+  type AgentStreamInterrupt,
+  agentStreamControlSubject,
+  CATCHUP_RETRY_REFUSALS,
+  type CatchupFramesResult,
+  type CatchupRefusal,
+  type CatchupTailResult,
+  type NativeHeaders,
+  parseAgentStreamHistoryRequest,
+  parseAgentStreamInterrupt,
+  parseSessionMailboxSubject,
+  sessionLiveSubject,
+  sessionMailboxSubject,
+  sessionReplyPrefix,
+  type TokenAnswer,
+  tokenAnswerContextId,
+} from "@legion/contracts";
+import type {
+  ConnectionOptions,
+  Msg,
+  MsgHdrs,
+  NatsConnection,
+  Subscription,
+} from "@nats-io/nats-core";
+import { connect as natsConnect } from "@nats-io/transport-node";
+import {
+  connectNats,
+  NATS_DIAL_PLAN,
+  type NatsDialClock,
+  type NatsDialPlan,
+} from "../nats-connection";
+import { CatchupClient, type CatchupOutcome } from "./catchup-client";
+import type { NativeClock, NativePeriods } from "./clock";
+import {
+  type AcceptedCopy,
+  type AcceptedFrame,
+  FRAME_DROP_REASONS,
+  FrameAcceptance,
+  type FrameDecision,
+  type FrameDropReason,
+  isAcceptedCopy,
+  isAcceptedGap,
+  type LiveBufferBound,
+} from "./frame-acceptance";
+import { frameGapReport, type NativeGapReport, type NativeHost } from "./host";
+import type { RandomBytes, RandomId128 } from "./ids";
+import { ContextInbox, INBOX_DROP_REASONS, type InboxDropReason } from "./inbox";
+import { copyOrigin } from "./origin";
+import { natsPositionStore, type PositionEvent, PositionKeeper } from "./positions";
+import { type NativePresenceMetadata, presenceEntry, putPresence } from "./presence";
+
+/**
+ * One native session context, started by `startNativeSession`: the order of "Client processing
+ * and catch-up" in the parent design, on one NATS connection in the session account.
+ *
+ * 1. Dial with the package's bounded dial (`connectNats`), the context inbox
+ *    (`sessionReplyPrefix`) as the connection's inbox prefix, on the injected clock.
+ * 2. Read the context's authoritative position.
+ * 3. Subscribe the context's live subject, the session's agent-stream control subject and the
+ *    context inbox, and nothing else, and confirm the three with a flush.
+ * 4. Register the context with the topics its host follows; a `transfer_pending` (or another
+ *    retry refusal) is sent again after its interval, with no gap and no delivery.
+ * 5. Tell the frame-acceptance machine the subscription is confirmed and send the tail check it
+ *    asks for; only that answer, or a later one, lets a live frame's sequence be used.
+ * 6. Read the context's mailbox from its durable cursor through catch-up, and again whenever the
+ *    stream's tail passed what the context accounted for (the heartbeat's tail check repairs a
+ *    lost last republish this way), a chain broke or lost its last frame, the live buffer
+ *    overflowed, a live frame waits on copies no frame brought, or an answer was lost or refused
+ *    with a retry; at most one attempt is outstanding.
+ * 7. Hand each accepted frame to the host in delivery order, one at a time: a copy with its
+ *    verified origin, after which its position is written; an agent-input copy the origin rule
+ *    refuses is dead-lettered through catch-up and its position written as `refused` only once
+ *    the dead letter is durable; a gap with its report; a replay with no position move. While the
+ *    host answers `wait`, nothing further is handed over and no position moves.
+ *
+ * The heartbeat sends a tail check every `heartbeatMs` and the presence is put every `presenceMs`,
+ * both on the injected clock. Each reconnect confirms the subscriptions again and asks a new tail
+ * answer before any frame's sequence is used. A tail check answering `retired` or `unknown`
+ * registers the context again with the follows its host holds and reports one context gap.
+ * A changed mailbox stream identity voids the position, reports a `stream_replaced` gap and reads
+ * the new stream from its first copy, each copy through the host's durable handling.
+ *
+ * Every message dropped and every refusal made is counted (`counters`).
+ */
+
+/** The admission profile the token answer named, which the host picks its transport by. */
+export interface NativeAdmissionProfile {
+  readonly profile: string;
+  readonly version: string;
+}
+
+/** A message of the session's agent-stream control subject that decoded, for the host. */
+export type AgentStreamControl =
+  | { readonly type: "watch" }
+  | { readonly type: "replay"; readonly respond: (answer: string | Uint8Array) => void }
+  | {
+      readonly type: "history";
+      readonly request: AgentStreamHistoryRequest;
+      readonly respond: (answer: string | Uint8Array) => void;
+    }
+  | {
+      readonly type: "interrupt";
+      readonly request: AgentStreamInterrupt;
+      readonly respond: (answer: string | Uint8Array) => void;
+    };
+
+/** Why a message of the agent-stream control subject was dropped. */
+export const AGENT_STREAM_CONTROL_DROP_REASONS = [
+  // Its body is no JSON.
+  "not_json",
+  // A message with no reply subject that is not exactly the `watch` control.
+  "replyless_not_watch",
+  // A message with a reply subject that no request decoder takes.
+  "request_not_decoded",
+] as const;
+export type AgentStreamControlDropReason = (typeof AGENT_STREAM_CONTROL_DROP_REASONS)[number];
+
+export interface NativeSessionCounters {
+  /** The frame-acceptance machine's drops. */
+  readonly frames: Readonly<Record<FrameDropReason, number>>;
+  /** The context inbox's drops. */
+  readonly inbox: Readonly<Record<InboxDropReason, number>>;
+  /** The agent-stream control subject's drops. */
+  readonly control: Readonly<Record<AgentStreamControlDropReason, number>>;
+  /** The agent-input copies refused, by case. */
+  readonly refused: Readonly<Record<AgentInputRefusalCase, number>>;
+  /** Dead letters the catch-up service answered `copy_not_found`: the copy was gone. */
+  readonly deadLettersNotFound: number;
+  /** Gap reads a held role's frame asked for, which this library's session does not serve. */
+  readonly roleGapReads: number;
+  /** Presence puts that failed. */
+  readonly presenceFailures: number;
+  /** Position writes that failed other than by a conflict; the keeper writes again after the
+   *  unavailable interval, or at once with the next event. */
+  readonly positionWriteFailures: number;
+}
+
+/** Why a session stopped: its caller closed it, or it failed. */
+export type NativeSessionEnd =
+  | { readonly reason: "closed" }
+  | { readonly reason: "failed"; readonly error: unknown };
+
+export interface NativeSessionOptions {
+  readonly session: string;
+  /** The session's decoded token answer (`decodeTokenAnswer`): its context and its profile. */
+  readonly tokenAnswer: TokenAnswer;
+  /** The servers and credential of the session account's connection; the library sets its
+   *  inbox prefix and its redial wait. */
+  readonly connection: ConnectionOptions;
+  /** How a connection is opened: nats.js's node transport unless a test hands another. */
+  readonly connect?: (options: ConnectionOptions) => Promise<NatsConnection>;
+  /** How a failed dial is dialed again: the package's NATS_DIAL_PLAN unless given. */
+  readonly dialPlan?: NatsDialPlan;
+  readonly host: NativeHost;
+  readonly clock: NativeClock;
+  readonly periods: NativePeriods;
+  readonly random: RandomBytes;
+  readonly liveBuffer: LiveBufferBound;
+  readonly presence: NativePresenceMetadata;
+  /** Each agent-stream control message that decoded. */
+  readonly onAgentStreamControl: (control: AgentStreamControl) => void;
+}
+
+export interface NativeSession {
+  readonly session: string;
+  readonly context: string;
+  readonly admissionProfile: NativeAdmissionProfile;
+  counters(): NativeSessionCounters;
+  /** The context holds the role mailbox of `project` and `role` at its committed position: its
+   *  role frames are taken from now on. */
+  holdRole(project: string, role: string, committedPosition: bigint): void;
+  releaseRole(project: string, role: string): void;
+  /** Resolves when the session stops. */
+  readonly ended: Promise<NativeSessionEnd>;
+  /** Stops the session and closes its connection; the context stays registered. */
+  close(): Promise<void>;
+}
+
+/** One item the session hands its host, in order. */
+type Work =
+  | { readonly kind: "frame"; readonly accepted: AcceptedFrame }
+  | { readonly kind: "gap"; readonly report: NativeGapReport }
+  /** A read accounted for every copy of the mailbox through its tail, once every frame before
+   *  this item is handled. */
+  | {
+      readonly kind: "accounted";
+      readonly mailboxStreamId: string;
+      readonly tailSeq: number;
+      readonly tailAt: string;
+    };
+
+interface Attempt {
+  readonly id: RandomId128;
+  answer?: CatchupFramesResult;
+}
+
+/** What `handle` made of one item: done, or wait for the host. */
+type Handled = "done" | "wait";
+
+/** A header block as the contracts read one: each name with each value, in order. */
+function headerEntries(block: MsgHdrs | undefined): NativeHeaders {
+  if (block === undefined) return [];
+  return block.keys().flatMap((name) => block.values(name).map((value) => [name, value] as const));
+}
+
+/** Whether `value` is exactly the control `{ v, type }` of `type`, with no other field. */
+function isExactControl(value: unknown, type: AgentStreamControlMessage["type"]): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const fields = value as Record<string, unknown>;
+  return (
+    Object.keys(fields).length === 2 && fields.v === AGENT_STREAM_PROTOCOL && fields.type === type
+  );
+}
+
+function isRetryRefusal(
+  refusal: CatchupRefusal
+): refusal is CatchupRefusal & { readonly retry_after_ms: number } {
+  return (
+    (CATCHUP_RETRY_REFUSALS as readonly string[]).includes(refusal.code) &&
+    refusal.retry_after_ms !== undefined
+  );
+}
+
+function zeroCounts<K extends string>(keys: readonly K[]): Record<K, number> {
+  return Object.fromEntries(keys.map((key) => [key, 0])) as Record<K, number>;
+}
+
+class RefusedRequest extends Error {
+  constructor(verb: string, refusal: CatchupRefusal) {
+    super(`the catch-up service refused the ${verb} request: ${refusal.code}`);
+    this.name = "RefusedRequest";
+  }
+}
+
+class Session implements NativeSession {
+  readonly session: string;
+  readonly context: string;
+  readonly admissionProfile: NativeAdmissionProfile;
+  readonly ended: Promise<NativeSessionEnd>;
+  private readonly options: NativeSessionOptions;
+  private readonly clock: NativeClock;
+  private readonly periods: NativePeriods;
+  private readonly host: NativeHost;
+  private readonly ownMailbox: string;
+  private readonly endWith: (end: NativeSessionEnd) => void;
+  private connection: NatsConnection | undefined;
+  private client: CatchupClient | undefined;
+  private keeper: PositionKeeper | undefined;
+  private acceptance: FrameAcceptance | undefined;
+  private inbox: ContextInbox | undefined;
+  private subscriptions: Subscription[] = [];
+  private readonly timers = new Set<() => void>();
+  private readonly sleepers = new Set<() => void>();
+  private stopped = false;
+  /** The context's registration is admitted; nothing is handed to the host until it is. */
+  private registered = false;
+  private reregistering = false;
+  private attempt: Attempt | undefined;
+  /** Another attempt is owed once the outstanding one ends. */
+  private catchupAgain = false;
+  private catchupScheduled = false;
+  private tailScheduled = false;
+  /** The highest stream tail through which every copy of the mailbox was handled or excluded,
+   *  under the identity the position counts in. */
+  private accountedThrough: number | undefined;
+  private queue: Work[] = [];
+  private draining = false;
+  private hostWaiting = false;
+  private readonly controlDrops = zeroCounts(AGENT_STREAM_CONTROL_DROP_REASONS);
+  private readonly refusedCases = zeroCounts(AGENT_INPUT_REFUSAL_CASES);
+  private deadLettersNotFound = 0;
+  private roleGapReads = 0;
+  private presenceFailures = 0;
+  private positionWriteFailures = 0;
+
+  constructor(options: NativeSessionOptions) {
+    this.options = options;
+    this.session = options.session;
+    this.context = tokenAnswerContextId(options.tokenAnswer, options.session);
+    this.admissionProfile = {
+      profile: options.tokenAnswer.admission_profile,
+      version: options.tokenAnswer.admission_profile_version,
+    };
+    this.clock = options.clock;
+    this.periods = options.periods;
+    this.host = options.host;
+    this.ownMailbox = sessionMailboxSubject(this.session, this.context);
+    const { promise, resolve } = Promise.withResolvers<NativeSessionEnd>();
+    this.ended = promise;
+    this.endWith = resolve;
+  }
+
+  counters(): NativeSessionCounters {
+    return {
+      frames: this.acceptance?.counters() ?? zeroCounts(FRAME_DROP_REASONS),
+      inbox: this.inbox?.counters() ?? zeroCounts(INBOX_DROP_REASONS),
+      control: { ...this.controlDrops },
+      refused: { ...this.refusedCases },
+      deadLettersNotFound: this.deadLettersNotFound,
+      roleGapReads: this.roleGapReads,
+      presenceFailures: this.presenceFailures,
+      positionWriteFailures: this.positionWriteFailures,
+    };
+  }
+
+  holdRole(project: string, role: string, committedPosition: bigint): void {
+    if (this.stopped || this.acceptance === undefined) return;
+    this.act(this.acceptance.holdRole(project, role, committedPosition));
+  }
+
+  releaseRole(project: string, role: string): void {
+    if (this.stopped || this.acceptance === undefined) return;
+    this.act(this.acceptance.releaseRole(project, role));
+  }
+
+  async close(): Promise<void> {
+    await this.stop({ reason: "closed" });
+  }
+
+  /** Steps 1 to 3; the rest runs on from there. */
+  async start(): Promise<void> {
+    const { options, periods } = this;
+    // The presence is refused here, before any dial, when the codec would refuse it.
+    presenceEntry(this.session, options.presence);
+    const dialClock: NatsDialClock = {
+      now: () => this.clock.now(),
+      sleep: (ms) => this.sleep(ms),
+      arm: (ms, expire) => this.clock.setTimer(ms, expire),
+    };
+    const connection = await connectNats(
+      options.connect ?? natsConnect,
+      {
+        maxReconnectAttempts: -1,
+        ...options.connection,
+        reconnectTimeWait: periods.reconnectMs,
+        inboxPrefix: sessionReplyPrefix(this.session, this.context),
+      },
+      options.dialPlan ?? NATS_DIAL_PLAN,
+      { clock: dialClock }
+    );
+    this.connection = connection;
+    try {
+      // The inbox's subscription goes out before the position read on the same connection, so
+      // the server holds it when the read's answer comes.
+      const inbox = new ContextInbox({
+        connection,
+        session: this.session,
+        context: this.context,
+        clock: this.clock,
+        random: options.random,
+      });
+      this.inbox = inbox;
+      this.client = new CatchupClient({
+        inbox,
+        session: this.session,
+        context: this.context,
+        periods,
+        random: options.random,
+      });
+      this.keeper = new PositionKeeper({
+        store: natsPositionStore(inbox, this.session, this.context, periods),
+        mailboxSubject: this.ownMailbox,
+        clock: this.clock,
+        periods,
+        onWriteError: () => {
+          this.positionWriteFailures += 1;
+        },
+      });
+      const position = await this.keeper.load();
+      this.acceptance = new FrameAcceptance({
+        session: this.session,
+        context: this.context,
+        ...(position.mailbox_stream_id === undefined
+          ? {}
+          : {
+              position: {
+                mailboxStreamId: position.mailbox_stream_id,
+                seq: BigInt(position.mailbox_seq),
+              },
+            }),
+        bound: options.liveBuffer,
+      });
+      this.subscriptions.push(
+        connection.subscribe(sessionLiveSubject(this.session, this.context), {
+          callback: (error, message) => {
+            if (error === null) this.receiveLive(message);
+          },
+        }),
+        connection.subscribe(agentStreamControlSubject(this.session), {
+          callback: (error, message) => {
+            if (error === null) this.receiveControl(message);
+          },
+        })
+      );
+      await connection.flush();
+    } catch (error) {
+      await this.stop({ reason: "failed", error });
+      throw error;
+    }
+    void this.watchConnection(connection);
+    void this.registerAndRun();
+  }
+
+  // ---- the connection ----
+
+  private async watchConnection(connection: NatsConnection): Promise<void> {
+    void connection.closed().then((error) => {
+      if (!this.stopped) {
+        void this.stop({
+          reason: "failed",
+          error: error ?? new Error("the NATS connection closed"),
+        });
+      }
+    });
+    for await (const status of connection.status()) {
+      if (this.stopped) return;
+      if (status.type === "reconnect") {
+        // nats.js has subscribed again; the flush confirms it before a tail answer may decide a
+        // frame.
+        connection
+          .flush()
+          .then(() => {
+            if (!this.stopped && this.registered && this.acceptance !== undefined) {
+              this.act(this.acceptance.connected());
+            }
+          })
+          .catch(() => {});
+      }
+    }
+  }
+
+  private receiveLive(message: Msg): void {
+    if (this.stopped || this.acceptance === undefined) return;
+    const headers = headerEntries(message.headers);
+    this.act(
+      this.acceptance.receive({
+        subject: message.subject,
+        ...(headers.length === 0 ? {} : { headers }),
+        ...(message.reply === undefined || message.reply === "" ? {} : { reply: message.reply }),
+        payload: message.data,
+      })
+    );
+  }
+
+  private receiveControl(message: Msg): void {
+    if (this.stopped) return;
+    let value: unknown;
+    try {
+      value = JSON.parse(message.string());
+    } catch {
+      this.controlDrops.not_json += 1;
+      return;
+    }
+    const reply = message.reply;
+    if (reply === undefined || reply === "") {
+      if (isExactControl(value, "watch")) this.options.onAgentStreamControl({ type: "watch" });
+      else this.controlDrops.replyless_not_watch += 1;
+      return;
+    }
+    const connection = this.connection as NatsConnection;
+    const respond = (answer: string | Uint8Array) => connection.publish(reply, answer);
+    if (isExactControl(value, "replay")) {
+      this.options.onAgentStreamControl({ type: "replay", respond });
+      return;
+    }
+    const history = parseAgentStreamHistoryRequest(value);
+    if (history !== null) {
+      this.options.onAgentStreamControl({ type: "history", request: history, respond });
+      return;
+    }
+    const interrupt = parseAgentStreamInterrupt(value);
+    if (interrupt !== null) {
+      this.options.onAgentStreamControl({ type: "interrupt", request: interrupt, respond });
+      return;
+    }
+    this.controlDrops.request_not_decoded += 1;
+  }
+
+  // ---- registration ----
+
+  /** Step 4, then step 5 and the heartbeat and presence. */
+  private async registerAndRun(): Promise<void> {
+    try {
+      if (!(await this.register())) return;
+      this.registered = true;
+      this.act((this.acceptance as FrameAcceptance).connected());
+      this.writePresence();
+      this.every(this.periods.heartbeatMs, () => {
+        if (this.registered) this.sendTail();
+      });
+      this.every(this.periods.presenceMs, () => this.writePresence());
+      this.drain();
+    } catch (error) {
+      await this.stop({ reason: "failed", error });
+    }
+  }
+
+  /**
+   * Registers the context with the topics its host follows, sending the same request again after
+   * each retry refusal's interval and after a lost answer, so a retry is the same registration.
+   * False when the session stopped first.
+   */
+  private async register(): Promise<boolean> {
+    const client = this.client as CatchupClient;
+    const { scope, read_only, projects } = this.options.tokenAnswer;
+    const topics = [...(await this.host.follows())];
+    const requestId = client.newRequestId();
+    for (;;) {
+      if (this.stopped) return false;
+      const outcome = await client.send("register", requestId, {
+        scope,
+        read_only,
+        projects,
+        topics,
+      });
+      switch (outcome.type) {
+        case "answer": {
+          const reply = outcome.value;
+          if ("refusal" in reply) {
+            if (!isRetryRefusal(reply.refusal)) {
+              throw new RefusedRequest("register", reply.refusal);
+            }
+            await this.sleep(reply.refusal.retry_after_ms);
+            break;
+          }
+          const { result } = reply;
+          const keeper = this.keeper as PositionKeeper;
+          keeper.apply({ type: "identity", mailboxStreamId: result.mailbox_stream_id });
+          keeper.apply({
+            type: "registration",
+            mailboxStreamId: result.mailbox_stream_id,
+            registrationSeq: result.registration_seq,
+            accountedSeq: result.accounted_seq,
+            ...(result.accounted_at === undefined ? {} : { accountedAt: result.accounted_at }),
+          });
+          return true;
+        }
+        case "no_responders":
+          await this.sleep(this.periods.unavailableRetryMs);
+          break;
+        case "lost":
+          break;
+        case "closed":
+          return false;
+      }
+    }
+  }
+
+  /** A tail check answered `retired` or `unknown`: register again, and report one gap. */
+  private contextGone(refusal: CatchupRefusal): void {
+    if (this.reregistering || this.stopped) return;
+    this.reregistering = true;
+    this.registered = false;
+    const report: NativeGapReport =
+      refusal.code === "retired"
+        ? {
+            session: this.session,
+            mailbox: "context",
+            kind: "context_retired",
+            retirementSeq: BigInt(refusal.retirement_seq as number),
+            reload: "session_mail",
+          }
+        : {
+            session: this.session,
+            mailbox: "context",
+            kind: "context_unknown",
+            reload: "session_mail",
+          };
+    this.queue.push({ kind: "gap", report });
+    void this.register()
+      .then((done) => {
+        if (!done) return;
+        this.reregistering = false;
+        this.registered = true;
+        this.act((this.acceptance as FrameAcceptance).connected());
+        this.drain();
+      })
+      .catch((error: unknown) => this.stop({ reason: "failed", error }));
+  }
+
+  // ---- the frame-acceptance decisions ----
+
+  private act(decisions: readonly FrameDecision[]): void {
+    for (const decision of decisions) {
+      switch (decision.type) {
+        case "buffer":
+          break;
+        case "start_tail_read":
+          this.sendTail();
+          break;
+        case "drop":
+          if (
+            decision.reason === "repeat" &&
+            decision.subject !== undefined &&
+            parseSessionMailboxSubject(decision.subject)?.sid === this.session
+          ) {
+            this.keeper?.apply({ type: "duplicate" });
+          }
+          break;
+        case "deliver":
+          this.queue.push({ kind: "frame", accepted: decision.frame });
+          break;
+        case "stream_replaced":
+          this.streamReplaced(decision.current);
+          break;
+        case "read_gap":
+          if (parseSessionMailboxSubject(decision.mailbox)?.sid === this.session) {
+            this.requestCatchup();
+          } else {
+            this.roleGapReads += 1;
+          }
+          break;
+        case "catchup_chain_break":
+          if (this.attempt?.id === decision.requestId) {
+            this.attempt = undefined;
+            this.requestCatchup();
+          }
+          break;
+        case "buffer_overflow":
+          this.attempt = undefined;
+          this.requestCatchup();
+          break;
+      }
+    }
+    this.checkAttempt();
+    this.drain();
+  }
+
+  /** The mailbox stream was replaced: the position counts from 0 under the new identity, the
+   *  host is told, and the mailbox is read from its first copy. */
+  private streamReplaced(current: string): void {
+    this.keeper?.apply({ type: "identity", mailboxStreamId: current });
+    this.accountedThrough = undefined;
+    this.attempt = undefined;
+    this.queue.push({
+      kind: "gap",
+      report: {
+        session: this.session,
+        mailbox: "stream",
+        subject: this.ownMailbox,
+        mailboxStreamId: current,
+        kind: "stream_replaced",
+        reload: "session_mail",
+      },
+    });
+    this.requestCatchup();
+  }
+
+  // ---- tail checks ----
+
+  private sendTail(): void {
+    const client = this.client;
+    const acceptance = this.acceptance;
+    if (this.stopped || client === undefined || acceptance === undefined) return;
+    const requestId = client.newRequestId();
+    acceptance.tailSent(requestId);
+    void client.send("tail", requestId, {}).then((outcome) => this.tailOutcome(requestId, outcome));
+  }
+
+  private tailOutcome(requestId: RandomId128, outcome: CatchupOutcome<"tail">): void {
+    const acceptance = this.acceptance;
+    if (this.stopped || acceptance === undefined || outcome.type === "closed") return;
+    if (outcome.type === "answer" && "result" in outcome.value) {
+      const { result } = outcome.value;
+      this.act(acceptance.tailAnswered(requestId, result));
+      this.tailAnswered(result);
+      return;
+    }
+    this.act(acceptance.tailLost(requestId));
+    if (outcome.type === "answer" && "refusal" in outcome.value) {
+      const { refusal } = outcome.value;
+      if (refusal.code === "retired" || refusal.code === "unknown") {
+        this.contextGone(refusal);
+        return;
+      }
+      if (!isRetryRefusal(refusal)) {
+        void this.stop({ reason: "failed", error: new RefusedRequest("tail", refusal) });
+        return;
+      }
+      this.retryTail(refusal.retry_after_ms);
+      return;
+    }
+    this.retryTail(this.periods.unavailableRetryMs);
+  }
+
+  /** A tail check got no answer: another after `ms` while the context holds no identity; else the
+   *  next heartbeat's check serves. */
+  private retryTail(ms: number): void {
+    if (this.acceptance?.heldIdentity() !== undefined || this.tailScheduled) return;
+    this.tailScheduled = true;
+    this.after(ms, () => {
+      this.tailScheduled = false;
+      if (this.acceptance?.heldIdentity() === undefined) this.sendTail();
+    });
+  }
+
+  private tailAnswered(result: CatchupTailResult): void {
+    const keeper = this.keeper as PositionKeeper;
+    keeper.apply({ type: "identity", mailboxStreamId: result.mailbox_stream_id });
+    if (!this.registered || this.acceptance?.heldIdentity() !== result.mailbox_stream_id) return;
+    if (this.accountedThrough === undefined || result.tail_seq > this.accountedThrough) {
+      this.requestCatchup();
+    } else if (this.attempt === undefined && this.queue.length === 0) {
+      // Nothing was stored since the context accounted for the stream: the check itself
+      // accounts for the mailbox through its tail.
+      keeper.offerWatermark(result.mailbox_stream_id, result.tail_seq, result.tail_at);
+    }
+  }
+
+  // ---- catch-up reads ----
+
+  /** A read of the mailbox from the durable cursor, now or once the outstanding one ends, the
+   *  scheduled retry fires, the context is registered and holds the stream's identity. */
+  private requestCatchup(): void {
+    if (this.stopped) return;
+    if (
+      !this.registered ||
+      this.acceptance?.heldIdentity() === undefined ||
+      this.attempt !== undefined ||
+      this.catchupScheduled
+    ) {
+      this.catchupAgain = true;
+      return;
+    }
+    this.startAttempt();
+  }
+
+  private startAttempt(): void {
+    const client = this.client as CatchupClient;
+    const acceptance = this.acceptance as FrameAcceptance;
+    const cursor = (this.keeper as PositionKeeper).current().mailbox_seq;
+    const requestId = client.newRequestId();
+    acceptance.catchupSent(requestId, BigInt(cursor));
+    const attempt: Attempt = { id: requestId };
+    this.attempt = attempt;
+    this.catchupAgain = false;
+    void client
+      .send("catchup", requestId, { mailbox_seq: cursor })
+      .then((outcome) => this.catchupOutcome(attempt, outcome));
+  }
+
+  private catchupOutcome(attempt: Attempt, outcome: CatchupOutcome<"catchup">): void {
+    const acceptance = this.acceptance;
+    if (this.stopped || this.attempt !== attempt || acceptance === undefined) return;
+    switch (outcome.type) {
+      case "answer": {
+        const reply = outcome.value;
+        if ("refusal" in reply) {
+          const { refusal } = reply;
+          this.attempt = undefined;
+          if (refusal.code === "retired" || refusal.code === "unknown") {
+            this.contextGone(refusal);
+            return;
+          }
+          if (!isRetryRefusal(refusal)) {
+            void this.stop({ reason: "failed", error: new RefusedRequest("catchup", refusal) });
+            return;
+          }
+          this.scheduleCatchup(refusal.retry_after_ms);
+          return;
+        }
+        const { result } = reply;
+        if (result.mailbox_stream_id !== acceptance.heldIdentity()) {
+          // The read ran under another identity than the one held: the tail check settles which
+          // is current before the mailbox is read again.
+          this.attempt = undefined;
+          this.catchupAgain = true;
+          this.sendTail();
+          return;
+        }
+        attempt.answer = result;
+        this.act(acceptance.catchupAnswered(attempt.id, result));
+        return;
+      }
+      case "lost":
+        this.attempt = undefined;
+        this.requestCatchup();
+        return;
+      case "no_responders":
+        this.attempt = undefined;
+        this.scheduleCatchup(this.periods.unavailableRetryMs);
+        return;
+      case "closed":
+        return;
+    }
+  }
+
+  private scheduleCatchup(ms: number): void {
+    this.catchupScheduled = true;
+    this.after(ms, () => {
+      this.catchupScheduled = false;
+      this.catchupAgain = false;
+      this.requestCatchup();
+    });
+  }
+
+  /** The answered attempt ended once the machine drained its chain: what it read is accounted
+   *  for once the host has handled it, and the answer's gap is reported after its copies. */
+  private checkAttempt(): void {
+    const attempt = this.attempt;
+    if (attempt?.answer === undefined || this.acceptance?.pendingCatchup() === attempt.id) {
+      if (attempt === undefined && this.catchupAgain && !this.catchupScheduled) {
+        this.requestCatchup();
+      }
+      return;
+    }
+    this.attempt = undefined;
+    const { answer } = attempt;
+    if (answer.gap !== null) {
+      this.queue.push({
+        kind: "gap",
+        report: {
+          session: this.session,
+          mailbox: "session",
+          subject: this.ownMailbox,
+          mailboxStreamId: answer.mailbox_stream_id,
+          kind: answer.gap.kind,
+          firstSeq: answer.gap.first_seq,
+          reload: "session_mail",
+        },
+      });
+    }
+    if (answer.bound_ended) {
+      this.catchupAgain = true;
+    } else {
+      this.queue.push({
+        kind: "accounted",
+        mailboxStreamId: answer.mailbox_stream_id,
+        tailSeq: answer.tail_seq,
+        tailAt: answer.tail_at,
+      });
+    }
+    if (this.catchupAgain) this.requestCatchup();
+  }
+
+  // ---- handing items to the host ----
+
+  /** Hands queued items to the host, one at a time, while the context is registered and the host
+   *  is not waiting. */
+  private drain(): void {
+    if (this.draining || this.stopped) return;
+    this.draining = true;
+    void this.drainQueue().catch((error: unknown) => this.stop({ reason: "failed", error }));
+  }
+
+  /** It clears `draining` in the same turn it finds nothing to hand over, so an item queued after
+   *  that starts the next drain rather than waiting on this one. */
+  private async drainQueue(): Promise<void> {
+    try {
+      while (!this.stopped && this.registered && !this.hostWaiting) {
+        const work = this.queue[0];
+        if (work === undefined) return;
+        if ((await this.handle(work)) === "wait") {
+          this.hostWaiting = true;
+          this.after(this.periods.hostRetryMs, () => {
+            this.hostWaiting = false;
+            this.drain();
+          });
+          return;
+        }
+        if (this.queue[0] === work) this.queue.shift();
+      }
+    } finally {
+      this.draining = false;
+    }
+  }
+
+  private async handle(work: Work): Promise<Handled> {
+    const keeper = this.keeper as PositionKeeper;
+    switch (work.kind) {
+      case "accounted":
+        if (keeper.current().mailbox_stream_id === work.mailboxStreamId) {
+          this.accountedThrough = Math.max(this.accountedThrough ?? 0, work.tailSeq);
+          keeper.offerWatermark(work.mailboxStreamId, work.tailSeq, work.tailAt);
+        }
+        return "done";
+      case "gap":
+        return this.reportGap(work.report);
+      case "frame":
+        return this.handleFrame(work.accepted);
+    }
+  }
+
+  private async reportGap(report: NativeGapReport): Promise<Handled> {
+    const answer = await this.host.reportGap(report);
+    if (answer === "wait") return "wait";
+    if (report.mailbox !== "role") {
+      const keeper = this.keeper as PositionKeeper;
+      const mailboxStreamId =
+        report.mailbox === "context" ? keeper.current().mailbox_stream_id : report.mailboxStreamId;
+      if (mailboxStreamId !== undefined) await keeper.commit({ type: "gap", mailboxStreamId });
+    }
+    return "done";
+  }
+
+  private async handleFrame(accepted: AcceptedFrame): Promise<Handled> {
+    if (isAcceptedGap(accepted)) return this.reportGap(frameGapReport(accepted));
+    if (!isAcceptedCopy(accepted)) return "done";
+    // Here a catch-up frame's retention gap (`Envoy-Gap-Kind: retention`, `Envoy-Gap-First-Seq`)
+    // is to be reported to the host before its copy, once the contracts' frame decoder reads
+    // those headers; today it reads none, and a read's gap comes in its answer alone.
+    const verified = copyOrigin(accepted);
+    if ("refused" in verified) return this.refuse(accepted, verified.refused.case);
+    const { frame, payload, replay, session } = accepted;
+    const answer = await this.host.handle({
+      session,
+      publicationDigest: frame.item.copy.publication_digest,
+      origin: verified.origin,
+      envelope: payload,
+      mailbox: {
+        subject: frame.subject,
+        sequence: frame.sequence,
+        mailboxStreamId: frame.mailbox_stream_id,
+      },
+      replay,
+    });
+    if (answer === "wait") return "wait";
+    const event = this.copyEvent(accepted, answer === "applied" ? "handled" : "repeat");
+    if (event !== undefined) await (this.keeper as PositionKeeper).commit(event);
+    return "done";
+  }
+
+  /** The position event of a copy of one of the session's mailboxes, none for a replay or a
+   *  role copy. */
+  private copyEvent(
+    accepted: AcceptedCopy,
+    outcome: "handled" | "repeat" | "refused"
+  ): PositionEvent | undefined {
+    const { frame, replay } = accepted;
+    if (replay || frame.mailbox !== "session") return undefined;
+    const place = {
+      mailboxStreamId: frame.mailbox_stream_id,
+      seq: Number(frame.sequence),
+      own: frame.subject === this.ownMailbox,
+    };
+    if (outcome === "refused") return { type: "copy", outcome, place };
+    const { source_stream_id, source_seq } = frame.item.copy;
+    if (source_stream_id === undefined || source_seq === undefined) return undefined;
+    return {
+      type: "copy",
+      outcome,
+      place,
+      source: { streamId: source_stream_id, seq: Number(source_seq) },
+    };
+  }
+
+  /** An agent-input copy the origin rule refuses: no host call; dead-lettered through catch-up,
+   *  and its position moved as `refused` once the dead letter is durable. A replay of one is
+   *  refused again and moves nothing. */
+  private async refuse(
+    accepted: AcceptedCopy,
+    refusalCase: AgentInputRefusalCase
+  ): Promise<Handled> {
+    this.refusedCases[refusalCase] += 1;
+    if (accepted.replay) return "done";
+    const stored = await this.deadLetter(accepted.frame.sequence, refusalCase);
+    if (stored) {
+      const event = this.copyEvent(accepted, "refused");
+      if (event !== undefined) await (this.keeper as PositionKeeper).commit(event);
+    }
+    return "done";
+  }
+
+  /**
+   * Sends the dead letter of the copy at `seq` until the catch-up service stores it: the same
+   * request again after a retry refusal's interval or a lost answer. True once it is durable;
+   * false when the copy was gone (`copy_not_found`) or the session stopped.
+   */
+  private async deadLetter(seq: bigint, refusalCase: AgentInputRefusalCase): Promise<boolean> {
+    const client = this.client as CatchupClient;
+    const requestId = client.newRequestId();
+    const body = { mailbox_seq: Number(seq), reason: AGENT_INPUT_REFUSED, detail: refusalCase };
+    for (;;) {
+      if (this.stopped) return false;
+      const outcome = await client.send("deadletter", requestId, body);
+      switch (outcome.type) {
+        case "answer": {
+          const reply = outcome.value;
+          if (!("refusal" in reply)) return true;
+          if (reply.refusal.code === "copy_not_found") {
+            this.deadLettersNotFound += 1;
+            return false;
+          }
+          if (!isRetryRefusal(reply.refusal)) {
+            throw new RefusedRequest("deadletter", reply.refusal);
+          }
+          await this.sleep(reply.refusal.retry_after_ms);
+          break;
+        }
+        case "no_responders":
+          await this.sleep(this.periods.unavailableRetryMs);
+          break;
+        case "lost":
+          break;
+        case "closed":
+          return false;
+      }
+    }
+  }
+
+  // ---- presence ----
+
+  private writePresence(): void {
+    const inbox = this.inbox;
+    if (this.stopped || inbox === undefined) return;
+    putPresence(inbox, this.session, this.options.presence, this.periods).catch(() => {
+      this.presenceFailures += 1;
+    });
+  }
+
+  // ---- the injected clock ----
+
+  /** Runs `fire` once after `ms`, unless the session stops first. */
+  private after(ms: number, fire: () => void): void {
+    const cancel = this.clock.setTimer(ms, () => {
+      this.timers.delete(cancel);
+      if (!this.stopped) fire();
+    });
+    this.timers.add(cancel);
+  }
+
+  /** Runs `fire` every `ms` until the session stops. */
+  private every(ms: number, fire: () => void): void {
+    this.after(ms, () => {
+      fire();
+      this.every(ms, fire);
+    });
+  }
+
+  /** Resolves after `ms`, or when the session stops. */
+  private sleep(ms: number): Promise<void> {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const wake = () => {
+      this.sleepers.delete(wake);
+      resolve();
+    };
+    this.sleepers.add(wake);
+    const cancel = this.clock.setTimer(ms, () => {
+      this.timers.delete(cancel);
+      wake();
+    });
+    this.timers.add(cancel);
+    return promise;
+  }
+
+  // ---- the end ----
+
+  private async stop(end: NativeSessionEnd): Promise<void> {
+    if (this.stopped) {
+      await this.ended;
+      return;
+    }
+    this.stopped = true;
+    for (const cancel of this.timers) cancel();
+    this.timers.clear();
+    for (const wake of [...this.sleepers]) wake();
+    this.inbox?.close();
+    this.keeper?.close();
+    for (const subscription of this.subscriptions) subscription.unsubscribe();
+    this.subscriptions = [];
+    await this.connection?.close().catch(() => {});
+    this.endWith(end);
+  }
+}
+
+/**
+ * Starts session `options.session`'s context: dials, reads its position, subscribes and confirms
+ * its subjects, and resolves; registration, catch-up, handling, the heartbeat and the presence
+ * run on from there. It rejects when a step up to the confirmation fails.
+ */
+export async function startNativeSession(options: NativeSessionOptions): Promise<NativeSession> {
+  const session = new Session(options);
+  await session.start();
+  return session;
+}

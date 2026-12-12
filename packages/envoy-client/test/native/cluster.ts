@@ -22,6 +22,7 @@ import {
   ENVOY_ROLE_MAILBOX_PREFIX,
   ENVOY_SESSION_LIVE_PREFIX,
   ENVOY_SESSION_MAILBOX_PREFIX,
+  envoyLegacyPositionKey,
   envoyNativePositionKey,
   type NativeHeaders,
   ROLE_TOPIC_PREFIX,
@@ -61,8 +62,9 @@ import {
  * ENVOY_NOTIFICATIONS and the position and presence buckets, and the users of the stand-ins and
  * the test harness. The session account has JetStream disabled and holds one user for each
  * session context a test file declares, whose grant keeps it on its own subjects. Every request,
- * send and KV put of a session crosses into the store account through a same-name wildcard
- * service import, and its live frames through the stream import of `envoy.live.session.>`.
+ * send and KV put of a session, and the direct get of a position key its grant names, crosses
+ * into the store account through a same-name wildcard service import, and its live frames
+ * through the stream import of `envoy.live.session.>`.
  *
  * A test file makes one cluster, at the scope that uses it, starts it in a `beforeAll` bounded by
  * NATS_START_HOOK_MS and stops it in an `afterAll` bounded by NATS_STOP_HOOK_MS (both from
@@ -148,8 +150,10 @@ const CONTAINER_CLUSTER_PORT = 6222;
 const CONTAINER_MONITOR_PORT = 8222;
 
 /** A create's refusal that a cluster which has just elected its meta leader can still give, and
- *  that a later create does not. */
-const STARTING_REFUSAL = /temporarily unavailable|insufficient resources|no responders|timeout/i;
+ *  that a later create does not: "no suitable peers for placement" while a peer the leader has
+ *  not heard from yet counts as offline. */
+const STARTING_REFUSAL =
+  /temporarily unavailable|insufficient resources|no suitable peers|no responders|timeout/i;
 
 /** One session context the cluster has a user for. */
 export interface NativeSessionUser {
@@ -283,6 +287,31 @@ export function kvSubject(bucket: string, key: string): string {
   return `$KV.${bucket}.${key}`;
 }
 
+/**
+ * The direct get of one KV key's last entry: `$JS.API.DIRECT.GET.KV_<bucket>.$KV.<bucket>.<key>`,
+ * the key in the subject, so a grant can name the keys it reads one by one.
+ */
+export function kvDirectGetSubject(bucket: string, key: string): string {
+  return `$JS.API.DIRECT.GET.KV_${bucket}.${kvSubject(bucket, key)}`;
+}
+
+/** Every direct get of the position bucket: the store account's export and the session
+ *  account's same-name import. */
+const POSITION_READS = kvDirectGetSubject(ENVOY_POSITIONS_BUCKET, ">");
+
+/**
+ * The position reads a session context's grant names: its own context's key and its session's
+ * legacy key, and no other key of the bucket. A follower may answer a direct get, and a follower
+ * is never ahead of the stream's leader: an older position only hands the host copies its durable
+ * record answers `already-applied`, and a write that rests on it is refused at the leader.
+ */
+function positionReads(user: NativeSessionUser): string[] {
+  return [
+    kvDirectGetSubject(ENVOY_POSITIONS_BUCKET, envoyNativePositionKey(user.sid, user.ctx)),
+    kvDirectGetSubject(ENVOY_POSITIONS_BUCKET, envoyLegacyPositionKey(user.sid)),
+  ];
+}
+
 /** ENVOY_MAILBOXES as a reader sees it at one read: its identity, from the stream's metadata, and
  *  its last sequence, read together from the stream's leader. */
 export interface MailboxesState {
@@ -332,9 +361,10 @@ function mailboxesConfig(identity: string): Partial<StreamConfig> & { name: stri
   };
 }
 
-/** The grant of a session context's user: its own catch-up and role requests, its own KV keys and
- *  the sends; its own live subject, its session's agent-stream control subject and its context
- *  inbox; and the answers to the requests it receives (the agent stream's controls). */
+/** The grant of a session context's user: its own catch-up and role requests, its own KV keys
+ *  (its position's put, its position reads, its presence's puts) and the sends; its own live
+ *  subject, its session's agent-stream control subject and its context inbox; and the answers to
+ *  the requests it receives (the agent stream's controls). */
 function sessionPermissions(user: NativeSessionUser, sends: readonly string[]) {
   const { sid, ctx } = user;
   return {
@@ -343,6 +373,7 @@ function sessionPermissions(user: NativeSessionUser, sends: readonly string[]) {
         `${ENVOY_CATCHUP_PREFIX}*.session.${sid}.${ctx}`,
         `${ROLE_SERVICE_PREFIX}*.session.${sid}.${ctx}`,
         kvSubject(ENVOY_POSITIONS_BUCKET, envoyNativePositionKey(sid, ctx)),
+        ...positionReads(user),
         kvSubject(ENVOY_PRESENCE_BUCKET, `${sid}.*`),
         ...sends,
       ],
@@ -375,6 +406,7 @@ function accountsBlock(
     `${ROLE_SERVICE_PREFIX}>`,
     kvSubject(ENVOY_POSITIONS_BUCKET, ">"),
     kvSubject(ENVOY_PRESENCE_BUCKET, ">"),
+    POSITION_READS,
     ...sends,
   ];
   const liveStream = `${ENVOY_SESSION_LIVE_PREFIX}>`;

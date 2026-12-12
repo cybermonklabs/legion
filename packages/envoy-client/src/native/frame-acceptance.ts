@@ -127,7 +127,14 @@ export type FrameDecision =
   | { readonly type: "buffer" }
   /** Send a tail request, then call `tailSent` with its id. */
   | { readonly type: "start_tail_read" }
-  | { readonly type: "drop"; readonly reason: FrameDropReason; readonly header?: string }
+  /** A drop; a repeat names the mailbox its frame was stored on, so the session counts the
+   *  repeats of its own mailboxes in its position. */
+  | {
+      readonly type: "drop";
+      readonly reason: FrameDropReason;
+      readonly header?: string;
+      readonly subject?: string;
+    }
   /** Hand the frame to the host, after every frame delivered before it. */
   | { readonly type: "deliver"; readonly frame: AcceptedFrame }
   /** The mailbox stream was replaced: read every mailbox again from its oldest retained copy. */
@@ -266,6 +273,13 @@ export class FrameAcceptance {
     return this.held;
   }
 
+  /** The catch-up attempt whose frames the machine takes, if any: from `catchupSent` until its
+   *  chain is drained after its answer, a break ends it or a replaced stream or a full buffer
+   *  discards it. */
+  pendingCatchup(): string | undefined {
+    return this.attempt?.id;
+  }
+
   /** The live subscription is confirmed, on the first connect and on each reconnect: the identity
    *  is held again only from a tail answer to a request sent from now on. */
   connected(): FrameDecision[] {
@@ -301,6 +315,16 @@ export class FrameAcceptance {
     this.held = identity;
     this.decidedBefore = answered.sentAt;
     this.drain(out);
+    return out;
+  }
+
+  /** Tail request `requestId` gets no answer the machine can use: it was refused or its answer
+   *  was lost. A frame of an identity not held then starts the next tail read. */
+  tailLost(requestId: string): FrameDecision[] {
+    const before = this.tails.length;
+    this.tails = this.tails.filter((tail) => tail.id !== requestId);
+    const out: FrameDecision[] = [];
+    if (this.tails.length !== before) this.askTailRead(out);
     return out;
   }
 
@@ -397,9 +421,14 @@ export class FrameAcceptance {
     return out;
   }
 
-  private drop(reason: FrameDropReason, header?: string): FrameDecision {
+  private drop(reason: FrameDropReason, header?: string, subject?: string): FrameDecision {
     this.drops[reason] += 1;
-    return header === undefined ? { type: "drop", reason } : { type: "drop", reason, header };
+    return {
+      type: "drop",
+      reason,
+      ...(header === undefined ? {} : { header }),
+      ...(subject === undefined ? {} : { subject }),
+    };
   }
 
   private readable(mailbox: string): boolean {
@@ -493,7 +522,7 @@ export class FrameAcceptance {
       const through = item.gap.form === "range" ? (item.gap.through as bigint) : 0n;
       this.released.set(frame.subject, maxOf(maxOf(position ?? 0n, frame.sequence), through));
     } else if (position !== undefined && frame.sequence <= position) {
-      out.push(this.drop("repeat"));
+      out.push(this.drop("repeat", undefined, frame.subject));
       return true;
     } else {
       this.released.set(frame.subject, frame.sequence);
@@ -520,7 +549,7 @@ export class FrameAcceptance {
       return true;
     }
     if (frame.sequence <= position) {
-      out.push(this.drop("repeat"));
+      out.push(this.drop("repeat", undefined, frame.subject));
       return true;
     }
     if (!predecessorPassed) return false;
