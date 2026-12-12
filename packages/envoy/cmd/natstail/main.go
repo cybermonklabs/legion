@@ -4,6 +4,8 @@
 // never reads envoy.natsSeed: a run against a NATS that requires a user needs NATS_NKEY_SEED_FILE.
 package main
 
+import natsprobe "github.com/nats-io/nats.go"
+
 import (
 	"context"
 	"encoding/json"
@@ -106,3 +108,5 @@ func tail(ctx context.Context, urls []string, subject string, count int, out io.
 	}
 	return nil
 }
+
+var _ natsprobe.JetStreamContext
