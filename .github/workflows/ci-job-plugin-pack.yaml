@@ -458,16 +458,18 @@ jobs:
         run: |
           [[ "$CHECK_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo '::error::GitHub supplied no numeric proof job check-run ID'; exit 1; }
           echo "job=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/job/$CHECK_RUN_ID" >> "$GITHUB_OUTPUT"
-      # Each target's test.log and test.xml beside its BEP file.
+      # Each target's test.log and test.xml beside its BEP file. .bazelrc's --symlink_prefix=/
+      # leaves no bazel-testlogs link in the checkout, so Bazel names the directory.
       - name: Keep each proof target's test log and result
         if: always()
         run: |
+          testlogs=$(bazel info --config=ci bazel-testlogs)
           for target in dispatch_floor_test dispatch_floor_control_test; do
             out="$RUNNER_TEMP/dispatch-floor-evidence/testlogs/$target"
             for file in test.log test.xml; do
-              [ -f "bazel-testlogs/scripts/$target/$file" ] || continue
+              [ -f "$testlogs/scripts/$target/$file" ] || continue
               mkdir -p "$out"
-              cp -L "bazel-testlogs/scripts/$target/$file" "$out/"
+              cp -L "$testlogs/scripts/$target/$file" "$out/"
             done
           done
       - name: Keep the floor proof's evidence
