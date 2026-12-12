@@ -230,8 +230,10 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 // applied is a duplicate by its mark; an issue event older than an issue event of its issue the
 // daemon applied is skipped, as the repair skips it (repairItem.superseded); an event of this
 // project that does not decode is given up on its own record at the bound and passed over, as a
-// failing repaired event is. A read that fails, and an event whose apply fails, leave the record
-// open with that error; a run whose every event is gone, skipped or given up is no fact.
+// failing repaired event is, wherever it sits in the run: a last event that applies nothing is
+// given up first, and the event before it closes the run's record. A read that fails, and an event
+// whose apply fails, leave the record open with that error; a run whose every event is gone,
+// skipped or given up is no fact.
 func (g *GiveUps) replayUnreadableRun(ctx context.Context, given record.IntakeFailure, run unreadableRun, caller string) ReplayedGiveUp {
 	replayed := ReplayedGiveUp{ID: given.ID, Consumer: given.Consumer, StreamSeq: given.StreamSeq}
 	page, err := g.spec.ReadDispatchLog(ctx, run.after, int(run.through-run.after))
@@ -259,6 +261,18 @@ func (g *GiveUps) replayUnreadableRun(ctx context.Context, given record.IntakeFa
 			continue
 		}
 		apply = append(apply, item)
+	}
+	// The record's close comes with the apply of the run's last event that applies something
+	// (replayOne), so an event at the end of the run that applies nothing is given up first.
+	for len(apply) > 0 {
+		last := apply[len(apply)-1]
+		if _, fact, err := repairFactOf(g.spec, last); err == nil && fact {
+			break
+		}
+		if err := g.applyRepairEvent(ctx, given, last); err != nil {
+			return g.failed(ctx, replayed, err)
+		}
+		apply = apply[:len(apply)-1]
 	}
 	for i, item := range apply {
 		if i == len(apply)-1 {

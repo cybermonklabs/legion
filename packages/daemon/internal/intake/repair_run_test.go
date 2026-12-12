@@ -177,6 +177,44 @@ func TestAReplayOfARunGivesUpAnEventThatDoesNotDecode(t *testing.T) {
 	}
 }
 
+// An own-project event that does not decode is given up on its own record wherever it sits in the
+// run, the run's last event among them, and the run's record is closed in that same replay: with
+// events 5 and 6 unreadable and event 6 undecodable once the log answers, one replay applies event
+// 5, gives event 6 up and leaves no open record of the run behind.
+func TestAReplayOfARunGivesUpItsLastEventThatDoesNotDecode(t *testing.T) {
+	t.Parallel()
+	r := newLossRig(t)
+	r.spec.NakDelay, r.spec.NakDelayCap = 50*time.Millisecond, 200*time.Millisecond
+	r.spec.GiveUpDeliveries, r.spec.GiveUpAfter = 1, time.Nanosecond
+	losePastThree(t, r, seqWrites())
+	broken := &brokenLog{h: r.h, from: 5, to: 6}
+	r.spec.ReadDispatchLog = broken.read
+	defer runConsumers(t, r.open(t), seqWrites())()
+	testwait.WithinPolling(t, testwait.Bounded(t, 20*time.Second, 5*time.Second), 50*time.Millisecond, "the gap closed", func() bool {
+		return openGaps(t, r.pool, r.name) == 0
+	})
+	id := runGiveUpID(t, r, "dispatch-log:5-6")
+	// Event 6, the run's last, now reads, and is of this project, and does not decode.
+	r.h.put(6, "CAPTURE-3", json.RawMessage(`{"id":6,"issue_key":"CAPTURE-3","project":"CAPTURE","seq":6,"type":"issue.updated","created_at":"`+nowStamp()+`","payload":"not an object"}`))
+	broken.from, broken.to = 0, 0
+	answer, err := giveUpsOf(t, r.pool, r.spec, seqWrites()).Replay(t.Context(), record.IntakeSelector{ID: id}, "operator")
+	if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != ReplayApplied {
+		t.Fatalf("the replay of the run answered %+v (%v), want it applied: event 5 applies and event 6 is given up", answer, err)
+	}
+	var closed bool
+	if err := r.pool.QueryRow(t.Context(), `select closed_at is not null from intake_failures where id = $1`, id).Scan(&closed); err != nil || !closed {
+		t.Fatalf("the run's record is closed = %t, %v; want it closed by the same replay that gave its last event up", closed, err)
+	}
+	if got := writeHandlers(t, r.pool); !slices.Contains(got, "5") || slices.Contains(got, "6") {
+		t.Fatalf("applied %v, want event 5 among them and event 6 left out", got)
+	}
+	var reason string
+	if err := r.pool.QueryRow(t.Context(), `select coalesce(give_up_reason, '') from intake_failures
+		where consumer = $1 and origin = 'repair' and stream_seq = 6 and stored_at <> $2`, r.name, unreadAt).Scan(&reason); err != nil || reason != "bound" {
+		t.Fatalf("event 6's own record holds give-up %q, %v; want it given up at the bound", reason, err)
+	}
+}
+
 // A run's record closes once the run is read again: with events 5 and 6 unreadable, a daemon leaves
 // the run's record open at one try; event 6 then reads, so the run is event 5 alone, which gets its
 // own record and is given up, and the old record of the longer run is closed, leaving no open row
