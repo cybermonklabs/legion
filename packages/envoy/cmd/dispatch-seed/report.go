@@ -199,38 +199,50 @@ func expertPressIssueDistribution(table string) string {
 // distributionReadings prints a line also where no row feeds it, as a run at a small --scale can
 // leave a table: a reading that answers no row prints noRow.
 func (r *seedRun) reportDistributions(ctx context.Context) error {
-	for _, item := range distributionReadings(r.sizes.expertPress, r.tableRow) {
-		rows, err := r.database.Pool.Query(ctx, item.query)
+	for _, item := range r.distributionReadings() {
+		value, err := r.figure(ctx, item.query)
 		if err != nil {
 			return fmt.Errorf("%s: %w", item.label, err)
 		}
-		values, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return fmt.Errorf("%s: %w", item.label, err)
-		}
-		// A reading that groups its rows, as issues per project does by project, answers no row
-		// where none feeds it, and its line would stop at its label.
-		if len(values) == 0 {
-			values = []string{noRow}
-		}
-		fmt.Fprintf(r.out, "  %-32s %s\n", item.label, strings.Join(values, ", "))
+		fmt.Fprintf(r.out, "  %-32s %s\n", item.label, value)
 	}
 	fmt.Fprintf(r.out, "  %-32s %s\n", "versions written per band", bandReport(r.bands))
 	return nil
 }
 
-// reading is one figure of the report: its label and the query whose rows, as text, follow the
-// label on its line.
+// figure is the text a figure's line reads after its label: the rows query answers, as text,
+// joined by ", ", or noRow where it answers none. A small data set can hold none of what a query
+// reads: a reading that groups its rows, as issues per project does by project, then answers no
+// row, as does an expert-press subject at --scale 0.0001, where the one ask is closed. Without
+// noRow the line would stop at its label.
+func (r *seedRun) figure(ctx context.Context, query string) (string, error) {
+	rows, err := r.database.Pool.Query(ctx, query)
+	if err != nil {
+		return "", err
+	}
+	values, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return "", err
+	}
+	if len(values) == 0 {
+		return noRow, nil
+	}
+	return strings.Join(values, ", "), nil
+}
+
+// reading is one figure of the report: its label and the query whose rows give the text that
+// follows the label on its line, through seedRun.figure.
 type reading struct {
 	label string
 	query string
 }
 
 // distributionReadings are the figures reportDistributions prints, in the order it prints them:
-// those of every profile, then the expert-press ones where expertPress is set. tableRow is the
-// block id a table-row anchor names (seedRun.tableRow). Each aggregate a reading takes with no
-// group by, where a small data set can hold none of the rows it reads, goes through orNone.
-func distributionReadings(expertPress bool, tableRow string) []reading {
+// those of every profile, then the expert-press ones where sizes.expertPress is set. A reading
+// that takes an aggregate with no group by can meet none of the rows it reads in a small data
+// set: an aggregate that answers NULL over no row (max, min, avg, percentile_disc) goes through
+// orNone, and count, which answers 0 there, is not wrapped.
+func (r *seedRun) distributionReadings() []reading {
 	readings := []reading{
 		{"issues per project", `select project_key || '=' || count(*) from issues group by project_key order by count(*) desc, project_key`},
 		{"parent chain depth", `with recursive chain as (
@@ -265,7 +277,7 @@ func distributionReadings(expertPress bool, tableRow string) []reading {
 		{"anchored comments and asks", `select 'comments=' || (select count(*) from comments where anchor is not null) ||
 			' of ' || (select count(*) from comments) || ' asks=' || (select count(*) from asks where anchor is not null) ||
 			' of ' || (select count(*) from asks) || ' on a table row=' ||
-			(select count(*) from comments where anchor->>'block_id' = ` + store.QuoteLiteral(tableRow) + `)`},
+			(select count(*) from comments where anchor->>'block_id' = ` + store.QuoteLiteral(r.tableRow) + `)`},
 		{"open asks", `select count(*) || ' of ' || (select count(*) from asks) from asks where state = 'open'`},
 		{"root messages", `select count(*) || ' of ' || (select count(*) from messages) from messages where in_reply_to is null`},
 		{"events with a session actor", `select count(*) || ' of ' || (select count(*) from events) || ' over ' ||
@@ -319,7 +331,7 @@ func distributionReadings(expertPress bool, tableRow string) []reading {
 			from events e join issues i on i.key = e.issue_key
 			where e.type = 'issue.updated' and not (` + statusMoveEvent + `)`},
 	}
-	if expertPress {
+	if r.sizes.expertPress {
 		readings = append(readings,
 			reading{"expert-press asks per issue", expertPressIssueDistribution("asks")},
 			reading{"expert-press comments per issue", expertPressIssueDistribution("comments")},
@@ -340,8 +352,8 @@ func distributionReadings(expertPress bool, tableRow string) []reading {
 	return readings
 }
 
-// noRow is what a figure of the report reads where no row feeds it: a reading that answers no
-// row (reportDistributions), an aggregate over no row (orNone) and the band count of a run that
+// noRow is what a figure of the report reads where no row feeds it: a query that answers no row
+// (seedRun.figure), an aggregate over no row (orNone) and the band count of a run that
 // wrote no version (bandReport). A 0 there would read as a measured value, such as a document
 // with 0 versions or a median of 0 replies.
 const noRow = "none"
@@ -499,10 +511,7 @@ func (r *seedRun) reportSubjects(ctx context.Context) error {
 
 func (r *seedRun) reportExpertPressSubjects(ctx context.Context) error {
 	fmt.Fprintln(r.out, "\nexpert-press subjects (typical nonempty and busiest public reads)")
-	for _, subject := range []struct {
-		label string
-		query string
-	}{
+	for _, subject := range []reading{
 		{"issue comments", `
 			select i.key as id, count(*) as n
 			from comments c join issues i on i.key = c.issue_key
@@ -515,23 +524,14 @@ func (r *seedRun) reportExpertPressSubjects(ctx context.Context) error {
 			where a.state = 'open' and a.block_artifact_id is null and i.closed_at is null and p.visibility = 'public'
 			group by a.id`},
 	} {
-		rows, err := r.database.Pool.Query(ctx, `
+		value, err := r.figure(ctx, `
 			with subjects as (`+subject.query+`),
 			     ranked as (select id, n, row_number() over (order by n, id) pos, count(*) over () total from subjects)
 			select id || '=' || n from ranked where pos in ((total+1)/2, total) order by pos`)
 		if err != nil {
 			return fmt.Errorf("%s subjects: %w", subject.label, err)
 		}
-		values, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return fmt.Errorf("%s subjects: %w", subject.label, err)
-		}
-		// A small data set can hold no such subject, as at --scale 0.0001, where the one ask is
-		// closed: the line then reads noRow, as a figure of reportDistributions does.
-		if len(values) == 0 {
-			values = []string{noRow}
-		}
-		fmt.Fprintf(r.out, "  %-32s %s\n", subject.label, strings.Join(values, ", "))
+		fmt.Fprintf(r.out, "  %-32s %s\n", subject.label, value)
 	}
 	p := r.plan
 	fmt.Fprintf(r.out, "  visibility source                %s (reader %s)\n", p.documents[p.hub].RefKey, expertPressReader)

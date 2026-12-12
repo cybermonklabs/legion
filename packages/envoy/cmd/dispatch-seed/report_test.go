@@ -56,6 +56,9 @@ func TestRunSeedsATinyScaleUnderEachProfile(t *testing.T) {
 // readings that group, issues per project the first, have no line with a value.
 func TestReportDistributionsReadsEveryFigureOfAnEmptyDatabase(t *testing.T) {
 	t.Parallel()
+	// The readings only select, so every profile reads the one database; its cleanup is the
+	// parent's, which runs once the parallel subtests end.
+	database := storetest.Open(t)
 	for _, profile := range []struct {
 		name  string
 		sizes sizes
@@ -66,13 +69,13 @@ func TestReportDistributionsReadsEveryFigureOfAnEmptyDatabase(t *testing.T) {
 		t.Run(profile.name, func(t *testing.T) {
 			t.Parallel()
 			var out bytes.Buffer
-			r := seedRun{database: storetest.Open(t), sizes: profile.sizes, out: &out}
+			r := seedRun{database: database, sizes: profile.sizes, out: &out}
 			if err := r.reportDistributions(t.Context()); err != nil {
 				t.Fatalf("reportDistributions on an empty database: %v", err)
 			}
 			lines := strings.Split(out.String(), "\n")
 			var missing []string
-			for _, figure := range distributionReadings(profile.sizes.expertPress, r.tableRow) {
+			for _, figure := range r.distributionReadings() {
 				if !slices.ContainsFunc(lines, func(line string) bool {
 					value, found := strings.CutPrefix(line, "  "+figure.label+" ")
 					return found && strings.TrimSpace(value) != ""
