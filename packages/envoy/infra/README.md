@@ -6614,3 +6614,14 @@ A plugin release is cut by a commit that changes a file in a package directory t
 `go list -deps ./cmd/...` reaches, Envoy's own packages included, or another input of the build
 that the "Determine next version" step of `.github/workflows/release-envoy-infra.yaml` lists. A
 commit to this README or to `docs/` cuts none.
+
+## Standalone intake receiver permissions
+
+`core.IntakeReceiverPermissions()` is the static-user form of `natsgrant.IntakeReceiver()`.
+The broker's `intake-receiver` NATS service kind uses that same grant.
+It publishes delivery subjects, writes body chunks and metadata, purges body objects, and reads only its stores' and route durables' configuration.
+Its body-stream message-get and purge calls are stream-wide because NATS cannot scope those calls to one object's metadata.
+The receiver restricts their use to its own attempt objects.
+Its one subscription is `_INBOX_envoy._intake_receiver.>`.
+The grant has no stream creation/update, delivery read, notification or CI-store permission.
+This wrapper creates no deployment or topology; provision the stores separately from `internal/intake/stores.Declared` (or, for test and harness clusters, `go run ./internal/intake/stores/testdata/provision` from `packages/envoy`).

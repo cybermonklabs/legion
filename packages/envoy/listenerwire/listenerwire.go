@@ -12,14 +12,16 @@
 // (internal/testnats/cmd/refillrig), and the Legion daemon's publisher, controller probe and agent
 // registry writer, which are another module and so need this package public. LegionHandoff is not
 // an HTTP body: the listener publishes it on the bus for a prospective daemon hand-off reader;
-// no daemon opens that reader yet.
+// no daemon opens that reader yet. It also holds the requests, answers and records of the catch-up
+// service (catchup.go and catchup_generated.go), which sessions, the Legion daemon, the operator,
+// fan-out and the catch-up service read and write.
 //
-// It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
-// client links nothing of the server by reading its bodies, and clients_test.go holds each of those
-// clients to these types: one that encodes or decodes a body of its own, even one field of one,
-// fails it. The load-test harness's main package also calls Dispatch, NATS and Cloud SQL, so the
-// test reads its listener client instead, and holds the main package to naming no listener route
-// of its own.
+// It imports the standard library, httpoutage and listenerwire/native, each of which imports the
+// standard library alone (deps_test.go), so a client links nothing of the server by reading its
+// bodies, and clients_test.go holds each of the listener's clients to these types: one that
+// encodes or decodes a body of its own, even one field of one, fails it. The load-test harness's
+// main package also calls Dispatch, NATS and Cloud SQL, so the test reads its listener client
+// instead, and holds the main package to naming no listener route of its own.
 //
 // A request's fields are omitempty but where the listener reads an absent field differently from
 // an empty one: the listener only decodes a request, so each client sends the fields it sets. A
@@ -1048,9 +1050,10 @@ const (
 )
 
 // Health is the body of every GET /healthz answer. Every answer carries Google and OIDC, which
-// report and never decide its status. A starting answer carries Status beside them alone; an
-// answer about one failed dependency carries Status and Error beside them, and only the fields
-// that name that dependency further (Bucket and Key, or ConsumerNames and ConsumerNamesUnknown);
+// report and never decide its status. A starting answer carries Status and an optional Error
+// naming what it waits for beside them; an answer about one failed dependency carries Status and
+// Error beside them, and only the fields that name that dependency further (Bucket and Key, or
+// ConsumerNames and ConsumerNamesUnknown);
 // a not_ready answer carries Status, Error, Bucket, ConsumerNames, Reason and, where they apply,
 // Key and Cutover; every other answer
 // carries the fields below that apply to it. The fields are declared in the alphabetical order of
@@ -1071,8 +1074,8 @@ type Health struct {
 	// Cutover is the selection sentinel's cutover marker on a not_ready start answer whose cutover
 	// is not done, including an empty string when the sentinel carries no cutover marker yet.
 	Cutover *string `json:"cutover,omitempty"`
-	// Error names what made the answer degraded, unhealthy or not_ready, each report a degraded
-	// answer carries after the one before it.
+	// Error optionally names what a starting answer waits for, or what made an answer degraded,
+	// unhealthy or not_ready, each report a degraded answer carries after the one before it.
 	Error string `json:"error,omitempty"`
 	// Google is whether the listener has read the discovery document of Google's issuer, which its
 	// Google identity tokens are checked against: false until it has, when it answers each of them

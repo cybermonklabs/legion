@@ -1,0 +1,425 @@
+import { PROJECT_KEY_PATTERN } from "../src/dispatch-tools-constants";
+import {
+  CATCHUP_BUDGET_RECORD_MAX_BYTES,
+  CATCHUP_CONTEXT_RECORD_KINDS,
+  CATCHUP_DAEMON_READ_KIND,
+  CATCHUP_DEAD_LETTER_DEDUPE_PREFIX,
+  CATCHUP_DEAD_LETTER_NOTICE_SOURCE,
+  CATCHUP_LIMITS,
+  CATCHUP_OPERATOR_KIND,
+  CATCHUP_PASS_OUTCOMES,
+  CATCHUP_QUEUED_REQUEST_MAX_BYTES,
+  CATCHUP_RECORD_PROTOCOL,
+  CATCHUP_REFUSAL_CODES,
+  CATCHUP_REPLAY_HEADER,
+  CATCHUP_REPLAY_VERB,
+  CATCHUP_REQUEST_MAX_BYTES,
+  CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS,
+  CATCHUP_RESPONSE_THRESHOLD_SETTING,
+  CATCHUP_RETRY_REFUSALS,
+  CATCHUP_SESSION_EXPORTS,
+  CATCHUP_SETTLE_OUTCOMES,
+  CATCHUP_STORED_READ_KINDS,
+  CATCHUP_TOPIC_REFUSALS,
+  CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
+  CATCHUP_VERBS,
+} from "../src/envoy-catchup";
+import { CATCHUP_CLOSED_LISTS } from "../src/envoy-catchup-codec";
+import {
+  CATCHUP_SHAPES,
+  CATCHUP_VERB_TYPES,
+  CATCHUP_WIRE_TYPES,
+  type CatchupClosedListName,
+  type CatchupField,
+  type CatchupFieldType,
+  type CatchupShape,
+} from "../src/envoy-catchup-shapes";
+
+// gen-go's output packages/envoy/listenerwire/catchup_generated.go: the catch-up wire's closed
+// lists, bounds, export list, the struct type of every body and record and the field tables
+// listenerwire/catchup.go decodes and encodes them by, all from src/envoy-catchup.ts and
+// src/envoy-catchup-shapes.ts.
+
+/** The Go type and constant prefix of each closed list. */
+const LISTS: Record<
+  CatchupClosedListName,
+  { type: string; prefix: string; all: string; words: readonly string[]; doc: string }
+> = {
+  verb: {
+    type: "CatchupVerb",
+    prefix: "CatchupVerb",
+    all: "AllCatchupVerbs",
+    words: CATCHUP_VERBS,
+    doc: "CatchupVerb is a verb of envoy.catchup.v1.<verb>.session.<sid>.<ctx>, each a session operation. Generated from CATCHUP_VERBS.",
+  },
+  refusal_code: {
+    type: "CatchupRefusalCode",
+    prefix: "CatchupRefusal",
+    all: "AllCatchupRefusalCodes",
+    words: CATCHUP_REFUSAL_CODES,
+    doc: "CatchupRefusalCode is why the service refuses a request, each cause once; CATCHUP_REFUSAL_CODES's comment gives each one's cause. Generated from CATCHUP_REFUSAL_CODES.",
+  },
+  context_record_kind: {
+    type: "CatchupContextRecordKind",
+    prefix: "CatchupContext",
+    all: "AllCatchupContextRecordKinds",
+    words: CATCHUP_CONTEXT_RECORD_KINDS,
+    doc: "CatchupContextRecordKind is the operation that stored a context record: the catch-up service's registration, follow, unfollow and retirement, and fan-out's owner retirement. Generated from CATCHUP_CONTEXT_RECORD_KINDS.",
+  },
+  stored_read_kind: {
+    type: "CatchupStoredReadKind",
+    prefix: "CatchupStoredRead",
+    all: "AllCatchupStoredReadKinds",
+    words: CATCHUP_STORED_READ_KINDS,
+    doc: "CatchupStoredReadKind is a caller kind of envoy.catchup.v1.read.<kind>.<caller>; a Legion daemon's trusted read is the exception, CatchupDaemonReadKind. Generated from CATCHUP_STORED_READ_KINDS.",
+  },
+  settle_outcome: {
+    type: "CatchupSettleOutcome",
+    prefix: "CatchupSettle",
+    all: "AllCatchupSettleOutcomes",
+    words: CATCHUP_SETTLE_OUTCOMES,
+    doc: "CatchupSettleOutcome is what a settle reports of its publish: stored and uncertain keep the charge, refused, not_captured and duplicate give it back. Generated from CATCHUP_SETTLE_OUTCOMES.",
+  },
+  pass_outcome: {
+    type: "CatchupPassOutcome",
+    prefix: "CatchupPass",
+    all: "AllCatchupPassOutcomes",
+    words: CATCHUP_PASS_OUTCOMES,
+    doc: "CatchupPassOutcome is how a project's read of one authority pass ended. Generated from CATCHUP_PASS_OUTCOMES.",
+  },
+};
+
+/** The Go name of each catch-up bound; a bound added in TypeScript fails here until it has one. */
+const LIMIT_NAMES = {
+  topics: "CatchupTopicsMax",
+  scope_bytes: "CatchupScopeMaxBytes",
+  projects: "CatchupProjectsMax",
+  reason_bytes: "CatchupReasonMaxBytes",
+  detail_bytes: "CatchupDetailMaxBytes",
+  source_bytes: "CatchupSourceMaxBytes",
+} as const satisfies Record<keyof typeof CATCHUP_LIMITS, string>;
+
+/** The Go identifier of each field kind of catchup.go. */
+const KINDS: Record<CatchupFieldType["of"], string> = {
+  random_id: "catchupRandomID",
+  digest: "catchupDigest",
+  session: "catchupSession",
+  context: "catchupContext",
+  stream_id: "catchupStreamID",
+  count: "catchupCount",
+  bool: "catchupBool",
+  time: "catchupTime",
+  text: "catchupText",
+  word: "catchupWord",
+  token: "catchupToken",
+  project: "catchupProject",
+  subject: "catchupSubject",
+  topic: "catchupTopic",
+  enum: "catchupEnum",
+  object: "catchupObject",
+  list: "catchupList",
+  gap: "catchupGap",
+  transfer: "catchupTransfer",
+  page: "catchupPage",
+};
+
+const SHAPE_KINDS: Record<CatchupShape["kind"], string> = {
+  body: "catchupBody",
+  record: "catchupRecord",
+  record_part: "catchupRecordPart",
+};
+
+/** A word's Go name: each part between underscores capitalized, and deadletter as two words. */
+function goWord(word: string): string {
+  if (word === "deadletter") return "DeadLetter";
+  return word
+    .split("_")
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join("");
+}
+
+/** text as Go comment lines of at most 100 columns, each opened by indent and `// `. */
+function comment(text: string, indent = ""): string {
+  const width = 100 - indent.length - 3;
+  const lines: string[] = [];
+  let line = "";
+  for (const word of text.split(" ")) {
+    if (line !== "" && line.length + 1 + word.length > width) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = line === "" ? word : `${line} ${word}`;
+    }
+  }
+  if (line !== "") lines.push(line);
+  return lines.map((l) => `${indent}// ${l}`).join("\n");
+}
+
+const COMPATIBILITY: Record<CatchupShape["kind"], string> = {
+  body: "Compatibility: a field added later is optional, and a decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a client already deployed reads a later service's body.",
+  record:
+    "Compatibility: it carries protocol CatchupRecordProtocol, and a decoder refuses another protocol and a field it does not know, as native's presence, position and transfer decoders do; a record that gains a field, which is optional, takes a new protocol version.",
+  record_part:
+    "Compatibility: that of the record that holds it, which refuses a field it does not know.",
+};
+
+const shapes = CATCHUP_SHAPES as Record<string, CatchupShape>;
+
+function goType(type: CatchupFieldType, optional: boolean): string {
+  switch (type.of) {
+    case "count":
+      return optional ? "*uint64" : "uint64";
+    case "bool":
+      return optional ? "*bool" : "bool";
+    case "time":
+      return "time.Time";
+    case "enum":
+      return LISTS[type.list].type;
+    case "object":
+      return optional ? `*${type.shape}` : type.shape;
+    case "list":
+      return `[]${goType(type.item, false)}`;
+    case "gap":
+      return "*native.CatchupGap";
+    case "transfer":
+      return "*native.TransferRegistration";
+    case "page":
+      return optional ? "*native.StoredReadPage" : "native.StoredReadPage";
+    default:
+      return "string";
+  }
+}
+
+function jsonTag(field: CatchupField): string {
+  if (!field.optional) return field.name;
+  return `${field.name},${field.type.of === "time" ? "omitzero" : "omitempty"}`;
+}
+
+function renderStruct(name: string, shape: CatchupShape): string {
+  const fields = shape.fields
+    .map(
+      (field) =>
+        `${comment(field.doc, "\t")}\n\t${field.go} ${goType(field.type, field.optional === true)} \`json:"${jsonTag(field)}"\``
+    )
+    .join("\n");
+  return `${comment(`${name} is ${lowerFirst(shape.doc)} ${COMPATIBILITY[shape.kind]}`)}
+type ${name} struct {
+${fields}
+}`;
+}
+
+function lowerFirst(text: string): string {
+  return text.charAt(0).toLowerCase() + text.slice(1);
+}
+
+function renderFieldType(type: CatchupFieldType): string {
+  const parts = [`kind: ${KINDS[type.of]}`];
+  switch (type.of) {
+    case "count":
+      parts.push(`min: ${type.min}`, `max: ${type.max}`);
+      break;
+    case "text":
+    case "word":
+      parts.push(`maxBytes: ${type.maxBytes}`);
+      break;
+    case "enum":
+      parts.push(`list: ${JSON.stringify(type.list)}`);
+      break;
+    case "object":
+      parts.push(`shape: ${JSON.stringify(type.shape)}`);
+      break;
+    case "list":
+      parts.push(
+        `item: &catchupField{${renderFieldType(type.item)}}`,
+        `minItems: ${type.minItems}`,
+        `maxItems: ${type.maxItems}`
+      );
+      if (type.unique) parts.push("unique: true");
+      if (type.sorted) parts.push("sorted: true");
+      if (type.by !== undefined) parts.push(`by: ${JSON.stringify(type.by)}`);
+      break;
+  }
+  return parts.join(", ");
+}
+
+function renderShapeTable(name: string, shape: CatchupShape): string {
+  const head = [`kind: ${SHAPE_KINDS[shape.kind]}`];
+  if (shape.answer) head.push("answer: true");
+  if (shape.maxBytes !== undefined) head.push(`maxBytes: ${shape.maxBytes}`);
+  const fields = shape.fields
+    .map((field) => {
+      const optional = field.optional ? ", optional: true" : "";
+      return `\t\t{json: ${JSON.stringify(field.name)}, goName: ${JSON.stringify(field.go)}, ${renderFieldType(field.type)}${optional}},`;
+    })
+    .join("\n");
+  return `\t${JSON.stringify(name)}: {${head.join(", ")}, fields: []catchupField{\n${fields}\n\t}},`;
+}
+
+function renderList(name: CatchupClosedListName): string {
+  const list = LISTS[name];
+  const constants = list.words
+    .map((word) => `\t${list.prefix}${goWord(word)} ${list.type} = ${JSON.stringify(word)}`)
+    .join("\n");
+  return `${comment(list.doc)}
+type ${list.type} string
+
+const (
+${constants}
+)
+
+// ${list.all} is every ${list.type}, in its list's order.
+var ${list.all} = []${list.type}{${list.words.map((word) => `${list.prefix}${goWord(word)}`).join(", ")}}`;
+}
+
+function goStrings(words: readonly string[]): string {
+  return `[]string{${words.map((word) => JSON.stringify(word)).join(", ")}}`;
+}
+
+export function renderEnvoyCatchupGo(): string {
+  for (const [name, shape] of Object.entries(shapes)) {
+    for (const field of shape.fields) {
+      const type = field.type.of === "list" ? field.type.item : field.type;
+      if (type.of === "object" && shapes[type.shape] === undefined) {
+        throw new Error(`${name}.${field.name} names no shape ${type.shape}`);
+      }
+    }
+  }
+  const verbTypes = Object.entries(CATCHUP_VERB_TYPES)
+    .map(
+      ([verb, [request, answer]]) =>
+        `\t${LISTS.verb.prefix}${goWord(verb)}: {${JSON.stringify(request)}, ${JSON.stringify(answer)}},`
+    )
+    .join("\n");
+  const exports = CATCHUP_SESSION_EXPORTS.map(
+    (entry) =>
+      `\t{Subject: ${JSON.stringify(entry.subject)}, ResponseThresholdSetting: ${JSON.stringify(entry.response_threshold_setting)}},`
+  ).join("\n");
+  const closedLists = (Object.keys(LISTS) as CatchupClosedListName[])
+    .map((name) => `\t${JSON.stringify(name)}: ${goStrings(CATCHUP_CLOSED_LISTS[name])},`)
+    .join("\n");
+  return `// Code generated by packages/contracts/scripts/gen-go.ts (gen-go-envoy-catchup.ts) from
+// src/envoy-catchup.ts and src/envoy-catchup-shapes.ts. DO NOT EDIT.
+
+package listenerwire
+
+import (
+	"regexp"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+${(Object.keys(LISTS) as CatchupClosedListName[]).map(renderList).join("\n\n")}
+
+// The caller kind of a Legion daemon's trusted read, and the verb and caller kind of the
+// operator's replay, which the session export covers neither of. Generated from
+// CATCHUP_DAEMON_READ_KIND, CATCHUP_REPLAY_VERB and CATCHUP_OPERATOR_KIND.
+const (
+	CatchupDaemonReadKind = ${JSON.stringify(CATCHUP_DAEMON_READ_KIND)}
+	CatchupReplayVerb     = ${JSON.stringify(CATCHUP_REPLAY_VERB)}
+	CatchupOperatorKind   = ${JSON.stringify(CATCHUP_OPERATOR_KIND)}
+)
+
+// CatchupRecordProtocol is the protocol version every catch-up record carries, and
+// CatchupUnavailableRetryAfterMs the retry_after_ms the endpoint answers unavailable with.
+// Generated from CATCHUP_RECORD_PROTOCOL and CATCHUP_UNAVAILABLE_RETRY_AFTER_MS.
+const (
+	CatchupRecordProtocol          = ${CATCHUP_RECORD_PROTOCOL}
+	CatchupUnavailableRetryAfterMs = ${CATCHUP_UNAVAILABLE_RETRY_AFTER_MS}
+)
+
+// The bound of each catch-up field. Generated from CATCHUP_LIMITS, whose comments say what each
+// bounds.
+const (
+${Object.entries(LIMIT_NAMES)
+  .map(([key, name]) => `\t${name} = ${CATCHUP_LIMITS[key as keyof typeof CATCHUP_LIMITS]}`)
+  .join("\n")}
+)
+
+// The encoded maxima: the largest budget record, the largest request of any verb and the largest
+// queued request. Generated from CATCHUP_BUDGET_RECORD_MAX_BYTES, CATCHUP_REQUEST_MAX_BYTES and
+// CATCHUP_QUEUED_REQUEST_MAX_BYTES, whose comments give each derivation; catchup_live_test.go
+// measures each. The context record states none.
+const (
+	CatchupBudgetRecordMaxBytes   = ${CATCHUP_BUDGET_RECORD_MAX_BYTES}
+	CatchupRequestMaxBytes        = ${CATCHUP_REQUEST_MAX_BYTES}
+	CatchupQueuedRequestMaxBytes  = ${CATCHUP_QUEUED_REQUEST_MAX_BYTES}
+)
+
+// CatchupResponseThresholdSetting is the setting whose value is the session export's response
+// threshold R, and CatchupResponseThresholdDefaultMs its default. Generated from
+// CATCHUP_RESPONSE_THRESHOLD_SETTING and CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS.
+const (
+	CatchupResponseThresholdSetting   = ${JSON.stringify(CATCHUP_RESPONSE_THRESHOLD_SETTING)}
+	CatchupResponseThresholdDefaultMs = ${CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS}
+)
+
+// CatchupReplayHeader is the header each replay frame carries beside the frame headers, whose
+// value is the operator identity the replay subject names. Generated from CATCHUP_REPLAY_HEADER.
+const CatchupReplayHeader = ${JSON.stringify(CATCHUP_REPLAY_HEADER)}
+
+// CatchupDeadLetterNoticeSource is the envelope source of a dead letter's notice to its sender,
+// and CatchupDeadLetterDedupePrefix the prefix of its dedupe key (CatchupDeadLetterDedupeKey).
+// Generated from CATCHUP_DEAD_LETTER_NOTICE_SOURCE and CATCHUP_DEAD_LETTER_DEDUPE_PREFIX.
+const (
+	CatchupDeadLetterNoticeSource = ${JSON.stringify(CATCHUP_DEAD_LETTER_NOTICE_SOURCE)}
+	CatchupDeadLetterDedupePrefix = ${JSON.stringify(CATCHUP_DEAD_LETTER_DEDUPE_PREFIX)}
+)
+
+// CatchupExport is one service export of the store account: its subject and the setting that
+// gives its response threshold.
+type CatchupExport struct {
+	Subject                  string \`json:"subject"\`
+	ResponseThresholdSetting string \`json:"response_threshold_setting"\`
+}
+
+// CatchupSessionExports is every service export the session account imports from the store
+// account, each as a same-name wildcard import: the session verbs alone, never the daemon's read or
+// the operator's replay. Generated from CATCHUP_SESSION_EXPORTS.
+var CatchupSessionExports = []CatchupExport{
+${exports}
+}
+
+// CatchupVerbTypes is the request and answer type of each session verb, by name. Generated from
+// CATCHUP_VERB_TYPES.
+var CatchupVerbTypes = map[CatchupVerb][2]string{
+${verbTypes}
+}
+
+${Object.entries(shapes)
+  .map(([name, shape]) => renderStruct(name, shape))
+  .join("\n\n")}
+
+// AllCatchupWireTypes is every catch-up wire type, each sent or stored on its own and each with its
+// committed vector testdata/catchup/<type>.json. Generated from CATCHUP_WIRE_TYPES.
+var AllCatchupWireTypes = ${goStrings(CATCHUP_WIRE_TYPES)}
+
+// CatchupWireType is every catch-up wire type, which DecodeCatchup and EncodeCatchup take.
+type CatchupWireType interface {
+\t${CATCHUP_WIRE_TYPES.join(" | ")}
+}
+
+// catchupClosedLists is the words of each closed list a field names.
+var catchupClosedLists = map[string][]string{
+${closedLists}
+}
+
+// catchupRetryRefusals carry retry_after_ms and catchupTopicRefusals may name their topic.
+// Generated from CATCHUP_RETRY_REFUSALS and CATCHUP_TOPIC_REFUSALS.
+var (
+	catchupRetryRefusals = ${goStrings(CATCHUP_RETRY_REFUSALS)}
+	catchupTopicRefusals = ${goStrings(CATCHUP_TOPIC_REFUSALS)}
+)
+
+// catchupProjectKeyPattern is PROJECT_KEY_PATTERN of src/dispatch-tools-constants.ts.
+var catchupProjectKeyPattern = regexp.MustCompile(\`${PROJECT_KEY_PATTERN.source}\`)
+
+// catchupShapes is the field table of each shape, by its type's name. Generated from
+// CATCHUP_SHAPES.
+var catchupShapes = map[string]catchupShape{
+${Object.entries(shapes)
+  .map(([name, shape]) => renderShapeTable(name, shape))
+  .join("\n")}
+}
+`;
+}

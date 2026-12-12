@@ -1,0 +1,52 @@
+{
+  "description": "One sender's budget: its balance, when it was refilled to, and the reservations it holds, each publication once; at most CatchupBudgetRecordMaxBytes encoded.",
+  "type": "CatchupBudgetRecord",
+  "valid": [
+    {
+      "name": "two reservations",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"balance\":58,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":1,\"reserved_at\":\"2026-12-12T09:30:00.5Z\"},{\"publication_id\":\"fedcba9876543210fedcba9876543210\",\"charge\":1,\"reserved_at\":\"2026-12-11T22:37:00.123456789Z\"}]}"
+    },
+    {
+      "name": "an empty budget holding nothing",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"balance\":0,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[]}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "no protocol",
+      "value": "{\"session_id\":\"ses_a\",\"balance\":58,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":1,\"reserved_at\":\"2026-12-12T09:30:00.5Z\"},{\"publication_id\":\"fedcba9876543210fedcba9876543210\",\"charge\":1,\"reserved_at\":\"2026-12-11T22:37:00.123456789Z\"}]}"
+    },
+    {
+      "name": "protocol 2",
+      "value": "{\"protocol\":2,\"session_id\":\"ses_a\",\"balance\":58,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":1,\"reserved_at\":\"2026-12-12T09:30:00.5Z\"},{\"publication_id\":\"fedcba9876543210fedcba9876543210\",\"charge\":1,\"reserved_at\":\"2026-12-11T22:37:00.123456789Z\"}]}"
+    },
+    {
+      "name": "protocol \"1\"",
+      "value": "{\"protocol\":\"1\",\"session_id\":\"ses_a\",\"balance\":58,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":1,\"reserved_at\":\"2026-12-12T09:30:00.5Z\"},{\"publication_id\":\"fedcba9876543210fedcba9876543210\",\"charge\":1,\"reserved_at\":\"2026-12-11T22:37:00.123456789Z\"}]}"
+    },
+    {
+      "name": "a field the decoder does not know",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"balance\":58,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":1,\"reserved_at\":\"2026-12-12T09:30:00.5Z\"},{\"publication_id\":\"fedcba9876543210fedcba9876543210\",\"charge\":1,\"reserved_at\":\"2026-12-11T22:37:00.123456789Z\"}],\"later\":1}"
+    },
+    {
+      "name": "a publication reserved twice",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"balance\":58,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":1,\"reserved_at\":\"2026-12-12T09:30:00.5Z\"},{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":1,\"reserved_at\":\"2026-12-12T09:30:00.5Z\"}]}"
+    },
+    {
+      "name": "a charge of 0",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"balance\":58,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":0,\"reserved_at\":\"2026-12-12T09:30:00.5Z\"}]}"
+    },
+    {
+      "name": "a reservation with a field it does not know",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"balance\":58,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":1,\"reserved_at\":\"2026-12-12T09:30:00.5Z\",\"later\":1}]}"
+    },
+    {
+      "name": "a balance of -1",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"balance\":-1,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":1,\"reserved_at\":\"2026-12-12T09:30:00.5Z\"},{\"publication_id\":\"fedcba9876543210fedcba9876543210\",\"charge\":1,\"reserved_at\":\"2026-12-11T22:37:00.123456789Z\"}]}"
+    }
+  ]
+}

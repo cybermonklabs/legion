@@ -1,0 +1,57 @@
+{
+  "description": "A retirement's request: the request id alone; the request subject names the context, and no field names another.",
+  "type": "CatchupRetireRequest",
+  "valid": [
+    {
+      "name": "the request id",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "a field naming another context, which the decoder does not read",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"context_id\":\"8aaa01a313970e40a779c7a870c1e2902703e31601ec705f748aec73211a63dd\"}",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{}"
+    },
+    {
+      "name": "a request id of 31 characters",
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\"}"
+    },
+    {
+      "name": "a request id that is a number",
+      "value": "{\"request_id\":1}"
+    },
+    {
+      "name": "a request id of null",
+      "value": "{\"request_id\":null}"
+    },
+    {
+      "name": "a request id with an escaped lone surrogate",
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\"}"
+    }
+  ]
+}
