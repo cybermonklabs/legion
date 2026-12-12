@@ -271,8 +271,8 @@ func (w *workflowRuntime) podResume(c supervise.Claim, state supervise.ClaimStat
 	}
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
-		// hold mark of its own (store.ForConcurrentWorker).
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
+		// hold mark of its own (pg.ForConcurrentWorker).
+		ctx, cancel := context.WithTimeout(pg.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
 		defer cancel()
 		w.stampPodResume(ctx, c.Issue, c.Role, c.Token, mark, what)
 		if state == supervise.StateReady {

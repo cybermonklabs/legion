@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -102,7 +102,7 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 			defer releasing.Done()
 			// Each relaunch runs on a goroutine of its own beside the others, so each takes a
 			// hold mark of its own rather than ctx's.
-			l.release = s.releaseUnfinishedClaim(store.ForConcurrentWorker(ctx), l.token, l.m)
+			l.release = s.releaseUnfinishedClaim(pg.ForConcurrentWorker(ctx), l.token, l.m)
 		}()
 	}
 	releasing.Wait()
@@ -143,7 +143,7 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 			} else {
 				s.log.Warn("supervise: launching again a launch the previous daemon did not finish", "claim", l.token)
 			}
-			if err := l.m.Handle(store.ForConcurrentWorker(ctx), ev); err != nil {
+			if err := l.m.Handle(pg.ForConcurrentWorker(ctx), ev); err != nil {
 				s.supervisor.decisionFailed(l.token, fmt.Sprintf("%T", ev), err, "supervise: launch again a launch the previous daemon held")
 			}
 		}()
@@ -386,7 +386,7 @@ func (s *supervision) relaunchUnfinished(tokens, deaths []claim.Token, reconcile
 		defer s.wg.Done()
 		// The relaunches run on a goroutine of their own beside the machines and the orphan sweep,
 		// so this goroutine takes a hold mark of its own.
-		relaunching := store.ForConcurrentWorker(s.supervisor.ctx)
+		relaunching := pg.ForConcurrentWorker(s.supervisor.ctx)
 		waiting := waitingLaunches(tokens)
 		if reconciled {
 			waiting = s.launchUnfinished(relaunching, waiting, deaths...)

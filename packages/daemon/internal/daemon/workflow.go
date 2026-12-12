@@ -235,6 +235,12 @@ type workflowRuntime struct {
 	// admission pass.
 	lingerWake *lingerWake
 	rankWake   chan struct{}
+	// owedPasses carries each owe and each committed pass admission reports (admit's pass rule,
+	// Admission.Apply) to the daemon's one timer for the owed admission pass (wakeForOwedPasses);
+	// openWorkflow registers it with the admission. owedRest is the floor of the rest that timer
+	// keeps after the last pass (overrides.owedRest), zero being owedPassRest; a test lowers it.
+	owedPasses *owedPassTimer
+	owedRest   time.Duration
 	// outboxSweep is how often the outbox sweeps its lanes (overrides.outboxSweep), which attach
 	// hands the outbox (outbox.sweepEvery); zero is outboxLease.
 	outboxSweep time.Duration
@@ -973,6 +979,12 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// pass reports only with the state events on, which the boot turns on after this.
 	w.lingerWake = newLingerWake()
 	w.admission.UseLingerWake(w.lingerWake.arm)
+	// Every fact that owes an admission pass, every catch-up release and every committed pass tell
+	// the daemon's one timer for the owed pass, which applies it once the rest after the last pass
+	// has passed (wakeForOwedPasses, which run starts). It is registered before any fact applies,
+	// so it hears the boot's own passes.
+	w.owedPasses = newOwedPassTimer()
+	w.admission.UseOwedPassTimer(w.owedPasses)
 	w.useRankWake()
 	// The chain and why its order is load-bearing are admit.Handlers'. Neither decider could write
 	// the mirror row itself: the engine returns early on an event whose sequence or status it has
@@ -1669,41 +1681,31 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 	return admission
 }
 
-// engineWorkspaceDir is the directory the runtime cfg names starts an issue's role process in,
+// engineWorkspaceDir is the issue workspace the runtime cfg names tells every role process of an
+// issue as LEGION_WORKSPACE, and the directory every role process but the reviewer's starts in,
 // which every task the engine composes names (workflow.Config.WorkspaceDir) and every send of a
-// worker's task names again (workingCopy): for every role but the reviewer, each runtime's own
-// function that places the workspace, sandbox.WorkspaceDir under Kubernetes and tmux.WorkspaceDir
-// under the state directory under tmux; for the reviewer, its own clone of the issue
-// (workspace.ReviewLocation) under the root each runtime keeps it under, sandbox.TreeRoot on the
-// issue's volume and the state directory on the daemon's host, since the reviewer works there and
-// no other role does. It is asked for the issue key, the repository it is handed and the role: at
-// a composing the repository the issue's record holds and the phase's worker
-// (workflow.WorkingCopy), and at a send the one the claim's process works
-// (supervise.Claim.WorkingRepository), the zero Repository for a launch that named none, and the
-// claim's role. A task on a branch of its own asks it for the name of its working copy,
-// <KEY>.<part>, in place of the key: every role, the reviewer included, gets that name's directory
-// beside the issue's workspace, in the same directory of workspaces (workspace.Location), because
-// the reviewer's adoption of a task's branch takes that task's working copy in the issue's clone
-// and nothing is built on the reviewer's own clone. A record that holds no repository, or one that
+// worker's task names again (workingCopy): each runtime's own function that places the workspace,
+// sandbox.WorkspaceDir under Kubernetes and tmux.WorkspaceDir under the state directory under
+// tmux. It is asked for the issue key and the repository it is handed: at a composing the
+// repository the issue's record holds (workflow.WorkingCopy), and at a send the one the claim's
+// process works (supervise.Claim.WorkingRepository), the zero Repository for a launch that named
+// none. A task on a branch of its own asks it for the name of its working copy, <KEY>.<part>, in
+// place of the key, and gets that name's directory beside the issue's workspace, in the same
+// directory of workspaces (workspace.Location). A record that holds no repository, or one that
 // does not parse, is not asked of the runtime: no launch of it reaches the runtime
 // (specs.workerSpawnSpec refuses it), so its task names the branch alone. The runtime answers the
 // zero Repository as its launch does: tmux places such a pane in `<state_dir>/workspaces/<issue>`,
 // and the Sandbox runtime refuses it (workspace.Location). A repository the runtime refuses names
 // no directory, and the task names the branch alone.
 func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
-	root := cfg.StateDir
 	place := func(repo ghrepo.Repository, issue string) (string, error) {
 		return tmux.WorkspaceDir(cfg.StateDir, repo, issue)
 	}
 	if cfg.Runtime.Name == "kubernetes" {
-		root, place = sandbox.TreeRoot, sandbox.WorkspaceDir
+		place = sandbox.WorkspaceDir
 	}
-	return func(key string, repo ghrepo.Repository, role claim.Role) string {
+	return func(key string, repo ghrepo.Repository) string {
 		dir, err := place(repo, key)
-		_, part, ok := claim.BranchTask(claim.IssueBranch(key))
-		if err == nil && role == claim.RoleReviewer && !repo.IsZero() && (!ok || part == "") {
-			dir, err = workspace.ReviewLocation(root, repo, key)
-		}
 		if err != nil {
 			return ""
 		}
@@ -2356,7 +2358,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if c.WorkingRepository == nil {
 		return d.Task, d.News, nil
 	}
-	task := w.engine.WorkingCopyAtSend(d.Task, c.Issue, *c.WorkingRepository, c.Role)
+	task := w.engine.WorkingCopyAtSend(d.Task, c.Issue, *c.WorkingRepository)
 	if len(d.News) == 0 {
 		return task, d.News, nil
 	}
@@ -2364,7 +2366,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if err != nil {
 		return "", nil, err
 	}
-	own := w.engine.WorkingCopyAtSend(carried.Task, c.Issue, *c.WorkingRepository, c.Role)
+	own := w.engine.WorkingCopyAtSend(carried.Task, c.Issue, *c.WorkingRepository)
 	if own == carried.Task {
 		return task, d.News, nil
 	}
@@ -2587,6 +2589,13 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	// takes the lock every fact applies under: a read of the live records for the repository
 	// caches (refreshLive) never publishes over an issue it is recording. It settles the runs its
 	// writes end as a fact does (intake.OpenSettlers), before it commits.
+	// Keep the fact turn until the listing's pass report reaches the owed-pass timer, before
+	// another fact takes its turn.
+	turn, err := w.pool.FactTurn(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("wait for the reconcile's fact turn: %w", err)
+	}
+	defer turn()
 	var refused []string
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
@@ -2749,15 +2758,14 @@ func (w *workflowRuntime) ensureWorkspace(ctx context.Context, issue string, rep
 	return w.outbox.ensureWorkspace(ctx, issue, repo, defaultBranch)
 }
 
-// ensureReviewClone makes the reviewer's own clone of an issue on the daemon's host, or brings the
-// one there to head, the head the launch gives the reviewer, at every reviewer launch
-// (outbox.ensureReviewClone), through the outbox, which orders it with every other provision of
-// the shared clone it is made from.
-func (w *workflowRuntime) ensureReviewClone(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch, head string) error {
+// ensureReviewObjects fills an issue workspace's shared object store with a tmux reviewer launch's
+// two commits through the outbox (outbox.ensureReviewObjects), which orders it with every other
+// provision of the shared clone, as ensureWorkspace does.
+func (w *workflowRuntime) ensureReviewObjects(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error {
 	if w.outbox == nil {
-		return fmt.Errorf("provision the review clone of %s: the workflow's outbox is not attached yet", issue)
+		return fmt.Errorf("prepare review of %s: the workflow's outbox is not attached", issue)
 	}
-	return w.outbox.ensureReviewClone(ctx, issue, repo, defaultBranch, head)
+	return w.outbox.ensureReviewObjects(ctx, issue, repo, git, base, head)
 }
 
 // enqueueOutbox writes outbox rows of issue, due now, in one transaction of its own, which owns
@@ -3322,9 +3330,9 @@ func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
 // meantime, and a queue that stays longer than one attempt would never let the fact through.
 func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState) {
 	// A machine calls this inside its own decision, on its own goroutine and beside its siblings,
-	// so the fact is applied under a hold mark of this call's own (store.ForConcurrentWorker). The
+	// so the fact is applied under a hold mark of this call's own (pg.ForConcurrentWorker). The
 	// context carries no deadline and no cancellation, for the reasons above.
-	ctx := store.ForConcurrentWorker(context.Background())
+	ctx := pg.ForConcurrentWorker(context.Background())
 	if err := w.applyTerminal(ctx, c, state); err != nil {
 		w.log.Error("apply supervision terminal fact", "claim", c.Token, "state", state, "error", err)
 		select {
@@ -3451,40 +3459,40 @@ func (h droppingHandlers) SettleFact(ctx context.Context, tx pgx.Tx) error {
 func (w *workflowRuntime) run(ctx context.Context) error {
 	group, running := errgroup.WithContext(ctx)
 	// Every loop below runs beside the others for the life of the process, so each takes a hold
-	// mark of its own for the pool (store.ForConcurrentWorker): on one shared mark the first loop
+	// mark of its own for the pool (pg.ForConcurrentWorker): on one shared mark the first loop
 	// to open a transaction would have the pool refuse every other loop its first connection,
 	// while on a mark apiece each is refused only the second connection it asks for while holding
 	// one (poolguard.ErrNestedAcquire). The intake marks each message it hands a loop of its own
 	// (intake's consumeMessage), and the outbox each of its lanes (outbox.runLane).
 	group.Go(func() error {
-		if err := w.consumers.Run(store.ForConcurrentWorker(running), w.consumerHandlers()...); err != nil {
+		if err := w.consumers.Run(pg.ForConcurrentWorker(running), w.consumerHandlers()...); err != nil {
 			// A terminal close's cause is the connection's alone (natsauth.WithLastError).
 			return fmt.Errorf("workflow intake stopped: %w", natsauth.WithLastError(err, w.conn.Load()))
 		}
 		return nil
 	})
 	group.Go(func() error {
-		w.outbox.Run(store.ForConcurrentWorker(running))
+		w.outbox.Run(pg.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
-		w.pollHoldRelease(store.ForConcurrentWorker(running))
+		w.pollHoldRelease(pg.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
-		w.refreshRepositories(store.ForConcurrentWorker(running))
+		w.refreshRepositories(pg.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
-		w.reconnectWatchdog(store.ForConcurrentWorker(running))
+		w.reconnectWatchdog(pg.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
-		w.tickController(store.ForConcurrentWorker(running))
+		w.tickController(pg.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
-		w.tickEntrySweep(store.ForConcurrentWorker(running))
+		w.tickEntrySweep(pg.ForConcurrentWorker(running))
 		return nil
 	})
 	if w.rates != nil {
@@ -3500,37 +3508,41 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		})
 	}
 	group.Go(func() error {
-		w.wakeAtLingerDeadlines(store.ForConcurrentWorker(running))
+		w.wakeAtLingerDeadlines(pg.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
-		w.readDeliveryRank(store.ForConcurrentWorker(running))
+		w.wakeForOwedPasses(pg.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.readDeliveryRank(pg.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
 		// The start read is the daemon's one read of every issue in the workflow: it covers the
 		// deliveries GitHub made while the daemon was down, which nothing redelivers.
-		w.readIssuesAtStart(store.ForConcurrentWorker(running))
+		w.readIssuesAtStart(pg.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
-		w.readHandedOff(store.ForConcurrentWorker(running))
+		w.readHandedOff(pg.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
-		w.readMergeStates(store.ForConcurrentWorker(running))
+		w.readMergeStates(pg.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
-		w.tickIdle(store.ForConcurrentWorker(running))
+		w.tickIdle(pg.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
-		w.tickWakes(store.ForConcurrentWorker(running))
+		w.tickWakes(pg.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
-		w.releaseReadied(store.ForConcurrentWorker(running))
+		w.releaseReadied(pg.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
@@ -3538,7 +3550,7 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		// Each re-hold runs on the subscription's own goroutine, beside every lane of the outbox,
 		// so it takes a mark of its own rather than the one this goroutine waits on.
 		sub, err := subscribeNoticeExceptions(w.conn.Load(), func(data []byte) {
-			if err := w.outbox.rehold(store.ForConcurrentWorker(running), data); err != nil {
+			if err := w.outbox.rehold(pg.ForConcurrentWorker(running), data); err != nil {
 				w.log.Error("role-lane exception not re-held", "error", err)
 			}
 		})
@@ -3667,11 +3679,19 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 			w.log.Warn("admission: a hold has not released", "waiting", waiting.Round(time.Second),
 				"target", w.admission.Target(), "ack_floor", position.AckFloorStream)
 		}
-		hold := w.admission.Holds()
+		hold, target := w.admission.Holds(), w.admission.Target()
+		// A position short of the target releases nothing, yet admission's release runs a whole pass
+		// on it (Admission.release). The ack floor moves at almost every tick while a backlog drains,
+		// so applying each such reading would run one pass after another for the whole hold and
+		// starve the consumer the hold waits for. Only a reached position is applied; the passes the
+		// line owes meanwhile run as every other fact's do.
+		if !position.Reached(target) {
+			continue
+		}
 		if haveLast && position == last && hold == lastHold {
 			continue
 		}
-		eventID := fmt.Sprintf("dispatch-position:%s:%s:%d:%d:%d:%t", w.dispatchProject, w.bootID, hold, w.admission.Target(), position.AckFloorStream, position.Idle)
+		eventID := fmt.Sprintf("dispatch-position:%s:%s:%d:%d:%d:%t", w.dispatchProject, w.bootID, hold, target, position.AckFloorStream, position.Idle)
 		if _, err := intake.ApplyFact(ctx, w.pool, "dispatch", eventID, position, w.handlers...); err != nil {
 			w.log.Warn("apply Dispatch consumer position failed", "error", err)
 			continue
@@ -3933,8 +3953,8 @@ func (w *workflowRuntime) taskConfirmed(c supervise.Claim) {
 	}
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
-		// hold mark of its own (store.ForConcurrentWorker).
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
+		// hold mark of its own (pg.ForConcurrentWorker).
+		ctx, cancel := context.WithTimeout(pg.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
 		defer cancel()
 		fact := intake.TaskConfirmed{Issue: c.Issue, Role: c.Role, Generation: c.Generation}
 		id, delivery := fmt.Sprintf("task-confirmed:%s:%d", c.Token, c.Generation), ""
@@ -4106,8 +4126,8 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 	}
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
-		// hold mark of its own (store.ForConcurrentWorker).
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
+		// hold mark of its own (pg.ForConcurrentWorker).
+		ctx, cancel := context.WithTimeout(pg.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
 		defer cancel()
 		// A read that fails decides nothing: the apply below skips an applied id under the lock.
 		if repeats {
@@ -4162,10 +4182,10 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	told.Claim = intake.NamedClaim(c)
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
-		// hold mark of its own (store.ForConcurrentWorker). The notices are their own transaction,
+		// hold mark of its own (pg.ForConcurrentWorker). The notices are their own transaction,
 		// so it owns the commit hook their writes register (projectRecords, pg.OnCommit), as
 		// ApplyFact does for a fact's rows: each row's lane is woken once the two commit.
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
+		ctx, cancel := context.WithTimeout(pg.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
 		defer cancel()
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if tellsArchitect {

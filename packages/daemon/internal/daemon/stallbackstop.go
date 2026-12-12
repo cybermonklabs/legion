@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -89,8 +89,8 @@ const stallNoticeBudget = 30 * time.Second
 func (s *supervision) stallBackstopped(c supervise.Claim, stop supervise.StallBackstopStop) {
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
-		// hold mark of its own (store.ForConcurrentWorker).
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), stallNoticeBudget)
+		// hold mark of its own (pg.ForConcurrentWorker).
+		ctx, cancel := context.WithTimeout(pg.ForConcurrentWorker(context.Background()), stallNoticeBudget)
 		defer cancel()
 		if !s.tellStallBackstopped(ctx, c, stop) {
 			s.oweStallNotice(c, stop)

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -391,10 +392,10 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 	s.feeding.Add(1)
 	// One claim's events are handled one at a time on this goroutine, beside every other
 	// machine's, and each decision writes the claim through the store, so the machine works under
-	// a hold mark of its own (store.ForConcurrentWorker): on the supervisor's one context the
+	// a hold mark of its own (pg.ForConcurrentWorker): on the supervisor's one context the
 	// first machine inside a transaction would have the pool refuse every other machine its first
 	// connection.
-	working := store.ForConcurrentWorker(s.ctx)
+	working := pg.ForConcurrentWorker(s.ctx)
 	go func() {
 		defer s.feeding.Done()
 		for {
@@ -533,7 +534,7 @@ func (s *supervision) keepFinal(final stream.FinalTotals) {
 	key := record.LaunchKey{Claim: final.Claim, Generation: final.Generation}
 	read := record.LaunchRead{Totals: final.Totals, At: s.plan.totalsClock.Now()}
 	go func() {
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(s.supervisor.ctx), keepFinalBound)
+		ctx, cancel := context.WithTimeout(pg.ForConcurrentWorker(s.supervisor.ctx), keepFinalBound)
 		defer cancel()
 		if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			return record.NewStore().KeepFinal(ctx, tx, key, read)
@@ -658,8 +659,8 @@ func (s *supervisor) wait() {
 func (s *supervisor) helloResolver(tokens *api.BootTokens, timeout time.Duration) stream.HelloResolver {
 	resolve := func(bootToken string) (api.BootToken, bool, error) {
 		// Every hello is resolved on its own connection's goroutine, beside every other, so each
-		// read takes a hold mark of its own (store.ForConcurrentWorker).
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(s.ctx), timeout)
+		// read takes a hold mark of its own (pg.ForConcurrentWorker).
+		ctx, cancel := context.WithTimeout(pg.ForConcurrentWorker(s.ctx), timeout)
 		defer cancel()
 		return tokens.Resolve(ctx, bootToken)
 	}

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -299,10 +301,17 @@ var probeReservation = config.Reservation{CPU: "500m", CPURequest: "500m", Memor
 
 // imageProbe is the probe of the daemon's worker image: this daemon's contract, the role prompts
 // every pod is handed — this daemon's, inlined at each launch, so the probe resolves what they name
-// rather than the image's copy — and the probe's own reservation (probeReservation), translated as
-// every pod's is (requirements), its requests equal to its limits so the probe pod is Guaranteed
-// whatever an issue pod requests: a deployment's Burstable issue pods never reach the probe. The error is
-// the translation's, which only an edit to probeReservation can cause. Budget is ProbeBudget's.
+// rather than the image's copy — whether the image's Oh My Pi must take --resume-in-cwd, and the
+// probe's own reservation (probeReservation), translated as every pod's is (requirements), its
+// requests equal to its limits so the probe pod is Guaranteed whatever an issue pod requests: a
+// deployment's Burstable issue pods never reach the probe. The error is the translation's, which
+// only an edit to probeReservation can cause. Budget is ProbeBudget's.
+//
+// The flag is required wherever the deployment runs a role on Oh My Pi (config.Backends), whichever
+// roles those are, since every Oh My Pi resume carries it. The architect runs on Oh My Pi alone
+// (runtime.Backends), so every deployment requires it today; a pod this daemon makes runs the image
+// this probe passed, so its record of its maker stays at or above the resume threshold
+// (sandboxContracts, sandbox.Contracts.BelowResumeInCWD) with an Oh My Pi that takes the flag.
 func imageProbe(cfg config.Config, references promptrefs.Names) (sandbox.ImageProbe, error) {
 	resources, err := requirements("the image probe's reservation", probeReservation)
 	if err != nil {
@@ -311,8 +320,9 @@ func imageProbe(cfg config.Config, references promptrefs.Names) (sandbox.ImagePr
 	budget, _ := ProbeBudget(cfg)
 	return sandbox.ImageProbe{
 		Contract: api.DaemonAPIVersion(), Budget: budget, Retry: imageProbeRetry,
-		RoleReferences: references,
-		Resources:      resources,
+		RoleReferences:     references,
+		RequireResumeInCWD: slices.Contains(cfg.Backends(), runtime.BackendOmp),
+		Resources:          resources,
 	}, nil
 }
 
@@ -472,11 +482,14 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 // sandboxContracts is what the Sandbox runtime reads a pod's record of its maker against: this
 // daemon's contract, which each pod it makes records, the floor and first floor of internal/api's
 // version.go, the number of the entry from which a pod's shim adopts a
-// task's own branch (api.DaemonAPITaskBranchAdoption), and that of the entry from which a pod's
-// shim and launcher leave a workspace read's merged heads out (api.DaemonAPIWorkspaceMergedHeads).
+// task's own branch (api.DaemonAPITaskBranchAdoption), that of the entry from which a pod's
+// shim and launcher leave a workspace read's merged heads out (api.DaemonAPIWorkspaceMergedHeads),
+// and the task-branch entry as the known-support threshold for --resume-in-cwd: its worker image
+// already pins an Oh My Pi that takes the flag, and the probe requires that image's plugin contract.
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
-		TaskBranch: api.DaemonAPITaskBranchAdoption(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads()}
+		TaskBranch: api.DaemonAPITaskBranchAdoption(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
+		ResumeInCWD: api.DaemonAPITaskBranchAdoption()}
 }
 
 // launcherMemoryGuard is one pod kind's settled memory guard as its launchers are handed it on the
@@ -794,7 +807,7 @@ func (m *memoryGuardKills) bind(pool *store.Pool, handlers []intake.Handler) {
 // under that loop's bounded context, so an apply that cannot be made is returned to the launcher
 // session, which logs it and drops the report. Every launcher's frame loop runs beside the others
 // and beside the daemon's own loops, so each report applies under a hold mark of its own
-// (store.ForConcurrentWorker): this is a fact source, and a fact source marks its context where
+// (pg.ForConcurrentWorker): this is a fact source, and a fact source marks its context where
 // it starts (poolguard.ErrNestedAcquire).
 //
 // The event id is the kill's own identity, the guard's id and its sequence
@@ -820,7 +833,7 @@ func (m *memoryGuardKills) controllerKilled(ctx context.Context, token claim.Tok
 }
 
 // apply applies fact, the intake fact of report, under the kill's own event id
-// (memoryGuardKillEventID) and a hold mark of its own (store.ForConcurrentWorker), which is what
+// (memoryGuardKillEventID) and a hold mark of its own (pg.ForConcurrentWorker), which is what
 // killed and controllerKilled share. An apply that fails names the kill's pod in its error: owner
 // is whose pod podUID is, an issue's key or `the controller`.
 func (m *memoryGuardKills) apply(ctx context.Context, report shimwire.LauncherMemoryKill, fact intake.Fact, owner, podUID string) error {
@@ -833,7 +846,7 @@ func (m *memoryGuardKills) apply(ctx context.Context, report shimwire.LauncherMe
 		// the report it dropped (sandbox's memoryKilled), which is what makes the drop findable.
 		return errMemoryGuardKillsUnbound
 	}
-	if _, err := intake.ApplyFact(store.ForConcurrentWorker(ctx), m.pool, "launcher", memoryGuardKillEventID(report), fact, m.handlers...); err != nil {
+	if _, err := intake.ApplyFact(pg.ForConcurrentWorker(ctx), m.pool, "launcher", memoryGuardKillEventID(report), fact, m.handlers...); err != nil {
 		return fmt.Errorf("apply the memory guard's kill of pid %d in %s's pod %s: %w", report.PID, owner, podUID, err)
 	}
 	return nil
@@ -879,7 +892,7 @@ func (v *volumeTrimReports) bind(pool *store.Pool, handlers []intake.Handler) {
 // next sweep that ends above the low mark reports the volume again, and a dropped report of a
 // trimmer that switched itself off is not sent again. Every launcher's frame loop runs beside
 // the others and beside the daemon's own loops, so each report applies under a hold mark of its
-// own (store.ForConcurrentWorker): this is a fact source, and a fact source marks its context
+// own (pg.ForConcurrentWorker): this is a fact source, and a fact source marks its context
 // where it starts (poolguard.ErrNestedAcquire).
 //
 // The event id is unique per report and never per sweep: nothing in the frame numbers a report,
@@ -906,7 +919,7 @@ func (v *volumeTrimReports) report(ctx context.Context, issue, podUID string, re
 		Faults: report.Faults, FaultsOmitted: report.FaultsOmitted, SwitchedOff: report.SwitchedOff,
 	}}
 	eventID := fmt.Sprintf("volume-near-full:%s:%s:%s:%d:%s", issue, podUID, report.Trimmer, report.Episode, rand.Text())
-	if _, err := intake.ApplyFact(store.ForConcurrentWorker(ctx), v.pool, "launcher", eventID, fact, v.handlers...); err != nil {
+	if _, err := intake.ApplyFact(pg.ForConcurrentWorker(ctx), v.pool, "launcher", eventID, fact, v.handlers...); err != nil {
 		return fmt.Errorf("apply the volume report of %s's pod %s: %w", issue, podUID, err)
 	}
 	return nil

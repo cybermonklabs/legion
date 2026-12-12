@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -80,7 +80,7 @@ func TestATurnThatStartsWhileTheRecordIsWrittenRefusesTheReplacement(t *testing.
 			letGo := rig.holdRecordWrites()
 			// The sweep runs on a hold mark of its own, as the orphan sweep's goroutine does, so the
 			// connection its held write keeps is no connection of the test's own calls below.
-			sweepCtx := store.ForConcurrentWorker(context.Background())
+			sweepCtx := pg.ForConcurrentWorker(context.Background())
 			swept := make(chan struct{})
 			go func() {
 				defer close(swept)
