@@ -82,6 +82,7 @@ func init() {
 	copyRead("/_test/artifacts/rooms", "/artifacts/_test/rooms", "/_test/artifacts/rooms")
 	copyRead("/_test/artifacts/{id}/ask-attributes", "/artifacts/{id}/_test/ask-attributes", "/_test/artifacts/$spec/ask-attributes")
 	copyRead("/_test/artifacts/{id}/room-counters", "/artifacts/{id}/_test/room-counters", "/_test/artifacts/$spec/room-counters")
+	copyRead("/_test/artifacts/{id}/yjs-state", "/artifacts/{id}/_test/yjs-state", "/_test/artifacts/$spec/yjs-state")
 	copyRead("/_test/artifacts/{id}/live-write-pauses/{point}", "/artifacts/{id}/_test/live-write-pauses/{point}", "/_test/artifacts/$spec/live-write-pauses/after-commit?wait=100ms")
 	copyRead("/_test/messages/queued", "/messages/_test/queued", "/_test/messages/queued")
 
@@ -114,12 +115,12 @@ func init() {
 	readRowDrives["GET /api/v2/openapi"] = rowDrive{
 		target: "/api/v2/openapi", fromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
 	}
-	// The reads of a person's definitions and of a reader's words are rows served at both versions
-	// by one declaration, so each version's mount takes the same drive.
+	// Rows served at both versions by one declaration take the same drive at each mount.
 	for _, both := range []struct{ pattern, target, sql string }{
 		{"/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`},
 		{"/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`},
+		{"/server-processes", "/server-processes", `\bfrom\s+server_processes\s+where\s+heartbeat_at\b`},
 	} {
 		read(both.pattern, both.target, both.sql)
 		readRowDrives["GET /api/v1"+both.pattern] = rowDrive{target: "/api/v1" + both.target, statement: statementOf(both.sql)}

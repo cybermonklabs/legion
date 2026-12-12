@@ -76,7 +76,7 @@ import type { RequirementBlockHost } from "./ask-block";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
 import { ChangeView } from "./ChangeView";
-import { type ConnectionState, colorForLogin } from "./connection";
+import { type ConnectionState, colorForLogin, type ShownPending } from "./connection";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
@@ -220,7 +220,7 @@ function editorAccess(
  * Spec tab row. Project document pages retain their artifact-header toolbar. */
 export interface DocumentToolbar {
   connection: ConnectionState;
-  pending: PendingState | undefined;
+  pending: ShownPending | undefined;
   isNamingVersion: boolean;
   requestNamedVersion(): void;
   copyBlockLink(): Promise<boolean>;
@@ -393,6 +393,9 @@ export function ProofDocument({
   const disposeRefocusRef = useRef<(() => void) | undefined>(undefined);
   /** The live editor's connection, for a reopened issue's re-admission (`readmit`). */
   const connectionRef = useRef<DocumentConnection | undefined>(undefined);
+  /** The live connection whose update the server refused, from that refusal until the teardown
+   *  after its drop: its editor takes no edit and it is not admitted again. */
+  const refusedConnectionRef = useRef<DocumentConnection | undefined>(undefined);
   const isClosedRef = useRef(isClosed);
   /** Whether the issue was closed when the access effect last ran, so it sees a reopen. */
   const wasClosedRef = useRef(isClosed);
@@ -418,6 +421,21 @@ export function ProofDocument({
   onEditorHandleRef.current = onEditorHandle;
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [pending, setPending] = useState<PendingState | undefined>(undefined);
+  // How many of the person's edits the server's last refusal of an update dropped, and when the
+  // oldest row a document rebuild displaced was saved: both outlive the connection that closed,
+  // until this document is opened again.
+  const [refusedEdits, setRefusedEdits] = useState<number | undefined>(undefined);
+  const [rebuiltAt, setRebuiltAt] = useState<number | undefined>(undefined);
+  const shownPending = useMemo<ShownPending | undefined>(() => {
+    if (pending === undefined) {
+      return undefined;
+    }
+    const shownRebuiltAt = pending.rebuiltAt ?? rebuiltAt;
+    if (shownRebuiltAt === pending.rebuiltAt && refusedEdits === undefined) {
+      return pending;
+    }
+    return { ...pending, rebuiltAt: shownRebuiltAt, refused: refusedEdits };
+  }, [pending, rebuiltAt, refusedEdits]);
   // Whoever waits for this browser's edits of this document to reach the server
   // (`DocumentBridge.whenSent`), beside the state the toolbar renders: the margin asks from a
   // callback the editor holds for the document's lifetime, and the pending reports below answer
@@ -484,7 +502,11 @@ export function ProofDocument({
       blocked();
       return;
     }
-    connectionRef.current?.readmit();
+    const live = connectionRef.current;
+    if (live === undefined || live === refusedConnectionRef.current) {
+      return;
+    }
+    live.readmit();
   }, []);
   // A reading column offers no repair and no rebuild: it is not the document's page, and a
   // reader beside a list of questions has not come to mend a document. A blocked admission is
@@ -498,6 +520,16 @@ export function ProofDocument({
    *  toolbar), takes edits, and offers the repair and rebuild prompts. `surface` is fixed for
    *  the life of a mount, so every effect below lists this and none is rebuilt for it. */
   const page = surface === "page";
+  /** What the live editor of `connection` lets the reader do: nothing but read while the server
+   *  has refused an update of that connection (`refusedConnectionRef`), else as `editorAccess`
+   *  decides. Like `page`, it is fixed for the life of a mount. */
+  const liveAccess = useCallback(
+    (connection: DocumentConnection | undefined, closed: boolean) =>
+      connection !== undefined && connection === refusedConnectionRef.current
+        ? "read"
+        : editorAccess(page, closed, schemaReadOnlyRef.current),
+    [page]
+  );
   useEffect(() => {
     if (page || admission === undefined) {
       return;
@@ -839,7 +871,7 @@ export function ProofDocument({
     }
     onToolbarChange?.({
       connection,
-      pending,
+      pending: shownPending,
       copyBlockLink,
       isNamingVersion: nameVersion.isPending,
       requestNamedVersion,
@@ -847,7 +879,7 @@ export function ProofDocument({
     });
   }, [
     connection,
-    pending,
+    shownPending,
     copyBlockLink,
     nameVersion.isPending,
     onToolbarChange,
@@ -887,11 +919,16 @@ export function ProofDocument({
     let disposeEditorBindings: (() => void) | undefined;
     // Sockets the server refused in a row, since this editor last synced or a repair re-admitted it.
     let refusals = 0;
+    // Refusals of an update that changed nothing in the store, in a row since this effect began: a
+    // sync does not end the run, since each admission restores the same rows and is refused again.
+    let updateRefusals = 0;
     // Admission reads in a row that found content this build cannot read yet.
     let newerReads = 0;
     let refusalTimer: number | undefined;
     setConnection("connecting");
     setPending(undefined);
+    setRefusedEdits(undefined);
+    setRebuiltAt(undefined);
     setLoadError(undefined);
     setAdmission(undefined);
     schemaReadOnlyRef.current = false;
@@ -923,6 +960,9 @@ export function ProofDocument({
       }
       if (connectionRef.current === document) {
         connectionRef.current = undefined;
+      }
+      if (refusedConnectionRef.current === document) {
+        refusedConnectionRef.current = undefined;
       }
       // Clear the drawn mark alongside destroying the editor so a sibling or parent effect
       // reading the DOM before React commits `setEditorHandle(undefined)` does not read a
@@ -1033,12 +1073,24 @@ export function ProofDocument({
         }
       };
     };
-    // Each admission - this mount, a socket the server refused as outside the Proof schema, and a
-    // blocked admission's re-admission - opens a connection only once its own fresh `/text` read
-    // succeeds, and that read alone decides: a browser editor normalizes a tree it cannot
-    // represent and writes the result back. A read that fails closes nothing already open, since
-    // only an admission opens anything, so a later refetch that fails - an outage during an
-    // artifact event's invalidation, say - leaves a connected editor and its unsent edits alone.
+    // A refusal the next admission would meet again: the page reads the text again after the
+    // refusal schedule's `attempt`th wait, and past the schedule's end stops and says `failure`.
+    const backOff = (attempt: number, failure: string) => {
+      const delay = SCHEMA_REFUSAL_DELAYS_MS[attempt];
+      if (delay === undefined) {
+        reportLoadFailure(new Error(failure));
+        return;
+      }
+      setConnection("connecting");
+      refusalTimer = window.setTimeout(admit, delay);
+    };
+    // Each admission - this mount, a socket the server refused as outside the Proof schema, a
+    // socket closed for an update the server refused, and a blocked admission's re-admission -
+    // opens a connection only once its own fresh `/text` read succeeds, and that read alone
+    // decides: a browser editor normalizes a tree it cannot represent and writes the result back.
+    // A read that fails closes nothing already open, since only an admission opens anything, so a
+    // later refetch that fails - an outage during an artifact event's invalidation, say - leaves a
+    // connected editor and its unsent edits alone.
     // A blocked admission waits for the next successful read of the text, which a repair upload
     // or a rebuild brings about, and is admitted again (`readmitRef`). An admission that found
     // content this build cannot read yet reads the text again on its own timer instead.
@@ -1105,25 +1157,51 @@ export function ProofDocument({
             onAdmission: (readOnly) => {
               schemaReadOnlyRef.current = readOnly;
               setSchemaReadOnly(readOnly);
-              construction?.setAccess(editorAccess(page, isClosedRef.current, readOnly));
+              construction?.setAccess(liveAccess(connection, isClosedRef.current));
             },
             onOutsideSchema: () => {
               if (!mounted) {
                 return;
               }
               teardown();
-              const delay = SCHEMA_REFUSAL_DELAYS_MS[refusals];
+              backOff(
+                refusals,
+                "the server keeps refusing its connection; reload the page to try again"
+              );
               refusals += 1;
-              if (delay === undefined) {
-                reportLoadFailure(
-                  new Error(
-                    "the server keeps refusing its connection; reload the page to try again"
-                  )
-                );
+            },
+            onUpdateRefused: (outcome) => {
+              if (!mounted || document !== connection) {
                 return;
               }
-              setConnection("connecting");
-              refusalTimer = window.setTimeout(admit, delay);
+              refusedConnectionRef.current = connection;
+              // Each edit typed from now on would follow the refused one, so the editor takes
+              // none while the pending store drops what the server refused.
+              construction?.setAccess("read");
+              void outcome.then(({ changed, dropped }) => {
+                if (!mounted || document !== connection) {
+                  return;
+                }
+                teardown();
+                if (changed) {
+                  // The refused content is gone from the store, so a fresh read and a new document
+                  // cannot meet the same refusal: no back-off.
+                  if (dropped > 0) {
+                    setRefusedEdits(dropped);
+                  }
+                  setConnection("connecting");
+                  admit();
+                  return;
+                }
+                // A refusal that changed nothing - no message named the update, or the store
+                // failed - meets the same refusal at the next admission, so it backs off as a
+                // refused socket does, and stops.
+                backOff(
+                  updateRefusals,
+                  "the server keeps refusing this page's edits; reload the page to try again"
+                );
+                updateRefusals += 1;
+              });
             },
             onStatus: (status) => {
               if (!failed) {
@@ -1132,11 +1210,20 @@ export function ProofDocument({
             },
             onPending: (state) => {
               if (mounted) {
+                const nextRebuiltAt = state.rebuiltAt;
+                if (nextRebuiltAt !== undefined) {
+                  setRebuiltAt((current) =>
+                    current === undefined ? nextRebuiltAt : Math.min(current, nextRebuiltAt)
+                  );
+                }
                 setPending(state);
                 pendingWaiter.report(artifact.id, state);
               }
             },
             onSynced: () => {
+              if (refusedConnectionRef.current === connection) {
+                return;
+              }
               refusals = 0;
               void createEditor(parent, {
                 // Cursor labels are outside the compact acceptance bar. Even with inline labels,
@@ -1244,9 +1331,7 @@ export function ProofDocument({
                   constructionRef.current = built;
                   // An admission or a close that landed since `createEditor` was called, so the
                   // editor has the access from its first batch.
-                  built.setAccess(
-                    editorAccess(page, isClosedRef.current, schemaReadOnlyRef.current)
-                  );
+                  built.setAccess(liveAccess(connection, isClosedRef.current));
                 },
                 undo,
                 ydoc: connection.doc,
@@ -1294,6 +1379,7 @@ export function ProofDocument({
     focusInEditor,
     followBlockHash,
     hasRequirementSlots,
+    liveAccess,
     loadTransport,
     page,
     pendingWaiter,
@@ -1321,12 +1407,12 @@ export function ProofDocument({
   // read-only admission it was given.
   useEffect(() => {
     setQuoteRefusal(undefined);
-    constructionRef.current?.setAccess(editorAccess(page, isClosed, schemaReadOnlyRef.current));
+    constructionRef.current?.setAccess(liveAccess(connectionRef.current, isClosed));
     if (wasClosedRef.current && !isClosed) {
       readmit();
     }
     wasClosedRef.current = isClosed;
-  }, [isClosed, page, readmit]);
+  }, [isClosed, liveAccess, readmit]);
 
   // The quote the host asked for, highlighted without changing the document; naming no mark
   // clears whatever the last one highlighted.

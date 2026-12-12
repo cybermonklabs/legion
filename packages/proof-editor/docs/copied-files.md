@@ -304,6 +304,9 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     In a table cell, one whose address holds `|` is written in upstream's bracketed form, where the pipe is escaped, as the Go renderer writes it.
     Upstream's handler writes every link and decides which are autolinks; each writer's own `text` handler writes the text of every other link.
 
+84. Marks Go's reader refuses.
+    Each document that `src/lib-headless.ts`'s `parseMarkdown` answers, and each that `src/lib.ts`'s `parserCtx`, `setMarkdown` and `setDocumentJSON` read, goes through `withoutRefusedMarks` from `./editor/schema/refused-marks` inside the `withoutLeafMarks` of 41, so no text carries a mark its textblock does not allow or one whose attribute nests more arrays and objects than Go's reader admits; the comments beside each call, and `installSelfHealingParser`'s doc comment, say so.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

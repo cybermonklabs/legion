@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
+	"github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -17,12 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// An authenticated peer grows a nested element chain through the document websocket, in updates
-// small enough that none is remarkable on its own, and then sends one ordinary delete of the
-// chain's root. Deleting an element deletes everything inside it, and ygo walked those children
-// with one stack frame per level (crdt.(*Item).delete), so the stack that delete needed grew with
-// the nesting the peer chose; past the goroutine's stack limit that is a fatal error no recover
-// sees, in the process serving every other room. The pinned fork walks them iteratively.
+// A page deletes the root of a legacy tree nested far past the read's depth bound. The chain is
+// stored before the room loads, not inserted by the page, whose insertion would be refused.
+// The pinned fork walks deletion iteratively rather than using one stack frame per child.
 //
 // The cap below is far under Go's one-gigabyte default, so the chain stays cheap to build: a frame
 // of the recursive delete is 208 bytes, so at this depth it needs about 40 MiB, two and a half
@@ -32,61 +31,58 @@ func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
 	// (envoy-go-race-docs job 137302424274, whose memory sampler ran it alone), and beside
 	// the package's other tests that took the binary past the step's RACE_MEM_LIMIT_KB.
 	stacktest.Under(t, 16<<20, func(t *testing.T) {
-		const (
-			levels      = 200_000
-			levelsPerUp = 5_000
-		)
+		const levels = 200_000
 		service, artifactID := newTestService(t)
 		service.settle = time.Hour
 		seedServiceText(t, service, artifactID, "before")
-		httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-		testcleanup.Add(t, httpServer.Close)
-
-		peer := connectPeer(t, httpServer.URL, artifactID, "alice")
-		// The peer writes on the room's document, as a browser does once the room has sent it, so
-		// the chain's root always lands beside the seeded paragraph.
-		if err := peer.WaitForText(peerMarkdown, "before\n", 10*time.Second); err != nil {
+		if err := service.srv.CloseRoom(artifactID, true); err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 			t.Fatal(err)
 		}
-		fragment := peer.Doc.GetXmlFragment(fragmentName)
-		root := crdt.NewYXmlElement("blockquote")
-		if _, err := peer.Send(func(txn *crdt.Transaction) { fragment.InsertElement(txn, 0, root) }); err != nil {
-			t.Fatalf("send the chain's root: %v", err)
-		}
-		// The delete is written on the peer's document as it stands here, holding the chain's root
-		// and the paragraph beside it but none of the chain, so the peer sends the same delete an
-		// ordinary client would and this test process does not walk the chain itself. The root's
-		// own update is not enough: it names the paragraph as the root's right origin, so a
-		// document holding that update alone parks the root and its delete deletes nothing.
-		opening := crdt.EncodeStateAsUpdateV1(peer.Doc, nil)
-		deepest := root
-		for grown := 1; grown < levels; {
-			batch := min(levelsPerUp, levels-grown)
-			if _, err := peer.Send(func(txn *crdt.Transaction) {
-				for range batch {
-					child := crdt.NewYXmlElement("blockquote")
-					deepest.InsertElement(txn, 0, child)
-					deepest = child
-				}
-			}); err != nil {
-				t.Fatalf("grow the chain: %v", err)
+		var opening []byte
+		// Admission reads the valid seed first. The append below makes that preload stale
+		// before the room loads, so takePreload's head comparison discards it. This keeps the
+		// page admitted before the content becomes outside-schema, as a legacy page can be.
+		service.afterSocketPreload = func(room string, _ *persistence.LoadResult) {
+			if room != artifactID {
+				return
 			}
-			grown += batch
+			if err := AppendStoredChangeForTest(context.Background(), service.store, room, func(tx *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+				fragment.InsertElement(tx, 0, crdt.NewYXmlElement("blockquote"))
+				return nil
+			}); err != nil {
+				t.Error(err)
+				return
+			}
+			loaded, err := service.persistence.Load(context.Background(), room)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			opening = loaded.Update
+			if err := AppendStoredChangeForTest(context.Background(), service.store, room, func(tx *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+				parent := fragment.Children()[0].(*crdt.YXmlElement)
+				for range levels - 1 {
+					child := crdt.NewYXmlElement("blockquote")
+					parent.InsertElement(tx, 0, child)
+					parent = child
+				}
+				return nil
+			}); err != nil {
+				t.Error(err)
+			}
 		}
-		// The room takes the peer's updates one at a time, in order, so it holds the whole chain
-		// once its clock for the peer's client reaches the peer's own. The delete's wait below
-		// then times the delete alone, not the batches still queued ahead of it.
-		client := peer.Doc.ClientID()
-		sent := peer.Doc.StateVector().Clock(client)
-		live := service.srv.GetDoc(artifactID)
-		waitFor(t, 30*time.Second, "the room to hold the nested chain", func() bool {
-			return live.StateVector().Clock(client) == sent
-		})
+		httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
+		testcleanup.Add(t, httpServer.Close)
+		peer := connectPeer(t, httpServer.URL, artifactID, "alice")
+		if roomBehind(t, service, artifactID) {
+			t.Fatal("the live room does not hold the stored 200,000-level chain")
+		}
 		if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocSchema) {
 			t.Fatalf("the room holding the chain reads as %v, want %v", err, ErrDocSchema)
 		}
 
 		deleter := crdt.New()
+		testcleanup.Add(t, deleter.Destroy)
 		if err := crdt.ApplyUpdateV1(deleter, opening, nil); err != nil {
 			t.Fatalf("open the deleting document: %v", err)
 		}

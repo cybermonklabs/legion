@@ -1,5 +1,10 @@
 import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import { deletePendingEdits, openPendingEdits } from "@legion/proof-editor/transport";
+import { type EditorView, Y } from "@legion/proof-editor/testing";
+import {
+  deletePendingEdits,
+  openPendingEdits,
+  type RefusalOutcome,
+} from "@legion/proof-editor/transport";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -22,6 +27,9 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import type { ArtifactText } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
+import { pendingNotice } from "./connection";
+import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
+import type { DocumentToolbar } from "./ProofDocument";
 import { compiledSchemaCreatable } from "./schema";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -51,6 +59,12 @@ async function pendingEditCount(artifactId: string): Promise<number> {
   } finally {
     store.close();
   }
+}
+
+/** The notice the page's toolbar last reported beside its connection, if it reported one. */
+function toolbarNotice(toolbar: { current: DocumentToolbar | undefined }): string | undefined {
+  const shown = toolbar.current;
+  return shown === undefined ? undefined : pendingNotice(shown.connection, shown.pending);
 }
 
 answerTextReadsWithTheSeededText();
@@ -287,9 +301,15 @@ test("ProofDocument reconnects after a refused socket when the fresh read succee
   }
 });
 
-/** The timers a refused socket schedules, held rather than run: `refuse` closes the socket the
- * server refused, and the page decides then, synchronously, when it reads the text again. */
-function refuseHoldingTimers(refuse: () => void): { delays: number[]; release(): void } {
+interface HeldTimers {
+  /** Each held timer's delay, in the order the page scheduled them. */
+  delays: number[];
+  /** Runs every held timer. */
+  release(): void;
+}
+
+/** Holds each timer the page schedules from now until `stop`, rather than running it. */
+function holdTimers(): HeldTimers & { stop(): void } {
   const held: Array<() => void> = [];
   const delays: number[] = [];
   const setTimeoutSpy = spyOn(window, "setTimeout").mockImplementation(((
@@ -302,11 +322,6 @@ function refuseHoldingTimers(refuse: () => void): { delays: number[]; release():
     delays.push(delay ?? 0);
     return 0;
   }) as typeof window.setTimeout);
-  try {
-    act(() => refuse());
-  } finally {
-    setTimeoutSpy.mockRestore();
-  }
   return {
     delays,
     release() {
@@ -314,7 +329,22 @@ function refuseHoldingTimers(refuse: () => void): { delays: number[]; release():
         handler();
       }
     },
+    stop() {
+      setTimeoutSpy.mockRestore();
+    },
   };
+}
+
+/** The timers a refused socket schedules, held rather than run: `refuse` closes the socket the
+ * server refused, and the page decides then, synchronously, when it reads the text again. */
+function refuseHoldingTimers(refuse: () => void): HeldTimers {
+  const timers = holdTimers();
+  try {
+    act(() => refuse());
+  } finally {
+    timers.stop();
+  }
+  return timers;
 }
 
 // A socket the server keeps refusing while the text reads is retried after 0, 1, 2, 4 and 8
@@ -359,6 +389,231 @@ test("ProofDocument starts the refusal backoff again once a socket syncs", async
     }
     act(() => fake.sync());
     expect(refuseHoldingTimers(refuse).delays).toEqual([0]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// The server refused an update the page sent and closed its socket. The editor takes no edit while
+// the pending store drops the refused edits; then the page reads the document again into a new
+// connection, at once, and says how many edits were not saved.
+test("an update refusal reads the document again and says the edit was not saved", async () => {
+  const { connections, editors, pending, refuseUpdate, status, sync, toolbar, view } =
+    renderProofDocument();
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    act(() => pending({ count: 3, readOnly: false, rebuiltAt: undefined, stored: true }));
+    const getArtifactText = spyOn(api, "getArtifactText");
+    const readsBefore = getArtifactText.mock.calls.length;
+    const dropped = Promise.withResolvers<RefusalOutcome>();
+
+    act(() => refuseUpdate(dropped.promise));
+
+    expect(editors[0]?.access).toBe("read");
+    expect(connections[0]?.destroyed).toBe(false);
+    await act(async () => {
+      dropped.resolve({ changed: true, dropped: 3 });
+      await dropped.promise;
+    });
+    await waitFor(() => expect(connections).toHaveLength(2));
+    act(() => status("connected"));
+    expect(getArtifactText.mock.calls.length).toBeGreaterThan(readsBefore);
+    expect(connections[0]?.destroyed).toBe(true);
+    expect(editors[0]?.destroyed).toBe(true);
+    expect(toolbarNotice(toolbar)).toBe(
+      "Your last edit was not saved: it holds content this document does not take. 2 later edits that build on it were not saved."
+    );
+
+    // A refusal that dropped edits never backs off: each reads the document again at once.
+    for (const count of [2, 3, 4, 5, 6]) {
+      const settled = Promise.resolve({ changed: true, dropped: 1 });
+      await act(async () => {
+        refuseUpdate(settled);
+        await settled;
+      });
+      await waitFor(() => expect(connections).toHaveLength(count + 1));
+    }
+    expect(within(view.container).queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an update refusal keeps the old editor frozen across an access refresh and reopen until the drop commits", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const views: EditorView[] = [];
+  const builds: Promise<EditorHandle>[] = [];
+  const realEditor: CreateEditor = (root, options) => {
+    const built = createEditor(root, {
+      ...options,
+      onConstructed: (construction) => {
+        views.push(construction.view);
+        options.onConstructed?.(construction);
+      },
+    });
+    builds.push(built);
+    return built;
+  };
+  const dropped = Promise.withResolvers<RefusalOutcome>();
+  const { callbacks, connections, rerender, sync, view } = renderProofDocument({
+    fake: { ...fake, runtime: { ...fake.runtime, createEditor: realEditor } },
+  });
+  try {
+    await sync();
+    await act(async () => {
+      await builds[0];
+    });
+    const old = connections[0];
+    const editable = views[0];
+    if (old === undefined || editable === undefined) {
+      throw new Error("the document opened and built its editor");
+    }
+    const enter = () => {
+      editable.dom.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "Enter", code: "Enter", keyCode: 13 })
+      );
+    };
+    expect(editable.editable).toBe(true);
+    const beforeTyping = Y.encodeStateAsUpdate(old.doc);
+    act(enter);
+    expect(Y.encodeStateAsUpdate(old.doc)).not.toEqual(beforeTyping);
+
+    act(() => callbacks[0]?.onUpdateRefused(dropped.promise));
+    expect(editable.editable).toBe(false);
+    expect(editable.dom.getAttribute("contenteditable")).toBe("false");
+
+    // The access effect runs for both the close and the reopen; neither can release the freeze,
+    // and the reopen must not readmit this refused connection.
+    rerender({ isClosed: true });
+    rerender({ isClosed: false });
+    expect(editable.editable).toBe(false);
+    expect(old.readmitted).toBe(0);
+    // A late admission of the refused socket cannot release it either.
+    act(() => callbacks[0]?.onAdmission(false));
+    expect(editable.editable).toBe(false);
+    expect(editable.dom.getAttribute("contenteditable")).toBe("false");
+    expect(old.readmitted).toBe(0);
+    const frozen = Y.encodeStateAsUpdate(old.doc);
+    act(enter);
+    expect(Y.encodeStateAsUpdate(old.doc)).toEqual(frozen);
+    expect(connections).toHaveLength(1);
+    expect(old.destroyed).toBe(false);
+
+    await act(async () => {
+      dropped.resolve({ changed: true, dropped: 1 });
+      await dropped.promise;
+    });
+    await waitFor(() => expect(connections).toHaveLength(2));
+    expect(old.destroyed).toBe(true);
+    expect(editable.isDestroyed).toBe(true);
+    await act(async () => {
+      callbacks[1]?.onSynced();
+      await builds[1];
+    });
+    expect(views[1]?.editable).toBe(true);
+  } finally {
+    dropped.resolve({ changed: true, dropped: 1 });
+    view.unmount();
+  }
+});
+
+/** An update refusal that settled with `outcome`, with the timers the page schedules as the drop
+ *  settles held rather than run. */
+async function refuseUpdateHoldingTimers(
+  refuseUpdate: (outcome: Promise<RefusalOutcome>) => void,
+  outcome: RefusalOutcome
+): Promise<HeldTimers> {
+  const settled = Promise.resolve(outcome);
+  const timers = holdTimers();
+  try {
+    await act(async () => {
+      refuseUpdate(settled);
+      await settled;
+    });
+  } finally {
+    timers.stop();
+  }
+  return timers;
+}
+
+// A refusal that only trimmed a recovery row changed what the browser will send, so the page reads
+// the document again at once without backing off, and reports no dropped edit of the person's.
+test("an update refusal that trimmed only a recovery row reads the document again at once without backing off", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const { connections, pending, refuseUpdate, status, sync, toolbar, view } = renderProofDocument({
+    fake,
+  });
+  try {
+    await sync();
+    act(() => status("connected"));
+    act(() => pending({ count: 0, readOnly: false, rebuiltAt: undefined, stored: true }));
+    for (const count of [1, 2, 3, 4, 5, 6]) {
+      const refusal = await refuseUpdateHoldingTimers(refuseUpdate, { changed: true, dropped: 0 });
+      // Every timer scheduled during the refusal is held; re-admission still opens immediately.
+      await waitFor(() => expect(connections).toHaveLength(count + 1));
+      expect(refusal.delays.some((delay) => delay <= 8_000)).toBe(false);
+    }
+    act(() => status("connected"));
+    expect(toolbarNotice(toolbar)).toBe(undefined);
+    expect(within(view.container).queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+// A refusal close that changed nothing - its message named nothing, or the store failed - meets
+// the same refusal at the next admission, so the page backs off as from a refused socket. A sync
+// does not restart that schedule: each admission restores the same rows and is refused again.
+test("an update refusal that changed nothing reads the document again on the refusal schedule, which a sync does not restart, and stops at the sixth", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const { connections, refuseUpdate, sync, toolbar, view } = renderProofDocument({ fake });
+  try {
+    await sync();
+    for (const [index, delay] of [0, 1_000, 2_000, 4_000, 8_000].entries()) {
+      const refusal = await refuseUpdateHoldingTimers(refuseUpdate, { changed: false, dropped: 0 });
+      expect(refusal.delays).toEqual([delay]);
+      expect(connections).toHaveLength(index + 1);
+      act(() => refusal.release());
+      await waitFor(() => expect(connections).toHaveLength(index + 2));
+      act(() => fake.sync());
+    }
+    expect(
+      (await refuseUpdateHoldingTimers(refuseUpdate, { changed: false, dropped: 0 })).delays
+    ).toEqual([]);
+    expect(
+      await within(view.container).findByText(
+        "This document could not load: the server keeps refusing this page's edits; reload the page to try again"
+      )
+    ).not.toBeNull();
+    expect(connections).toHaveLength(6);
+    expect(connections.every((connection) => connection.destroyed)).toBe(true);
+    await waitFor(() => expect(toolbar.current?.connection).toBe("failed"));
+  } finally {
+    view.unmount();
+  }
+});
+
+// Dropping a recovery row on a rebuilt-document close reports `rebuiltAt` before teardown; the
+// notice survives re-admission even after the fresh connection reports its own clean state.
+test("a rebuilt-document close keeps the rebuilt notice across teardown and the next connection's report", async () => {
+  const savedAt = Date.UTC(2026, 11, 1, 9, 30, 0, 0);
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const { connections, pending, refuse, status, sync, toolbar, view } = renderProofDocument({
+    fake,
+  });
+  try {
+    await sync();
+    act(() => pending({ count: 0, readOnly: false, rebuiltAt: savedAt, stored: true }));
+    const refusal = refuseHoldingTimers(refuse);
+    expect(refusal.delays).toEqual([0]);
+    act(() => refusal.release());
+    await waitFor(() => expect(connections).toHaveLength(2));
+    act(() => status("connected"));
+    act(() => pending({ count: 0, readOnly: false, rebuiltAt: undefined, stored: true }));
+    expect(toolbarNotice(toolbar)).toBe(
+      `Edits saved in this browser at ${new Date(savedAt).toLocaleString()} could not be applied: the document was rebuilt since.`
+    );
   } finally {
     view.unmount();
   }

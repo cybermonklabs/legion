@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `GET /api/v2/server-processes` and `/api/v1/server-processes` list each live server process's
+  instance `id` and binary `commit`, oldest first, so a deployment check can read every serving
+  build. The route accepts any authenticated caller and writes nothing. It uses the registry's
+  heartbeat window on the database's clock, leaving out expired rows even before pruning, and
+  exposes no signing key fingerprint or other process metadata. The answer is
+  `{items, total, limit, offset}`, all live processes by default, with explicit limit and offset
+  selecting a page and an empty registry answering `items: []`.
+time: 2026-12-09T05:25:39Z
+custom:
+    Issue: server-processes

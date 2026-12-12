@@ -135,6 +135,7 @@ var refusalClasses = []pmdoc.Refusal{
 	pmdoc.TypeRefusal[*ErrInvalidAskBlock]("the write would leave an ask block unreadable"),
 	pmdoc.TypeRefusal[*ErrAskBlockUnrepresentable]("the ask block cannot carry the text unchanged"),
 	pmdoc.TypeRefusal[*ErrInvalidCICheck]("the write leaves a check block whose ci_check breaks a rule"),
+	pmdoc.TypeRefusal[*pageUpdateRefusal]("a page's document update inserts what the Proof schema never admits"),
 	pmdoc.SentinelRefusal(ErrDocSchema),
 	pmdoc.SentinelRefusal(ErrInvalidMarkdown),
 	pmdoc.SentinelRefusal(ErrDocNewerContent),

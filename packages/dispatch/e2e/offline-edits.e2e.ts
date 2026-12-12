@@ -1,7 +1,14 @@
 /** @stack real document transport, IndexedDB recovery and read-only admissions */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { createIssue, createProject, getArtifactText, patchIssue } from "./api";
-import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
+import { admittedSocket, lastSocket, socketAnswers } from "./document-checks";
+import {
+  connectedDot,
+  documentEditor,
+  documentTransport,
+  pendingEditRows,
+  typeAtEnd,
+} from "./editor";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -286,8 +293,15 @@ test("a reopened issue's page names no unsent edit before typing, and an edit ty
 });
 
 // SLOW(>=2s): two document loads with a Yjs sync each; the row's claim is about what the second
-// one finds in the tab's store, so neither load can go.
-test("an edit applied before its acknowledgement clears its row on reload", async ({ browser }) => {
+// one does with the rows the first left in the tab's store, so neither load can go.
+// The server applies the typed paragraph while the hold keeps every acknowledgement from the
+// page, the reloaded page's included. The reloaded page loads a document that already holds the
+// paragraph, but it cannot tell the server's copy from an edit of its own that a refusal may still
+// undo, so it sends each row's own bytes again and keeps the row until the server's answer to
+// those bytes reaches it.
+test("an edit applied before its acknowledgement keeps its row across a reload until the server answers the row's bytes", async ({
+  browser,
+}) => {
   const issue = await makeIssue();
   const alice = await asUser(browser, "alice");
   const paragraph = "applied before acknowledgement";
@@ -305,10 +319,32 @@ test("an edit applied before its acknowledgement clears its row on reload", asyn
     await expect
       .poll(() => pendingEditCount(page, issue.primary_artifact_id), PROBE)
       .toBeGreaterThan(0);
+    const rows = await pendingEditRows(page, issue.primary_artifact_id);
 
+    const socketBeforeReload = lastSocket(transport);
     await page.reload();
-    await expect.poll(() => pendingEditCount(page, issue.primary_artifact_id), PROBE).toBe(0);
+    const reloaded = await admittedSocket(transport, socketBeforeReload);
+    // The server has answered each row's bytes the reloaded page sent, and the hold keeps every
+    // answer from the page.
+    await expect
+      .poll(
+        () => {
+          const answered = new Set(
+            socketAnswers(transport, reloaded).flatMap(({ frame, status }) =>
+              status === undefined || frame.update === undefined
+                ? []
+                : [Buffer.from(frame.update).toString("hex")]
+            )
+          );
+          return rows.filter((row) => answered.has(Buffer.from(row.update).toString("hex"))).length;
+        },
+        { ...PROBE, message: "the server answered each row's bytes on the reloaded page's socket" }
+      )
+      .toBe(rows.length);
+    expect(await pendingEditCount(page, issue.primary_artifact_id)).toBeGreaterThan(0);
+
     await transport.releaseServerFrames();
+    await expect.poll(() => pendingEditCount(page, issue.primary_artifact_id), PROBE).toBe(0);
     expect((await getArtifactText(issue.primary_artifact_id)).markdown).toContain(paragraph);
   } finally {
     await alice.close();

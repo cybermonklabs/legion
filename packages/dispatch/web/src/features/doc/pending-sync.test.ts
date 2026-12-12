@@ -85,6 +85,7 @@ test("a connection presents its schema version and creatable version, and its ve
       onPending() {},
       onStatus() {},
       onSynced() {},
+      onUpdateRefused() {},
       schemaCreatable: 1,
       schemaVersion: 2,
     });
@@ -135,6 +136,7 @@ async function admitted(
     onSynced: () => {
       synced = true;
     },
+    onUpdateRefused() {},
     schemaCreatable: compiledSchemaCreatable,
     schemaVersion: compiledBlockSchema.version,
   });

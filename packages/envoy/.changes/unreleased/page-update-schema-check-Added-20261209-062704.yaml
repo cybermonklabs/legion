@@ -1,0 +1,26 @@
+kind: Added
+body: |-
+  Dispatch now checks what each page update inserts into a document before the update has any
+  effect. An update that inserts a node, a mark or an attribute the Proof schema never admits at
+  its place, or nests past the read's depth bounds, is refused whole: the room, the store and the
+  other pages keep nothing of it, and the page is sent the refused Yjs clients and clocks, then
+  `SyncStatus(0)`, then a 4413 close with reason `DOC_UPDATE_REFUSED`. A deletion, a rule that
+  counts children or sets their order, a value ygo cannot decode, and loads, catch-ups and relays
+  of stored bytes are not judged, and keep their earlier behaviour.
+
+  A part of a page update that waits for an edit the room lacks is stored with a marker in
+  `doc_guarded_ranges` and lands only through the same check, whichever origin supplies its
+  predecessor and across restarts; the landing's append moves the landed bytes out of the row
+  that held them back. A later refusal of such a part closes no page: the first process to record
+  it in `doc_refused_clients` removes that client's structs from the refused clock on from every
+  stored update, checkpoint and snapshot of the document, stores none of them again, and logs it
+  once. Migration `20261209061329` adds both tables; the release before this one neither reads
+  nor writes them.
+
+  A page whose update is refused stops editing while one browser-store transaction removes the
+  refused edit and its dependents. It keeps independent edits, reads the document again, and
+  reports how many edits were not saved. A refused recovery row is pruned before re-admission;
+  a rebuilt-history close drops the stale row before reloading and preserves its warning.
+time: 2026-12-09T06:27:04Z
+custom:
+    Issue: page-update-schema-check

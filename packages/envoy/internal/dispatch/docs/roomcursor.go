@@ -94,6 +94,8 @@ type roomLoad struct {
 	// (takeState, takeLoadedState) and decodes it itself (bootstrapLoadedState) rather than ygo:
 	// nil once taken, and for a load that read an empty history.
 	state []byte
+	// guarded is restored only in OnRoomReady, after persistence and relay observers exist.
+	guarded []byte
 	// appended are the versions took recorded before the instance existed, folded into its cursor
 	// when it does (start). instance is that instance, which took advances directly from then on.
 	appended []int64
@@ -120,15 +122,17 @@ func (s *Service) beginRoomLoad(room string) *roomLoad {
 	return load
 }
 
-// read records what the load's read of the store saw: the head, the version the room it loads
-// holds every update through, the state through that head, which the room's load applies next
-// (takeState), and rendered, what a document socket's admission read and rendered of that state,
+// read records what the load's read of the store saw, loaded: its version, the head the room it
+// loads holds every update through; its update, the state through that head, which the room's load
+// applies next (takeState); and its guarded bytes, which the room restores once it is ready
+// (takeGuarded). rendered is what a document socket's admission read and rendered of that state,
 // when the load took that socket's preload, zero when the load read the store itself (takeLoaded).
-func (load *roomLoad) read(head persistence.Version, state []byte, rendered admissionRendering) {
+func (load *roomLoad) read(loaded guardedLoadResult, rendered admissionRendering) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
-	load.head = int64(head)
-	load.state, load.size, load.rendered = state, len(state), rendered
+	load.head = int64(loaded.Version)
+	load.state, load.size, load.rendered = loaded.Update, len(loaded.Update), rendered
+	load.guarded = loaded.guarded
 }
 
 // takeState hands over the state the load read, once, so the record holds no copy of it for as
@@ -139,6 +143,14 @@ func (load *roomLoad) takeState() []byte {
 	state := load.state
 	load.state = nil
 	return state
+}
+
+func (load *roomLoad) takeGuarded() []byte {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	guarded := load.guarded
+	load.guarded = nil
+	return guarded
 }
 
 // takeLoaded is the size of the history the load read, and what a socket's admission read and

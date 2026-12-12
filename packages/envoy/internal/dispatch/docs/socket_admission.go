@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
-	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -48,15 +47,15 @@ type admissionRendering struct {
 // offered while it ran, sweeps it (onLoadDocument), and an offer made once the room is loaded here
 // is not stored at all - so no entry outlasts the room's load by the socket's whole lifetime.
 type preloadedDocument struct {
-	loaded   persistence.LoadResult
+	loaded   guardedLoadResult
 	rendered admissionRendering
 }
 
 // release empties the preload and returns what it held, so a socket whose withdraw closure still
 // points at it keeps neither the loaded history nor its admission rendering alive.
-func (p *preloadedDocument) release() (persistence.LoadResult, admissionRendering) {
+func (p *preloadedDocument) release() (guardedLoadResult, admissionRendering) {
 	loaded, rendered := p.loaded, p.rendered
-	p.loaded, p.rendered = persistence.LoadResult{}, admissionRendering{}
+	p.loaded, p.rendered = guardedLoadResult{}, admissionRendering{}
 	return loaded, rendered
 }
 
@@ -68,15 +67,15 @@ func (p *preloadedDocument) release() (persistence.LoadResult, admissionRenderin
 // loads the room itself. Either way the entry gives up the state it held, and no preload outlives
 // this load of the room: one offered while the load runs is swept where the load records itself
 // (onLoadDocument), and one offered after is not stored (offerPreload).
-func (s *Service) takePreload(room string) (persistence.LoadResult, admissionRendering, bool) {
+func (s *Service) takePreload(room string) (guardedLoadResult, admissionRendering, bool) {
 	value, ok := s.preloads.LoadAndDelete(room)
 	if !ok {
-		return persistence.LoadResult{}, admissionRendering{}, false
+		return guardedLoadResult{}, admissionRendering{}, false
 	}
 	loaded, rendered := value.(*preloadedDocument).release()
 	head, err := s.persistence.Head(context.Background(), room)
 	if err != nil || head != loaded.Version {
-		return persistence.LoadResult{}, admissionRendering{}, false
+		return guardedLoadResult{}, admissionRendering{}, false
 	}
 	return loaded, rendered, true
 }
@@ -509,6 +508,11 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 	if loaded == nil {
 		return func() {}, documentSince, nil
 	}
+	if len(loaded.guarded) > 0 {
+		// The admission's tree may include a judged scratch landing. The room must render its
+		// kept state itself, before OnRoomReady commits and measures the persisted landing.
+		rendered = admissionRendering{}
+	}
 	return s.offerPreload(room, loaded, rendered), documentSince, nil
 }
 
@@ -526,7 +530,7 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 // released at once rather than when the socket ends, which can be hours later. It returns what the
 // socket's end runs: withdraw its own offer if no load took or swept it. A withdraw whose preload
 // has gone finds the entry no longer its own (CompareAndDelete) and withdraws nothing.
-func (s *Service) offerPreload(room string, loaded *persistence.LoadResult, rendered admissionRendering) (withdraw func()) {
+func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered admissionRendering) (withdraw func()) {
 	preload := &preloadedDocument{loaded: *loaded, rendered: rendered}
 	state := s.lockState(room)
 	resident := s.roomLoadedHere(room)
@@ -536,7 +540,7 @@ func (s *Service) offerPreload(room string, loaded *persistence.LoadResult, rend
 	}
 	s.unlockState(room, state)
 	if s.afterSocketPreload != nil {
-		s.afterSocketPreload(room, loaded)
+		s.afterSocketPreload(room, &loaded.LoadResult)
 	}
 	if resident || lost {
 		return func() {}
