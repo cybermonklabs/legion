@@ -98,14 +98,13 @@ bun_script_test(
     script = "verify-build",
 )
 
-# The six test files test:long runs (package.json's test:long names them, and its test:main leaves
+# The five test files test:long runs (package.json's test:long names them, and its test:main leaves
 # them out). A file is here when it runs the pinned Claude Code or Codex, or when it is among the
 # slowest, so that the two halves take about the same time
 # (.github/ci-notes/ci.md#the-claude-envoy-jobs-12-minute-limit).
 _LONG = [
     "tests/answers-claude.test.ts",
     "tests/codex-real.test.ts",
-    "tests/codex-shared-real.test.ts",
     "tests/legion-phase-hook-claude.test.ts",
     "tests/open-asks-hook.test.ts",
     "tests/stop-open-asks-claude.test.ts",
@@ -115,8 +114,8 @@ _LONG = [
 # test:main`: every test file but _LONG's), after the build its tests read (_BUILT), with
 # LEGION_E2E on, which runs tests/agent-stream-reply-grant.test.ts's NATS image under the runner's
 # Docker. tests/send-arguments.test.ts runs a row under zsh, refusing on GitHub Actions without
-# it; no file of this half runs Claude Code or Codex. tests/transpiler-cache.test.ts reads every
-# .ts file under tests/, so the copy holds _LONG's files too. The command runs
+# it; no file of this half runs the pinned Claude Code or Codex. tests/transpiler-cache.test.ts
+# reads every .ts file under tests/, so the copy holds _LONG's files too. The command runs
 # tests/build-inputs.test.ts too, which holds the bundles' reads to paths inside the repository's
 # root: the store is inside the copy (store_in_copy), as in bun_test_build_inputs below. Its hard
 # links and the runner's Docker daemon are outside the sandbox's mounts, so the target runs

@@ -1291,7 +1291,7 @@ process.stderr.write(error);process.stdout.write(output);process.exit(code);`,
             request.body["command_outcome"] === "refused",
         ),
       )
-      await until("the MCP writer's durable take after its turns snapshot rewrite", async () =>
+      await until("the MCP writer's durable take", async () =>
         (await recordedTakes(pluginData, setup.session)).has(serverMessage.id) ? true : undefined,
       )
       const serverEnd = fileTimes(join(markers, takenMarkerName(serverMessage.id)))
@@ -1316,7 +1316,6 @@ process.stderr.write(error);process.stdout.write(output);process.exit(code);`,
       expect(oldFormat.rows).toEqual([])
       expect(serverBegin.mtimeNs < hookBegin.ctimeNs).toBe(true)
       expect(hookBegin.ctimeNs <= hookEnd.mtimeNs).toBe(true)
-      expect(hookEnd.mtimeNs < rewrite.mtimeNs).toBe(true)
       expect(hookEnd.mtimeNs < serverEnd.mtimeNs).toBe(true)
       // `recordTakenMessage` creates the take marker before it returns, and the answered write
       // starts only after that, so the marker's mtime is never later than the turns file's.
@@ -1362,7 +1361,7 @@ process.stderr.write(error);process.stdout.write(output);process.exit(code);`,
         new Set([hookMessage.id, serverMessage.id]),
         "before both real writes",
       )
-      const order = [serverBegin, hookBegin, hookEnd, rewrite, serverEnd].map((stamp) => ({
+      const order = [serverBegin, hookBegin, hookEnd, serverEnd, rewrite].map((stamp) => ({
         path: stamp.path,
         mtimeNs: String(stamp.mtimeNs),
         ctimeNs: String(stamp.ctimeNs),
@@ -1376,7 +1375,7 @@ process.stderr.write(error);process.stdout.write(output);process.exit(code);`,
         oldFormat,
       })
       console.log(
-        `real writers ${setup.session}: hook PID ${hookProcess?.pid}, MCP PID ${serverProcess?.pid}; MCP snapshot < hook inbox reservation <= hook marker < main-format snapshot rewrite <= MCP marker; ${JSON.stringify(order)}; fresh SessionStart provider ${later.from + 1}`,
+        `real writers ${setup.session}: hook PID ${hookProcess?.pid}, MCP PID ${serverProcess?.pid}; MCP snapshot < hook inbox reservation <= hook marker < MCP marker <= answered snapshot rewrite; ${JSON.stringify(order)}; fresh SessionStart provider ${later.from + 1}`,
       )
     })
 

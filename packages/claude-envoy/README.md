@@ -556,7 +556,7 @@ Only that lane passes `LEGION_TEST_CODEX` into its Bazel tests.
 Without it the file fails on GitHub Actions (`GITHUB_ACTIONS=true`) with an error naming `LEGION_TEST_CODEX`, and a run anywhere else skips.
 Its reference rows (`real references: …`) also need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
 The SessionStart/inbox, side-question and Stop rows need neither.
-Run it from the repository root with the guard and preload of `test:long`, the package's script that runs it in CI, but not through that script, which would run its other five files too; `/path/to/codex` is the native Codex binary:
+Run it from the repository root with the guard and preload of `test:long`, the package's script that runs it in CI, but not through that script, which would run its other four files too; `/path/to/codex` is the native Codex binary:
 
 ```bash
 cd packages/claude-envoy

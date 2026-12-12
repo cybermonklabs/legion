@@ -206,25 +206,30 @@ Standalone jobs whose membership is fixed keep their display names.
 ## The Claude Envoy job's 12-minute limit
 
 The job runs two sub-jobs at once, each on a runner of its own and each with a 12-minute limit, 720 s.
-`claude-envoy-share` runs the unit `claude-envoy/claude-envoy`: the lint, the typecheck, the release's build and check, the two packs and `//packages/claude-envoy:bun_test`, the package's `test:main`, which runs every test file but six.
-`claude-envoy-long-share` runs the unit `claude-envoy/claude-envoy-long`: `//packages/claude-envoy:bun_test_long`, the package's `test:long`, which runs those six, the files `_LONG` in `packages/claude-envoy/BUILD.bazel` names.
+`claude-envoy-share` runs the unit `claude-envoy/claude-envoy`: the lint, the typecheck, the release's build and check, the two packs and `//packages/claude-envoy:bun_test`, the package's `test:main`, which runs every test file but five.
+`claude-envoy-long-share` runs the unit `claude-envoy/claude-envoy-long`: `//packages/claude-envoy:bun_test_long`, the package's `test:long`, which runs those five, the files `_LONG` in `packages/claude-envoy/BUILD.bazel` names.
 A file is among them when it runs the pinned Claude Code or Codex, or when it is among the slowest, so that the two halves take about the same time.
 Only the long sub-job installs Claude Code and Codex.
 
 With every test file in one target, the job left its limit too little room.
-Its Bazel step took 625 s in a run at 17827e45, on main, and 630 s in a run at 2e66642c, where the test target alone took 612.6 s (`Ran 2062 tests across 106 files. [612.60s]`), its rows 591.0 s of that.
-That is past 80% of the limit, 576 s, the bound each sub-job's time is held under.
+Its Bazel step took 625 s in a run at 17827e45, on main, and 630 s in a run at 2e6642c9 (run 48886526326), where Bun's run of the tests inside the target took 612.6 s (`Ran 2062 tests across 106 files. [612.60s]`), its rows 591.0 s of that.
+That is past 576 s, 80% of the limit.
 Raising the limit until 612.6 s fell under 80% of it would keep the job past ten minutes; split, the two halves run beside each other, so the job takes about as long as its slower half.
 
-The rows of each half, summed, in that CI run and in two Jobs of 4 CPUs and 8 GiB under gVisor:
+The rows of each half, summed, in that CI run and in two Jobs of 4 CPUs and 8 GiB under gVisor; the last row is instead Bun's whole run of each half, its file loading and hooks included, each half run alone in such a Job:
 
-| Run | `test:long`'s six files | The other files | Every file |
+| Run | `test:long`'s five files | The other files | Every file |
 | --- | --- | --- | --- |
-| CI, at 2e66642c | 328.3 s | 262.7 s | 591.0 s |
+| CI, at 2e6642c9 | 328.3 s | 262.7 s | 591.0 s |
 | Job, at 6cece6d2 | 438.2 s | 362.6 s | 800.8 s |
 | Job, at bf75a0e9 | 434.4 s | 418.1 s | 852.5 s |
+| Job, at dff91e57, Bun's run of each half (`test:long` then also held `codex-shared-real.test.ts`, whose rows all skip) | 445.5 s | 451.4 s | |
 
-Each half's sum is under 576 s in each run, so each sub-job keeps the 12-minute limit.
+The rest of a sub-job's time is its setup steps and the Bazel step's work outside the rows.
+In the run at 2e6642c9 the steps before the Bazel step took checkout 17 s, setup-bun 3 s, install-claude-code 1 s, install-codex 3 s, the image pull 7 s, install-zsh 3 s and Bazel's setup 7 s, and the Bazel step spent 39 s outside the rows (630 s less 591.0 s).
+From those parts the long sub-job (checkout, setup-bun, the two installs, the pull and Bazel's setup: 38 s) takes about 38 + 39 + 328.3 = 405.3 s plus 1 s of post steps, about 406 s.
+The other sub-job (checkout, the pull, zsh and Bazel's setup: 34 s) takes about 34 + 39 + 262.7 = 335.7 s plus 3 s of tarball and post steps, about 339 s.
+Both are estimates from one run's parts, each under 576 s.
 
 Neither sub-job runs `bun install`: Bazel's own Bun installs the packages inside the Bazel step (`.github/actions/bazel-test`).
 Before the split, two runs of the job that restored neither Bazel cache (the repository cache and the disk cache both missed) fetched and built all its targets need.

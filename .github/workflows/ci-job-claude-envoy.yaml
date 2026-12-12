@@ -14,7 +14,7 @@ name: CI job claude-envoy
 #
 # The file holds two jobs, and both run under ci.yaml's claude-envoy at once, each on a runner of
 # its own: claude-envoy runs the lint, the typecheck, the release's build and check, the test
-# files of the package's test:main and the release's two packs; claude-envoy-long runs the six
+# files of the package's test:main and the release's two packs; claude-envoy-long runs the five
 # test files of test:long, which run the pinned Claude Code or Codex or are among the slowest
 # (packages/claude-envoy/BUILD.bazel's _LONG). The caller's result is the result of both.
 # why: .github/ci-notes/ci.md#the-claude-envoy-jobs-12-minute-limit
@@ -45,10 +45,8 @@ jobs:
     name: claude-envoy-share
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['claude-envoy']['claude-envoy'] != null
     runs-on: ubuntu-24.04-arm
-    # The rows of test:main's files summed 262.7 s in a CI run at 2e66642c, and 362.6 s and
-    # 418.1 s in Jobs of 4 CPUs and 8 GiB under gVisor at 6cece6d2 and bf75a0e9.
     # why: .github/ci-notes/ci.md#the-claude-envoy-jobs-12-minute-limit
-    timeout-minutes: 12 # 418.1 s, the most test:main's rows summed, < 576 s, 80% of 720 s
+    timeout-minutes: 12 # about 339 s from the 2e6642c9 run's step times (rows 262.7 s), < 576 s, 80% of 720 s
     env:
       JOB_TIMEOUT_MINUTES: 12 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: claude-envoy/claude-envoy
@@ -68,7 +66,7 @@ jobs:
       - name: Pre-pull the NATS image the reply-grant row runs
         uses: ./.github/actions/pull-test-images
         with:
-          images: ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
+          images: &nats_image ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
       # tests/send-arguments.test.ts runs envoy-send's printed resend command under bash and under
       # zsh, whose EQUALS option reads a bare `=word` as a path, and fails the zsh row on CI where
       # zsh is missing; the runner image has no zsh.
@@ -88,8 +86,8 @@ jobs:
       # of the package's test:main (LEGION_E2E, the target's own env) and the release's two packs
       # (tests/pack-check.sh: the Claude Code plugin with this tree's legion.daemonApiVersion, and
       # the Codex plugin), each over the build it makes and checks in its own copy first; all on
-      # Bazel's own Bun and install. No file of test:main runs Claude Code or Codex, so this job
-      # installs neither: claude-envoy-long runs the files that do.
+      # Bazel's own Bun and install. No file of test:main runs the pinned Claude Code or Codex, so
+      # this job installs neither: claude-envoy-long runs the files that do.
       - name: Run the reached Claude Envoy plugin targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
@@ -154,10 +152,8 @@ jobs:
     name: claude-envoy-long-share
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['claude-envoy']['claude-envoy-long'] != null
     runs-on: ubuntu-24.04-arm
-    # The rows of test:long's files summed 328.3 s in a CI run at 2e66642c, and 438.2 s and
-    # 434.4 s in Jobs of 4 CPUs and 8 GiB under gVisor at 6cece6d2 and bf75a0e9.
     # why: .github/ci-notes/ci.md#the-claude-envoy-jobs-12-minute-limit
-    timeout-minutes: 12 # 438.2 s, the most test:long's rows summed, < 576 s, 80% of 720 s
+    timeout-minutes: 12 # about 406 s from the 2e6642c9 run's step times (rows 328.3 s), < 576 s, 80% of 720 s
     env:
       JOB_TIMEOUT_MINUTES: 12 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: claude-envoy/claude-envoy-long
@@ -182,7 +178,7 @@ jobs:
       - name: Pre-pull the NATS image the reference rows run
         uses: ./.github/actions/pull-test-images
         with:
-          images: ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
+          images: *nats_image
       - *setup_bazel
       # The test files of the package's test:long, over the build the target makes and checks in
       # its own copy first, on Bazel's own Bun and install. --config=ci passes the tests
