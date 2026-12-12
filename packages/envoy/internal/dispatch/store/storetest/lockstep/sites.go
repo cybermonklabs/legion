@@ -207,7 +207,10 @@ var storeWriteCallSites = map[string]string{
 	// The seed's comments, with their author's person node and each comment's authored_by
 	// tuple, which its one batch write states as a seeded database's own writer, the session
 	// nodes of the followers its ask batch copies, and its issues', asks' and messages' nodes,
-	// each written in the batch that copies their rows, in its project, before any row of it.
+	// each written in the batch that copies their rows, in its project, before any row of it; and
+	// the needs tuple of each blocked_by link, appended out of the issue nodes the issues' batches
+	// wrote, in the batch that copies the links, before any row of it.
+	"cmd/dispatch-seed/write_core.go#writeIssueLinks":     "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
 	"cmd/dispatch-seed/write_core.go#writeIssues":         "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
 	"cmd/dispatch-seed/write_items.go#writeAsks":          "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
 	"cmd/dispatch-seed/write_items.go#writeComments":      "cmd/dispatch-seed#TestTheSeedsCommentWriteTakesTheStoreLockOrder",

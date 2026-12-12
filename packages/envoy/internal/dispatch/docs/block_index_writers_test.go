@@ -720,6 +720,8 @@ var indexPasses = map[string]string{
 	"cmd/dispatch-seed/write_core.go#writeIssues":    "the seed's own plan",
 	"cmd/dispatch-seed/write_items.go#writeAsks":     "the seed's own plan",
 	"cmd/dispatch-seed/write_items.go#writeMessages": "the seed's own plan",
+	// The seed's issue links: the needs tuple of each, drawn from the plan before its row.
+	"cmd/dispatch-seed/write_core.go#writeIssueLinks": "the seed's own plan",
 	// The seed's asks: the session node of each follower the batch copies, drawn from the plan.
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "the seed's own plan",
 	// The backfill of the rows written before the store existed. Each pass reads the rows of

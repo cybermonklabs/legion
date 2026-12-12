@@ -453,17 +453,18 @@ var seedStatementSpace = regexp.MustCompile(`\s+`)
 //
 // One run writes all three, in this order and each in transactions of its own: its documents
 // (writeDocument), then its asks, with what each states and the session nodes of their followers
-// (writeAsks, writeFollowerNodes), then its comments (writeComments). Before the run starts the
-// test holds the asks and the comments tables in share mode, which no read and no row lock
-// conflicts with and every insert does, so the seed writes its documents and queues at its first
-// insert into asks: what it appended by then is writeDocument's. Let go, it writes its asks and
-// their followers' nodes and queues at its first insert into comments, whose batch's store write
-// comes before that insert and has not committed: what it appended by then is writeAsks' and
-// writeFollowerNodes'. Let go of that hold, it writes its comments, its messages and the rest of
-// its data set, whose deliveries answer and decline asks through asks.Settle, and exits: what it
-// appended since is writeComments', writeMessages' and Settle's. A scale too small to reach one of
-// the three would leave that drive appending none of what its Counts say it does, and the test
-// fails on it.
+// (writeAsks, writeFollowerNodes), then its comments (writeComments). Its issues and their links
+// (writeIssues, writeIssueLinks) come before its documents. Before the run starts the test holds
+// the asks and the comments tables in share mode, which no read and no row lock conflicts with
+// and every insert does, so the seed writes its issues, their links and its documents and queues
+// at its first insert into asks: what it appended by then is writeIssues', writeIssueLinks' and
+// writeDocument's. Let go, it writes its asks and their followers' nodes and queues at its first
+// insert into comments, whose batch's store write comes before that insert and has not committed:
+// what it appended by then is writeAsks' and writeFollowerNodes'. Let go of that hold, it writes
+// its comments, its messages and the rest of its data set, whose deliveries answer and decline
+// asks through asks.Settle, and exits: what it appended since is writeComments', writeMessages'
+// and Settle's. A scale too small to reach one of the three would leave that drive appending none
+// of what its Counts say it does, and the test fails on it.
 func seedRunDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	database := storetest.Open(t)
@@ -514,7 +515,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 	return []StoreDrive{{
 		Name: seedDocumentsDrive, Database: database,
 		Sites: []string{"cmd/dispatch-seed/write_docs.go#writeDocument", "cmd/dispatch-seed/write_core.go#writeIssues",
-			"refs/blocks.go#Queue", "graphstore/write.go#Caused"},
+			"cmd/dispatch-seed/write_core.go#writeIssueLinks", "refs/blocks.go#Queue", "graphstore/write.go#Caused"},
 		Ready: func(t *testing.T) {
 			t.Helper()
 			binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed"})
@@ -526,13 +527,15 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 				"--database-url", database.Pool.Config().ConnString(), "--scale", seedScale, "--no-migrate"))
 			queuedAt(t, asks, "asks", "insert into asks")
 		},
-		// The issues' nodes, which the seed writes before their documents, each document's node,
-		// and each document's latest version, indexed as its first: the blocks it states afresh and
-		// the references they hold. Every node of the seed is in its project.
+		// The issues' nodes, which the seed writes before their documents, the needs tuple of each
+		// blocked_by link, which it writes after the issues and before the documents, each
+		// document's node, and each document's latest version, indexed as its first: the blocks it
+		// states afresh and the references they hold. Every node of the seed is in its project.
 		Counts: map[StoredKind][]string{
 			{graphstore.KindIssue, graphstore.AttributeVisibility}:    {graphstore.KindIssue},
 			{graphstore.KindIssue, graphstore.AttributeState}:         {graphstore.KindIssue},
 			{graphstore.KindIssue, graphstore.AttributeProject}:       {graphstore.KindIssue},
+			{graphstore.KindIssue, graphstore.TupleNeeds}:             {"issue_relation"},
 			{graphstore.KindArtifact, graphstore.AttributeVisibility}: {graphstore.KindArtifact},
 			{graphstore.KindArtifact, graphstore.AttributeState}:      {graphstore.KindArtifact},
 			{graphstore.KindArtifact, graphstore.AttributeProject}:    {graphstore.KindArtifact},

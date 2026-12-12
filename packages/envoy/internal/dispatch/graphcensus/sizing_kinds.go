@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -322,9 +323,24 @@ func storeKinds() []StoreKind {
 		count:  `(select count(*) from issues where created_at > ` + sizingWindow + `)`,
 	}, {
 		Name: "issue_relation", MovedBy: movedWithBlocks, Tuples: 1,
-		Driver: "issues.parent_key of the issues created in the window, and issue_links.created_at: a child_of or a needs",
+		Driver: "issues.parent_key of the issues created in the window: a child_of; and each issue.created, issue.updated" +
+			" and issue.closed event in the window against the issue's event of those types before it by seq, or against no" +
+			" target for an issue.created: a needs asserted for each target its blocked_by adds and one retracted for each" +
+			" target it drops, and none for an event whose payload, or whose earlier event's payload, names no blocked_by",
 		count: `((select count(*) from issues where created_at > ` + sizingWindow + ` and parent_key is not null)
-			+ (select count(*) from issue_links where created_at > ` + sizingWindow + `))`,
+			+ (select count(*) from events e
+			   left join lateral (
+			     select p.payload from events p
+			     where p.issue_key = e.issue_key and p.type in ` + asof.IssueStateList() + ` and p.seq < e.seq
+			     order by p.seq desc limit 1
+			   ) earlier on e.type <> 'issue.created'
+			   cross join lateral (
+			     (` + blockedByTargets("e.payload") + ` except ` + blockedByTargets("earlier.payload") + `)
+			     union all
+			     (` + blockedByTargets("earlier.payload") + ` except ` + blockedByTargets("e.payload") + `)
+			   ) moved (target)
+			   where e.type in ` + asof.IssueStateList() + ` and e.created_at > ` + sizingWindow + `
+			     and e.payload ? 'blocked_by' and (e.type = 'issue.created' or earlier.payload ? 'blocked_by')))`,
 	}, {
 		Name: "artifact", MovedBy: movedHere, Nodes: 1, Tuples: 3,
 		Driver: "artifacts.created_at: the artifact's node and its visibility, state and project or parties",
@@ -562,6 +578,15 @@ func reachesANode(topic string) string {
 			strconv.Itoa(len(prefix)) + ` <= ` + addressBound + `)`
 	}
 	return `(` + names(contracts.AgentTopicPrefix) + ` or ` + names(contracts.RoleTopicPrefix) + `)`
+}
+
+// blockedByTargets is the select of each target the blocked_by member of an issue event's payload
+// lists, one row a target, payload being the SQL expression that holds the payload: none where the
+// member holds no array, as the issues shadow reads a payload whose member is null (asof).
+func blockedByTargets(payload string) string {
+	list := payload + `->'blocked_by'`
+	return `select jsonb_array_elements_text(case jsonb_typeof(` + list + `) when 'array' then ` + list +
+		` else '[]'::jsonb end)`
 }
 
 // sizingWritesWith is the sets of rows several terms count over, each read once for every term

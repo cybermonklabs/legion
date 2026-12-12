@@ -315,19 +315,78 @@ func (r *writersRig) settledAttempts(t *testing.T, of, id, state string) {
 	})
 }
 
+// createIssue creates an issue of the project SIZE titled title as alice, with spec as its spec
+// where it is not empty, waiting on blockedBy where it is not nil, and answers its key.
+func (r *writersRig) createIssue(t *testing.T, title, spec string, blockedBy []string) string {
+	t.Helper()
+	body := map[string]any{"project": "SIZE", "title": title}
+	if spec != "" {
+		body["spec"] = spec
+	}
+	if blockedBy != nil {
+		body["blocked_by"] = blockedBy
+	}
+	return decoded[struct {
+		Key string `json:"key"`
+	}](t, r.request(t, http.MethodPost, "/api/v1/issues", body, "alice", http.StatusCreated)).Key
+}
+
+// highestTuple is the seq of the newest tuple the store holds, 0 where it holds none.
+func (r *writersRig) highestTuple(t *testing.T) int64 {
+	t.Helper()
+	var seq int64
+	if err := r.database.Pool.QueryRow(context.Background(), `select coalesce(max(seq), 0) from graph_tuples`).Scan(&seq); err != nil {
+		t.Fatalf("read the newest tuple: %v", err)
+	}
+	return seq
+}
+
+// writeNeeds replaces issue's dependency list with targets through the PATCH, as alice, and holds
+// what it appended to asserted needs assertions and retracted needs retractions out of issue
+// (requireNeedsAppended).
+func (r *writersRig) writeNeeds(t *testing.T, issue string, targets []string, asserted, retracted int) {
+	t.Helper()
+	before := r.highestTuple(t)
+	r.request(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"blocked_by": targets}, "alice", http.StatusOK)
+	r.requireNeedsAppended(t, before, issue, asserted, retracted)
+}
+
+// requireNeedsAppended reads back the issue/needs/issue tuples out of issue the store appended past
+// seq after, and fails unless asserted of them assert and retracted of them retract: a write of a
+// dependency list asserts each target it adds, retracts each target it drops, and states nothing of
+// a target it keeps.
+func (r *writersRig) requireNeedsAppended(t *testing.T, after int64, issue string, asserted, retracted int) {
+	t.Helper()
+	var gotAsserted, gotRetracted int
+	if err := r.database.Pool.QueryRow(context.Background(), `
+		select count(*) filter (where asserted), count(*) filter (where not asserted) from graph_tuples
+		where seq > $1 and from_kind = $2 and from_id = $3 and kind = $4 and to_kind = $2
+	`, after, graphstore.KindIssue, issue, graphstore.TupleNeeds).Scan(&gotAsserted, &gotRetracted); err != nil {
+		t.Fatalf("read the needs tuples the write of %s's dependencies appended: %v", issue, err)
+	}
+	if gotAsserted != asserted || gotRetracted != retracted {
+		t.Errorf("the write of %s's dependencies appended %d needs assertion(s) and %d retraction(s), want %d and %d",
+			issue, gotAsserted, gotRetracted, asserted, retracted)
+	}
+}
+
 // importedDrives are the drives of every site the register of the store's writers lists in api,
 // docs and asks, each the real site reached as its own lock-step driver reaches it: the API's
 // through its HTTP routes, the settle of a delivery through the send the stand-in listener
 // answers, and the settlement and the block-index tick through the document service. They run in
 // this order over one database, each needing what the ones before it wrote: an issue with its
-// spec, an upload and an edit of a document, a comment on the issue and one anchored to the
-// document mentioning a session whose send is held, that send's settle, a reply to a mention whose
-// send was refused, a targeted message's delivery, an ask a session opens, a follow of it, the
-// spec's approval request renewed on a retry and handed back, a settlement opening an ask a
-// session wrote as a block, and the tick indexing a version a build without the block index
-// wrote. The comment path's drives name the sites the path runs in turn (comment): the path
-// itself, which writes the comment's node before its row (queueCommentRow) and its tuples under its
-// event (queueCommentCreated), and who wrote it.
+// spec, an issue created waiting on another, a dependency added to an issue, one replaced and an
+// issue's dependencies cleared, an upload and an edit of a document, a comment on the issue and
+// one anchored to the document mentioning a session whose send is held, that send's settle, a
+// reply to a mention whose send was refused, a targeted message's delivery, an ask a session
+// opens, a follow of it, the spec's approval request renewed on a retry and handed back, a
+// settlement opening an ask a session wrote as a block, and the tick indexing a version a build
+// without the block index wrote. The comment path's drives name the sites the path runs in turn
+// (comment): the path itself, which writes the comment's node before its row (queueCommentRow)
+// and its tuples under its event (queueCommentCreated), and who wrote it. Each drive of an issue's
+// dependency list creates in its Ready the issues it needs, and reads back the sign of each needs
+// tuple it appended (requireNeedsAppended): a create and an add assert alone, a replacement
+// retracts the target it drops and asserts the one it adds, and a clear retracts alone.
 //
 // The drives of a run's writes and of the reasoning kinds run right after the tick's, in this
 // order: a run of the command bar alice asks, a run an older pod recorded that a pass of the
@@ -349,6 +408,10 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	// lens on the spec, the pre-mortem a risk stands under, the issue whose spec holds a
 	// requirement, and the constraint under that issue.
 	var swept, run, reworded, edited, correctedMessage, deletedComment, deletedMessage, lens, premortem, requiring, constraint string
+	// The two issues the drives of an issue's dependency list wait on, which the first of them
+	// creates in its Ready, and the issue whose list each of them writes.
+	var blockers [2]string
+	var waiting string
 	nodeRoute := func(issue, address, route string) string {
 		return "/api/v1/issues/" + issue + "/nodes/" + url.PathEscape(address) + "/" + route
 	}
@@ -368,6 +431,45 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			r.issue, r.spec = created.Key, created.Primary
 		},
 		Counts: merged(newBlockCounted, objectNodeCounted(graphstore.KindIssue), objectNodeCounted(graphstore.KindArtifact)),
+	}, {
+		// An issue created waiting on one of two issues its Ready creates: the create's nodes and
+		// its spec's blocks, as the first create's, and the needs tuple of its one dependency,
+		// asserted under its issue.created.
+		Name: "api/issue_create.go#createIssueFrom, waiting on an issue", Database: r.database,
+		Sites: []string{"api/issue_create.go#createIssueFrom", "refs/blocks.go#Queue"},
+		Ready: func(t *testing.T) {
+			blockers = [2]string{r.createIssue(t, "Lay the foundation slab", "", nil), r.createIssue(t, "Order the roof trusses", "", nil)}
+		},
+		Drive: func(t *testing.T) {
+			before := r.highestTuple(t)
+			waiting = r.createIssue(t, "Pour the garage floor", "# Spec\n\nPour the garage floor once its forms stand.\n",
+				[]string{blockers[0]})
+			r.requireNeedsAppended(t, before, waiting, 1, 0)
+		},
+		Counts: merged(newBlockCounted, objectNodeCounted(graphstore.KindIssue), objectNodeCounted(graphstore.KindArtifact),
+			needsCounted),
+	}, {
+		// A dependency added to an issue that waits on none: one assertion alone.
+		Name: "api/issue_patch.go#writeIssue, adding a dependency", Database: r.database,
+		Sites:  []string{"api/issue_patch.go#writeIssue"},
+		Ready:  func(t *testing.T) { waiting = r.createIssue(t, "Frame the north wall", "", nil) },
+		Drive:  func(t *testing.T) { r.writeNeeds(t, waiting, []string{blockers[0]}, 1, 0) },
+		Counts: needsCounted,
+	}, {
+		// The dependency of an issue that waits on the first blocker replaced by the second: the
+		// retraction of the first and the assertion of the second.
+		Name: "api/issue_patch.go#writeIssue, replacing a dependency", Database: r.database,
+		Sites:  []string{"api/issue_patch.go#writeIssue"},
+		Ready:  func(t *testing.T) { waiting = r.createIssue(t, "Hang the kitchen doors", "", []string{blockers[0]}) },
+		Drive:  func(t *testing.T) { r.writeNeeds(t, waiting, []string{blockers[1]}, 1, 1) },
+		Counts: needsCounted,
+	}, {
+		// The dependencies of an issue that waits on both blockers cleared: two retractions alone.
+		Name: "api/issue_patch.go#writeIssue, clearing its dependencies", Database: r.database,
+		Sites:  []string{"api/issue_patch.go#writeIssue"},
+		Ready:  func(t *testing.T) { waiting = r.createIssue(t, "Paint the fence posts", "", blockers[:]) },
+		Drive:  func(t *testing.T) { r.writeNeeds(t, waiting, []string{}, 0, 2) },
+		Counts: needsCounted,
 	}, {
 		Name: "api/artifacts.go#storeArtifact", Database: r.database,
 		Sites: []string{"api/artifacts.go#storeArtifact", "docs/new_document.go#QueueNewArtifact", "refs/blocks.go#Queue"},
@@ -972,6 +1074,11 @@ var (
 	resolutionCounted = map[graphcensus.StoredKind][]string{
 		{graphstore.KindAsk, graphstore.TupleAnswerState}: {"ask_resolved"},
 		{graphstore.KindAsk, graphstore.TupleResolution}:  {"ask_resolved"},
+	}
+	// What a write of an issue's dependency list appends: the needs tuple of each target it adds,
+	// asserted, and of each it drops, retracted, which the term issue_relation counts.
+	needsCounted = map[graphcensus.StoredKind][]string{
+		{graphstore.KindIssue, graphstore.TupleNeeds}: {"issue_relation"},
 	}
 )
 

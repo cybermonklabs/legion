@@ -6,10 +6,12 @@
 // of that shape: the backlink count's arms each read the rows they read there.
 //
 // It writes the rows as SQL in one transaction, as the count's own tests do, and prints what it
-// wrote as JSON. The issue is SHAPE-1 of project SHAPE; the sources that cite it hang under
-// SHAPE-2. The seed is a test, TestSeedIssueShape, so the censuses of the writers of the store
-// and of its projections, which read the module's non-test files alone, hold none of its
-// statements to the server's writers.
+// wrote as JSON; in the same transaction it writes the issues' nodes, and the needs tuple of each
+// issue the issue blocks, through the store's writer (graphstore.Write), each before the rows that
+// project it. The issue is SHAPE-1 of project SHAPE; the sources that cite it hang under SHAPE-2.
+// The seed is a test, TestSeedIssueShape, so the censuses of the writers of the store and of its
+// projections, which read the module's non-test files alone, hold none of its statements to the
+// server's writers.
 //
 // To seed a database, name it and the shape file:
 //
@@ -37,11 +39,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -437,7 +441,13 @@ func seed(ctx context.Context, database *store.Store, shape Shape) (Report, erro
 	}
 	defer tx.Rollback(ctx)
 	for _, step := range steps(shape) {
-		if _, err := tx.Exec(ctx, step.statement, step.args...); err != nil {
+		var err error
+		if step.write != nil {
+			err = step.write(ctx, tx)
+		} else {
+			_, err = tx.Exec(ctx, step.statement, step.args...)
+		}
+		if err != nil {
 			return Report{}, fmt.Errorf("%s: %w", step.what, err)
 		}
 	}
@@ -476,15 +486,32 @@ const (
 	shapeActor = `{"kind":"user","id":"shape-seed"}`
 )
 
-// step is one statement of the seed and what it writes, which a failure names.
+// shapeAuthor is shapeActor as the model reads it, its kind and its id, which the seed's writes of
+// the store sign.
+var shapeAuthor = model.Actor{Kind: "user", ID: "shape-seed"}
+
+// step is one write of the seed and what it writes, which a failure names: a statement and its
+// arguments, or, where write is set, a write through the store's writer in the seed's transaction.
 type step struct {
 	what      string
 	statement string
 	args      []any
+	write     func(context.Context, pgx.Tx) error
 }
 
-// steps is every statement of the seed for shape, in order. Each writes one kind of row with
-// generate_series, its counts bound as arguments.
+// seedTime is the seed's time: the start of its transaction, which now() answers in each of its
+// statements and its issues rows take as their created_at, and which its writes of the store are
+// dated at.
+func seedTime(ctx context.Context, tx pgx.Tx) (time.Time, error) {
+	var at time.Time
+	err := tx.QueryRow(ctx, `select now()`).Scan(&at)
+	return at, err
+}
+
+// steps is every write of the seed for shape, in order. Each statement writes one kind of row
+// with generate_series, its counts bound as arguments. The issues' nodes go before the issues rows
+// and the needs tuples before the issue_links rows that project them, each signed by shapeAuthor at
+// the seed's time, and at the sentinel, since no event records them.
 func steps(shape Shape) []step {
 	// pgx binds a nil slice as null, whose cardinality is null, which would give every document
 	// one version and drop the spread: a shape without largest_versions binds an empty array.
@@ -499,24 +526,51 @@ func steps(shape Shape) []step {
 	}
 	spread -= others
 	all := []step{
-		{"create the project", `insert into projects (key, name, default_assignee) values ('SHAPE', 'Issue shape', 'shape-seed')`, nil},
+		{"create the project", `insert into projects (key, name, default_assignee) values ('SHAPE', 'Issue shape', 'shape-seed')`, nil, nil},
+		{what: "store the issues' nodes", write: func(ctx context.Context, tx pgx.Tx) error {
+			at, err := seedTime(ctx, tx)
+			if err != nil {
+				return err
+			}
+			nodes := make([]graphstore.Node, 0, 2+shape.Children+shape.BlockedIssues)
+			for n := 1; n <= 2+shape.Children+shape.BlockedIssues; n++ {
+				nodes = append(nodes, graphstore.IssueNode(fmt.Sprintf("SHAPE-%d", n), "SHAPE", shapeAuthor, at))
+			}
+			return graphstore.Write(ctx, tx, nodes, nil)
+		}},
 		{"create the issue, the host, the children and the blocked issues", `
 			insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 			select 'SHAPE-' || n, 'SHAPE', n, 'Issue shape ' || n,
 			       case when n between 3 and 2 + $1 then $2 end, $3::jsonb, 'U'
 			from generate_series(1, 2 + $1 + $4) n`,
-			[]any{shape.Children, shapeIssue, shapeActor, shape.BlockedIssues}},
+			[]any{shape.Children, shapeIssue, shapeActor, shape.BlockedIssues}, nil},
+		// Each issue the issue blocks waits on it: one needs tuple out of each into the issue.
+		{what: "state the needs of the issues the issue blocks", write: func(ctx context.Context, tx pgx.Tx) error {
+			at, err := seedTime(ctx, tx)
+			if err != nil {
+				return err
+			}
+			tuples := make([]graphstore.Tuple, 0, shape.BlockedIssues)
+			for n := 3 + shape.Children; n <= 2+shape.Children+shape.BlockedIssues; n++ {
+				tuples = append(tuples, graphstore.Tuple{
+					FromKind: graphstore.KindIssue, FromID: fmt.Sprintf("SHAPE-%d", n), Kind: graphstore.TupleNeeds,
+					ToKind: graphstore.KindIssue, ToID: shapeIssue,
+					At: at, Who: shapeAuthor, SourceEvent: graphstore.NoEvent, Asserted: true,
+				})
+			}
+			return graphstore.Write(ctx, tx, nil, tuples)
+		}},
 		{"block the issues the issue blocks", `
 			insert into issue_links (issue_key, kind, target_key)
 			select 'SHAPE-' || n, 'blocked_by', $2 from generate_series(3 + $1, 2 + $1 + $3) n`,
-			[]any{shape.Children, shapeIssue, shape.BlockedIssues}},
+			[]any{shape.Children, shapeIssue, shape.BlockedIssues}, nil},
 		{"create the issue's documents, files and pictures", `
 			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 			select $1, 'SHAPE', kind || '-' || n, kind || '-' || n, kind, $5::jsonb
 			from (select 'doc' as kind, n from generate_series(1, $2) n
 			      union all select 'file', n from generate_series(1, $3) n
 			      union all select 'image', n from generate_series(1, $4) n) a`,
-			[]any{shapeIssue, shape.Docs, shape.Files, shape.Images, shapeActor}},
+			[]any{shapeIssue, shape.Docs, shape.Files, shape.Images, shapeActor}, nil},
 		// Each document's version count: largest_versions for the first ones, then one each, and
 		// the spread round the documents after the largest, a document at a time.
 		{"write the documents' and files' versions", `
@@ -540,11 +594,11 @@ func steps(shape Shape) []step {
 			       case when c.kind <> 'doc' then 1 end,
 			       jsonb_build_array($6::jsonb), 'Version ' || v, v = 1
 			from counted c cross join lateral generate_series(1, c.versions) v`,
-			[]any{shapeIssue, largest, spread, shape.Docs, shape.VersionBytes, shapeActor}},
+			[]any{shapeIssue, largest, spread, shape.Docs, shape.VersionBytes, shapeActor}, nil},
 		{"create the citing documents", `
 			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 			select $1, 'SHAPE', 'cite-' || n, 'cite-' || n, 'doc', $3::jsonb from generate_series(1, $2) n`,
-			[]any{shapeHost, shape.CitingDocuments, shapeActor}},
+			[]any{shapeHost, shape.CitingDocuments, shapeActor}, nil},
 		// Block b of the citing documents is the (b mod documents)'th document's: the current
 		// relations come first, so every document holds a current one where there are enough.
 		{"list the citing blocks", `
@@ -553,14 +607,14 @@ func steps(shape Shape) []step {
 			       b <= $3 as current, b <= $4 as twice
 			from generate_series(1, $2) b
 			join artifacts a on a.issue_key = $5 and a.slug = 'cite-' || ((b - 1) % $1 + 1)`,
-			[]any{shape.CitingDocuments, shape.BlockRelations, shape.CurrentRelations, shape.TupleRows - shape.BlockRelations, shapeHost}},
+			[]any{shape.CitingDocuments, shape.BlockRelations, shape.CurrentRelations, shape.TupleRows - shape.BlockRelations, shapeHost}, nil},
 		{"index the citing blocks", `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-			select artifact_id, block_id, node_id, 'paragraph', 'sha', 'excerpt', 1, now() from shape_blocks`, nil},
+			select artifact_id, block_id, node_id, 'paragraph', 'sha', 'excerpt', 1, now() from shape_blocks`, nil, nil},
 		{"store the citing blocks' nodes", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 			select 'block', node_id, 'paragraph', 'project', 'live', now(), $1::jsonb, 0 from shape_blocks`,
-			[]any{shapeActor}},
+			[]any{shapeActor}, nil},
 		// A current relation's older tuple first where it has one, then each relation's newest:
 		// a current relation states the mention, any other has retracted it.
 		{"state the blocks' tuples", `
@@ -569,16 +623,16 @@ func steps(shape Shape) []step {
 			from (select node_id, 1 as turn, true as asserted from shape_blocks where twice
 			      union all select node_id, 2, current from shape_blocks) t
 			order by turn, node_id`,
-			[]any{shapeIssue, shapeActor}},
+			[]any{shapeIssue, shapeActor}, nil},
 		{"carry the current relations", `
 			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
 			select artifact_id, block_id, node_id, 'issue', $1, 'mentions', 1, 'block', node_id from shape_blocks where current`,
-			[]any{shapeIssue}},
+			[]any{shapeIssue}, nil},
 		{"mention the issue from the citing documents", `
 			insert into refs (from_kind, from_id, to_kind, to_id)
 			select 'artifact', a.id::text, 'issue', $1 from artifacts a
 			where a.issue_key = $2 and substr(a.slug, 6)::int <= $3`,
-			[]any{shapeIssue, shapeHost, shape.DocumentMentions}},
+			[]any{shapeIssue, shapeHost, shape.DocumentMentions}, nil},
 	}
 	all = append(all, itemSteps("comment", "body", true, shape.Comments)...)
 	all = append(all, itemSteps("message", "body", false, shape.Messages)...)
@@ -646,11 +700,11 @@ func itemSteps(kind, text string, revised bool, links ItemLinks) []step {
 		{"create the citing " + table, `
 			insert into ` + table + ` (issue_key, author, ` + text + `)
 			select $1, $2::jsonb, $3 from generate_series(1, $4)`,
-			[]any{shapeHost, shapeActor, itemCites, links.Items}},
+			[]any{shapeHost, shapeActor, itemCites, links.Items}, nil},
 		{"mention the issue from the citing " + table, `
 			insert into refs (from_kind, from_id, to_kind, to_id)
 			select '` + kind + `', id::text, 'issue', $1 from ` + table + ` where issue_key = $2 and ` + text + ` = $3`,
-			[]any{shapeIssue, shapeHost, itemCites}},
+			[]any{shapeIssue, shapeHost, itemCites}, nil},
 		{"list the citing " + table + "' blocks", `
 			create temporary table ` + listed + ` on commit drop as
 			select s.id, 'b' || b as block_id, '` + kind + `/' || s.id || '#b' || b as node_id, b - 1 as position
@@ -658,14 +712,14 @@ func itemSteps(kind, text string, revised bool, links ItemLinks) []step {
 			      where issue_key = $2 and ` + text + ` = $3) s
 			cross join generate_series(1, 2) b
 			where b = 1 or s.place <= $1`,
-			[]any{links.Links - links.Items, shapeHost, itemCites}},
+			[]any{links.Links - links.Items, shapeHost, itemCites}, nil},
 		{"index the citing " + table + "' blocks", `
 			insert into ` + blocks + ` (` + kind + `_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at` + revision + `)
-			select id, block_id, node_id, position, 'paragraph', 'sha', 'excerpt', now(), now()` + revisionValue + ` from ` + listed, nil},
+			select id, block_id, node_id, position, 'paragraph', 'sha', 'excerpt', now(), now()` + revisionValue + ` from ` + listed, nil, nil},
 		{"cite the issue from the citing " + table + "' blocks", `
 			insert into ` + refs + ` (` + kind + `_id, block_id, from_node, to_kind, to_id, kind)
 			select id, block_id, node_id, 'issue', $1, 'mentions' from ` + listed,
-			[]any{shapeIssue}},
+			[]any{shapeIssue}, nil},
 	}
 }
 

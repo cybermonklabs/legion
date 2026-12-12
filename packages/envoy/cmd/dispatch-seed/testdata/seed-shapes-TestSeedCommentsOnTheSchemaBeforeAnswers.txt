@@ -7,6 +7,8 @@
 # (run := seedAtOnce(t, database)[0]) and to log formatShapes(seedShapes(t, database, run)) after its
 # seed at 0.01, keeping the lines whose count is above zero, by:
 #   DISPATCH_TEST_DATABASE_URL=… go test -count=1 -v -run '^TestSeedCommentsOnTheSchemaBeforeAnswers$' ./cmd/dispatch-seed/
+# The name issue needs tuples was added to this list from a capture, by the same log edit and command, on
+# the tree of c2a637bb1f339bdea03b1605351c4f11b91a3201 with W's seed writer applied (cmd/dispatch-seed/write_core.go writeIssueLinks).
 anchor paragraph in another document asks	45
 anchor paragraph in another document comments	528
 anchor paragraph in the anchored document asks	8
@@ -41,6 +43,7 @@ graph arm 23	500
 graph arm 24 replies_to->comment_block	370
 graph arm 25 replies_to->ask_block	185
 graph arm 26 replies_to->message_block	67
+issue needs tuples	20
 size band 1-5 KB	1004
 size band 10-20 KB	390
 size band 100-660 KB	4
