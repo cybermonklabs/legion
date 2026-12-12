@@ -79,8 +79,9 @@ import {
  *   retry until the first is answered or its answer is dropped;
  * - a retry of a registration (its request id again) gets the answer the first got; it stores
  *   each new registration's marker in the context's mailbox before it answers, as fan-out applies
- *   the registration, unless made with `markRegistrations: false`, where a test stores each with
- *   `storeRegistrationMarker` where its case puts it;
+ *   the registration, unless made with `markRegistrations: false` or told `leaveUnmarked` for the
+ *   context's next one, where a test stores it with `storeRegistrationMarker` where its case puts
+ *   it;
  * - after a retirement it answers the context's tail check `retired`, until it registers again;
  * - it keeps each request it serves under the id the service stores a queued request under, the
  *   authenticated session and context of its subject with its request id, so two contexts'
@@ -248,6 +249,9 @@ export interface CatchupStandIn {
   /** Stores the marker of the context's registration in force in its mailbox now, as fan-out
    *  stores it when it applies the registration, and returns its sequence. */
   storeRegistrationMarker(sid: string, ctx: string): Promise<number>;
+  /** Stores no marker for the context's next new registration, whatever `markRegistrations`
+   *  says: the test stores it with {@link storeRegistrationMarker} where its case puts it. */
+  leaveUnmarked(sid: string, ctx: string): void;
   /** Ends the next catch-up read on its budget after `frames` frames: its answer names
    *  `bound_ended`, and the copies past them are withheld. */
   boundNextRead(frames: number): void;
@@ -330,6 +334,8 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   /** The contexts whose next read owes the retention gap of a registration answered with no
    *  `accounted_at`. */
   const owedGaps = new Set<string>();
+  /** The contexts whose next new registration gets no marker from the stand-in. */
+  const unmarked = new Set<string>();
   /** Each mailbox identity's `restored_through`. */
   const boundaries = new Map<string, bigint>();
   let positions: KV | undefined;
@@ -584,7 +590,9 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
           });
           if (result.accounted_at === undefined) owedGaps.add(context);
           else owedGaps.delete(context);
-          if (options.markRegistrations !== false) await storeRegistrationMarker(sid, ctx);
+          if (options.markRegistrations !== false && !unmarked.delete(context)) {
+            await storeRegistrationMarker(sid, ctx);
+          }
         }
         tailStates.set(context, { state: "registered" });
         return { request_id, result };
@@ -757,6 +765,9 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         .map(([, result]) => result);
     },
     storeRegistrationMarker,
+    leaveUnmarked(sid, ctx) {
+      unmarked.add(`${sid}.${ctx}`);
+    },
     boundNextRead(frames) {
       if (!Number.isSafeInteger(frames) || frames < 0) throw new RangeError(`${frames} frames`);
       nextBound = frames;

@@ -41,6 +41,7 @@ import {
   sessionUser,
   startSession,
   storeCopy,
+  watchPosition,
 } from "../../test/native/session-harness";
 import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline } from "../../test/nats-server";
 import { nativePeriods } from "../native/clock";
@@ -454,61 +455,66 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     }
     const last = await storeCopy(cluster, harness, INPUT, { label: "last" });
     catchup.hold("deadletter");
-    const clock: DrivenClock = drivenClock(START_MS);
-    const session = await startSession({
-      cluster,
-      user: INPUT,
-      clock,
-      host: recorder.host,
-      periods,
-    });
-    sessions.push(session);
-    await until("the first dead letter sent", () => requests("deadletter", INPUT).length === 1);
-    expect(shown(stand, INPUT.sid)).toEqual([own.digest, peer.digest]);
-    // The position waits on the dead letter: it holds the peer copy, not the refused one.
-    const waiting = await until("the position at the peer copy", async () => {
-      const read = await readPosition(harness, INPUT);
-      return read?.position.mailbox_seq === peer.seq ? read.position : undefined;
-    });
-    expect(waiting.outcome).toBe("handled");
-    catchup.release("deadletter");
-    await until("the last copy handled", () => shown(stand, INPUT.sid).length === 3);
-    expect(shown(stand, INPUT.sid)).toEqual([own.digest, peer.digest, last.digest]);
-    expect(recorder.copies.map((copy) => copy.origin)).toEqual([
-      {
-        subject: family(INPUT.sid),
-        project: PROJECT,
-        agentInput: {
-          token: "infra",
+    // The read's accounted writes follow the last copy's: the row reads that copy's own write.
+    const watch = await watchPosition(harness, INPUT);
+    try {
+      const clock: DrivenClock = drivenClock(START_MS);
+      const session = await startSession({
+        cluster,
+        user: INPUT,
+        clock,
+        host: recorder.host,
+        periods,
+      });
+      sessions.push(session);
+      await until("the first dead letter sent", () => requests("deadletter", INPUT).length === 1);
+      expect(shown(stand, INPUT.sid)).toEqual([own.digest, peer.digest]);
+      // The position waits on the dead letter: it holds the peer copy, not the refused one.
+      const waiting = await until("the position at the peer copy", async () => {
+        const read = await readPosition(harness, INPUT);
+        return read?.position.mailbox_seq === peer.seq ? read.position : undefined;
+      });
+      expect(waiting.outcome).toBe("handled");
+      catchup.release("deadletter");
+      await until("the last copy handled", () => shown(stand, INPUT.sid).length === 3);
+      expect(shown(stand, INPUT.sid)).toEqual([own.digest, peer.digest, last.digest]);
+      expect(recorder.copies.map((copy) => copy.origin)).toEqual([
+        {
+          subject: family(INPUT.sid),
           project: PROJECT,
-          session: INPUT.sid,
-          kind: "instruction",
-          version: "v1",
+          agentInput: {
+            token: "infra",
+            project: PROJECT,
+            session: INPUT.sid,
+            kind: "instruction",
+            version: "v1",
+          },
         },
-      },
-      { subject: agentSubject(PROJECT, INPUT.sid), project: PROJECT },
-      { subject: agentSubject(PROJECT, INPUT.sid), project: PROJECT },
-    ]);
-    expect(requests("deadletter", INPUT).map((record) => record.request)).toEqual(
-      refused.map((copy, index) => ({
-        request_id: expect.any(String),
-        mailbox_seq: copy.seq,
-        reason: AGENT_INPUT_REFUSED,
-        detail: planted[index]?.case,
-      }))
-    );
-    expect(session.counters().refused).toMatchObject({
-      other_session: 1,
-      project_mismatch: 1,
-      unsupported_version_or_kind: 2,
-      malformed: 1,
-      role_mailbox: 0,
-    });
-    const position = await until("the position at the last copy", async () => {
-      const read = await readPosition(harness, INPUT);
-      return read?.position.mailbox_seq === last.seq ? read.position : undefined;
-    });
-    expect(position.outcome).toBe("handled");
+        { subject: agentSubject(PROJECT, INPUT.sid), project: PROJECT },
+        { subject: agentSubject(PROJECT, INPUT.sid), project: PROJECT },
+      ]);
+      expect(requests("deadletter", INPUT).map((record) => record.request)).toEqual(
+        refused.map((copy, index) => ({
+          request_id: expect.any(String),
+          mailbox_seq: copy.seq,
+          reason: AGENT_INPUT_REFUSED,
+          detail: planted[index]?.case,
+        }))
+      );
+      expect(session.counters().refused).toMatchObject({
+        other_session: 1,
+        project_mismatch: 1,
+        unsupported_version_or_kind: 2,
+        malformed: 1,
+        role_mailbox: 0,
+      });
+      const position = await until("the last copy's write", () =>
+        watch.writes.find((write) => write.mailbox_seq === last.seq)
+      );
+      expect(position.outcome).toBe("handled");
+    } finally {
+      watch.stop();
+    }
   });
 
   test("an agent-input family copy in a held role's mailbox reaches no host callback and goes to the role service as a refusal receipt, never as a catch-up dead letter, ahead of the next copy's receipt", async () => {

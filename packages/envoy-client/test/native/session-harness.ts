@@ -204,6 +204,30 @@ export async function readPosition(
   return { position: decodeEnvoyNativePosition(entry.string()), revision: entry.revision };
 }
 
+/** The writes of `user`'s position a watch of its key reads from the call on, in order, the
+ *  record the key holds at the call first; `stop` ends the watch. */
+export interface PositionWatch {
+  readonly writes: readonly EnvoyNativePosition[];
+  stop(): void;
+}
+
+/** Watches `user`'s position key: a row reads each write a session made, which a read of the key
+ *  misses once a later write replaced it. */
+export async function watchPosition(
+  harness: NatsConnection,
+  user: NativeSessionUser
+): Promise<PositionWatch> {
+  const kv = await new Kvm(jetstream(harness)).open(ENVOY_POSITIONS_BUCKET);
+  const watch = await kv.watch({ key: envoyNativePositionKey(user.sid, user.ctx) });
+  const writes: EnvoyNativePosition[] = [];
+  void (async () => {
+    for await (const entry of watch) {
+      if (entry.operation === "PUT") writes.push(decodeEnvoyNativePosition(entry.string()));
+    }
+  })();
+  return { writes, stop: () => watch.stop() };
+}
+
 /** A send's body: the JSON of an envelope on `topic`, an agent's that names `sender` unless
  *  `fields` say otherwise (a field set to undefined is left out). */
 export function envelopeBody(

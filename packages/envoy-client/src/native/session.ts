@@ -115,8 +115,13 @@ import { wireText } from "./wire-text";
  * 7. Hand each accepted frame to the host in delivery order, one at a time: a copy with its
  *    verified origin, after which its position is written; an agent-input copy the origin rule
  *    refuses is dead-lettered through catch-up and its position written as `refused` only once
- *    the dead letter is durable; a gap with its report; a replay with no position move. While the
- *    host answers `wait`, nothing further is handed over and no position moves.
+ *    the dead letter is durable; a gap with its report; a replay with no position move. A marker
+ *    of the context's own mailbox carries nothing for the host: no host call, and its position
+ *    passes it as `accounted`. Once every frame a read brought is handled, a read that accounted
+ *    for the mailbox through its tail moves the position as `accounted`: a merged read that
+ *    ended before the activation point moves `read_seq` to that tail, past the copies the view
+ *    excludes, and any read may move the watermark. While the host answers `wait`, nothing
+ *    further is handed over and no position moves.
  *
  * A held role's frames go to the role adapter (`RoleMailboxes`), never to the position writer: it
  * releases them by the role's committed position, which the session reads through the caller's
@@ -268,23 +273,28 @@ export interface NativeSession {
 
 /** One item the session hands its host, in order. */
 type Work =
-  | { readonly kind: "frame"; readonly accepted: AcceptedFrame }
+  /** A frame, `activated` when the context had passed its activation point before it. */
+  | { readonly kind: "frame"; readonly accepted: AcceptedFrame; readonly activated: boolean }
   /** A held role's copy, whose receipt goes under `hold` once the host has answered. */
   | { readonly kind: "role_copy"; readonly accepted: AcceptedCopy; readonly hold: RoleHold }
   | { readonly kind: "gap"; readonly report: NativeGapReport }
   /** A read accounted for every copy of the mailbox through its tail, once every frame before
-   *  this item is handled. */
+   *  this item is handled; `registrationSeq` for a merged read sent under that registration that
+   *  ended before the activation point, whose tail `read_seq` then moves to. */
   | {
       readonly kind: "accounted";
       readonly mailboxStreamId: string;
       readonly tailSeq: number;
       readonly tailAt: string;
+      readonly registrationSeq?: number;
     };
 
 interface Attempt {
   readonly id: RandomId128;
   /** Its place in the order the session sends its tail and catch-up requests. */
   readonly sentAt: number;
+  /** A merged read's registration in force when it was sent; none for an own-mailbox read. */
+  readonly registrationSeq?: number;
   answer?: CatchupFramesResult;
 }
 
@@ -802,7 +812,11 @@ class Session implements NativeSession {
           }
           break;
         case "deliver":
-          this.queue.push({ kind: "frame", accepted: decision.frame });
+          this.queue.push({
+            kind: "frame",
+            accepted: decision.frame,
+            activated: decision.activated,
+          });
           break;
         case "role":
           this.actRoles(this.roles.receive(decision.frame, decision.bytes));
@@ -1048,7 +1062,11 @@ class Session implements NativeSession {
     const merged = !acceptance.activated();
     const cursor = merged ? position.read_seq : position.mailbox_seq;
     acceptance.catchupSent(requestId, BigInt(cursor));
-    const attempt: Attempt = { id: requestId, sentAt: ++this.requestsSent };
+    const attempt: Attempt = {
+      id: requestId,
+      sentAt: ++this.requestsSent,
+      ...(merged ? { registrationSeq: position.registration_seq } : {}),
+    };
     this.attempt = attempt;
     this.catchupAgain = false;
     void client
@@ -1118,7 +1136,9 @@ class Session implements NativeSession {
   }
 
   /** The answered attempt ended once the machine drained its chain: what it read is accounted
-   *  for once the host has handled it, and the answer's gap is reported after its copies. */
+   *  for once the host has handled it, and the answer's gap is reported after its copies. A merged
+   *  read that ended before the activation point moves `read_seq` to its tail then: every copy of
+   *  the view through it was handed over, and every other copy there the view excludes. */
   private checkAttempt(): void {
     const attempt = this.attempt;
     if (attempt?.answer === undefined || this.acceptance?.pendingCatchup() === attempt.id) {
@@ -1146,11 +1166,13 @@ class Session implements NativeSession {
     if (answer.bound_ended) {
       this.catchupAgain = true;
     } else {
+      const merged = attempt.registrationSeq !== undefined && !this.acceptance?.activated();
       this.queue.push({
         kind: "accounted",
         mailboxStreamId: answer.mailbox_stream_id,
         tailSeq: answer.tail_seq,
         tailAt: answer.tail_at,
+        ...(merged ? { registrationSeq: attempt.registrationSeq } : {}),
       });
     }
     if (this.catchupAgain) this.requestCatchup();
@@ -1196,13 +1218,21 @@ class Session implements NativeSession {
       case "accounted":
         if (keeper.current().mailbox_stream_id === work.mailboxStreamId) {
           this.accountedThrough = Math.max(this.accountedThrough ?? 0, work.tailSeq);
+          if (work.registrationSeq !== undefined) {
+            keeper.apply({
+              type: "read",
+              mailboxStreamId: work.mailboxStreamId,
+              registrationSeq: work.registrationSeq,
+              readSeq: work.tailSeq,
+            });
+          }
           keeper.offerWatermark(work.mailboxStreamId, work.tailSeq, work.tailAt);
         }
         return "done";
       case "gap":
         return this.reportGap(work.report);
       case "frame":
-        return this.handleFrame(work.accepted);
+        return this.handleFrame(work.accepted, work.activated);
       case "role_copy":
         return this.handleRoleCopy(work.accepted, work.hold);
     }
@@ -1220,9 +1250,12 @@ class Session implements NativeSession {
     return "done";
   }
 
-  private async handleFrame(accepted: AcceptedFrame): Promise<Handled> {
+  private async handleFrame(accepted: AcceptedFrame, activated: boolean): Promise<Handled> {
     if (isAcceptedGap(accepted)) return this.reportGap(frameGapReport(accepted));
-    if (!isAcceptedCopy(accepted)) return "done";
+    if (!isAcceptedCopy(accepted)) {
+      this.passMarker(accepted, activated);
+      return "done";
+    }
     // Here a catch-up frame's retention gap (`Envoy-Gap-Kind: retention`, `Envoy-Gap-First-Seq`)
     // is to be reported to the host before its copy, once the contracts' frame decoder reads
     // those headers; today it reads none, and a read's gap comes in its answer alone.
@@ -1295,6 +1328,23 @@ class Session implements NativeSession {
       place,
       source: { streamId: source_stream_id, seq: Number(source_seq) },
     };
+  }
+
+  /**
+   * A marker of the context's own mailbox, which carries nothing for the host and reaches no host
+   * callback: once every item before it is handled, the position passes it, `read_seq` and, when
+   * the context had passed its activation point before it, `mailbox_seq` with it. A replay, or a
+   * marker of another mailbox, which no merged view holds, moves nothing.
+   */
+  private passMarker(accepted: AcceptedFrame, activated: boolean): void {
+    const { frame, replay } = accepted;
+    if (replay || frame.item.type !== "marker" || frame.subject !== this.ownMailbox) return;
+    (this.keeper as PositionKeeper).apply({
+      type: "marker",
+      mailboxStreamId: frame.mailbox_stream_id,
+      seq: Number(frame.sequence),
+      activated,
+    });
   }
 
   /** An agent-input copy the origin rule refuses: no host call; dead-lettered through catch-up,

@@ -151,8 +151,10 @@ export type FrameDecision =
       readonly header?: string;
       readonly subject?: string;
     }
-  /** Hand the frame to the host, after every frame delivered before it. */
-  | { readonly type: "deliver"; readonly frame: AcceptedFrame }
+  /** Hand the frame to the host, after every frame delivered before it. `activated` when the
+   *  context had passed its activation point before the frame: false for the activation point's
+   *  own item, the merged view's last, and for every item before it. */
+  | { readonly type: "deliver"; readonly frame: AcceptedFrame; readonly activated: boolean }
   /** A role mailbox's frame of the held identity, for the role adapter, with the header and
    *  payload bytes it holds while it waits there. */
   | { readonly type: "role"; readonly frame: AcceptedFrame; readonly bytes: number }
@@ -529,7 +531,7 @@ export class FrameAcceptance {
   }
 
   private deliver(buffered: Buffered): FrameDecision {
-    return { type: "deliver", frame: this.accepted(buffered) };
+    return { type: "deliver", frame: this.accepted(buffered), activated: !this.merged };
   }
 
   private isAttemptFrame(buffered: Buffered): boolean {
@@ -620,12 +622,14 @@ export class FrameAcceptance {
     const position = this.released.get(frame.subject);
     if (frame.subject === this.ownMailbox) {
       if (this.merged && isActivationPoint(frame, this.registration, this.restore)) {
+        // The activation point's item is the merged view's last: it is released before the
+        // context activates.
+        out.push(this.deliver(buffered));
         this.merged = false;
         this.restore = undefined;
         if (position === undefined || frame.sequence > position) {
           this.released.set(frame.subject, frame.sequence);
         }
-        out.push(this.deliver(buffered));
         return true;
       }
     } else if (attempt.merged && !this.merged) {

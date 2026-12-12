@@ -30,9 +30,11 @@ import {
   PRESENCE,
   readPosition,
   requestsAnswered,
+  SOURCE_STREAM,
   sessionUser,
   startSession,
   storeCopy,
+  watchPosition,
 } from "../../test/native/session-harness";
 import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline } from "../../test/nats-server";
 import { startStallProxy } from "../../test/stall-proxy";
@@ -250,62 +252,86 @@ describe.skipIf(!nativeClusterEnabled)("the native session on the injected clock
     // module of the library arms a timer of its own (native-clock.test.ts reads their sources).
   });
 
-  test("a fully accounted read moves the watermark to its tail and the time the catch-up service returned, and the next write that has an outcome carries it; a second within an hour of the injected clock moves nothing, and one an hour on moves it again", async () => {
+  // libs-v-merged-view-ts watermark cases on the injected clock (libs-v-handler-clocks): "a fully
+  // accounted read ... sets accounted_seq to L and accounted_at to the returned time", a write of
+  // its own whose outcome is accounted, and "two fully accounted reads within an hour write the
+  // watermark once"; accounted_at is the catch-up service's clock, never the host's.
+  test("a fully accounted read writes its tail and the time the catch-up service returned as the watermark, outcome accounted, keeping the position and the source; a second within an hour of the injected clock writes none, and one an hour on writes it again", async () => {
     const periods = nativePeriods();
     const copy = await storeCopy(cluster, harness, WATERMARK, { label: "first" });
-    const { clock } = await begin(WATERMARK, { periods });
-    // The read that activates the context accounts through its registration marker, which the
-    // stand-in stored after the copy.
-    const jsm = await jetstreamManager(harness, { checkAPI: false });
-    const marker = await until("the registration marker", async () => {
-      const last = await jsm.streams
-        .getMessage(ENVOY_MAILBOXES_STREAM, {
-          last_by_subj: sessionMailboxSubject(WATERMARK.sid, WATERMARK.ctx),
-        })
-        .catch(() => null);
-      return last !== null && last.seq > copy.seq ? last.seq : undefined;
-    });
-    const handled = await until("the copy's write", async () => {
-      const read = await readPosition(harness, WATERMARK);
-      return read?.position.mailbox_seq === copy.seq ? read.position : undefined;
-    });
-    // No outcome names a moved watermark alone, so the read's waits for the next write: this one
-    // still holds the registration answer's, below the marker.
-    expect(handled.accounted_seq).toBeLessThan(marker);
-    // The stream's tail moves; the heartbeat's read accounts for it within the hour.
-    await requestsAnswered(clock, periods);
-    const filler = await storeCopy(cluster, harness, FILLER, { label: "tail" });
-    const reads = requests("catchup", WATERMARK).length;
-    clock.advance(periods.heartbeatMs);
-    await until("the heartbeat's read", () => requests("catchup", WATERMARK).length === reads + 1);
-    await requestsAnswered(clock, periods);
-    const second = await storeCopy(cluster, harness, WATERMARK, { label: "second" });
-    const first = await until("the second copy's write", async () => {
-      const read = await readPosition(harness, WATERMARK);
-      return read?.position.mailbox_seq === second.seq ? read.position : undefined;
-    });
-    // It carries the first read's watermark, through the marker, under its own outcome; the
-    // heartbeat's read, which accounted through the filler within the hour, moved nothing.
-    expect(first.outcome).toBe("handled");
-    expect(first.accounted_seq).toBeGreaterThanOrEqual(marker);
-    expect(first.accounted_seq).toBeLessThan(filler.seq);
-    // The catch-up service's own clock, not the injected one the session and its host read.
-    const accountedNs = parseCanonicalTime(first.accounted_at ?? "") ?? 0n;
-    expect(Number(accountedNs / 1_000_000n)).toBeLessThan(START_MS - 24 * 60 * 60 * 1000);
-    // An hour on, a fully accounted read moves it again, and the next copy's write carries it.
-    await requestsAnswered(clock, periods);
-    const before = requests("catchup", WATERMARK).length;
-    clock.advance(periods.watermarkMinIntervalMs);
-    await until("the read an hour on", () => requests("catchup", WATERMARK).length > before);
-    await requestsAnswered(clock, periods);
-    const third = await storeCopy(cluster, harness, WATERMARK, { label: "third" });
-    const moved = await until("the third copy's write", async () => {
-      const read = await readPosition(harness, WATERMARK);
-      return read?.position.mailbox_seq === third.seq ? read.position : undefined;
-    });
-    expect(moved.outcome).toBe("handled");
-    expect(moved.accounted_seq).toBeGreaterThanOrEqual(second.seq);
-    expect(moved.accounted_seq).toBeLessThan(third.seq);
+    const watch = await watchPosition(harness, WATERMARK);
+    try {
+      const { clock } = await begin(WATERMARK, { periods });
+      // The read that activates the context accounts through its registration marker, which the
+      // stand-in stored after the copy.
+      const jsm = await jetstreamManager(harness, { checkAPI: false });
+      const marker = await until("the registration marker", async () => {
+        const last = await jsm.streams
+          .getMessage(ENVOY_MAILBOXES_STREAM, {
+            last_by_subj: sessionMailboxSubject(WATERMARK.sid, WATERMARK.ctx),
+          })
+          .catch(() => null);
+        return last !== null && last.seq > copy.seq ? last.seq : undefined;
+      });
+      const handled = await until("the copy's write", () =>
+        watch.writes.find((write) => write.mailbox_seq === copy.seq)
+      );
+      // The copy's write holds the registration answer's watermark, below the marker; the read's
+      // own watermark comes in a write of its own after it.
+      expect(handled.outcome).toBe("handled");
+      expect(handled.accounted_seq).toBeLessThan(marker);
+      const first = await until("the read's watermark", () =>
+        watch.writes.find((write) => write.accounted_seq >= marker)
+      );
+      expect(first).toMatchObject({
+        outcome: "accounted",
+        mailbox_seq: copy.seq,
+        source_stream_id: SOURCE_STREAM,
+        source_seq: 1,
+      });
+      // The catch-up service's own clock, not the injected one the session and its host read.
+      const accountedNs = parseCanonicalTime(first.accounted_at ?? "") ?? 0n;
+      expect(Number(accountedNs / 1_000_000n)).toBeLessThan(START_MS - 24 * 60 * 60 * 1000);
+      // The stream's tail moves; the heartbeat's read accounts for it within the hour and writes
+      // no watermark, so the next copy's write still holds the first read's.
+      await requestsAnswered(clock, periods);
+      const filler = await storeCopy(cluster, harness, FILLER, { label: "tail" });
+      const reads = requests("catchup", WATERMARK).length;
+      clock.advance(periods.heartbeatMs);
+      await until(
+        "the heartbeat's read",
+        () => requests("catchup", WATERMARK).length === reads + 1
+      );
+      await requestsAnswered(clock, periods);
+      const second = await storeCopy(cluster, harness, WATERMARK, { label: "second" });
+      const within = await until("the second copy's write", () =>
+        watch.writes.find((write) => write.mailbox_seq === second.seq)
+      );
+      expect(within).toMatchObject({
+        outcome: "handled",
+        accounted_seq: first.accounted_seq,
+        accounted_at: first.accounted_at,
+      });
+      expect(within.accounted_seq).toBeLessThan(filler.seq);
+      // An hour on, a fully accounted read writes the watermark again, by itself.
+      await requestsAnswered(clock, periods);
+      const before = requests("catchup", WATERMARK).length;
+      clock.advance(periods.watermarkMinIntervalMs);
+      await until("the read an hour on", () => requests("catchup", WATERMARK).length > before);
+      const moved = await until("the watermark an hour on", () =>
+        watch.writes.find((write) => write.accounted_seq >= second.seq)
+      );
+      expect(moved).toEqual({
+        ...watch.writes[watch.writes.indexOf(moved) - 1],
+        accounted_seq: moved.accounted_seq,
+        accounted_at: moved.accounted_at,
+        outcome: "accounted",
+      });
+      expect(moved).toMatchObject({ mailbox_seq: second.seq, source_seq: 1 });
+      expect(moved.accounted_at).not.toBe(first.accounted_at);
+    } finally {
+      watch.stop();
+    }
   });
 
   test("a read that returns no copy above the watermark reports the gap its answer carries, first_seq L + 1, and moves no mailbox_seq", async () => {

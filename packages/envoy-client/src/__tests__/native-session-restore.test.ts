@@ -42,6 +42,7 @@ import {
   startSession,
   storeCopy,
   TOKEN,
+  watchPosition,
 } from "../../test/native/session-harness";
 import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline } from "../../test/nats-server";
 import { type NativePeriods, nativePeriods } from "../native/clock";
@@ -50,10 +51,9 @@ import { randomId128 } from "../native/ids";
 import type { NativeSession } from "../native/session";
 
 // libs-v-restore-move's cases that need no role and no send, on the three-server cluster with a
-// host whose durable record is a file outside NATS and its restores. Until the contracts take
-// the position record's no-source pair and the `registered` outcome, a context writes its
-// position from its first handled copy on, so each position read below comes after one. Run it
-// alone:
+// host whose durable record is a file outside NATS and its restores. A read's accounted writes
+// follow the copies it hands over, so a row that asserts a copy's own write reads it from a watch
+// of the position key (`watchPosition`). Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-session-restore.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -197,17 +197,20 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
         read_seq: copies[0]?.seq ?? 0,
       })
     );
-    await begin(ROLLBACK, host);
-    const after = await until("the repeats written", async () => {
-      const read = await readPosition(harness, ROLLBACK);
-      return read !== undefined &&
-        read.position.mailbox_seq === copies[2]?.seq &&
-        read.position.outcome === "repeat"
-        ? read.position
-        : undefined;
-    });
-    expect(after.repeats).toBeGreaterThanOrEqual(2);
-    expect(effects(host, ROLLBACK.sid)).toEqual(copies.map((copy) => copy.digest));
+    // The read's accounted writes follow the repeats: the row reads the repeat's own write.
+    const watch = await watchPosition(harness, ROLLBACK);
+    try {
+      await begin(ROLLBACK, host);
+      const after = await until("the repeats written", () =>
+        watch.writes.find(
+          (write) => write.mailbox_seq === copies[2]?.seq && write.outcome === "repeat"
+        )
+      );
+      expect(after.repeats).toBeGreaterThanOrEqual(2);
+      expect(effects(host, ROLLBACK.sid)).toEqual(copies.map((copy) => copy.digest));
+    } finally {
+      watch.stop();
+    }
   });
 
   test("a lost position re-reads the mailbox from its first copy, and the host's record answers already-applied for each", async () => {
@@ -219,18 +222,20 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     await positionAt(LOST, copies[1]?.seq ?? 0);
     await first.session.close();
     await (await bucket()).delete(envoyNativePositionKey(LOST.sid, LOST.ctx));
-    await begin(LOST, host);
-    await until("the repeats written", async () => {
-      const read = await readPosition(harness, LOST);
-      return (
-        read !== undefined &&
-        read.position.outcome === "repeat" &&
-        read.position.mailbox_seq === copies[1]?.seq
+    const watch = await watchPosition(harness, LOST);
+    try {
+      await begin(LOST, host);
+      await until("the repeats written", () =>
+        watch.writes.find(
+          (write) => write.outcome === "repeat" && write.mailbox_seq === copies[1]?.seq
+        )
       );
-    });
-    expect(effects(host, LOST.sid)).toEqual(copies.map((copy) => copy.digest));
-    for (const copy of copies)
-      expect(answers(host, LOST.sid, copy.digest)).toEqual(["applied", "already-applied"]);
+      expect(effects(host, LOST.sid)).toEqual(copies.map((copy) => copy.digest));
+      for (const copy of copies)
+        expect(answers(host, LOST.sid, copy.digest)).toEqual(["applied", "already-applied"]);
+    } finally {
+      watch.stop();
+    }
   });
 
   test("distinct publications of one event are each delivered", async () => {
@@ -309,9 +314,18 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
       });
       // The client starts again with a host on the same durable record.
       const again = hostStandIn({ directory });
-      await begin(user, again);
-      const position = await positionAt(user, copy.seq);
-      expect(position.outcome).toBe(point === "after-record-before-receipt" ? "repeat" : "handled");
+      const watch = await watchPosition(harness, user);
+      try {
+        await begin(user, again);
+        const position = await until(`the write at ${copy.seq}`, () =>
+          watch.writes.find((write) => write.mailbox_seq === copy.seq)
+        );
+        expect(position.outcome).toBe(
+          point === "after-record-before-receipt" ? "repeat" : "handled"
+        );
+      } finally {
+        watch.stop();
+      }
       expect(effects(again, user.sid).filter((key) => key === copy.digest)).toEqual(
         Array<string>(shown).fill(copy.digest)
       );
@@ -441,16 +455,19 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     });
     const fresh = await storeCopy(cluster, harness, RESTORED, { label: "new" });
     expect(retry.seq).toBeLessThan(p.seq);
-    await begin(RESTORED, host);
-    const position = await until("the new stream's position", async () => {
-      const read = await readPosition(harness, RESTORED);
-      return read?.position.mailbox_stream_id === replaced &&
-        read.position.mailbox_seq === fresh.seq
-        ? read.position
-        : undefined;
-    });
-    expect(position).toMatchObject({ outcome: "handled", source_stream_id: SOURCE_STREAM });
-    expect(position.repeats).toBeGreaterThanOrEqual(2);
+    const watch = await watchPosition(harness, RESTORED);
+    try {
+      await begin(RESTORED, host);
+      const position = await until("the new stream's write", () =>
+        watch.writes.find(
+          (write) => write.mailbox_stream_id === replaced && write.mailbox_seq === fresh.seq
+        )
+      );
+      expect(position).toMatchObject({ outcome: "handled", source_stream_id: SOURCE_STREAM });
+      expect(position.repeats).toBeGreaterThanOrEqual(2);
+    } finally {
+      watch.stop();
+    }
     expect(effects(host, RESTORED.sid)).toEqual([restored.digest, retry.digest, fresh.digest]);
     expect(answers(host, RESTORED.sid, retry.digest)).toEqual(["applied", "already-applied"]);
     // A second context of the session: its copy of the same publication is the same message.

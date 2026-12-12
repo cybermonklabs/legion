@@ -35,11 +35,19 @@ import { wireText } from "./wire-text";
  *   is a new context, a key of its own from 0;
  * - a new `mailbox_stream_id` voids `mailbox_seq`, `read_seq` and the watermark, so the context
  *   reads the new stream from its first copy and never skips by an old sequence;
- * - the watermark (`accounted_seq`, `accounted_at`) moves only by a read the session accounted
- *   for, never back, at most once in `watermarkMinIntervalMs` of the injected clock;
+ * - a write that handles nothing is the write's outcome `accounted`, and keeps the source and
+ *   `repeats`. It is one of two kinds. One advances `read_seq`, and `mailbox_seq` with it after
+ *   the activation point: a merged read that ended before the activation point and accounted for
+ *   every copy of the view through its tail moves `read_seq` to that tail, past the copies the
+ *   view excludes, under the registration it read; a marker of the context's own mailbox, which
+ *   carries nothing for the host, moves `read_seq` to its sequence, and `mailbox_seq` too once the
+ *   context passed its activation point, whose own marker is the view's last item. The other
+ *   moves only the watermark (`accounted_seq`, `accounted_at`), by a read the session accounted
+ *   for or an empty tail check, never back, at most once in `watermarkMinIntervalMs` of the
+ *   injected clock;
  * - a write carries the outcome of an event it holds, or a duplicate's kept one, never one an
- *   event did not have: an event no outcome names (`eventOutcome`) is held and rides on the next
- *   write that has one.
+ *   event did not have: an event that names no outcome (`eventOutcome`), a new identity or an
+ *   event that moves nothing, is held and goes with the next write that has one.
  *
  * Every write is a compare-and-set on the revision last read or written (the first write of the
  * key on last sequence 0), so a write that rests on an older copy of the record is refused at the
@@ -114,13 +122,31 @@ export type PositionEvent =
   | { readonly type: "duplicate" }
   /** A gap the host recorded. */
   | { readonly type: "gap"; readonly mailboxStreamId: string }
-  /** A read accounted for every eligible copy through `accountedSeq`, its tail captured at
-   *  `accountedAt` by the catch-up service's clock. */
+  /** A read, or a tail check that found nothing new, accounted for every eligible copy through
+   *  `accountedSeq`, its tail captured at `accountedAt` by the catch-up service's clock. */
   | {
       readonly type: "watermark";
       readonly mailboxStreamId: string;
       readonly accountedSeq: number;
       readonly accountedAt: string;
+    }
+  /** A merged read, sent under the registration at `registrationSeq`, that ended before the
+   *  activation point and accounted for every copy of the view through its tail `readSeq`: each
+   *  was handed to the host and handled, or the view excludes it. */
+  | {
+      readonly type: "read";
+      readonly mailboxStreamId: string;
+      readonly registrationSeq: number;
+      readonly readSeq: number;
+    }
+  /** A marker of the context's own mailbox at `seq`, which carries nothing for the host, once
+   *  every item before it was handled; `activated` when the context had passed its activation
+   *  point before the marker, so that `mailbox_seq` moves with `read_seq`. */
+  | {
+      readonly type: "marker";
+      readonly mailboxStreamId: string;
+      readonly seq: number;
+      readonly activated: boolean;
     };
 
 function voided(position: PositionDraft, mailboxStreamId: string): PositionDraft {
@@ -143,15 +169,24 @@ function under(position: PositionDraft, mailboxStreamId: string): PositionDraft 
 
 /**
  * The outcome a write holding `event`, applied to `position`, carries: the event's own; `kept`
- * for a duplicate, written for the `repeats` it raises under the outcome the position holds; or
- * undefined for an event no outcome names, which the keeper does not write alone but holds until
- * the next write that has one. A watermark moved by itself is such an event, since no outcome
- * names an accounted read yet; so are a new identity, and a copy or a gap of an identity the
- * position no longer counts in, which move nothing.
+ * for a duplicate, written for the `repeats` it raises under the outcome the position holds;
+ * `accounted` for a read, a marker or a watermark that moves a field of the position; or
+ * undefined for an event that names no outcome, which the keeper does not write alone but holds
+ * until the next write that has one: a new identity, a copy or a gap of an identity the position
+ * no longer counts in, and a read, a marker or a watermark that moves nothing.
  */
 export function eventOutcome(
   position: PositionDraft,
   event: PositionEvent
+): EnvoyPositionOutcome | "kept" | undefined {
+  return outcomeOf(position, event, movedBy(position, event));
+}
+
+/** `eventOutcome`, given `moved`, the position `movedBy` gives for `event`. */
+function outcomeOf(
+  position: PositionDraft,
+  event: PositionEvent,
+  moved: PositionDraft
 ): EnvoyPositionOutcome | "kept" | undefined {
   switch (event.type) {
     case "registration":
@@ -163,16 +198,32 @@ export function eventOutcome(
     case "gap":
       return event.mailboxStreamId === position.mailbox_stream_id ? "gap" : undefined;
     case "identity":
-    case "watermark":
       return undefined;
+    case "watermark":
+    case "read":
+    case "marker":
+      // `movedBy` gives `position` itself back for such an event when it moves no field.
+      return moved === position ? undefined : "accounted";
   }
+}
+
+/** `event` applied to `position`: the position after it, by the rule above, and whether a write
+ *  that holds it carries an outcome. */
+function step(
+  position: PositionDraft,
+  event: PositionEvent
+): { readonly next: PositionDraft; readonly carries: boolean } {
+  const moved = movedBy(position, event);
+  const outcome = outcomeOf(position, event, moved);
+  return {
+    next: outcome === undefined || outcome === "kept" ? moved : { ...moved, outcome },
+    carries: outcome !== undefined,
+  };
 }
 
 /** The position after `event`, by the rule above. */
 export function applyPositionEvent(position: PositionDraft, event: PositionEvent): PositionDraft {
-  const moved = movedBy(position, event);
-  const outcome = eventOutcome(position, event);
-  return outcome === undefined || outcome === "kept" ? moved : { ...moved, outcome };
+  return step(position, event).next;
 }
 
 /** The fields other than the outcome that `event` moves. */
@@ -215,7 +266,36 @@ function movedBy(position: PositionDraft, event: PositionEvent): PositionDraft {
     case "watermark":
       if (event.mailboxStreamId !== position.mailbox_stream_id) return position;
       if (event.accountedSeq < position.accounted_seq) return position;
+      if (
+        event.accountedSeq === position.accounted_seq &&
+        event.accountedAt === position.accounted_at
+      ) {
+        return position;
+      }
       return { ...position, accounted_seq: event.accountedSeq, accounted_at: event.accountedAt };
+    case "read":
+      // `read_seq` is the cursor of the view of the registration in force alone: a read of
+      // another identity's stream, or of an earlier registration's view, moves nothing.
+      if (
+        event.mailboxStreamId !== position.mailbox_stream_id ||
+        event.registrationSeq !== position.registration_seq ||
+        event.readSeq <= position.read_seq
+      ) {
+        return position;
+      }
+      return { ...position, read_seq: event.readSeq };
+    case "marker": {
+      if (event.mailboxStreamId !== position.mailbox_stream_id) return position;
+      const mailboxSeq = event.activated
+        ? Math.max(position.mailbox_seq, event.seq)
+        : position.mailbox_seq;
+      if (event.seq <= position.read_seq && mailboxSeq === position.mailbox_seq) return position;
+      return {
+        ...position,
+        read_seq: Math.max(position.read_seq, event.seq),
+        mailbox_seq: mailboxSeq,
+      };
+    }
   }
 }
 
@@ -378,7 +458,8 @@ export class PositionKeeper {
   private durable: PositionDraft = EMPTY_POSITION;
   /** The revision of the key as last read or written; undefined while the key holds nothing. */
   private revision: number | undefined;
-  /** Events applied since the durable record. */
+  /** Events applied since the durable record, less each identity event the position already
+   *  ended on (`apply`). */
   private pending: PositionEvent[] = [];
   /** How many events were ever applied, and how many of them a durable record holds. */
   private applied = 0;
@@ -411,9 +492,12 @@ export class PositionKeeper {
     return this.pending.reduce(applyPositionEvent, this.durable);
   }
 
-  /** Applies `event` and schedules its write. */
+  /** Applies `event` and schedules its write. An identity event of the identity the position
+   *  already ends on moves nothing and carries no outcome, so it is not kept: each tail answer, one
+   *  each heartbeat, brings one, and `pending` would hold each until the next write. */
   apply(event: PositionEvent): void {
     if (this.closed) return;
+    if (event.type === "identity" && event.mailboxStreamId === this.endsOn()) return;
     this.pending.push(event);
     this.applied += 1;
     this.write();
@@ -433,9 +517,10 @@ export class PositionKeeper {
   }
 
   /**
-   * Moves the watermark to (`accountedSeq`, `accountedAt`) unless it moved less than
-   * `watermarkMinIntervalMs` ago, the position counts in another identity, or the pair is the one
-   * it holds. True when it moved.
+   * Moves the watermark to (`accountedSeq`, `accountedAt`), a write of its own whose outcome is
+   * `accounted`, unless it moved less than `watermarkMinIntervalMs` ago, the position counts in
+   * another identity, `accountedSeq` is below the sequence it holds, or the pair is the one it
+   * holds. True when it moved.
    */
   offerWatermark(mailboxStreamId: string, accountedSeq: number, accountedAt: string): boolean {
     const now = this.clock.now();
@@ -473,17 +558,28 @@ export class PositionKeeper {
     return promise;
   }
 
+  /** The identity the position ends on: the last pending identity or registration event's, else
+   *  the durable record's. No other event changes `mailbox_stream_id`. */
+  private endsOn(): string | undefined {
+    for (let at = this.pending.length - 1; at >= 0; at -= 1) {
+      const event = this.pending[at];
+      if (event.type === "identity" || event.type === "registration") return event.mailboxStreamId;
+    }
+    return this.durable.mailbox_stream_id;
+  }
+
   /**
    * The position with every pending event applied, and the record its write holds: undefined
    * while the position can write no record, or while no pending event carries an outcome
-   * (`eventOutcome`), so an event no outcome names waits for the next write that has one.
+   * (`eventOutcome`), so an event that names none waits for the next write that has one.
    */
   private owed(): { readonly next: PositionDraft; readonly record?: EnvoyNativePosition } {
     let next = this.durable;
     let carried = false;
     for (const event of this.pending) {
-      carried ||= eventOutcome(next, event) !== undefined;
-      next = applyPositionEvent(next, event);
+      const stepped = step(next, event);
+      carried ||= stepped.carries;
+      next = stepped.next;
     }
     const record = carried ? positionRecord(next, this.mailboxSubject) : undefined;
     return record === undefined ? { next } : { next, record };

@@ -657,8 +657,11 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
       { seq: c40.sequence, epoch: 1n, fate: "sent", outcome: "success", position: c40.sequence },
     ]);
     expect(standIn.leaseWrites).toBe(1);
-    // The session's own position record holds no gap of the role mailbox.
-    expect((await readPosition(harness, user))?.position.outcome).toBe("registered");
+    // The session's own position record holds no gap of the role mailbox: its last write is its
+    // registration's, or one its own mailbox's marker or watermark makes, which handles nothing.
+    const own = (await readPosition(harness, user))?.position;
+    expect(["registered", "accounted"]).toContain(own?.outcome ?? "no record");
+    expect(own).toMatchObject({ mailbox_seq: 0, source_seq: 0 });
   }
 
   test("(8) decided copies 20 and 30 compacted under the descriptor (10, 30] before the claim: the descriptor reaches the host as one retention gap before copy 40, whose deleted predecessor 30 it passes, and receipt 40 commits", async () => {
