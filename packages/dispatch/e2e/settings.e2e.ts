@@ -57,6 +57,11 @@ function offered(page: Page, label: string): Promise<string[]> {
 
 const coreDefaultRepository = "/api/v1/projects/CORE/default-repository";
 
+// What every object a write route answers with success carries beside its value
+// (write_recipients): a project's default repository is no issue's event, so its write names no
+// event and reaches no one, and the server says it knows that.
+const noRecipients = { known: true, items: [], event_ids: [] };
+
 // SLOW(>=2s): Three page loads, two writes read back from the server, and a retry of the save.
 test("a person sets a project's default repository in Settings, a new issue of the project resolves to it, and Clear puts it back to None", async ({
   browser,
@@ -110,7 +115,11 @@ test("a person sets a project's default repository in Settings, a new issue of t
     const setAnswer = await runClockUntil(page, set);
     expect(await firstAnswer).toBe(200);
     expect(setAnswer.request().postDataJSON()).toEqual({ repo: "acme/widgets" });
-    expect(await setAnswer.json()).toEqual({ project: "CORE", repo: "acme/widgets" });
+    expect(await setAnswer.json()).toEqual({
+      project: "CORE",
+      repo: "acme/widgets",
+      write_recipients: noRecipients,
+    });
     await expect(box).toHaveValue("acme/widgets");
     await expect(clear).toBeVisible();
     const shot = testInfo.outputPath(`repository-default-${testInfo.project.name}.png`);
@@ -156,7 +165,11 @@ test("a person sets a project's default repository in Settings, a new issue of t
     await clear.click();
     const clearAnswer = await cleared;
     expect(clearAnswer.request().postDataJSON()).toEqual({ repo: null });
-    expect(await clearAnswer.json()).toEqual({ project: "CORE", repo: null });
+    expect(await clearAnswer.json()).toEqual({
+      project: "CORE",
+      repo: null,
+      write_recipients: noRecipients,
+    });
     await expect(box).toHaveValue("");
     await expect(box).toHaveAttribute("placeholder", "None");
     await expect(clear).toHaveCount(0);
