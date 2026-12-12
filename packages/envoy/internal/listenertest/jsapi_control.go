@@ -37,8 +37,12 @@ type APIReport struct {
 	Error          string `json:"error,omitempty"`
 	CallbackID     uint64 `json:"callback_id,omitempty"`
 	DeliverSubject string `json:"deliver_subject,omitempty"`
+	// Subject is, on an api-attempt-recorded event and on an SDK answer's events, the request's
+	// subject; a raw answer or refusal carries none.
+	Subject string `json:"subject,omitempty"`
 	// Epoch is, on an api-cut-copied event, the number of the bank's cuts copied so far, this one
-	// included, and on an api-operation-settled event the number copied before the outcome counted.
+	// included, and on an api-attempt-recorded, api-answer-accounted, api-raw-refusal-accounted or
+	// api-operation-settled event the number copied before the count.
 	Epoch uint64 `json:"epoch,omitempty"`
 	// AnsweredEpoch is, on an api-operation-settled event, the number of cuts copied before the
 	// latest answer of the outcome's operation since its last outcome; nil for none.
@@ -73,6 +77,9 @@ type APIResult struct {
 	Status             string `json:"status"`
 	SubscriptionClosed bool   `json:"subscription_closed"`
 	NumSubscriptions   int    `json:"num_subscriptions,omitempty"`
+	// SubjectsRead is, for an open, whether the client's Connect saw its read of the deployed
+	// stream's subjects answered.
+	SubjectsRead bool `json:"subjects_read"`
 }
 
 func (c *Control) API(t testing.TB, command APICommand) APIResult {
