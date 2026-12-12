@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto"
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import type { TakenMessage } from "../taken-messages"
 
 /**
  * The Codex plugin's inbox: messages waiting for the running turn of one session.
@@ -22,6 +23,8 @@ export interface CodexInboxItem {
   readonly eventId?: string
   /** The Dispatch message this is, when it is a person's own message. */
   readonly dispatchMessageId?: string
+  /** A take for either a person turn or a card. It never changes inboxContext's wording. */
+  readonly take?: TakenMessage
 }
 
 export type CodexInboxTaker = "hook" | "server"

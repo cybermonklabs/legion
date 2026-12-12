@@ -10,6 +10,7 @@ Pulumi language needs only the Pulumi CLI:
 | `envoy-infra:aws:NatsService` | A NATS server with JetStream on ECS Fargate, reachable in the VPC through Cloud Map and on a tailnet through a Tailscale sidecar: see [The AWS components](#the-aws-components). |
 | `envoy-infra:aws:WebhookListener` | Envoy's webhook listener on ECS Fargate, behind your load balancer's target group, with an alarm on each log line that says a delivery or a start went wrong. |
 | `envoy-infra:aws:Dispatch` | Dispatch on ECS Fargate with its PostgreSQL database, its buckets, a pre-deploy census, a nightly backup and its alarms, served behind your load balancer's listener or on a tailnet; it makes the network, cluster, Aurora database, roles, secrets and alarm topic you do not name: see [aws:Dispatch](#awsdispatch). |
+| `envoy-infra:aws:SecretsBroker` | The secrets broker on ECS Fargate with its own Aurora PostgreSQL store, the key agent secrets are encrypted under, a nightly dump and its alarms, served behind an internal load balancer of its own or on a tailnet; it makes the network, cluster, store and alarm topic you do not name, and always its own keys, roles and dump bucket: see [aws:SecretsBroker](#awssecretsbroker). |
 | `envoy-infra:gcp:NatsHub` | A NATS server with JetStream on one Google Cloud VM that joins a tailnet, where its clients reach it: see [docs/nats-hub.md](docs/nats-hub.md), which says what it deploys, its inputs and how it is updated, with an example. |
 | `envoy-infra:gcp:ClusteredNatsHub` | NATS with JetStream as three servers on a GKE cluster, one per zone, through the `nats` Helm chart, with an optional session listener, which the hub runs as a workload of its own, and an optional tailnet entry whose hosts forward the tailnet's connections to NATS and to that listener; without the tailnet entry the listener is reached inside the cluster alone: see [gcp:ClusteredNatsHub](#gcpclusterednatshub). |
 | `envoy-infra:gcp:Dispatch` | Dispatch on GKE Autopilot, with Cloud SQL, served over a tailnet and, only to the namespaces `allowedNamespaces` names, inside its cluster; at `publicOrigin`, an address an entrance of the deployment's own serves, with Google sign-in, beside the tailnet name or alone, or behind Identity-Aware Proxy with the tailnet inputs unset; at the other addresses `servedOrigins` lists, and no more at the ones `formerOrigins` lists; inside that cluster alone with the tailnet inputs and `publicOrigin` unset, or the cluster alone with `clusterOnly`. It makes its own cluster and its own Cloud SQL instance, or uses a GKE cluster (`existingCluster`), a Cloud SQL instance (`existingDatabaseInstance`), or both, that another program makes: see [gcp:Dispatch](#gcpdispatch). |
@@ -901,7 +902,7 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | VPC, subnetwork, router and Cloud NAT | Private Autopilot nodes can pull images and reach the tailnet control plane without public node addresses. The Cloud NAT gives each node 1,024 ports at least and more on demand, up to 65,536 (dynamic port allocation, with endpoint-independent mapping off). | Built |
 | Private services access range and connection | Cloud SQL receives a private IP on the component's VPC. | Not built |
 | Autopilot cluster | Enables the Secret Manager add-on, Secret Sync with rotation (GKE 1.33 or later; a new Secret Manager version reaches a synced Kubernetes Secret whose SecretProviderClass reads `versions/latest` without an apply), and Workload Identity. With `rbacSecurityGroup`, it names that security group for Google Groups for RBAC. | Built |
-| Cloud SQL instance, database, user and generated password | PostgreSQL 18 by default (`databaseVersion`), private IP only, automated backups and point-in-time recovery. | Not built |
+| Cloud SQL instance, database, user and generated password | PostgreSQL 18 by default (`databaseVersion`), private IP only, automated backups and point-in-time recovery. The instance carries the database flag `cloudsql.enable_pg_textsearch` set to `on`, which preloads the `pg_textsearch` extension Dispatch's migrations create ([A cluster and a database instance the component does not make](#a-cluster-and-a-database-instance-the-component-does-not-make)). | Not built |
 | Kubernetes namespace (not with `existingNamespace`), ServiceAccounts `<hostname>` and `<hostname>-listener`, Secrets, ConfigMap and SecretProviderClass | The app's account, `<hostname>`, which Workload Identity lets mount the NATS seed, or whose projected token for `natsAudience` the NATS auth service admits, and whose projected token the app presents to the listener, and the listener's own, `<hostname>-listener`, which Workload Identity lets mount the seed, or whose projected token for `natsAudience` the NATS auth service admits, and which holds nothing else, so no listener pod carries the app's account; the generated application secrets (`<hostname>-dispatch`), the listener's generated bearer in a Secret of its own (`<hostname>-listener`, one key `ENVOY_API_TOKEN`), the Serve configuration (ConfigMap `<hostname>-serve`, rendered from the component's own names and registered after the Tailscale Service), and the NATS seed mount, SecretProviderClass `<hostname>-nats-seed`, which is not registered with `natsAudience` (and, with `azureEmbedKeySecret`, a second SecretProviderClass, `<hostname>-azure-embed-key`, for the Azure embedder's key, and with `chatTokenSecret` a third, `<hostname>-chat-token`, for the answerer's bearer token). | Not built |
 | Tailscale Service `svc:<hostname>` | The name every reader reaches Dispatch at, which the component declares itself through the `tailscale` provider it is given: one port, `tcp:443`, no tags, and a comment naming `<hostname>.<tailnetDnsName>`, the tailnet name it serves. It requests no tags because the OAuth client that creates it may not be allowed to set any, and Tailscale refuses a Service whose requested tags that client may not set; the hosts' own `tags` are what auto-approve them as the Service's hosts, and a tailnet policy grants the Service by its name. It is a tailnet resource and no child of the cluster, so it is parented on the component alone, its `protect` follows `deletionProtection` rather than being fixed (a child's explicit `Protect` overrides what it would inherit, so a fixed one could be changed only by a resource transform on the component, `transforms` or `register_resource_transform` in Python, or a state edit), and it is registered after the Cloud SQL instance. The provider's create is an upsert, so one that already exists under that name is adopted, its comment and ports overwritten; the request carries no tags, and Tailscale's API reference does not say whether the live Service keeps its own ([Moving a stack that declares the Service itself](#moving-a-stack-that-declares-the-service-itself)). | Not built |
 | ServiceAccount `<hostname>-tailnet`, Role and RoleBinding `<hostname>-tailnet-tls` | The front door's pods run as an account of their own, which the Role lets `get` and `patch` the one Secret `<hostname>-tailnet-tls` and nothing else (no `create`, since the component creates it, and no `update`, since the pods send merge patches), so neither the app nor the listener, nor the account `serviceAccountSubject` names, can write the certificate. With `tailnetIdentity` the ServiceAccount carries `iam.gke.io/gcp-service-account: <googleServiceAccount>`. The pod does not automount the account's token: only `cert-publish`, which calls the API server, mounts it, so the tailnet-facing `tailscale` and `advertiser` containers hold no credential for the Secret. The RoleBinding names the Role by an output that waits on the Role's ID, so a preview that creates the Role leaves the name unknown and pulumi-kubernetes sends no server-side dry run of the binding, which an account without the `bind` verb would see refused as "not found" while the Role does not exist. | Not built |
@@ -1069,6 +1070,20 @@ objects again while the state holds them.
 `<hostname>-password` keeps that password whatever `existingDatabaseInstance` says, and
 `DATABASE_URL` carries it. No output carries the password. A promoted replica of the component's
 own instance holds both, with that password.
+
+That instance must also offer the extension `pg_textsearch` and load it in
+`shared_preload_libraries`. Dispatch's migrations create the extension, and on a server that does
+not preload it the boot stops at that migration and exits, naming what the server needs. On Cloud
+SQL that is the database flag `cloudsql.enable_pg_textsearch` set to `on`, which Cloud SQL offers
+on `POSTGRES_17` and `POSTGRES_18` and which restarts the instance when it is set. The component
+declares the flag on its own instance; on an instance that `existingDatabaseInstance` names, the
+program that owns the instance sets it.
+
+The component declares its instance's whole list of database flags. The next apply that updates
+the instance removes any flag set outside the program, such as a `max_connections` raised by
+hand. A stack that needs another flag adds it to the instance's `settings.databaseFlags` with a
+resource transform before it moves the pin ([Providers and
+transformations](#providers-and-transformations)).
 
 The proxy sidecar runs with `--private-ip`, so the instance must have a private IP that the
 cluster's pods reach. The instance must take its private IP through the private services
@@ -1577,8 +1592,18 @@ makes the instance unavailable while it performs the upgrade, so Dispatch is dow
 and the upgrade cannot be reversed in place. Cloud SQL makes a pre-upgrade backup immediately
 before it starts, and the way back to the earlier version is restoring that backup to a new
 instance running it ([Upgrade the database major version
-in-place](https://cloud.google.com/sql/docs/postgres/upgrade-major-db-version-inplace)). To keep
-PostgreSQL 16, set `databaseVersion: POSTGRES_16` before moving the pin.
+in-place](https://cloud.google.com/sql/docs/postgres/upgrade-major-db-version-inplace)).
+Dispatch needs `POSTGRES_17` or later:
+Cloud SQL offers no `cloudsql.enable_pg_textsearch` on `POSTGRES_16`,
+so an instance on it cannot take the flag the component declares,
+and without that flag Dispatch's migrations cannot create `pg_textsearch`
+([A cluster and a database instance the component does not make](#a-cluster-and-a-database-instance-the-component-does-not-make)).
+The component refuses a `databaseVersion` that is not `POSTGRES_17` or later by name before it
+registers a resource.
+Search index builds also pin `transaction_timeout`, which PostgreSQL 17 added
+(pgmigrate's `indexBuildSettings`).
+A stack that sets `databaseVersion: POSTGRES_16` moves it to `POSTGRES_17`
+or later, a major-version upgrade as above, before it moves the pin.
 
 The component declares the Tailscale Service itself, so no input names it and a consumer has one
 thing to apply: `svc:<hostname>`, the name the certificate and the URL carry, with its one port
@@ -1892,6 +1917,15 @@ ignores every variable its settings table (`packages/envoy/cmd/dispatch/settings
 does not list. Setting or unsetting it replaces the app's pods as any change to its pod
 template does.
 
+`issueCreateScope`, `false` by default, renders `DISPATCH_ISSUE_CREATE_SCOPE=on` only when true.
+It reaches the `envoy-dispatch` container alone in every mode that runs Dispatch, after `DISPATCH_LEGION_STATUS_SCOPE` when present.
+With it on, both issue-create APIs and external imports require `person` or `issue-create` on the authenticated credential before writing an issue, parent link, graph node or event.
+Holding neither answers `403 ISSUE_CREATE_SCOPE_REQUIRED` naming `issue-create`.
+Every other access, P0 and parent rule still applies.
+False leaves the variable unset and existing pods unchanged; `clusterOnly` refuses it because that mode runs no Dispatch.
+Leave it false until the rollout prerequisites in `packages/envoy/cmd/dispatch/settings_legion.go` hold.
+An image predating the setting ignores it, so deploying the input alone does not establish enforcement.
+
 `priorityClassName`, `appPdbMinAvailable`, `frontDoorPdbMinAvailable` and
 `listenerPdbMinAvailable` protect the pods from being displaced; with none set the component
 renders no priority class and no budget.
@@ -2124,9 +2158,10 @@ other than `fixed` or `fresh`, a `priorityClassName` that is empty, not a DNS su
 `system-` class, an
 `appPdbMinAvailable`, `frontDoorPdbMinAvailable` or `listenerPdbMinAvailable` outside 1 to its
 Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `REGIONAL`, a
-negative `signingKeyGenerations` entry, which names no resource, or a repeated one, which would
-render the same key twice and which the server refuses at its boot, missing inputs, and nkey
-seeds in its own name and in plain inputs before it registers a resource; it refuses the two NATS
+`databaseVersion` that is not `POSTGRES_17` or later, a negative `signingKeyGenerations` entry,
+which names no resource, or a repeated one, which would render the same key twice and which the
+server refuses at its boot, missing inputs, and nkey seeds in its own name and in plain inputs
+before it registers a resource; it refuses the two NATS
 credentials together and neither of them: `natsAudience` beside `natsSeedSecret`, naming
 `natsAudience`, and neither, naming `natsSeedSecret` (`natsSeedSecret is required unless
 natsAudience is set`); it refuses a `natsAudience` holding whitespace or a control character
@@ -3470,9 +3505,11 @@ What each component does with an input you leave out:
 | Input, both components unless noted | When unset |
 | --- | --- |
 | `vpcId` + `subnetIds` | The component makes `<N>-vpc`: one VPC (`10.0.0.0/16`), two private subnets (`/19`) and two public subnets (`/20`) in the first two Availability Zones its `aws` provider lists as available (opt-in status `opt-in-not-required`, so never a Local or Wavelength Zone, which takes no Fargate task or EFS mount target), an internet gateway and one NAT gateway; its task runs in the private subnets with no public address, and its service waits for the NAT gateway and both route tables with their associations, so the first tasks can pull their images and have their secrets injected. `aws:NatsService` takes both or neither. `aws:WebhookListener` takes `subnetIds` alone too, and then reads the VPC of the first subnet through its provider ([Reads through your provider](#reads-through-your-provider)); `vpcId` without `subnetIds` is refused. |
-| `securityGroupId` | `<N>-sg` in the task's VPC: TCP on the service's own port (NATS 4222, the listener 9020) from the VPC's CIDR alone, and egress to any IPv4 address (image pulls, logs, the tailnet). A named group needs named subnets. |
+| `securityGroupId` | `<N>-sg` in the task's VPC, with egress to any IPv4 address for image pulls, logs and the tailnet. A named group needs named subnets; configure its egress and caller ingress yourself. The ingress source inputs are refused with it. |
 | `clusterArn` | `<N>-cluster`, an ECS cluster. |
-| `executionRoleArn`, `taskRoleArn` | `<N>-execution-role`, with AWS's `AmazonECSTaskExecutionRolePolicy` and read of exactly the secrets the task injects; `<N>-task-role`, with what the service does and nothing else (NATS: write to its own two EFS file systems; both: ECS Exec's channels, since the service turns ECS Exec on). `permissionsBoundaryArn`, `iamPath` (`/` unset) and `namePrefix` apply to every role the component makes, and are refused when it makes none. The listener's `executionRoleName` comes with `executionRoleArn` and names the role the read policies attach to; with neither, they attach to the role the component makes. |
+| `executionRoleArn`, `taskRoleArn` | `<N>-execution-role`, with AWS's `AmazonECSTaskExecutionRolePolicy` and read of the injected secrets; `<N>-task-role`, with the service's permissions. With `ecsExec`, the made task role also opens ECS Exec channels. `permissionsBoundaryArn`, `iamPath` (`/` unset) and `namePrefix` apply to every role the component makes, and are refused when it makes none. The listener's `executionRoleName` comes with `executionRoleArn` and names the role the read policies attach to; with neither, they attach to the role the component makes. |
+| `clients`, `ingressCidrBlocks`, `ingressFromVpcCidr` | No additional clients. A made group admits its service port from named `{key, securityGroupId}` clients and CIDR blocks; the VPC CIDR is admitted automatically in a made network or when `ingressFromVpcCidr` is true. A made group in a given network needs at least one source. |
+| `ecsExec` | `false`; `true` turns on ECS Exec and grants its channel actions to a task role the component makes. A named task role needs those permissions separately. |
 | `cloudMapNamespaceId`, `cloudMapNamespaceName` | `<N>-namespace`, the private DNS namespace `<N>.internal` in the task's VPC. Both or neither. |
 | `cloudMapServiceName`, `cloudMapServiceLogicalName`, `family`, `logGroupName`, `metricFilterLogicalNamePrefix` (NATS) | `<N>`, `<N>-cloudmap`, `<N>`, `/ecs/<N>` and `<N>`. |
 | `cpu`, `memory` | NATS `512` and `1024`, the listener `256` and `512`. |
@@ -3487,6 +3524,80 @@ What each component does with an input you leave out:
 | `apiTokenSecretArn` + `apiTokenSecretVersionId` (listener) | `<N>-api-token`: a 64-character random token (letters and digits, `<N>-api-token-value`) in a secret the component makes, its version `<N>-api-token-version`; the `apiTokenSecretArn` output names it. Both or neither. |
 | `targetGroupArn` (listener) | Required while `webhooks` lists one: a webhook needs your public way in. With `webhooks: []` the service registers in no load balancer. A target group takes tasks only in its own VPC, so `targetGroupArn` needs your `subnetIds` in that VPC. |
 | `natsServiceArn` (listener) | The listener's service is ordered after nothing. |
+
+### Safe defaults
+
+Dispatch verifies certificates on RDS instance and cluster endpoints, protects the managed master
+secret, and disables ECS Exec. The Envoy services disable ECS Exec and restrict ingress on a named
+network. To retain the previous settings, set `databaseTls: "require"`,
+`databaseMasterSecretProtection: "none"` on a database Dispatch makes, and `ecsExec: true` on each
+service. For a made task group in a named network, set `ingressFromVpcCidr: true` to retain the
+VPC CIDR rule. Do not pass `databaseMasterSecretProtection` with `existingDatabaseServer`.
+
+Choose the master-secret protection mode before the first apply of this version. AWS does not permit
+changing the key of an existing RDS-managed master secret in place. For a cluster whose managed
+secret already exists, set `databaseMasterSecretProtection: "policy"` before applying to keep its
+key and add the resource policy. With `deletionProtection` on, switching away from `key-and-policy`
+would remove the protected key and decrypt policy, so preview refuses it. The key is retained on
+removal unless `disposable` is true.
+
+With `databaseMasterSecretProtection` at `key-and-policy` or `policy` and neither
+`secretAdministrators` nor `secretDeployers` set, the identity that applies becomes the only
+administrator of the master key, when the component makes one, and the master secret's policy. A
+stack applied or refreshed from more than one identity, such as a person's SSO role and CI, must set
+`secretDeployers`, or `secretAdministrators` with `secretDeployers`, before the first apply under
+this default. Otherwise AWS refuses a later apply by another identity, and only the first identity
+can repair the policies.
+With either input set, each secret the component holds also carries a resource policy naming only
+its readers and these principals.
+
+If a cluster already managed its secret before this version and a default-mode apply created the
+protected key, first inspect the cluster's managed secret and confirm it still uses its existing
+AWS-managed key. Then find `<N>-database-master-key` and `<N>-bootstrap-master-key-decrypt` with
+`pulumi stack --show-urns` and run `pulumi state unprotect <URN>` for each. Switch to `"policy"`
+and apply. Once the secret is confirmed not to use the retained component key, delete that key by
+hand. Do not delete a key while the secret still uses it. This recovery leaves the master password
+unchanged.
+
+On any stack with `deletionProtection: false`, switching away from `key-and-policy` removes the
+bootstrap's decrypt grant while the secret stays under its original key, so the bootstrap fails
+when it reads the secret. If `disposable` is false the key is retained; otherwise its deletion can
+be scheduled. To recover or use a new key, turn password management off with a new
+`MasterUserPassword`, then turn it on with the new key. This deletes the old managed secret and
+changes the password and its readers; the component does not perform it. Review the AWS
+[ModifyDBCluster documentation](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_ModifyDBCluster.html)
+before changing a running database.
+
+ECS Exec session logging requires task-role log permissions and the `script` and `cat` commands in
+the container; the NATS image may not contain them. Disabling Exec triggers a rollout of existing
+tasks. With Exec off, every later non-tag update of the service starts a new deployment. NATS, and
+Dispatch on a tailnet, stop the old task before starting the new one, so for them this causes a
+short outage. Enabling Exec later applies to tasks started after that apply; the component does
+not configure session logging.
+
+For a listener on the NATS service's network, give `clients` the groups of the listener's callers,
+including the load balancer's group when it has one, or name their CIDRs in `ingressCidrBlocks`.
+To admit the listener to NATS without a dependency cycle, either name the listener's CIDR in
+NATS's `ingressCidrBlocks`, or create the listener's security group separately and pass its ID as
+the listener's `securityGroupId` and as a NATS `clients` entry. A group you name must allow egress
+to any IPv4 address for image pulls, logs and the tailnet, and admit the listener's port 9020 from
+its callers. A named NATS group likewise needs that egress and must admit its port 4222 from its
+callers. Configure those rules yourself: `clients`, `ingressCidrBlocks` and `ingressFromVpcCidr`
+are refused beside `securityGroupId`.
+
+Dispatch can reach NATS through a Dispatch `peers` entry naming NATS's group, which adds ingress
+from Dispatch's task group, or through a CIDR in NATS's `ingressCidrBlocks`. Do not also name the
+same Dispatch group in NATS's `clients` when `peers` adds that rule: AWS refuses duplicate rules.
+The component refuses duplicate literal client groups and the made VPC's CIDR when supplied twice;
+AWS refuses duplicate sources that resolve only during an apply.
+
+In a given network, moving from `ingressFromVpcCidr: true` to an `ingressCidrBlocks` entry equal
+to the VPC CIDR fails in one apply: Pulumi creates the new rule before it deletes the old one, and
+AWS refuses the new rule as a duplicate. Apply twice instead. First set `ingressFromVpcCidr: false`
+and list the VPC CIDR's two halves in `ingressCidrBlocks` (for `10.0.0.0/16`, `10.0.0.0/17` and
+`10.0.128.0/17`). Then replace the halves with the VPC CIDR. No new rule repeats a rule still in
+place, so the port stays open to the whole VPC throughout. Keeping `ingressFromVpcCidr: true`
+makes the same rule and needs no move.
 
 Still required, since nothing safe exists: `natsImage`, `tailscaleImage` and the listener's `image`
 (pin each by digest: the components take a tag too, and a tag can move), the tailnet credentials
@@ -3509,11 +3620,11 @@ rows are registered only when the input they stand in for is unset:
 | Resource | Type | What it is |
 | --- | --- | --- |
 | `<N>-vpc`, `<N>-private-<i>`, `<N>-public-<i>`, `<N>-igw`, `<N>-nat-eip`, `<N>-nat`, `<N>-public-routes`, `<N>-private-routes`, `<N>-public-<i>-routes`, `<N>-private-<i>-routes` | `aws:ec2/*` | The network, without `vpcId` and `subnetIds`: the VPC, its subnets `<i>` 0 and 1, the internet gateway, the NAT gateway and its address, and the two route tables with each subnet's association. |
-| `<N>-sg`, `<N>-sg-ingress-4222`, `<N>-sg-egress` | `aws:ec2/securityGroup:SecurityGroup`, `aws:ec2/securityGroupRule:SecurityGroupRule` | The task's group, without `securityGroupId`, and its two rules. |
+| `<N>-sg`, `<N>-sg-ingress-4222`, `<N>-sg-ingress-client-<key>`, `<N>-sg-ingress-cidr-<block>`, `<N>-sg-egress` | `aws:ec2/securityGroup:SecurityGroup`, `aws:ec2/securityGroupRule:SecurityGroupRule` | The task's group, without `securityGroupId`, and its VPC, client, CIDR and egress rules. |
 | `<N>-cluster` | `aws:ecs/cluster:Cluster` | Without `clusterArn`. |
 | `<N>-namespace` | `aws:servicediscovery/privateDnsNamespace:PrivateDnsNamespace` | `<N>.internal`, without the namespace inputs. |
 | `<N>-execution-role`, `<N>-execution-role-policy-0`, `<N>-execution-tailnet-oauth-read` | `aws:iam/role:Role`, `aws:iam/rolePolicyAttachment:RolePolicyAttachment`, `aws:iam/rolePolicy:RolePolicy` | Without `executionRoleArn`: the role, `AmazonECSTaskExecutionRolePolicy`, and `secretsmanager:GetSecretValue` on `tailnetClientSecretArn`, the one secret the task injects. |
-| `<N>-task-role`, `<N>-task-efs-write`, `<N>-task-ecs-exec` | `aws:iam/role:Role`, `aws:iam/rolePolicy:RolePolicy` | Without `taskRoleArn`: the role, `elasticfilesystem:ClientMount`, `ClientWrite` and `ClientRootAccess` on the service's two file systems alone, and the four `ssmmessages` channel actions ECS Exec needs. The task role's grant takes effect only on a mount that uses IAM authorization, which these volumes turn off, so EFS judges each mount as an anonymous client against the file system policy alone. The component makes no file system policy, and EFS's default policy gives an anonymous client full access, so what reaches the file systems is the NFS rules and the access points. A policy you add must still allow an anonymous client `ClientMount` and `ClientWrite` on both file systems, and `ClientRootAccess` on the tailnet-state one, whose access point runs as uid 0; a policy that requires IAM refuses the task's mounts. |
+| `<N>-task-role`, `<N>-task-efs-write`, `<N>-task-ecs-exec` | `aws:iam/role:Role`, `aws:iam/rolePolicy:RolePolicy` | Without `taskRoleArn`: the role and `elasticfilesystem:ClientMount`, `ClientWrite` and `ClientRootAccess` on the service's two file systems. With `ecsExec`, the role also gets the four `ssmmessages` channel actions. The task role's EFS grant takes effect only on a mount that uses IAM authorization, which these volumes turn off, so EFS judges each mount as an anonymous client against the file system policy alone. The component makes no file system policy, and EFS's default policy gives an anonymous client full access, so what reaches the file systems is the NFS rules and the access points. A policy you add must still allow an anonymous client `ClientMount` and `ClientWrite` on both file systems, and `ClientRootAccess` on the tailnet-state one, whose access point runs as uid 0; a policy that requires IAM refuses the task's mounts. |
 | `<N>-efs` | `aws:efs/fileSystem:FileSystem` | JetStream's store: encrypted, `generalPurpose`, `elastic` throughput. |
 | `<N>-efs-sg` | `aws:ec2/securityGroup:SecurityGroup` | Its mount targets' group, in `vpcId`. |
 | `<N>-efs-ingress`, `<N>-nfs-egress` | `aws:ec2/securityGroupRule:SecurityGroupRule` | NFS (TCP 2049) from `securityGroupId` into that group, and out of `securityGroupId` to it. |
@@ -3523,7 +3634,7 @@ rows are registered only when the input they stand in for is unset:
 | `<N>-tsnet-efs`, `-tsnet-efs-sg`, `-tsnet-efs-ingress`, `-tsnet-nfs-egress`, `-tsnet-efs-mt-<i>`, `-tsnet-efs-ap` | as above | The sidecar's tailnet state, so its node keeps its identity across tasks: the same shape, with the access point at `/tsnet-state`, owned by root, mode 700. |
 | `<N>-task` | `aws:ecs/taskDefinition:TaskDefinition` | `family`, `cpu` and `memory` on Fargate (`awsvpc`), with the two containers below and both file systems mounted through their access points with transit encryption, created after the policies of each role the component makes. |
 | `cloudMapServiceLogicalName` | `aws:servicediscovery/service:Service` | `cloudMapServiceName` in the namespace: an `A` record, TTL 10 s, `MULTIVALUE`. |
-| `<N>-service` | `aws:ecs/service:Service` | One task on Fargate `platformVersion`, in `subnetIds` with `securityGroupId` and no public address, registered in Cloud Map, with ECS Exec on, created after every mount target and the NFS rules of both file systems, after the rules of the task's group when the component made it, and, on a network the component made, after the NAT gateway and both route tables with their associations. It deploys at 0% minimum and 100% maximum, so the old task stops before the new one starts: two tasks would share the JetStream store and the tailnet node. |
+| `<N>-service` | `aws:ecs/service:Service` | One task on Fargate `platformVersion`, in `subnetIds` with `securityGroupId` and no public address, registered in Cloud Map, with ECS Exec controlled by `ecsExec`, created after every mount target and the NFS rules of both file systems, after the rules of the task's group when the component made it, and, on a network the component made, after the NAT gateway and both route tables with their associations. It deploys at 0% minimum and 100% maximum, so the old task stops before the new one starts: two tasks would share the JetStream store and the tailnet node. |
 | `<prefix>-route-disconnect-filter`, `-slow-consumer-filter`, `-jetstream-error-filter`, `-auth-error-filter` | `aws:cloudwatch/logMetricFilter:LogMetricFilter` | `<prefix>` is `metricFilterLogicalNamePrefix`; see below. |
 
 Each tagged child carries `baseTags` and a `service` tag: `<N>` on the JetStream file system and
@@ -3580,6 +3691,8 @@ system), `logGroupName`, `taskDefinitionArn`, `metricNamespace`, `internalUrl`,
 | `region` | the provider's | The containers' `awslogs-region`. |
 | `vpcId`, `subnetIds` | the component's network | The VPC the file systems' groups are in, and the task's subnets, both or neither. Each file system has a mount target in each subnet, named by its index. |
 | `securityGroupId` | `<N>-sg` | The NATS task's group. Needs `subnetIds`. |
+| `clients`, `ingressCidrBlocks`, `ingressFromVpcCidr` | none, none, `false` | Sources admitted to a made task group. Each client has a distinct lowercase `key` and a `securityGroupId`; each CIDR is a distinct IPv4 network block in canonical form, such as `192.0.2.0/24`. A made network always admits its VPC CIDR. |
+| `ecsExec` | `false` | Turn on ECS Exec and its made task role's channel policy. |
 | `clusterArn` | `<N>-cluster` | The ECS cluster. |
 | `executionRoleArn`, `taskRoleArn` | `<N>-execution-role`, `<N>-task-role` | The task's two roles, each named or made on its own. |
 | `permissionsBoundaryArn`, `iamPath`, `namePrefix` | none, `/`, none | What each role the component makes takes: a permissions boundary, an IAM path (starting and ending with `/`), and a prefix of its name (at most 38 characters; unset, Pulumi names the role from its logical name). Refused while both roles are named. |
@@ -3602,20 +3715,20 @@ are registered only when the input they stand in for is unset:
 | Resource | Type | What it is |
 | --- | --- | --- |
 | `<N>-vpc` and the rest of the network | `aws:ec2/*` | Without `subnetIds`, as for `aws:NatsService`. |
-| `<N>-sg`, `<N>-sg-ingress-9020`, `<N>-sg-egress` | `aws:ec2/securityGroup:SecurityGroup`, `aws:ec2/securityGroupRule:SecurityGroupRule` | The task's group, without `securityGroupId`, and its two rules. |
+| `<N>-sg`, `<N>-sg-ingress-9020`, `<N>-sg-ingress-client-<key>`, `<N>-sg-ingress-cidr-<block>`, `<N>-sg-egress` | `aws:ec2/securityGroup:SecurityGroup`, `aws:ec2/securityGroupRule:SecurityGroupRule` | The task's group, without `securityGroupId`, and its VPC, client, CIDR and egress rules. |
 | `<N>-cluster` | `aws:ecs/cluster:Cluster` | Without `clusterArn`. |
 | `<N>-namespace` | `aws:servicediscovery/privateDnsNamespace:PrivateDnsNamespace` | `<N>.internal`, without the namespace inputs. |
 | `<N>-api-token-value`, `<N>-api-token`, `<N>-api-token-version` | `random:index/randomPassword:RandomPassword`, `aws:secretsmanager/secret:Secret`, `aws:secretsmanager/secretVersion:SecretVersion` | Without the token's inputs: the token, a secret in Pulumi state, and the secret holding it. |
 | `<N>-execution-role`, `<N>-execution-role-policy-0` | `aws:iam/role:Role`, `aws:iam/rolePolicyAttachment:RolePolicyAttachment` | Without `executionRoleArn`: the role and `AmazonECSTaskExecutionRolePolicy`. |
 | `<N>-execution-github-webhook-read`, `<N>-execution-slack-signing-read` | `aws:iam/rolePolicy:RolePolicy` | On the role the component makes: `secretsmanager:GetSecretValue` on each listed webhook's secret. A role you name must already read them. |
-| `<N>-task-role`, `<N>-task-ecs-exec` | `aws:iam/role:Role`, `aws:iam/rolePolicy:RolePolicy` | Without `taskRoleArn`: the role, which may open ECS Exec's channels and do nothing else, since the listener calls no AWS API. |
+| `<N>-task-role`, `<N>-task-ecs-exec` | `aws:iam/role:Role`, `aws:iam/rolePolicy:RolePolicy` | Without `taskRoleArn`: the role, with ECS Exec's channel permissions only when `ecsExec` is true. The listener calls no AWS API. |
 | `<N>-alarms` | `aws:sns/topic:Topic` | Without `alarmTopicArn`: the topic the alarms page and clear on, with no subscription. |
 | `<N>-log-group` | `aws:cloudwatch/logGroup:LogGroup` | `logGroupName`, kept `logRetentionDays` days. |
 | `cloudMapServiceLogicalName` | `aws:servicediscovery/service:Service` | `cloudMapServiceName` in the namespace: an `A` record, TTL 10 s, `MULTIVALUE`. |
 | `<N>-execution-api-token-read` | `aws:iam/rolePolicy:RolePolicy` | On the execution role (`executionRoleName`, or the role the component makes): `secretsmanager:GetSecretValue` on the API token's secret. |
 | `<N>-execution-nats-nkey-seed-read` | `aws:iam/rolePolicy:RolePolicy` | The same on `seedSecretArn`, only when it is given. |
 | `<N>-task` | `aws:ecs/taskDefinition:TaskDefinition` | `family`, `cpu` and `memory` on Fargate (`awsvpc`), with the one container below, created after every policy of its roles and after the token's version. |
-| `<N>-service` | `aws:ecs/service:Service` | One task in the subnets with the task's group and no public address, registered in Cloud Map, with ECS Exec on, created after `natsServiceArn`'s resource when it is given and, on a network the component made, after the NAT gateway and both route tables with their associations. With `targetGroupArn` its port 9020 is in that target group and ECS ignores load-balancer health for 120 s while a task starts; without it the service is in no load balancer. It deploys at 100% minimum and 200% maximum, so a healthy target stays in the target group; the circuit breaker rolls back a replacement that keeps failing to start, the service waits for steady state, and create and update time out after 15 minutes. `platformVersion` is set only when given. |
+| `<N>-service` | `aws:ecs/service:Service` | One task in the subnets with the task's group and no public address, registered in Cloud Map, with ECS Exec controlled by `ecsExec`, created after `natsServiceArn`'s resource when it is given and, on a network the component made, after the NAT gateway and both route tables with their associations. With `targetGroupArn` its port 9020 is in that target group and ECS ignores load-balancer health for 120 s while a task starts; without it the service is in no load balancer. It deploys at 100% minimum and 200% maximum, so a healthy target stays in the target group; the circuit breaker rolls back a replacement that keeps failing to start, the service waits for steady state, and create and update time out after 15 minutes. `platformVersion` is set only when given. |
 | `<N>-<filter>` | `aws:cloudwatch/logMetricFilter:LogMetricFilter` | Nine, on the log group; `envoy-infra render metric-filters` prints them. |
 | `<N>-<alarm>` | `aws:cloudwatch/metricAlarm:MetricAlarm` | Six, below. |
 
@@ -3698,6 +3811,8 @@ it made, and `alarmTopicArn`, the topic its alarms page, yours or the one it mad
 | `subnetIds` | the component's network | The task's subnets. Given without `vpcId`, the VPC is the first subnet's, read through your provider. |
 | `vpcId` | the first subnet's | The VPC the component makes its group and namespace in; only with `subnetIds`. |
 | `securityGroupId` | `<N>-sg` | The listener task's group. Needs `subnetIds`. |
+| `clients`, `ingressCidrBlocks`, `ingressFromVpcCidr` | none, none, `false` | Sources admitted to a made task group, as for `aws:NatsService`. Include the load balancer's group if it reaches the listener. |
+| `ecsExec` | `false` | Turn on ECS Exec and its made task role's channel policy. |
 | `targetGroupArn` | none | Your load balancer's target group: required while `webhooks` lists one, optional with `[]`. Needs `subnetIds` in the target group's VPC. |
 | `cloudMapNamespaceId`, `cloudMapNamespaceName`, `cloudMapServiceName`, `cloudMapServiceLogicalName` | as for `aws:NatsService` | As for `aws:NatsService`, except that a private namespace you name needs your `subnetIds` alone: the listener reads their VPC when `vpcId` is unset. |
 | `family`, `cpu`, `memory` | `<N>`, `256`, `512` | The task definition's family and size. |
@@ -3723,6 +3838,10 @@ the input:
   echoed)`. Every one of them reaches a refusal, a registered name, tag or alias, a resource's
   inputs or the container definitions. An authorization's `nkey` is such an input too, and core
   also refuses any nkey that is not a user public key without quoting it.
+- Either, with a named network and no named task group: none of `clients`, `ingressCidrBlocks`
+  or `ingressFromVpcCidr` given.
+- Either, with a named `securityGroupId`: any of `clients`, `ingressCidrBlocks` or
+  `ingressFromVpcCidr`, since the operator configures the named group.
 - `aws:NatsService`: a `configHeader` or `configPath` missing while `authorization` is given (an
   empty `configPath` counts as missing) or given while it is not, each checked before the
   authorization; then, as `StartScript` checks them (see
@@ -3767,8 +3886,8 @@ so no child is registered with it.
 ### Inputs that take an output
 
 The inputs a program takes from its other resources are Pulumi inputs: the IDs, ARNs and names of
-your resources, `permissionsBoundaryArn`, the optional secret ARNs, `natsUrls`, and each element of
-`subnetIds`. Every other
+your resources, `permissionsBoundaryArn`, the optional secret ARNs, `natsUrls`, each element of
+`subnetIds`, and each `clients` entry's `securityGroupId`. Every other
 input takes a value the program knows when it runs, and the plugin refuses another resource's
 output there, naming the input, before the component registers anything. The schema marks those
 inputs `plain`, but only partly: pulumi-go-provider's inference marks a list's or a map's elements
@@ -3790,6 +3909,7 @@ copying input "subnetIds": expected destination type to implement pulumi.Input o
 ```
 
 Pass a list with one entry per subnet, each entry a subnet's ID or its output.
+Each `clients` entry has a plain `key` and a `securityGroupId` that may be an output.
 
 ### Secrets
 
@@ -3807,16 +3927,27 @@ and the task does not start. An execution role you name gets the listener's poli
 and, with `seedSecretArn`, the seed; it must already be able to read the others: the tailnet OAuth
 client and the GitHub and Slack secrets.
 
-A made execution role is allowed `secretsmanager:GetSecretValue` on those ARNs and no KMS action.
-That is enough for a secret under the AWS-managed `aws/secretsmanager` key, Secrets Manager's
-default. A secret under a customer-managed key also needs `kms:Decrypt` on that key, which nothing
-in these components' inputs grants, and without it ECS cannot inject the secret and the task does
-not start. Give it in the key's policy, or name an `executionRoleArn` that can decrypt. With
-`permissionsBoundaryArn` set, the boundary must allow `kms:Decrypt` too, since a boundary limits
+An execution role a component makes is allowed `secretsmanager:GetSecretValue` on each secret you
+pass by ARN, and no KMS action. That is enough for a secret under the AWS-managed
+`aws/secretsmanager` key, which is Secrets Manager's default. A secret under a customer-managed key
+also needs `kms:Decrypt` on that key, and nothing in a component's inputs grants it: ECS then cannot
+inject the secret and the task does not start. Give it in the key's policy, which alone suffices for
+a role of the same account: a statement that allows `kms:Decrypt` to the execution role, with
+`kms:ViaService` `secretsmanager.<region>.amazonaws.com`. Name the role by its ARN, which
+`aws:Dispatch` and `aws:SecretsBroker` give it from `namePrefix` and the component's name, or by
+`aws:PrincipalArn` matching the name prefix the role is made with, since `aws:NatsService` and
+`aws:WebhookListener` add a random suffix to it; or, for those two, name an `executionRoleArn` that
+can decrypt. The same holds for an `existingDatabase`'s or `existingDatabaseServer`'s master secret.
+With `permissionsBoundaryArn` set, the boundary must allow `kms:Decrypt` too, since a boundary limits
 what a key policy grants the role. A secret in another account needs the secret's resource policy
 to grant the role as well, and the key's account must grant it the key: a grant on the key works
-for the role the component makes, whose ARN is the `executionRoleArn` output, and an identity policy
-needs a role you name.
+for the role a component makes, whose ARN is the `executionRoleArn` output; an identity policy on
+the key needs a role you name (`aws:NatsService`, `aws:WebhookListener`) or a policy of your own on
+the role the component makes (`aws:Dispatch`, `aws:SecretsBroker`, whose execution roles have fixed
+names).
+
+For the Aurora master key `aws:Dispatch` makes, a boundary must also allow the bootstrap execution
+role's `kms:Decrypt` on that key.
 
 ### Names
 
@@ -3949,6 +4080,11 @@ listener = envoy_infra.aws.WebhookListener(
     webhooks=[],
     vpc_id=nats.vpc_id,
     subnet_ids=[nats.subnet_ids[0], nats.subnet_ids[1]],
+    # This keeps today's rule, which admits the listener's port from the whole VPC. To admit only
+    # named callers, give clients or ingress_cidr_blocks instead; see "Safe defaults" above. A
+    # stack built from the earlier example keeps this line, not an ingress_cidr_blocks entry equal
+    # to the VPC CIDR: AWS refuses that new rule as a duplicate of the rule it replaces.
+    ingress_from_vpc_cidr=True,
     cluster_arn=nats.cluster_arn,
     cloud_map_namespace_id=nats.cloud_map_namespace_id,
     cloud_map_namespace_name=nats.cloud_map_namespace_name,
@@ -4121,6 +4257,21 @@ names are unique across the whole partition, so with no `namePrefix` each bucket
 `-<account id>-<region>` (`dispatch-files-000000000000-us-west-2`); with a `namePrefix` the names are
 exactly `<namePrefix><N>-<part>`.
 
+The bootstrap signs in as the master and sends the login's password in its `CREATE ROLE` and
+`ALTER ROLE`, so it never connects in plain text, which psql's own default, `sslmode=prefer`, falls
+back to. On an RDS instance's or cluster's endpoint (`<name>.<id>.<region>.rds.amazonaws.com`) it
+verifies the server against the RDS roots of the endpoint's own region, which the component writes
+into the task (`sslmode=verify-full`). On an RDS Proxy's endpoint (`<name>.proxy-<id>.…`), whose
+certificate comes from AWS Certificate Manager rather than the RDS CA, on an Aurora global
+database's writer endpoint (`<name>.global-<id>.global.…`), which names no region, and on any other
+server, for which the component holds no CA, it requires an encrypted connection (`sslmode=require`).
+The service, census and files backfill read `DATABASE_URL` and use the RDS bundle in the Envoy
+image. The restore and backup dump use PostgreSQL images; their scripts install the endpoint
+region's roots before connecting. `databaseTls: "require"` keeps their connections encrypted
+without certificate verification.
+An outside reader of `database_url` from `databaseCredentialsSecretArn` must put the RDS bundle at
+`/etc/ssl/rds/global-bundle.pem` when the URL uses `verify-full`.
+
 On the tailnet, the sidecar keeps its node's state on an EFS file system of its own and joins once
 as a node that outlives its task, and the service runs one task at a time (maximum 100%, minimum
 healthy 0%), so a deploy never starts a second node that would take a suffixed name and leave
@@ -4142,18 +4293,21 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `backupBucketName` | `<namePrefix><N>-pg-backups`, with `-<account id>-<region>` when `namePrefix` is unset | the backup bucket; its key's alias is `alias/<this>` |
 | `metricNamespace`, `backupMetricNamespace` | `Dispatch/<N>`, `Dispatch/<N>-backup` | CloudWatch namespaces |
 | `environment` | `<namePrefix><N>` | the backup metric's `Environment` dimension |
-| `deletionProtection` | `true` | protects the database credentials, the files and backup buckets, the backup key and alias, and the database it makes |
+| `deletionProtection` | `true` | protects the database credentials, the files and backup buckets, the backup key and alias, and the database and master-secret key it makes |
 | `disposable` | `false` | zero secret recovery windows, buckets a destroy empties, no final snapshot |
 | `permissionsBoundaryArn` | none | the boundary of every role but the backup schedule's |
 | `scheduleRoleBoundary` | `true` | the backup schedule role takes a boundary the component makes, allowing only RunTask of the backup task and PassRole of its two roles; `false`: `permissionsBoundaryArn` |
-| `secretDeployers`, `secretAdministrators` | none | `aws:PrincipalArn` patterns; with either set, each secret the component holds carries a resource policy naming only its readers and these. `secretDeployers` must match the principal that runs `pulumi up` and `pulumi refresh`, which reads back each value it writes, so `secretAdministrators` without `secretDeployers` is refused |
+| `secretDeployers`, `secretAdministrators` | none | `aws:PrincipalArn` patterns; with either set, each secret the component holds carries a resource policy naming only its readers and these, and these administer the made database's master key, when the component makes one, and its master-secret policy. Deployers must match the principal running `pulumi up` and `pulumi refresh`; administrators without deployers are refused. If neither is set, the applying identity alone administers the master key, when the component makes one, and the master-secret policy; see [Safe defaults](#safe-defaults) before applying from more than one identity. |
 | `secretPolicies` | none | the resource policies you keep on secrets you pass by ARN; every task that reads them starts after them |
 | `vpcId` + `subnetIds` | the component's own network | where every task runs; both or neither. `listener`, `existingDatabaseServer` and `peers` name groups in your VPC, so each needs them, and `tailnet` needs them unset |
 | `peers` | none | `{key, securityGroupId, port, ingressLogicalName?}`: a group Dispatch's task reaches; makes `<N>-<key>-ingress-task` (or `ingressLogicalName`) on the peer and `<N>-task-egress-<key>` on Dispatch's group (none on 443, which the task's HTTPS egress allows) |
 | `clusterArn` | `<N>-cluster` | the ECS cluster |
+| `ecsExec` | `false` | Enable ECS Exec and its task-role channel policy. |
 | `existingDatabaseServer` | the component's Aurora | `{endpoint, masterSecretArn, masterUsername, securityGroupId, connectRoles?}`; the master secret's whole value is the password |
 | `databaseName`, `databaseUser` | `dispatch` | Dispatch's database and login inside the server |
 | `databaseMinCapacity`, `databaseMaxCapacity` | `0.5`, `4` | the Aurora cluster's ACUs |
+| `databaseTls` | `verify` | Verify RDS instance and cluster endpoints; `require` keeps encrypted, unverified connections. Other hosts use `require`. |
+| `databaseMasterSecretProtection` | `key-and-policy` | For a made database: create a key and restrict the managed secret to the bootstrap execution role. `policy` keeps the existing key and adds the policy; `none` makes neither. Refused with `existingDatabaseServer`. See [Safe defaults](#safe-defaults). |
 | `listener` | one of the two | `{listenerArn, loadBalancerArnSuffix, loadBalancerDnsName, loadBalancerSecurityGroupId, rulePriority, hostname}`: an internal load balancer listener Dispatch answers on |
 | `tailnet` | one of the two | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serving HTTPS at `dnsName` |
 | `privateDns` | none | `{namespaceId, serviceLogicalName?}`: registers the listener's hostname in your Cloud Map namespace |
@@ -4206,7 +4360,9 @@ before the component exists, passes the policy in `secretPolicies`, and checks i
 ### What it refuses
 
 Before it registers anything, each naming its input: `listener` and `tailnet` together, or neither;
-`existingDatabaseServer` beside `databaseMinCapacity` or `databaseMaxCapacity`; an `image` not by
+`existingDatabaseServer` beside `databaseMinCapacity`, `databaseMaxCapacity` or
+`databaseMasterSecretProtection`; a `databaseTls` other than `verify` or `require`, or a
+`databaseMasterSecretProtection` other than `key-and-policy`, `policy` or `none`; an `image` not by
 digest; a missing `natsUrl`, `envoyUrl` or `envoyApiTokenSecretArn`; `vpcId` or `subnetIds` alone;
 `listener`, `existingDatabaseServer` or `peers` without `vpcId` and `subnetIds`, since each names a
 group in your VPC; `tailnet` with them, since its node state's file system needs the component's
@@ -4247,7 +4403,8 @@ role's boundary and path, the alarm topic and the metric namespaces. Build the r
 you keep on those secrets first, from the role ARNs above, and pass them in `secretPolicies`. The
 test `TestDispatchReproducesTheOracle` holds the component to one such deployment's registrations,
 child by child, with what the component changes on purpose: `<N>-bootstrap-task`'s command, which
-refuses a changed `databaseUser` and names the psql variables of `connectRoles` by index, and
+refuses a changed `databaseUser`, names the psql variables of `connectRoles` by index and, on an RDS
+endpoint, writes that region's RDS roots and verifies the server, and
 `<N>-database-bootstrap`'s triggers, which name the credentials' version. So the move's preview
 replaces `<N>-bootstrap-task` and
 `<N>-database-bootstrap`, which runs the bootstrap once more: its statements can run again with no
@@ -4255,6 +4412,116 @@ effect. It also creates `<N>-roll-on-new-login`, which exists only in Pulumi sta
 password. In the fixture the alarms' `TargetGroup` dimension and the start command's service name
 are stand-ins for what AWS computes (an auto-named ECS service gets a generated suffix), so a live
 preview, as below, is the proof for a real stack.
+
+## aws:SecretsBroker
+
+`envoy-infra:aws:SecretsBroker` runs the secrets broker (`envoy-broker`, `packages/envoy/cmd/cipherd`)
+on ECS Fargate: one task behind its own internal load balancer or on a tailnet, its own Aurora
+PostgreSQL Serverless v2 store that only the broker's task reaches, the customer-managed key every
+agent secret is encrypted under, a second key and a bucket for the nightly dump, the one-shot
+bootstrap that makes the store's two login roles (signing in by IAM token alone), and alarms on its
+refusals, its 5xx answers, its targets, the store's capacity and a missing dump. Named `<N>`, each
+child is `<N>-<part>`; physical names are `<namePrefix><N>[-<part>]`. It needs an `aws` and a
+`command` provider. Given only `image` and `tailnet` it makes its own VPC, ECS cluster, store, keys,
+roles and alarm topic, with sign-in off and no Kubernetes callers.
+
+The default bootstrap gives the dump's login, `agent_secrets_backup`, `SELECT` on what the broker
+keeps in `public` of `agent_secrets`, now and through default privileges later, and takes
+`pg_read_all_data` away from it: that role reads every database on the server, and the login's
+`rds-db:connect` names the server and the user rather than a database, so on a server that also
+holds another application's database (`existingDatabase`) the dump's login would read that one
+too. The nightly dump is of the whole database, so a table in a schema other than `public` of
+`agent_secrets`, which the broker never makes, stops it with `permission denied for schema`: keep
+such a table out of the broker's database, or give `bootstrapSql` that grants it.
+
+### The bootstrap and the master's login
+
+The bootstrap puts the broker's and the dump's logins in `rds_iam`, and on PostgreSQL 16 and later
+the master that created them stays a member of each with `ADMIN OPTION` alone, which it cannot
+revoke. The bootstrap refuses to commit when the master could act as a member of `rds_iam`, but it
+allows that `ADMIN OPTION` membership, as AWS's own setup of an IAM database user does. Once, after
+the first bootstrap of a store, confirm that the master keeps its password login: replace the
+bootstrap's run-once Command (`pulumi up --replace` on `<N>-db-bootstrap`), which signs in as the
+master with the password in its secret, and read that it succeeds. A refusal of that sign-in means
+RDS sends the master's login to IAM authentication because of those memberships, which no test of
+this package can show.
+
+### Inputs
+
+| Input | Default | What it is |
+| --- | --- | --- |
+| `image` | required | The broker image, by digest. |
+| `certificateArn` + `hostname` [+ `rulePriority`] | one way in required | A certificate for `hostname`; the component makes an internal load balancer admitting 443 from `vpcCidr` (the VPC's when unset), an HTTPS listener answering 404 to any other host, and a host-header rule of `rulePriority` (1). `accessLogs`, `albSecurityGroupDescription` and `privateDns` (a Cloud Map service named the hostname's first label, aliasing the load balancer) belong to this way in. |
+| `tailnet` | one way in required | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serves the broker at `dnsName`, as `aws:Dispatch`'s does: its node joins once, not ephemeral, and keeps its state on `<N>-tsnet-efs` (an encrypted EFS file system with a mount target in each subnet and an access point, mounted at `/var/lib/tailscale`), so it keeps its name across tasks and deploys, and the service runs one task at a time (100/0). Only on the component's own network: with `vpcId` and `subnetIds` it is refused. |
+| `namePrefix`, `iamPath`, `baseTags`, `adopt` | `""`, `/<N>/`, `{}`, `false` | As `aws:Dispatch`. |
+| `secretsPrefix` | `<namePrefix><N>/` | The Secrets Manager name prefix of the agent secrets the broker serves (`BROKER_SECRETS_PREFIX`). |
+| `environment` | `<namePrefix><N>` | Named in the key's description; the backup metric's `Environment` dimension. |
+| `metricNamespace`, `backupMetricNamespace` | `SecretsBroker/<N>`, `SecretsBroker/<N>-backup` | Where the refusal and dump-size metrics go. |
+| `deletionProtection`, `disposable` | `true`, `false` | Protection of the store, both keys and their aliases, and the backup bucket (`<namePrefix><N>-pg-backups`, with `-<account id>-<region>` when `namePrefix` is unset); `disposable` skips the store's final snapshot, lets a destroy empty the bucket, and gives the agent secrets' key a 7-day window instead of keeping it on removal. |
+| `permissionsBoundaryArn`, `scheduleRoleBoundary`, `retainRolesOnDelete` | none, `true`, `false` | The boundary of every role but the schedule's, which takes a boundary the component makes; `retainRolesOnDelete` keeps the broker's roles on removal, so nobody re-creates one under its name and is trusted as the broker. |
+| `administrators` | the identity applying the stack | `aws:PrincipalArn` patterns holding `kms:*` on both keys and the only ones who may change the backup bucket and the master secret. |
+| `metadataReaders`, `kmsMetadataReadsSid` | none, `MetadataReads` | Patterns that may describe both keys and nothing else, and that statement's id. |
+| `keyUserRoleArns`, `keyUserAccessTag` | none, `AgentSecretsAccess = manage` | Roles outside the component that, while their session carries the tag, may create and update agent secrets under the key through Secrets Manager. |
+| `secretPolicies` | none | Resource policies you keep on secrets you pass by ARN; the broker's task definition waits for them. |
+| `vpcId` + `subnetIds`, `peers` | own VPC; none | As `aws:Dispatch`: both or neither, and `tailnet` needs them unset. `peers` and `existingDatabase` name groups in your VPC, so each needs `vpcId` and `subnetIds`, and so `certificateArn`: on the component's own VPC no rule could reach them. |
+| `clusterArn`, `alarmTopicArn` | own cluster; own topic | |
+| `existingDatabase` | own Aurora | `{endpoint, masterSecretArn, masterUsername, securityGroupId, clusterResourceId}`: a server holding the `agent_secrets` database; the bootstrap runs in it. Unset, the component makes `<N>-aurora` (Postgres 17, 0.5 to `databaseMaxCapacity` (2) ACUs, storage encrypted under the agent secrets' key, IAM sign-in, RDS-managed master secret under that key, 7-day backups, final snapshot, deletion-protected). |
+| `databaseStorageAwsManagedKey` | `false` | Keep the store's storage under the AWS-managed `aws/rds` key instead: the path for adopting a store already encrypted under it, since a change of a cluster's key replaces it. |
+| `bootstrapSql` | the component's | The whole SQL the bootstrap runs as the master, one transaction; its SHA-256 is a trigger, so a change reruns it. |
+| `taskSecurityGroupDescription`, `databaseSecurityGroupDescription`, `backupScheduleBoundaryDescription` | the component's words | The descriptions of the task's and the store's security groups and of the backup schedule's boundary policy; a change replaces each. |
+| `apiAccounts`, `services`, `serviceLogins`, `eksOidcIssuerUrl`, `podTokenAudience` | none, `agent-secrets` | `BROKER_API_ACCOUNTS` (caller → subject), `BROKER_SERVICES` (service → subject), `BROKER_SERVICE_LOGINS` (subject → service), and the issuer of their tokens. |
+| `machineLoginUrl` | none | `BROKER_MACHINE_LOGIN_URL`. |
+| `signInClientId`, `signInClientSecretArn`, `signInDomain`, `signInIssuer` | sign-in off; Google | The OAuth client people approve requests through, all three or none. |
+| `backupSchedule` | `cron(30 0 * * ? *)` | |
+
+### Outputs
+
+`brokerUrl`, `secretsPrefix`, `kmsKeyArn` (encrypt a secret the broker serves under it),
+`executionRoleArn`, `taskRoleArn`, `logGroupName`, `serviceName`, `clusterArn`, and, behind the load
+balancer, `albArn`, `albListenerArn`, `targetGroupArn`, `listenerRuleArn`, `certificateArn` and,
+with `privateDns`, `cloudmapServiceArn` (each empty otherwise).
+
+### Role names
+
+Each role is `<namePrefix><N>-<role>` under `iamPath` (the Aurora monitoring role under `/`), and
+every policy the component writes names them by these names before they exist; a resource policy of
+yours does the same and checks it against `executionRoleArn` or `taskRoleArn`: `broker-task`,
+`broker-exec`, `db-bootstrap-exec`, `backup-exec`, `backup-task`, `backup-schedule`,
+`aurora-monitoring`.
+
+### What it refuses
+
+Before it registers anything, each naming its input: `certificateArn` and `tailnet` together, or
+neither; an `existingDatabase` field left out, or `existingDatabase` beside
+`databaseStorageAwsManagedKey`; `certificateArn` without a `hostname`, or a load balancer input on a tailnet; `tailnet` beside
+`vpcId` and `subnetIds`; `existingDatabase` or `peers` without `vpcId` and `subnetIds`, since each
+names a group in your VPC; a peer key as `aws:Dispatch` refuses one (not lowercase letters, digits
+and hyphens, or repeated, `database` or `https`), or a peer with no group or port; an `image`
+not by digest; `vpcId` or `subnetIds` alone; `existingDatabase` beside `databaseMaxCapacity`, or a
+master user that is not a PostgreSQL role; the sign-in trio incomplete; `apiAccounts`, `services`,
+`serviceLogins` or `podTokenAudience` without `eksOidcIssuerUrl`, or an entry that is not a
+ServiceAccount subject and a lowercase name; a `bootstrapSql` that is not one `BEGIN;`…`COMMIT;`
+transaction; `keyUserAccessTag` without `keyUserRoleArns`; `databaseSecurityGroupDescription`
+beside `existingDatabase`, `backupScheduleBoundaryDescription` with `scheduleRoleBoundary: false`,
+and `kmsMetadataReadsSid` without `metadataReaders`, each of which describes a piece the component
+would not make; a name too long for a target group, a load balancer or a role, or, with no
+`namePrefix`, for the dump bucket once its `-<account id>-<region>` suffix is added (24 characters
+fit); and every input the other AWS components refuse for roles, tags and seeds.
+
+### Moving an existing deployment onto it
+
+With `adopt: true` each child takes over the root-level resource of its own name and type. Name the
+component as your program named its resources' stem (`agent-secrets`) and set every input to what
+the stack holds today, those spelled in your own words included: `bootstrapSql`,
+`kmsMetadataReadsSid` and the four descriptions (`albSecurityGroupDescription`,
+`taskSecurityGroupDescription`, `databaseSecurityGroupDescription`,
+`backupScheduleBoundaryDescription`), each of which replaces its resource when it changes; a store
+already under the `aws/rds` key sets `databaseStorageAwsManagedKey`. Keep in your
+program what is tied to your accounts: the certificate and its validation, which you pass in
+`certificateArn`; the policy that lets your people manage agent secrets, whose roles you pass in
+`keyUserRoleArns`; and the resource policies on secrets you hold, built from the role names above.
+`TestSecretsBrokerReproducesTheOracle` holds the component to one such deployment's registrations,
+child by child; a live preview, as below, is the proof for a real stack.
 
 ## Proving a move with a preview
 
@@ -5226,7 +5493,7 @@ Each of its refusals is a `core.InputError` naming the input it refuses: `author
 Each is a `core.Permissions`, a publish and a subscribe `Rules` that a user takes as its `Publish`
 and `Subscribe`, each an allow list and a deny list. The grants themselves are `natsgrant`'s
 (`packages/envoy/natsgrant`), built from Envoy's own names (`packages/envoy/internal/bus`,
-`packages/envoy/internal/contracts` and `packages/envoy/legiontasks`), and `core` wraps each. The
+`packages/envoy/internal/contracts` and `packages/envoy/topology`), and `core` wraps each. The
 NATS auth service answers each connection it admits with a grant of the same table
 ([The auth service](docs/nats-hub.md#the-auth-service)),
 so a hub's static user and an admitted connection of the same kind hold the same lists, deny
@@ -5234,8 +5501,7 @@ lists included. Below, `<m>` is the machine id as `bus.ListenerDurable` spells i
 `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
-but the session consumers' and the task bucket's is the base `HostPermissions` and
-`DispatchPermissions` are built from.
+but the session consumers' is the base `HostPermissions` and `DispatchPermissions` are built from.
 It publishes to:
 
 - every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
@@ -5245,11 +5511,16 @@ It publishes to:
 - the stream's `$JS.API.STREAM.INFO`, `CREATE` and `UPDATE`, its stored-message get
   `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, its durable consumer `listener-<m>`'s
   `$JS.API.CONSUMER.INFO` and `CREATE`, the durable's acknowledgements
-  `$JS.ACK.ENVOY_NOTIFICATIONS.listener-<m>.>`, and `$JS.API.INFO`. The stored-message get reads
-  one stored message at a time and can create, change or
-  delete nothing. `HostPermissions` and `DispatchPermissions` hold it through those same base
-  entries; `SessionPermissions` does not, so a session holding that set alone reads no stored
-  message itself and takes its own from the consumer its listener relays;
+  `$JS.ACK.ENVOY_NOTIFICATIONS.listener-<m>.>`, `$JS.API.INFO`, and `$JS.API.STREAM.NAMES`. The
+  stored-message get reads one stored message at a time and can create, change or delete nothing.
+  `$JS.API.STREAM.NAMES` is read from the meta leader after a stream-not-found answer to
+  `STREAM.INFO` on a bucket write or stored publish so a lagging assigned member is distinguished
+  from a deleted stream; if refused by a hub or callout predating the grant, the write falls back
+  to stop as gone and logs one WARN per client. `HostPermissions`, `DispatchPermissions` and
+  `EdgePermissions` hold both through those same base entries. `SessionPermissions` holds
+  neither, so a session holding that set alone reads no stored message itself and takes its own
+  from the consumer its listener relays. `DaemonPermissions` holds the stored-message get, for
+  `legion state`'s read of each durable consumer's lag (below), and not `$JS.API.STREAM.NAMES`;
 - for each key-value bucket, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
   `envoy_known_sessions`, `legion_agents` (the Legion agent registry), `envoy_ci_state` and
   `envoy_dpop_proofs`, the calls nats.go's key-value store makes: the info, create and update of
@@ -5434,21 +5705,14 @@ asks for consumer delivery `503 no_grant` (one probe and one refusal per ten-min
 episode), writing nothing, and a session registering through it is not registered at all and
 receives nothing until that user's grant carries the session consumers.
 
-After the session consumers' calls, and in `ListenerPermissions`, `ListenerHostPermissions` and
-`WebhookListenerHostPermissions` alone, come the reads of the Legion daemons' task bucket
-`legion_tasks`: the info of its stream `$JS.API.STREAM.INFO.KV_legion_tasks`, its direct and
-stored-message gets `$JS.API.DIRECT.GET.KV_legion_tasks.>` and
-`$JS.API.STREAM.MSG.GET.KV_legion_tasks`, its watch's consumer create and delete
-`$JS.API.CONSUMER.CREATE.KV_legion_tasks.>` and `$JS.API.CONSUMER.DELETE.KV_legion_tasks.>`, and
-their flow-control replies `$JS.FC.KV_legion_tasks.>`. No listener of this release reads the
-bucket: the reads stay for a listener of an earlier release, whose task relay read it, since the
-broker's NATS auth service answers every listener it admits with the grant of the broker's own
-release (`natsgrant.Listener`). They hold no create or update of the bucket's stream and no
-publish to its keys. The bucket is not one of the listener's buckets above, so `HostPermissions`,
-`DispatchPermissions` and `SessionPermissions` hold nothing of it.
+The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
+subject of the Legion task bucket `legion_tasks`.
+The topology service keeps the stream's info, create and update calls because its table declares
+the store ([Topology](#envoy-infra-topology)).
 
-Last in those three sets come the session consumers' selection bucket's calls,
-`envoy_session_consumers`, which a listener in the fresh consumer naming mode
+Last in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`
+come the session consumers' selection bucket's calls, `envoy_session_consumers`,
+which a listener in the fresh consumer naming mode
 (`ENVOY_CONSUMER_NAMES=fresh`) keeps each session's current consumer name in, and which a listener
 in the default fixed mode reads at its start and on every new connection, making no consumer call
 on that connection until the read says the cutover has not converted the bucket: the leader read
@@ -5491,7 +5755,7 @@ A host's user, holding `HostPermissions`, subscribes to `_INBOX.>` for its liste
 
 `HostPermissions(machineID)` is the grant of a host's one NATS user, which its listener and every
 session on the host share: in each direction the listener's base entries, the session consumers'
-and the task bucket's left out, then each of the session's the base lacks, and `notifications.>`
+left out, then each of the session's the base lacks, and `notifications.>`
 itself, which keeps a shared host user's sessions at today's reach until the auth service's
 per-session credentials;
 a listener connecting as this user can give its sessions no consumer, so it refuses their
@@ -5515,7 +5779,7 @@ lane queue groups, and the session user's refusal of a consumer create, in
 command that runs it.
 
 `ListenerHostPermissions(machineID)` is the grant of a listener's own NATS user, one no session
-shares: `ListenerPermissions(machineID)`, the session consumers' calls and the task bucket's reads
+shares: `ListenerPermissions(machineID)`, the session consumers' calls
 included, then a plain `notifications.>` subscribe that no Envoy program uses any more. A
 `gcp:NatsHub` user with
 `listenerMachineId` holds it, for a listener whose process is the only thing holding that seed: a
@@ -5590,7 +5854,7 @@ bucket, so it can change no stream's subjects, limits or republish:
   refuses every publish whose reply is under `$JS.`. That is met: the deployment renders this set
   on the clustered hub alone, which runs 2.15.3, so no deployed edge has the reach.
 
-It holds none of the task bucket's reads that `ListenerPermissions` adds: one bucket holds every project's claims, under keys no subject can hold to the edge's projects, and those reads carry the bucket's direct get, which the edge holds of no bucket.
+It holds no subject of the Legion task bucket, as `ListenerPermissions` holds none.
 
 An edge listener reads the stream and its start ends, naming the stream, on a server that has
 none. It finds each bucket it opens: the interest, role, session and DPoP-proof buckets end its
@@ -5769,13 +6033,11 @@ which an `aws:NatsService`'s `auth-error` filter counts into `AuthErrors`, and t
 starts. A daemon user that should delete that consumer takes `permissions` in place of
 `daemon: true`: this set's entries and that delete, for its project.
 
-This set holds no subject of the task bucket `legion_tasks` (`packages/envoy/legiontasks`). A hub
-grants the bucket's reads to its listener alone, and the grant keeps them only for a listener of
-an earlier release.
+This set holds no subject of the task bucket `legion_tasks` (`packages/envoy/legiontasks`).
 
 `DispatchPermissions(machineID)` is the grant of Dispatch's one NATS user, shared by
 `envoy-dispatch` and the listener beside it. It adds to the base entries of
-`ListenerPermissions(machineID)`, the session consumers' and the task bucket's left out, the info,
+`ListenerPermissions(machineID)`, the session consumers' left out, the info,
 filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
 on every Legion daemon's state lane); the info, pull and acknowledgements of its durable

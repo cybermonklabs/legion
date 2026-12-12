@@ -2,13 +2,19 @@ name: Check Dispatch architecture notes
 description: >-
   Checks a repository's Dispatch architecture notes by the Dispatch server's own rules: which
   entries of the directory are notes, how large a note may be, and whether the note set is
-  valid. It builds packages/envoy's architecture-check command from this repository, with the Go
-  that packages/envoy/go.mod names, and runs it over a directory of the caller's checkout.
+  valid. Unless given a binary, it builds packages/envoy's architecture-check command from this
+  repository, with the Go that packages/envoy/go.mod names, and runs it over the caller's checkout.
 
   Other repositories call it, pinned by a full commit SHA, in a job without `container:`. Its
   README.md says why, and gives the inputs, the output, the exit statuses and a job to copy.
 
 inputs:
+  binary:
+    description: >-
+      An absolute path to architecture-check already built from this action's revision. When
+      given, the action skips Go setup, cache restore/save and compilation, and ignores `go`.
+      The Go problem matcher is still removed before the check. Empty builds the command here.
+    default: ''
   go:
     description: >-
       How the action gets Go: `setup-go` (the default) installs Go with actions/setup-go, and
@@ -40,7 +46,7 @@ runs:
   steps:
     # Refuse an unknown value of the go input before any step uses Go.
     - name: Refuse an unknown go input value
-      if: inputs.go != 'setup-go' && inputs.go != 'path'
+      if: inputs.binary == '' && inputs.go != 'setup-go' && inputs.go != 'path'
       shell: bash
       env:
         ARCHITECTURE_CHECK_GO: ${{ inputs.go }}
@@ -53,7 +59,7 @@ runs:
     # packages/envoy/go.mod and never from the caller's tree.
     - id: setup-go
       name: Install the Go that packages/envoy/go.mod names
-      if: inputs.go == 'setup-go'
+      if: inputs.binary == '' && inputs.go == 'setup-go'
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
         go-version-file: ${{ github.action_path }}/../../../packages/envoy/go.mod
@@ -65,17 +71,15 @@ runs:
     # differs from the release packages/envoy/go.mod names. The comparison is in check.sh so
     # it can be tested.
     - name: Check the Go on PATH is the release packages/envoy/go.mod names
-      if: inputs.go == 'path'
+      if: inputs.binary == '' && inputs.go == 'path'
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/check.sh" go-path
 
-    # In setup-go mode, setup-go adds a `go` problem matcher; in path mode, the caller's own Go
-    # install may have registered the same matcher (a go.dev archive install does not). The
-    # runner reads every later line of the job through it, so a file name or a front-matter
-    # value holding `.go: ` (for example `cmd.go: forged annotation`) would become an error
-    # annotation with the author's text. The action builds only this repository's command and
-    # needs no Go matcher, so it removes it. The runner keeps one matcher per owner, and this
-    # removal deletes the `go` matcher for the rest of the job (README.md, "The Go toolchain").
+    # A Go setup here or in the caller may have registered the `go` problem matcher. The runner
+    # reads every later line through it, so a file name or front-matter value holding `.go: `
+    # would become an error annotation with the author's text. Remove it even when binary skips
+    # Go setup. The runner keeps one matcher per owner, so removal deletes the `go` matcher for
+    # the rest of the job (README.md, "The Go toolchain").
     - name: Remove the Go problem matcher
       shell: bash
       run: echo "::remove-matcher owner=go::"
@@ -86,6 +90,7 @@ runs:
     # own GOTOOLCHAIN, go env -w file or workspace cannot change the version.
     - id: go-release
       name: Read the Go release for the cache key
+      if: inputs.binary == ''
       shell: bash
       run: |
         cd "$GITHUB_ACTION_PATH/../../../packages/envoy"
@@ -103,6 +108,7 @@ runs:
     # when the file name holds a backslash or a line break.
     - id: gosum
       name: Hash packages/envoy/go.sum for the cache key
+      if: inputs.binary == ''
       shell: bash
       run: |
         f="$GITHUB_ACTION_PATH/../../../packages/envoy/go.sum"
@@ -123,6 +129,7 @@ runs:
     # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
     - id: cache
       name: Restore the command's module and build caches
+      if: inputs.binary == ''
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
@@ -132,6 +139,7 @@ runs:
         restore-keys: architecture-check-${{ runner.os }}-${{ runner.arch }}-go${{ steps.go-release.outputs.go-version }}-
 
     - name: Build the architecture-check command
+      if: inputs.binary == ''
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/check.sh" build
 
@@ -142,7 +150,7 @@ runs:
     # may hold another person's code, so it restores and never saves. A step runs only after every
     # step above it succeeded, so this one also follows a successful build.
     - name: Save the command's module and build caches
-      if: steps.cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      if: inputs.binary == '' && steps.cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
@@ -157,6 +165,7 @@ runs:
       name: Check the architecture notes
       shell: bash
       env:
+        ARCHITECTURE_CHECK_BINARY: ${{ inputs.binary }}
         ARCHITECTURE_CHECK_PATH: ${{ inputs.path }}
         ARCHITECTURE_CHECK_ALLOW_EMPTY: ${{ inputs.allow-empty }}
       run: bash "$GITHUB_ACTION_PATH/check.sh" run

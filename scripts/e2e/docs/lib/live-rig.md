@@ -33,6 +33,9 @@ Each of its five checks prints `== <check>`, what it observed and `ok <check> (<
 
 Once its transcript runs, the run exports `LEGION_E2E_RUN`, its work directory, so every program it execs after carries the run's mark ([`lib/process-tree.sh`](./process-tree.md#libprocess-treesh)'s `run_marks`): the driver and, through it, the listener, the nats-server and every pane.
 The EXIT trap (`live_rig_cleanup`) ends every process of the run still alive (`stop_marked_processes`), removes the work directory, and prints the last line through [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh): `LABEL e2e: PASS in <n>s (evidence: <dir>)` only for a run that reached `run_end`, and `LABEL e2e: FAIL at <check> after <n>s (evidence: <dir>)` for every other.
+If that final sweep fails, it diagnoses the failure while the remaining cleanup still runs.
+An otherwise passing run then prints `FAIL at process-sweep` and exits 1.
+An existing non-zero status is preserved.
 That sweep runs with SIGHUP ignored, for the reason `live_rig_cleanup`'s comment in [`lib/live-rig.sh`](../../lib/live-rig.sh) gives.
 
 - `live_rig_model MODEL`

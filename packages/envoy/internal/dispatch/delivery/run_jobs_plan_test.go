@@ -298,9 +298,9 @@ func requireTheNamedJobsReadIsIndexOnly(t *testing.T, ctx context.Context, pool 
 	}
 }
 
-// earlierFailedJobsForRunsQuery is the failure-only read from store.go at
-// 96f5756676654735e590a12b234f5043a49a4aee. Keep its literal predicate independent of the
-// current class-based read so the scale test exercises the earlier release's unchanged SQL.
+// earlierFailedJobsForRunsQuery is the failure-only read the previous release sends. Keep its
+// literal predicate independent of the current class-based read so the scale test exercises that
+// release's unchanged SQL.
 const earlierFailedJobsForRunsQuery = `select ` + JobColumns + ` from delivery_run_jobs where repo = $1 and run_id = any($2) and conclusion = 'failure' and name <> all($3)`
 
 // TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale plans the run-jobs reads with nothing

@@ -70,8 +70,8 @@ export interface KeyBinding {
   inEditable?: boolean;
   /** Acts only where no other binding of its scope takes the press: the last step of one key's
    *  chain, as a dialog's Escape-to-close stands beneath the Escapes of what the dialog holds
-   *  (the Inbox drawer's way back to a row, a card's way out of Ask back). So it is never one of
-   *  two bindings acting at once (`conflicts`). */
+   *  (the Inbox drawer's way back to a row). So it is never one of two bindings acting at once
+   *  (`conflicts`). */
   fallback?: boolean;
   /** Whether `⌘K` offers this binding as an action. The default is `true` for a binding with one
    *  key or none that is not `inEditable`, and `false` otherwise. A row presses only its first
