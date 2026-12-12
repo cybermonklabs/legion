@@ -70,7 +70,7 @@ _ARCHIVES = {
         libcares_sha256 = "67947d310297512ac7882455b4d2a153e95ad11fad574c51a3494038cf06da52",
     ),
     "x86_64": struct(
-        postgresql_sha256 = "53ca01952cb581145e4fb16b6b3b675da345a82879f350707b9f65863a0642f4",
+        postgresql_sha256 = "63ca01952cb581145e4fb16b6b3b675da345a82879f350707b9f65863a0642f4",
         pgvector_subdir = "linux-64",
         pgvector_package = "pgvector-0.8.6-h1b92c21_0",
         pgvector_sha256 = "c822d543da828d00f48fd67973a8661edcc67342ea7bda8aa51d7d05ee6f4395",
