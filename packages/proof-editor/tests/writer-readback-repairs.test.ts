@@ -301,6 +301,13 @@ test("an email before a text opening with an address is written bare", () => {
   }
 });
 
+test("an email after a slash and www prefix keeps its address and the preceding text", () => {
+  const markdown = "x /www.x.test.a_b@c.dd y\n";
+  const tree = read(markdown);
+  expect(read("x /www.<x.test.a_b@c.dd> y\n")).not.toEqual(tree);
+  roundTrip(markdown);
+});
+
 test("a bare dispatch address keeps its @ as written", () => {
   for (const markdown of [
     "Ask dispatch://person/john.doe@example.com now.\n",
