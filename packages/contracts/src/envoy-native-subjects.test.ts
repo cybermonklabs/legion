@@ -6,6 +6,7 @@ import {
   nativePositionKeySubject,
   presenceKeySubject,
 } from "./envoy-native-records";
+import { roleSessionSubject } from "./envoy-native-roles";
 import {
   AGENT_INPUT_CUT_SUBJECT,
   agentInputSubject,
@@ -32,7 +33,6 @@ import {
   sessionServiceSubject,
   transferKeySubject,
 } from "./envoy-native-subjects";
-import { roleSessionSubject } from "./envoy-native-roles";
 import { agentSubject, NO_PROJECT } from "./subject";
 import { subjectProject, subjectProjectFamilies } from "./subject-project";
 

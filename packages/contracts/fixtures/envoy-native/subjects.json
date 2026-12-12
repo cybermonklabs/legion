@@ -59,12 +59,20 @@
     },
     {
       "fn": "roleSessionSubject",
-      "args": ["receipt", "ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+      "args": [
+        "receipt",
+        "ses_a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ],
       "want": "envoy.roles.v1.receipt.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
     },
     {
       "fn": "roleSessionSubject",
-      "args": ["read", "ses-a/b_c=d", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+      "args": [
+        "read",
+        "ses-a/b_c=d",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ],
       "want": "envoy.roles.v1.read.session.ses-a/b_c=d.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
     },
     {
@@ -172,7 +180,11 @@
     },
     {
       "fn": "roleSessionSubject",
-      "args": ["receipt", "ses.a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
+      "args": [
+        "receipt",
+        "ses.a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ]
     },
     { "fn": "roleSessionSubject", "args": ["read", "ses_a", "not-a-context"] },
     {

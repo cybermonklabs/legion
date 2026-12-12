@@ -81,7 +81,9 @@ export type RoleSessionVerb = (typeof ROLE_SESSION_VERBS)[number];
  *  The Go twin is `native.RoleSessionSubject`. */
 export function roleSessionSubject(verb: string, sid: string, ctx: string): string {
   if (!(ROLE_SESSION_VERBS as readonly string[]).includes(verb)) {
-    throw new Error(`envoy native: ${JSON.stringify(verb)} is not a verb of a session's role request`);
+    throw new Error(
+      `envoy native: ${JSON.stringify(verb)} is not a verb of a session's role request`
+    );
   }
   return underSessionContext(`${ROLE_SERVICE_PREFIX}${verb}.session.`, sid, ctx);
 }
