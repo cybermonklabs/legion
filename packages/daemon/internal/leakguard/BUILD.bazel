@@ -97,6 +97,7 @@ go_test(
         "prepush_rig_test.go",
         "prepush_step_test.go",
         "privatecopy_test.go",
+        "push_moved_ref_test.go",
         "push_test.go",
         "repository_test.go",
         "rulefile_test.go",

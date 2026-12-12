@@ -1014,6 +1014,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/delivery/citebody:all_files",
         "//packages/envoy/internal/dispatch/delivery/deliveryseed:all_files",
         "//packages/envoy/internal/dispatch/delivery/deliverytest:all_files",
+        "//packages/envoy/internal/dispatch/delivery/distinct:all_files",
         "//packages/envoy/internal/dispatch/delivery/linearhistory:all_files",
         "//packages/envoy/internal/dispatch/delivery/measures:all_files",
         "//packages/envoy/internal/dispatch/deliveryaudit:all_files",
@@ -1065,6 +1066,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/openapifiles:all_files",
         "//packages/envoy/internal/dispatch/outbox:all_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:all_files",
+        "//packages/envoy/internal/dispatch/outbox/threadreach:all_files",
         "//packages/envoy/internal/dispatch/platform/routing:all_files",
         "//packages/envoy/internal/dispatch/pmdoc:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/gen:all_files",
@@ -1135,6 +1137,7 @@ filegroup(
         "//packages/envoy/internal/kvwatch/kvwatchtest:all_files",
         "//packages/envoy/internal/legionagents:all_files",
         "//packages/envoy/internal/legionclaim:all_files",
+        "//packages/envoy/internal/listenertest:all_files",
         "//packages/envoy/internal/logging:all_files",
         "//packages/envoy/internal/logtest:all_files",
         "//packages/envoy/internal/mcpbridge:all_files",
@@ -1223,8 +1226,10 @@ filegroup(
         "//packages/envoy/testnatscallout:all_files",
         "//packages/envoy/testnatsimages:all_files",
         "//packages/envoy/testnatsinprocess:all_files",
+        "//packages/envoy/testnatsstream:all_files",
         "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
+        "//packages/envoy/testwait:all_files",
         "//packages/envoy/tlstimeout:all_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:all_files",
         "//packages/envoy/topology:all_files",
@@ -1335,6 +1340,13 @@ exports_files(
         "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
+)
+
+# The store's behavioral rollback test runs the operator's SQL without an extracted copy.
+# keep
+exports_files(
+    ["docs/rollbacks/20261130141605_deployment_roles.md"],
+    visibility = ["//packages/daemon/internal/store:__pkg__"],
 )
 
 # The tool-fallback step target holds it: tool-fallback-row-call-sites.sh reads its `row =` lines.
