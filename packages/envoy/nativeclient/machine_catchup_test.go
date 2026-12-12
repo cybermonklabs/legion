@@ -238,12 +238,15 @@ func TestATailAnswerOfRetiredOrUnknownRegistersTheContextAgain(t *testing.T) {
 
 // Rule 8, heartbeat: after a read that handled or excluded every copy up to its captured tail,
 // and after a tail check that found nothing above the cursor, the watermark moves to that tail at
-// the time the service's answer names, never the driver's Now, at most once an hour. No outcome
-// fits a write that moves only the watermark, so neither writes it: the context holds it, and the
-// next handled copy's write carries it with outcome handled. The bugs it catches are a client that
-// stamps the watermark with the host's clock, which a skewed host turns into a retention gap missed
-// or one reported for nothing, and one that writes the watermark on its own under an outcome that
-// names no receipt.
+// the time the service's answer names, never the driver's Now, at most once an hour. A move that
+// handles nothing is written at once with outcome accounted: a read's end with read_seq at its
+// tail, the watermark if it moved and the source pair kept; a tail check with the watermark it
+// moved; and a tail check inside the watermark's hour, which moves nothing, writes nothing. The
+// bugs it catches are a client that stamps the watermark with the host's clock, which a skewed host
+// turns into a retention gap missed or one reported for nothing; one that holds those moves until
+// the next copy's write, so a context whose mail stops leaves an old watermark in the bucket and
+// its next start reports a retention gap for mail it accounted for; one that writes them as
+// handled, a receipt for no copy; and one that writes a tail check that moved nothing.
 func TestTheWatermarkMovesToTheServiceTimeOfACompleteRead(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, activatedAt(3))
@@ -264,41 +267,64 @@ func TestTheWatermarkMovesToTheServiceTimeOfACompleteRead(t *testing.T) {
 	}
 	serviceAt := t0.Add(90 * time.Minute)
 	r.now = t0.Add(5 * time.Hour)
-	none[nativeclient.WritePosition](t, read(6, serviceAt))
-	if v := r.view(); v.AccountedSeq != 6 || !v.AccountedAt.Equal(serviceAt) || v.ReadSeq != 6 {
-		t.Fatalf("view %+v, want the watermark at 6 at the service's time", v)
+	w, _ := r.accounted(read(6, serviceAt))
+	want := *positionAt(r.ctx, 3, 3)
+	want.ReadSeq, want.AccountedSeq, want.AccountedAt, want.Outcome = 6, 6, serviceAt, native.OutcomeAccounted
+	if w.Position != want {
+		t.Fatalf("the read's end wrote %+v, want %+v: read_seq and the watermark at its tail 6, at the service's time, the source pair kept", w.Position, want)
 	}
-	none[nativeclient.WritePosition](t, read(8, serviceAt.Add(30*time.Minute)))
-	if v := r.view(); v.AccountedSeq != 6 {
-		t.Fatalf("view %+v, want the watermark unmoved within its hour", v)
+	w, _ = r.accounted(read(8, serviceAt.Add(30*time.Minute)))
+	want.ReadSeq = 8
+	if w.Position != want {
+		t.Fatalf("the second read's end wrote %+v, want %+v: read_seq at its tail 8 and the watermark unmoved within its hour", w.Position, want)
 	}
-	w, _ := r.handled(r.live(r.liveCopy(9, 3)))
-	want := *positionAt(r.ctx, 9, 9)
+	w, _ = r.handled(r.live(r.liveCopy(9, 3)))
+	want = *positionAt(r.ctx, 9, 9)
 	want.AccountedSeq, want.AccountedAt = 6, serviceAt
 	if w.Position != want {
-		t.Fatalf("copy 9's write %+v, want %+v: the watermark the first read moved, at the service's time, with outcome handled", w.Position, want)
+		t.Fatalf("copy 9's write %+v, want %+v: the watermark the first read moved, with outcome handled", w.Position, want)
 	}
 
 	later := serviceAt.Add(2 * time.Hour)
 	effects := tail(9, later)
 	none[nativeclient.SendCatchup](t, effects)
+	w, _ = r.accounted(effects)
+	want.AccountedSeq, want.AccountedAt, want.Outcome = 9, later, native.OutcomeAccounted
+	if w.Position != want {
+		t.Fatalf("the tail check wrote %+v, want %+v: the watermark at 9 at the tail check's service time, nothing else moved", w.Position, want)
+	}
+	effects = tail(9, later.Add(30*time.Minute))
+	none[nativeclient.SendCatchup](t, effects)
 	none[nativeclient.WritePosition](t, effects)
 	if v := r.view(); v.AccountedSeq != 9 || !v.AccountedAt.Equal(later) {
-		t.Fatalf("view %+v, want the watermark at 9 at the tail check's service time", v)
+		t.Fatalf("view %+v, want the watermark unmoved within its hour", v)
 	}
-	w, _ = r.handled(r.live(r.liveCopy(10, 9)))
-	want = *positionAt(r.ctx, 10, 10)
-	want.AccountedSeq, want.AccountedAt = 9, later
-	if w.Position != want {
-		t.Fatalf("copy 10's write %+v, want %+v: the watermark the tail check moved, with outcome handled", w.Position, want)
+}
+
+// Rule 8, heartbeat: a read whose end moves nothing, its captured tail at read_seq and the
+// watermark inside its hour, writes nothing, and the next copy goes to the host at once. The bug it
+// catches is a client that writes an accounted record after every read, one that moves nothing
+// and holds the next copy back until the bucket confirms it.
+func TestAReadWhoseEndMovesNothingWritesNothing(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(3))
+	id := r.connect(3).Request.RequestID
+	_, _ = r.handled(r.live(r.catchCopy(id, r.mailbox, 4, 3)))
+	r.now = t0.Add(30 * time.Minute)
+	none[nativeclient.WritePosition](t, r.readDone(id, 4, 4))
+	if v := r.view(); v.Reading || v.ReadSeq != 4 || v.AccountedSeq != 3 || !v.AccountedAt.Equal(t0) {
+		t.Fatalf("view %+v, want the read ended at read_seq 4 with the watermark unmoved within its hour", v)
+	}
+	if d := one[nativeclient.Deliver](t, r.live(r.liveCopy(5, 4))); d.Copy.MailboxSeq != 5 {
+		t.Fatalf("delivered %+v, want live copy 5 at once", d.Copy)
 	}
 }
 
 // Rule 8, heartbeat: a duplicate behind the position raises repeats, and the write that makes it
 // durable is the record last written with the new count: that record's sequences, watermark and
-// outcome. The read_seq and watermark a read moved since wait for the next write with an outcome
-// of its own. The bug it catches is a client whose repeats write carries the watermark it holds,
-// a write that moves only the watermark under an outcome that names no receipt.
+// outcome, here the accounted write of a read's end, never outcome repeat. The bugs it catches are
+// a client whose duplicate moves the position or writes it as a repeat, a copy's receipt the host
+// never gave, and one whose repeats write drops the outcome of the record it repeats.
 func TestARepeatsWriteKeepsTheWatermarkLastWritten(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, activatedAt(5))
@@ -306,23 +332,55 @@ func TestARepeatsWriteKeepsTheWatermarkLastWritten(t *testing.T) {
 	serviceAt := t0.Add(2 * time.Hour)
 	tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, serviceAt))
 	read := one[nativeclient.SendCatchup](t, r.tailOK(tail.Request.RequestID, streamA, 8))
-	none[nativeclient.WritePosition](t, r.readDone(read.Request.RequestID, 8, cursorOf(read.Request)))
-	if v := r.view(); v.AccountedSeq != 8 || !v.AccountedAt.Equal(serviceAt) || v.ReadSeq != 8 {
-		t.Fatalf("view %+v, want read_seq and the watermark at the read's tail", v)
+	last, _ := r.accounted(r.readDone(read.Request.RequestID, 8, cursorOf(read.Request)))
+	want := *positionAt(r.ctx, 5, 5)
+	want.ReadSeq, want.AccountedSeq, want.AccountedAt, want.Outcome = 8, 8, serviceAt, native.OutcomeAccounted
+	if last.Position != want {
+		t.Fatalf("the read's end wrote %+v, want %+v: read_seq and the watermark at its tail", last.Position, want)
 	}
 
 	effects := r.live(r.liveCopy(4, 3))
 	wantCounts(t, effects, nativeclient.CountDuplicate)
 	none[nativeclient.WritePosition](t, effects)
 	w := one[nativeclient.WritePosition](t, r.fire(nativeclient.TimerRepeats, r.now.Add(time.Second)))
-	want := *positionAt(r.ctx, 5, 5)
 	want.Repeats = 1
 	if w.Position != want {
-		t.Fatalf("repeats write %+v, want %+v: the record last written with repeats 1, its read_seq, watermark and outcome kept", w.Position, want)
+		t.Fatalf("repeats write %+v, want %+v: the record last written with repeats 1, its sequences, watermark and outcome accounted kept", w.Position, want)
 	}
-	if v := r.view(); v.AccountedSeq != 8 || !v.AccountedAt.Equal(serviceAt) || v.Repeats != 1 {
-		t.Fatalf("view %+v, want the watermark the read moved still held", v)
+}
+
+// Rule 8, heartbeat: a watermark a tail check moves while a handled copy's write waits behind a
+// write in flight joins that queued write, which carries both: the record of the copy keeps
+// outcome handled, with the watermark beside it, and no second, accounted write follows. The bug
+// it catches is a client whose accounted move overwrites the outcome of the write it joins, so the
+// copy's receipt is stored as accounted and fan-out never counts it.
+func TestAWatermarkMovedWhileACopysWriteWaitsIsWrittenWithOutcomeHandled(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(3))
+	r.settle()
+	d := one[nativeclient.Deliver](t, r.live(r.liveCopy(4, 3)))
+	// A duplicate's repeats write goes while copy 4 is with the host, so the copy's write waits
+	// behind it.
+	wantCounts(t, r.live(r.liveCopy(3, 2)), nativeclient.CountDuplicate)
+	repeats := one[nativeclient.WritePosition](t, r.fire(nativeclient.TimerRepeats, r.now.Add(time.Second)))
+	none[nativeclient.WritePosition](t, r.host(d.Ticket, nativeclient.HostApplied))
+
+	serviceAt := t0.Add(2 * time.Hour)
+	tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
+	effects := r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
+		RequestID: tail.Request.RequestID,
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 4, TailAt: serviceAt},
+	}})
+	none[nativeclient.SendCatchup](t, effects)
+	none[nativeclient.WritePosition](t, effects)
+
+	w := one[nativeclient.WritePosition](t, r.written(repeats.Write))
+	want := *positionAt(r.ctx, 4, 4)
+	want.AccountedAt, want.Repeats = serviceAt, 1
+	if w.Position != want {
+		t.Fatalf("copy 4's write %+v, want %+v: the copy handled, with the watermark the tail check moved", w.Position, want)
 	}
+	none[nativeclient.WritePosition](t, r.written(w.Write))
 }
 
 // Rule 9, registration: a transfer_pending answer is retried after its interval, as the same
@@ -409,10 +467,11 @@ func TestANewRegistrationStartsReadSeqAtZeroAndARetryOfTheSameKeepsIt(t *testing
 // on: the registration is written at once with outcome registered, mailbox_seq and read_seq 0, no
 // source (the empty pair) and the void watermark its answer gives, and its read waits for that
 // write. A void watermark makes the first read report a retention gap before any copy, and the
-// read's end sets the watermark, which the next handled copy's write carries: no outcome fits a
-// write of the watermark alone. The bugs it catches are a client that holds no position record
-// until its first copy, and one that hands the host the first copies of a view whose earlier mail
-// may have expired unread, with no gap before them.
+// read's end is written at once with outcome accounted: read_seq and the first watermark at the
+// read's tail, at the service's time, with the source pair of the last copy handled kept. The bugs
+// it catches are a client that holds no position record until its first copy, one that hands the
+// host the first copies of a view whose earlier mail may have expired unread, with no gap before
+// them, and one that leaves its first watermark unwritten until a copy comes.
 func TestARegistrationWithNoWatermarkMakesTheFirstReadReportARetentionGapFirst(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, nil)
@@ -456,9 +515,16 @@ func TestARegistrationWithNoWatermarkMakesTheFirstReadReportARetentionGapFirst(t
 		},
 	}})
 	none[nativeclient.ReportGap](t, effects)
-	none[nativeclient.WritePosition](t, effects)
 	if v := r.view(); v.Reading || v.AccountedSeq != 25 || !v.AccountedAt.Equal(accountedAt) {
 		t.Fatalf("view %+v, want the read ended and the first watermark at its tail", v)
+	}
+	w, _ = r.accounted(effects)
+	want = native.NativePosition{
+		MailboxStreamID: streamA, MailboxSubject: r.mailbox, RegistrationSeq: 9, ReadSeq: 25,
+		SourceStreamID: sourceStream, SourceSeq: 21, AccountedSeq: 25, AccountedAt: accountedAt, Outcome: native.OutcomeAccounted,
+	}
+	if w.Position != want {
+		t.Fatalf("the read's end wrote %+v, want %+v: read_seq and the first watermark at its tail 25, copy 21's source pair kept", w.Position, want)
 	}
 
 	// The context's own copy 26 starts the next merged read, which hands it to the host.

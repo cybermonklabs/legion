@@ -146,7 +146,8 @@ func (m *Machine) takeLive(c *contextState, i int) {
 }
 
 // handle gives a copy to the host, or takes its permanent refusal, reports a gap marker as a gap,
-// and passes a marker.
+// and passes a marker. A marker carries nothing for the host, so passing it handles nothing: its
+// write has outcome accounted.
 func (m *Machine) handle(c *contextState, e *entry) {
 	switch e.frame.Item.Type {
 	case native.ItemTypeCopy:
@@ -165,7 +166,8 @@ func (m *Machine) handle(c *contextState, e *entry) {
 			MailboxSeq:      e.frame.Sequence,
 		}, &e.frame)
 	default:
-		m.advance(c, &e.frame)
+		m.pass(c, &e.frame)
+		m.queueWrite(c, native.OutcomeAccounted)
 	}
 }
 
@@ -313,18 +315,21 @@ func (m *Machine) replace(c *contextState) bool {
 	return true
 }
 
-// queueWrite writes the position with outcome, once no other write is in flight.
+// queueWrite writes the position with outcome, once no other write is in flight. A queued write
+// carries every move made while it waits: an accounted move joins it and keeps its outcome, so the
+// record that carries a handled copy, a repeat, a refusal, a gap or a registration names that and
+// never accounted; any other outcome is the latest move's, and replaces the queued one.
 func (m *Machine) queueWrite(c *contextState, outcome native.PositionOutcome) {
-	c.pos.Outcome = outcome
+	if !c.writeQueued || outcome != native.OutcomeAccounted {
+		c.pos.Outcome = outcome
+	}
 	c.writeQueued = true
 	m.flushWrite(c)
 }
 
-// flushWrite sends the write the context owes when none is in flight: an item's, or else a write
-// of the record last written with the repeats it lacks. That second write moves no sequence and
-// keeps the outcome, so a duplicate behind the position changes neither. It carries neither the
-// read_seq nor the watermark the context moved since that record: no outcome fits a write that
-// moves only those, so they wait in the position for the next write with an outcome of its own.
+// flushWrite sends the write the context owes when none is in flight: an item's or an accounted
+// move's, or else a write of the record last written with the repeats it lacks. That second write
+// moves no sequence and keeps the outcome, so a duplicate behind the position changes neither.
 func (m *Machine) flushWrite(c *contextState) {
 	if c.writing != nil {
 		return

@@ -392,6 +392,17 @@ func (r *rig) handled(effects []nativeclient.Effect) (nativeclient.WritePosition
 	return w, r.written(w.Write)
 }
 
+// accounted requires one position write among effects, with outcome accounted, and confirms it;
+// it returns that write and the effects of its confirmation.
+func (r *rig) accounted(effects []nativeclient.Effect) (nativeclient.WritePosition, []nativeclient.Effect) {
+	r.t.Helper()
+	w := one[nativeclient.WritePosition](r.t, effects)
+	if w.Position.Outcome != native.OutcomeAccounted {
+		r.t.Fatalf("write %+v, want outcome accounted", w.Position)
+	}
+	return w, r.written(w.Write)
+}
+
 func (r *rig) fire(kind nativeclient.TimerKind, at time.Time) []nativeclient.Effect {
 	r.t.Helper()
 	r.now = at

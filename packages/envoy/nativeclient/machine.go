@@ -228,7 +228,7 @@ type contextState struct {
 	tickets     uint64
 
 	// writing is the position write in flight, writeHold one that failed and waits for its
-	// retry, and writeQueued an item's write that waits for the one in flight.
+	// retry, and writeQueued a write the context owes that waits for the one in flight.
 	writing     *write
 	writeHold   bool
 	writeQueued bool

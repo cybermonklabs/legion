@@ -17,9 +17,11 @@ body: |-
   after its subscription names the frame's stream identity, takes catch-up
   frames only in the pending attempt's chain, gives the host one copy at a time
   and moves a position only after the host's durable record holds the copy,
-  reports gaps as gaps, dead-letters a permanent refusal before its position
-  moves, delivers a held role's copies in stored order with ordered role
-  receipts, and retires every context of a session that ends.
+  writes a move that handles nothing, a passed marker, a read's end or a moved
+  watermark, with outcome `accounted`, reports gaps as gaps, dead-letters a
+  permanent refusal before its position moves, delivers a held role's copies
+  in stored order with ordered role receipts, and retires every context of a
+  session that ends.
   `nativeclient.Start` runs that machine as a `Session` on a real connection:
   it dials through `natsdial` with the context's reply prefix as its inbox,
   confirms the context's position, read by its exact-key direct get, at the
