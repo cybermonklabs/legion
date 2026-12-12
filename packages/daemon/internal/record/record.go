@@ -2061,7 +2061,8 @@ type PullRequest struct {
 	HeadSHA   string
 	// HeadUpdatedAt is the latest updated_at among the lifecycle observations applied (opened,
 	// reopened, synchronize or closed; one with no clock never lowers it): an older one is a late
-	// redelivery and changes nothing (classify.LateLifecycle).
+	// redelivery and changes nothing (classify.LateLifecycle). A close stores its updated_at here,
+	// not its closed_at.
 	HeadUpdatedAt time.Time
 	// CheckedHead is the head whose CI settlement Failing, Cancelled, CheckRuns, Generation,
 	// Snapshot and Statuses record, empty while none is recorded: the current head, or an earlier
