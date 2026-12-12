@@ -55,6 +55,11 @@ Repeating a request still runs it live and refuses changed answer bytes.
 This is Bazel formatting, not postprocessing: recording does not sort, rewrite or normalize stdout bytes.
 Complete DOT byte stability, including conditional annotations, still needs A/B proof with pinned Bazel 8.9.0.
 
+The workflow graph's pin check first requests the union of its existing native `rdeps` expressions as an unfactored graph with full ordering and `--graph:node_limit=-1`.
+It reads explicit nodes and edges, projects each pin's holders through those native edges, and intersects them with the original test or job universe.
+A missing holder, unusable DOT answer or native query refusal takes the existing per-pin and per-job diagnostic paths.
+Invalid or missing record/backend inputs still propagate as errors rather than entering that native-refusal fallback.
+
 To replay, unset `BAZEL_PATTERNS_STAGING`, set `BAZEL_PATTERNS_BACKEND=replay` and `BAZEL_PATTERNS_RECORD` to the record directory relative to the check's working directory, then run the same check.
 The replay path cannot be absolute or contain `..`.
 Replay starts no Bazel or Git process; a missing request or invalid entry is an error, never an empty answer or a native refusal.

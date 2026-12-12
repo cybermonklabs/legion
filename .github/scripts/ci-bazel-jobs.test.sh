@@ -729,36 +729,139 @@ def lock_inputs():
     f1("module-bazel-lock.txt")
 
 
+def pin_holders(universes):
+    """Project each pin's reverse reachability from a union of native rdeps branches.
+    None means the caller must use its original queries and diagnostics."""
+    labels = {path: label_of(path) for path in universes}
+    branches = " + ".join(
+        f"rdeps({universe}, {json.dumps(labels[path])})" for path, universe in universes.items()
+    )
+    quoted = r'"((?:[^"\\\r\n]|\\[^\r\n])*)"'
+    node = re.compile(quoted + r"\s*;?")
+    annotation = r'\[label\s*=\s*"(?:[^"\\\r\n]|\\[^\r\n])*"\s*\]'
+    edge = re.compile(
+        quoted + r"\s*->\s*" + quoted
+        + rf"(?:\s*(?P<annotation>{annotation}))?\s*(?P<semicolon>;)?"
+    )
+    edge_annotation = re.compile(annotation + r"\s*;?")
+    nodes, parents = set(), {}
+    opened = closed = invalid = False
+    allow_annotation = False
+
+    def unquote(text):
+        # DOT quoting escapes quotes and backslashes, not Python/JSON control characters.
+        return re.sub(r'\\(["\\])', r"\1", text)
+
+    try:
+        for line in bazel_patterns.query_lines(
+            branches, output="graph",
+            options=("--nograph:factored", "--order_output=full", "--graph:node_limit=-1"),
+        ):
+            # Bazel can print a conditional label on the next line, before the edge's semicolon.
+            if allow_annotation and edge_annotation.fullmatch(line):
+                allow_annotation = False
+                continue
+            allow_annotation = False
+            if not opened:
+                opened = line == "digraph mygraph {"
+                invalid |= not opened
+            elif closed:
+                invalid = True
+            elif line == "}":
+                closed = True
+            elif line == "node [shape=box];":
+                continue
+            elif match := node.fullmatch(line):
+                nodes.add(unquote(match.group(1)))
+            elif match := edge.fullmatch(line):
+                source, destination = (unquote(match.group(i)) for i in (1, 2))
+                parents.setdefault(destination, []).append(source)
+                allow_annotation = match.group("annotation") is None and match.group("semicolon") is None
+            else:
+                invalid = True
+    except bazel_patterns.QueryFailed:
+        return None
+    if invalid or not opened or not closed:
+        return None
+    if any(destination not in nodes or any(source not in nodes for source in sources)
+           for destination, sources in parents.items()):
+        return None
+    held = {}
+    for path, label in labels.items():
+        seen, stack = set(), []
+        if label in nodes:
+            seen.add(label)
+            stack.append(label)
+        while stack:
+            for parent in parents.get(stack.pop(), ()):
+                if parent not in seen:
+                    seen.add(parent)
+                    stack.append(parent)
+        held[path] = seen
+    return held
+
+
 def pin_inputs():
     _, _, modelled = ci_context()
     units_by_job = ci_units()
     native = ci_native()
-    held_by([".bazelversion", ".bazelrc"], "tests(//...)", "every test target")
-    if bun_targets() is not None:
-        held_by([".bun-version"], BUN_TARGETS, "every Bun test target")
-    # Each pin's holders among the targets of every unit of the jobs that read it, in one query a
-    # pin; each job's targets are its patterns read against the rules of the graph, so a job with
-    # a holder costs no query. A job they find none for is asked of Bazel on its own, as the
-    # message it gets says.
-    rules = graph("//...")
+    bazel_inputs, bun_inputs = [".bazelversion", ".bazelrc"], [".bun-version"]
+    every_test = graph("tests(//...)")
+    bun, _ = _bun_targets_raw()
+    universes = {path: "tests(//...)" for path in bazel_inputs}
+    if bun is not None:
+        universes.update((path, BUN_TARGETS) for path in bun_inputs)
+    readers_by_pin = {}
     for pin in shell_pins():
-        readers = {}
+        readers, unitless = {}, []
         for name in modelled:
             if pin not in step_files(name):
                 continue
             units = units_by_job.get(name) or {}
             if missing_execution_unit(name, units, native):
-                problems.append(f"{name}: its steps read {pin}, and it has no unit whose target could hold it")
+                unitless.append(name)
                 continue
             readers[name] = pin_targets(name, units, native)
+        readers_by_pin[pin] = readers, unitless
+        if readers:
+            universes[pin] = " + ".join(readers.values())
+    batched = pin_holders(universes)
+
+    def every_holder(inputs, expected):
+        return batched is not None and expected is not None and all(
+            path in tracked() and batched[path] and batched[path] & expected == expected
+            for path in inputs
+        )
+
+    if not every_holder(bazel_inputs, every_test.labels if every_test is not None else None):
+        held_by(bazel_inputs, "tests(//...)", "every test target")
+    if bun_targets() is not None and not every_holder(bun_inputs, set(bun)):
+        held_by(bun_inputs, BUN_TARGETS, "every Bun test target")
+    rules = graph("//...")
+
+    @cache
+    def held_targets(name):
+        held = unit_targets(units_by_job.get(name, {}), rules)
+        if name in native and held is not None:
+            held.add(f"//.github/ci/jobs:{name}_steps")
+        return held
+
+    for pin, (readers, unitless) in readers_by_pin.items():
+        for name in unitless:
+            problems.append(f"{name}: its steps read {pin}, and it has no unit whose target could hold it")
         if not readers:
             continue
+        # A holder in another job's universe cannot satisfy this job's any-target assertion.
+        holder_set = batched[pin] if batched is not None else None
+        if holder_set is not None and all(
+            held_targets(name) and held_targets(name) & holder_set for name in readers
+        ):
+            continue
+        # Preserve the per-pin query and per-job refusal/missing-holder diagnostics.
         holders, _ = query(f'rdeps({" + ".join(readers.values())}, "{label_of(pin)}")')
         holder_set = set(holders) if holders is not None else None
         for name, targets in readers.items():
-            held = unit_targets(units_by_job.get(name, {}), rules)
-            if name in native and held is not None:
-                held.add(f"//.github/ci/jobs:{name}_steps")
+            held = held_targets(name)
             if holder_set is not None and held and held & holder_set:
                 continue
             found, error = query(f'({targets}) intersect rdeps({targets}, "{label_of(pin)}")')
