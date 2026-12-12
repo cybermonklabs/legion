@@ -180,7 +180,7 @@ async function callerInput(request: InputRequest): Promise<InputReply> {
 }
 
 let stdin: string | undefined;
-const files: Record<string, string> = {};
+const files: Record<string, string> = Object.create(null);
 async function readSource(source: string): Promise<string> {
   if (source === "-" && stdin !== undefined) return stdin;
   const reply =
@@ -294,8 +294,8 @@ let body: string | undefined;
 /** The body this call left the pull request with, once the routes serve it. */
 let kept: string | undefined;
 /** The `-f`/`-F` fields the call sends, a file or stdin read in. */
-const fields: Record<string, string> = {};
-const arrays: Record<string, string[]> = {};
+const fields: Record<string, string> = Object.create(null);
+const arrays: Record<string, string[]> = Object.create(null);
 // A signed-out command and a failed input read exit before a route is selected.
 let route: (typeof routes)[number] | undefined;
 let reply: { thread: string; body: string } | undefined;
@@ -927,7 +927,7 @@ if (route.keep === "review") {
     REQUEST_CHANGES: "CHANGES_REQUESTED",
     COMMENT: "COMMENTED",
   };
-  const state = states[event] ?? "PENDING";
+  const state = Object.hasOwn(states, event) ? states[event] : "PENDING";
   counts.reviews += 1;
   const id = 7001 + counts.reviews;
   const commit =

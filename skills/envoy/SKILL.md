@@ -7,6 +7,8 @@ description: Use when you message or reply to another agent session, find a sess
 
 Envoy carries events and messages between agent sessions.
 Each Envoy tool's description holds the topic guide, the session states and what each answer means; this skill holds what they leave out.
+Envoy shows a session as the sender of its own messages, so a session starts its message with the content, without introducing itself or its role.
+A subagent's message is different (*From a subagent*).
 
 Delivery is at-least-once and can come out of order across topics: drop a repeated `id`, and of two deliveries that conflict, act on the one with the later `at`.
 
