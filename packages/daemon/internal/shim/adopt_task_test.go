@@ -207,13 +207,20 @@ func TestTheAdoptionRefusesABranchOfAnotherIssue(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	p := pod.shim(t, nil)
 	for _, branch := range []string{"legion/OTHER-2", "legion/OTHER-2.d"} {
-		if got := pod.adopt(t, p, branch); got.OK || !strings.Contains(got.Error, branch) {
-			t.Fatalf("the adoption of another issue's branch %s answered %#v, want a refusal naming it", branch, got)
-		}
-		if ran := recorded(t, record); ran != "" {
-			t.Fatalf("the refused adoption of another issue's branch %s ran\n%swant no git or jj command: the branch is refused before any command", branch, ran)
-		}
-		pod.requireNoTaskCopy(t)
+		got := pod.adopt(t, p, branch)
+		t.Run("refusal "+branch, func(t *testing.T) {
+			if got.OK || !strings.Contains(got.Error, branch) {
+				t.Fatalf("the adoption of another issue's branch %s answered %#v, want a refusal naming it", branch, got)
+			}
+		})
+		t.Run("commands "+branch, func(t *testing.T) {
+			if ran := recorded(t, record); ran != "" {
+				t.Fatalf("the refused adoption of another issue's branch %s ran\n%swant no git or jj command: the branch is refused before any command", branch, ran)
+			}
+		})
+		t.Run("no copy "+branch, func(t *testing.T) {
+			pod.requireNoTaskCopy(t)
+		})
 	}
 }
 

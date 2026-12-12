@@ -254,9 +254,29 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 			reviewer, _ := r.connect(pathRoot, claim.RoleReviewer)
 			sent := r.delivered(reviewer)
 			items := decodedItems(t, sent.News)
+			describeItems := func(items []record.DeliveryNewsItem) []string {
+				described := make([]string, len(items))
+				for i, item := range items {
+					var from any
+					if item.From != nil {
+						from = *item.From
+					}
+					described[i] = fmt.Sprintf("{Issue:%s Audience:%s Agent:%s Step:%s Artifact:%s From:%v To:%d Generation:%d TreeGeneration:%d HistoryUnread:%+v}",
+						item.Issue, item.Audience, item.Agent, item.Step, item.Artifact, from, item.To, item.Generation, item.TreeGeneration, item.HistoryUnread)
+				}
+				return described
+			}
 			want := !tc.took || tc.takenBack
 			if handed := len(items) > 0; handed != want {
-				t.Fatalf("the reviewer's phase task carries %+v, want version 5 handed %t: a fresh agent starts from what the tester took", items, want)
+				t.Fatalf("the reviewer's phase task carries %+v, want version 5 handed %t: a fresh agent starts from what the tester took", describeItems(items), want)
+			}
+			if want {
+				item := agentItem("reviewer")
+				item.Issue, item.Artifact = pathRoot, pathDoc
+				expected := []record.DeliveryNewsItem{item}
+				if !reflect.DeepEqual(items, expected) {
+					t.Fatalf("the reviewer's phase task carries %+v, want exactly %+v", describeItems(items), describeItems(expected))
+				}
 			}
 		})
 	}
