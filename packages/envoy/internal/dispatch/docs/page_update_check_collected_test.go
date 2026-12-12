@@ -111,10 +111,11 @@ func insertedItemsUnder(t *testing.T, state, update []byte, targetOf func(*crdt.
 }
 
 // A page update that carries a block its Yjs client added and then deleted, as a reconnect's
-// SyncStep2 does to a room that lacks that block, inserts nothing: R1 refuses only what an update
-// inserts, and R3 applies such an update as main does. A browser page's Y.Doc collects what other
-// clients deleted at once, and what its own edits deleted once the server answers them
-// (proof-editor's transport.ts, gcFilter), so it carries such a block as deleted content.
+// SyncStep2 does to a room that lacks that block, inserts nothing: the page update check refuses
+// only what an update inserts, and such an update applies with no refusal and no close. A browser
+// page's Y.Doc collects what other clients deleted at once, and what its own edits deleted once
+// the server answers them (proof-editor's transport.ts, gcFilter), so it carries such a block as
+// deleted content.
 func TestAPageUpdateCarryingACollectedDeletedBlockApplies(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

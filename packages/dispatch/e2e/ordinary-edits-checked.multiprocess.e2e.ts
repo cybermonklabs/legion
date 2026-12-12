@@ -1,8 +1,9 @@
-/** @stack real with the page-update check on, what pages ordinarily send works as on main: edits
- *  of every typed kind from pages on two processes, concurrent body-row deletions whose merge
- *  breaks a count rule, the retype of a paragraph inside an ask, a stored document already outside
- *  the schema, three reconnects with an edit still pending, and a page's setMarkdown of proof
- *  metadata holding a mark nested past the reader's bound, over one Postgres */
+/** @stack real with the page-update check on, what pages ordinarily send is applied and stored
+ *  with no refusal: edits of every typed kind from pages on two processes, concurrent body-row
+ *  deletions whose merge breaks a count rule, the retype of a paragraph inside an ask, a stored
+ *  document already outside the schema, three reconnects with an edit still pending, and a
+ *  page's setMarkdown of proof metadata holding a mark nested past the reader's bound, over one
+ *  Postgres */
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
@@ -62,12 +63,12 @@ import { type Browser, type BrowserContext, expect, type Page, type TestInfo, te
 import { editorCreates, kindIssue, kinds, manifest, PASTED } from "./typed-kinds";
 
 /**
- * c-ordinary's browser rows. Every page is alice's, in a context pinned to one Dispatch process
- * (`contextOn`), with its document sockets routed (`documentTransport`) and its mounted editor
- * exposed. A process's room and a fresh load of the stored history are read through
- * `GET .../_test/yjs-state` at that process's own port (`yjsStateOn`), and the API read through
- * `GET /api/v1/artifacts/{id}/text` at each process's port (`processRequest`). Runs in two-process
- * mode alone (`bun run e2e:multiprocess`).
+ * The browser rows of ordinary page edits under the page-update check. Every page is alice's, in
+ * a context pinned to one Dispatch process (`contextOn`), with its document sockets routed
+ * (`documentTransport`) and its mounted editor exposed. A process's room and a fresh load of the
+ * stored history are read through `GET .../_test/yjs-state` at that process's own port
+ * (`yjsStateOn`), and the API read through `GET /api/v1/artifacts/{id}/text` at each process's
+ * port (`processRequest`). Runs in two-process mode alone (`bun run e2e:multiprocess`).
  */
 
 /** An envoy-dispatch built from `main`, which the differential row runs both processes on before
@@ -459,13 +460,14 @@ function comparableRoom(answer: RoomAnswer): ComparableRoom {
 }
 
 /**
- * The two concurrent body-row deletions of c-ordinary through two pages' real providers: from a
- * table with one header row and two body rows, the page on `placement[0]` deletes the first body
- * row and the page on `placement[1]` the second, each from the same base state, with each page's
- * frames held until both deletions are made. The pages' frames after the deletions, the editors'
- * repairs among them, are held until every assertion has run. `observe` reads the rooms, a fresh
- * load and the API read: through the yjs-state hook on this tree's build, and only through a
- * socket and the API on a build that predates the hook.
+ * Two concurrent body-row deletions through two pages' real providers: from a table with one
+ * header row and two body rows, the page on `placement[0]` deletes the first body row and the page
+ * on `placement[1]` the second, each from the same base state, with each page's frames held until
+ * both deletions are made. The pages' frames after the deletions, the editors' repairs among them,
+ * are held while the merge is read. `observe` reads the rooms, a fresh load and the API read:
+ * through the yjs-state hook on this tree's build, which then releases the held frames and reads
+ * the repairs in each room, a fresh load and the API read, and only through a socket and the API
+ * on a build that predates the hook.
  */
 async function deletions(
   browser: Browser,
@@ -610,33 +612,44 @@ async function deletions(
         })
         .toBe(1);
     }
-    // The pages' own drawing of the merge may hold an editor repair, held unsent: the rooms, the
-    // store and the API read are what is asserted.
+    // Each page's editor builds the merged table, a header row with no body row, as it stands
+    // (`relaxTableContentCheck`), and its table repair (`tableRepairPlugin`, both in
+    // packages/proof-editor's `src/table-repair.ts`) then inserts a body row of empty cells after
+    // the header row, which the page writes in an Update of its own. The hold keeps that update
+    // from the server, so the rooms, the store and the API read hold the bare merge here.
     const outcome: {
       rooms: Record<string, unknown>;
       loads: Record<string, unknown>;
       reads: Record<string, { status: number; body: unknown }>;
     } = { loads: {}, reads: {}, rooms: {} };
     const expected = readTree(mergedState, { keepIds: false }).tree;
+    const expectRoomAndLoad = async (
+      target: DispatchProcess,
+      tree: TreeNode[],
+      what: "merge" | "repairs"
+    ) => {
+      // A process with no page of the document holds no room of it until a read loads one.
+      const resident = placement.includes(target);
+      await expect
+        .poll(
+          async () => {
+            const { live } = await yjsStateOn(target, id);
+            if (live === null) return resident ? undefined : "no room";
+            return readTree(live, { keepIds: false }).tree;
+          },
+          { message: `Dispatch ${target.toUpperCase()}'s room holds the ${what}`, timeout: 30_000 }
+        )
+        .toEqual(resident ? tree : "no room");
+      const { stored } = await yjsStateOn(target, id);
+      expect(
+        stored === null ? undefined : readTree(stored, { keepIds: false }).tree,
+        `a fresh load on ${target.toUpperCase()} holds the ${what}`
+      ).toEqual(tree);
+      return resident;
+    };
     for (const target of ["a", "b"] as const) {
       if (observe.via === "hook") {
-        // A process with no page of the document holds no room of it until a read loads one.
-        const resident = placement.includes(target);
-        await expect
-          .poll(
-            async () => {
-              const { live } = await yjsStateOn(target, id);
-              if (live === null) return resident ? undefined : "no room";
-              return readTree(live, { keepIds: false }).tree;
-            },
-            { message: `Dispatch ${target.toUpperCase()}'s room holds the merge`, timeout: 30_000 }
-          )
-          .toEqual(resident ? expected : "no room");
-        const { stored } = await yjsStateOn(target, id);
-        expect(
-          stored === null ? undefined : readTree(stored, { keepIds: false }).tree,
-          `a fresh load on ${target.toUpperCase()} holds the merge`
-        ).toEqual(expected);
+        const resident = await expectRoomAndLoad(target, expected, "merge");
         outcome.rooms[target] = resident ? { tree: expected } : "no room";
         outcome.loads[target] = { tree: expected };
       } else {
@@ -680,12 +693,29 @@ async function deletions(
       }
     }
     testInfo.annotations.push({
-      description: `${first.transport.heldClientFrames().length + second.transport.heldClientFrames().length} frames the pages wrote after the deletions, held through the assertions`,
+      description: `${first.transport.heldClientFrames().length + second.transport.heldClientFrames().length} frames the pages wrote after the deletions, held while the merge was read`,
       type: `deletions on ${placement.join(" and ")}`,
     });
     if (observe.via === "hook") {
-      // The held repairs go now, and the server takes them as it takes any page update.
-      for (const page of [first, second]) {
+      // The held frames go now, each page's repair among them, and the server takes them as it
+      // takes any page update.
+      const released: DocumentFrame[] = [];
+      for (const [page, deletion, which] of [
+        [first, deletionOne, "first"],
+        [second, deletionTwo, "second"],
+      ] as const) {
+        await expect
+          .poll(
+            () =>
+              page.transport
+                .heldClientFrames()
+                .some((frame) => frame.sync === "update" && frame.index > deletion.index),
+            {
+              message: `the page that deleted the ${which} body row wrote an Update after its deletion, its editor's repair of the merged table, and the hold keeps it`,
+              timeout: 30_000,
+            }
+          )
+          .toBe(true);
         const { dropped, sent } = await page.transport.releaseClientFrames();
         expect(dropped, "no held frame lost its socket").toEqual([]);
         await expect
@@ -695,6 +725,30 @@ async function deletions(
           })
           .toEqual(sent.map(() => 1));
         expectNoServerClose(page, "the held repairs");
+        released.push(...sent);
+      }
+      // The repairs reach every room: each process's room and a fresh load hold the merge with
+      // the released frames applied, not the bare merge, and the API read, which answers a
+      // document outside the schema 409 DOC_SCHEMA, answers 200 with its markdown.
+      for (const frame of released) {
+        if (frame.update !== undefined) Y.applyUpdate(merged, frame.update);
+      }
+      const repaired = readTree(Y.encodeStateAsUpdate(merged), { keepIds: false }).tree;
+      expect(repaired, "the repairs change the merge").not.toEqual(expected);
+      for (const target of ["a", "b"] as const) {
+        await expectRoomAndLoad(target, repaired, "repairs");
+        await expect
+          .poll(
+            async () => {
+              const read = await processRequest(target, "GET", `/api/v1/artifacts/${id}/text`);
+              return comparableRead(read.status, read.body);
+            },
+            {
+              message: `the API reads the repaired document on ${target.toUpperCase()}`,
+              timeout: 30_000,
+            }
+          )
+          .toEqual({ body: { markdown: expect.any(String) }, status: 200 });
       }
     }
     await attachFrames(testInfo, `deletions-${placement.join("")}-${observe.via}`, first.transport);
@@ -767,8 +821,7 @@ test("the two concurrent body-row deletions give what main gives: each room, a f
 // level: `ask-content.ts` keeps an ask's strict content rule, so the retype never makes a callout
 // inside an ask. This row holds that the retype the editor makes is sent, applied and stored with
 // no refusal; the ask's own alphabet is proved in
-// `cmd/dispatch/page_update_check_multiprocess_test.go`
-// (dispatch://LINUX-3245/comment/75e1d9fd-f222-4002-a54d-e286f33c09bf).
+// `cmd/dispatch/page_update_check_multiprocess_test.go`.
 test("the mounted editor's retype of a paragraph inside an ask into a callout is sent, applied and stored with no refusal, and the other page shows it", async ({
   browser,
 }, testInfo) => {

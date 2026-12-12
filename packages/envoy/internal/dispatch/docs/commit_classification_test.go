@@ -3708,9 +3708,8 @@ func warmWriteRows() []warmWriteRow {
 // write's own items at the fork read (noPendingDeletes), where the base takes the write's rendering;
 // and a publish in a room that guarded a browser's struct on the write's own item, which leaves the
 // room's state the fork's and so takes the write's rendering, after which ygo lands the struct in a
-// commit the note renders (installPageUpdateCheck, which the base lacks). Each row's noteReused
-// (NoteReusedForTest) rises by one for each publish that takes a rendering and by none for any
-// other: head only.
+// commit the note renders (installPageUpdateCheck). Each row's noteReused (NoteReusedForTest)
+// rises by one for each publish that takes a rendering and by none for any other: head only.
 func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {
 	// Not parallel: countRenders records every document render the process makes, in the package variable documentRenders.
 	for _, row := range warmWriteRows() {

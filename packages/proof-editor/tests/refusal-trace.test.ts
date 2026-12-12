@@ -403,11 +403,11 @@ interface TraceScene {
 }
 
 /**
- * Sets up the five-row refusal scene (R1/R2) from a captured trace's room state and edits A and R:
- * A (valid edit, page's client), R (the trace's refused list in a requirement, same client at later
- * clocks), C (typed by the page's client after R, continuing R's clock), B (another browser's item
- * inserted into R's `bullet_list`), and D (a third browser's edit on the paragraph the room held
- * before R).
+ * Sets up the five-row refusal scene of `pending-sync.test.ts` from a captured trace's room state
+ * and edits A and R: A (valid edit, page's client), R (the trace's refused list in a requirement,
+ * same client at later clocks), C (typed by the page's client after R, continuing R's clock), B
+ * (another browser's item inserted into R's `bullet_list`), and D (a third browser's edit on the
+ * paragraph the room held before R).
  */
 async function buildScene(
   trace: RefusalTrace,
@@ -524,8 +524,8 @@ async function playRefusalFromTrace(
   return sync.refused();
 }
 
-/** Asserts rows R1 and R2's outcome: R, B and C dropped in one transaction, A and D kept beside
- *  the recovery row, and 3 counted. */
+/** Asserts what a refusal of the scene's R leaves: R, B and C dropped in one transaction, A and D
+ *  kept beside the recovery row, and 3 counted. */
 async function expectSceneDropped(scene: TraceScene, answered: RefusalOutcome): Promise<void> {
   const { artifact, client, keys, replaced } = scene;
   expect(answered).toEqual({ changed: true, dropped: 3 });
@@ -537,7 +537,7 @@ async function expectSceneDropped(scene: TraceScene, answered: RefusalOutcome): 
   );
 }
 
-test("R1: edit-refused.trace drops R, B and C in one transaction and keeps A and D", async () => {
+test("edit-refused.trace, a refused Update in a frame of its own, drops R, B and C in one transaction and keeps A and D", async () => {
   const trace = readTrace("edit-refused");
   const updates = sentSyncFrames(trace, messageYjsUpdate);
   if (updates.length !== 2) {
@@ -553,8 +553,8 @@ test("R1: edit-refused.trace drops R, B and C in one transaction and keeps A and
   }
 
   const scene = await buildScene(trace, room, client, frameA.update, frameR.update);
-  // A went out on an earlier socket that dropped before its answer; R goes out in its own frame
-  // on the refused socket, matching R1 while playing the trace's exact frame bytes.
+  // A went out on an earlier socket that dropped before its answer; R goes out in a frame of its
+  // own on the refused socket. Both are the trace's exact frame bytes.
   scene.sync.socketOpened();
   scene.sync.frameWritten(frameA.raw);
   scene.sync.socketOpened();
@@ -564,7 +564,7 @@ test("R1: edit-refused.trace drops R, B and C in one transaction and keeps A and
   await expectSceneDropped(scene, outcome);
 });
 
-test("R2: step2-refused.trace drops R, B and C in one transaction and keeps A and D", async () => {
+test("step2-refused.trace, a refused reconnect SyncStep2 that holds A and R, drops R, B and C in one transaction and keeps A and D", async () => {
   const trace = readTrace("step2-refused");
   const step2s = sentSyncFrames(trace, messageYjsSyncStep2);
   if (step2s.length !== 1) {

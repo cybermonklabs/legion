@@ -30,7 +30,6 @@ func (s *Service) judgedOrigin(origin any) bool {
 	return page
 }
 
-// isGuardedLanding reports whether origin is a guarded landing's.
 func isGuardedLanding(origin any) bool {
 	_, landing := origin.(*crdt.GuardedLanding)
 	return landing

@@ -82,7 +82,12 @@ export function pendingNotice(
       : refusedNotice(pending);
   }
   if (!pending.stored) {
-    return "Edits typed now will not survive a reload.";
+    // A browser that cannot open IndexedDB for one connection rarely can for the next, so this
+    // warning can stand as long as the page does: a refusal's notice follows it rather than
+    // waiting for it to clear.
+    const unkept = "Edits typed now will not survive a reload.";
+    const refusal = refusedNotice(pending);
+    return refusal === undefined ? unkept : `${unkept} ${refusal}`;
   }
   if (
     (pending.count > 0 && (connection === "offline" || connection === "connecting")) ||
