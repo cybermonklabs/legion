@@ -7,8 +7,8 @@ Offline: storage_hold_proofs.py <topology|lower> --offline SAVED_EVIDENCE
 
 Offline results are parser checks, never live CI proof. All inputs remain in the
 saved directory. This reader executes no repository code from the requested head.
-It uses unchanged writer_hold_proofs and ci_unit_results acquisition/evaluation
-helpers, and go_legs.module_entry/places for the saved exact-head placement file.
+It uses writer_hold_proofs and ci_unit_results acquisition/evaluation helpers,
+and go_legs.module_entry/places for the saved exact-head placement file.
 Python 3 and PyYAML are required. Online acquisition also requires git and gh.
 
 The declarations name TestHeldTopologyRoute, TestHeldLowerRoute and the regression
@@ -16,6 +16,9 @@ tests below, including both complementary A-fitting fixtures. Linked writerhold
 is 2.15.3, its wrapper 2.15.1. Named native regressions remain native.
 Fault-build controls require their own runs, not this green proof.
 New evidence uses TMPDIR, with /legion/scratch/tmp as the fallback.
+jobs.json retains the latest jobs API array. Each writer-hold leg binds to its
+own planned matrix producer, attempt, artifact and native invocation interval.
+The build unit and native jobs keep their separate producer bindings.
 """
 
 import argparse
@@ -47,10 +50,7 @@ CONFIG = ".github/go-legs.yaml"
 SCRATCH = "/legion/scratch/tmp"
 WRITER_UNIT = "envoy-infra-hold/writer-hold"
 INFRA_UNIT = "envoy-infra-build/envoy-infra-build"
-BAZEL_JOBS = {
-    WRITER_UNIT: "envoy-infra-hold / envoy-infra-hold",
-    INFRA_UNIT: "envoy-infra-build / envoy-infra-build-share",
-}
+INFRA_JOB = "envoy-infra-build / envoy-infra-build-share"
 # Bazel serves a cached test result only for an identical action key. envoy-infra-build keeps
 # Bazel's result cache, so its cache hits count; a writer-hold target counts only when executed.
 EXECUTIONS = {
@@ -204,44 +204,16 @@ def native_places(named, specification):
     return found
 
 
-def unique_job(jobs, name):
-    matches = [job for job in jobs if job.get("name") == name]
-    if len(matches) != 1:
-        raise ci.Refused(f"expected one job {name!r}, found {len(matches)}")
-    return matches[0]
-
-
 def validate_job(job, name, expected):
-    for field, value in (("name", name), ("head_sha", expected.head), ("run_id", expected.run_id),
-                         ("run_attempt", expected.run_attempt)):
-        if str(job.get(field)) != str(value):
-            raise ci.Refused(f"{name}: job {field} is {job.get(field)!r}, expected {value!r}")
-    hold.positive_id(job["id"])
-    hold.check_run_id(job)
-    if job.get("status") != "completed" or job.get("conclusion") != "success":
-        raise ci.Refused(f"{name}: job is {job.get('status')}/{job.get('conclusion')}, not completed/success")
+    hold.validate_job(job, name, expected.head, expected.run_id, expected.run_attempt)
+    if str(job["run_attempt"]) != expected.run_attempt:
+        raise ci.Refused(f"{name}: job run_attempt is {job['run_attempt']!r}, "
+                         f"expected {expected.run_attempt!r}")
 
 
-def artifact_binding(evidence, name, job, expected, report):
-    artifacts = ci.read_json(evidence / "artifacts.json")
-    matches = [artifact for artifact in artifacts if artifact.get("name") == name]
-    if len(matches) != 1:
-        raise ci.Refused(f"needed artifact {name!r}: expected one, found {len(matches)}")
-    artifact = matches[0]
-    hold.positive_id(artifact["id"])
-    workflow = artifact.get("workflow_run", {})
-    if (artifact.get("expired") is not False or str(workflow.get("id")) != expected.run_id
-            or workflow.get("head_sha") != expected.head):
-        raise ci.Refused(f"{name}: expired artifact or artifact run/head differs from requested run/head")
-    created = hold.timestamp_ns(artifact["created_at"])
-    if not hold.timestamp_ns(job["started_at"]) <= created <= hold.timestamp_ns(job["completed_at"]):
-        raise ci.Refused(f"{name}: artifact creation is outside exact job/attempt {job['id']}/{expected.run_attempt}")
-    binding = {"artifact": artifact, "job_id": job["id"], "job": job["name"],
-               "check_run_id": hold.check_run_id(job), "run_attempt": job["run_attempt"]}
-    report["bindings"][name] = binding
-    if not (evidence / name).is_dir():
-        raise ci.Refused(f"{name}: missing downloaded artifact directory")
-    return evidence / name
+def producer_name(unit, leg, planned):
+    """The job whose artifacts hold this selected unit leg's Bazel record."""
+    return hold.planned_job_name("writer-hold", leg, planned) if unit == WRITER_UNIT else INFRA_JOB
 
 
 def record_population(report, kind, owner, names, observed, **binding):
@@ -281,17 +253,16 @@ def wrapper_rows(path, report):
     return rows
 
 
-def judge_bazel(evidence, specification, producers, changes, expected, report):
+def judge_bazel(evidence, specification, jobs, changes, expected, report):
     xml = specification["xml"]
     units = {WRITER_UNIT: (HR, W, W151), INFRA_UNIT: tuple(label for label in xml if label not in (HR, W))}
     observed = defaultdict(lambda: defaultdict(Counter))
     wrapper = defaultdict(Counter)
     helper_spec = {"xml": xml, "logs": {}, "exact_xml": {}}
     helper_observed = {kind: defaultdict(lambda: defaultdict(Counter)) for kind in ("xml", "logs")}
-    used_reports = set()
-    plan_identity = expected._replace(run_attempt=hold.positive_id(changes["run_attempt"]))
-    plan_bound = guarded(report, "configured-plan binding", artifact_binding,
-                         evidence, "configured-plan", changes, plan_identity, report)
+    changes_attempt = hold.positive_id(changes["run_attempt"])
+    plan_bound = guarded(report, "configured-plan binding", hold.artifact_binding,
+                         evidence, "configured-plan", changes, expected.head, expected.run_id, report)
     for unit, required in units.items():
         selected = guarded(report, unit + " configured plan", ci.selected_plan, unit,
                            evidence / "configured-plan/configured-plan.json",
@@ -305,21 +276,28 @@ def judge_bazel(evidence, specification, producers, changes, expected, report):
                                plan_sha256=plan_sha256, planned_legs=sorted(plan))
             for message in reasons:
                 reason(report, message)
-            if plan_attempt != plan_identity.run_attempt:
+            if plan_attempt != changes_attempt:
                 reason(report, f"{unit}: configured plan run_attempt {plan_attempt} differs from "
-                               f"changes job run_attempt {plan_identity.run_attempt}")
+                               f"changes job run_attempt {changes_attempt}")
             if state != "planned":
                 reason(report, f"{unit}: required configured group was not planned")
         missing = guarded(report, f"{unit} plan coverage", ci.required_missing, plan, required)
         if missing:
             reason(report, f"{unit}: required target absent from selected plan: {', '.join(sorted(missing))}")
         seen = set()
-        producer = producers[unit]
         for leg, planned in sorted(plan.items()):
             name = ci.artifact_prefix(unit) + f"-{leg}"
+            def read_producer():
+                job_name = producer_name(unit, leg, planned)
+                producer = hold.unique_job(jobs, job_name)
+                validate_job(producer, job_name, expected)
+                report["bazel_jobs"].setdefault(unit, {})[str(leg)] = producer
+                return producer
+            producer = guarded(report, f"{unit} leg {leg} producer", read_producer)
             if producer is None:
                 continue
-            folder = guarded(report, name, artifact_binding, evidence, name, producer, expected, report)
+            folder = guarded(report, name, hold.artifact_binding, evidence, name, producer,
+                             expected.head, expected.run_id, report)
             if folder is None:
                 continue
             evaluated = guarded(report, name, ci.evaluate_leg, folder, planned,
@@ -328,43 +306,33 @@ def judge_bazel(evidence, specification, producers, changes, expected, report):
             if evaluated is None:
                 continue
             rows, events, results, invocation = evaluated
-            if invocation["run_attempt"] != str(producer["run_attempt"]):
-                reason(report, f"{name}: invocation run_attempt {invocation['run_attempt']} differs from "
-                               f"producing job run_attempt {producer['run_attempt']}")
+            interval = guarded(report, name + " producer interval", hold.bind_bazel_invocation,
+                               events, results, invocation, producer)
             policy = hold.judge_leg_policy(events, results, required, report)
             unit_report["legs"][str(leg)] = {"artifact": name, "invocation": invocation,
-                "job_id": producer["id"], "targets": sorted(results), "results": rows, "policy": policy}
+                "job_id": producer["id"], "interval": interval,
+                "targets": sorted(results), "results": rows, "policy": policy}
             if seen & set(results):
                 reason(report, f"{unit}: targets repeat across selected legs: {sorted(seen & set(results))}")
             seen.update(results)
             for label, entries in results.items():
                 for identity, payload in entries:
-                    if label not in required:
-                        continue
                     state = ci.execution(payload)
                     if state not in EXECUTIONS[unit]:
                         reason(report, f"{hold.result_source(label, identity)}: {state}, not executed")
+                    if label not in required:
+                        # Hold-owned targets must not skip; other build-unit targets stay unread.
+                        if unit == WRITER_UNIT:
+                            hold.read_reports(folder, label, identity, payload, helper_spec, helper_observed, report)
+                        continue
                     configuration = identity.get("configuration", {}).get("id")
                     if (not isinstance(configuration, str) or not configuration
                             or type(identity.get("shard")) is not int or identity["shard"] < 0
                             or type(identity.get("run")) is not int or identity["run"] != 1
                             or type(identity.get("attempt")) is not int or identity["attempt"] != 1):
                         reason(report, f"{label}: incomplete or unexpected full BEP result identity: {identity}")
-                    # Bind each required report to its own target and full result identity.
-                    valid = True
-                    for kind in ("test.xml", "test.log"):
-                        path = guarded(report, label, ci.report_path, folder, payload, kind, "Bazel", kind)
-                        if path is None:
-                            valid = False
-                            continue
-                        prefix = Path("testlogs") / label[2:].replace(":", "/")
-                        if not path.relative_to(folder).is_relative_to(prefix) or path.resolve() in used_reports:
-                            reason(report, f"{label}: {kind} is not a distinct report of this target/result: {path}")
-                            valid = False
-                        used_reports.add(path.resolve())
-                    if not valid:
+                    if not hold.read_reports(folder, label, identity, payload, helper_spec, helper_observed, report):
                         continue
-                    hold.read_reports(folder, label, identity, payload, helper_spec, helper_observed, report)
                     if label == W151:
                         path = ci.report_path(folder, payload, "test.log", "Bazel", "test.log")
                         parsed = guarded(report, str(path), wrapper_rows, path, report)
@@ -389,7 +357,7 @@ def judge_native(evidence, specification, locations, jobs, expected, report):
         by_job[location["job"]].append(package)
     for name, packages in by_job.items():
         def read_job():
-            job = unique_job(jobs, name)
+            job = hold.unique_job(jobs, name)
             validate_job(job, name, expected)
             report["native_jobs"][name] = job
             return job
@@ -398,7 +366,8 @@ def judge_native(evidence, specification, locations, jobs, expected, report):
         files = []
         if job is not None:
             artifact = f"go-test-events-{hold.check_run_id(job)}"
-            folder = guarded(report, artifact, artifact_binding, evidence, artifact, job, expected, report)
+            folder = guarded(report, artifact, hold.artifact_binding, evidence, artifact, job,
+                             expected.head, expected.run_id, report)
             steps = [step for step in job.get("steps", []) if step.get("name") == NATIVE_STEP]
             if len(steps) != 1 or steps[0].get("conclusion") != "success" or steps[0].get("status") != "completed":
                 reason(report, f"{name}: expected one completed successful {NATIVE_STEP!r} step")
@@ -465,21 +434,15 @@ def judge(evidence, check, report):
         raise ci.Refused("run.json: wrong requested head/run or not a ci.yaml pull_request run")
     expected = RunIdentity(head, str(run["id"]), hold.positive_id(run["run_attempt"]))
     report.update(head=head, run_id=run["id"], run_attempt=run["run_attempt"])
-    producers = {}
-    for unit, name in BAZEL_JOBS.items():
-        def read_job():
-            job = unique_job(jobs, name)
-            validate_job(job, name, expected)
-            report["bazel_jobs"][unit] = job
-            return job
-        producers[unit] = guarded(report, name, read_job)
-    changes = unique_job(jobs, "changes")
-    validate_job(changes, "changes", expected._replace(run_attempt=hold.positive_id(changes["run_attempt"])))
+    if run.get("status") != "completed":
+        reason(report, "run.json: the workflow run is not completed")
+    changes = hold.unique_job(jobs, "changes")
+    hold.validate_job(changes, "changes", expected.head, expected.run_id, expected.run_attempt)
     named, source = placements(evidence, head)
     report["go_legs_source"] = source
     locations = native_places(named, CHECKS[check])
     report["native_placements"] = locations
-    guarded(report, "Bazel evidence", judge_bazel, evidence, CHECKS[check], producers, changes, expected, report)
+    guarded(report, "Bazel evidence", judge_bazel, evidence, CHECKS[check], jobs, changes, expected, report)
     guarded(report, "native evidence", judge_native, evidence, CHECKS[check], locations, jobs, expected, report)
 
 
@@ -513,27 +476,26 @@ def online(args, evidence, report):
     write_json(evidence / "artifacts.json", artifacts)
     def download(name, job, identity=expected):
         validate_job(job, job["name"], identity)
-        # Validate metadata before download, without requiring a directory yet.
-        matches = [artifact for artifact in artifacts if artifact.get("name") == name]
-        if len(matches) != 1 or matches[0].get("expired") is not False:
-            raise ci.Refused(f"needed artifact {name!r}: absent, repeated or expired")
-        hold.gh("run", "download", str(run["id"]), "-R", hold.REPOSITORY, "-n", name, "-D", str(evidence / name))
-        artifact_binding(evidence, name, job, identity, report)
-    changes = guarded(report, "changes", unique_job, jobs, "changes")
+        hold.artifact_binding(evidence, name, job, identity.head, identity.run_id, report, False)
+        hold.gh("run", "download", str(run["id"]), "-R", hold.REPOSITORY,
+                "-n", name, "-D", str(evidence / name))
+        hold.artifact_binding(evidence, name, job, identity.head, identity.run_id, report)
+    changes = guarded(report, "changes", hold.unique_job, jobs, "changes")
     if changes:
         plan_identity = expected._replace(run_attempt=hold.positive_id(changes["run_attempt"]))
         guarded(report, "download configured-plan", download, "configured-plan", changes, plan_identity)
-    for unit, name in BAZEL_JOBS.items():
-        producer = guarded(report, name, unique_job, jobs, name)
+    for unit in (WRITER_UNIT, INFRA_UNIT):
         selected = guarded(report, unit + " configured plan", ci.selected_plan, unit,
                            evidence / "configured-plan/configured-plan.json",
                            expected.head, expected.run_id, expected.run_attempt)
-        if producer is not None and selected is not None:
-            for leg in selected[0]:
-                artifact = ci.artifact_prefix(unit) + f"-{leg}"
-                guarded(report, "download " + artifact, download, artifact, producer)
+        if selected is not None:
+            for leg, planned in selected[0].items():
+                def download_leg():
+                    producer = hold.unique_job(jobs, producer_name(unit, leg, planned))
+                    download(ci.artifact_prefix(unit) + f"-{leg}", producer)
+                guarded(report, f"download {unit} leg {leg}", download_leg)
     for name in sorted({location["job"] for location in locations.values()}):
-        job = guarded(report, name, unique_job, jobs, name)
+        job = guarded(report, name, hold.unique_job, jobs, name)
         if job:
             artifact = guarded(report, name + " check run", hold.check_run_id, job)
             if artifact:

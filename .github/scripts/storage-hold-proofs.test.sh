@@ -54,16 +54,19 @@ def fixture(folder, check):
     dump(folder / "request.json", {"repository": reader.hold.REPOSITORY, "check": check,
                                  "head": HEAD, "run_id": str(RUN)})
     dump(folder / "run.json", {"id": RUN, "head_sha": HEAD, "path": reader.hold.WORKFLOW,
-                             "event": "pull_request", "run_attempt": 2})
+                             "event": "pull_request", "run_attempt": 2, "status": "completed"})
     # JSON is valid YAML. All required native packages share one unsplit envoy-go leg.
     dump(folder / "go-legs.yaml", {"packages/envoy": {"envoy-go": {1: sorted(spec["native"])}}})
     dump(folder / "go-legs-source.json", {"head": HEAD, "path": reader.CONFIG,
          "sha256": hashlib.sha256((folder / "go-legs.yaml").read_bytes()).hexdigest()})
-    writer = job(reader.BAZEL_JOBS[reader.WRITER_UNIT], 100)
-    infra = job(reader.BAZEL_JOBS[reader.INFRA_UNIT], 101)
+    writers = {leg: job(reader.hold.JOB_PREFIX + str(leg) + ")", 110 + leg) for leg in (2, 4, 5)}
+    for leg, producer in writers.items():
+        producer.update(started_at=f"2026-12-12T00:{leg:02d}:00Z",
+                        completed_at=f"2026-12-12T00:{leg:02d}:59Z")
+    infra = job(reader.INFRA_JOB, 101)
     changes = job("changes", 102, attempt=1)
     native = job("envoy-go / envoy-go (leg 1)", 103, step=reader.NATIVE_STEP)
-    dump(folder / "jobs.json", [writer, infra, changes, native])
+    dump(folder / "jobs.json", [*writers.values(), infra, changes, native])
     artifacts = []
 
     def artifact(name, producer):
@@ -77,31 +80,35 @@ def fixture(folder, check):
     plan = {"schema": 1, "head": HEAD, "run_id": str(RUN), "run_attempt": "1",
             "selection_complete": True, "profile": "pull-request", "placement_error": "",
             "outputs": {"planner_failed": "false"}, "entries": [], "requested": {}}
-    units = {reader.WRITER_UNIT: (reader.HR, reader.W, reader.W151),
-             reader.INFRA_UNIT: tuple(label for label in spec["xml"] if label not in (reader.HR, reader.W))}
-    for unit, labels in units.items():
+    selections = [(reader.WRITER_UNIT, 2, (reader.HR,)),
+                  (reader.WRITER_UNIT, 4, (reader.W151,)),
+                  (reader.WRITER_UNIT, 5, (reader.W,)),
+                  (reader.INFRA_UNIT, 1, tuple(label for label in spec["xml"] if label not in (reader.HR, reader.W)))]
+    workflow = ".github/workflows/ci-job-envoy-infra-go.yaml"
+    for unit, leg, labels in selections:
         caller, name = unit.split("/")
-        workflow = (".github/workflows/ci-job-envoy-infra-hold.yaml" if unit == reader.WRITER_UNIT
-                    else ".github/workflows/ci-job-envoy-infra-go.yaml")
-        relative = f"{caller}/{name}.1.txt"
+        configuration = caller + "-" + name if unit == reader.WRITER_UNIT else caller
+        relative = f"{caller}/{name}.{leg}.txt"
         path = configured / relative
-        path.parent.mkdir(parents=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("\n".join(sorted(labels)) + "\n")
-        plan["entries"].append({"entry": f"{workflow}#{caller}", "caller": caller, "unit": name,
-            "leg": 1, "workflow": workflow, "selected": True, "groups": [
-                {"configuration": caller, "execution": "bazel", "command": "test",
+        plan["entries"].append({"entry": configuration + f"-{leg}", "caller": caller, "unit": name,
+            "leg": leg, "workflow": workflow, "job": caller,
+            "matrix": {"leg": leg} if unit == reader.WRITER_UNIT else {}, "selected": True, "groups": [
+                {"configuration": configuration, "execution": "bazel", "command": "test",
                  "labels_file": relative, "labels_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                  "count": len(labels)}]})
-        plan["requested"].setdefault(caller, {})[name] = [1]
+        plan["requested"].setdefault(caller, {}).setdefault(name, []).append(leg)
     dump(configured / "configured-plan.json", plan)
     digest = hashlib.sha256((configured / "configured-plan.json").read_bytes()).hexdigest()
-    for entry, (unit, labels) in zip(plan["entries"], units.items()):
-        directory = artifact(reader.ci.artifact_prefix(unit) + "-1", writer if unit == reader.WRITER_UNIT else infra)
+    for entry, (unit, leg, labels) in zip(plan["entries"], selections):
+        producer = writers[leg] if unit == reader.WRITER_UNIT else infra
+        directory = artifact(reader.ci.artifact_prefix(unit) + f"-{leg}", producer)
         dump(directory / "invocation.json", {"head": HEAD, "run_id": str(RUN), "plan_run_attempt": "1",
              "run_attempt": "2", "plan_sha256": digest, "workflow": entry["workflow"],
              "entry": entry["entry"], "configuration": entry["groups"][0]["configuration"]})
         (directory / "targets.txt").write_text("\n".join(sorted(labels)) + "\n")
-        events = [{"id": {"started": {}}, "started": {"command": "test"}},
+        events = [{"id": {"started": {}}, "started": {"command": "test", "startTime": producer["started_at"]}},
             {"id": {"structuredCommandLine": {}}, "structuredCommandLine": {
                 "commandLineLabel": "canonical", "sections": [{"optionList": {"option": [
                     {"optionName": "@rules_go//go/config:race", "optionValue": "true"}]}}]}}]
@@ -121,13 +128,22 @@ def fixture(folder, check):
                 ET.ElementTree(suites).write(target / "test.xml", encoding="unicode")
                 lines = [f"    --- PASS: {name} (0.00s)" for name in selected]
                 lines += ["PASS", f"ok  {reader.hold.WRITER_PACKAGE} 0.001s"] if label == reader.W151 else ["PASS"]
+                if label == reader.W151:
+                    lines += [f"--- PASS: {name} (0.01s)" for name in (
+                        "TestRestoreVerificationFailureKeepsWritersHeld",
+                        "TestRestoreVerificationFailureCannotBeClearedByWaiting",
+                    )]
+                    lines += ["PASS", f"ok  {reader.hold.WRITER_PACKAGE}/heldstore 0.01s"]
                 (target / "test.log").write_text("\n".join(lines) + "\n")
                 identity = {"label": label, "configuration": {"id": "race-config"}, "run": 1, "attempt": 1, "shard": shard}
-                events.append({"id": {"testResult": identity}, "testResult": {"status": "PASSED", "testActionOutput": [
-                    {"name": name, "uri": "file:///ci/" + str(relative / name)} for name in ("test.xml", "test.log")]}})
+                events.append({"id": {"testResult": identity}, "testResult": {"status": "PASSED",
+                    "testAttemptStart": producer["started_at"], "testAttemptDuration": "0.01s",
+                    "testActionOutput": [{"name": name, "uri": "file:///ci/" + str(relative / name)}
+                                         for name in ("test.xml", "test.log")]}})
             events.append({"id": {"testSummary": {"label": label}}, "testSummary": {
                 "overallStatus": "PASSED", "totalRunCount": shards, "shardCount": shards}})
-        events.append({"id": {"buildFinished": {}}, "finished": {"exitCode": {"code": 0}}, "lastMessage": True})
+        events.append({"id": {"buildFinished": {}}, "finished": {
+            "finishTime": producer["completed_at"], "exitCode": {"code": 0}}, "lastMessage": True})
         (directory / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
     artifact(NATIVE_FILE.parent.name, native)
     events = [{"Time": NOW, "Action": "pass", "Package": reader.MODULE + "/" + package,
@@ -139,13 +155,42 @@ def fixture(folder, check):
 
 
 def cache_hit(folder, unit, label, hit):
-    """Mark each Bazel result of label in unit's leg 1 as served from Bazel's cache."""
-    bep = folder / (reader.ci.artifact_prefix(unit) + "-1") / "bep.json"
+    """Mark each Bazel result of label in its actual selected leg as cached."""
+    matches = [path.parent / "bep.json" for path in folder.glob(reader.ci.artifact_prefix(unit) + "-*/targets.txt")
+               if label in path.read_text().splitlines()]
+    assert len(matches) == 1
+    bep = matches[0]
     events = [json.loads(line) for line in bep.read_text().splitlines()]
     for event in events:
         if event["id"].get("testResult", {}).get("label") == label:
             event["testResult"].update(hit)
     bep.write_text("".join(json.dumps(event) + "\n" for event in events))
+
+
+def duplicate_target(folder):
+    path = folder / "configured-plan/configured-plan.json"
+    plan = json.loads(path.read_text())
+    entry = next(entry for entry in plan["entries"] if entry["unit"] == "writer-hold" and entry["leg"] == 5)
+    group = entry["groups"][0]
+    labels_file = path.parent / group["labels_file"]
+    labels = sorted(labels_file.read_text().splitlines() + [reader.HR])
+    labels_file.write_text("\n".join(labels) + "\n")
+    group.update(count=len(labels), labels_sha256=hashlib.sha256(labels_file.read_bytes()).hexdigest())
+    dump(path, plan)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    for invocation in folder.glob("bazel-bep-*/invocation.json"):
+        value = json.loads(invocation.read_text())
+        value["plan_sha256"] = digest
+        dump(invocation, value)
+    prefix = reader.ci.artifact_prefix(reader.WRITER_UNIT)
+    source, destination = folder / f"{prefix}-2", folder / f"{prefix}-5"
+    (destination / "targets.txt").write_text("\n".join(labels) + "\n")
+    incoming = [json.loads(line) for line in (source / "bep.json").read_text().splitlines()]
+    path = destination / "bep.json"
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    events[-1:-1] = [event for event in incoming if "testResult" in event or "testSummary" in event]
+    path.write_text("".join(json.dumps(event) + "\n" for event in events))
+    shutil.copytree(source / "testlogs", destination / "testlogs", dirs_exist_ok=True)
 
 
 def case(description, check, arguments, state, status, predicate):
@@ -167,10 +212,13 @@ for check in ("topology", "lower"):
     base = WORK / check
     fixture(base, check)
     event_count = 1 + sum(1 + len(names) for names in reader.CHECKS[check]["native"].values())
-    case(f"{check}: integer plan legs pass only as an offline parser check", check, ["--offline", base],
+    case(f"{check}: all selected matrix legs pass only as an offline parser check", check, ["--offline", base],
          "parser-passed", 0, lambda report: report["reasons"] == []
          and report["evidence_kind"] == "offline-parser-check"
-         and all(unit["planned_legs"] == [1] and "1" in unit["legs"] for unit in report["units"].values())
+         and report["units"][reader.WRITER_UNIT]["planned_legs"] == [2, 4, 5]
+         and set(report["units"][reader.WRITER_UNIT]["legs"]) == {"2", "4", "5"}
+         and len({leg["job_id"] for leg in report["units"][reader.WRITER_UNIT]["legs"].values()}) == 3
+         and report["units"][reader.INFRA_UNIT]["planned_legs"] == [1]
          and all(not population["missing"] for population in report["populations"])
          and all(population["files"] == [{"file": str(NATIVE_FILE), "events": event_count}]
                  for population in report["populations"] if population["kind"] == "native-go-events"))
@@ -224,6 +272,90 @@ for check in ("topology", "lower"):
         cache_hit(folder, reader.WRITER_UNIT, reader.HR, hit)
         case(f"{check}: a {execution} writer-hold result refuses", check, ["--offline", folder], "refused", 1,
              lambda report: report["reasons"] == [f"{reader.HR} shard 1 run 1 attempt 1: {execution}, not executed"])
+
+    for defect, mutate, refusal in (
+        ("missing-producer", lambda jobs: jobs.pop(2), "expected one job"),
+        ("duplicate-producer", lambda jobs: jobs.append(dict(jobs[2])), "expected one job"),
+        ("duplicate-id", lambda jobs: jobs[2].update(id=jobs[1]["id"]), "duplicate producer"),
+        ("wrong-head", lambda jobs: jobs[2].update(head_sha="b" * 40), "another head or run"),
+        ("wrong-run", lambda jobs: jobs[2].update(run_id=10), "another head or run"),
+        ("wrong-attempt", lambda jobs: jobs[2].update(run_attempt=1), "job run_attempt"),
+        ("skipped-producer", lambda jobs: jobs[2].update(conclusion="skipped"), "expected completed/success"),
+    ):
+        folder = WORK / f"{check}-{defect}"
+        shutil.copytree(base, folder)
+        path = folder / "jobs.json"
+        jobs = json.loads(path.read_text())
+        mutate(jobs)
+        dump(path, jobs)
+        case(f"{check}: {defect} refuses", check, ["--offline", folder], "refused", 1,
+             lambda report: any(refusal in reason for reason in report["reasons"]))
+
+    for leg in (2, 4, 5):
+        folder = WORK / f"{check}-missing-leg-{leg}"
+        shutil.copytree(base, folder)
+        shutil.rmtree(folder / (reader.ci.artifact_prefix(reader.WRITER_UNIT) + f"-{leg}"))
+        case(f"{check}: every selected artifact is mandatory, leg {leg}", check,
+             ["--offline", folder], "refused", 1,
+             lambda report: any("missing downloaded artifact" in reason for reason in report["reasons"]))
+
+    for defect, timestamp in (("outside-producer", "2026-12-12T00:09:00Z"),
+                              ("borrowed-from-leg-4", "2026-12-12T00:04:59Z")):
+        folder = WORK / f"{check}-{defect}"
+        shutil.copytree(base, folder)
+        path = folder / "artifacts.json"
+        artifacts = json.loads(path.read_text())
+        next(item for item in artifacts if item["name"].endswith("writer-hold-5"))["created_at"] = timestamp
+        dump(path, artifacts)
+        case(f"{check}: {defect} artifact refuses", check, ["--offline", folder], "refused", 1,
+             lambda report: any("outside exact job/attempt" in reason for reason in report["reasons"]))
+
+    for field, value, refusal in (
+        ("head", "b" * 40, "another run, head"),
+        ("run_id", "10", "another run, head"),
+        ("run_attempt", "1", "differs from producer job attempt"),
+        ("entry", "envoy-infra-hold-writer-hold-4", "another run, head"),
+    ):
+        folder = WORK / f"{check}-invocation-{field}"
+        shutil.copytree(base, folder)
+        path = folder / (reader.ci.artifact_prefix(reader.WRITER_UNIT) + "-5") / "invocation.json"
+        value_object = json.loads(path.read_text())
+        value_object[field] = value
+        dump(path, value_object)
+        case(f"{check}: wrong invocation {field} refuses", check, ["--offline", folder], "refused", 1,
+             lambda report: any(refusal in reason for reason in report["reasons"]))
+
+    for defect in ("duplicate-row", "skipped-row", "borrowed-result"):
+        folder = WORK / f"{check}-{defect}"
+        shutil.copytree(base, folder)
+        if defect == "borrowed-result":
+            path = folder / (reader.ci.artifact_prefix(reader.WRITER_UNIT) + "-5") / "bep.json"
+            events = [json.loads(line) for line in path.read_text().splitlines()]
+            for event in events:
+                if "testResult" in event:
+                    event["testResult"]["testAttemptStart"] = "2026-12-12T00:04:20Z"
+            path.write_text("".join(json.dumps(event) + "\n" for event in events))
+            refusal = "outside its invocation"
+        else:
+            path = next(folder.glob("bazel-bep-*/testlogs/**/heldroute_test/**/test.xml"))
+            tree = ET.parse(path)
+            suite = tree.getroot().find("testsuite")
+            if defect == "duplicate-row":
+                suite.append(ET.fromstring(ET.tostring(suite[0])))
+                refusal = "repeated testcase"
+            else:
+                ET.SubElement(suite[0], "skipped")
+                refusal = "skipped testcase"
+            tree.write(path, encoding="unicode")
+        case(f"{check}: {defect} refuses", check, ["--offline", folder], "refused", 1,
+             lambda report: any(refusal in reason for reason in report["reasons"]))
+
+    folder = WORK / f"{check}-duplicate-target"
+    shutil.copytree(base, folder)
+    duplicate_target(folder)
+    case(f"{check}: a target cannot acquire a second occurrence in a sibling leg", check,
+         ["--offline", folder], "refused", 1,
+         lambda report: any("targets repeat across selected legs" in reason for reason in report["reasons"]))
 
 occupied = WORK / "occupied"
 dump(occupied / "verdict.json", {"preserve": "existing verdict"})
