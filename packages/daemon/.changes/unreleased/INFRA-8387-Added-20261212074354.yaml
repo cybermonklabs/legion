@@ -7,10 +7,12 @@ body: |-
   read answers, backing off to 5 minutes; an event that keeps failing, or a run of events whose
   reads alone fail, is given up with a record each, the runs of a gap counting down together, a
   run longer than a page in parts, which a replay reads again, and nothing past the first run not
-  given up applied before it; an event of the project that does not decode is given up at once.
-  It skips an issue event older than an issue event of that issue
-  already applied, and counts an event created before its window that it would apply, closing the
-  gap as given up. A GitHub repair that keeps failing is given up at the bound. The daemon state
+  given up applied before it; an event of the project that does not decode is given up at once. A
+  run whose end only an empty page marks past the largest Dispatch event id the stream holds past
+  the gap is held as waiting for Dispatch's outbox. It skips an issue event older than an issue
+  event of that issue already applied, and counts an event created before its window that it would
+  apply, closing the gap as given up. A GitHub repair that keeps failing is given up at the bound.
+  The daemon state
   reports unresolved coverage gaps, with why a held one is held and the repair's last error, a gap
   closed as given up for a day after, and each consumer's count of open repair give-ups
   (`intakeGiveUps.repairs`), which `legion state` prints.

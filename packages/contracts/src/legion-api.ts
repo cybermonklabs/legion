@@ -1884,9 +1884,10 @@ const legionConsumerLag = z.object({
   oldestAgeSeconds: z.number().int().nullable().optional(),
   lastHandledAt: timestamp.nullable().optional(),
   stalled: z.boolean().optional(),
-  // A gap's `reason` (`retention`, `stream restored`) and `held` (`log down`, `run past the gap's
-  // end`, `no Dispatch event past the gap`) are read as text, not enumerations: no plugin decides
-  // on them, so a value a later daemon adds is no state this reader refuses.
+  // A gap's `reason` (`retention`, `stream restored`) and `held` (`log down`, `run past the stream's
+  // newest event`, `run past the gap's end`, `no Dispatch event past the gap`) are read as text, not
+  // enumerations: no plugin decides on them, so a value a later daemon adds is no state this reader
+  // refuses.
   coverageGap: z
     .object({
       from: z.number().int().nonnegative(),

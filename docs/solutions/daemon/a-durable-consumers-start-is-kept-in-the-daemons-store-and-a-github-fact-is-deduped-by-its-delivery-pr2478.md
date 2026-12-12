@@ -45,7 +45,10 @@ module: packages/daemon
   since a replay reads its run in one read. A run a read past it answers with an event is real
   wherever it starts; one only an empty page past the log's end marks may end at ids the log never
   held, so give up no part of it that starts past the first Dispatch event the stream holds after the
-  gap, and believe no such end past the newest Dispatch event the stream holds. Keep the repair's
+  gap, and believe no such end past the newest one, the largest Dispatch event id the stream holds
+  past the gap (not its last message's: Dispatch publishes out of id order): hold that gap as
+  waiting for the outbox, not as the log down. Search no further than 2^20 ids past that newest
+  event, and fail the pass on a read of it that fails, never reading it as none. Keep the repair's
   last error and that held case on the gap, so the state says why it is open. Give up at once a
   stored event that does not decode: every try reads the same bytes.
   A GitHub repair that keeps failing is given up, and the state shows the given-up gap for a day.

@@ -3,12 +3,16 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -162,32 +166,45 @@ func TestAFullOutageMakesFewReadsAPass(t *testing.T) {
 
 // The state names why a Dispatch gap is held and the repair's last error: the log down (no read of
 // it answers, past every event either); a run longer than a page only an empty page ends, past the
-// first Dispatch event the stream holds after the gap; and such a run when the stream holds no
-// Dispatch event past the gap. The record keeps both on the gap's epoch, which the state reads.
+// first Dispatch event the stream holds after the gap; such a run when the stream holds no Dispatch
+// event past the gap; and a run only an empty page ends past the newest Dispatch event the stream
+// holds past the gap, which waits for the outbox. The newest is the largest id the stream holds
+// there, not its last message's: in the out-of-order tail, the stream holds event 2600 and then
+// event 2590, and a run through event 2600 is a run past the gap's end, not past the newest. The
+// record keeps both on the gap's epoch, which the state reads.
 func TestTheStateNamesWhyAGapIsHeld(t *testing.T) {
 	t.Parallel()
-	const far = 1 << 20
+	const far = 1 << 16
 	// farOnly fails every read reaching past event 4 that starts below id far, and answers those
 	// above it, empty: a log that answers only reads past its end.
 	farOnly := func(after int64, limit int) bool { return after < far && after+int64(limit) > 4 }
+	// covers fails every read reaching an event from first through last.
+	covers := func(first, last int64) func(after int64, limit int) bool {
+		return func(after int64, limit int) bool { return after < last && after+int64(limit) >= first }
+	}
 	for _, row := range []struct {
 		name  string
 		fails func(after int64, limit int) bool
 		// keep is whether the stream keeps event 9 past the gap; with none, the gap's end is
 		// unknown.
 		keep bool
-		// last is the log's last event, published live, so the stream's newest Dispatch event too
-		// (0 for event 9).
-		last  int64
+		// logTo is the log's last event, from event 10 (0 for event 9); tail is the events
+		// published live after them, in that order.
+		logTo int64
+		tail  []int64
 		held  record.IntakeGapHeld
 		error string
 	}{
 		{name: "the log down", fails: func(int64, int) bool { return true }, keep: true,
 			held: record.IntakeGapHeldLogDown, error: "so the log is taken as down"},
-		{name: "a run past the gap's end", fails: func(after int64, limit int) bool { return after < 2600 && after+int64(limit) >= 11 },
-			keep: true, last: 2600, held: record.IntakeGapHeldPastGapEnd, error: "event 9 is the first event the stream holds past the gap"},
+		{name: "a run past the gap's end", fails: covers(11, 2600), keep: true, logTo: 2600, tail: []int64{2600},
+			held: record.IntakeGapHeldPastGapEnd, error: "event 9 is the first event the stream holds past the gap"},
+		{name: "a run past the gap's end in an out-of-order tail", fails: covers(11, 2600), keep: true, logTo: 2600, tail: []int64{2600, 2590},
+			held: record.IntakeGapHeldPastGapEnd, error: "event 9 is the first event the stream holds past the gap"},
 		{name: "no Dispatch event past the gap", fails: farOnly,
 			held: record.IntakeGapHeldNoGapEnd, error: "the stream holds no Dispatch event past the gap"},
+		{name: "a run past the stream's newest event", fails: covers(11, 30), keep: true, logTo: 30,
+			held: record.IntakeGapHeldPastNewest, error: "waiting for the outbox"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -202,11 +219,11 @@ func TestTheStateNamesWhyAGapIsHeld(t *testing.T) {
 				}
 				return last.Sequence + 1
 			})
-			if row.last != 0 {
-				for id := int64(10); id < row.last; id++ {
-					r.h.put(id, "CAPTURE-3", r.h.issueEvent(id, "CAPTURE-3", time.Now()))
-				}
-				r.h.publish(r.js, row.last, "CAPTURE-3")
+			for id := int64(10); id <= row.logTo; id++ {
+				r.h.put(id, "CAPTURE-3", r.h.issueEvent(id, "CAPTURE-3", time.Now()))
+			}
+			for _, id := range row.tail {
+				r.h.publish(r.js, id, "CAPTURE-3")
 			}
 			counted := &countedLog{read: r.h.log, fails: row.fails}
 			r.spec.ReadDispatchLog = counted.log
@@ -258,21 +275,32 @@ func TestARunNotGivenUpHoldsBackTheEventsAfterIt(t *testing.T) {
 	}
 }
 
-// A read past every event that answers wrongly makes no run. The read's id varies, so a proxy that
-// answers one cached URL past every event does not answer it; and the search reads no further than
-// the newest Dispatch event the stream holds, so a proxy that answers every read past every event,
-// and fails the rest, is the log down past event 9: no run record, the gap held as `log down`.
+// A read past every event that answers wrongly makes no run, and costs few reads. The read's id
+// varies, so a proxy that answers one cached URL past every event does not answer it: the pass ends
+// at that read, after the halving. And the search reads no further than 2^20 ids past the newest
+// Dispatch event the stream holds past the gap (event 9) or past the read's start, so a proxy that
+// answers every read past every event, and fails the rest, is the log down after 22 doubling reads:
+// no run record, the gap held as `log down`.
 func TestAWrongAnswerPastEveryEventIsNoRun(t *testing.T) {
 	t.Parallel()
+	halving := 0
+	for limit := repairPage; limit >= 1; limit /= 2 {
+		halving++
+	}
 	for _, row := range []struct {
 		name string
 		// fails is which reads the proxy fails; it answers the rest.
 		fails func(after int64, limit int) bool
-		// keep is whether the stream keeps event 9 past the gap; with none, no read is capped.
+		// keep is whether the stream keeps event 9 past the gap; with none, the newest is none.
 		keep bool
+		// reads is the most reads a pass may make: the halving, the read past every event, and the
+		// doubling's reads, 1, 2, 4 … 2^20 and the bound.
+		reads int
 	}{
-		{name: "every read past every event answers", fails: func(after int64, _ int) bool { return after < pastEveryEvent }, keep: true},
-		{name: "one cached read past every event answers", fails: func(after int64, _ int) bool { return after != pastEveryEvent }},
+		{name: "every read past every event answers", fails: func(after int64, _ int) bool { return after < pastEveryEvent }, keep: true,
+			reads: halving + 1 + 22},
+		{name: "one cached read past every event answers", fails: func(after int64, _ int) bool { return after != pastEveryEvent },
+			reads: halving + 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -302,7 +330,134 @@ func TestAWrongAnswerPastEveryEventIsNoRun(t *testing.T) {
 			if gap == nil || gap.Held != record.IntakeGapHeldLogDown {
 				t.Fatalf("the state's gap = %+v, want it held as the log down", gap)
 			}
+			// A pass starts with the whole page after event 0, the repair's start here.
+			var passes []int
+			for _, read := range counted.asked() {
+				if read == [2]int64{0, repairPage} {
+					passes = append(passes, 0)
+				}
+				if len(passes) > 0 {
+					passes[len(passes)-1]++
+				}
+			}
+			if len(passes) < 3 {
+				t.Fatalf("%d passes started, want at least three", len(passes))
+			}
+			for i, reads := range passes[:len(passes)-1] {
+				if reads > row.reads {
+					t.Fatalf("pass %d made %d reads, want at most %d; reads per pass %v", i+1, reads, row.reads, passes)
+				}
+			}
 		})
+	}
+}
+
+// failingStream is the stream with its message reads failing while fail is set.
+type failingStream struct {
+	jetstream.Stream
+	fail *atomic.Bool
+}
+
+func (s failingStream) GetMsg(ctx context.Context, seq uint64, opts ...jetstream.GetMsgOpt) (*jetstream.RawStreamMsg, error) {
+	if s.fail.Load() {
+		return nil, errors.New("nats: timeout")
+	}
+	return s.Stream.GetMsg(ctx, seq, opts...)
+}
+
+// A read of the newest Dispatch event the stream holds past the gap that fails fails the pass with
+// its error named, and gives up nothing: it never reads as a stream that holds no event, which
+// would turn the check of a run's end past it off. Events 5 to 30, the log's last, cannot be read,
+// and the stream's message reads fail from the read that measures the run on.
+func TestAFailedReadOfTheStreamsNewestEventFailsThePass(t *testing.T) {
+	t.Parallel()
+	r := newLossRig(t)
+	r.spec.GiveUpDeliveries, r.spec.GiveUpAfter = 1, time.Nanosecond
+	now := time.Now()
+	for id := int64(1); id <= 30; id++ {
+		r.h.put(id, "CAPTURE-3", r.h.issueEvent(id, "CAPTURE-3", now))
+	}
+	var fail atomic.Bool
+	r.spec.ReadDispatchLog = func(ctx context.Context, after int64, limit int) ([]json.RawMessage, error) {
+		if after < 30 && after+int64(limit) >= 5 {
+			if after == 4 && limit == 1 {
+				fail.Store(true)
+			}
+			return nil, fmt.Errorf("Dispatch answered 503 for the page of its log after event %d", after)
+		}
+		return r.h.log(ctx, after, limit)
+	}
+	consumers := r.open(t)
+	consumers.stream = failingStream{Stream: consumers.stream, fail: &fail}
+	filters := []string{"notifications.dispatch.issue.>"}
+	epoch := record.IntakeEpoch{Consumer: r.name, Epoch: 1, StartSeq: 1, CheckpointDispatchID: 3, CheckpointTime: now.Add(-time.Minute), Filters: filters,
+		Gap: &record.IntakeGap{From: 1, To: 1, Reason: record.IntakeGapRetention, Filters: filters}}
+	_, err := consumers.repairDispatch(t.Context(), epoch, &repairProgress{}, []Handler{seqWrites()})
+	if err == nil || !strings.Contains(err.Error(), "read the Dispatch messages the stream holds past the gap") || !strings.Contains(err.Error(), "nats: timeout") {
+		t.Fatalf("the pass answered %v, want it failed naming the read of the stream's messages and its error", err)
+	}
+	if got := runRecords(t, r); len(got) != 0 {
+		t.Fatalf("run records = %v, want none: the pass failed before it measured the run", got)
+	}
+}
+
+// A known run noted again in a pass that fails partway is noted again whole on the next pass, and
+// the runs found inside it before the failure are not kept beside it: each run counts one try a
+// pass. Pass 1 notes the run 11-20 past the first pending run, event 5. In pass 2 only events 11
+// and 12 of it, and event 15, cannot be read, and the read past every event fails after its second
+// answer, so the noting of 11-20 finds 11-12 and then fails at event 15. Pass 3 notes 11-20 again:
+// the record of 11-12 holds two tries, one for each of passes 2 and 3.
+func TestARunNotedAgainCountsOneTryAPass(t *testing.T) {
+	t.Parallel()
+	r := newLossRig(t)
+	r.spec = productionBound(r.spec)
+	now := time.Now()
+	for id := int64(1); id <= 30; id++ {
+		r.h.put(id, "CAPTURE-3", r.h.issueEvent(id, "CAPTURE-3", now))
+	}
+	var phase, pastEvery atomic.Int32
+	unreadable := func(id int64) bool {
+		if phase.Load() == 1 {
+			return id == 5 || id >= 11 && id <= 20
+		}
+		return id == 5 || id == 11 || id == 12 || id == 15
+	}
+	r.spec.ReadDispatchLog = func(ctx context.Context, after int64, limit int) ([]json.RawMessage, error) {
+		if after >= pastEveryEvent {
+			if phase.Load() == 2 && pastEvery.Add(1) > 2 {
+				return nil, errors.New("Dispatch answered 503 for the page of its log past every event")
+			}
+			return r.h.log(ctx, after, limit)
+		}
+		for id := after + 1; id <= min(after+int64(limit), 30); id++ {
+			if unreadable(id) {
+				return nil, fmt.Errorf("Dispatch answered 503 for the page of its log after event %d", after)
+			}
+		}
+		return r.h.log(ctx, after, limit)
+	}
+	consumers := r.open(t)
+	filters := []string{"notifications.dispatch.issue.>"}
+	epoch := record.IntakeEpoch{Consumer: r.name, Epoch: 1, StartSeq: 1, CheckpointDispatchID: 3, CheckpointTime: now.Add(-time.Minute), Filters: filters,
+		Gap: &record.IntakeGap{From: 1, To: 1, Reason: record.IntakeGapRetention, Filters: filters}}
+	progress := &repairProgress{}
+	for pass := int32(1); pass <= 3; pass++ {
+		phase.Store(pass)
+		_, err := consumers.repairDispatch(t.Context(), epoch, progress, []Handler{seqWrites()})
+		if pending := new(pendingRunsError); pass != 2 && !errors.As(err, pending) {
+			t.Fatalf("pass %d answered %v, want runs left pending", pass, err)
+		}
+		if pass == 2 && (err == nil || !strings.Contains(err.Error(), "so the log is taken as down")) {
+			t.Fatalf("pass 2 answered %v, want it failed at event 15 as the log down", err)
+		}
+	}
+	var tries int
+	if err := r.pool.QueryRow(t.Context(), `select deliveries from intake_failures
+		where consumer = $1 and origin = 'repair' and stream_seq = 12 and stored_at = $2`, r.name, unreadAt).Scan(&tries); err != nil {
+		t.Fatalf("read the record of the run 11-12: %v", err)
+	}
+	if tries != 2 {
+		t.Fatalf("the run 11-12's record holds %d tries, want 2: one for each pass that noted it", tries)
 	}
 }
 

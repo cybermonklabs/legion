@@ -305,7 +305,8 @@ func cursorlessDispatchGap(epoch record.IntakeEpoch) bool {
 // the range read, what the passes applied, skipped, gave up and held back; a gap that gave up or
 // held back an event is resolved as given up.
 func (c *Consumers) repairDispatch(ctx context.Context, epoch record.IntakeEpoch, progress *repairProgress, handlers []Handler) (gapResolution, error) {
-	scope := repairScope{epoch: epoch, filters: epoch.Gap.Filters, handlers: handlers, newest: c.newestDispatchID(ctx, c.stream)}
+	scope := repairScope{epoch: epoch, filters: epoch.Gap.Filters, handlers: handlers,
+		newest: func(ctx context.Context) (int64, error) { return c.newestPastGap(ctx, epoch, progress) }}
 	if scope.filters == nil {
 		scope.filters = epoch.Filters
 		c.spec.Logger.Warn("intake: lost filters were not recorded; repair uses the new filters", "consumer", epoch.Consumer)
@@ -333,7 +334,7 @@ func (c *Consumers) repairDispatch(ctx context.Context, epoch record.IntakeEpoch
 		}
 		*progress = repairProgress{epoch: epoch.Epoch, started: true, from: after, after: after}
 	}
-	applied, err := c.repairRange(ctx, scope, progress, progress.after, 0, true)
+	applied, err := c.repairRange(ctx, scope, progress, progress.after, 0, applyPass)
 	progress.after = applied.reached
 	if err != nil {
 		return gapResolution{}, err
@@ -356,16 +357,17 @@ func (c *Consumers) repairDispatch(ctx context.Context, epoch record.IntakeEpoch
 	known := slices.DeleteFunc(progress.pending, func(run unreadableRunError) bool { return run.run.after < firstRun.run.through })
 	progress.pending = nil
 	for i, run := range known {
-		noted, err := c.repairRange(ctx, scope, progress, run.run.after, run.run.through, false)
-		progress.pending = append(progress.pending, noted.pending...)
+		noted, err := c.repairRange(ctx, scope, progress, run.run.after, run.run.through, notePass)
 		if err != nil {
-			// The run is noted again whole, and so is every one after it.
+			// The run is noted again whole, and so is every one after it; the runs found in it
+			// before the error are not kept beside it, so each counts one try a pass.
 			progress.pending = append(progress.pending, known[i:]...)
 			return gapResolution{}, err
 		}
+		progress.pending = append(progress.pending, noted.pending...)
 	}
 	if !progress.notedAll {
-		noted, err := c.repairRange(ctx, scope, progress, max(progress.notedThrough, firstRun.run.through), 0, false)
+		noted, err := c.repairRange(ctx, scope, progress, max(progress.notedThrough, firstRun.run.through), 0, notePass)
 		progress.notedThrough = noted.reached
 		progress.pending = append(progress.pending, noted.pending...)
 		if err != nil {
@@ -383,10 +385,11 @@ func (c *Consumers) repairDispatch(ctx context.Context, epoch record.IntakeEpoch
 // not given up; the runs past that one a pass noted and did not give up (pending), and how far the
 // noting read the log past it (notedThrough), to the end (notedAll); what the passes applied, found
 // applied, skipped as older, gave up and held back (counts), a page's counted once the page is done;
-// and the runs given up, by their last event (givenUpRuns), each counted once however often a pass
-// meets it. A page a pass could not finish is read again, and what that pass applied of it counts
-// as applied already. A restart forgets it: the next pass reads from the start again, and each
-// run's record keeps its tries.
+// the runs given up, by their last event (givenUpRuns), each counted once however often a pass
+// meets it; and the largest Dispatch event id among the stream's messages past the gap
+// (newest), read through stream sequence newestSeq (newestPastGap). A page a pass could not finish
+// is read again, and what that pass applied of it counts as applied already. A restart forgets it:
+// the next pass reads from the start again, and each run's record keeps its tries.
 type repairProgress struct {
 	epoch             int64
 	started, notedAll bool
@@ -395,6 +398,8 @@ type repairProgress struct {
 	pending           []unreadableRunError
 	counts            repairCounts
 	givenUpRuns       map[int64]bool
+	newest            int64
+	newestSeq         uint64
 }
 
 // repairCounts is what a Dispatch repair did with the events it read: applied, found applied
@@ -421,15 +426,16 @@ func (p *repairProgress) givenUpRun(run unreadableRun) {
 
 // repairScope is what a pass of a Dispatch repair reads its gap's events by: the gap's epoch, the
 // filters the lost durable heard, the window's first and last creation times (end zero for the
-// log's end), the first Dispatch event the stream holds after the gap (gapEnd, 0 for none) and the
-// newest it holds (newest, 0 for none), which bounds the search for a run's end
-// (unreadableThrough).
+// log's end), the first Dispatch event the stream holds after the gap (gapEnd, 0 for none), and the
+// read of the largest it holds past the gap (newest, newestPastGap), which bounds the search for a
+// run's end and what end an empty page may mark (readLogPage).
 type repairScope struct {
-	epoch          record.IntakeEpoch
-	filters        []string
-	low, end       time.Time
-	gapEnd, newest int64
-	handlers       []Handler
+	epoch    record.IntakeEpoch
+	filters  []string
+	low, end time.Time
+	gapEnd   int64
+	newest   func(context.Context) (int64, error)
+	handlers []Handler
 }
 
 // pendingRunsError is a pass that left runs of events whose reads fail, not given up yet: the gap
@@ -452,14 +458,23 @@ type rangeResult struct {
 	done    bool
 }
 
+// repairMode is how repairRange treats the events it reads: applyPass applies them, and stops at the
+// first run it does not give up; notePass applies none, and notes each run and reads on past it.
+type repairMode int
+
+const (
+	applyPass repairMode = iota
+	notePass
+)
+
 // repairRange reads Dispatch's global log after `after` through until (0 for no bound: to the
 // first event created past the window's end, or the log's end). A run of events whose reads fail is
 // noted on its record (noteUnreadableRun): one given up is passed and counted once (givenUpRun).
-// With apply, it applies the events of each page as repairDispatch says, counting a page's events
+// In applyPass it applies the events of each page as repairDispatch says, counting a page's events
 // once the page is done (applyLogPage), and stops at the first run it does not give up, applying
-// nothing past it. Without, it applies and counts no event, and notes each run and reads on past
+// nothing past it. In notePass it applies and counts no event, and notes each run and reads on past
 // it.
-func (c *Consumers) repairRange(ctx context.Context, scope repairScope, progress *repairProgress, after, until int64, apply bool) (rangeResult, error) {
+func (c *Consumers) repairRange(ctx context.Context, scope repairScope, progress *repairProgress, after, until int64, mode repairMode) (rangeResult, error) {
 	result := rangeResult{reached: after}
 	for until == 0 || result.reached < until {
 		page, last, err := c.readLogPage(ctx, scope, result.reached, until)
@@ -473,7 +488,7 @@ func (c *Consumers) repairRange(ctx context.Context, scope repairScope, progress
 				progress.givenUpRun(unreadable.run)
 			} else {
 				result.pending = append(result.pending, unreadable)
-				if apply {
+				if mode == applyPass {
 					return result, nil
 				}
 			}
@@ -498,7 +513,7 @@ func (c *Consumers) repairRange(ctx context.Context, scope repairScope, progress
 				done, read = true, event.ID
 				break
 			}
-			if !apply || !event.heardBy(scope.filters) {
+			if mode == notePass || !event.heardBy(scope.filters) {
 				continue
 			}
 			item := repairItemOf(c.spec, event, page[i])
@@ -512,7 +527,7 @@ func (c *Consumers) repairRange(ctx context.Context, scope repairScope, progress
 		if err := c.closeCoveredRuns(ctx, scope.epoch.Consumer, result.reached, read); err != nil {
 			return result, err
 		}
-		if apply {
+		if mode == applyPass {
 			counts, err := c.applyLogPage(ctx, scope, items, early)
 			if err != nil {
 				return result, err

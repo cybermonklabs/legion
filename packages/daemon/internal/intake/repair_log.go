@@ -3,6 +3,7 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"time"
@@ -21,13 +22,14 @@ import (
 // whose read fails are still read; when the read of the one event after `after` fails,
 // unreadableThrough finds where the run of events that cannot be read ends, at a read past it that
 // answers, and the run, cut at until, is answered as an unreadableRunError, a page at a time when
-// it is longer (boundUnreadableRun). A log no read of which past `after` answers is down as far as
-// the repair can tell, however reads below `after` answer (its first event's, say), and keeps the
-// gap. So is one whose only answer past `after` is an empty page after an id past the newest
-// Dispatch event the stream holds: the log holds that event, so a log that answers no read of it
-// and then that nothing follows a later id is not one the repair believes, and one wrong answer
-// past every event would otherwise make the whole outage a run. A run boundUnreadableRun gives up
-// no part of keeps the gap too. Each is a heldGapError, which answers the first read's error.
+// it is longer (boundUnreadableRun). The search reads no further than searchMargin ids past the
+// newest Dispatch event the stream holds past the gap (repairScope.newest), and a read of that event
+// that fails fails the pass with its error. A log no read of which past `after` answers, that far,
+// is down as far as the repair can tell, however reads below `after` answer (its first event's,
+// say), and keeps the gap. A run only an empty page ends past that newest event keeps it too: an
+// honest log ends there only for events the outbox has not published yet, which it waits for, and a
+// wrong empty answer would otherwise make the outage a run. So does a run boundUnreadableRun gives up
+// no part of. Each is a heldGapError, which answers the first read's error.
 func (c *Consumers) readLogPage(ctx context.Context, scope repairScope, after, until int64) ([]json.RawMessage, bool, error) {
 	var failed error
 	first := repairPage
@@ -46,15 +48,19 @@ func (c *Consumers) readLogPage(ctx context.Context, scope repairScope, after, u
 			return nil, false, failed
 		}
 	}
-	through, pastEnd, found := c.unreadableThrough(ctx, after)
+	newest, err := scope.newest(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w; and the run's end cannot be judged: %w", failed, err)
+	}
+	through, pastEnd, found := c.unreadableThrough(ctx, after, newest)
 	if !found {
 		return nil, false, heldGapError{held: record.IntakeGapHeldLogDown,
 			cause: fmt.Errorf("%w; no read of the log past that event answers, so the log is taken as down", failed)}
 	}
-	if pastEnd && scope.newest > 0 && through > scope.newest {
-		return nil, false, heldGapError{held: record.IntakeGapHeldLogDown,
-			cause: fmt.Errorf("%w; no read of the log past that event returns an event, and its one answer, that no event follows event %d, comes past event %d, the newest Dispatch event the stream holds, so the log is taken as down",
-				failed, through, scope.newest)}
+	if pastEnd && newest > 0 && through > newest {
+		return nil, false, heldGapError{held: record.IntakeGapHeldPastNewest,
+			cause: fmt.Errorf("%w; the events whose reads fail run through event %d, past event %d, the newest Dispatch event the stream holds past the gap, and only an empty page marks their end: waiting for the outbox to publish an event past them",
+				failed, through, newest)}
 	}
 	if until != 0 {
 		through = min(through, until)
@@ -105,19 +111,26 @@ func (e heldGapError) Unwrap() error { return e.cause }
 // 2^62 and after 2^63-2, each in under 0.3 s, when this was measured on 2026-12-12.
 const pastEveryEvent = int64(1) << 62
 
+// searchMargin is how far past the newest Dispatch event the stream holds past the gap, or past
+// the read's start when that is further, the search for a run's end reads: 2^20 ids, past which an
+// honest log answers with events or an empty page, since no run of the log's last events the outbox
+// has not published yet is that long.
+const searchMargin = int64(1) << 20
+
 // unreadableThrough finds the last event of the run after `after` that no read answers: the least
 // id above `after` for which a read of the one event after it answers. A read of the one event
 // after an id answers the first event above it, so every read after an id below that one fails,
 // and every event above `after` through it is one whose read fails. It first reads past every
 // event, after an id it draws above pastEveryEvent each time, so no one cached answer stands in for
 // it: a log that fails that read is down, and answers false at the cost of that one read.
-// Otherwise it searches up from `after`, doubling and then halving, up to pastEveryEvent at most,
-// and answers too whether the read that marks the run's end answered an empty page (pastEnd): a
-// read past the log's end, where the run may end at ids the log never held, which readLogPage
-// believes only up to the newest Dispatch event the stream holds. An empty answer while doubling
-// does not show that the run's end is one: a read below it can still answer an event, so it halves
-// down to the exact end either way.
-func (c *Consumers) unreadableThrough(ctx context.Context, after int64) (through int64, pastEnd, found bool) {
+// Otherwise it searches up from `after`, doubling and then halving, up to searchMargin past newest,
+// the newest Dispatch event the stream holds past the gap, or past `after` when that is further: a
+// log no read of which answers that far is down too. It answers too whether the read that marks the
+// run's end answered an empty page (pastEnd): a read past the log's end, where the run may end at
+// ids the log never held, which readLogPage believes only up to newest. An empty answer while
+// doubling does not show that the run's end is one: a read below it can still answer an event, so it
+// halves down to the exact end either way.
+func (c *Consumers) unreadableThrough(ctx context.Context, after, newest int64) (through int64, pastEnd, found bool) {
 	reads := func(id int64) (answered, empty bool) {
 		page, err := c.spec.ReadDispatchLog(ctx, id, 1)
 		return err == nil, len(page) == 0
@@ -125,16 +138,17 @@ func (c *Consumers) unreadableThrough(ctx context.Context, after int64) (through
 	if answered, _ := reads(pastEveryEvent + rand.Int64N(pastEveryEvent)); !answered {
 		return 0, false, false
 	}
+	bound := min(max(newest, after)+searchMargin, pastEveryEvent)
 	below, above := after, after+1
 	answered, empty := reads(above)
 	for !answered {
-		if ctx.Err() != nil || above >= pastEveryEvent {
+		if ctx.Err() != nil || above >= bound {
 			return 0, false, false
 		}
 		step := above - after
 		below = above
-		if step >= pastEveryEvent-above {
-			above = pastEveryEvent
+		if step >= bound-above {
+			above = bound
 		} else {
 			above += step
 		}
@@ -149,6 +163,32 @@ func (c *Consumers) unreadableThrough(ctx context.Context, after int64) (through
 		}
 	}
 	return above, empty, true
+}
+
+// newestPastGap is the largest Dispatch event id among the messages the stream holds past epoch's
+// gap, of every project (0 for none). Dispatch publishes out of id order, so the last message's
+// id can be below an earlier one's; the largest is the log's newest event the stream is known to
+// hold, which the log therefore holds. It reads those messages once, one at a time from the gap's
+// start, and then on later calls only the ones stored since (progress.newestSeq), so it costs a
+// read per message past the gap in all; it is read only when a run is measured (readLogPage). A
+// read that fails is an error, never none: none would turn off the check of a run's end against
+// it.
+func (c *Consumers) newestPastGap(ctx context.Context, epoch record.IntakeEpoch, progress *repairProgress) (int64, error) {
+	seq := max(progress.newestSeq, epoch.StartSeq-1)
+	for {
+		message, err := c.stream.GetMsg(ctx, seq+1, jetstream.WithGetMsgSubject("notifications.dispatch.>"))
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			return progress.newest, nil
+		}
+		if err != nil {
+			return 0, fmt.Errorf("read the Dispatch messages the stream holds past the gap after stream sequence %d: %w", seq, err)
+		}
+		if id, ok := dispatchEnvelopeEventID(message.Data); ok {
+			progress.newest = max(progress.newest, id)
+		}
+		seq = message.Sequence
+		progress.newestSeq = seq
+	}
 }
 
 // gapEndID is the Dispatch event id of the first message the stream holds past the gap that names

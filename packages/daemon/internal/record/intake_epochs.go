@@ -37,13 +37,16 @@ const (
 // IntakeGapHeld is why a Dispatch gap's repair keeps the gap, with no bound, until Dispatch's log
 // answers otherwise: the log down, no read of it answering past the events it cannot read; a run of
 // events longer than a page that only an empty page ends, past the first Dispatch event the stream
-// holds after the gap; or such a run when the stream holds no Dispatch event past the gap.
+// holds after the gap; such a run when the stream holds no Dispatch event past the gap; or a run
+// only an empty page ends past the newest Dispatch event the stream holds past the gap, which waits
+// for Dispatch's outbox to publish an event past it.
 type IntakeGapHeld string
 
 const (
 	IntakeGapHeldLogDown    IntakeGapHeld = "log down"
 	IntakeGapHeldPastGapEnd IntakeGapHeld = "run past the gap's end"
 	IntakeGapHeldNoGapEnd   IntakeGapHeld = "no Dispatch event past the gap"
+	IntakeGapHeldPastNewest IntakeGapHeld = "run past the stream's newest event"
 )
 
 // IntakeEpoch is one incarnation of a durable and its completed checkpoint. CheckpointDispatchID is

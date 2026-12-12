@@ -3179,8 +3179,14 @@ tells nothing: that completion decides the issue.
     past every event it could hold (after an id above 2^62 it draws anew each time), which a log
     that is up answers with an empty page; then it reads further up from the failing event, one
     event each time and twice as far each time, until a read answers: that read marks where the run
-    ends. A pass applies nothing past the first run it has not given up, since an event after the
-    run can follow one of its events (an ask's answer its ask); past that run it only reads on to
+    ends. It reads no further than 2^20 ids past the newest Dispatch event the stream holds past the
+    gap, or past the failing event when that is further: the newest is the largest Dispatch event
+    id among the messages the stream holds past the gap, of every project, not its last message's,
+    since Dispatch publishes out of id order. The repair reads those messages once, when it first
+    measures a run, and then only the ones stored since; a read of them that fails fails the pass,
+    its error naming the read. A pass applies nothing past the first run it has not given up, since
+    an event after the run can follow one of its events (an ask's answer its ask); past that run it
+    only reads on to
     note the later runs, so the runs of a gap count their tries together. Each later pass applies
     again from the first such run's start, in id order, and notes the later runs again, each try
     counted on its record, until each reads or is given up, with `intake: coverage repair gave up a
@@ -3192,24 +3198,25 @@ tells nothing: that completion decides the issue.
     reads the run again and applies each of its events, skipping an issue event the daemon has
     passed and giving up at once one of this project that does not decode. A run longer than a
     thousand ids, the most one read of the log serves, is given up in parts of that size, one
-    record each, so the repair goes on instead of waiting. Three cases keep the gap instead, with no
+    record each, so the repair goes on instead of waiting. Four cases keep the gap instead, with no
     record, the case named in `legion state`, and repeat the warning below until they end: `log
-    down`, no read past the failing event answers, the read past every event among them, however
-    the log's first events read, or the only answer is an empty page after an id past the newest
-    Dispatch event the stream holds, which an honest log, holding that event, does not give;
-    `run past the gap's end`, a run longer than a thousand ids that only an empty page marks (a
-    read past the log's end, so its last ids may be ones the log never held) starts past the first
-    Dispatch event the stream holds after the gap, where the repair reads only for an event
-    Dispatch published late; and `no Dispatch event past the gap`, such a run when the stream holds
-    no Dispatch event after the gap. A run a read past it answers with an event is given up in parts
-    wherever it starts. A run read again before its bound leaves its record with the tries of a run
-    that is no longer there, so the page that reads its last event closes it, with `intake: the
-    records of coverage-repair runs read again are closed` (an info line with `consumer`, `through`
-    and `records`). An outage in which Dispatch answers every read past its log's end with an empty
-    page and fails every read that would return an event reads as a run that ends at the log's end:
-    when the stream's newest Dispatch event is the log's last, a run of up to a thousand ids is given
-    up at the bound (an hour), and the gap closes as given up with its record, which `legion intake
-    replay` takes once Dispatch answers. The
+    down`, no read past the failing event answers, as far as the search reads, however the log's
+    first events read; `run past the stream's newest event`, a run only an empty page marks (a read
+    past the log's end) whose end lies past the newest Dispatch event the stream holds past the gap,
+    which an honest log gives only for events its outbox has not published yet, so the gap waits for
+    the outbox (a short such run, too, is held, not counted toward its bound); `run past the gap's
+    end`, a run longer than a thousand ids that only an empty page marks, so its last ids may be ones
+    the log never held, starting past the first Dispatch event the stream holds after the gap, where
+    the repair reads only for an event Dispatch published late; and `no Dispatch event past the gap`,
+    such a run when the stream holds no Dispatch event after the gap. A run a read past it answers
+    with an event is given up in parts wherever it starts. A run read again before its bound leaves
+    its record with the tries of a run that is no longer there, so the page that reads its last event
+    closes it, with `intake: the records of coverage-repair runs read again are closed` (an info line
+    with `consumer`, `through` and `records`). An outage in which Dispatch answers every read past
+    its log's end with an empty page and fails every read that would return an event reads as a run
+    that ends at the log's end: when that end is the newest Dispatch event the stream holds, a run of
+    up to a thousand ids is given up at the bound (an hour), and the gap closes as given up with its
+    record, which `legion intake replay` takes once Dispatch answers. The
     fetch starts again when the gap resolves. A consumer whose epoch knows no
     Dispatch event (one carried from the release before epochs were kept, or the first epoch of
     one created on a stream with no Dispatch message) cannot be repaired from the log: intake
@@ -3235,26 +3242,31 @@ tells nothing: that completion decides the issue.
   `retry_in`, which doubles from the nak delay to 5 minutes. A Dispatch gap is never given up for
   this: while no read of Dispatch's log answers, its fetch waits, and the lines repeat until
   Dispatch answers. When the reads answer but runs of events' do not, the `error` names the run,
-  or the count of runs and the first, and after the bound each is given up alone (above). Four
-  `error` endings keep a Dispatch gap with no record, and `legion state` names their case:
+  or the count of runs and the first, and after the bound each is given up alone (above). An
+  `error` ending `…; and the run's end cannot be judged: read the Dispatch messages the stream holds
+  past the gap after stream sequence <n>: …` is a NATS read that failed while a run was measured;
+  the pass is tried again, and gives up nothing. Four `error` endings keep a Dispatch gap with no
+  record, and `legion state` names their case:
   - `…; no read of the log past that event answers, so the log is taken as down` (`log down`):
-    every read of Dispatch's log after the event the `error` names fails, the read past every event
-    (after an id above 2^62) among them, however its first events read. A pass then makes about a
-    dozen reads. Check Dispatch's `GET /api/v1/events/log?after=<id>&limit=1` for an id above the
-    one named; the gap repairs once such a read answers.
-  - `…; no read of the log past that event returns an event, and its one answer, that no event
-    follows event <n>, comes past event <m>, the newest Dispatch event the stream holds, so the log
-    is taken as down` (`log down`): Dispatch fails every read that would return an event past the
-    one named, the read of event `<m>`, which the stream holds, among them, and answers only that
-    its log ends past it, as a proxy that caches an empty answer can. A pass makes about 135 reads
-    to find `<n>`. Check the same read as above; the gap repairs once a read past the named
-    event returns an event.
+    every read of Dispatch's log after the event the `error` names fails, up to 2^20 ids past the
+    newest Dispatch event the stream holds past the gap, however its first events read. A pass then
+    makes about a dozen reads when the read past every event (after an id above 2^62) fails too, and
+    about 33 when a proxy answers it. Check Dispatch's `GET /api/v1/events/log?after=<id>&limit=1`
+    for an id above the one named; the gap repairs once such a read answers.
+  - `…; the events whose reads fail run through event <n>, past event <m>, the newest Dispatch
+    event the stream holds past the gap, and only an empty page marks their end: waiting for the
+    outbox to publish an event past them` (`run past the stream's newest event`): Dispatch fails
+    every read of the events after the one named through `<n>`, and answers that its log ends
+    there, past every event the stream holds. An honest log does that for its last events while
+    its outbox has not published them; a proxy that answers an empty page can too. The gap repairs
+    once a read past the named event returns an event, or once the stream holds a Dispatch event
+    at or past `<n>`. Check Dispatch's outbox, and the same read as above.
   - `…; the events whose reads fail run through event <n>, more than a page, which only an empty
     page past the log's end marks, and no part of them that starts past the gap's end is given up:
     event <m> is the first event the stream holds past the gap` (`run past the gap's end`): the
     run of unreadable events left starts past event `<m>`, is longer than a thousand ids, and runs
     to the log's end, which is the newest Dispatch event the stream holds (an end past that one is
-    `log down`, above). Read Dispatch's log around those ids; the gap repairs once they read, or once
+    the case above). Read Dispatch's log around those ids; the gap repairs once they read, or once
     a read past them returns an event (Dispatch writes a readable event after them). A Dispatch event
     that reaches the stream later does not move `<m>`.
   - The same ending with `the stream holds no Dispatch event past the gap` (`no Dispatch event
