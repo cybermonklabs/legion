@@ -612,21 +612,22 @@ SQL
 
 # wait_block_index_backfill DB SEED_SHA256 LOG BOUND_SECONDS: wait until Dispatch's block-index
 # backfill in DB owes nothing (document_block_versions with a null version and block_grammar_owed
-# both empty, the wait skipped where either table does not exist), at most BOUND_SECONDS, noting
-# what it owes every 30 s. The count leaves out the unindexable documents of the seed whose dump is
-# SEED_SHA256 (replay_block_index_skip), and only those. It sets BLOCK_INDEX_SKIP to that condition,
-# which owed_work adds too, and BLOCK_INDEX_EXCLUDED to the record of what it left out,
-# {seed_dump_sha256, artifact_ids}, or null.
+# both empty), at most BOUND_SECONDS, noting what it owes every 30 s; where either table does not
+# exist there is no wait. The count leaves out the unindexable documents of the seed whose dump is
+# SEED_SHA256 (replay_block_index_skip), and only those. Where the wait runs, it sets
+# BLOCK_INDEX_SKIP to that condition, which owed_work adds too, and BLOCK_INDEX_EXCLUDED to the
+# record of what it left out, {seed_dump_sha256, artifact_ids}; otherwise they are empty and null.
 wait_block_index_backfill() {
   local db=$1 seed=$2 log=$3 bound=$4 started=$SECONDS logged=$SECONDS pending deadline
-  BLOCK_INDEX_SKIP=$(replay_block_index_skip "$seed")
+  BLOCK_INDEX_SKIP=""
   BLOCK_INDEX_EXCLUDED=null
+  { has_table "$db" document_block_versions && has_table "$db" block_grammar_owed; } || return 0
+  BLOCK_INDEX_SKIP=$(replay_block_index_skip "$seed")
   if [ -n "$BLOCK_INDEX_SKIP" ]; then
     BLOCK_INDEX_EXCLUDED=$(jq -cn --arg seed "$seed" '{seed_dump_sha256: $seed, artifact_ids: $ARGS.positional}' \
       --args "${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
     note "seed dump $seed: the block-index waits leave out its unindexable documents ${REPLAY_UNINDEXABLE_ARTIFACTS[*]}"
   fi
-  { has_table "$db" document_block_versions && has_table "$db" block_grammar_owed; } || return 0
   note "waiting for Dispatch's block-index backfill in $db (at most $bound s)"
   deadline=$((SECONDS + bound))
   while :; do

@@ -322,35 +322,48 @@ DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=$quota
 SSL_CERT_FILE=$cert
 EOF
 }
+# prepare_command [--gate] COMMAND...: run one preparation command. Under --prepare-only its output
+# goes to a private file and only prepare-log.jq's sanitized records of it are printed. In every
+# other mode it prints as it runs, as it always has; with --gate (stack.sh replay-prepare) a copy
+# also goes to the private file. Where a --gate command fails, its block-index gate record is
+# derived from that file into prepare-gate.json for the failure capture (prepare-diagnostics.sh).
 prepare_command() {
-  local preparing=false
-  [[ ${3:-} != replay-prepare ]] || preparing=true
-  if ! $prepare_only && ! $preparing; then "$@"; return; fi
+  local gate=false
+  if [[ ${1:-} == --gate ]]; then gate=true; shift; fi
+  if ! $prepare_only && ! $gate; then "$@"; return; fi
   local rc=0 sanitizer_status=0 private_log=$COMPARE_SCRATCH/prepare-command-private.log
   local safe_log=$COMPARE_SCRATCH/prepare-command-safe.jsonl
-  "$@" >"$private_log" 2>&1 || rc=$?
+  if $prepare_only; then
+    "$@" >"$private_log" 2>&1 || rc=$?
+  else
+    # The status file holds the command's status, which a pipeline through tee would not give.
+    { s=0; "$@" 2>&1 || s=$?; printf '%d\n' "$s" >"$private_log.status"; } | tee -- "$private_log"
+    read -r rc <"$private_log.status"
+    rm -f -- "$private_log.status"
+  fi
   if $prepare_only || ((rc != 0)); then
     timeout -k 2 20 jq -Rc -f "$loadtest/jobs/prepare-log.jq" "$private_log" \
       >"$safe_log" 2>/dev/null || sanitizer_status=$?
-    cat -- "$safe_log"
-    if $preparing && ((rc != 0)); then
+    if $prepare_only; then cat -- "$safe_log"; fi
+    if $gate && ((rc != 0)); then
       jq -s 'map(select(.message_class=="stack.sh: block-index backfill timeout" or
                        .message_class=="stack.sh: dispatch exited during block-index backfill")) | last // null' \
         "$safe_log" >"$COMPARE_SCRATCH/prepare-gate.json"
     fi
     rm -f -- "$safe_log"
-  else
-    cat -- "$private_log"
   fi
   rm -f -- "$private_log"
-  if ((sanitizer_status != 0)); then echo 'Preparation command output sanitization failed' >&2; fi
-  ((rc == 0)) || return "$rc"
-  return "$sanitizer_status"
+  # A sanitizer that fails withholds the rest of the command's output and says so; the command's
+  # own status alone decides whether the preparation failed and its failure capture runs.
+  if ((sanitizer_status != 0)); then
+    printf 'Preparation command output sanitization failed (status %d); the rest of its output is withheld\n' "$sanitizer_status" >&2
+  fi
+  return "$rc"
 }
 prepare_template() {
   prepare_command bash "$stack" start
   prepare_command bash "$stack" replay-get --from-dir "$parts"
-  prepare_command bash "$stack" replay-prepare
+  prepare_command --gate bash "$stack" replay-prepare
 }
 trap cleanup EXIT
 export metadata storage out_prefix BUILD_BUCKET

@@ -59,23 +59,41 @@ run_bounded() {
   return "$rc"
 }
 counts_at=
+# restored_seed_sha: the validated restored seed's dump sha256 (seed.json), or nothing.
+restored_seed_sha() {
+  [[ -s $out/seed.json ]] || return 0
+  jq -r '.seed_dump_sha256 // empty' "$out/seed.json" 2>/dev/null || true
+}
+# The capture counts every owed row. Where the restored seed is the one whose four documents the
+# readiness waits leave out (common.sh replay_block_index_skip), it also counts those four still
+# owed (excluded_documents_owed) and records them (block_index_excluded), and the gate's total is
+# compared with what the gate counts: every owed row less those four.
 write_capture_summary() {
-  local gate=null counts=null
+  local gate=null counts=null excluded=null seed
   if [[ -f $COMPARE_SCRATCH/prepare-gate.json ]]; then
     gate=$(jq -c --arg kind gate -f "$here/prepare-metadata.jq" "$COMPARE_SCRATCH/prepare-gate.json" 2>/dev/null) || gate=null
   fi
   if [[ -s $out/counts.json ]]; then
-    counts=$(jq -c '{document_versions_owed,grammar_items_owed}' "$out/counts.json" 2>/dev/null) || counts=null
+    counts=$(jq -c '{document_versions_owed,grammar_items_owed,excluded_documents_owed}' "$out/counts.json" 2>/dev/null) || counts=null
+  fi
+  seed=$(restored_seed_sha)
+  if [[ -n $(replay_unindexable_ids_sql "$seed") ]]; then
+    excluded=$(jq -cn --arg seed "$seed" '{seed_dump_sha256:$seed,artifact_ids:$ARGS.positional}' \
+      --args "${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
   fi
   jq -n --arg captured_at "$(date -u +%FT%TZ)" --arg counts_at "$counts_at" \
-    --argjson rc "$original_status" --argjson gate "$gate" --argjson counts "$counts" '
+    --argjson rc "$original_status" --argjson gate "$gate" --argjson counts "$counts" \
+    --argjson excluded "$excluded" '
     {captured_at:$captured_at,counts_captured_at:(if $counts_at=="" then null else $counts_at end),
      preparation_exit_status:$rc,gate:$gate,gate_status:(if $gate==null then "missing" else "retained-with-redacted-log-location" end),
-     components:$counts,component_sum:(if $counts==null then null else
+     block_index_excluded:$excluded,components:$counts,component_sum:(if $counts==null then null else
        $counts.document_versions_owed+$counts.grammar_items_owed end)}
-    | . + {still_matches_gate_total:(if .component_sum==null or $gate==null then null
-                                    else .component_sum==$gate.reported_total end),
-           still_sums_to_four:(if .component_sum==null then null else .component_sum==4 end)}
+    | . + {gate_counted_sum:(if .component_sum==null then null
+                             elif $excluded==null then .component_sum
+                             elif ($counts.excluded_documents_owed|type)!="number" then null
+                             else .component_sum-$counts.excluded_documents_owed end)}
+    | . + {still_matches_gate_total:(if .gate_counted_sum==null or $gate==null then null
+                                    else .gate_counted_sum==$gate.reported_total end)}
     ' >"$out/capture.json"
 }
 if ! $metadata_only; then
@@ -234,12 +252,19 @@ if [[ -n $sha ]]; then
       record prepared_record invalid
     }
   fi
+  excluded_ids=$(replay_unindexable_ids_sql "$(restored_seed_sha)")
+  excluded_sql=""
+  if [[ -n $excluded_ids ]]; then
+    excluded_sql=",
+  'excluded_documents_owed', (select count(*) from public.document_block_versions
+    where version is null and artifact_id in ($excluded_ids))"
+  fi
   counts_sql="begin transaction read only;
 set local statement_timeout = '15s';
 set local lock_timeout = '1s';
 select json_build_object(
   'document_versions_owed', (select count(*) from public.document_block_versions where version is null),
-  'grammar_items_owed', (select count(*) from public.block_grammar_owed));
+  'grammar_items_owed', (select count(*) from public.block_grammar_owed)$excluded_sql);
 commit;"
   for kind in counts rows; do
     rc=0
@@ -248,6 +273,7 @@ commit;"
       run_bounded 20 1024 bash "$0" --query "$db" -f - \
         <<<"$counts_sql" >"$out/counts.json" 2>/dev/null || rc=$?
       valid='type == "object" and (.document_versions_owed | type == "number") and (.grammar_items_owed | type == "number")'
+      [[ -z $excluded_ids ]] || valid+=' and (.excluded_documents_owed | type == "number")'
     else
       run_bounded 20 1024 bash "$0" --query "$db" -f "$here/prepare-debt.sql" \
         >"$out/rows.json" 2>/dev/null || rc=$?

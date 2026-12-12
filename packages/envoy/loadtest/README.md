@@ -2915,7 +2915,9 @@ A successful preparation uploads only `prepare-result.json` with `diagnostic-not
 
 A preparation failure keeps its original nonzero status while the parent attempts bounded collection before stopping Postgres.
 `prepare-<commit16>.tar.gz` contains allowlisted metadata, both raw debt counts and bounded row identities, plus sanitized prepare-server records and their raw-file byte counts and hashes.
-Retired, versionless and missing-source rows remain in the diagnostic population; the readiness predicate is unchanged.
+Retired, versionless and missing-source rows remain in the diagnostic population, and so do the pinned seed's four documents that the readiness waits leave out (`stack.sh replay-prepare`, above): the capture counts every owed row.
+For that seed it also counts those four apart (`excluded_documents_owed`), records the exclusion (`block_index_excluded`) and compares the gate's total with the rows the gate counts (`gate_counted_sum`).
+Outside `--prepare-only`, each preparation command prints its output as it runs; a failed `replay-prepare` also keeps a private copy, from which only the gate's record is derived.
 Unsafe log text, tool output and metadata fields are withheld, and missing, truncated or redacted evidence is explicit.
 The archive and `prepare-<commit16>-stage-status.json` use the existing per-pod output prefix.
 Stage records distinguish collection, sanitization, archive and upload failures without replacing the preparation failure.
@@ -4440,7 +4442,8 @@ naming the project keys and the login, and failing with the migration's message 
 row) and deletes the crash-looping Dispatch pod so it starts again at once; the block-index
 backfill tables, those that exist, empty
 (`document_block_versions` with a null version, `block_grammar_owed`; at most 3,600 s; the same
-four documents left out for the same pinned seed, as `stack.sh replay-prepare` above says); the quiet
+four documents left out for the same pinned seed, as `stack.sh replay-prepare` above says, and
+`replay-prepared.json` records them as `block_index_excluded`); the quiet
 check from the sampler's reads of Dispatch's container (below 0.05 cores over 30 s, at most
 900 s); Dispatch and the listener to 0; `vacuum analyze`; `loadgen replay-checksum` from the
 runner; the rename to the template `dispatch_replay`. A template of the same seed dump is reused.

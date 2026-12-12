@@ -37,6 +37,11 @@ def parse_stack_line:
     (capture("after (?<elapsed>[0-9]{1,6}) s$")) as $m
     | {message_class:"stack.sh: block-index backfill done",
        fields:{elapsed_seconds:($m.elapsed|tonumber)}}
+  elif test("^stack\\.sh: seed dump [0-9a-f]{64}: the block-index waits leave out its unindexable documents( [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,8}$") then
+    (capture("seed dump (?<seed>[0-9a-f]{64}): ")) as $m
+    | {message_class:"stack.sh: block-index waits leave out unindexable documents",
+       fields:{seed_dump_sha256:$m.seed,
+               artifact_ids:[match("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"; "g").string]}}
   else null end;
 def known_message:
   . == "dispatch: block index" or

@@ -103,6 +103,13 @@ exec "$LOADTEST_TEST_REAL_TAR" "$@"
 EOF
 cat >"$temporary_dir/bin/jq" <<'EOF'
 #!/usr/bin/env bash
+# command-sanitizer-failed: the sanitizer of a preparation command's own output fails once, after
+# setup succeeded, which must not start the failure path.
+if [[ ${LOADTEST_TEST_CASE:-} == command-sanitizer-failed && ${1:-} == -Rc && $* == *prepare-command-private.log* &&
+      $(tail -n 1 "$COMPARE_SCRATCH/stack/events") == "setup "* ]]; then
+  echo 'SECRET_SANITIZER_STDERR' >&2
+  exit 52
+fi
 if [[ ${LOADTEST_TEST_CASE:-} == collector-failed ||
       (${LOADTEST_TEST_CASE:-} == sanitizer-failed && ${1:-} == -Rc) ]]; then
   for arg in "$@"; do
@@ -143,9 +150,10 @@ for arg in "$@"; do
   if [[ $prev == -f ]]; then sql_file=$arg; prev=; continue; fi
   [[ $arg != -f ]] || prev=$arg
 done
+counts_sql=
 if [[ $sql_file == - ]]; then
   kind=counts
-  cat >/dev/null
+  counts_sql=$(cat)
 else
   kind=rows
   [[ -f $sql_file ]] || exit 89
@@ -156,6 +164,11 @@ echo 'psql diagnostic stderr containing SECRET_PSQL_STDERR' >&2
 if [[ $kind == counts ]]; then
   if [[ -e $root/many-rows ]]; then
     printf '{"document_versions_owed":201,"grammar_items_owed":2}\n'
+    exit
+  fi
+  # The pinned seed's query also counts its four documents apart: five owed, four of them excluded.
+  if [[ $counts_sql == *excluded_documents_owed* ]]; then
+    printf '{"document_versions_owed":5,"grammar_items_owed":2,"excluded_documents_owed":4}\n'
     exit
   fi
   printf '{"document_versions_owed":2,"grammar_items_owed":2}\n'
@@ -215,6 +228,9 @@ case $1 in
     if [[ $LOADTEST_TEST_CASE == success-metadata-failed ]]; then
       printf '{"seed_dump_sha256":"SECRET_INVALID_SEED","migration":114}\n' >"$root/replay/seed-restored.json"
     fi
+    if [[ $LOADTEST_TEST_CASE == pinned-seed ]]; then
+      printf '{"seed_dump_sha256":"9b0349e48790a80eafe98e3698f999024579020d3cc54289f5d83af037fd6ca0","migration":114,"check_passed":true,"dispatch_commit":"35efd32635efd32635efd32635efd32635efd326","restored_at":"2026-12-11T03:00:00Z"}\n' >"$root/replay/seed-restored.json"
+    fi
     ;;
   replay-prepare)
     touch "$root/dispatch-running"
@@ -232,6 +248,11 @@ case $1 in
     if [[ $LOADTEST_TEST_CASE == dispatch-exited ]]; then
       echo 'stack.sh: Dispatch exited while the block index still owed 4 entries; see /private/SECRET_STACK_STDERR' >&2
       exit 39
+    fi
+    if [[ $LOADTEST_TEST_CASE == pinned-seed ]]; then
+      echo 'stack.sh: seed dump 9b0349e48790a80eafe98e3698f999024579020d3cc54289f5d83af037fd6ca0: the block-index waits leave out its unindexable documents 6d24d231-20c9-41b1-9d43-8ac68d79b843 8d394b39-3288-41c8-b7c9-b3ddd3374ae6 ab484197-58f4-4279-bcbb-ec453dbb47ac ec571e3c-d70e-4ea1-abdb-997dc40d3321' >&2
+      echo 'stack.sh: Dispatch still owes 3 block-index entries after 3600 s; see /private/SECRET_STACK_STDERR' >&2
+      exit 37
     fi
     echo 'stack.sh: Dispatch still owes 4 block-index entries after 3600 s; see /private/SECRET_STACK_STDERR' >&2
     exit 37
@@ -268,7 +289,7 @@ EOF
 
 for mode in gate-timeout dispatch-exited compare-failed calibrate-failed capture-failed sanitizer-failed \
   collector-failed upload-failed capture-timeout archive-failed cleanup-failed missing-log oversize-log log-byte-cap \
-  truncated export-safety success success-metadata-failed success-upload-failed; do
+  truncated export-safety pinned-seed command-sanitizer-failed success success-metadata-failed success-upload-failed; do
   export LOADTEST_TEST_CASE=$mode COMPARE_SCRATCH=$temporary_dir/$mode
   stage_workspace "$COMPARE_SCRATCH"
   src=$COMPARE_SCRATCH/src/packages/envoy/loadtest
@@ -303,6 +324,10 @@ for mode in gate-timeout dispatch-exited compare-failed calibrate-failed capture
   # In --prepare-only mode, raw stack/psql/sanitizer stderr must not reach durable pod stdout/stderr.
   if [[ $mode != compare-failed && $mode != calibrate-failed ]]; then
     ! grep -q SECRET_ "$COMPARE_SCRATCH/output" || { cat "$COMPARE_SCRATCH/output" >&2; fail "$mode leaked a secret to pod output"; }
+  else
+    # Outside --prepare-only, replay-prepare prints its own lines as it always has.
+    grep -qF 'stack.sh: Dispatch still owes 4 block-index entries after 3600 s; see /private/SECRET_STACK_STDERR' \
+      "$COMPARE_SCRATCH/output" || { cat "$COMPARE_SCRATCH/output" >&2; fail "$mode withheld replay-prepare's own output"; }
   fi
 
   if [[ $mode == success* ]]; then
@@ -375,9 +400,12 @@ for mode in gate-timeout dispatch-exited compare-failed calibrate-failed capture
     and .archive.status=="complete" and .archive.bound_seconds==45 and .upload.status=="complete"
     and .upload.bound_seconds==90 and .preparation_exit_status>0' \
     "$COMPARE_SCRATCH/uploaded-stage-status.json" >/dev/null || fail "$mode durable stage outcomes missing"
-  "$real_jq" -e --arg branch "$([[ $mode == dispatch-exited ]] && echo dispatch-exited || echo timeout)" '
-    .gate.reported_total==4 and .gate.branch==$branch and .gate.message_redacted
-    and (.gate.message|contains("4")) and (.captured_at|type=="string")' \
+  gate_total=4
+  [[ $mode != pinned-seed ]] || gate_total=3
+  "$real_jq" -e --arg branch "$([[ $mode == dispatch-exited ]] && echo dispatch-exited || echo timeout)" \
+    --argjson total "$gate_total" '
+    .gate.reported_total==$total and .gate.branch==$branch and .gate.message_redacted
+    and (.gate.message|contains("owes \($total) ") or contains("owed \($total) ")) and (.captured_at|type=="string")' \
     "$extracted/capture.json" >/dev/null || fail "$mode gate total/message/capture time missing"
   [[ ! -e $extracted/stack.json && ! -e $extracted/private.env && ! -e $extracted/signing.key && ! -e $extracted/logs/dispatch-replay-prepare-0000000000000000.log ]] ||
     fail "$mode archived raw logs or secret files"
@@ -446,11 +474,26 @@ for mode in gate-timeout dispatch-exited compare-failed calibrate-failed capture
   else
     expected_documents=2
     [[ $mode != export-safety ]] || expected_documents=201
+    [[ $mode != pinned-seed ]] || expected_documents=5
     "$real_jq" -e --argjson documents "$expected_documents" \
       '.document_versions_owed==$documents and .grammar_items_owed==2' "$extracted/counts.json" >/dev/null || fail 'exact count components missing'
     "$real_jq" -e --argjson matches "$([[ $mode == export-safety ]] && echo false || echo true)" '
-      .still_matches_gate_total==$matches and .still_sums_to_four==$matches
-      and .counts_captured_at!=null' "$extracted/capture.json" >/dev/null || fail 'later counts were not compared with the gate total'
+      .still_matches_gate_total==$matches and .counts_captured_at!=null' "$extracted/capture.json" >/dev/null ||
+      fail 'later counts were not compared with the gate total'
+    if [[ $mode == pinned-seed ]]; then
+      # Every owed row is counted; the gate's total is compared with the rows it counts, which leave
+      # the pinned seed's four out, and the capture records that the exclusion applied.
+      "$real_jq" -e '.components.excluded_documents_owed==4 and .component_sum==7 and .gate_counted_sum==3
+        and .block_index_excluded.seed_dump_sha256=="9b0349e48790a80eafe98e3698f999024579020d3cc54289f5d83af037fd6ca0"
+        and (.block_index_excluded.artifact_ids|length)==4' "$extracted/capture.json" >/dev/null ||
+        fail 'pinned seed capture did not count the four apart or record the exclusion'
+      grep -q '"message_class":"stack.sh: block-index waits leave out unindexable documents".*"artifact_ids":\["6d24d231-20c9-41b1-9d43-8ac68d79b843","8d394b39-3288-41c8-b7c9-b3ddd3374ae6","ab484197-58f4-4279-bcbb-ec453dbb47ac","ec571e3c-d70e-4ea1-abdb-997dc40d3321"\]' \
+        "$COMPARE_SCRATCH/output" || fail 'pinned seed exclusion note missing from the sanitized pod output'
+    else
+      "$real_jq" -e '.block_index_excluded==null and .components.excluded_documents_owed==null
+        and .gate_counted_sum==.component_sum' "$extracted/capture.json" >/dev/null ||
+        fail "$mode recorded an exclusion for a seed that has none"
+    fi
     "$real_jq" -e '.documents.rows[0].retired and .documents.rows[1].latest_version==0 and .grammar.rows[0].source_deleted and (.grammar.rows[1].source_found|not)' "$extracted/rows.json" >/dev/null || fail 'raw debt identifiers or flags missing'
     cmp -s "$COMPARE_SCRATCH/stack/rows.json" "$extracted/rows.json" || fail 'raw debt output changed'
   fi
@@ -459,6 +502,13 @@ for mode in gate-timeout dispatch-exited compare-failed calibrate-failed capture
   fi
   if [[ $mode == dispatch-exited ]]; then
     grep -q '"message_class":"stack.sh: dispatch exited during block-index backfill"' "$COMPARE_SCRATCH/output" || fail 'dispatch-exited sanitized marker missing from pod output'
+  fi
+  if [[ $mode == command-sanitizer-failed ]]; then
+    # Setup succeeded with its sanitizer failing: the Job said so and went on to replay-prepare,
+    # whose own failure is the one the capture and the exit status report.
+    grep -q 'Preparation command output sanitization failed (status 52)' "$COMPARE_SCRATCH/output" ||
+      fail 'a failed sanitizer of a successful command was not reported'
+    [[ $events == *"replay-prepare $BASE_COMMIT"* ]] || fail 'a failed sanitizer of a successful command stopped the preparation'
   fi
   case_name=$mode
   case $mode in

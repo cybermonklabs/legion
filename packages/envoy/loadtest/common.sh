@@ -1334,11 +1334,13 @@ replay_fetch_part() {
 # (REPLAY_UNINDEXABLE_ARTIFACTS) that the block index owes for good: each has a stored state, no
 # stored content and no renderer stamp, and its rendering fails readback with a schema error under
 # block schema 15, so Dispatch's integrity guard keeps its document_block_versions row at a null
-# version, at every build that carries that guard. replay_block_index_skip SEED_SHA256 prints the
-# condition that leaves those four out of a count of document_block_versions rows with a null
-# version, for that seed alone, and nothing for any other seed. Every wait for a replay seed's
-# block index adds it (stack.sh replay-prepare, cluster.sh replay-prepare); every other owed
-# document row, and every block_grammar_owed row, still counts.
+# version, at every build that carries that guard. replay_unindexable_ids_sql SEED_SHA256 prints
+# the four as a SQL list ('…', …) for that seed alone, and nothing for any other seed;
+# replay_block_index_skip SEED_SHA256 prints the condition that leaves them out of a count of
+# document_block_versions rows with a null version, or nothing. Every wait for a replay seed's
+# block index adds that condition (stack.sh replay-prepare, cluster.sh replay-prepare); every other
+# owed document row, and every block_grammar_owed row, still counts. The preparation diagnostic
+# (jobs/prepare-diagnostics.sh) counts every owed row and the four apart.
 REPLAY_UNINDEXABLE_SEED_SHA256=9b0349e48790a80eafe98e3698f999024579020d3cc54289f5d83af037fd6ca0
 REPLAY_UNINDEXABLE_ARTIFACTS=(
   6d24d231-20c9-41b1-9d43-8ac68d79b843
@@ -1346,11 +1348,16 @@ REPLAY_UNINDEXABLE_ARTIFACTS=(
   ab484197-58f4-4279-bcbb-ec453dbb47ac
   ec571e3c-d70e-4ea1-abdb-997dc40d3321
 )
-replay_block_index_skip() {
+replay_unindexable_ids_sql() {
   [ "$1" = "$REPLAY_UNINDEXABLE_SEED_SHA256" ] || return 0
   local ids
   ids=$(printf "'%s'," "${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
-  printf ' and artifact_id not in (%s)\n' "${ids%,}"
+  printf '%s\n' "${ids%,}"
+}
+replay_block_index_skip() {
+  local ids
+  ids=$(replay_unindexable_ids_sql "$1")
+  [ -z "$ids" ] || printf ' and artifact_id not in (%s)\n' "$ids"
 }
 
 # replay_fetch_parts MANIFEST WHICH PARTS_DIR FROM_DIR: every part of the manifest's WHICH (bundle

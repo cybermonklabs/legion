@@ -1075,13 +1075,18 @@ printf 'PASS: stop stops this root'"'"'s own postgres\n'
   pinned=$REPLAY_UNINDEXABLE_SEED_SHA256
   other=0000000000000000000000000000000000000000000000000000000000000000
   owed_docs=()
-  # The fake counts the owed documents the query's own condition does not name.
+  # The fake leaves out only the IDs of an `artifact_id not in (…)` that follows the document
+  # count's own `version is null`; an inverted filter, or one on the block_grammar_owed count,
+  # leaves out nothing.
   sql() {
     case $2 in
       *to_regclass*) printf 't\n' ;;
       *document_block_versions*)
-        local id n=0
-        for id in "${owed_docs[@]}"; do [[ $2 == *"'$id'"* ]] || n=$((n + 1)); done
+        local id n=0 skipped=""
+        if [[ $2 =~ document_block_versions\ where\ version\ is\ null\ and\ artifact_id\ not\ in\ \(([^\)]*)\) ]]; then
+          skipped=${BASH_REMATCH[1]}
+        fi
+        for id in "${owed_docs[@]}"; do [[ $skipped == *"'$id'"* ]] || n=$((n + 1)); done
         printf '%s\n' "$n"
         ;;
       *) printf '0\n' ;;
