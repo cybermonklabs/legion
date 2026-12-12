@@ -1,12 +1,12 @@
 // Package censusstate is the store of the census bucket (bus.CensusBucket): the stream census's
 // committed record (FrontierKey), written whole, and the floor counting's committed checkpoint
 // (FloorKey), laid out through internal/kvchunk. Every write is a compare-and-set at the revision
-// its writer read (KeyValue.Update, revision 0 included), a lost answer is read back from the
-// bucket's leader by the commit's nonce, and a refusal answers the record the leader holds, so the
-// census and the floor counting fence a holder whose turn has passed. Every listener that may run
-// the census watches the bucket with one watcher, whose copy feeds an immutable snapshot of the
-// committed records, bound to the bucket incarnation it was read from (Snapshot), which a scrape
-// reads with no request (RegisterCensusSeries).
+// its writer read, sent under its caller's context (KeyValue.UpdateWithin, revision 0 included),
+// a lost answer is read back from the bucket's leader by the commit's nonce, and a refusal answers
+// the record the leader holds, so the census and the floor counting fence a holder whose turn has
+// passed. Every listener that may run the census watches the bucket with one watcher, whose copy
+// feeds an immutable snapshot of the committed records, bound to the bucket incarnation it was
+// read from (Snapshot), which a scrape reads with no request (RegisterCensusSeries).
 //
 // The store is telemetry: no delivery reads it. A listener whose NATS user may not open the bucket
 // keeps a store that answers ErrNotOpen and serves nothing, and opens the bucket as soon as an

@@ -1588,10 +1588,11 @@ A record of a format version the listener does not support stops its observer, a
 A record that does not parse, or that does not match its key, is no zero record either.
 A new notification stream identity starts a new checkpoint epoch.
 
-Each write is a compare-and-set: `KeyValue.Update` at the exact revision the writer read, revision 0 included, which matches only a key with no entry at all, so a delete marker refuses it.
+Each write is a compare-and-set: `KeyValue.UpdateWithin` at the exact revision the writer read, revision 0 included, which matches only a key with no entry at all, so a delete marker refuses it.
+It is sent under the writer's context and ends with it.
 No write uses `Create`, which can write again over a newer delete marker.
 `bus.IsCASConflict` decides a refusal: wrong last sequence, 10071, or 10164, which the leader of a replicated bucket answers instead to a write that meets another write of the key still being replicated.
-`floor-v1` is written with `kvchunk.Write`, whose head is that `Update`: the chunks land first, and the record becomes visible only through its one manifest head.
+`floor-v1` is written with `kvchunk.Write`, whose head is that `UpdateWithin`: the chunks land first, and the record becomes visible only through its one manifest head.
 It is read with `kvchunk.Read` and its handling of a damaged record, at the revision that `Read` returns, even where that read followed a newer head.
 `kvchunk.Write` answers a refused compare-and-set with `Stored` false and no error, and publishes no checkpoint head, so a writer checks `Stored` and not the error alone.
 A write whose answer was lost is uncertain: the writer reads the key from the stream's leader and compares the nonce before it decides whether its write committed.
