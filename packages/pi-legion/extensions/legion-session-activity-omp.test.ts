@@ -69,9 +69,11 @@ const { skip, setup } = ompNatsGuard();
 
 /** How often the pane reads the host's snapshot of its background work: the period the case sets
  *  through `LEGION_SESSION_ACTIVITY_PERIOD_MS`, which extensions/legion.ts reads at load in place
- *  of the 5 s every deployment reads on (`SESSION_ACTIVITY_PERIOD_MS`). The case watches the pane
- *  over a few of its readings, so a short period is what it waits on, and what it reads of the
- *  host is the same at any period: the period only says how soon a reading comes. */
+ *  of the 5 s every deployment reads on (`SESSION_ACTIVITY_PERIOD_MS`). The service-only phase
+ *  lasts `SERVICE_ONLY_MS` whatever the period, and the short period puts many readings inside
+ *  it; the job's and the subagent's reports after it each wait on a reading too, so a short
+ *  period is what they wait on. What the pane reads of the host is the same at any period: the
+ *  period only says how soon a reading comes. */
 const SESSION_ACTIVITY_PERIOD_MS = 250;
 
 /** The readings of the pane's activity interval the case waits for after the named service's
@@ -80,11 +82,14 @@ const SESSION_ACTIVITY_PERIOD_MS = 250;
  *  service running. */
 const READINGS_AFTER_THE_SERVICE = 5;
 
-/** How long the case lets a report sent at those readings take to reach the stand-in before it
- *  reads every report: the 2 s `main` gave it past its three 5 s periods. A report that arrives
- *  later than its reading by up to this much is still read, so a late one naming the service
- *  fails the row here, rather than reaching the next step, which would take it for the job's. */
-const REPORT_DELIVERY_GRACE_MS = 2_000;
+/** How long the service-only phase lasts from the case's sight of the service's first heartbeat:
+ *  `main`'s three 5 s periods and 2 s. A report sent at the first reading after the service
+ *  started has at least 12 s to reach the stand-in before the case reads every report, as on
+ *  `main`. No event says that a report sent at a reading has arrived: the pane records nothing of
+ *  a report it sent, and the stand-in sees one only once it is there, so only time lets a late
+ *  one arrive. A report naming the service that arrived after this phase would reach the next
+ *  step, which would take it for the job's. */
+const SERVICE_ONLY_MS = 3 * 5_000 + 2_000;
 
 /** The file whose timers the pane's timer record keeps: the entry that arms the activity interval
  *  (`@legion/test-fixtures/timer-record`). */
@@ -438,6 +443,7 @@ test.skipIf(skip)(
     const started = await pane.until("the service's first heartbeat", async () =>
       (await ticks()) > 0 ? await ticks() : undefined
     );
+    const serviceSeenAt = Date.now();
     const beforeTheService = pane.reports.length;
 
     // Nothing else of the session is running — the role's turn is held by the stand-in, which is
@@ -450,9 +456,10 @@ test.skipIf(skip)(
     // timer record, though, each one a firing of the interval the pane armed at that period. So
     // the case reads from the record that the pane armed its readings at the period the case set,
     // since a pane that kept its own 5 s would make the short wait below prove nothing, and waits
-    // for `READINGS_AFTER_THE_SERVICE` of those readings after the service's first heartbeat, and
-    // `REPORT_DELIVERY_GRACE_MS` more for a report they sent to arrive. Then it reads every report
-    // since. One that came before the service started tells nothing of it.
+    // for `READINGS_AFTER_THE_SERVICE` of those readings after the service's first heartbeat. It
+    // then holds the rest of `SERVICE_ONLY_MS` from that heartbeat, for a report sent at any of
+    // the readings to arrive. Then it reads every report since. One that came before the service
+    // started tells nothing of it.
     const heartbeatMark = `the service's first heartbeat (${randomUUID()})`;
     pane.markRecord(heartbeatMark);
     const armed = (await pane.recordThrough(heartbeatMark)).filter(
@@ -476,7 +483,7 @@ test.skipIf(skip)(
       }
     );
     await span(
-      REPORT_DELIVERY_GRACE_MS,
+      Math.max(0, serviceSeenAt + SERVICE_ONLY_MS - Date.now()),
       "a report sent at one of those readings may still be on its way to the stand-in, and one naming the service is an absence of nothing the pane can signal: only time lets it arrive"
     );
     // The service is running all the while: it wrote a heartbeat after its first, and more by the
