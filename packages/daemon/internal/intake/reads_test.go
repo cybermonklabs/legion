@@ -43,8 +43,8 @@ func (h *probeHandler) Apply(ctx context.Context, _ pgx.Tx, _ Fact) (Result, err
 	return Result{}, nil
 }
 
-// tryFactLock tries, on a connection of raw of its own, the lock every fact applies under
-// (SerializeFacts). It lets the lock go again where it got it.
+// tryFactLock tries, on a connection of raw of its own, the lock every exclusive holder of the
+// project barrier takes (legion_take_exclusive). It lets the lock go again where it got it.
 func tryFactLock(ctx context.Context, raw *pgxpool.Pool) (bool, error) {
 	conn, err := raw.Acquire(ctx)
 	if err != nil {

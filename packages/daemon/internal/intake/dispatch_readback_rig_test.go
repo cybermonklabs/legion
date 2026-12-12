@@ -260,6 +260,9 @@ func (p *refusingClearPool) BeginTx(ctx context.Context, options pgx.TxOptions) 
 	return refusingClearTx{Tx: tx, pool: p}, nil
 }
 
+// Project is the project of the pool p wraps (wrappedProject).
+func (p *refusingClearPool) Project() string { return wrappedProject(p.TxPool) }
+
 // refusingClearTx is a transaction of refusingClearPool's.
 type refusingClearTx struct {
 	pgx.Tx

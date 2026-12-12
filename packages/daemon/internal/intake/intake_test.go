@@ -371,6 +371,18 @@ func (p cancelAtCommit) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx
 	return cancelingTx{Tx: tx, cancel: p.cancel}, nil
 }
 
+// Project is the project the wrapped pool's transactions take the barrier of: a wrapper that embeds
+// store.TxPool promotes only that interface's methods, so it says the project itself.
+func (p cancelAtCommit) Project() string { return wrappedProject(p.TxPool) }
+
+// wrappedProject is the project pool names (store.Pool.Project), or "" for a pool that names none.
+func wrappedProject(pool store.TxPool) string {
+	if named, ok := pool.(interface{ Project() string }); ok {
+		return named.Project()
+	}
+	return ""
+}
+
 type cancelingTx struct {
 	pgx.Tx
 	cancel context.CancelFunc
