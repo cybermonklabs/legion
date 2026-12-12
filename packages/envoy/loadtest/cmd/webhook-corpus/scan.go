@@ -11,12 +11,21 @@ import (
 // the scrub did not write is refused, naming the file and the field (scripts/scrub-github-fixture
 // says what the scrub writes).
 var (
-	// The scheme and authority of a URL whose userinfo the scan already read as git@: the scrub
-	// keeps the scheme, rewrites the host. The host is the scrub's own: it starts at a letter or
-	// digit and runs through letters, digits, `.` and `-` to its last letter or digit, or it is an
-	// IPv6 address in brackets; an optional :<port> follows. A character after it, such as the
-	// `.` that ends a sentence, a backtick or a closing `)` or `]`, is no part of the host: the
-	// bare-host and IPv4 checks read it with the rest of the string.
+	// The scheme and authority of a URL whose userinfo the scan already read as git@, the
+	// authority as a URL parser reads it: an IPv6 literal in brackets with an optional :<port>,
+	// or every character up to the path, query or fragment, whitespace, a quote, an angle
+	// bracket or a character no authority holds ([, ], a backtick, {, }, |, \ and ^). A parser
+	// keeps a comma, a parenthesis, ', ;, % and _ in the host, so this match does too: a host
+	// that runs past the scrub's host grammar, such as example.invalid_site.de or
+	// example.invalid,github.com, is compared whole. urlHost drops the sentence punctuation that
+	// can follow a pathless URL.
+	authorityRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://((?:git@)?(?:\[[^\]\s]*\](?::[0-9]+)?|[^/?#\s"<>\[\]` + "`" + `{}|\\^]*))`)
+	// The scheme and host of a URL as the scrub writes them, with the git@ and an optional
+	// :<port>: the host starts at a letter or digit and runs through letters, digits, `.` and `-`
+	// to its last letter or digit, or it is an IPv6 address in brackets. The scan blanks this
+	// match out of the string before the bare-host, IPv4 and mention checks, so the scrub's host
+	// does not reach them and what follows it, such as the `.` that ends a sentence, a backtick,
+	// a closing `)` or `]` or the rest of a longer authority, does.
 	urlRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://((?:git@)?(?:\[[^\]\s]*\]|[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::[0-9]+)?)`)
 	// The userinfo of a URL, through the last @ before its path, query or fragment, as URL
 	// parsers read it: refused except ssh://git@, then read as git@ so no later finding prints a
@@ -26,8 +35,10 @@ var (
 	userinfoRE = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s"<>]*@`)
 	// An email address, and the user@host of a git address.
 	emailRE = regexp.MustCompile(`([A-Za-z0-9._%+-]+(?:\[bot\])?)@([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)`)
-	// A host outside a URL or an email: a name ending in a suffix the scrub refuses.
-	bareHostRE = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9.@-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|net|org|io|dev|app|ai|co|cloud|me|us|info|biz|edu|gov|xyz|tech|internal|local))(?:$|[^A-Za-z0-9-])`)
+	// A host outside a URL or an email: a name ending in a suffix the scrub refuses, a name right
+	// after a bare @, as in <name>@github.com, included. Emails and git addresses are blanked out
+	// of the string before this check, so an @ left in it belongs to none.
+	bareHostRE = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9.-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|net|org|io|dev|app|ai|co|cloud|me|us|info|biz|edu|gov|xyz|tech|internal|local))(?:$|[^A-Za-z0-9-])`)
 	ipv4RE     = regexp.MustCompile(`(?:^|[^0-9.])([0-9]{1,3}(?:\.[0-9]{1,3}){3})(?:$|[^0-9.])`)
 	// A mention, @login; one followed by a dot and a letter or digit is a host's.
 	mentionRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.@/-])@([A-Za-z0-9][A-Za-z0-9-]*)(\.[A-Za-z0-9])?`)
@@ -93,13 +104,12 @@ func scan(name string, doc any) []string {
 			}
 			s = userinfoRE.ReplaceAllString(s, "${1}git@")
 		}
-		rest := s
-		for _, m := range urlRE.FindAllStringSubmatch(s, -1) {
+		for _, m := range authorityRE.FindAllStringSubmatch(s, -1) {
 			if host := urlHost(m[1]); host != "" && !strings.EqualFold(host, testHost) {
 				found(path, fmt.Sprintf("a host other than %s%s", testHost, shown(host)))
 			}
 		}
-		rest = urlRE.ReplaceAllString(rest, " ")
+		rest := urlRE.ReplaceAllString(s, " ")
 		for _, m := range emailRE.FindAllStringSubmatch(s, -1) {
 			if !strings.EqualFold(m[2], testHost) {
 				found(path, fmt.Sprintf("a host other than %s%s", testHost, shown(m[2])))
@@ -124,8 +134,17 @@ func scan(name string, doc any) []string {
 	return findings
 }
 
-// urlHost is the host of a URL's authority: its userinfo, port and IPv6 brackets taken off.
+// sentenceEnd is the punctuation that can follow a pathless URL in prose, which urlHost drops
+// from the end of an authority. It holds no ], so an IPv6 literal keeps its brackets.
+const sentenceEnd = ".,;:!)'*"
+
+// urlHost is the host of an authority that authorityRE matched: its trailing sentence
+// punctuation and its userinfo through the last @ taken off, then the address inside an IPv6
+// literal's brackets, or the rest without a :<port> whose port is all digits, an empty one
+// included. A parser reads no other text after a colon as a port, so example.invalid:evil.com
+// and example.invalid:8443.evil.com stay whole.
 func urlHost(authority string) string {
+	authority = strings.TrimRight(authority, sentenceEnd)
 	if i := strings.LastIndex(authority, "@"); i >= 0 {
 		authority = authority[i+1:]
 	}
@@ -134,7 +153,7 @@ func urlHost(authority string) string {
 			return authority[1:i]
 		}
 	}
-	if i := strings.LastIndex(authority, ":"); i >= 0 {
+	if i := strings.LastIndex(authority, ":"); i >= 0 && strings.Trim(authority[i+1:], "0123456789") == "" {
 		authority = authority[:i]
 	}
 	return authority
