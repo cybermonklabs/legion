@@ -1,7 +1,7 @@
 # shellcheck shell=bash
-# The shell drivers' one Dispatch request function, dispatch_request, and the three production
-# looks' common steps: input checks, the bearer and scratch directory, the fleet and log reads, and
-# the probe of its own reads that each look sends.
+# The shell drivers' one Dispatch request function, dispatch_request, the PASS and FAIL lines of a
+# check, and the three production looks' common steps: input checks, the bearer and scratch
+# directory, the fleet and log reads, and the probe of its own reads that each look sends.
 # Sourced, never run. A missing input or command stops a look with exit 2.
 # `require_env` and `read_bearer` call the caller's own `usage` when they refuse a missing input.
 # A file that sources this only for `dispatch_request`, like `outside-agent-lib.sh`, defines no
@@ -136,6 +136,16 @@ require_commands() {
       exit 2
     }
   done
+}
+
+# pass SECTION WHAT: a clause of a check that holds prints its PASS line on stdout.
+pass() { printf 'PASS: %s %s\n' "$1" "$2"; }
+
+# fail SECTION WHAT GOT: the first clause that does not hold prints its FAIL line, with what it
+# read, on stderr and exits 1.
+fail() {
+  printf 'FAIL: %s %s: %s\n' "$1" "$2" "$3" >&2
+  exit 1
 }
 
 # read_bearer sets the caller's unexported `token` to the agent bearer, DISPATCH_TOKEN or else
