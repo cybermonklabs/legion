@@ -212,12 +212,12 @@ func holdsFootnoteDefinition(block *Node) bool {
 
 // carriesNothingPastABlock reports whether r, between two top-level blocks, carries nothing into the
 // next block's rendering that a fresh renderer would not: no held line start (every inline run ends
-// with endLine), no container frame, no pending `***` rule (itemBlocks sets it only for an hr it
-// writes next, which clears it), no open code span. Splice renders a block with a fresh renderer, so
-// a whole render where this fails anywhere is not incremental. What else a renderer carries is
-// exact for another reason (Splice).
+// with endLine), no first line of an html node unjudged (endLine judges it), no container frame, no
+// pending `***` rule (itemBlocks sets it only for an hr it writes next, which clears it), no open
+// code span. Splice renders a block with a fresh renderer, so a whole render where this fails
+// anywhere is not incremental. What else a renderer carries is exact for another reason (Splice).
 func (r *renderer) carriesNothingPastABlock() bool {
-	return r.heldLineStart == nil && len(r.scopes) == 0 && !r.asteriskRule && r.inlineCodeFence == "" && !r.inlineCodePadded
+	return r.heldLineStart == nil && !r.firstLineHTML && len(r.scopes) == 0 && !r.asteriskRule && r.inlineCodeFence == "" && !r.inlineCodePadded
 }
 
 func (l *Layout) start(index int) int {
@@ -327,10 +327,15 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 //   - labelBrackets is read only under an open link mark (writeInlineRun), and every inline run
 //     starts with no mark open and sets it when it opens a link, so a value carried from an earlier
 //     block is never read.
-//   - asteriskRule, heldLineStart, scopes and the open code span: carriesNothingPastABlock, checked
-//     after every block of the whole render (record) and after every block rendered here.
+//   - asteriskRule, heldLineStart, firstLineHTML, scopes and the open code span:
+//     carriesNothingPastABlock, checked after every block of the whole render (record) and after
+//     every block rendered here.
 //   - bareEmptyCode and wroteBlankEmptyCode: false in an incremental render (finish) and in each
 //     rendered block (G7).
+//   - keepsFirstLineHTML: true in a whole render and in the renderer here, which judge each first
+//     line of a paragraph or setext heading opening with an html node alike (firstLineInline). The
+//     judgement reads the bytes from the block's own textblock on, and moves only offsets recorded
+//     inside its inline run, so a rendered block writes there what a whole render writes.
 //   - breakLineHTML: set for each rendered block from that block and its written form alone
 //     (htmlOnBreakLines), which is the whole render's set within the block, since a hard break's
 //     line and the html nodes on it stand in one paragraph.
@@ -412,7 +417,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		markdown: markdown,
 		offsets:  offsets,
 		read:     read,
-		r:        &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells},
+		r:        &renderer{footnoteLabels: labels, keepsFirstLineHTML: true, spanBudget: maxSpanCells - l.spanCells},
 		next:     next,
 	}
 	s.r.b.Grow(len(markdown) + len(markdown)/16)

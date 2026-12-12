@@ -17,7 +17,7 @@ import (
 // updateGoldens has a test that holds this build to a golden write the golden instead:
 //
 //	go test ./internal/dispatch/pmdoc/ -run '^TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine$' -update
-var updateGoldens = flag.Bool("update", false, "rewrite testdata/hard-break-before-html-grid.json from what TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine computes")
+var updateGoldens = flag.Bool("update", false, "rewrite testdata/hard-break-before-html-grid.json, testdata/html-first-line-grid.json and testdata/html-first-line.json from their tests' computed values")
 
 // hardBreakGridPath is the golden of the grid (hardBreakGrid), which
 // packages/proof-editor/tests/hard-break-before-html.test.ts holds the browser editor's writers

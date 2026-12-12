@@ -26,6 +26,10 @@ import (
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
+// Version 10 writes an empty link, `[]()`, right before an html node that opens a paragraph's or a
+// setext heading's first line where that line would open a block of HTML, and the node as text of
+// its characters there where no Markdown keeps it a node in both readers (firstLineInline).
+//
 // Version 9 writes a lone carriage return in code, raw HTML and front matter as a line feed, where
 // every reader of stored text reads it as a line ending.
 //
@@ -50,7 +54,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 9
+const RendererVersion = 10
 
 type renderer struct {
 	b                bytes.Buffer
@@ -79,6 +83,14 @@ type renderer struct {
 	// tree as the caller gave it (htmlOnBreakLines): indentHTMLLine judges the line of those alone,
 	// and writeInlineHTML their later lines.
 	breakLineHTML map[*Node]bool
+	// keepsFirstLineHTML reports whether the renderer judges the first line of a paragraph or a
+	// setext heading that opens with an html node (firstLineInline): the canonical writers' do
+	// (Render, RenderWithBlockOffsets, RenderWithLayout, Splice), the node exchange's does not.
+	keepsFirstLineHTML bool
+	// firstLineHTML reports whether the inline run being written opens its textblock's first line
+	// with an html node an empty link keeps there, at textFrom, until that line ends
+	// (keepFirstLineHTML).
+	firstLineHTML bool
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).
 	openers, escapedOpeners []angleOpener
@@ -227,14 +239,14 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout)
+	r = renderBlocks(doc, labels, breakLineHTML, true, false, spanCells, recordLayout)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	// An empty code block in a typed block in a spread list item is written with a line between its
 	// fences, as the writer before sjawhar/legion#1464 wrote it, except in a document holding a
 	// shape this parser reads only as the browser editor does, where that line is refused
 	// (emptyCodeWrittenBare): there the document is written again with the fences alone.
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
+		r = renderBlocks(doc, labels, breakLineHTML, true, true, spanCells, recordLayout)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -245,8 +257,10 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+// renderBlocks writes doc's blocks with a renderer of its own. keepsFirstLineHTML is the
+// renderer's (firstLineInline): true for the canonical writers, false for the node exchange's.
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, keepsFirstLineHTML, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, keepsFirstLineHTML: keepsFirstLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}

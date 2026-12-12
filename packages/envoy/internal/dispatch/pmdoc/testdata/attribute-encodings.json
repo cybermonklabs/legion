@@ -3,7 +3,8 @@
   "base": "1df7a8a205d2fee021c983d5a5c1ba62ce06adec",
   "recapture_commands": [
     "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='head of INFRA-7440 after 54786d0b' PMDOC_CAPTURE_ROWS='level-zero,level-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/05680316-9974-4f30-b5df-2ecda1bf4502' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
-    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='7481eb71e2e7a1bd40abfb4206768ac29d90e9aa' PMDOC_CAPTURE_ROWS='order-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/589c1d89-3457-4af6-870c-ce110126b8d1' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/"
+    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='7481eb71e2e7a1bd40abfb4206768ac29d90e9aa' PMDOC_CAPTURE_ROWS='order-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/589c1d89-3457-4af6-870c-ce110126b8d1' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
+    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='0a87ad9c17727bf2357fcb0a5f1a914635ce1196' PMDOC_CAPTURE_ROWS='testdata/corpus/lazy-lines-holding-only-an-html-tag.md,lazy-lines-holding-only-an-html-tag' PMDOC_CAPTURE_REASON='dispatch://LINUX-3568/comment/2c31535e-1743-415c-8407-4d1c257a375f' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/"
   ],
   "inputs": [
     {
@@ -1288,10 +1289,12 @@
       "input_sha256": "2b26908ae20d7e4d3d97680f3f2ddd349fbe3d4b222b11bd0e143822ce55cbb2",
       "fields": {
         "full_json": "sha256:b27979aae0cfb4abaaa10bb75bd749739f356ad6700e20b5f182a82400207004",
-        "markdown": "sha256:5a628d5a6610f128bba9e84d7a428a0f49487ea0fb226f0ec4c6104f33abdbe2",
+        "markdown": "sha256:8536a5a74a8eb4b3b0f97b0496a6a512b8e18f5b61dbe671110a55f70d52b8a3",
         "token": "sha256:f176598e1f4282e3883e35bffe6079354e91a8eda193a597d360abd81eead31b",
         "token_block_spans": "sha256:50598cb97caf9a245b2f1aa34bf0bf3f5b35a09e1e51360fe74209629fa43d66"
-      }
+      },
+      "captured_at": "0a87ad9c17727bf2357fcb0a5f1a914635ce1196",
+      "reason": "dispatch://LINUX-3568/comment/2c31535e-1743-415c-8407-4d1c257a375f"
     },
     {
       "source": "corpus",
@@ -4369,11 +4372,13 @@
         "after_copy_marked_run": "sha256:57ddd62ff5d11c6f18afed35c8f839c3cc270421a27c1f8d4240ee20d4f399f6",
         "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
         "full_json": "sha256:c2eea58ebc285e8ab5c7e077f0dd03fc790f34f1727b4afbffd2e873020b879b",
-        "markdown": "sha256:5a628d5a6610f128bba9e84d7a428a0f49487ea0fb226f0ec4c6104f33abdbe2",
+        "markdown": "sha256:8536a5a74a8eb4b3b0f97b0496a6a512b8e18f5b61dbe671110a55f70d52b8a3",
         "no_write": "true",
         "token": "sha256:f176598e1f4282e3883e35bffe6079354e91a8eda193a597d360abd81eead31b",
         "token_block_spans": "sha256:50598cb97caf9a245b2f1aa34bf0bf3f5b35a09e1e51360fe74209629fa43d66"
-      }
+      },
+      "captured_at": "0a87ad9c17727bf2357fcb0a5f1a914635ce1196",
+      "reason": "dispatch://LINUX-3568/comment/2c31535e-1743-415c-8407-4d1c257a375f"
     },
     {
       "source": "fixtures.json",

@@ -1,100 +1,110 @@
-// compare-writers.ts - every pmdoc fixture written by each of this repository's Markdown writers
-// at two checkouts, and each block whose writing changed between them, classified.
+// compare-writers.ts - every comparison fixture and every input of both first-line HTML grid
+// goldens, written by each of this repository's Markdown writers at two checkouts, each writing
+// that changed between them classified, and every input and writing read by both readers at both
+// checkouts.
 //
-//   bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>]
+//   bun run gen/compare-writers.ts --base <checkout> --head <checkout> \
+//     --live-chromium-base <file> --live-chromium-head <file>
+//   bun run gen/compare-writers.ts --base <checkout> --head <checkout> --fixtures <file>
 //
-// Run it from pmdoc. Each checkout is the root of a checkout of this repository with its
-// dependencies installed (`bun install`); Go must be on PATH.
+// Run it from pmdoc. Each checkout is the root of a git checkout of this repository with its
+// dependencies installed (`bun install`); Go must be on PATH. The first form is the complete
+// comparison (check c-html-unchanged of LINUX-3568); the second is a bounded one, for a probe or a
+// negative control, which can fail but never pass.
 //
-// What it compares. The fixtures are the head's testdata/fixtures.json and, after them, the
-// `comparisonFixtures` of the head's testdata/span-escape.json: text under each mark the Proof
-// editor writes as a span, holding each character its writer escapes; a link, a code span and a
-// strong under each such mark, in forms the base writes otherwise inside a span than outside it;
-// three controls: marked text that holds no such character, a code span under each mark, and an
-// ask inside a comment; marked text after text that ends in a character escaped only by the
-// character after it (`AT&` before `T*`, `see p:` before `/Zed*`, `a <` before `b*`); a span
-// whose words set the width of bytes outside it: a comment over `**Zed**` in the middle row of a
-// one-column table, and a comment over `**Z**` in a setext heading, on its last line after `A`
-// or `Alpha Bravo` and a hard break, or on its first line, after `Alpha` and before a hard break
-// and `Bravo`; and two authors' spans side by side, over `**AT&` and over `T`.
-// --fixtures names one file to compare in their place: a list in fixtures.json's shape, or an
-// object whose `comparisonFixtures` is one. Only each entry's name and pm_json are read. Each
-// top-level block of each entry's pm_json is put in a document of its own, and each of those
-// documents, and each entry's whole document, is written by three writers, once with the base
-// checkout's code and once with the head's:
-//   go        pmdoc.Render, through render_blocks_test.go's TestRenderBlocks, which runs with
-//             `go test` in the checkout's pmdoc;
-//   headless  the Proof editor's headless engine (createHeadlessProof, src/lib-headless.ts), which
-//             gen.ts writes the fixtures' rendered_by_milkdown with;
-//   live      the Proof editor's live editor (createProofEditor, src/lib.ts), whose getMarkdown is
-//             what a person's browser stores.
+// Inputs. The head's collection of packages/dispatch/e2e/html-first-line-fixtures.ts
+// (collectFixtureInputs), the one the Chromium row writes, in its order: every entry of
+// testdata/fixtures.json, the `comparisonFixtures` of testdata/span-escape.json and of
+// testdata/html-first-line.json (the controls), then every input of both grid goldens (each
+// probe and each row before each of its followers, rows outside R1 included, the tree after
+// Enter, its probe and the tree after a second Enter). Each entry is written whole and then each
+// of its top-level blocks in a document of its own (fixtureUnits); a unit is one of those
+// documents. --fixtures names one file to compare in their place: a list in fixtures.json's shape,
+// or an object whose `comparisonFixtures` is one; only each entry's name and pm_json are read.
+// The accepted classes of a value (composite, unclosed, mark span) are those the head's Go golden,
+// testdata/html-first-line-grid.json, records for it.
+//
+// Writers, each at the base checkout's code and at the head's, every distinct unit document once:
+//   go              pmdoc.Render, through render_blocks_test.go's TestRenderBlocks, run with
+//                   `go test` in the checkout's pmdoc;
+//   headless        the Proof editor's headless engine (createHeadlessProof, src/lib-headless.ts);
+//   live-happy-dom  the Proof editor's live editor (createProofEditor, src/lib.ts) in happy-dom,
+//                   each document given to `setDocumentJSON` and written by `getMarkdown`, as the
+//                   Chromium row writes it; one editor writes 500 documents, then a fresh one
+//                   takes over, and one that throws is replaced;
+//   live-chromium   the writings --live-chromium-base and --live-chromium-head name: the
+//                   `fixture-writings` file the Chromium row (html-first-line.e2e.ts, row 4)
+//                   writes against a build of each commit. Each must hold exactly the
+//                   collection's units in order, each with its input's fingerprint
+//                   (validateFixtureWritings); the two flags go together. Each file states the
+//                   bound, in seconds, its row put on each call into the live editor
+//                   (`stallSeconds`), and both must state the same one; a unit the editor did not
+//                   finish writing alone within it is `{ stalled: <the bound> }`, which holds no
+//                   writing.
 // Each checkout's Proof editor is imported by absolute path, so it resolves its own dependencies.
+// A checkout without render_blocks_test.go or read_markdown_test.go runs this script's copy, put
+// in its pmdoc so that it compiles against that checkout's own pmdoc, and removed again however
+// the run ends; a copy the checkout already holds is never removed.
 //
-// How it classifies. The head may change how the words under a span mark are written, and the
-// bytes the writer sizes from their written width, and make no other edit. The span marks are the
-// six marks the Proof editor writes as a `<span>` around their words (SPAN_MARKS: Proof's
-// authorship, flag, approval, comment and suggestion, and Dispatch's ask). The head writes the
-// words of each span, their text and each mark in them, in the bytes it writes them in at the
-// same place with that span's own mark taken off and every other mark kept, with one exception: a
-// backslash that ends them, and so would escape the closing tag's `<`, is written as two
-// (writeSpanMark, packages/proof-editor/src/proof-mark-writer.ts). A Proof mark writes an ask
-// inside it as the ask's words alone (withoutAsks there), so its words may instead take the bytes
-// they take with that ask taken off them too. Every byte outside the spans keeps the base's
-// writing, the text right before a span included: that text sees the span's opening tag after it,
-// not the span's words, so an escape that rests on the next character, as of `&` before `T`, may
-// differ from the block's writing without the mark. The one exception is the bytes the writer
-// sizes from the written width of the words (sizedByWidth). The GFM table writer (markdown-table,
-// called by mdast-util-gfm-table with the defaults the Proof editor keeps) pads every cell of a
-// column, the delimiter row's included, to the column's widest written cell, the padding standing
-// after the cell's words, before them in a right-aligned column and around them in a centred one
-// (the odd space before); the delimiter cell is its alignment's colons around at least one dash.
-// mdast-util-to-markdown writes a setext heading's underline as long as the heading's last
-// written line (lib/handle/heading.js).
-// Each table or setext heading that the head writes otherwise than the base must be written at the
-// head's own width: its rows exactly the rows markdown-table pads its cells to, or its underline
-// exactly as long as its last line. Every other comparison then leaves those bytes out: each cell
-// with one space each side, each delimiter cell one dash between its colons, each underline one
-// character. A block whose writing differs between base and head is, for each writer:
-//   span-content  when the block holds a span mark, on any node inside it, and these hold of the
-//                 two writings, those bytes left out, cut at their span tags (cutAtSpanTags). Base
-//                 and head write the same span tags in the same order, and the same bytes outside
-//                 every span. Each span of the head's writing is read beside the head's writing,
-//                 those bytes left out too, of a copy of the block with that span's own mark taken
-//                 off (withoutEachSpanMark): the stretch inside the span, any inner span's tags
-//                 included, is that copy's bytes at the same place, but may end in one backslash
-//                 more; every other span tag is that copy's tag there; and each stretch
-//                 outside the span stands for the same characters as that copy's bytes there,
-//                 each unit read as the character it stands for (ownInside). The head's own reader
-//                 reads each span of the head's writing over the characters the block's span mark
-//                 covers, so no span, an inner one included, moved over other words, whatever bytes
-//                 the words beside it take at the base (spansKept). No closing tag of the head's
-//                 writing stands right after an odd run of backslashes, which escapes it
-//                 (escapesAClosingTag); with ownInside, this puts the one more backslash exactly
-//                 where the copy's words end in an odd run of backslashes before the span's closing
-//                 tag and nowhere else, since one more where that run is even makes it odd. And
-//                 base and head write a copy of the block with every span mark taken off
-//                 (neutralized) alike, so that the head changed nothing but the words inside the
-//                 spans;
-//   other         for anything else, which is what the comparison is there to catch: a change to
-//                 a block that holds no span mark, a span tag added, dropped, changed or moved
-//                 over other words (an ask inside a comment is written without a span of its own,
-//                 at base and head alike), a byte outside the spans changed, a table's padding or
-//                 delimiter row or a setext underline of another width than the head's written
-//                 one, a closing tag escaped by a backslash, a span's words written in other bytes
-//                 than without its own mark, a mark inside a span written in other bytes than
-//                 outside one, an error at one side only.
-// A block written alone does not show a writer's choice that rests on the block before it (the
-// marker of a list after a list, the lines between two blocks), so each entry's whole document is
-// compared too, by the same rules, through copies of the whole document when it holds a span
-// mark: a whole writing that fails them is listed as block "whole", class other.
+// How a writing that changed is classified. The head may change a unit's writing only where a
+// textblock of the input opens with an html node and that line, as the writer wrote it at the
+// base, opens a block of HTML in one of the base's two readers, read here: Go's (the reader's
+// goldmark parse, read_markdown_test.go's htmlBlockLines) or the engine's (the parse list's
+// syntax, an html node standing among a container's blocks). Neither the writers' rule nor the
+// golden's verdicts decide it. A site is a paragraph or heading whose first child is an html node
+// under no mark, of a value holding no line ending; the base writer's writing of the input with
+// each site's node replaced by a marker text gives the line and the column it writes the node at
+// (the bytes before it on that line being the line's prefix: the quotes, the list item's marker,
+// a task item's box, a heading's `#`, a cell's pipe), and the base writing must hold the node's
+// value there, after the same prefix. Each such site's line is read in its context: the base
+// writing with every other such site's value written as that site's marker, its line count and
+// prefixes kept, so that a block of HTML another site's base line leaves open (a raw text block,
+// an unclosed comment) neither hides nor decides this one. A task item's box, an ATX marker, a
+// table row, a mark or text before the node, or a line whose rest the readers read as no block of
+// HTML, leaves the site out. A difference is
+//   html-first-line  when at least one site's line opens a block of HTML in either base reader,
+//                    and the head's writing is, byte for byte, the base writing with these edits
+//                    alone: each such site of a value of an accepted class written as a text node
+//                    of its characters, joined with the unmarked text after it, through the base
+//                    writer's own text writer (its writing of that edited input), and `[]()`
+//                    right before each other such site's node. The live-chromium writer's edits
+//                    are taken from the live-happy-dom writer at the base, so its base writing
+//                    must be that writer's;
+//   other            otherwise: a unit with no such site, an edit anywhere else, a site left as it
+//                    was, an edit of another form, an error at one side, which is what the
+//                    comparison is there to catch.
 //
-// It prints one line per differing block, then a count per writer and class. When any block is
-// other, it then lists each such block and exits 1. Otherwise its last lines list each entry and
-// block whose writing changed as span-content, and it exits 0.
+// A live-chromium unit stalled at both checkouts has no writing to compare: no bytes are compared
+// and nothing of it is read, and it is no refusal (it never counts as refused at both). It is
+// named as "live writing unobserved at base and head: the live editor's load did not return
+// within N s", with how the go and headless writers' writings of it compared at both checkouts,
+// and it leaves the comparison incomplete: an input whose live writing is unobserved is an open
+// gap, never a pass. A unit stalled at one checkout only fails the comparison, whatever the other
+// writing is. The other writers write and compare every unit.
+//
+// Reader pass. Every corpus file of the head's testdata/corpus and every writing of every unit by
+// every writer at both checkouts, each distinct Markdown once, is read by each checkout's Go
+// reader (Parse, through read_markdown_test.go's TestReadMarkdown) and its engine (the headless
+// engine's parseMarkdown). Each reader must give the same tree at both checkouts, compared as
+// Node.Equal compares (only block ids left out; attributes, marks, heading levels and node kinds
+// kept), or the same refusal, word for word.
+//
+// Output. The two commits (each checkout's HEAD; the files compared are its working tree), the
+// counts of entries, units, distinct documents, writings and reader inputs, one line per changed
+// unit and writer with its class (an `other` one with both writings and why), one line per
+// live-chromium unit stalled at one checkout only, a count per writer and class, each reading that
+// differs with every case it came from, each live-chromium unit stalled at both checkouts with
+// the go and headless comparisons of it, and the verdict. Exit status: 1 for an `other`
+// difference, a unit stalled at one checkout only or a reading that differs; 2 for a setup error
+// or an input that is missing or invalid, and for an incomplete comparison (--fixtures, no
+// Chromium writings, or a unit stalled at both checkouts) that found nothing; 0 only for a
+// complete comparison that found nothing but html-first-line edits.
+import { createHash } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -106,35 +116,202 @@ import type * as DocumentJSONModule from "@legion/proof-editor/document-json";
 import type { DocumentJSON, DocumentMarkJSON } from "@legion/proof-editor/document-json";
 import type * as Headless from "@legion/proof-editor/headless";
 import { Window } from "happy-dom";
-import type * as YProsemirror from "y-prosemirror";
 import type * as Yjs from "yjs";
 import { parseScriptArgs } from "./args.ts";
 
 const usage =
-  "usage: bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>]";
+  "usage: bun run gen/compare-writers.ts --base <checkout> --head <checkout> (--live-chromium-base <file> --live-chromium-head <file> | --fixtures <file>)";
 const { values } = parseScriptArgs(usage, {
-  options: { base: { type: "string" }, head: { type: "string" }, fixtures: { type: "string" } },
+  options: {
+    base: { type: "string" },
+    head: { type: "string" },
+    fixtures: { type: "string" },
+    "live-chromium-base": { type: "string" },
+    "live-chromium-head": { type: "string" },
+  },
   allowPositionals: false,
 });
-if (values.base === undefined || values.head === undefined) {
-  console.error(usage);
+
+/** Ends the run for a setup error or an invalid input. */
+function setupError(message: string): never {
+  console.error(`compare-writers: ${message}`);
   process.exit(2);
 }
+
+/** Runs one setup step, reporting a throw or rejected promise as a setup error, not a difference. */
+async function setupStep<T>(context: string, run: () => T | Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    setupError(`${context}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+if (values.base === undefined || values.head === undefined) setupError(usage);
 const checkouts = { base: resolve(values.base), head: resolve(values.head) };
+const chromiumFiles =
+  values["live-chromium-base"] === undefined && values["live-chromium-head"] === undefined
+    ? undefined
+    : values["live-chromium-base"] !== undefined && values["live-chromium-head"] !== undefined
+      ? { base: resolve(values["live-chromium-base"]), head: resolve(values["live-chromium-head"]) }
+      : setupError(
+          "--live-chromium-base and --live-chromium-head go together: each names the Chromium row's writings against one commit"
+        );
+if (chromiumFiles !== undefined && values.fixtures !== undefined) {
+  setupError(
+    "--live-chromium-base and --live-chromium-head hold the writings of the whole collection, and --fixtures names a bounded comparison of other entries"
+  );
+}
 
 type Rendering = { markdown: string } | { error: string };
-type Writer = "go" | "headless" | "live";
-type Class = "span-content" | "other";
-const writers: Writer[] = ["go", "headless", "live"];
-const classes: Class[] = ["span-content", "other"];
-/** The blocks whose writing the head may change, and the changes it may make to them, as the
- *  run's closing lines name them. */
-const spanMarked = "a mark written as a span (Proof's five marks and Dispatch's ask)";
-const spanContentEdit =
-  "a rewrite of the words inside each span to the bytes the head writes for them in place with that span's own mark taken off, but for one more backslash before each closing tag that an odd run of backslashes would otherwise escape, and of each table's padding and delimiter row and each setext underline to the head's written width; every other byte outside the spans and every span tag as at the base";
+/** A live-chromium unit the live editor did not finish writing within that many seconds: no
+ *  writing. */
+type Stalled = { stalled: number };
+/** A unit's rendering in a Chromium row's writings. */
+type CaptureRendering = Rendering | Stalled;
+type Side = "base" | "head";
+const sides: readonly Side[] = ["base", "head"];
+type Writer = "go" | "headless" | "live-happy-dom" | "live-chromium";
+/** The writers in the order origins are numbered by (originCode); live-chromium only with its
+ *  files. */
+const writerOrder: readonly Writer[] = ["go", "headless", "live-happy-dom", "live-chromium"];
+/** A writer this script runs itself. */
+type OwnWriter = Exclude<Writer, "live-chromium">;
+const ownWriters: readonly OwnWriter[] = ["go", "headless", "live-happy-dom"];
+type Class = "html-first-line" | "other";
+const classes: readonly Class[] = ["html-first-line", "other"];
 
 const pmdocPath = (checkout: string, ...path: string[]) =>
   join(checkout, "packages", "envoy", "internal", "dispatch", "pmdoc", ...path);
+
+const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+
+const show = (rendering: CaptureRendering) =>
+  "stalled" in rendering
+    ? `not finished within ${rendering.stalled} s`
+    : "error" in rendering
+      ? `error ${JSON.stringify(rendering.error)}`
+      : JSON.stringify(rendering.markdown);
+
+/** The commit `checkout` stands at, which the result names. */
+function commitOf(checkout: string): string {
+  const run = Bun.spawnSync(["git", "-C", checkout, "rev-parse", "HEAD"], { stderr: "pipe" });
+  if (run.exitCode !== 0) {
+    setupError(`git rev-parse HEAD in ${checkout}: ${run.stderr.toString().trim()}`);
+  }
+  return run.stdout.toString().trim();
+}
+
+// The companions in pmdoc that this script runs with `go test`, the way differential.sh runs
+// differential_test.go.
+const goCompanions = {
+  render: "render_blocks_test.go",
+  read: "read_markdown_test.go",
+} as const;
+
+/**
+ * Runs `test` of the companion file in `checkout`'s pmdoc over `input`, handed to it as JSON in
+ * the file the first variable names, and answers what it writes to the file the second names. A
+ * checkout without the companion runs this script's copy, removed again however the run ends.
+ */
+async function runGoTest<T>(
+  checkout: string,
+  companion: keyof typeof goCompanions,
+  test: string,
+  variables: readonly [input: string, output: string],
+  input: unknown
+): Promise<T> {
+  const pmdoc = pmdocPath(checkout);
+  const file = goCompanions[companion];
+  const target = join(pmdoc, file);
+  const scratch = mkdtempSync(join(tmpdir(), "compare-writers-"));
+  let copied = false;
+  const cleanUp = () => {
+    if (copied) {
+      copied = false;
+      rmSync(target, { force: true });
+      console.error(`removed ${target}`);
+    }
+    rmSync(scratch, { recursive: true, force: true });
+  };
+  // A signal ends the process without running `finally`, so an interrupted run cleans up here.
+  const interrupted = () => {
+    cleanUp();
+    process.exit(130);
+  };
+  process.once("SIGINT", interrupted).once("SIGTERM", interrupted);
+  try {
+    if (!existsSync(target)) {
+      copyFileSync(join(import.meta.dir, "..", file), target);
+      copied = true;
+      console.error(`copied ${file} to ${target} for this run`);
+    }
+    const inputPath = join(scratch, "input.json");
+    const outputPath = join(scratch, "output.json");
+    writeFileSync(inputPath, JSON.stringify(input));
+    // -count=1: a cached pass would run no test and write nothing.
+    const run = Bun.spawn(["go", "test", "-count=1", "-timeout=60m", "-run", `^${test}$`, "."], {
+      cwd: pmdoc,
+      env: {
+        ...process.env,
+        GOFLAGS: "-p=2",
+        GOMAXPROCS: "2",
+        [variables[0]]: inputPath,
+        [variables[1]]: outputPath,
+      },
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    const [log, status] = await Promise.all([new Response(run.stdout).text(), run.exited]);
+    if (status !== 0)
+      throw new Error(`go test -run '^${test}$' in ${pmdoc} exited ${status}:\n${log}`);
+    if (!existsSync(outputPath)) {
+      throw new Error(`go test -run '^${test}$' in ${pmdoc} wrote no output:\n${log}`);
+    }
+    return JSON.parse(readFileSync(outputPath, "utf8")) as T;
+  } finally {
+    process.off("SIGINT", interrupted).off("SIGTERM", interrupted);
+    cleanUp();
+  }
+}
+
+/** Go's writing of each document, a refusal being that document's rendering. */
+async function renderWithGo(checkout: string, documents: DocumentJSON[]): Promise<Rendering[]> {
+  const results = await runGoTest<{ markdown: string; error?: string }[]>(
+    checkout,
+    "render",
+    "TestRenderBlocks",
+    ["PMDOC_RENDER_BLOCKS_IN", "PMDOC_RENDER_BLOCKS_OUT"],
+    documents
+  );
+  if (results.length !== documents.length) {
+    throw new Error(
+      `TestRenderBlocks in ${checkout} wrote ${results.length} of ${documents.length} renderings`
+    );
+  }
+  return results.map((result) =>
+    result.error === undefined ? { markdown: result.markdown } : { error: result.error }
+  );
+}
+
+/** Go's reading of one Markdown (read_markdown_test.go's readMarkdown). */
+type GoReading = { reading?: string; refusal?: string; htmlLines: number[] };
+
+async function readWithGo(checkout: string, inputs: string[]): Promise<GoReading[]> {
+  const readings = await runGoTest<GoReading[]>(
+    checkout,
+    "read",
+    "TestReadMarkdown",
+    ["PMDOC_READ_MARKDOWN_IN", "PMDOC_READ_MARKDOWN_OUT"],
+    inputs
+  );
+  if (readings.length !== inputs.length) {
+    throw new Error(
+      `TestReadMarkdown in ${checkout} wrote ${readings.length} of ${inputs.length} readings`
+    );
+  }
+  return readings;
+}
 
 /** Writes each document in turn, a throw being that document's rendering. */
 async function renderEach(
@@ -152,78 +329,40 @@ async function renderEach(
   return renderings;
 }
 
-// The Go writer: TestRenderBlocks in pmdoc's render_blocks_test.go, this script's companion, run
-// the way differential.sh runs differential_test.go. A checkout older than the script does not
-// have it: that checkout runs this script's copy, put in its pmdoc so that it compiles against
-// that checkout's own pmdoc, and removed again however the run ends.
-const renderTest = "render_blocks_test.go";
-const ownRenderTest = join(import.meta.dir, "..", renderTest);
+/** The engine's reading of one Markdown: the SHA-256 of its tree with the block ids left out
+ *  (canonical), or its refusal. */
+type EngineReading = { reading: string } | { refusal: string };
 
-async function renderWithGo(checkout: string, documents: DocumentJSON[]): Promise<Rendering[]> {
-  const pmdoc = pmdocPath(checkout);
-  const test = join(pmdoc, renderTest);
-  const scratch = mkdtempSync(join(tmpdir(), "compare-writers-"));
-  let copied = false;
-  const cleanUp = () => {
-    if (copied) {
-      copied = false;
-      rmSync(test, { force: true });
-      console.error(`removed ${test}`);
-    }
-    rmSync(scratch, { recursive: true, force: true });
-  };
-  // A signal ends the process without running `finally`, so an interrupted run cleans up here.
-  const interrupted = () => {
-    cleanUp();
-    process.exit(130);
-  };
-  process.once("SIGINT", interrupted).once("SIGTERM", interrupted);
-  try {
-    if (!existsSync(test)) {
-      copyFileSync(ownRenderTest, test);
-      copied = true;
-      console.error(`copied ${ownRenderTest} to ${test} for this run`);
-    }
-    const input = join(scratch, "documents.json");
-    const output = join(scratch, "renderings.json");
-    writeFileSync(input, JSON.stringify(documents));
-    // -count=1: a cached pass would run no test and write no renderings.
-    const run = Bun.spawn(["go", "test", "-count=1", "-run", "^TestRenderBlocks$", "."], {
-      cwd: pmdoc,
-      env: {
-        ...process.env,
-        GOFLAGS: "-p=2",
-        GOMAXPROCS: "2",
-        PMDOC_RENDER_BLOCKS_IN: input,
-        PMDOC_RENDER_BLOCKS_OUT: output,
-      },
-      stdout: "pipe",
-      stderr: "inherit",
-    });
-    const [log, status] = await Promise.all([new Response(run.stdout).text(), run.exited]);
-    if (status !== 0)
-      throw new Error(`go test -run '^TestRenderBlocks$' in ${pmdoc} exited ${status}:\n${log}`);
-    const results: { markdown: string; error?: string }[] = JSON.parse(
-      readFileSync(output, "utf8")
-    );
-    return results.map((result) =>
-      result.error === undefined ? { markdown: result.markdown } : { error: result.error }
-    );
-  } finally {
-    process.off("SIGINT", interrupted).off("SIGTERM", interrupted);
-    cleanUp();
-  }
-}
+/** A node of the parse list's syntax tree (mdast), as far as this script reads one. */
+type SyntaxNode = {
+  type: string;
+  children?: SyntaxNode[];
+  position?: { start: { line: number } };
+};
+
+/** The nodes of the syntax tree whose children are blocks: an html node among them is a block of
+ *  HTML, where one among a paragraph's, a heading's or a cell's children is inline. */
+const BLOCK_PARENTS = new Set([
+  "root",
+  "blockquote",
+  "listItem",
+  "footnoteDefinition",
+  "containerDirective",
+]);
+
+/** How many documents one live editor writes before a fresh one takes over. */
+const LIVE_EDITOR_DOCUMENTS = 500;
 
 /**
- * The two Proof editor writers of one checkout. Its modules are imported by a path known only at
- * run time, so the imports cannot be static; the types are the head's.
- *
- * Both writers take a fixture's JSON as the headless engine's parse built it, through
- * `documentFromJSON`: `Schema.nodeFromJSON` refuses an attribute that parse writes (an image's
- * null title, src/document-json.ts).
+ * The Proof editor's writers and readers of one checkout. Its modules are imported by a path known
+ * only at run time, so the imports cannot be static; the types are the head's. `canonical` is the
+ * engine's tree as Node.Equal compares it (html-first-line-fixtures.ts's canonical).
  */
-async function proofWriters(checkout: string, window: Window) {
+async function checkoutTools(
+  checkout: string,
+  window: Window,
+  canonical: (node: DocumentJSON) => DocumentJSON
+) {
   const proofEditor = join(checkout, "packages", "proof-editor");
   const { createHeadlessProof }: typeof Headless = await import(
     join(proofEditor, "src", "lib-headless.ts")
@@ -232,764 +371,960 @@ async function proofWriters(checkout: string, window: Window) {
     join(proofEditor, "src", "document-json.ts")
   );
   const { createProofEditor }: typeof Live = await import(join(proofEditor, "src", "lib.ts"));
-  // The checkout's own Yjs and y-prosemirror, the ones its editor binds: a Y.Doc of another copy
-  // fails Yjs's constructor checks. Two checkouts load two copies, so Yjs warns that it "was
-  // already imported"; each editor only ever meets its own.
+  // The checkout's own Yjs, the one its editor binds: a Y.Doc of another copy fails Yjs's
+  // constructor checks. Two checkouts load two copies, so Yjs warns that it "was already
+  // imported"; each editor only ever meets its own.
   const { Doc }: typeof Yjs = await import(Bun.resolveSync("yjs", proofEditor));
-  const { prosemirrorToYXmlFragment }: typeof YProsemirror = await import(
-    Bun.resolveSync("y-prosemirror", proofEditor)
-  );
+  // The parse list the engine reads with, for its syntax alone: the checkout's own.
+  const { applyParseRemarkPlugins } = (await import(
+    join(proofEditor, "src", "remark-plugins.ts")
+  )) as {
+    applyParseRemarkPlugins(
+      processor: unknown,
+      options: unknown
+    ): { parse(markdown: string): SyntaxNode };
+  };
+  const { unified } = (await import(Bun.resolveSync("unified", proofEditor))) as {
+    unified(): { use(plugin: unknown): unknown };
+  };
+  const remarkParse = (
+    (await import(Bun.resolveSync("remark-parse", proofEditor))) as { default: unknown }
+  ).default;
   const blockSchema = JSON.parse(
     readFileSync(pmdocPath(checkout, "schema", "blocks.json"), "utf8")
   );
   const engine = await createHeadlessProof({ blockSchema });
+  // As the headless engine's parseMarkdown reads, with its default policies.
+  const syntax = applyParseRemarkPlugins(unified().use(remarkParse), {
+    rawHtml: "refuse",
+    softBreaks: "space",
+    typedBlocks: { mode: "strict", blockSchema, getSchema: () => engine.schema },
+  });
+
+  type Editor = {
+    handle: Live.ProofEditorHandle;
+    root: { remove(): void };
+    ydoc: InstanceType<typeof Doc>;
+  };
+  const openEditor = async (): Promise<Editor> => {
+    const ydoc = new Doc();
+    const root = window.document.createElement("div");
+    window.document.body.appendChild(root);
+    const handle = await createProofEditor(root as unknown as HTMLElement, {
+      heatMapMode: "hidden",
+      onMarkClick: () => {},
+      onMarkHover: () => {},
+      user: { color: "#0369a1", name: "alice" },
+      ydoc,
+      blockSchema,
+    });
+    return { handle, root, ydoc };
+  };
+  const closeEditor = async (editor: Editor) => {
+    try {
+      await editor.handle.destroy();
+    } finally {
+      editor.root.remove();
+      editor.ydoc.destroy();
+    }
+  };
+
   return {
     headless: (documents: DocumentJSON[]) =>
       renderEach(documents, (doc) =>
         engine.serializeMarkdown(documentFromJSON(engine.schema, doc))
       ),
-    // A fresh editor for each document, built as tests/marks-editor.ts builds one: Dispatch's
-    // margin configuration, over a Y.Doc seeded with the document, as a browser's editor is seeded
-    // from the stored one. Only the window is shared.
-    live: (documents: DocumentJSON[]) =>
-      renderEach(documents, async (doc) => {
-        const ydoc = new Doc();
-        prosemirrorToYXmlFragment(
-          documentFromJSON(engine.schema, doc),
-          ydoc.getXmlFragment("prosemirror")
-        );
-        const root = window.document.createElement("div");
-        window.document.body.appendChild(root);
-        try {
-          const handle = await createProofEditor(root as unknown as HTMLElement, {
-            heatMapMode: "hidden",
-            onMarkClick: () => {},
-            onMarkHover: () => {},
-            user: { color: "#0369a1", name: "alice" },
-            ydoc,
-            blockSchema,
-          });
+    live: async (documents: DocumentJSON[]): Promise<Rendering[]> => {
+      const renderings: Rendering[] = [];
+      let editor: Editor | undefined;
+      let used = 0;
+      try {
+        for (const doc of documents) {
+          if (editor === undefined || used === LIVE_EDITOR_DOCUMENTS) {
+            if (editor !== undefined) await closeEditor(editor);
+            editor = await openEditor();
+            used = 0;
+          }
+          used += 1;
           try {
-            return handle.getMarkdown();
-          } finally {
-            await handle.destroy();
+            editor.handle.setDocumentJSON(doc);
+            renderings.push({ markdown: editor.handle.getMarkdown() });
+          } catch (error) {
+            renderings.push({ error: String(error) });
+            // A throw may leave the editor in a state no later document should be written from.
+            const thrown = editor;
+            editor = undefined;
+            await closeEditor(thrown);
           }
-        } finally {
-          root.remove();
         }
-      }),
-    // Each textblock of a fixture's document, and of a writing as this checkout's own reader reads
-    // it, as characters with the marks over each (characters).
-    charactersOf: (doc: DocumentJSON) => characters(documentFromJSON(engine.schema, doc)),
-    charactersRead: (markdown: string) => characters(engine.parseMarkdown(markdown)),
-  };
-}
-
-/** The marks the Proof editor writes as a `<span>` around their words: Proof's authorship, flag,
- *  approval, comment and suggestion, and Dispatch's ask. */
-const SPAN_MARKS = new Set([
-  "proofAuthored",
-  "proofFlagged",
-  "proofApproved",
-  "proofComment",
-  "proofSuggestion",
-  "dispatchAsk",
-]);
-
-/** Whether `node`, or a node anywhere inside it, carries a span mark. */
-function holdsSpanMark(node: DocumentJSON): boolean {
-  return (
-    (node.marks ?? []).some((mark) => SPAN_MARKS.has(mark.type)) ||
-    (node.content ?? []).some(holdsSpanMark)
-  );
-}
-
-/** `node` with each mark that `drop` picks, given the node that carries it, taken off that node,
- *  and every other mark kept. */
-function withoutMarks(
-  node: DocumentJSON,
-  drop: (mark: DocumentMarkJSON, carrier: DocumentJSON) => boolean
-): DocumentJSON {
-  const { marks, content, ...rest } = node;
-  const kept = marks?.filter((mark) => !drop(mark, node)) ?? [];
-  return {
-    ...rest,
-    ...(kept.length > 0 ? { marks: kept } : {}),
-    ...(content === undefined
-      ? {}
-      : { content: content.map((child) => withoutMarks(child, drop)) }),
-  };
-}
-
-/**
- * `node` with the span marks taken off each node that carries one, and every other mark kept. It
- * writes no span, and the head may change nothing but the words of a span and the bytes their width
- * sizes, so this copy must be written alike at base and head.
- */
-const neutralized = (node: DocumentJSON) => withoutMarks(node, (mark) => SPAN_MARKS.has(mark.type));
-
-/** A mark as one key: its type and attributes. */
-const markKey = (mark: DocumentMarkJSON) => `${mark.type} ${JSON.stringify(mark.attrs ?? {})}`;
-
-/** Each run of a span mark in `node`: the mark's key (markKey) and the inline nodes side by side
- *  in one textblock that carry it, which the writer writes as one span. */
-function spanMarkRuns(
-  node: DocumentJSON,
-  runs: { key: string; nodes: Set<DocumentJSON> }[] = []
-): { key: string; nodes: Set<DocumentJSON> }[] {
-  const open = new Map<string, Set<DocumentJSON>>();
-  for (const child of node.content ?? []) {
-    const keys = new Set(
-      (child.marks ?? []).filter((mark) => SPAN_MARKS.has(mark.type)).map(markKey)
-    );
-    for (const key of open.keys()) if (!keys.has(key)) open.delete(key);
-    for (const key of keys) {
-      let nodes = open.get(key);
-      if (nodes === undefined) {
-        nodes = new Set();
-        open.set(key, nodes);
-        runs.push({ key, nodes });
+      } finally {
+        if (editor !== undefined) await closeEditor(editor);
       }
-      nodes.add(child);
-    }
-    spanMarkRuns(child, runs);
-  }
-  return runs;
-}
-
-/**
- * For each run of a span mark in `node` (spanMarkRuns), a copy of `node` with that mark taken off
- * that run and every other mark kept: the head writes the words of each span in the bytes it writes
- * for them in the copy without the span's own mark. A Proof mark writes an ask inside it as the
- * ask's words alone (withoutAsks, packages/proof-editor/src/proof-mark-writer.ts), so a Proof
- * mark's run has a second copy, with each ask on that run's nodes taken off them too.
- */
-function withoutEachSpanMark(node: DocumentJSON): DocumentJSON[] {
-  return spanMarkRuns(node).flatMap(({ key, nodes }) => {
-    const own = (mark: DocumentMarkJSON, carrier: DocumentJSON) =>
-      nodes.has(carrier) && markKey(mark) === key;
-    const copies = [withoutMarks(node, own)];
-    if (key.startsWith("proof")) {
-      copies.push(
-        withoutMarks(
-          node,
-          (mark, carrier) =>
-            own(mark, carrier) || (mark.type === "dispatchAsk" && nodes.has(carrier))
-        )
-      );
-    }
-    return copies;
-  });
-}
-
-/** A character of a textblock: the span marks over it, each its type and attributes, and every
- *  mark over it as one key. An inline node other than text is one character. */
-type Character = { char: string; spans: string[]; marks: string };
-
-/** Each textblock of `doc`, in order, as its characters. */
-function characters(doc: Live.ProseMirrorNode): Character[][] {
-  const blocks: Character[][] = [];
-  doc.descendants((node) => {
-    if (!node.isTextblock) return true;
-    const block: Character[] = [];
-    node.forEach((inline) => {
-      const keys = inline.marks.map((mark) => `${mark.type.name} ${JSON.stringify(mark.attrs)}`);
-      const spans = keys.filter((_, index) => SPAN_MARKS.has(inline.marks[index].type.name));
-      for (const char of inline.isText ? (inline.text ?? "") : "\ufffc") {
-        block.push({ char, spans, marks: keys.join("\n") });
+      return renderings;
+    },
+    read: (markdown: string): EngineReading => {
+      try {
+        const tree = engine.parseMarkdown(markdown).toJSON() as DocumentJSON;
+        return { reading: digest(JSON.stringify(canonical(tree))) };
+      } catch (error) {
+        return { refusal: error instanceof Error ? error.message : String(error) };
       }
-    });
-    blocks.push(block);
-    return false;
-  });
-  return blocks;
-}
-
-/** The characters of `source` and `read` that their longest common subsequence pairs, as pairs of
- *  indices; the characters before the first difference and after the last are paired as they
- *  stand. */
-function paired(source: Character[], read: Character[]): [number, number][] {
-  let start = 0;
-  while (start < source.length && start < read.length && source[start].char === read[start].char)
-    start++;
-  let end = 0;
-  while (
-    end < source.length - start &&
-    end < read.length - start &&
-    source[source.length - 1 - end].char === read[read.length - 1 - end].char
-  )
-    end++;
-  const pairs: [number, number][] = [];
-  for (let at = 0; at < start; at++) pairs.push([at, at]);
-  // longest[i * width + j]: the longest common subsequence of the differing middles from i and j.
-  const rows = source.length - start - end;
-  const width = read.length - start - end + 1;
-  const longest = new Int32Array((rows + 1) * width);
-  const same = (i: number, j: number) => source[start + i].char === read[start + j].char;
-  for (let i = rows - 1; i >= 0; i--) {
-    for (let j = width - 2; j >= 0; j--) {
-      longest[i * width + j] = same(i, j)
-        ? longest[(i + 1) * width + j + 1] + 1
-        : Math.max(longest[(i + 1) * width + j], longest[i * width + j + 1]);
-    }
-  }
-  for (let i = 0, j = 0; i < rows && j < width - 1; ) {
-    if (same(i, j)) pairs.push([start + i++, start + j++]);
-    else if (longest[(i + 1) * width + j] >= longest[i * width + j + 1]) i++;
-    else j++;
-  }
-  for (let back = end; back > 0; back--) pairs.push([source.length - back, read.length - back]);
-  return pairs;
-}
-
-/**
- * Whether `read`, the textblocks of the head's writing of a block as the head's reader reads it,
- * holds each span mark over the characters over which `source`, the block's own textblocks, holds
- * it, so that no span was added, dropped or moved over other words, whatever bytes the words
- * around and inside the spans take. Each textblock's characters are paired by `paired`: one that a
- * lossy writing outside this comparison drops or adds pairs with none and is not compared. A
- * paired character carries no span mark that the source does not, and carries each one the source
- * does but in two writings of the same source that move no span over words: whitespace that
- * Milkdown's serializer moves out of a mark where the marks over the text change, which is
- * whitespace whose run holds or touches such a change or the textblock's edge; and an ask inside
- * a Proof mark, written as its words alone (proofMarkHandler,
- * packages/proof-editor/src/proof-mark-writer.ts), whose characters keep the Proof mark.
- */
-function spansKept(source: Character[][], read: Character[][]): boolean {
-  if (source.length !== read.length) return false;
-  return source.every((block, index) => {
-    const movable = block.map(() => false);
-    for (let from = 0; from < block.length; ) {
-      let to = from;
-      while (to < block.length && /\s/u.test(block[to].char)) to++;
-      const edge = (at: number) =>
-        at === 0 || at === block.length || block[at - 1].marks !== block[at].marks;
-      let touches = false;
-      for (let at = from; at <= to && !touches; at++) touches = edge(at);
-      if (to > from && touches) movable.fill(true, from, to);
-      from = Math.max(to, from + 1);
-    }
-    return paired(block, read[index]).every(([from, to]) => {
-      const had = block[from].spans;
-      const has = read[index][to].spans;
-      if (has.some((span) => !had.includes(span))) return false;
-      const inProof = has.some((span) => span.startsWith("proof"));
-      return had.every(
-        (span) =>
-          has.includes(span) || movable[from] || (inProof && span.startsWith("dispatchAsk "))
-      );
-    });
-  });
-}
-
-// A tag the writers write around a span mark's words: a Proof mark's or an ask's opening tag, or
-// `</span>`.
-const spanTag = /<span data-(?:proof|dispatch)="[^"]*"(?: [a-z-]+="[^"]*")*>|<\/span>/g;
-const closingTag = "</span>";
-
-/** A writing cut at its span tags: the tags in order, the stretches of bytes around them (one more
- *  than the tags), and how many spans are open over each stretch, 0 outside every span. */
-type Cut = { stretches: string[]; tags: string[]; depths: number[] };
-
-/** `markdown` cut at its span tags, or undefined where a closing tag closes no span or a span is
- *  left open. */
-function cutAtSpanTags(markdown: string): Cut | undefined {
-  const cut: Cut = { stretches: [], tags: [], depths: [] };
-  let from = 0;
-  let depth = 0;
-  for (const tag of markdown.matchAll(spanTag)) {
-    cut.stretches.push(markdown.slice(from, tag.index));
-    cut.depths.push(depth);
-    cut.tags.push(tag[0]);
-    depth += tag[0] === closingTag ? -1 : 1;
-    if (depth < 0) return undefined;
-    from = tag.index + tag[0].length;
-  }
-  cut.stretches.push(markdown.slice(from));
-  cut.depths.push(depth);
-  return depth === 0 ? cut : undefined;
-}
-
-const reference = /&#(?:[xX]([0-9a-fA-F]{1,6})|([0-9]{1,7}));/y;
-
-/** The unit of Markdown at `at` and the character it stands for: a backslash escape of ASCII
- *  punctuation, a numeric character reference, or one character as it is. */
-function unitAt(markdown: string, at: number): { char: string; length: number } {
-  if (markdown[at] === "\\" && /[!-/:-@[-`{-~]/.test(markdown[at + 1] ?? "")) {
-    return { char: markdown[at + 1], length: 2 };
-  }
-  reference.lastIndex = at;
-  const found = reference.exec(markdown);
-  const code = found && (found[1] ? Number.parseInt(found[1], 16) : Number(found[2]));
-  if (found && code !== null && code <= 0x10ffff) {
-    return { char: String.fromCodePoint(code), length: found[0].length };
-  }
-  return { char: markdown[at], length: 1 };
-}
-
-/** The characters `markdown`'s units stand for: the same text whichever escapes it takes. */
-function textOf(markdown: string): string {
-  let text = "";
-  for (let at = 0; at < markdown.length; ) {
-    const unit = unitAt(markdown, at);
-    text += unit.char;
-    at += unit.length;
-  }
-  return text;
-}
-
-/** Where the units of `copy` from `at` that stand for `text` end, or undefined where they stand
- *  for other characters. */
-function pastText(copy: string, at: number, text: string): number | undefined {
-  let end = at;
-  for (let read = 0; read < text.length; ) {
-    if (end >= copy.length) return undefined;
-    const unit = unitAt(copy, end);
-    if (!text.startsWith(unit.char, read)) return undefined;
-    read += unit.char.length;
-    end += unit.length;
-  }
-  return end;
-}
-
-/**
- * Whether `head`, the head's writing of a block cut at its span tags, writes the words of the span
- * whose opening tag is `head.tags[open]` in the bytes that `copy`, the head's writing of the block
- * with that span's own mark taken off, writes for them at the same place. Both are read from their
- * starts, stretch by stretch and tag by tag. A stretch inside the span, at any depth, must be
- * `copy`'s next bytes, but the one right before the span's closing tag may end in one backslash
- * more: the one writeSpanMark adds to a backslash that ends a span's words, so that it does not
- * escape the closing tag. Every span tag but the span's own two must be `copy`'s next bytes, since
- * `copy` writes every other span. A stretch outside the span saw the span's tag next to it where
- * `copy` has the span's words, so an escape that rests on the next character may differ: it must
- * stand for the same characters as `copy`'s next bytes. Where both readings of a stretch fit (a run
- * of backslashes), both are followed, and one must read all of `copy`.
- */
-function ownInside(head: Cut, open: number, copy: string): boolean {
-  let close = open;
-  for (let depth = 0; ; close++) {
-    depth += head.tags[close] === closingTag ? -1 : 1;
-    if (depth === 0) break;
-  }
-  let reached = new Set([0]);
-  head.stretches.forEach((stretch, index) => {
-    const ends = new Set<number>();
-    for (const at of reached) {
-      if (index <= open || index > close) {
-        const end = pastText(copy, at, textOf(stretch));
-        if (end !== undefined) ends.add(end);
-        continue;
-      }
-      if (copy.startsWith(stretch, at)) ends.add(at + stretch.length);
-      const shorter = stretch.slice(0, -1);
-      if (index === close && stretch.endsWith("\\") && copy.startsWith(shorter, at)) {
-        ends.add(at + shorter.length);
-      }
-    }
-    // The tag after this stretch: the span's own, which `copy` does not write, or another span's.
-    const tag = head.tags[index];
-    reached =
-      tag === undefined || index === open || index === close
-        ? ends
-        : new Set(
-            [...ends].filter((end) => copy.startsWith(tag, end)).map((end) => end + tag.length)
-          );
-  });
-  return reached.has(copy.length);
-}
-
-/**
- * Whether a closing tag in `markdown` stands right after an odd run of backslashes: the last of
- * them escapes the tag's `<`, so a reader reads no tag there. writeSpanMark writes a backslash that
- * ends a span's words as two so that no closing tag is escaped.
- */
-function escapesAClosingTag(markdown: string): boolean {
-  for (const tag of markdown.matchAll(spanTag)) {
-    if (tag[0] !== closingTag) continue;
-    let start = tag.index;
-    while (start > 0 && markdown[start - 1] === "\\") start--;
-    if ((tag.index - start) % 2 === 1) return true;
-  }
-  return false;
-}
-
-const spanTagAt = new RegExp(spanTag.source, "y");
-
-/** The cells of a line written as a table row: the bytes before its first `|` (the markers of the
- *  quotes and list items around the table), and the bytes between each two pipes; undefined where
- *  the line does not end in the pipe after its last cell. A pipe escaped by a backslash, as the
- *  writer escapes one inside a cell, or inside a span tag separates no cells. */
-function tableRow(line: string): { prefix: string; cells: string[] } | undefined {
-  const start = line.indexOf("|");
-  if (start < 0) return undefined;
-  const cells: string[] = [];
-  let from = start + 1;
-  for (let at = from; at < line.length; at++) {
-    spanTagAt.lastIndex = at;
-    const tag = spanTagAt.exec(line);
-    if (tag) at += tag[0].length - 1;
-    else if (line[at] === "\\") at++;
-    else if (line[at] === "|") {
-      cells.push(line.slice(from, at));
-      from = at + 1;
-    }
-  }
-  return cells.length > 0 && from === line.length
-    ? { prefix: line.slice(0, start), cells }
-    : undefined;
-}
-
-/** A table column's alignment, as its delimiter cell's colons give it. */
-type Alignment = { left: boolean; right: boolean };
-
-/** `cell`'s written words: the cell without the space each side and the spaces that pad it to its
- *  column's width, which stand after the words, before them in a right-aligned column and around
- *  them in a centred one. Spaces of the words' own at that edge go with them, as a GFM reader drops
- *  them from the cell too. */
-function cellWords(cell: string, { left, right }: Alignment): string {
-  const inner = cell.slice(1, -1);
-  if (!right) return inner.replace(/ +$/, "");
-  return left ? inner.replace(/^ +| +$/g, "") : inner.replace(/^ +/, "");
-}
-
-/**
- * The rows of a table whose cells' written words are `rows`, header first, as markdown-table writes
- * them with the settings mdast-util-gfm-table passes it when `tablePipeAlign`, `tableCellPadding`
- * and `stringLength` are left unset, as the Proof editor leaves them: the header row, then the
- * delimiter row, then the others. Every cell of a column, the delimiter cell included, is padded to
- * the column's widest cell, measured in UTF-16 units: after the words, before them where the column
- * is right-aligned, and around them where it is centred, the odd space before. The delimiter cell
- * holds its alignment's colons around as many dashes as fill that width, and at least one.
- */
-function alignedTable(rows: string[][], alignments: Alignment[]): string[] {
-  const colons = alignments.map(({ left, right }) => Number(left) + Number(right));
-  const widths = alignments.map((_, column) =>
-    Math.max(colons[column] + 1, ...rows.map((row) => row[column].length))
-  );
-  const delimiter = alignments.map(
-    ({ left, right }, column) =>
-      `${left ? ":" : ""}${"-".repeat(widths[column] - colons[column])}${right ? ":" : ""}`
-  );
-  const line = (cells: string[]) =>
-    `|${cells
-      .map((cell, column) => {
-        const room = widths[column] - cell.length;
-        const { left, right } = alignments[column];
-        const before = right ? (left ? Math.ceil(room / 2) : room) : 0;
-        return ` ${" ".repeat(before)}${cell}${" ".repeat(room - before)} `;
-      })
-      .join("|")}|`;
-  return [line(rows[0]), line(delimiter), ...rows.slice(1).map(line)];
-}
-
-/** A table or setext heading of a writing: its lines as written, and whether the bytes the writer
- *  sizes by the written width of its words are exactly that width. */
-type Sized = { text: string; fits: boolean };
-
-// A blank line, inside the quotes around it too; the start of a list item.
-const blank = /^[ >]*$/;
-const listItemStart = /^(?:[*+-]|\d{1,9}[.)])(?: |$)/;
-
-/**
- * The tables and setext headings of `markdown` (Sized), and `markdown` with the bytes the writer
- * sizes from the written width of their words left out: each table cell as its words with one
- * space each side, each delimiter cell as one dash between its alignment's colons, and each setext
- * underline as one `=` or `-`.
- *
- * A table is a delimiter row (its cells `-` runs, each with a colon or none at either end, written
- * with a space each side) under a header row of as many cells, and every row after it of as many
- * cells behind the same markers; it fits when its rows are alignedTable's for its cells' words. A
- * setext underline is a run of `=` or of `-` right under a line behind the same markers that is not
- * blank and starts no list item (an empty item `-` under another item is no underline); it fits
- * when it is as long as that line, the heading's last, without the markers. The heading's lines run
- * up from it to the first blank line.
- */
-function sizedByWidth(markdown: string): { rest: string; sized: Sized[] } {
-  const lines = markdown.split("\n");
-  const rest = [...lines];
-  const sized: Sized[] = [];
-  // The first line after the last table found: a table's rows are no heading's lines.
-  let free = 0;
-  for (let at = 1; at < lines.length; at++) {
-    const delimiter = tableRow(lines[at]);
-    const header = at > free ? tableRow(lines[at - 1]) : undefined;
-    if (
-      delimiter &&
-      header &&
-      blank.test(delimiter.prefix) &&
-      delimiter.cells.every((cell) => /^ :?-+:? $/.test(cell)) &&
-      header.prefix.length === delimiter.prefix.length &&
-      header.cells.length === delimiter.cells.length
-    ) {
-      const rows = [header];
-      let end = at + 1;
-      for (; end < lines.length; end++) {
-        const row = tableRow(lines[end]);
-        if (row?.prefix !== delimiter.prefix || row.cells.length !== header.cells.length) break;
-        rows.push(row);
-      }
-      const padded = rows.every((row) =>
-        row.cells.every((cell) => cell.length > 1 && cell.startsWith(" ") && cell.endsWith(" "))
-      );
-      if (padded) {
-        const alignments = delimiter.cells.map((cell) => ({
-          left: cell[1] === ":",
-          right: cell[cell.length - 2] === ":",
-        }));
-        const words = rows.map((row) =>
-          row.cells.map((cell, column) => cellWords(cell, alignments[column]))
-        );
-        const written = lines.slice(at - 1, end);
-        const markers = written.map((line) => line.slice(0, delimiter.prefix.length));
-        const aligned = alignedTable(words, alignments);
-        sized.push({
-          text: written.join("\n"),
-          fits: aligned.every((row, index) => markers[index] + row === written[index]),
-        });
-        const unpadded = (cells: string[]) => `|${cells.map((cell) => ` ${cell} `).join("|")}|`;
-        const dashes = alignments.map(
-          ({ left, right }) => `${left ? ":" : ""}-${right ? ":" : ""}`
-        );
-        [unpadded(words[0]), unpadded(dashes), ...words.slice(1).map(unpadded)].forEach(
-          (row, index) => {
-            rest[at - 1 + index] = markers[index] + row;
+    },
+    /** The number, from 1, of each line a block of HTML starts on in the engine's syntax of
+     *  `markdown`; none where that syntax throws. */
+    htmlLines: (markdown: string): number[] => {
+      const lines: number[] = [];
+      const visit = (node: SyntaxNode) => {
+        for (const child of node.children ?? []) {
+          if (child.type === "html" && BLOCK_PARENTS.has(node.type) && child.position) {
+            lines.push(child.position.start.line);
           }
-        );
-        free = end;
-        at = end - 1;
-        continue;
+          visit(child);
+        }
+      };
+      try {
+        visit(syntax.parse(markdown));
+      } catch {
+        return [];
       }
-    }
-    const underline = /^([ >]*)(=+|-+)$/.exec(lines[at]);
-    const last = lines[at - 1];
-    if (
-      underline &&
-      at > free &&
-      last.startsWith(underline[1]) &&
-      !blank.test(last) &&
-      !listItemStart.test(last.slice(underline[1].length))
-    ) {
-      const [, markers, run] = underline;
-      let first = at - 1;
-      while (first > free && !blank.test(lines[first - 1])) first--;
-      sized.push({
-        text: lines.slice(first, at + 1).join("\n"),
-        fits: run.length === last.length - markers.length,
-      });
-      rest[at] = markers + run[0];
-    }
-  }
-  return { rest: rest.join("\n"), sized };
+      return lines;
+    },
+  };
 }
 
-const show = (rendering: Rendering) =>
-  "error" in rendering
-    ? `error ${JSON.stringify(rendering.error)}`
-    : JSON.stringify(rendering.markdown);
+type Entry = { name: string; pm_json: DocumentJSON };
+type Collection = {
+  inputs: string;
+  counts: Record<string, number>;
+  fixtures: Entry[];
+  grid: Entry[];
+};
+type Unit = { entry: string; block: number | "whole"; doc: DocumentJSON };
+type CaptureFile = {
+  inputs: string;
+  counts: Record<string, number>;
+  stallSeconds: number;
+  writings: {
+    entry: string;
+    block: number | "whole";
+    input: string;
+    rendering: CaptureRendering;
+  }[];
+};
+/** The head's packages/dispatch/e2e/html-first-line-fixtures.ts, as far as this script uses it. */
+type FixtureModule = {
+  collectFixtureInputs(): Collection;
+  fixtureUnits(collection: Collection): Iterable<Unit>;
+  validateFixtureWritings(file: CaptureFile, collection: Collection): void;
+  canonical(node: DocumentJSON): DocumentJSON;
+};
 
-/**
- * The class of a writing that differs between base and head, given, where the block holds a span
- * mark, the writings of its neutralized copy and the head's writings of its copies each without
- * one span mark (withoutEachSpanMark), and `spansIn`, which answers whether the head's reader reads
- * each span of the block over the words it covers in the block (spansKept). ownInside allows one
- * more backslash before a span's closing tag and escapesAClosingTag refuses an odd run there, so
- * that backslash must stand exactly where the copy's words end in an odd run before that tag.
- */
-function classify(
-  base: Rendering,
-  head: Rendering,
-  copies: { neutral: { base: Rendering; head: Rendering }; ownMarkOff: Rendering[] } | undefined,
-  spansIn: (markdown: string) => boolean
-): Class {
-  if (copies === undefined) return "other";
-  const { neutral } = copies;
-  if (show(neutral.base) !== show(neutral.head)) return "other";
-  if (!("markdown" in base && "markdown" in head && "markdown" in neutral.head)) return "other";
-  if (escapesAClosingTag(head.markdown)) return "other";
-  // Each table and setext heading the head writes otherwise is at the head's written width, and
-  // the bytes so sized are left out of what follows.
-  const was = sizedByWidth(base.markdown);
-  const is = sizedByWidth(head.markdown);
-  if (was.sized.length !== is.sized.length) return "other";
-  if (is.sized.some(({ text, fits }, index) => !fits && text !== was.sized[index].text)) {
-    return "other";
+/** The entries of the fixture file `path`: a list of them, or an object whose
+ *  `comparisonFixtures` is one. */
+function readFixtures(path: string): Entry[] {
+  const file: Entry[] | { comparisonFixtures?: Entry[] } = JSON.parse(readFileSync(path, "utf8"));
+  const entries = Array.isArray(file) ? file : file.comparisonFixtures;
+  if (!Array.isArray(entries)) {
+    setupError(
+      `${path} is neither a list of fixtures nor an object whose comparisonFixtures is one`
+    );
   }
-  const before = cutAtSpanTags(was.rest);
-  const after = cutAtSpanTags(is.rest);
-  if (before === undefined || after === undefined) return "other";
-  if (JSON.stringify(before.tags) !== JSON.stringify(after.tags)) return "other";
-  // Outside every span: the base's bytes, the text right before a span included.
-  const outsideChanged = after.stretches.some(
-    (stretch, index) => after.depths[index] === 0 && stretch !== before.stretches[index]
+  return entries.map(({ name, pm_json }) => ({ name, pm_json }));
+}
+
+/** A Chromium row's writings, refused unless they hold exactly `collection`'s units, in order,
+ *  each with its input's fingerprint and one writing, one error, or the file's bound for a unit
+ *  the live editor did not finish writing within it. */
+function readCapture(path: string, fixtures: FixtureModule, collection: Collection): CaptureFile {
+  let file: CaptureFile;
+  try {
+    file = JSON.parse(readFileSync(path, "utf8"));
+    fixtures.validateFixtureWritings(file, collection);
+  } catch (error) {
+    setupError(`${path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (typeof file.stallSeconds !== "number" || !(file.stallSeconds > 0)) {
+    setupError(
+      `${path}: the bound ${JSON.stringify(file.stallSeconds)} is not a positive number of seconds`
+    );
+  }
+  for (const [index, { rendering }] of file.writings.entries()) {
+    const one =
+      "markdown" in rendering
+        ? typeof rendering.markdown === "string" &&
+          !("error" in rendering) &&
+          !("stalled" in rendering)
+        : "error" in rendering
+          ? typeof rendering.error === "string" && !("stalled" in rendering)
+          : rendering.stalled === file.stallSeconds;
+    if (!one) {
+      setupError(
+        `${path}: writing ${index} holds ${JSON.stringify(rendering)}, not one Markdown, one error or the file's bound of ${file.stallSeconds} s`
+      );
+    }
+  }
+  return file;
+}
+
+// A tree as this script edits a copy of one.
+type Tree = {
+  type: string;
+  attrs?: Record<string, unknown>;
+  content?: Tree[];
+  marks?: DocumentMarkJSON[];
+  text?: string;
+};
+
+/** A paragraph or a heading whose first child is an html node under no mark, of a value holding
+ *  no line ending: the path to the textblock, and the value. */
+type Site = { path: number[]; value: string };
+
+/** Each site of `doc`, in document order. */
+function sitesOf(doc: DocumentJSON): Site[] {
+  const sites: Site[] = [];
+  const visit = (node: DocumentJSON, path: number[]) => {
+    if (node.type === "paragraph" || node.type === "heading") {
+      const first = node.content?.[0];
+      const value = first?.attrs?.value;
+      if (
+        first?.type === "html" &&
+        (first.marks ?? []).length === 0 &&
+        typeof value === "string" &&
+        value !== "" &&
+        !/[\r\n]/.test(value)
+      ) {
+        sites.push({ path, value });
+      }
+      return;
+    }
+    for (const [index, child] of (node.content ?? []).entries()) visit(child, [...path, index]);
+  };
+  visit(doc, []);
+  return sites;
+}
+
+/** `doc` with the first node of each textblock `replacements` names replaced by a text node of
+ *  its `text`, joined with the unmarked text right after it, as the writers join it. */
+function withFirstAsText(
+  doc: DocumentJSON,
+  replacements: { path: number[]; text: string }[]
+): DocumentJSON {
+  const copy = structuredClone(doc) as Tree;
+  for (const { path, text } of replacements) {
+    const textblock = path.reduce(
+      (node: Tree, index) => (node.content as Tree[])[index] as Tree,
+      copy
+    );
+    const rest = (textblock.content ?? []).slice(1);
+    let joined = text;
+    let at = 0;
+    for (
+      let next = rest[at];
+      next?.type === "text" && (next.marks ?? []).length === 0;
+      next = rest[at]
+    ) {
+      joined += next.text ?? "";
+      at += 1;
+    }
+    textblock.content = [{ type: "text", text: joined }, ...rest.slice(at)];
+  }
+  return copy as DocumentJSON;
+}
+
+/** The text a probe writes in place of site `index`'s node: letters and digits, which no writer
+ *  escapes, and nothing a writing otherwise holds. */
+const MARKER = "HTMLFIRSTLINESITE";
+const marker = (index: number) => `${MARKER}${index}X`;
+
+/** Where the base writer wrote one site: the line (from 0) and the bytes before the node on it. */
+type Place = { line: number; prefix: string };
+
+/** Each site's place in `probe`, the writing of the input with site `i`'s node replaced by
+ *  `marker(i)`; undefined for a site whose marker the probe does not hold exactly once. */
+function placesIn(probe: string, count: number): (Place | undefined)[] {
+  return Array.from({ length: count }, (_, index) => {
+    const text = marker(index);
+    const at = probe.indexOf(text);
+    if (at < 0 || probe.includes(text, at + 1)) return undefined;
+    const lineStart = probe.lastIndexOf("\n", at - 1) + 1;
+    return {
+      line: probe.slice(0, at).split("\n").length - 1,
+      prefix: probe.slice(lineStart, at),
+    };
+  });
+}
+
+/** Whether `writing` holds `value` at `place`, after the same prefix. */
+function holdsAt(writing: string, place: Place, value: string): boolean {
+  return writing.split("\n")[place.line]?.startsWith(place.prefix + value) ?? false;
+}
+
+/** `writing` with `[]()` inserted right before each place's node. */
+function withEmptyLinks(writing: string, places: Place[]): string {
+  const lines = writing.split("\n");
+  for (const { line, prefix } of places) {
+    lines[line] = `${prefix}[]()${(lines[line] as string).slice(prefix.length)}`;
+  }
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------------------------
+
+const commits = { base: commitOf(checkouts.base), head: commitOf(checkouts.head) };
+
+const fixtureModulePath = join(
+  checkouts.head,
+  "packages",
+  "dispatch",
+  "e2e",
+  "html-first-line-fixtures.ts"
+);
+if (!existsSync(fixtureModulePath)) setupError(`the head holds no ${fixtureModulePath}`);
+// The head's module, by a path known only at run time: the collection is the head's own.
+const fixtures = await setupStep(
+  `import the head's fixture module ${fixtureModulePath}`,
+  async () => (await import(fixtureModulePath)) as FixtureModule
+);
+
+const collection = await setupStep<Collection>("the head's fixture collection", () =>
+  values.fixtures === undefined
+    ? fixtures.collectFixtureInputs()
+    : { inputs: "", counts: {}, fixtures: readFixtures(resolve(values.fixtures)), grid: [] }
+);
+const units = await setupStep("the head's fixture units", () => [
+  ...fixtures.fixtureUnits(collection),
+]);
+const captures =
+  chromiumFiles === undefined
+    ? undefined
+    : {
+        base: await setupStep(`the base's Chromium writings ${chromiumFiles.base}`, () =>
+          readCapture(chromiumFiles.base, fixtures, collection)
+        ),
+        head: await setupStep(`the head's Chromium writings ${chromiumFiles.head}`, () =>
+          readCapture(chromiumFiles.head, fixtures, collection)
+        ),
+      };
+const writers: readonly Writer[] = captures === undefined ? ownWriters : writerOrder;
+const complete = values.fixtures === undefined && captures !== undefined;
+if (captures !== undefined && captures.base.stallSeconds !== captures.head.stallSeconds) {
+  setupError(
+    `the base's Chromium writings were bounded at ${captures.base.stallSeconds} s a call and the head's at ${captures.head.stallSeconds} s: both commits are written under one bound`
   );
-  if (outsideChanged) return "other";
-  const ownMarkOff = copies.ownMarkOff.flatMap((copy) =>
-    "markdown" in copy ? [sizedByWidth(copy.markdown).rest] : []
-  );
-  const eachSpanOwn = after.tags.every(
-    (tag, open) => tag === closingTag || ownMarkOff.some((copy) => ownInside(after, open, copy))
-  );
-  return eachSpanOwn && spansIn(head.markdown) ? "span-content" : "other";
+}
+
+// The values of an accepted class, as the head's Go golden records them.
+const goldenPath = pmdocPath(checkouts.head, "testdata", "html-first-line-grid.json");
+if (!existsSync(goldenPath)) setupError(`the head holds no ${goldenPath}`);
+const acceptedClass = await setupStep(`read the head's accepted classes from ${goldenPath}`, () => {
+  const accepted = new Set<string>();
+  const golden = JSON.parse(readFileSync(goldenPath, "utf8")) as {
+    values: { html: string; class?: string }[];
+  };
+  for (const value of golden.values) {
+    if (value.class !== undefined) accepted.add(value.html);
+  }
+  return accepted;
+});
+
+// Each distinct unit document once: unit `u` is document `documentOf[u]`.
+const documents: DocumentJSON[] = [];
+const documentOf: number[] = [];
+{
+  const seen = new Map<string, number>();
+  for (const { doc } of units) {
+    const key = digest(JSON.stringify(doc));
+    let index = seen.get(key);
+    if (index === undefined) {
+      index = documents.push(doc) - 1;
+      seen.set(key, index);
+    }
+    documentOf.push(index);
+  }
 }
 
 // One happy-dom window serves every editor of both checkouts; it is the global one, as
 // tests/dom-window.ts installs it, because the editor draws from `globalThis.document`.
 const window = new Window();
 Object.assign(globalThis, { document: window.document, window });
-const proof = {
-  base: await proofWriters(checkouts.base, window),
-  head: await proofWriters(checkouts.head, window),
+const tools = {
+  base: await setupStep(`the base's editor tools in ${checkouts.base}`, () =>
+    checkoutTools(checkouts.base, window, fixtures.canonical)
+  ),
+  head: await setupStep(`the head's editor tools in ${checkouts.head}`, () =>
+    checkoutTools(checkouts.head, window, fixtures.canonical)
+  ),
 };
 
-type Fixture = { name: string; pm_json: DocumentJSON };
-/** The entries of the fixture file `path`: a list of them, or an object whose
- *  `comparisonFixtures` is one. */
-function readFixtures(path: string): Fixture[] {
-  const file: Fixture[] | { comparisonFixtures?: Fixture[] } = JSON.parse(
-    readFileSync(path, "utf8")
-  );
-  const entries = Array.isArray(file) ? file : file.comparisonFixtures;
-  if (!Array.isArray(entries))
-    throw new Error(
-      `${path} is neither a list of fixtures nor an object whose comparisonFixtures is one`
-    );
-  return entries;
-}
-const fixtures = values.fixtures
-  ? readFixtures(resolve(values.fixtures))
-  : [
-      ...readFixtures(pmdocPath(checkouts.head, "testdata", "fixtures.json")),
-      ...readFixtures(pmdocPath(checkouts.head, "testdata", "span-escape.json")),
-    ];
-
-// Every document written, in one list each writer takes whole: per entry its whole document, then
-// each of its blocks alone, then the neutralized copy of each whole document and each block holding
-// a span mark (`neutral`, its index in that list), then each one's copies without one span mark
-// (`ownMarkOff`), which only the head writes. A copy that another unit's copy already is takes that
-// one's index. Every block of every entry is written, not only the blocks of an entry whose whole
-// writing differs: a run writes about 3,000 documents at the base and 3,300 at the head, in under
-// a minute each, most of it in the live editor (a fresh editor for each), and each checkout's
-// `go test` takes 1.5 to 3 s with its build cached (9 s without).
-type Unit = {
-  entry: string;
-  block: number | "whole";
-  doc: DocumentJSON;
-  neutral?: number;
-  ownMarkOff: number[];
-};
-const units: Unit[] = fixtures.flatMap(({ name, pm_json }) => [
-  { entry: name, block: "whole" as const, doc: pm_json, ownMarkOff: [] },
-  ...(pm_json.content ?? []).map((block, index) => ({
-    entry: name,
-    block: index,
-    doc: { type: "doc", content: [block] },
-    ownMarkOff: [],
-  })),
-]);
-const documents = units.map((unit) => unit.doc);
-const listedCopies = new Map<string, number>();
-const listed = (copy: DocumentJSON) => {
-  const key = JSON.stringify(copy);
-  const index = listedCopies.get(key) ?? documents.push(copy) - 1;
-  listedCopies.set(key, index);
-  return index;
-};
-const marked = units.filter((unit) => holdsSpanMark(unit.doc));
-for (const unit of marked) unit.neutral = listed(neutralized(unit.doc));
-// The documents both checkouts write.
-const atBoth = documents.length;
-for (const unit of marked) unit.ownMarkOff = withoutEachSpanMark(unit.doc).map(listed);
-
-const renderings = {} as Record<Writer, { base: Rendering[]; head: Rendering[] }>;
-for (const writer of writers) {
-  const sides = {} as { base: Rendering[]; head: Rendering[] };
-  for (const side of ["base", "head"] as const) {
-    const started = performance.now();
-    const written = side === "base" ? documents.slice(0, atBoth) : documents;
-    sides[side] =
-      writer === "go"
-        ? await renderWithGo(checkouts[side], written)
-        : await proof[side][writer](written);
-    const seconds = ((performance.now() - started) / 1000).toFixed(1);
-    console.error(`${writer} ${side}: ${written.length} documents in ${seconds} s`);
+/** `writer`'s writing at `side` of `docs`. */
+async function writeWith(
+  writer: OwnWriter,
+  side: Side,
+  docs: DocumentJSON[]
+): Promise<Rendering[]> {
+  switch (writer) {
+    case "go":
+      return renderWithGo(checkouts[side], docs);
+    case "headless":
+      return tools[side].headless(docs);
+    case "live-happy-dom":
+      return tools[side].live(docs);
   }
-  renderings[writer] = sides;
+}
+
+const written = {} as Record<OwnWriter, Record<Side, Rendering[]>>;
+try {
+  for (const writer of ownWriters) {
+    written[writer] = {} as Record<Side, Rendering[]>;
+    for (const side of sides) {
+      const started = performance.now();
+      written[writer][side] = await writeWith(writer, side, documents);
+      const seconds = ((performance.now() - started) / 1000).toFixed(1);
+      console.error(`${writer} ${side}: ${documents.length} documents in ${seconds} s`);
+    }
+  }
+} catch (error) {
+  setupError(error instanceof Error ? error.message : String(error));
+}
+
+/** `writer`'s writing at `side` of unit `unit`. */
+function renderingOf(writer: Writer, side: Side, unit: number): CaptureRendering {
+  if (writer === "live-chromium") {
+    if (captures === undefined) throw new Error("no Chromium writings");
+    return captures[side].writings[unit].rendering;
+  }
+  return written[writer][side][documentOf[unit]];
+}
+
+// ---------------------------------------------------------------------------------------------
+// The reader pass: each distinct Markdown once, with every case it came from (originCode).
+
+const corpusDirectory = pmdocPath(checkouts.head, "testdata", "corpus");
+const corpus = readdirSync(corpusDirectory)
+  .filter((name) => name.endsWith(".md"))
+  .sort();
+/** A case a Markdown came from: a corpus file, or a writer's writing of a unit at one side. */
+const originCode = (unit: number, writer: Writer, side: Side) =>
+  (unit * writerOrder.length + writerOrder.indexOf(writer)) * sides.length + sides.indexOf(side);
+const corpusCode = (index: number) => -1 - index;
+function originName(code: number): string {
+  if (code < 0) return `corpus ${corpus[-1 - code]}`;
+  const side = sides[code % sides.length];
+  const rest = Math.floor(code / sides.length);
+  const writer = writerOrder[rest % writerOrder.length];
+  const unit = units[Math.floor(rest / writerOrder.length)];
+  return `${writer} ${side} ${unit.entry} block ${unit.block}`;
+}
+
+const readerInputs = new Map<string, number>();
+const inputs: string[] = [];
+const originsOf: number[][] = [];
+const note = (markdown: string, code: number) => {
+  let index = readerInputs.get(markdown);
+  if (index === undefined) {
+    index = inputs.push(markdown) - 1;
+    readerInputs.set(markdown, index);
+    originsOf.push([]);
+  }
+  originsOf[index].push(code);
+};
+for (const [index, name] of corpus.entries()) {
+  note(readFileSync(join(corpusDirectory, name), "utf8"), corpusCode(index));
+}
+let readings = corpus.length;
+for (const unit of units.keys()) {
+  for (const writer of writers) {
+    for (const side of sides) {
+      const rendering = renderingOf(writer, side, unit);
+      if ("markdown" in rendering) {
+        note(rendering.markdown, originCode(unit, writer, side));
+        readings += 1;
+      }
+    }
+  }
+}
+
+let goReadings: Record<Side, GoReading[]>;
+try {
+  goReadings = {
+    base: await readWithGo(checkouts.base, inputs),
+    head: await readWithGo(checkouts.head, inputs),
+  };
+} catch (error) {
+  setupError(error instanceof Error ? error.message : String(error));
+}
+const readerFailures: string[] = [];
+const readerMismatches = { go: 0, engine: 0 };
+const goText = (reading: GoReading) =>
+  reading.refusal === undefined
+    ? `tree ${reading.reading}`
+    : `refusal ${JSON.stringify(reading.refusal)}`;
+const engineText = (reading: EngineReading) =>
+  "reading" in reading ? `tree ${reading.reading}` : `refusal ${JSON.stringify(reading.refusal)}`;
+{
+  const started = performance.now();
+  for (const [index, markdown] of inputs.entries()) {
+    const differs: string[] = [];
+    const go = { base: goText(goReadings.base[index]), head: goText(goReadings.head[index]) };
+    if (go.base !== go.head) {
+      readerMismatches.go += 1;
+      differs.push(`Go's reader: base ${go.base}, head ${go.head}`);
+    }
+    const engine = {
+      base: engineText(tools.base.read(markdown)),
+      head: engineText(tools.head.read(markdown)),
+    };
+    if (engine.base !== engine.head) {
+      readerMismatches.engine += 1;
+      differs.push(`the engine: base ${engine.base}, head ${engine.head}`);
+    }
+    if (differs.length > 0) {
+      const origins = originsOf[index].map(originName).join("; ");
+      readerFailures.push(`${JSON.stringify(markdown)}: ${differs.join("; ")}; from ${origins}`);
+    }
+  }
+  const seconds = ((performance.now() - started) / 1000).toFixed(1);
+  console.error(`engine readings: ${inputs.length} inputs at each checkout in ${seconds} s`);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The writings that changed, classified.
+
+type Difference = { writer: Writer; unit: number; base: Rendering; head: Rendering };
+const differences: Difference[] = [];
+const refusedAtBoth = Object.fromEntries(writers.map((writer) => [writer, 0])) as Record<
+  Writer,
+  number
+>;
+/** The live-chromium units the live editor did not finish writing at both checkouts, and those it
+ *  did not finish at one only: no other writer's rendering is ever stalled. */
+const stalledAtBoth: number[] = [];
+const stalledAtOne: { unit: number; side: Side; base: CaptureRendering; head: CaptureRendering }[] =
+  [];
+for (const writer of writers) {
+  for (const unit of units.keys()) {
+    const base = renderingOf(writer, "base", unit);
+    const head = renderingOf(writer, "head", unit);
+    // A stalled unit has no writing: its bytes are not compared and it is no refusal.
+    if ("stalled" in base || "stalled" in head) {
+      if ("stalled" in base && "stalled" in head) stalledAtBoth.push(unit);
+      else stalledAtOne.push({ unit, side: "stalled" in base ? "base" : "head", base, head });
+      continue;
+    }
+    if (show(base) === show(head)) {
+      if ("error" in base) refusedAtBoth[writer] += 1;
+      continue;
+    }
+    differences.push({ writer, unit, base, head });
+  }
+}
+
+/** The base writer whose writings of edited inputs a writer's edits are taken from. */
+const editsFrom = (writer: Writer): OwnWriter =>
+  writer === "live-chromium" ? "live-happy-dom" : writer;
+
+const siteCache = new Map<number, Site[]>();
+const sitesOfUnit = (unit: number) => {
+  let sites = siteCache.get(unit);
+  if (sites === undefined) {
+    sites = sitesOf(units[unit].doc);
+    siteCache.set(unit, sites);
+  }
+  return sites;
+};
+
+/** Writes, at the base, each document `wanted` keys under each own writer, and answers each
+ *  writing by writer and key. */
+async function writeAtBase(
+  wanted: Map<OwnWriter, Map<string, DocumentJSON>>
+): Promise<Map<OwnWriter, Map<string, Rendering>>> {
+  const out = new Map<OwnWriter, Map<string, Rendering>>();
+  for (const [writer, docs] of wanted) {
+    const keys = [...docs.keys()];
+    const renderings = await writeWith(writer, "base", [...docs.values()]);
+    out.set(
+      writer,
+      new Map(keys.map((key, index): [string, Rendering] => [key, renderings[index]]))
+    );
+  }
+  return out;
+}
+
+const wantDoc = (
+  wanted: Map<OwnWriter, Map<string, DocumentJSON>>,
+  writer: OwnWriter,
+  key: string,
+  make: () => DocumentJSON
+) => {
+  let docs = wanted.get(writer);
+  if (docs === undefined) {
+    docs = new Map();
+    wanted.set(writer, docs);
+  }
+  if (!docs.has(key)) docs.set(key, make());
+};
+
+// First: each changed unit's probe, every site's node replaced by its marker.
+const probesWanted = new Map<OwnWriter, Map<string, DocumentJSON>>();
+for (const { writer, unit, base, head } of differences) {
+  const sites = sitesOfUnit(unit);
+  if (sites.length === 0 || !("markdown" in base && "markdown" in head)) continue;
+  wantDoc(probesWanted, editsFrom(writer), `${documentOf[unit]}`, () =>
+    withFirstAsText(
+      units[unit].doc,
+      sites.map(({ path }, index) => ({ path, text: marker(index) }))
+    )
+  );
+}
+let probes: Map<OwnWriter, Map<string, Rendering>>;
+try {
+  probes = await writeAtBase(probesWanted);
+} catch (error) {
+  setupError(error instanceof Error ? error.message : String(error));
+}
+
+/** `writing` with each of `others` written as its marker in place of its value, after the same
+ *  prefix on the same line: every other byte, the line count and each prefix kept. */
+function withMarkersAt(
+  writing: string,
+  others: { index: number; place: Place; value: string }[]
+): string {
+  const lines = writing.split("\n");
+  // Rightmost first, so that two sites on one line, a table row's cells, keep their places.
+  const rightmostFirst = [...others].sort(
+    (left, right) => right.place.prefix.length - left.place.prefix.length
+  );
+  for (const { index, place, value } of rightmostFirst) {
+    const line = lines[place.line];
+    lines[place.line] =
+      `${place.prefix}${marker(index)}${line.slice(place.prefix.length + value.length)}`;
+  }
+  return lines.join("\n");
+}
+
+/** Go's readings at the base of the Markdown the reader pass did not read: a site's context. */
+const contextReadings = new Map<string, GoReading>();
+const engineLineCache = new Map<string, number[]>();
+/** The lines, from 1, a block of HTML starts on in `markdown`, a base writing or a site's context,
+ *  in Go's reader and in the engine at the base. */
+function htmlLinesAtBase(markdown: string): { go: number[]; engine: number[] } {
+  const index = readerInputs.get(markdown);
+  const go = index === undefined ? contextReadings.get(markdown) : goReadings.base[index];
+  if (go === undefined) throw new Error(`no reading of ${JSON.stringify(markdown)} at the base`);
+  let engine = engineLineCache.get(markdown);
+  if (engine === undefined) {
+    engine = tools.base.htmlLines(markdown);
+    engineLineCache.set(markdown, engine);
+  }
+  return { go: go.htmlLines, engine };
+}
+
+type Verdict = { kind: Class; detail: string };
+/** A site the base writer wrote as it is, where its probe puts it, and its context: the base
+ *  writing with every other such site's node written as its marker, so that no other site's base
+ *  writing (a raw text or comment block left open) decides whether this site's line opens a block
+ *  of HTML. */
+type Candidate = { site: Site; index: number; place: Place; context: string };
+type Plan = {
+  difference: Difference;
+  verdict?: Verdict;
+  candidates: Candidate[];
+  subs: Candidate[];
+  keeps: Candidate[];
+  key: string;
+};
+
+// Then: each site the base writer wrote as it is, in its context.
+const plans: Plan[] = [];
+const contexts = new Set<string>();
+for (const difference of differences) {
+  const { writer, unit, base, head } = difference;
+  const plan: Plan = { difference, candidates: [], subs: [], keeps: [], key: "" };
+  plans.push(plan);
+  if (!("markdown" in base && "markdown" in head)) {
+    plan.verdict = { kind: "other", detail: "an error at one side, or another error at each" };
+    continue;
+  }
+  if (writer === "live-chromium") {
+    const twin = renderingOf("live-happy-dom", "base", unit);
+    if (show(twin) !== show(base)) {
+      plan.verdict = {
+        kind: "other",
+        detail: `the live-happy-dom writer, whose writings of the edited input the permitted edits are taken from, writes the base input otherwise: ${show(twin)}`,
+      };
+      continue;
+    }
+  }
+  const sites = sitesOfUnit(unit);
+  if (sites.length === 0) {
+    plan.verdict = {
+      kind: "other",
+      detail: "no textblock of the input opens with a one-line html node",
+    };
+    continue;
+  }
+  const probe = probes.get(editsFrom(writer))?.get(`${documentOf[unit]}`);
+  if (probe === undefined || !("markdown" in probe)) {
+    plan.verdict = {
+      kind: "other",
+      detail: `the base writer's probe is ${probe === undefined ? "missing" : show(probe)}`,
+    };
+    continue;
+  }
+  const places = placesIn(probe.markdown, sites.length);
+  const located = sites.flatMap((site, index) => {
+    const place = places[index];
+    return place !== undefined && holdsAt(base.markdown, place, site.value)
+      ? [{ site, index, place, value: site.value }]
+      : [];
+  });
+  plan.candidates = located.map(({ site, index, place }) => ({
+    site,
+    index,
+    place,
+    context: withMarkersAt(
+      base.markdown,
+      located.filter((other) => other.index !== index)
+    ),
+  }));
+  if (plan.candidates.length === 0) {
+    plan.verdict = {
+      kind: "other",
+      detail: "the base writing holds no site's node where the base writer's probe puts it",
+    };
+    continue;
+  }
+  for (const { context } of plan.candidates) {
+    if (!readerInputs.has(context)) contexts.add(context);
+  }
+}
+try {
+  const unread = [...contexts];
+  const read = unread.length === 0 ? [] : await readWithGo(checkouts.base, unread);
+  for (const [index, context] of unread.entries()) contextReadings.set(context, read[index]);
+} catch (error) {
+  setupError(error instanceof Error ? error.message : String(error));
+}
+
+// Then: which sites' lines open a block of HTML in their context, and the edits the head may
+// make there.
+const editedWanted = new Map<OwnWriter, Map<string, DocumentJSON>>();
+for (const plan of plans) {
+  if (plan.verdict !== undefined) continue;
+  const { writer, unit } = plan.difference;
+  const judged = plan.candidates.map((candidate) => {
+    const lines = htmlLinesAtBase(candidate.context);
+    const number = candidate.place.line + 1;
+    return {
+      candidate,
+      opens: lines.go.includes(number) || lines.engine.includes(number),
+      shown: `line ${number}: Go ${JSON.stringify(lines.go)}, engine ${JSON.stringify(lines.engine)}`,
+    };
+  });
+  const qualifying = judged.filter(({ opens }) => opens).map(({ candidate }) => candidate);
+  if (qualifying.length === 0) {
+    plan.verdict = {
+      kind: "other",
+      detail: `no site's line, as the base writes it with every other site's node as its marker, opens a block of HTML in Go's reader or the engine (${judged.map(({ shown }) => shown).join("; ")})`,
+    };
+    continue;
+  }
+  plan.subs = qualifying.filter(({ site }) => acceptedClass.has(site.value));
+  plan.keeps = qualifying.filter(({ site }) => !acceptedClass.has(site.value));
+  if (plan.subs.length > 0) {
+    const subs = plan.subs.map(({ site }) => ({ path: site.path, text: site.value }));
+    plan.key = `${documentOf[unit]}:${plan.subs.map(({ index }) => index).join(",")}:${plan.keeps.map(({ index }) => index).join(",")}`;
+    const doc = units[unit].doc;
+    wantDoc(editedWanted, editsFrom(writer), `${plan.key} edited`, () =>
+      withFirstAsText(doc, subs)
+    );
+    wantDoc(editedWanted, editsFrom(writer), `${plan.key} probe`, () =>
+      withFirstAsText(
+        withFirstAsText(doc, subs),
+        plan.keeps.map(({ site, index }) => ({ path: site.path, text: marker(index) }))
+      )
+    );
+  }
+}
+let edited: Map<OwnWriter, Map<string, Rendering>>;
+try {
+  edited = await writeAtBase(editedWanted);
+} catch (error) {
+  setupError(error instanceof Error ? error.message : String(error));
 }
 await window.happyDOM.close();
+
+/** The verdict on a plan whose sites qualify: the head's writing must be the base writing, or
+ *  the base writer's writing of the input with the accepted classes' sites as text, with `[]()`
+ *  before each other site's node. */
+function verdictOf(plan: Plan): Verdict {
+  if (plan.verdict !== undefined) return plan.verdict;
+  const { writer, base, head } = plan.difference;
+  if (!("markdown" in base && "markdown" in head))
+    throw new Error("unreachable: a plan with an error");
+  let writing = base.markdown;
+  let keeps: Place[] = plan.keeps.map(({ place }) => place);
+  if (plan.subs.length > 0) {
+    const byKey = edited.get(editsFrom(writer));
+    const editedWriting = byKey?.get(`${plan.key} edited`);
+    const editedProbe = byKey?.get(`${plan.key} probe`);
+    if (
+      editedWriting === undefined ||
+      !("markdown" in editedWriting) ||
+      editedProbe === undefined ||
+      !("markdown" in editedProbe)
+    ) {
+      return {
+        kind: "other",
+        detail: `the base writer's writing of the input with its sites as text is ${editedWriting === undefined ? "missing" : show(editedWriting)}, of its probe ${editedProbe === undefined ? "missing" : show(editedProbe)}`,
+      };
+    }
+    writing = editedWriting.markdown;
+    const places = placesIn(
+      editedProbe.markdown,
+      Math.max(-1, ...plan.keeps.map(({ index }) => index)) + 1
+    );
+    keeps = [];
+    for (const { site, index } of plan.keeps) {
+      const place = places[index];
+      if (place === undefined || !holdsAt(writing, place, site.value)) {
+        return {
+          kind: "other",
+          detail: `the base writer's writing of the input with its sites as text does not hold ${JSON.stringify(site.value)} where its probe puts it`,
+        };
+      }
+      keeps.push(place);
+    }
+  }
+  const expected = withEmptyLinks(writing, keeps);
+  const edits = [
+    ...plan.subs.map(({ site, index }) => `${JSON.stringify(site.value)} as text (site ${index})`),
+    ...plan.keeps.map(
+      ({ site, place }) => `[]() before ${JSON.stringify(site.value)} on line ${place.line + 1}`
+    ),
+  ].join(", ");
+  return head.markdown === expected
+    ? { kind: "html-first-line", detail: edits }
+    : {
+        kind: "other",
+        detail: `the head writes otherwise than the base with ${edits}: ${JSON.stringify(expected)}`,
+      };
+}
 
 const counts = Object.fromEntries(
   writers.map((writer) => [writer, Object.fromEntries(classes.map((name) => [name, 0]))])
 ) as Record<Writer, Record<Class, number>>;
-// Blocks a writer refuses at both checkouts alike: no difference, but nothing compared either.
-const refusedByBoth: Record<Writer, number> = { go: 0, headless: 0, live: 0 };
 const failures: string[] = [];
-// Each block written as span-content, with the writers that write it so, in the order listed.
-const edits = new Map<string, Writer[]>();
-// Each writer's blocks are listed first, then its whole documents, as their units stand in order.
-const blocksFirst = [...units.entries()].sort(
-  ([, left], [, right]) => Number(left.block === "whole") - Number(right.block === "whole")
-);
-for (const writer of writers) {
-  const { base, head } = renderings[writer];
-  for (const [index, unit] of blocksFirst) {
-    if (show(base[index]) === show(head[index])) {
-      if ("error" in base[index] && unit.block !== "whole") refusedByBoth[writer]++;
-      continue;
-    }
-    const { neutral } = unit;
-    const kind = classify(
-      base[index],
-      head[index],
-      neutral === undefined
-        ? undefined
-        : {
-            neutral: { base: base[neutral], head: head[neutral] },
-            ownMarkOff: unit.ownMarkOff.map((copy) => head[copy]),
-          },
-      (markdown) => {
-        try {
-          return spansKept(proof.head.charactersOf(unit.doc), proof.head.charactersRead(markdown));
-        } catch {
-          return false; // the head's reader refuses the head's writing
-        }
-      }
-    );
-    // A whole document is listed only when it fails: each of its blocks that changed is listed.
-    if (unit.block === "whole" && kind !== "other") continue;
-    counts[writer][kind]++;
-    // A failing block that holds a span mark shows its copies' writings too: its neutralized copy's
-    // at base and head, and the head's of each copy without one span mark, which the words of a
-    // span are held to.
-    const copiesWritten =
-      neutral !== undefined && kind === "other"
-        ? ` neutralized base ${show(base[neutral])} head ${show(head[neutral])} each without its own mark ${unit.ownMarkOff.map((copy) => show(head[copy])).join(" ")}`
-        : "";
+/** The class each difference was given, by writer and unit. */
+const kindOf = new Map<string, Class>();
+for (const plan of plans) {
+  const { writer, unit, base, head } = plan.difference;
+  const { entry, block } = units[unit];
+  const { kind, detail } = verdictOf(plan);
+  counts[writer][kind] += 1;
+  kindOf.set(`${writer} ${unit}`, kind);
+  if (kind === "html-first-line") {
+    console.log(`${entry} block ${block} ${writer} html-first-line: ${detail}`);
+  } else {
     console.log(
-      `${unit.entry} block ${unit.block} ${writer} ${kind} base ${show(base[index])} head ${show(head[index])}${copiesWritten}`
+      `${entry} block ${block} ${writer} other base ${show(base)} head ${show(head)}: ${detail}`
     );
-    if (kind === "other") failures.push(`${unit.entry} block ${unit.block} (${writer})`);
-    else {
-      const key = `${unit.entry} block ${unit.block}`;
-      edits.set(key, [...(edits.get(key) ?? []), writer]);
+    failures.push(`${entry} block ${block} (${writer})`);
+  }
+}
+for (const { unit, side, base, head } of stalledAtOne) {
+  const { entry, block } = units[unit];
+  console.log(
+    `${entry} block ${block} live-chromium stalled at the ${side} only: base ${show(base)} head ${show(head)}`
+  );
+}
+const stallSeconds = captures?.base.stallSeconds;
+
+/** How the comparison above judged `writer`'s writings of `unit` at base and head. */
+function comparedAs(writer: OwnWriter, unit: number): string {
+  const base = renderingOf(writer, "base", unit);
+  const head = renderingOf(writer, "head", unit);
+  if (show(base) !== show(head)) return `a difference classed ${kindOf.get(`${writer} ${unit}`)}`;
+  return "error" in base ? "refused at both" : "the same writing at both";
+}
+
+const gridEntries = collection.grid.length;
+console.log(
+  `\nsummary: ${collection.fixtures.length + gridEntries} entries (${collection.fixtures.length} fixture entries and controls, ${gridEntries} grid inputs), ${units.length} units, ${documents.length} distinct documents`
+);
+console.log(`  base ${checkouts.base} at ${commits.base}`);
+console.log(`  head ${checkouts.head} at ${commits.head}`);
+if (captures !== undefined && chromiumFiles !== undefined) {
+  console.log(
+    `  live-chromium base ${chromiumFiles.base}, head ${chromiumFiles.head}: ${captures.base.writings.length} writings each, each call into the live editor bounded at ${stallSeconds} s`
+  );
+}
+for (const writer of writers) {
+  const line = classes.map((name) => `${name} ${counts[writer][name]}`).join(", ");
+  const stalls =
+    writer === "live-chromium"
+      ? `; stalled at both: ${stalledAtBoth.length}; stalled at one side: ${stalledAtOne.length}`
+      : "";
+  console.log(
+    `  ${writer}: ${units.length} writings at each side; ${line}; refused at both: ${refusedAtBoth[writer]}${stalls}`
+  );
+}
+console.log(
+  `  reader pass: ${readings} readings of ${inputs.length} distinct inputs (${corpus.length} corpus files), each read by Go's reader and the engine at both checkouts; differing: Go ${readerMismatches.go}, engine ${readerMismatches.engine}`
+);
+if (stalledAtBoth.length > 0) {
+  console.log(
+    `\nunobserved: ${stalledAtBoth.length} inputs whose live writing is unobserved at base and head:`
+  );
+  for (const unit of stalledAtBoth) {
+    const { entry, block } = units[unit];
+    console.log(
+      `  ${entry} block ${block}: live writing unobserved at base and head: the live editor's load did not return within ${stallSeconds} s`
+    );
+    for (const writer of ["go", "headless"] as const) {
+      console.log(
+        `    ${writer}: written at base and head and compared: ${comparedAs(writer, unit)}`
+      );
     }
   }
 }
-
-const blocks = units.length - fixtures.length;
-const markedBlocks = units.filter((unit) => unit.block !== "whole" && unit.neutral !== undefined);
-console.log(
-  `\nsummary: ${blocks} blocks of ${fixtures.length} entries, ${markedBlocks.length} of them holding ${spanMarked}`
-);
-console.log(`  base ${checkouts.base}\n  head ${checkouts.head}`);
-for (const writer of writers) {
-  const line = classes.map((name) => `${name} ${counts[writer][name]}`).join(", ");
-  console.log(`  ${writer}: ${line}; refused at both: ${refusedByBoth[writer]}`);
-}
-if (failures.length > 0) {
-  console.log(`\nFAIL: ${failures.length} changed other than by ${spanContentEdit}:`);
-  for (const failure of failures) console.log(`  ${failure}`);
+if (failures.length > 0 || stalledAtOne.length > 0 || readerFailures.length > 0) {
+  if (failures.length > 0) {
+    console.log(
+      `\nFAIL: ${failures.length} writings changed other than by an html-first-line edit:`
+    );
+    for (const failure of failures) console.log(`  ${failure}`);
+  }
+  if (stalledAtOne.length > 0) {
+    console.log(
+      `\nFAIL: ${stalledAtOne.length} units the live editor did not finish writing within ${stallSeconds} s at one side only:`
+    );
+    for (const { unit, side } of stalledAtOne) {
+      const { entry, block } = units[unit];
+      console.log(`  ${entry} block ${block} (live-chromium, stalled at the ${side})`);
+    }
+  }
+  if (readerFailures.length > 0) {
+    console.log(
+      `\nFAIL: ${readerFailures.length} inputs read otherwise at the head than at the base:`
+    );
+    for (const failure of readerFailures) console.log(`  ${failure}`);
+  }
   process.exit(1);
 }
-console.log(`\nOK: every change is ${spanContentEdit}. The blocks it edits:`);
-for (const [block, editors] of edits) console.log(`  ${block} (${editors.join(", ")})`);
+if (!complete) {
+  console.log(
+    `\nINCOMPLETE: no writing changed other than by an html-first-line edit and every reading agrees, but ${values.fixtures !== undefined ? "--fixtures names a bounded comparison" : "no Chromium writings were given (--live-chromium-base, --live-chromium-head)"}`
+  );
+  process.exit(2);
+}
+if (stalledAtBoth.length > 0) {
+  console.log(
+    `\nINCOMPLETE: no writing changed other than by an html-first-line edit and every reading agrees, but the live writings of ${stalledAtBoth.length} inputs are unobserved at base and head: the live editor's load did not return within ${stallSeconds} s (unobserved, above). The Go writer and the headless engine wrote each of them at base and head, and their comparisons hold (above). Each unobserved live writing is an open gap, so the comparison does not pass.`
+  );
+  process.exit(2);
+}
+console.log(
+  "\nOK: every writing that changed is an html-first-line edit, and every reading agrees."
+);
 process.exit(0);

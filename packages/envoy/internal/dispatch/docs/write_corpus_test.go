@@ -455,7 +455,7 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 		})
 		transaction("refused-unreadable", func(ctx context.Context, step *writeCorpusStep, op func(string)) error {
 			return apply([]model.EditOp{
-				{Op: "replace", Find: edited, With: "<div>x</div>"},
+				{Op: "replace", Find: edited, With: "<div\nclass=\"x\">x</div>"},
 			}, nil, true)(ctx, step, op)
 		})
 		transaction("delete-block", func(ctx context.Context, step *writeCorpusStep, op func(string)) error {

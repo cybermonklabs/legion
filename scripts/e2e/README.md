@@ -83,6 +83,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-github-verified.sh](docs/dispatch-github-verified.md)
 
+## [dispatch-html-first-line.sh](docs/dispatch-html-first-line.md)
+
 ## [verification-results.sh](docs/verification-results.md)
 
 ## [typed-block-parity.sh](docs/typed-block-parity.md)

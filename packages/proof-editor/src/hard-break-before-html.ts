@@ -48,13 +48,17 @@
  * a space for the break, and no two spaces replace it.
  * Writer only: a parse runs no handler.
  * `./lib` and `./lib-headless` spread `hardBreakHandlers`, which holds both and a `root` handler
- * that writes as the default does, in their markdown writer's `handlers`.
+ * that writes as the default does, in their markdown writer's `handlers`. The `root` handler also
+ * installs the judgement of `./html-first-line` over the writer's `paragraph` and `heading`
+ * handlers (`firstLineHtml`), which keeps inline HTML that opens a textblock's first line from
+ * opening a block of HTML.
  */
 
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
+import { firstLineJudge } from "./html-first-line.js";
 import { TYPED_OPENING } from "./paragraph-lines.js";
 import { applyParseRemarkPlugins } from "./remark-plugins.js";
 
@@ -100,6 +104,29 @@ const GOLDMARK_ATTRIBUTE = `(?:[\\r\\n \\t]+[a-zA-Z_:][a-zA-Z0-9:._-]*(?:[\\r\\n
  *  take; then the tab opens the first attribute, so the tag holds one at least. */
 const META_COMPLETE_TAG = new RegExp(`^<meta(?=\\t)${GOLDMARK_ATTRIBUTE}+ *\\/?> *$`, "i");
 
+// goldmark's openings on a line no paragraph continues, which a textblock's first line is, beyond
+// those a later line meets (`opensGoldmarkOnlyBlock`): the two regular expressions its block parser
+// reads a tag line with (parser/html_block.go:94,96 of v1.8.6), and how it reads their matches
+// (html_block.go:128-147). micromark opens none of the blocks they add: it reads a closing tag only
+// with its name right after the slash and ended by spaces and `>`.
+/** goldmark's allowedBlockTags (html_block.go:13-77), the names its type 6 opens on: micromark's
+ *  block-level names and `meta`. */
+const GOLDMARK_BLOCK_NAMES = new Set([...htmlBlockNames, "meta"]);
+/** A tag's name as goldmark's two regular expressions read it. */
+const GOLDMARK_TAG_NAME = "[a-zA-Z]+[a-zA-Z0-9-]*";
+/** goldmark's type 6 (htmlBlockType6Regexp) on a closing tag whose slash spaces follow: its name
+ *  (group 1), ended by a space, `>` or `/>` and anything after them, or by the line's end. goldmark
+ *  opens a block where the name is one of GOLDMARK_BLOCK_NAMES, whatever follows the tag. Go's `.`
+ *  takes every character but a line feed. */
+const GOLDMARK_SPACED_CLOSING_TAG = new RegExp(
+  `^[ ]{0,3}</[ ]+(${GOLDMARK_TAG_NAME})(?:[ ][^\\n]*|>[^\\n]*|/>[^\\n]*|)(?:\\r\\n|\\n)?$`
+);
+/** goldmark's type 7 (htmlBlockType7Regexp): a line of one tag and nothing but spaces after it, its
+ *  slash and the spaces after that (group 1), its name (group 2) and its attributes (group 3). */
+const GOLDMARK_COMPLETE_TAG_LINE = new RegExp(
+  `^[ ]{0,3}<(/[ ]*)?(${GOLDMARK_TAG_NAME})(${GOLDMARK_ATTRIBUTE}*)[ ]*(?:>|/>)[ ]*(?:\\r\\n|\\n)?$`
+);
+
 /** Whether goldmark's block parser alone opens a block of HTML on `html` at the start of a
  *  paragraph's later line, where micromark opens none: a `meta` tag or a self-closing raw tag.
  *  `alone` is whether nothing follows its first line on that line, which only goldmark's type 7
@@ -110,6 +137,26 @@ function opensGoldmarkOnlyBlock(html: string, alone: boolean): boolean {
     META_BLOCK_START.test(html) ||
     (alone && META_COMPLETE_TAG.test(html.split("\n", 1)[0] ?? ""))
   );
+}
+
+/** Whether goldmark's block parser alone opens a block of HTML on `line`, a textblock's first line
+ *  from its first node to its end as written, where micromark opens none: where it opens one on a
+ *  later line (`opensGoldmarkOnlyBlock`, the line alone), on a closing tag of one of its
+ *  block-level names whose slash spaces follow (type 6), and on a line of one complete tag
+ *  (type 7). On the type-7 line a block-level name opens type 6; any other name opens type 7 but
+ *  `script`, `style` and `pre`, and but a closing tag whose slash no space follows that holds an
+ *  attribute. Type 7 cannot interrupt a paragraph (`!ast.IsParagraph(last)`), so no later line
+ *  is judged by it. */
+function opensGoldmarkOnlyFirstLine(line: string): boolean {
+  if (opensGoldmarkOnlyBlock(line, true)) return true;
+  const [, closingName] = GOLDMARK_SPACED_CLOSING_TAG.exec(line) ?? [];
+  if (closingName !== undefined && GOLDMARK_BLOCK_NAMES.has(closingName.toLowerCase())) return true;
+  const [, slash, tagName, attributes] = GOLDMARK_COMPLETE_TAG_LINE.exec(line) ?? [];
+  if (tagName === undefined) return false;
+  const name = tagName.toLowerCase();
+  if (GOLDMARK_BLOCK_NAMES.has(name)) return true;
+  const raw = name === "script" || name === "style" || name === "pre";
+  return !raw && !(slash === "/" && attributes !== "");
 }
 
 /** Whether `html`, at the start of a paragraph's later line, opens a block of HTML of types 1 to 6
@@ -221,9 +268,12 @@ function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
 const breakLineHtml = new WeakMap<State, ReadonlySet<TreeNode>>();
 
 /** remark-stringify `root` handler: the default, after it reads which html nodes of the tree stand
- *  on the line a hard break opens (`breakLineHtml`). */
+ *  on the line a hard break opens (`breakLineHtml`), and installs the judgement of the html nodes
+ *  that open a textblock's first line over the writer's `paragraph` and `heading` handlers
+ *  (`firstLineHtml`). */
 function rootHandler(node: Root, parent: Parent | undefined, state: State, info: Info): string {
   breakLineHtml.set(state, htmlOnBreakLines(node));
+  firstLineHtml.install(node, state);
   return defaultHandlers.root(node, parent, state, info);
 }
 
@@ -310,6 +360,10 @@ const engineReader = applyParseRemarkPlugins(unified().use(remarkParse), {
   softBreaks: "space",
   typedBlocks: { mode: "none" },
 });
+
+/** The judgement of inline HTML that opens a textblock's first line (`./html-first-line`), over the
+ *  engine's own reader and goldmark's first-line rule (`opensGoldmarkOnlyFirstLine`). */
+export const firstLineHtml = firstLineJudge(engineReader, opensGoldmarkOnlyFirstLine);
 
 /** Whether the engine reads `line` right after `above` as one more line of the paragraph `above`
  *  continues, neither ending it nor making a heading or a table of the lines above. The two stand
@@ -403,7 +457,8 @@ htmlAfterBreakHandler.peek = defaultHandlers.html.peek;
 
 /** The `break` and `html` handlers of a markdown writer, which work only together: before inline
  *  HTML the break leaves its line ending for the HTML to write. The `root` handler finds the HTML
- *  on the lines hard breaks open. */
+ *  on the lines hard breaks open, and installs the judgement of the HTML that opens a textblock's
+ *  first line (`firstLineHtml`). */
 export const hardBreakHandlers = {
   root: rootHandler,
   break: breakBeforeHtmlHandler,
