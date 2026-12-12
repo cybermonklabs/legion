@@ -1229,7 +1229,9 @@ claude_start() { # claude_start SESSION [--resume]
     ANTHROPIC_MODEL="$model" ANTHROPIC_API_KEY="$key"
     DISPATCH_URL="$dispatch_url" DISPATCH_TOKEN_FILE="$work/dispatch-token"
     ENVOY_URL="http://127.0.0.1:$port_a" ENVOY_TOKEN_FILE="$work/envoy-token"
-    ENVOY_NATS_URL="$nats_url" ENVOY_HEARTBEAT_MS="$heartbeat_ms"
+    # PLANT 3 of c-real-sessions (never merged): Claude Code heartbeats every 8 s, about 82 times in
+    # the quiet window, while Oh My Pi's 132 keep the two sessions' sum above 200.
+    ENVOY_NATS_URL="$nats_url" ENVOY_HEARTBEAT_MS=8000
     ENVOY_MACHINE_ID="envoy-session-states-$$")
   read_exec_env
   (exec_with_env "${claude_settings[@]}" -- \
