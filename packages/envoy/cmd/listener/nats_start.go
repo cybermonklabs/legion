@@ -5,6 +5,8 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -161,8 +163,31 @@ func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, s
 // so keeps a listener whose credential the hub refuses out of its Service, which a 200 "starting"
 // would not. Before the first refusal and once the connect that met it has got in (admitted), next
 // answers.
+// FAULT restart-unhealthy: a listener started a second time in the same container (a marker file
+// its first start leaves in its home directory) answers /healthz 503 unhealthy for good.
+var faultRestarted = func() bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	marker := filepath.Join(home, ".fault-restart-marker")
+	if _, err := os.Stat(marker); err == nil {
+		return true
+	}
+	_ = os.WriteFile(marker, nil, 0o600)
+	return false
+}()
+
 func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if faultRestarted {
+			w.Header().Set("Content-Type", "application/json")
+			writeHealth(w, healthAnswer{http.StatusServiceUnavailable, listenerwire.Health{
+				Status: listenerwire.HealthUnhealthy,
+				Error:  "FAULT restart-unhealthy",
+			}}, issuers)
+			return
+		}
 		refusal := s.refusal.Load()
 		if refusal == nil {
 			next.ServeHTTP(w, r)

@@ -89,7 +89,7 @@ const watchdogDelete = `
 // watchdog.json and the env file.
 const watchdogScript = `#!/usr/bin/env bash
 # envoy-watchdog — detects and recovers from container removal.
-# Deployed by Pulumi. Run by systemd timer every 60s.
+# Deployed by Pulumi. Run by systemd timer every 61s.
 set -euo pipefail
 
 CONFIG="/etc/envoy/watchdog.json"
