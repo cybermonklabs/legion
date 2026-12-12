@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The approval reader inventory (`testdata/approval-readers.json`) names legion-sim's reader of
+  recorded `artifact.approved` and `artifact.changes_requested` events as D7, and lists its decode
+  of an ask's approval request among the other approvals.
+time: 2026-12-12T00:35:53Z
+custom:
+    Issue: pr6735
