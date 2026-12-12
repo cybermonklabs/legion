@@ -1,17 +1,13 @@
 import { DISPATCH_FILE_PICKER_UPLOAD_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { isPictureType, pictureCaption } from "@legion/contracts/dispatch-text-rules";
+import { Button, FieldControl } from "@legion/design";
 import { ARM_ON_PRESS, useFocusPlace } from "@legion/design/components/focus-place";
-import { heldPress } from "@legion/design/components/held-press";
 import { RefusableButton } from "@legion/design/components/RefusableButton";
 import { calloutInfoBg, calloutInfoBorder } from "@legion/design/theme/classes";
 import {
   dangerText,
-  inputClasses,
   linkHoverText,
   linkText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
 } from "@legion/design/theme/shell-classes";
@@ -481,7 +477,7 @@ export function DraftUploadStatus<Draft>({
   return (
     <>
       {upload.pending > 0 ? (
-        <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">
+        <p className={`type-body ${textMutedOnSurfaceMuted}`} role="status">
           Uploading file…
         </p>
       ) : null}
@@ -728,7 +724,7 @@ export function ArtifactUploadRow({ upload }: { readonly upload: ArtifactUpload 
         Upload
       </RefusableButton>
       {upload.refusal === null ? null : (
-        <span className={`text-xs ${textMutedOnSurface}`} id={ownRefusalId}>
+        <span className={`type-meta ${textMutedOnSurface}`} id={ownRefusalId}>
           {upload.refusal}
         </span>
       )}
@@ -741,7 +737,7 @@ export function ArtifactUploadRow({ upload }: { readonly upload: ArtifactUpload 
  *  became of the last upload (`ArtifactUploadStatus`), on a line of their own: under the
  *  Artifacts tab's control bar, whose **Upload** action picks the file, or in place of
  *  `ArtifactUploadRow`'s button. Nothing is drawn while no file is staged and no upload has
- *  anything to say. The two presses are held while the upload is out (`heldPress`).
+ *  anything to say. The two presses are held while the upload is out (`Button.held`).
  *
  *  The line goes with the focus it holds when its Upload lands or its Cancel discards the file,
  *  and it hands that focus to what `handBack` names (`useFocusPlace`): the Artifacts tab's
@@ -773,31 +769,32 @@ export function ArtifactUploadStaging({
       onFocus={noteFocus}
       ref={line}
     >
-      <span className={`min-w-0 truncate text-sm ${textMutedOnSurface}`}>
+      <span className={`min-w-0 truncate type-body ${textMutedOnSurface}`}>
         {upload.pendingFile.name}
       </span>
-      <input
+      <FieldControl
         aria-label="Summary (optional)"
-        className={`min-h-11 min-w-40 flex-1 rounded-lg border px-3 py-2 text-sm outline-none ${inputClasses(true)}`}
+        className="min-h-11 min-w-40 flex-1"
         disabled={upload.summaryHeld}
         onChange={(event) => upload.setSummary(event.target.value)}
         placeholder="Summary (optional)"
         value={upload.summary}
       />
-      <button
-        className={`min-h-11 shrink-0 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-        {...heldPress(upload.isPending, upload.confirm)}
-        type="button"
+      <Button
+        className="min-h-11 shrink-0 px-3 py-2"
+        held={upload.isPending}
+        onPress={upload.confirm}
       >
         Upload
-      </button>
-      <button
-        className={`min-h-11 shrink-0 text-sm font-medium ${linkText} ${linkHoverText}`}
-        {...heldPress(upload.isPending, upload.cancel)}
-        type="button"
+      </Button>
+      <Button
+        className={`min-h-11 shrink-0 ${linkText} ${linkHoverText}`}
+        held={upload.isPending}
+        onPress={upload.cancel}
+        variant="ghost"
       >
         Cancel
-      </button>
+      </Button>
       {status}
     </div>
   );
@@ -809,7 +806,7 @@ export function ArtifactUploadStaging({
 export function ArtifactUploadStatus({ upload }: { upload: ArtifactUpload }): ReactNode {
   if (upload.isPending) {
     return (
-      <p className={`w-full text-sm ${textMutedOnSurface}`} role="status">
+      <p className={`w-full type-body ${textMutedOnSurface}`} role="status">
         Uploading artifact…
       </p>
     );
@@ -828,7 +825,7 @@ export function ArtifactUploadStatus({ upload }: { upload: ArtifactUpload }): Re
         )
       : undefined;
     return (
-      <p className={`w-full text-sm ${dangerText}`} role="alert">
+      <p className={`w-full type-body ${dangerText}`} role="alert">
         {stopped ?? uploadErrorMessage(upload.error)}
       </p>
     );
@@ -857,7 +854,7 @@ export function ArtifactDropZone({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: a passive drag-and-drop surface — the host's own picker button remains the keyboard-reachable way to add a file.
     <div
-      className={`rounded-lg ${
+      className={`rounded-card ${
         dropTarget.isDragging ? `border border-dashed ${calloutInfoBorder} ${calloutInfoBg}` : ""
       }`}
       onDragLeave={dropTarget.onDragLeave}
@@ -865,7 +862,7 @@ export function ArtifactDropZone({
       onDrop={dropTarget.onDrop}
     >
       {children}
-      <input
+      <FieldControl
         aria-label="Upload artifact"
         className="sr-only left-0"
         disabled={upload.refusal !== null}

@@ -45,9 +45,9 @@ export function ArtifactQueryStates({
   if (query.error instanceof ApiError && query.error.status === 404) {
     return (
       <section>
-        <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>{notFoundLabel}</h1>
+        <h1 className={`type-title ${textPrimaryOnCanvas}`}>{notFoundLabel}</h1>
         <Link
-          className={`mt-4 inline-flex min-h-11 items-center text-sm font-medium underline ${linkText} ${linkHoverText}`}
+          className={`mt-4 inline-flex min-h-11 items-center type-body font-medium underline ${linkText} ${linkHoverText}`}
           to={notFoundTo}
         >
           {notFoundLinkText}

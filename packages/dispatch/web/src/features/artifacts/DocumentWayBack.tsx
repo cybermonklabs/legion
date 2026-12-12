@@ -144,18 +144,14 @@ export function CorrectTitle({
     <TitleForm
       busyLabel="Saving…"
       formLabel="Correct title"
-      idle={
-        <RefusableButton
-          look="secondary-compact"
-          onPress={() => {
-            setTitle(artifact.name);
-            setCorrecting(true);
-          }}
-          refusal={refusal}
-        >
-          Correct title
-        </RefusableButton>
-      }
+      idleAction={{
+        label: "Correct title",
+        onPress: () => {
+          setTitle(artifact.name);
+          setCorrecting(true);
+        },
+        refusal,
+      }}
       onCancel={() => {
         setCorrecting(false);
         setTitle(artifact.name);
@@ -292,7 +288,7 @@ export function RemoveDocument({
         Remove
       </RefusableButton>
       {problem === undefined ? null : (
-        <p className={`text-sm ${dangerText}`} role="alert">
+        <p className={`type-body ${dangerText}`} role="alert">
           {problem}
         </p>
       )}
