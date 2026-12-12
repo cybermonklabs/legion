@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -18,22 +18,32 @@ afterEach(() => {
   cleanup();
 });
 
+interface DefineDriver {
+  define?: (selection?: Range) => void;
+}
+
 function DocumentHost({
   asks,
   place,
   retryKey,
+  driver,
+  container,
 }: {
   asks: readonly Pick<Ask, "block_id" | "id">[];
   place: DefinitionPlace;
   retryKey: string;
+  driver?: DefineDriver;
+  container?: HTMLElement;
 }): ReactNode {
   const root = useRef<HTMLDivElement>(null);
-  const { define, popover } = useDocumentDefine(root, place, asks, retryKey);
+  const { define, popover } = useDocumentDefine(root, place, asks, retryKey, container);
+  if (driver !== undefined) driver.define = define;
   return (
     <div>
-      <button onClick={define} type="button">
+      <button onClick={() => define()} type="button">
         Define
       </button>
+      <textarea aria-label="Comment" />
       <div ref={root}>
         <p data-testid="before">Before the block.</p>
         <div data-block-id="b-1" data-proof-block-type="ask">
@@ -50,7 +60,12 @@ function DocumentHost({
 }
 
 /** The document `doc-1` drawn live, or at the saved version `version`. */
-function renderHost(retryKey: string, version?: number) {
+function renderHost(
+  retryKey: string,
+  version?: number,
+  driver?: DefineDriver,
+  container?: HTMLElement
+) {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -64,13 +79,15 @@ function renderHost(retryKey: string, version?: number) {
           ]}
           place={version === undefined ? { document: "doc-1" } : { document: "doc-1", version }}
           retryKey={retryKey}
+          driver={driver}
+          container={container}
         />
       </QueryClientProvider>
     </MemoryRouter>
   );
 }
 
-function selectBetween(startEl: Element, endEl: Element): void {
+function selectBetween(startEl: Element, endEl: Element): Range {
   const startText = startEl.firstChild;
   const endText = endEl.firstChild;
   if (startText === null || endText === null) throw new Error("missing text node");
@@ -80,6 +97,7 @@ function selectBetween(startEl: Element, endEl: Element): void {
   const selection = window.getSelection();
   selection?.removeAllRanges();
   selection?.addRange(range);
+  return range;
 }
 
 function mockDefinition(): { readonly calls: DefineInput[] } {
@@ -185,4 +203,77 @@ test("useDocumentDefine passes its retryKey to the popover on error", async () =
       "Dispatch could not define these words. Press Ctrl+Alt+Y to try again."
     )
   ).toBeTruthy();
+});
+
+for (const version of [undefined, 3] as const) {
+  for (const { start, end, ask, words } of [
+    { start: "block-1", end: "block-1", ask: "ask-1", words: "Which shard moves first?" },
+    { start: "after", end: "after", ask: undefined, words: "After the block in the document." },
+    {
+      start: "block-1",
+      end: "after",
+      ask: undefined,
+      words: "Which shard moves first? After the block in the document.",
+    },
+    {
+      start: "before",
+      end: "block-1",
+      ask: undefined,
+      words: "Before the block. Which shard moves first?",
+    },
+    {
+      start: "block-1",
+      end: "block-2",
+      ask: undefined,
+      words: "Which shard moves first? After the block in the document. Second block question.",
+    },
+  ]) {
+    test(`retained Define range ${start} to ${end} classifies ${ask ?? "document"} at ${version ?? "live"} with focus in the composer and no DOM selection`, async () => {
+      const { calls } = mockDefinition();
+      const driver: DefineDriver = {};
+      const user = userEvent.setup();
+      const view = renderHost("d", version, driver);
+      try {
+        const range = selectBetween(screen.getByTestId(start), screen.getByTestId(end));
+        await user.click(screen.getByRole("textbox", { name: "Comment" }));
+        act(() => window.getSelection()?.removeAllRanges());
+        expect(window.getSelection()?.rangeCount).toBe(0);
+        act(() => driver.define?.(range));
+        expect(await screen.findByText("Defined.")).toBeTruthy();
+        expect(calls).toEqual([
+          {
+            ...(ask === undefined ? { document: "doc-1" } : { ask_id: ask }),
+            ...(version === undefined ? {} : { version }),
+            words: [words],
+          },
+        ]);
+        expect(screen.getByRole("textbox", { name: "Comment" })).toHaveFocus();
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+}
+
+test("the document's Define portal uses its supplied modal host without taking composer focus", async () => {
+  mockDefinition();
+  const destination = document.body.appendChild(document.createElement("div"));
+  const driver: DefineDriver = {};
+  const user = userEvent.setup();
+  const view = renderHost("d", undefined, driver, destination);
+  try {
+    const range = selectBetween(screen.getByTestId("block-1"), screen.getByTestId("block-1"));
+    const composer = screen.getByRole("textbox", { name: "Comment" });
+    await user.click(composer);
+    act(() => window.getSelection()?.removeAllRanges());
+    act(() => driver.define?.(range));
+    expect(await screen.findByText("Defined.")).toBeTruthy();
+    const popup = screen.getByRole("dialog", { name: "What “Which shard moves first?” means" });
+    expect(destination.contains(popup)).toBe(true);
+    expect(view.container.contains(popup)).toBe(false);
+    expect(composer).toHaveFocus();
+  } finally {
+    view.unmount();
+    destination.remove();
+  }
 });

@@ -2,6 +2,7 @@ import {
   type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
   type RefObject,
   useId,
   useLayoutEffect,
@@ -11,9 +12,9 @@ import {
 import { observeStrip } from "../hooks/observe-strip";
 import { useLeavingWatch } from "../hooks/useFocusHandOff";
 import { focusOnDocument } from "../shell/roving";
-import { borderDefault, borderTransparent, card } from "../theme/shell-classes";
-import { AnchoredPanel } from "./AnchoredPanel";
+import { borderDefault, borderTransparent } from "../theme/shell-classes";
 import { BarAction, type BarActionProps } from "./BarAction";
+import { Button } from "./Button";
 import { barButton, FUNNEL_GLYPH, INFO_GLYPH, SLIDERS_GLYPH } from "./bar-look";
 import { Chip } from "./Chip";
 import { ColumnsMenu, type ColumnsMenuProps } from "./ColumnsMenu";
@@ -24,17 +25,18 @@ import { ARM_ON_PRESS, landWhole, useFocusPlace } from "./focus-place";
 import { MoreMenu } from "./MoreMenu";
 import { useNarrowBar } from "./narrow-bar";
 import { PANEL_FRAME, PanelTrigger } from "./PanelTrigger";
+import { Popover, PopoverPopup, PopoverTrigger } from "./Popover";
 import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "./SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "./SegmentedControl";
 import { ViewPanel, type ViewPanelProps } from "./ViewPanel";
 
 /** The panel `+N more` opens: a card over the page, as a filter panel is (`PANEL_FRAME`), that
  *  lists the chips the line has no room for one under another, each at its own width. */
-const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${card}`;
+const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2`;
 
 /** The panel a phone's bar opens (`ControlRowPhone`): a card over the page, as a filter panel is
  *  (`PANEL_FRAME`), that holds what the page puts first and the row's first line under it. */
-const OPTIONS_PANEL_CLASS = `${PANEL_FRAME} items-start gap-3 p-3 text-sm ${card}`;
+const OPTIONS_PANEL_CLASS = `${PANEL_FRAME} items-start gap-3 p-3 type-body`;
 
 /** How far past its room a line of chips may reach and still fit. The widths read are rounded to
  *  the layout's own units, so their sum can miss the laid-out line by a fraction of a pixel. */
@@ -222,7 +224,7 @@ function triggerOf(root: Element): HTMLElement | null {
  * first field. A chip's press arms the hand-off at the list's root (`armOnPress`), as every
  * component that hands its focus off arms it at its own, so its going is the reader's. A chip that
  * takes the focus stands whole in the panel's box, as every control in an anchored panel does
- * (`AnchoredPanel`).
+ * (`PopoverPopup`).
  */
 function PanelChips({
   chips,
@@ -277,7 +279,7 @@ export interface PhoneRowParts {
     readonly "aria-expanded": boolean;
     readonly "aria-haspopup": "dialog";
     readonly onClick: () => void;
-    readonly ref: RefObject<HTMLButtonElement | null>;
+    readonly ref: Ref<HTMLButtonElement>;
   };
   /** The row's search box (`search`), which the bar draws where it opens it. */
   readonly search: ReactNode;
@@ -327,12 +329,12 @@ export interface ControlRowProps<TData = unknown> {
    *  one bar of 44 px (#6159): the row draws the page's bar in its first line's place, hands it
    *  the search box to draw and the props of the control that opens a panel, and draws its first
    *  line - the switch, the trigger, the actions and the display menu - in that panel
-   *  (`AnchoredPanel`), anchored under that control, over the page. The chips are in Filter.
+   *  (`PopoverPopup`), anchored under that control, over the page. The chips are in Filter.
    *  The row's box is the one element that carries the row's `data-control`.
    *  Opening the panel moves no row, and the panel is dismissed as every panel is: Escape, or
    *  Tab past its ends, closes it and hands the focus back to the bar's control, and a press
    *  outside it closes it and leaves the focus where the press put it. A panel opened from it -
-   *  the trigger's - nests in it (`AnchoredPanel`). Where the trigger is in the shut panel, the
+   *  the trigger's - nests in it (Base UI's floating tree). Where the trigger is in the shut panel, the
    *  bar's control is where a hand-off that names the trigger lands. */
   readonly phone?: ControlRowPhone;
   /** The page's search box, the bar's first control. */
@@ -403,7 +405,7 @@ export interface ControlRowProps<TData = unknown> {
  *   chips that fit that box, from the first, and a chip that does not fit is not drawn in it: one
  *   `+N more` chip at the end of the chips stands for every chip left out;
  * - the panels the bar's triggers open, the panel `+N more` opens and the selection bar take no
- *   room in it: `AnchoredPanel` portals to the body and is placed `fixed`, and `SelectionBar`
+ *   room in it: `PopoverPopup` portals to its Positioner, and `SelectionBar`
  *   draws over the list.
  *
  * The search box never narrows past a placeholder that names what it searches: its slot is never
@@ -420,7 +422,7 @@ export interface ControlRowProps<TData = unknown> {
  * The line is read again after a commit that changed what it draws, and whenever its box, the
  * strip or `+N more` changes size (`observeStrip`): a window resized, a chip's name arriving.
  *
- * `+N more` is named for what it opens (`2 more filters`), and opens one panel (`AnchoredPanel`)
+ * `+N more` is named for what it opens (`2 more filters`), and opens one panel (`PopoverPopup`)
  * that lists the chips the line left out, as the same elements the line draws, each with its own
  * remove action. Each chip is drawn once, in the line or in that panel, so no id is drawn twice
  * there. The panel's focus follows every panel's rules: it opens with the focus on its first
@@ -682,46 +684,67 @@ export function ControlRow<TData = unknown>({
       >
         {inLine}
       </div>
-      {inPanel.length === 0 ? null : (
-        <Chip
-          aria-expanded={open}
-          aria-haspopup="dialog"
-          aria-label={moreName}
-          onClick={() => setOpen((was) => !was)}
-          ref={moreRef}
-          size={size}
-        >
-          {`+${inPanel.length} more`}
-        </Chip>
-      )}
-      {open ? (
-        <AnchoredPanel
-          anchorRef={moreRef}
-          className={MORE_PANEL_CLASS}
-          label={moreName}
-          onDismiss={() => setOpen(false)}
-          role="dialog"
-        >
-          {/* The panel's chips, without a box of their own (`contents`), so the panel lays them
-              out one under another. */}
-          {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only act on a chip of the panel, which is a button or a link of its own: they note which chip a click takes off, and press the focused chip on Delete, so the list needs no role of its own. */}
-          <div
-            className="contents"
-            onClickCapture={(event) => {
-              const held = chipHolding(event.currentTarget, event.target);
-              if (held === null) return;
-              handOff.start(
-                { from: held.from, index: shown + held.index, panelPlace: held.index },
-                (into) => held.from.contains(into)
-              );
-            }}
-            onKeyDown={deleteChip}
-            ref={panelRef}
+      <Popover
+        open={open}
+        onOpenChange={setOpen}
+        restoreFocusTo={() => {
+          const focused = document.activeElement;
+          if (focused instanceof HTMLElement && focused !== document.body && focused.isConnected) {
+            return focused;
+          }
+          return moreRef.current ?? false;
+        }}
+      >
+        {inPanel.length === 0 ? null : (
+          <PopoverTrigger
+            aria-expanded={open}
+            aria-haspopup="dialog"
+            aria-label={moreName}
+            ref={moreRef}
+            render={
+              <Chip
+                aria-expanded={open}
+                aria-haspopup="dialog"
+                aria-label={moreName}
+                onClick={() => setOpen(!open)}
+                size={size}
+              >
+                {`+${inPanel.length} more`}
+              </Chip>
+            }
+          />
+        )}
+        {open ? (
+          <PopoverPopup
+            anchor={moreRef}
+            align="start"
+            className={MORE_PANEL_CLASS}
+            closeOnTabExit
+            data-anchored-panel=""
+            aria-label={moreName}
+            role="dialog"
           >
-            {inPanel}
-          </div>
-        </AnchoredPanel>
-      ) : null}
+            {/* The panel's chips, without a box of their own (`contents`), so the panel lays them
+              out one under another. */}
+            {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only act on a chip of the panel, which is a button or a link of its own: they note which chip a click takes off, and press the focused chip on Delete, so the list needs no role of its own. */}
+            <div
+              className="contents"
+              onClickCapture={(event) => {
+                const held = chipHolding(event.currentTarget, event.target);
+                if (held === null) return;
+                handOff.start(
+                  { from: held.from, index: shown + held.index, panelPlace: held.index },
+                  (into) => held.from.contains(into)
+                );
+              }}
+              onKeyDown={deleteChip}
+              ref={panelRef}
+            >
+              {inPanel}
+            </div>
+          </PopoverPopup>
+        ) : null}
+      </Popover>
     </div>
   );
 
@@ -775,9 +798,9 @@ export function ControlRow<TData = unknown>({
         {clearShown ? (
           // **Clear filters** watches its click through the commit and lands the trigger; the
           // doc of `components/focus-place.ts` states the hand-off rule.
-          <button
+          <Button
             aria-label="Clear filters"
-            className={barButton(size, tinted ? "tint" : "quiet", true, "rounded-r-lg")}
+            className={barButton(size, tinted ? "tint" : "quiet", true, "rounded-r-control")}
             onClick={(event) => {
               const from = event.currentTarget;
               handOff.start({ from, index: -1, panelPlace: null }, (into) => from.contains(into));
@@ -787,7 +810,7 @@ export function ControlRow<TData = unknown>({
             type="button"
           >
             <span aria-hidden="true">×</span>
-          </button>
+          </Button>
         ) : null}
       </div>
     );
@@ -863,27 +886,34 @@ export function ControlRow<TData = unknown>({
         <SegmentedControl {...segments} narrow={narrowControls} size={size} />
       </Slot>
     );
-  const phoneBar = phone?.bar({
-    main: mainAction,
-    options: {
-      "aria-controls": optionsOpen ? optionsId : undefined,
-      "aria-expanded": optionsOpen,
-      "aria-haspopup": "dialog",
-      onClick: () => setOptionsOpen((was) => !was),
-      ref: optionsRef,
-    },
-    search: searchBox,
-  });
-  // On a phone the bar sets its two end controls 10 px into the page's margin (#6159's
-  // `PhoneInboxBar`, `-ml-2.5` and `-mr-2.5`), so their 44 px targets reach the screen's edge
-  // while their shapes line up with the page's words. The row's box takes in that margin too,
-  // `-mx-2.5` given back as `px-2.5`, so every control of the row stands inside its box and
-  // nothing in it moves.
+  const phoneBar =
+    phone === undefined ? null : (
+      <PopoverTrigger
+        ref={optionsRef}
+        render={(triggerProps) => (
+          <>
+            {phone.bar({
+              main: mainAction,
+              options: {
+                ...triggerProps,
+                "aria-controls": optionsOpen ? optionsId : undefined,
+                "aria-expanded": optionsOpen,
+                "aria-haspopup": "dialog",
+                onClick: () => setOptionsOpen(!optionsOpen),
+                ref: triggerProps.ref as Ref<HTMLButtonElement>,
+              },
+              search: searchBox,
+            })}
+          </>
+        )}
+      />
+    );
+  // Take the phone bar's edge targets into the row's box without adding a second line.
   const own = inPhone
-    ? "flex min-w-0 flex-col -mx-2.5 px-2.5"
+    ? "flex min-w-0 flex-col -mx-2 px-2"
     : "flex min-w-0 flex-nowrap items-center gap-2";
 
-  return (
+  const row = (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus and blur handlers only note which control of a slot holds the focus, for the hand-off when a commit takes that control away (`useFocusPlace`) and for the one to **More** as the bar narrows, and the capture handlers only arm that hand-off at a press inside the bar (`armOnPress`), so the bar needs no role of its own.
     <div
       className={className === undefined ? own : `${own} ${className}`}
@@ -911,15 +941,30 @@ export function ControlRow<TData = unknown>({
       ) : (
         phoneBar
       )}
-      {phone !== undefined && optionsOpen ? (
-        <AnchoredPanel
-          align="right"
-          anchorRef={optionsRef}
+    </div>
+  );
+  return phone === undefined ? (
+    row
+  ) : (
+    <Popover
+      open={optionsOpen}
+      onOpenChange={setOptionsOpen}
+      restoreFocusTo={() => optionsRef.current}
+    >
+      {row}
+      {optionsOpen ? (
+        <PopoverPopup
+          align="end"
+          anchor={optionsRef}
           className={OPTIONS_PANEL_CLASS}
+          closeOnTabExit
+          data-anchored-panel=""
           id={optionsId}
-          label={phone.label}
-          onDismiss={() => setOptionsOpen(false)}
+          aria-label={phone.label}
           role="dialog"
+          {...ARM_ON_PRESS}
+          onBlur={onBlur}
+          onFocus={onFocus}
         >
           {phone.lead}
           {/* The row's first line, one control under another: the row's own line, which stands
@@ -930,8 +975,8 @@ export function ControlRow<TData = unknown>({
             {triggerSlot}
             <Slot stacked>{endControls}</Slot>
           </div>
-        </AnchoredPanel>
+        </PopoverPopup>
       ) : null}
-    </div>
+    </Popover>
   );
 }

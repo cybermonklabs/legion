@@ -31,7 +31,7 @@ import {
   QueryClientProvider,
   type QueryKey,
 } from "@tanstack/react-query";
-import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -127,7 +127,7 @@ import { EditorBox, ROW_EDITOR_UNDO } from "./StagedDocument";
 import type { SlotProps } from "./slot-props";
 import { BodySlot } from "./slots/body";
 import { ProvidersSlot } from "./slots/providers";
-import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
+import { SLOT_FILLED, StageSlot, VIEW_SLOTS } from "./slots/stage";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
 import type { OnEditing, RowEditorHandlers } from "./useNodeEditing";
 import { overflowing } from "./words-scroll-fixtures";
@@ -11921,21 +11921,26 @@ const VIEW_PRESETS: readonly Preset[] = PRESET_ORDER.filter(
   (preset) => VIEW_SLOTS[preset] !== undefined
 );
 
-/** The stage at `path` (`renderAddressedBody`), every view a stand-in that draws its preset's
- *  name (`data-stand-in-view`), `preset`'s slot `filled` or not and every other slot as
- *  `SLOT_FILLED` has it: the stage's rule, read apart from what each view's part draws and from
- *  which of them have filled their slots. */
+/** Gives each function-valued slot one stable stand-in for this row. The caller unmounts before
+ *  restoring `spies`, including when setup stops after replacing only some slots. */
+function standInStageViews(spies: { mockRestore(): void }[]): void {
+  for (const preset of VIEW_PRESETS) {
+    const StandInView = () => <div data-stand-in-view={preset} />;
+    const slot = spyOn(VIEW_SLOTS, preset);
+    spies.push(slot);
+    slot.mockImplementation(StandInView);
+  }
+}
+
+/** The stage at `path` (`renderAddressedBody`), after `standInStageViews` has replaced each view
+ *  with its preset's name (`data-stand-in-view`), `preset`'s slot `filled` or not and every other
+ *  slot as `SLOT_FILLED` has it: the stage's rule, read apart from what each view's part draws
+ *  and from which of them have filled their slots. */
 function renderStage(path: string, preset: Preset, filled: boolean, issue?: IssueDetails) {
-  const views = Object.fromEntries(
-    Object.entries(VIEW_SLOTS).map(([each, slot]) => [
-      each,
-      slot === undefined ? undefined : () => <div data-stand-in-view={each} />,
-    ])
-  ) as ViewSlots;
   return renderAddressedBody(
     path,
     TWO_THREADS,
-    (props) => <StageSlot {...props} filled={{ ...SLOT_FILLED, [preset]: filled }} views={views} />,
+    (props) => <StageSlot {...props} filled={{ ...SLOT_FILLED, [preset]: filled }} />,
     issue
   );
 }
@@ -11956,9 +11961,15 @@ function standInViews(container: HTMLElement): (string | null)[] {
 // stand-in, so the case reads the stage's rule whichever views their parts have filled.
 test("under a view whose slot is not filled, an item's address beside the view's draws the body: it lands on the item's row, or says the issue holds none", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-  const read = spyOn(api, "getComment").mockRejectedValue(noSuchComment());
+  const spies: { mockRestore(): void }[] = [];
   try {
+    const names = spyOn(api, "getReferenceTargets");
+    spies.push(names);
+    names.mockResolvedValue({ targets: [] } as never);
+    const read = spyOn(api, "getComment");
+    spies.push(read);
+    read.mockRejectedValue(noSuchComment());
+    standInStageViews(spies);
     for (const preset of VIEW_PRESETS) {
       (document.activeElement as HTMLElement | null)?.blur();
       const held = renderStage(`${presetPath(KEY, preset)}?comment=reply-b`, preset, false);
@@ -11992,8 +12003,11 @@ test("under a view whose slot is not filled, an item's address beside the view's
       gone.view.unmount();
     }
   } finally {
-    names.mockRestore();
-    read.mockRestore();
+    try {
+      cleanup();
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
   }
 });
 
@@ -12003,8 +12017,12 @@ test("under a view whose slot is not filled, an item's address beside the view's
 // (`data-issue-body`), not by a tree, since in place of the outline it can draw a line.
 test("under a view whose slot is filled, an item's address beside the view's draws the view and no body", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const spies: { mockRestore(): void }[] = [];
   try {
+    const names = spyOn(api, "getReferenceTargets");
+    spies.push(names);
+    names.mockResolvedValue({ targets: [] } as never);
+    standInStageViews(spies);
     for (const preset of VIEW_PRESETS) {
       const body = renderStage(`${presetPath(KEY, preset)}?comment=reply-b`, preset, true);
       await nextFrame();
@@ -12024,7 +12042,11 @@ test("under a view whose slot is filled, an item's address beside the view's dra
       body.view.unmount();
     }
   } finally {
-    names.mockRestore();
+    try {
+      cleanup();
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
   }
 });
 
@@ -13830,12 +13852,16 @@ test("a failed read of an id written short, of an ask and of a message draws a R
 // (`issueAddress`), among a block, `?mark=` and a pinned version beside each view's own address.
 test("under a view whose slot is not filled, the view's own address and an address of it that opens a document draw the view, not the body", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const spies: { mockRestore(): void }[] = [];
   const issue = issueDetails();
   const specSlug = primarySpec(issue)?.slug;
   // The addresses read here that open a document, across every view.
   const opening: string[] = [];
   try {
+    const names = spyOn(api, "getReferenceTargets");
+    spies.push(names);
+    names.mockResolvedValue({ targets: [] } as never);
+    standInStageViews(spies);
     for (const preset of VIEW_PRESETS) {
       const own = presetPath(KEY, preset);
       const documents = [`${own}#b-r1`, `${own}?mark=reply-b`, `${own}?comment=reply-b&v=1`].filter(
@@ -13864,7 +13890,11 @@ test("under a view whose slot is not filled, the view's own address and an addre
     }
     expect(opening, "no view's address read here opens a document").not.toEqual([]);
   } finally {
-    names.mockRestore();
+    try {
+      cleanup();
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
   }
 });
 
@@ -13874,8 +13904,12 @@ test("under a view whose slot is not filled, the view's own address and an addre
 // It names the spec on purpose: the one view whose address can open a document (`routeDocument`).
 test("a block of the spec on the Spec view's address draws the Spec view and no body while its slot is not filled", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const spies: { mockRestore(): void }[] = [];
   try {
+    const names = spyOn(api, "getReferenceTargets");
+    spies.push(names);
+    names.mockResolvedValue({ targets: [] } as never);
+    standInStageViews(spies);
     const body = renderStage(`/issues/${KEY}/spec#b-r1`, "spec", false, issueDetails());
     await nextFrame();
     const { container } = body.view;
@@ -13888,6 +13922,10 @@ test("a block of the spec on the Spec view's address draws the Spec view and no 
     ]);
     body.view.unmount();
   } finally {
-    names.mockRestore();
+    try {
+      cleanup();
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
   }
 });

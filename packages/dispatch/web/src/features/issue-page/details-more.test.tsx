@@ -4873,7 +4873,9 @@ function drawPhoneDetails(path: string) {
     </MemoryRouter>
   );
   const drawer = view.getByTestId("desktop-margin-shell");
+  const dialog = () => drawer.closest<HTMLElement>('[role="dialog"]');
   return {
+    dialog,
     drawer,
     hold,
     moves,
@@ -4911,14 +4913,17 @@ for (const address of ["collaborators", "activity"] as const) {
             page.reader
           );
           expect(page.drawer).toHaveAttribute("hidden");
-          expect(page.drawer).not.toHaveAttribute("aria-modal");
+          expect(page.dialog()).toBeNull();
           expect(dialogOpen()).toBe(false);
         } else {
           expect(page.drawer).not.toHaveAttribute("hidden");
-          expect(page.drawer).toHaveAttribute("aria-modal", "true");
+          const dialog = page.dialog();
+          expect(dialog).not.toBeNull();
+          if (dialog === null) throw new Error("The phone Details dialog did not open");
+          expect(dialog).toHaveAttribute("aria-modal", "true");
           expect(dialogOpen()).toBe(true);
           expect(page.moves, "the case missed the phone dialog's own opening focus").toContain(
-            page.drawer
+            dialog
           );
           const target =
             address === "collaborators"
@@ -4947,10 +4952,13 @@ test.each(["tv", "to"] as const)(
       expect(page.drawer).toHaveAttribute("hidden");
       await userEvent.keyboard(chord);
       await nextFrames(4);
-      expect(page.drawer).toHaveAttribute("aria-modal", "true");
+      const dialog = page.dialog();
+      expect(dialog).not.toBeNull();
+      if (dialog === null) throw new Error("The phone Details dialog did not open");
+      expect(dialog).toHaveAttribute("aria-modal", "true");
       expect(dialogOpen()).toBe(true);
       expect(page.moves, "the chord did not pass through the dialog's opening stop").toContain(
-        page.drawer
+        dialog
       );
       const target =
         chord === "tv"
@@ -5007,7 +5015,7 @@ test.each(["reader", "automatic"] as const)(
 
       await userEvent.click(page.view.getByRole("button", { name: "Open at collaborators" }));
       await nextFrames(4);
-      expect(page.drawer).toHaveAttribute("aria-modal", "true");
+      expect(page.dialog()).toHaveAttribute("aria-modal", "true");
       expect(collaborators, "a fresh phone click lost its Collaborators landing").toHaveFocus();
     } finally {
       address?.abort();

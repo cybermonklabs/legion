@@ -68,7 +68,7 @@ interface DismissedWindowProps {
   /** Undefined while rows are being adopted, a page is loading, or there is no next page. */
   readonly nextCursor: string | undefined;
   readonly onNearEnd: (() => void) | undefined;
-  readonly renderRow: (row: InboxListRow) => ReactNode;
+  readonly children: (row: InboxListRow) => ReactNode;
   readonly rowHeight: number;
   /** Every loaded row, including a restored row that the Inbox is still holding in place. */
   readonly rows: readonly InboxListRow[];
@@ -129,7 +129,7 @@ function DismissedRows({
   nextCursor,
   onMargin,
   onNearEnd,
-  renderRow,
+  children,
   rows,
   virtualizer,
 }: DismissedWindowProps & {
@@ -358,7 +358,7 @@ function DismissedRows({
             key={rowId(row)}
             value={{ count: rows.length, index: item.index, measure: virtualizer.measureElement }}
           >
-            {renderRow(row)}
+            {children(row)}
           </WindowSlotContext>
         );
       })}

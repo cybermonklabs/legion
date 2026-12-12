@@ -6,7 +6,7 @@ import type { AgentNames } from "../conversation/CachedAuthor";
 import { answeredAsk } from "../inbox/ask-card-fixture";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
 import { AskBody } from "./AskBody";
-import { type AskTextRenderer, markdownText } from "./ask-text";
+import type { TextReading } from "./ask-text";
 
 /** A read the body has no business making: it fails, so a case that makes one fails. */
 export const refuse = (): Promise<never> =>
@@ -27,14 +27,14 @@ export function Body({
   ask,
   frame = "card",
   kindWords = false,
-  renderText = markdownText,
+  textReading = "markdown",
   rewrite = refuse,
 }: {
   agentNames?: AgentNames;
   ask: Ask;
   frame?: "block" | "card";
   kindWords?: boolean;
-  renderText?: AskTextRenderer;
+  textReading?: TextReading;
   rewrite?: Parameters<typeof AskBody>[0]["rewrite"];
 }): ReactNode {
   const form = useAskAnswerForm({
@@ -50,7 +50,7 @@ export function Body({
       form={form}
       frame={frame}
       kindWords={kindWords}
-      renderText={renderText}
+      textReading={textReading}
       rewrite={rewrite}
     />
   );

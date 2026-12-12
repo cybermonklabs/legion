@@ -1,3 +1,4 @@
+import { Button } from "@legion/design";
 import { linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useId } from "react";
 import { earlierRepliesLabel } from "./thread-layout";
@@ -16,7 +17,7 @@ export function EarlierReplies({
   count,
   onToggle,
   open,
-  replies,
+  children,
 }: {
   /** How many replies the fold holds. */
   count: number;
@@ -24,7 +25,7 @@ export function EarlierReplies({
   open: boolean;
   /** The folded replies, drawn only while the fold is open, in the element the host lists them
    *  in: it carries `id`, which the button points at. */
-  replies: (id: string) => ReactNode;
+  children: (id: string) => ReactNode;
 }): ReactNode {
   const foldId = useId();
   if (count === 0) {
@@ -32,16 +33,17 @@ export function EarlierReplies({
   }
   return (
     <>
-      <button
+      <Button
         aria-controls={foldId}
         aria-expanded={open}
-        className={`min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
-        onClick={onToggle}
+        className={`min-h-11 type-body font-medium ${linkText} ${linkHoverText}`}
+        onPress={onToggle}
+        variant="ghost"
         type="button"
       >
         {open ? "Show fewer replies" : earlierRepliesLabel(count)}
-      </button>
-      {open ? replies(foldId) : null}
+      </Button>
+      {open ? children(foldId) : null}
     </>
   );
 }

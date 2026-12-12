@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { readFileSync } from "node:fs";
+import { topLevelBlocks, withoutComments } from "@legion/design/checks/css-source";
 import { DisplayMenu } from "@legion/design/components/DisplayMenu";
 import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
@@ -125,6 +126,27 @@ function editorLayers(): { top: number; unread: string[] } {
   }
 }
 
+/** Materialize Tailwind's theme and layer utilities from the real foundation stylesheet:
+ * happy-dom reads ordinary CSS rules, not Tailwind's build-time directives. */
+function foundationLayers(): HTMLStyleElement {
+  const sheet = document.createElement("style");
+  const tokens = readFileSync(
+    Bun.resolveSync("@legion/design/css/tokens.css", import.meta.dir),
+    "utf8"
+  );
+  sheet.textContent = topLevelBlocks(withoutComments(tokens))
+    .flatMap(({ prelude, body }) => {
+      if (prelude === "@theme static") return [`:root { ${body} }`];
+      if (/^@utility z-(?:popup|modal|popup-modal)$/.test(prelude)) {
+        return [`${prelude.replace("@utility ", ".")} { ${body} }`];
+      }
+      return [];
+    })
+    .join("\n");
+  document.head.append(sheet);
+  return sheet;
+}
+
 /** A single pick a page draws, open or shut as the reader leaves it. */
 function VersionList() {
   const [open, setOpen] = useState(false);
@@ -147,6 +169,7 @@ function VersionList() {
 // meant for a Version option to Suggest instead.
 test("an open list or menu stands above every layer a document's own floating bars take", async () => {
   const user = userEvent.setup();
+  const foundation = foundationLayers();
   const view = render(
     <KeymapProvider>
       <Page taken={[]} />
@@ -167,5 +190,6 @@ test("an open list or menu stands above every layer a document's own floating ba
     expect(layerOf(list), "the Version list's layer").toBeGreaterThan(editor.top);
   } finally {
     view.unmount();
+    foundation.remove();
   }
 });

@@ -29,7 +29,7 @@ export function LateStatus({
     <div
       className={`${className === undefined ? "" : `${className} `}flex flex-wrap items-center gap-3`}
     >
-      <p className={`text-sm ${tone}`} role={live ? "status" : undefined} {...marks}>
+      <p className={`type-body ${tone}`} role={live ? "status" : undefined} {...marks}>
         {text}
       </p>
       <StopTrying onStop={onStop} stopping={stopping} />

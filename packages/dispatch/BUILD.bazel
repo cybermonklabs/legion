@@ -201,7 +201,8 @@ _BUILD_DATA = _LANE_DATA + glob([
 ])
 
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui): the dashboard's build, its font-hash check,
-# chunk-rule check, CSS class check and asset-size check, in that order (scripts/build-checks.sh).
+# chunk-rule check, route-budget check, CSS class check and asset-size check, in that order
+# (scripts/build-checks.sh).
 bun_script_test(
     name = "build",
     command = [

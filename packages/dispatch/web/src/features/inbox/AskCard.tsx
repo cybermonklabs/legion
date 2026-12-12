@@ -19,7 +19,6 @@ import { askUrgencyAccent, pageHairBorder, pagePaperBg } from "../../theme/class
 import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
-import { markdownText } from "../ask-body/ask-text";
 import { type AskAnswered, getAskThread, rewriteAsk } from "../ask-body/ask-writes";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
@@ -88,13 +87,12 @@ export interface AskCardProps {
   threadOn?: OpenAskOwner | null;
 }
 
-/** The card's urgency accent inside `NoTooltips`, in the new issue page's colours: blocking
- *  the failed red, high the waiting orange, med the questions' blue, low the hairline grey. */
+/** The card's urgency edge uses the sheet's state and accent roles on every surface. */
 const PAGE_URGENCY_ACCENT: Record<AskUrgency, string> = {
-  blocking: "border-l-page-failed",
-  high: "border-l-page-waiting",
-  low: "border-l-page-hair",
-  med: "border-l-page-question",
+  blocking: "border-l-danger",
+  high: "border-l-attention",
+  low: "border-l-border",
+  med: "border-l-accent",
 };
 
 /**
@@ -310,10 +308,11 @@ export function AskCard({
       onAnswered={onAnswered}
       owner={askOwner}
       quote={{ answer: answerQuoteKey, record: settledRef }}
-      renderText={markdownText}
+      textReading="markdown"
       rewrite={rewriteAsk}
-      thread={completed === null ? threadNode : undefined}
-    />
+    >
+      {completed === null ? threadNode : undefined}
+    </AskBody>
   );
   const readNotice =
     form.unsettled === undefined ? null : (
@@ -339,7 +338,7 @@ export function AskCard({
       className={
         inBlock
           ? "relative mt-3"
-          : `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${askUrgencyAccent[urgency]}` : `${pageHairBorder} ${pagePaperBg} ${PAGE_URGENCY_ACCENT[urgency]}`}`
+          : `relative rounded-card border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${askUrgencyAccent[urgency]}` : `${pageHairBorder} ${pagePaperBg} ${PAGE_URGENCY_ACCENT[urgency]}`}`
       }
       // The one handle on a card as a whole, carrying the question the card draws: a page-level
       // key that must not fire while the reader is answering an ask (the issue page's priority
@@ -360,7 +359,7 @@ export function AskCard({
       {readNotice}
       {/* A rewrite is an edit of the ask, which its badge already marks. */}
       {displayedAsk.rewrite?.state === "rewritten" ? null : (
-        <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
+        <AskEditHistory ask={displayedAsk} edits={edits} textReading="markdown" />
       )}
       {referencedByNode}
     </article>

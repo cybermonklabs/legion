@@ -6,7 +6,7 @@ import {
   textSecondaryOnSurface,
 } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useId, useMemo } from "react";
+import { type ReactNode, useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -18,6 +18,7 @@ import {
   type CardDecision,
   DecisionCard,
   type DecisionCardProps,
+  decisionTextOf,
 } from "../decision-card/DecisionCard";
 import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
@@ -174,7 +175,6 @@ function DecisionBlocks({
       <div
         className={`border-l-2 pl-2 ${decisionUnsureAccent}`}
         data-testid="decision-unsure"
-        // biome-ignore lint/suspicious/noArrayIndexKey: the tree's blocks have no id of their own
         key={index}
       >
         <MarkdownBody
@@ -187,7 +187,6 @@ function DecisionBlocks({
       </div>
     ) : (
       <MarkdownBody
-        // biome-ignore lint/suspicious/noArrayIndexKey: the tree's blocks have no id of their own
         key={index}
         markdown={block.text}
         referenceText={block.references}
@@ -231,23 +230,14 @@ function TabDecision({
   const { reads, tree: headingTree, words: heading } = useDecisionHeadingWords(decision, source);
   const blockId = decisionBlockId(decision) ?? decision.node.id;
   const plainOptions = decision.node.kind === "ask" && decision.answer === null;
+  const text = decisionTextOf(shown);
+  const [headingRoot, setHeadingRoot] = useState<HTMLDivElement | null>(null);
   const props: DecisionCardProps = {
     authorLine: false,
     decision: shown,
-    heading: {
-      node: (
-        <MarkdownBody
-          markdown={shown.heading}
-          source={source}
-          surface="issue-decision"
-          tree={headingTree}
-          variant="inline"
-        />
-      ),
-      words: heading,
-    },
+    heading: path === undefined ? { words: heading, rootRef: setHeadingRoot } : { words: heading },
     paths: { ...cardPaths(issueKey, spec), decision: path },
-    renderText: (text) => (
+    children: (
       <DecisionBlocks
         markdown={text.markdown}
         name={decision.question === null ? shown.heading : undefined}
@@ -260,6 +250,16 @@ function TabDecision({
   return (
     <li className={`rounded-lg border p-3 ${card}`} data-decision={blockId}>
       {reads}
+      {path === undefined ? (
+        <MarkdownBody
+          attachRoot={headingRoot}
+          markdown={shown.heading}
+          source={source}
+          surface="issue-decision"
+          tree={headingTree}
+          variant="inline"
+        />
+      ) : null}
       {writes && documentId !== undefined ? (
         <WritableDecisionCard
           {...props}

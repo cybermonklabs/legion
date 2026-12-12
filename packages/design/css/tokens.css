@@ -1,164 +1,190 @@
 @source "../src";
 
-/* The app's colour tokens, each named for what it is: every colour a class of
-   `@legion/design/theme/classes` or `@legion/design/theme/shell-classes` draws, and every shared colour of
-   `css/base.css`'s rules. A class names a token (`bg-surface`, `text-ink-primary`) and a rule reads one
-   (`var(--color-root-ink)`); the dark scheme's `:root` below sets the value behind each name that
-   changes with the scheme, so neither names a scheme of its own. `@legion/design/theme/classes`'s
-   `THEME_COLORS` names the swatch of each shared class role in each scheme, which its contrast checks
-   read, and `packages/design/tests/theme/theme-colours.test.ts` holds this file and those swatches
-   to each other. Dispatch's feature and issue-page palettes stay in its own stylesheet. */
-@theme {
-  /* The roles of the classes, each a Tailwind shade named as that shade's own token, so an
-     opacity modifier (`bg-backdrop/50`) mixes the shade's own OKLCH value. */
-  --color-canvas: var(--color-slate-50);
-  --color-surface: var(--color-white);
-  --color-surface-recessed: var(--color-white);
-  --color-surface-muted: var(--color-slate-100);
-  --color-surface-muted-strong: var(--color-slate-200);
-  --color-ink-primary: var(--color-slate-900);
-  --color-ink-secondary: var(--color-slate-700);
-  --color-ink-muted: var(--color-slate-500);
-  --color-ink-muted-strong: var(--color-slate-600);
-  --color-ink-disabled: var(--color-slate-400);
-  --color-split-action-refused-ink: var(--color-slate-400);
-  --color-status-pill-ink: var(--color-slate-800);
-  --color-line: var(--color-slate-200);
-  --color-line-strong: var(--color-slate-300);
-  --color-dot-unknown: var(--color-slate-400);
-  --color-focus: var(--color-sky-600);
-  --color-accent: var(--color-sky-500);
-  --color-accent-soft: var(--color-sky-400);
-  --color-link: var(--color-sky-700);
-  --color-link-hover: var(--color-sky-900);
-  --color-filter-active-ink: var(--color-sky-700);
-  --color-resize-hover: var(--color-sky-300);
-  --color-callout-info: var(--color-sky-50);
-  --color-callout-info-line: var(--color-sky-200);
-  --color-callout-info-title: var(--color-sky-950);
-  --color-badge-info: var(--color-sky-100);
-  --color-badge-info-ink: var(--color-sky-800);
-  --color-badge-info-raised: var(--color-sky-100);
-  --color-danger: var(--color-rose-700);
-  --color-danger-hover: var(--color-rose-900);
-  --color-danger-hover-line: var(--color-rose-300);
-  --color-callout-danger: var(--color-rose-50);
-  --color-callout-danger-line: var(--color-rose-200);
-  --color-badge-danger: var(--color-rose-100);
-  --color-badge-danger-ink: var(--color-rose-800);
-  --color-badge-danger-raised: var(--color-rose-100);
-  --color-dot-danger: var(--color-rose-500);
-  --color-code-error: var(--color-white);
-  --color-code-error-ink: var(--color-slate-900);
-  --color-warning-ink: var(--color-amber-800);
-  --color-warning-line: var(--color-amber-700);
-  --color-callout-warning: var(--color-amber-50);
-  --color-callout-warning-line: var(--color-amber-200);
-  --color-callout-warning-title: var(--color-amber-950);
-  --color-badge-warning: var(--color-amber-100);
-  --color-badge-warning-raised: var(--color-amber-100);
-  --color-dot-warning: var(--color-amber-500);
-  --color-success: var(--color-emerald-700);
-  --color-success-hover: var(--color-emerald-900);
-  --color-callout-success: var(--color-emerald-50);
-  --color-callout-success-line: var(--color-emerald-200);
-  --color-callout-success-body: var(--color-emerald-800);
-  --color-dot-success: var(--color-emerald-500);
-
-  /* The roles that are the same in both schemes: the text on an accent, the primary button, the
-     quote and reference rules, the backdrop, the navigation rail and the status scale. */
-  --color-on-accent: var(--color-white);
-  --color-primary: var(--color-sky-700);
-  --color-primary-hover: var(--color-sky-800);
-  --color-checkbox: var(--color-sky-600);
-  --color-quote-accent: var(--color-sky-400);
-  --color-quote-accent-success: var(--color-emerald-400);
-  --color-backdrop: var(--color-slate-950);
-  --color-rail: var(--color-slate-950);
-  --color-rail-raised: var(--color-slate-800);
-  --color-rail-ink: var(--color-slate-100);
-  --color-rail-ink-secondary: var(--color-slate-300);
-  --color-rail-ink-muted: var(--color-slate-400);
-  --color-rail-accent: var(--color-sky-300);
-  --color-rail-accent-hover: var(--color-sky-200);
-  --color-rail-danger: var(--color-rose-300);
-  --color-rail-badge: var(--color-sky-500);
-  --color-rail-needs-you: var(--color-amber-500);
-  --color-split-button-rule: rgb(255 255 255 / 0.35); /* pure-white at 35% alpha */
-
-  /* The colours of this file's own rules below, each as the rule wrote it. */
-  --color-root-ink: #0f172b; /* slate-900 */
-  --color-root-canvas: #f8fafc; /* slate-50 */
-}
-
-/* The two class roles that only a contrast check of `@legion/design/theme/classes` reads.
-   `static` keeps each in the built stylesheet, though no class names it. */
+/* Static tokens remain available to scripts, inherited aliases and newly migrated controls.
+   Legacy names resolve directly to sheet roles; only the sixteen roles switch schemes. */
 @theme static {
-  --color-callout-danger-title: var(--color-rose-950);
-  --color-status-connected: var(--color-emerald-100);
+  --color-bg: #ffffff; /* white */
+  --color-surface: #fafaf9; /* sheet-surface-light */
+  --color-surface-hover: #efedea; /* sheet-surface-hover-light */
+  --color-border: #eceae7; /* sheet-border-light */
+  --color-border-strong: #78716c; /* sheet-border-strong-light */
+  --color-text: #1c1917; /* sheet-text-light */
+  --color-text-muted: #57534e; /* sheet-text-muted-light */
+  --color-accent: #1d4ed8; /* sheet-accent-light */
+  --color-primary: #155dfc; /* sheet-primary */
+  --color-on-primary: #ffffff; /* white */
+  --color-attention: #c2410c; /* sheet-attention-light */
+  --color-attention-tint: #fff7ed; /* sheet-attention-tint-light */
+  --color-danger: #b91c1c; /* sheet-danger-light */
+  --color-success: #166534; /* sheet-success-light */
+  --color-progress: #806800; /* sheet-progress-light */
+  --color-merged: #7c3aed; /* sheet-merged-light */
+
+  --color-canvas: var(--color-bg);
+  --color-surface-recessed: var(--color-bg);
+  --color-surface-muted: var(--color-surface-hover);
+  --color-surface-muted-strong: var(--color-surface-hover);
+  --color-ink-primary: var(--color-text);
+  --color-ink-secondary: var(--color-text-muted);
+  --color-ink-muted: var(--color-text-muted);
+  --color-ink-muted-strong: var(--color-text-muted);
+  --color-ink-disabled: var(--color-text-muted);
+  --color-split-action-refused-ink: var(--color-text-muted);
+  --color-status-pill-ink: var(--color-text);
+  --color-line: var(--color-border);
+  --color-line-strong: var(--color-border-strong);
+  --color-dot-unknown: var(--color-text-muted);
+  --color-focus: var(--color-accent);
+  --color-accent-soft: var(--color-accent);
+  --color-link: var(--color-accent);
+  --color-link-hover: var(--color-accent);
+  --color-filter-active-ink: var(--color-accent);
+  --color-resize-hover: var(--color-accent);
+  --color-callout-info: var(--color-surface-hover);
+  --color-callout-info-line: var(--color-accent);
+  --color-callout-info-title: var(--color-text);
+  --color-badge-info: var(--color-surface-hover);
+  --color-badge-info-ink: var(--color-accent);
+  --color-badge-info-raised: var(--color-surface-hover);
+  --color-danger-hover: var(--color-danger);
+  --color-danger-hover-line: var(--color-danger);
+  --color-callout-danger: var(--color-surface);
+  --color-callout-danger-line: var(--color-danger);
+  --color-callout-danger-title: var(--color-danger);
+  --color-badge-danger: var(--color-surface-hover);
+  --color-badge-danger-ink: var(--color-danger);
+  --color-badge-danger-raised: var(--color-surface-hover);
+  --color-dot-danger: var(--color-danger);
+  --color-code-error: var(--color-surface);
+  --color-code-error-ink: var(--color-text);
+  --color-warning-ink: var(--color-progress);
+  --color-warning-line: var(--color-progress);
+  --color-callout-warning: var(--color-attention-tint);
+  --color-callout-warning-line: var(--color-attention);
+  --color-callout-warning-title: var(--color-attention);
+  --color-badge-warning: var(--color-attention-tint);
+  --color-badge-warning-raised: var(--color-attention-tint);
+  --color-dot-warning: var(--color-progress);
+  --color-success-hover: var(--color-success);
+  --color-callout-success: var(--color-surface);
+  --color-callout-success-line: var(--color-success);
+  --color-callout-success-body: var(--color-success);
+  --color-status-connected: var(--color-surface-hover);
+  --color-dot-success: var(--color-success);
+  --color-on-accent: var(--color-on-primary);
+  --color-primary-hover: var(--color-primary);
+  --color-checkbox: var(--color-primary);
+  --color-quote-accent: var(--color-accent);
+  --color-quote-accent-success: var(--color-success);
+
+  /* The navigation rail stays dark in either scheme. */
+  --color-backdrop: #020618; /* sheet-bg-dark */
+  --color-rail: #020618; /* sheet-bg-dark */
+  --color-rail-raised: #1d293d; /* sheet-surface-hover-dark */
+  --color-rail-ink: #f1f5f9; /* sheet-text-dark */
+  --color-rail-ink-secondary: #90a1b9; /* sheet-text-muted-dark */
+  --color-rail-ink-muted: #90a1b9; /* sheet-text-muted-dark */
+  --color-rail-accent: #51a2ff; /* sheet-accent-dark */
+  --color-rail-accent-hover: #51a2ff; /* sheet-accent-dark */
+  --color-rail-danger: #ff6467; /* sheet-danger-dark */
+  --color-rail-badge: #51a2ff; /* sheet-accent-dark */
+  --color-rail-needs-you: #ffb86a; /* sheet-attention-dark */
+  --color-split-button-rule: #f1f5f9; /* sheet-text-dark */
+  --color-root-ink: var(--color-text);
+  --color-root-canvas: var(--color-bg);
+
+  --radius-control: 6px;
+  --radius-card: 8px;
+  --radius-full: 9999px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --size-control-fine: 28px;
+  --size-control-coarse: 36px;
+  --size-touch-target: 44px;
+  --size-mark: 16px;
+  --size-mark-stroke: 1.5px;
+  --size-avatar: 20px;
+  --size-slot: 20px;
+  --size-indent: 28px;
+  --size-status-place-height: 40px;
+  --size-status-place-min-width: 180px;
+  --size-content-edge: 16px;
+  --size-content-edge-narrow: 12px;
+  --size-content-narrow: 32rem;
+  --size-row-narrow: 900px;
+  --size-checkbox-mark: 16px;
+  --size-checkbox-radius: 2px;
+  --size-checkbox-touch-row: 44px;
+  --z-popup: 400;
+  --z-modal: 500;
+  --z-popup-modal: 600;
+  --z-notice: 700;
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+  --focus-ring-inset-offset: -4px;
+  --shadow-popup: 0 8px 24px color-mix(in srgb, var(--color-backdrop) 12%, transparent);
 }
 
-/* The app's colour tokens in the dark scheme: each token whose colour changes with the scheme, set
-   to its dark value. A token missing here is the same in both schemes. */
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-canvas: var(--color-slate-950);
-    --color-surface: var(--color-slate-900);
-    --color-surface-recessed: var(--color-slate-950);
-    --color-surface-muted: var(--color-slate-800);
-    --color-surface-muted-strong: var(--color-slate-700);
-    --color-ink-primary: var(--color-slate-100);
-    --color-ink-secondary: var(--color-slate-300);
-    --color-ink-muted: var(--color-slate-400);
-    --color-ink-muted-strong: var(--color-slate-400);
-    --color-ink-disabled: var(--color-slate-600);
-    --color-split-action-refused-ink: var(--color-slate-500);
-    --color-status-pill-ink: var(--color-slate-200);
-    --color-line: var(--color-slate-800);
-    --color-line-strong: var(--color-slate-700);
-    --color-dot-unknown: var(--color-slate-500);
-    --color-focus: var(--color-sky-400);
-    --color-accent: var(--color-sky-400);
-    --color-accent-soft: var(--color-sky-300);
-    --color-link: var(--color-sky-400);
-    --color-link-hover: var(--color-sky-300);
-    --color-filter-active-ink: var(--color-sky-300);
-    --color-resize-hover: var(--color-sky-700);
-    --color-callout-info: var(--color-sky-950);
-    --color-callout-info-line: var(--color-sky-900);
-    --color-callout-info-title: var(--color-sky-300);
-    --color-badge-info: var(--color-sky-950);
-    --color-badge-info-ink: var(--color-sky-300);
-    --color-badge-info-raised: var(--color-sky-900);
-    --color-danger: var(--color-rose-400);
-    --color-danger-hover: var(--color-rose-300);
-    --color-danger-hover-line: var(--color-rose-800);
-    --color-callout-danger: var(--color-rose-950);
-    --color-callout-danger-line: var(--color-rose-900);
-    --color-callout-danger-title: var(--color-rose-300);
-    --color-badge-danger: var(--color-rose-950);
-    --color-badge-danger-ink: var(--color-rose-300);
-    --color-badge-danger-raised: var(--color-rose-900);
-    --color-dot-danger: var(--color-rose-400);
-    --color-code-error: var(--color-rose-950);
-    --color-code-error-ink: var(--color-rose-300);
-    --color-warning-ink: var(--color-amber-300);
-    --color-warning-line: var(--color-amber-400);
-    --color-callout-warning: var(--color-amber-950);
-    --color-callout-warning-line: var(--color-amber-900);
-    --color-callout-warning-title: var(--color-amber-300);
-    --color-badge-warning: var(--color-amber-950);
-    --color-badge-warning-raised: var(--color-amber-900);
-    --color-dot-warning: var(--color-amber-400);
-    --color-success: var(--color-emerald-400);
-    --color-success-hover: var(--color-emerald-300);
-    --color-callout-success: var(--color-emerald-950);
-    --color-callout-success-line: var(--color-emerald-900);
-    --color-callout-success-body: var(--color-emerald-300);
-    --color-status-connected: var(--color-emerald-950);
-    --color-dot-success: var(--color-emerald-400);
-
-    --color-root-ink: #f1f5f9; /* slate-100 */
-    --color-root-canvas: #020618; /* slate-950 */
+    --color-bg: #020618; /* sheet-bg-dark */
+    --color-surface: #0f172b; /* sheet-surface-dark */
+    --color-surface-hover: #1d293d; /* sheet-surface-hover-dark */
+    --color-border: #1d293d; /* sheet-border-dark */
+    --color-border-strong: #62748e; /* sheet-border-strong-dark */
+    --color-text: #f1f5f9; /* sheet-text-dark */
+    --color-text-muted: #90a1b9; /* sheet-text-muted-dark */
+    --color-accent: #51a2ff; /* sheet-accent-dark */
+    --color-attention: #ffb86a; /* sheet-attention-dark */
+    --color-attention-tint: #441306; /* sheet-attention-tint-dark */
+    --color-danger: #ff6467; /* sheet-danger-dark */
+    --color-success: #05df72; /* sheet-success-dark */
+    --color-progress: #ffb900; /* sheet-progress-dark */
+    --color-merged: #a684ff; /* sheet-merged-dark */
+    --shadow-popup: 0 8px 24px color-mix(in srgb, var(--color-backdrop) 40%, transparent);
   }
+}
+
+@utility type-title {
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+}
+
+@utility type-body {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+}
+
+@utility type-prose {
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 400;
+}
+
+@utility type-meta {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+}
+
+@utility z-popup {
+  z-index: var(--z-popup);
+}
+
+@utility z-modal {
+  z-index: var(--z-modal);
+}
+
+@utility z-popup-modal {
+  z-index: var(--z-popup-modal);
+}
+
+@utility z-notice {
+  z-index: var(--z-notice);
 }

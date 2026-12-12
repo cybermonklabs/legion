@@ -377,7 +377,11 @@ export function tokenSourceFiles(app: DesignApp): string[] {
 export function tokenInventory(app: DesignApp) {
   const checker = createTokenCheck({
     themeFiles: classModulePaths(app),
-    literalFiles: [`${DESIGN_SOURCE}/theme/palette.ts`, ...(app.exemptions.literalFiles ?? [])],
+    literalFiles: [
+      `${DESIGN_SOURCE}/theme/palette.ts`,
+      `${DESIGN_SOURCE}/theme/tokens.ts`,
+      ...(app.exemptions.literalFiles ?? []),
+    ],
   });
   const files = tokenSourceFiles(app);
   const scans = files.map((file) => checker.scanSource(file, readSource(file)));

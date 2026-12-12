@@ -1,10 +1,9 @@
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
+import { Button, Dialog, DialogPopup } from "@legion/design";
 import { ARM_ON_PRESS, causedByReader, focusLost } from "@legion/design/components/focus-place";
 import { useHeldThroughAnswer } from "@legion/design/components/held-press";
-import { useDialog } from "@legion/design/shell/useDialog";
 import { primaryButton, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
-  backdrop50,
   borderDefault,
   card,
   dangerText,
@@ -306,18 +305,24 @@ function SentOutcomes({
 
   return (
     <section aria-label="Where your message went" className="space-y-3">
-      <button className={`min-h-11 ${primaryButton}`} onClick={onDone} ref={doneRef} type="button">
+      <Button
+        variant="primary"
+        className={`min-h-11 ${primaryButton}`}
+        onClick={onDone}
+        ref={doneRef}
+        type="button"
+      >
         Done
-      </button>
+      </Button>
       <ul aria-label="Each recipient's outcome" className="space-y-2">
         {rows.map(({ outcome, sessionId }) => (
           <li
-            className={`text-sm ${textSecondaryOnSurface}`}
+            className={`type-body ${textSecondaryOnSurface}`}
             data-compose-outcome={sessionId}
             key={sessionId}
           >
             <AgentName kind="static" sessionId={sessionId} storedTitle={undefined} />{" "}
-            <span className={`font-mono text-xs ${textMutedOnSurface}`}>{sessionId}</span>
+            <span className={`font-mono type-meta ${textMutedOnSurface}`}>{sessionId}</span>
             <span
               className={
                 outcome.kind === "failed" || outcome.kind === "left out" ? dangerText : undefined
@@ -388,12 +393,12 @@ const STATE_WORDS: Record<RecipientState, string> = {
  * first, and the dialog hands the focus the form held to Done: the reader's Send is armed at the
  * dialog's root (`armOnPress`) and its hold keeps it live through the answer
  * (`useHeldThroughAnswer`), so the form's going is their press's doing (`causedByReader`). Done
- * closes the dialog, and `useDialog` gives the focus back to what opened it: the New message
+ * closes the dialog, and the foundation Dialog gives focus back to what opened it: the New message
  * control, the row that held the focus, or the page's body where nothing had it. Mounted only
  * while open, so it starts fresh each time.
  */
 export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
-  const dialog = useDialog<HTMLDivElement>({ onClose: () => closeOrAsk(), open: true });
+  const containerRef = useRef<HTMLDivElement>(null);
   const writes = useWrites();
   const heldSends = useHeldSends();
   const { agents, current, refilling } = useAgents(true, true);
@@ -459,9 +464,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
     }
     const active = document.activeElement;
     focusedAtAsk.current =
-      active instanceof HTMLElement && dialog.containerRef.current?.contains(active)
-        ? active
-        : null;
+      active instanceof HTMLElement && containerRef.current?.contains(active) ? active : null;
     setConfirmingDiscard(true);
   };
   // The dialog's multi-recipient write as the store holds it, for its state past the deadline.
@@ -635,7 +638,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   let composer: ReactNode = null;
   if (recipients.length === 0) {
     composer = (
-      <p className={`text-sm ${textMutedOnSurface}`}>Pick one or more agents to write to.</p>
+      <p className={`type-body ${textMutedOnSurface}`}>Pick one or more agents to write to.</p>
     );
   } else if (one !== undefined && oneAgent !== undefined) {
     const hostDraft: HostDraft = {
@@ -714,14 +717,14 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         />
         {outWrite?.status === "late" ? (
           <div className="flex flex-wrap items-center gap-3">
-            <p className={`text-sm ${textMutedOnSurface}`} role="status">
+            <p className={`type-body ${textMutedOnSurface}`} role="status">
               {KEYED_SEND_LATE_TEXT}
             </p>
             <StopTrying onStop={() => writes.stop(outWrite.id)} stopping={outWrite.stopping} />
           </div>
         ) : null}
         {refusal === null ? null : (
-          <p className={`text-sm ${dangerText}`} role="alert">
+          <p className={`type-body ${dangerText}`} role="alert">
             {refusal}
           </p>
         )}
@@ -730,120 +733,125 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   }
 
   return (
-    <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={closeOrAsk} />
-      <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
-        {/* The capture handlers only arm the dialog's hand-off at a press inside it (`armOnPress`),
-            and the focus handler notes which control of the form holds the focus, for that
-            hand-off when the outcomes take the form's place. */}
-        <div
-          aria-label="New message"
-          aria-modal="true"
-          className={`pointer-events-auto max-h-[100dvh] w-full space-y-3 overflow-y-auto border p-4 shadow-2xl xl:max-h-[calc(100dvh-6rem)] xl:max-w-2xl xl:rounded-lg ${card} ${borderDefault}`}
-          data-testid="compose-dialog"
-          {...ARM_ON_PRESS}
-          onFocus={(event) => {
-            formFocus.current = sent === null ? event.target : null;
-          }}
-          ref={dialog.containerRef}
-          role="dialog"
-        >
-          <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>New message</h2>
-          {sent !== null ? (
-            <SentOutcomes
-              doneRef={doneRef}
-              key="outcomes"
-              onDone={() => closeIfIdle("close")}
-              sent={sent}
+    <Dialog
+      open
+      onOpenChange={(next, details) => {
+        if (next) return;
+        if (details.reason === "escape-key" && details.event.defaultPrevented) {
+          details.cancel();
+          return;
+        }
+        // A pending send and the discard question both keep the controlled dialog open.
+        details.cancel();
+        closeOrAsk();
+      }}
+    >
+      {/* Press capture owns the outcome hand-off; the focus handler remembers its origin. */}
+      <DialogPopup
+        aria-label="New message"
+        className={`max-h-dvh w-full space-y-3 overflow-y-auto border p-4 shadow-2xl xl:max-w-2xl xl:rounded-card ${card} ${borderDefault}`}
+        data-testid="compose-dialog"
+        {...ARM_ON_PRESS}
+        onFocus={(event) => {
+          formFocus.current = sent === null ? event.target : null;
+        }}
+        ref={containerRef}
+      >
+        <h2 className={`type-prose font-semibold ${textPrimaryOnSurface}`}>New message</h2>
+        {sent !== null ? (
+          <SentOutcomes
+            doneRef={doneRef}
+            key="outcomes"
+            onDone={() => closeIfIdle("close")}
+            sent={sent}
+          />
+        ) : (
+          <div className="space-y-3" key="form">
+            <AgentRecipientList
+              // Held while a send is out, a broadcast or a send to one: a change of recipients
+              // would take the composer whose Send is out off the page, and its outcome with it.
+              disabled={sending}
+              label="Recipients"
+              onChange={changeRecipients}
+              selected={recipients}
+              triggerClassName={`min-h-11 w-full rounded-control border px-3 py-2 text-left type-body font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
             />
-          ) : (
-            <div className="space-y-3" key="form">
-              <AgentRecipientList
-                // Held while a send is out, a broadcast or a send to one: a change of recipients
-                // would take the composer whose Send is out off the page, and its outcome with it.
-                disabled={sending}
-                label="Recipients"
-                onChange={changeRecipients}
-                selected={recipients}
-                triggerClassName={`min-h-11 w-full rounded-lg border px-3 py-2 text-left text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-              />
-              {recipients.length === 0 ? null : (
-                <ul aria-label="Each recipient's state" className="space-y-1">
-                  {recipients.map((sessionId) => {
-                    const state = stateOf(sessionId);
-                    return (
-                      <li
-                        className={`text-sm ${textSecondaryOnSurface}`}
-                        data-compose-state={sessionId}
-                        key={sessionId}
-                      >
-                        <AgentName
-                          kind="static"
-                          sessionId={sessionId}
-                          storedTitle={titleOf(sessionId)}
-                        />{" "}
-                        <AgentUnresponsiveNote
-                          lastSeen={listed.get(sessionId)?.last_seen}
-                          state={
-                            listed.get(sessionId)?.state === "unresponsive"
-                              ? "unresponsive"
-                              : "running"
-                          }
-                        />
-                        <span>
-                          {" · "}
-                          {STATE_WORDS[state]}
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-              {composer}
-              {oneAddress !== undefined &&
-                additionalSends.map(({ draft, id, refusal, request }) =>
-                  sameAddress(request, oneAddress) ? (
-                    <div
-                      className={`space-y-1 text-sm ${textSecondaryOnSurface}`}
-                      key={id}
-                      role="status"
+            {recipients.length === 0 ? null : (
+              <ul aria-label="Each recipient's state" className="space-y-1">
+                {recipients.map((sessionId) => {
+                  const state = stateOf(sessionId);
+                  return (
+                    <li
+                      className={`type-body ${textSecondaryOnSurface}`}
+                      data-compose-state={sessionId}
+                      key={sessionId}
                     >
-                      <p>{SAME_ADDRESS_SEND_WORDS.lead}</p>
-                      <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-                        {/* The reading list's `compose-earlier-send` preserves the editor text. */}
-                        {draft.draft.body}
-                      </p>
-                      <p>{sameAddressSendNote(request, refusal)}</p>
-                    </div>
-                  ) : (
-                    <p className={`text-sm ${textSecondaryOnSurface}`} key={id} role="status">
-                      {movedSendNote(request)}
+                      <AgentName
+                        kind="static"
+                        sessionId={sessionId}
+                        storedTitle={titleOf(sessionId)}
+                      />{" "}
+                      <AgentUnresponsiveNote
+                        lastSeen={listed.get(sessionId)?.last_seen}
+                        state={
+                          listed.get(sessionId)?.state === "unresponsive"
+                            ? "unresponsive"
+                            : "running"
+                        }
+                      />
+                      <span>
+                        {" · "}
+                        {STATE_WORDS[state]}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {composer}
+            {oneAddress !== undefined &&
+              additionalSends.map(({ draft, id, refusal, request }) =>
+                sameAddress(request, oneAddress) ? (
+                  <div
+                    className={`space-y-1 type-body ${textSecondaryOnSurface}`}
+                    key={id}
+                    role="status"
+                  >
+                    <p>{SAME_ADDRESS_SEND_WORDS.lead}</p>
+                    <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                      {/* The reading list's `compose-earlier-send` preserves the editor text. */}
+                      {draft.draft.body}
                     </p>
-                  )
-                )}
-              {confirmingDiscard && !sending ? (
-                <DiscardDraftPrompt
-                  onDiscard={() => closeIfIdle("discard")}
-                  onKeep={() => {
-                    setConfirmingDiscard(false);
-                    focusedAtAsk.current?.focus();
-                  }}
-                />
-              ) : null}
-              <div className="flex justify-end">
-                <button
-                  aria-disabled={sending}
-                  className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}`}
-                  onClick={closeOrAsk}
-                  type="button"
-                >
-                  Cancel
-                </button>
-              </div>
+                    <p>{sameAddressSendNote(request, refusal)}</p>
+                  </div>
+                ) : (
+                  <p className={`type-body ${textSecondaryOnSurface}`} key={id} role="status">
+                    {movedSendNote(request)}
+                  </p>
+                )
+              )}
+            {confirmingDiscard && !sending ? (
+              <DiscardDraftPrompt
+                onDiscard={() => closeIfIdle("discard")}
+                onKeep={() => {
+                  setConfirmingDiscard(false);
+                  focusedAtAsk.current?.focus();
+                }}
+              />
+            ) : null}
+            <div className="flex justify-end">
+              <Button
+                aria-disabled={sending}
+                className={`min-h-11 rounded-control border px-3 py-2 type-body font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}`}
+                onClick={closeOrAsk}
+                type="button"
+              >
+                Cancel
+              </Button>
             </div>
-          )}
-        </div>
-      </div>
-    </>
+          </div>
+        )}
+      </DialogPopup>
+    </Dialog>
   );
 }

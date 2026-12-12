@@ -13,7 +13,6 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 ## Code (paths under `web/src/`)
 
 - `components/one-definition.test.ts` runs the package's one-definition check over `features/` (`ARCHITECTURE.md`), with the exceptions of `packages/dispatch/web/scripts/design-app.ts`.
-  The chip mark's one exception is the contents panel's Focus branch switch in `features/issue-page/IssueContents.tsx`, a switch with a knob and not a chip, excepted as that one element (`CHIP_EXCEPTIONS`).
   The test also holds Dispatch's own address rule, which the package's check does not carry.
   In every feature, its `HAND_JOINED_QUERY` refuses a query parameter written by hand into an address, except the API requests that `API_QUERY_EXCEPTIONS` names.
   In the eight features that its `ADDRESS_FEATURES` names, its address marks (`ADDRESS_MARKS`) also refuse every read or write of the address that goes round `lib/page-address.ts`.

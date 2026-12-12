@@ -233,7 +233,7 @@ test("a document owner shows the Comments tab and comment composer only", () => 
 
   try {
     expect(
-      within(view.container)
+      within(document.body)
         .getAllByRole("tab")
         .map((tab) => tab.textContent)
     ).toEqual(["Comments"]);
@@ -389,6 +389,9 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
     const thread = screen.getByRole("dialog", { name: "Thread" });
     expect(thread.className).toContain("inset-0");
     expect(within(thread).getByTestId(`margin-comment-${root.id}`)).not.toBeNull();
+    await waitFor(() =>
+      expect(within(thread).getByRole("textbox", { name: "Reply" })).toHaveFocus()
+    );
     await user.keyboard("{Escape}");
     expect(closed).toBe(true);
     expect(sheetClosed).toBe(false);

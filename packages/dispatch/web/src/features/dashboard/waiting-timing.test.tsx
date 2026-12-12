@@ -21,6 +21,7 @@ import type {
   LegionIssueResponse,
   MyRepliesResponse,
 } from "../../api/types";
+import { loadRowTextEntry } from "../../lib/row-text-entry";
 import { anchorQuote, decisionBlockId } from "../decision-card/change-anchor";
 import { decisionHeading } from "../issue/decision-heading";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -50,6 +51,7 @@ import { WAITING_STEP, WaitingList } from "./WaitingList";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadRowTextEntry();
 });
 
 const KEY = "ACME-1";

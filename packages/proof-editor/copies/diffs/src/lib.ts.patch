@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,207 @@
+@@ -21,83 +21,208 @@
   * any app-shell singleton.
   */
  
@@ -129,6 +129,7 @@
 +import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 +import type { Awareness } from "y-protocols/awareness";
 +import type * as Y from "yjs";
++import { setActionBarHost } from "./action-bar-host";
 +import { relaxAskContentCheck } from "./ask-content";
 +import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 +import { authoredTrackerPlugin } from "./authored-tracker";
@@ -270,7 +271,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +229,82 @@ export type {
+@@ -105,22 +230,82 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -357,7 +358,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,15 +321,27 @@ export interface CreateProofEditorOptions {
+@@ -137,15 +322,29 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -382,13 +383,15 @@
     *  mutate and the change arrives back through the shared Y.Doc). */
    onMarkAction?: (action: MarkAction) => void | Promise<void>;
 +  /** Offers Define on the selection bar, on every access, for a selection that holds text, and
-+   *  is called when the reader presses it (or `defineSelection`). It writes nothing: the host
-+   *  reads the selected words and their place on screen from the selection itself. */
-+  onDefine?: () => void;
++   *  is called when the reader presses it (or `defineSelection`), with the DOM range of the
++   *  selected words. It writes nothing: the host reads the words and their place on screen from
++   *  that range, which stays on them once the page's selection has left them, as a focus moved
++   *  into a host's dialog takes it. */
++  onDefine?: (words: Range) => void;
    /** Margin mode: report clicks and hover on mark spans and register neither
     *  the mark popover nor the arrow-comment plugin; the host renders threads
     *  itself. */
-@@ -157,18 +353,94 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +356,94 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -486,7 +489,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +449,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +452,108 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -527,6 +530,12 @@
 +   *  editor given no `onDefine`, and in an editor built with `proofMarks: false`, which has no
 +   *  bar. */
 +  defineSelection(): boolean;
++  /** Puts the selection bar in `host`, an element of the host's own, until the next call; `null`
++   *  puts it back beside the editable, where it left. The bar of every controller the editor
++   *  builds later stands there too: a host's modal dialog takes the bar into its extent this way,
++   *  and the editor stays where it is. The host's element must make no containing block for the
++   *  bar, which is `position: fixed`. See ./action-bar-host.ts. */
++  setActionBarHost(host: HTMLElement | null): void;
 +  /** Scrolls a mark's anchor into view and pulses it, and answers true; answers false, and does
 +   *  nothing, where the editor draws no such mark (yet). Works for both the
 +   *  unified marks system and dispatchAsk marks: both render `data-id`.
@@ -598,7 +607,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +560,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +569,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -612,7 +621,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +591,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +600,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -629,7 +638,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +605,282 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +614,285 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -723,6 +732,9 @@
 +   *  that lands while the socket is still syncing. The handle's `setAccess` is this same
 +   *  call. */
 +  setAccess(access: ProofEditorAccess): void;
++  /** Puts the selection bar in `host` before the binding, for a host whose dialog opened before
++   *  the editor existed. The handle's `setActionBarHost` is this same call. */
++  setActionBarHost(host: HTMLElement | null): void;
 +  /** Tears down a construction that will never be bound, or one whose binding is still
 +   *  building, whose build then stops; and shows the root again, unless a later construction
 +   *  has taken it. The handle's `destroy` is this same call, and answers what that one answers:
@@ -931,7 +943,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +890,114 @@ export async function createProofEditor(
+@@ -304,49 +902,114 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -1057,7 +1069,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +1005,218 @@ export async function createProofEditor(
+@@ -354,91 +1017,221 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1229,15 +1241,18 @@
 +    ): RemarkOutcome {
 +      if (view.isDestroyed) return { refused: "gone" };
 +      return remarkRecordMark(view, markId, kind, opts.user.name, quote, placement);
-     },
--    focusMark(markId: string): void {
++    },
 +    commentOnSelection(): boolean {
 +      if (view.isDestroyed) return false;
 +      return commentOnSelection(view);
-+    },
+     },
+-    focusMark(markId: string): void {
 +    defineSelection(): boolean {
 +      if (view.isDestroyed) return false;
 +      return defineSelection(view);
++    },
++    setActionBarHost(host: HTMLElement | null): void {
++      if (alive) setActionBarHost(view, host);
 +    },
 +    focusMark(markId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
        const escaped = cssEscapeAttrValue(markId);
@@ -1319,7 +1334,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1226,147 @@ export async function createProofEditor(
+@@ -448,16 +1241,149 @@ export async function createProofEditor(
        }
        return null;
      },
@@ -1331,6 +1346,7 @@
 +    destroy(): Promise<void> {
 +      // Idempotent: a second call would ask a ctx that no longer holds `collabServiceCtx` for it.
 +      if (!alive) return torndown;
++      setActionBarHost(view, null);
        alive = false;
 +      // A root this editor never revealed is still hidden, and the host builds its next editor
 +      // in the same element, which no longer takes this editor's edits. A root a later
@@ -1447,6 +1463,7 @@
 +    bind,
 +    destroy: () => handle.destroy(),
 +    setAccess: (access) => handle.setAccess(access),
++    setActionBarHost: (host) => handle.setActionBarHost(host),
 +    view,
 +  };
 +}

@@ -1,30 +1,29 @@
 import { type MouseEventHandler, type ReactNode, useId } from "react";
-import { primaryButton } from "../theme/classes";
-import { secondaryButton, secondaryButtonCompact } from "../theme/shell-classes";
+import { Button, type ButtonVariant } from "./Button";
 import { useSurface } from "./surface";
 
-/** Each look whole, refused or not: `refused:` (`css/variants.css`) paints `disabled` and
- *  `aria-disabled` alike, so a look states its cannot-press state once. */
+/** The `Button` variant each look draws: the sheet's own recipes (`recipes.ts`), refused or not,
+ *  since `Button` paints `aria-disabled` and `disabled` alike. */
 const LOOKS = {
-  primary: primaryButton,
-  secondary: secondaryButton,
-  "secondary-compact": secondaryButtonCompact,
-} as const;
+  primary: "primary",
+  secondary: "secondary",
+  "secondary-compact": "secondary",
+} as const satisfies Record<string, ButtonVariant>;
 
 /**
- * A button that says why it cannot be pressed, in one of `LOOKS`. A refusal is `aria-disabled`
- * rather than `disabled`, so the button stays in the tab order and its reason reaches a keyboard
- * and a screen reader: on `title`, and through `aria-describedby` on the line that shows it
- * (`refusalShownBy`), or, where no line on screen does, on a hidden one of the button's own. A
- * click on a refused button does nothing, a submit button's included, so the refusal holds
- * whatever the host's handler checks; a form's other ways to submit (Ctrl/Cmd+Enter) remain the
- * host's to refuse. A host that keeps its line blank until a person tries takes that press as
- * `onRefusedPress`. `busy` - a press already in flight, which its label names - holds the button
- * the same way, by `heldPress`'s rule (`held-press.ts`): `aria-disabled`, never `disabled`, so the
- * button the reader pressed keeps the focus, and a press of it does nothing, a submit button's
- * included. A busy press is no refused one: `onRefusedPress` does not hear it. `held` keeps the
- * button's own label and never lets a press reach `onPress`, but a held press of a refused button
- * is still a refused one, which `onRefusedPress` hears.
+ * A button that says why it cannot be pressed, in one of `LOOKS`, drawn by `Button`. A refusal is
+ * `aria-disabled` rather than `disabled`, so the button stays in the tab order and its reason
+ * reaches a keyboard and a screen reader: on `title`, and through `aria-describedby` on the line
+ * that shows it (`refusalShownBy`), or, where no line on screen does, on a hidden one of the
+ * button's own. A click on a refused button does nothing, a submit button's included, so the
+ * refusal holds whatever the host's handler checks; a form's other ways to submit (Ctrl/Cmd+Enter)
+ * remain the host's to refuse. A host that keeps its line blank until a person tries takes that
+ * press as `onRefusedPress`. `busy` - a press already in flight, which its label names - holds the
+ * button the same way, by `heldPress`'s rule (`held-press.ts`): `aria-disabled`, never `disabled`,
+ * so the button the reader pressed keeps the focus, and a press of it does nothing, a submit
+ * button's included. A busy press is no refused one: `onRefusedPress` does not hear it. `held`
+ * keeps the button's own label and never lets a press reach `onPress`, but a held press of a
+ * refused button is still a refused one, which `onRefusedPress` hears.
  */
 export function RefusableButton({
   busy,
@@ -55,7 +54,7 @@ export function RefusableButton({
    *  `onRefusedPress` hears, as it does not hear a busy one. */
   readonly held?: boolean;
   readonly look?: keyof typeof LOOKS;
-  /** A host-owned full look, used instead of a shared named look. */
+  /** A host-owned look, drawn over the shared variant of `look`. */
   readonly lookClassName?: string;
   /** Told of the press as it starts, before the browser moves the focus; a host that keeps the
    *  focus where it is prevents the event's default. */
@@ -78,12 +77,14 @@ export function RefusableButton({
   const ownReasonId = useId();
   const reasonId = refusal === null ? undefined : (refusalShownBy ?? ownReasonId);
   const description = [reasonId, describedBy].filter((id) => id !== undefined).join(" ");
+  const hostLook = lookClassName ?? (surface === null ? "" : surface.refusableButton[look]);
   return (
     <>
-      <button
+      <Button
+        {...wordsMark}
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={refusal === null && busy === undefined && !held ? undefined : true}
-        className={`${lookClassName ?? (surface === null ? LOOKS : surface.refusableButton)[look]} ${className}`}
+        className={`${hostLook} ${className}`.trim() || undefined}
         onClick={(event) => {
           if (busy !== undefined) {
             event.preventDefault();
@@ -103,10 +104,10 @@ export function RefusableButton({
         onMouseDown={onMouseDown}
         title={tooltips ? (refusal ?? undefined) : undefined}
         type={type}
-        {...wordsMark}
+        variant={LOOKS[look]}
       >
         {busy ?? children}
-      </button>
+      </Button>
       {refusal === null || refusalShownBy !== undefined ? null : (
         <span className="sr-only" id={ownReasonId}>
           {refusal}

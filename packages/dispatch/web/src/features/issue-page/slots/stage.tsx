@@ -57,15 +57,11 @@ import { ViewVerificationSlot } from "./view-verification";
  */
 export function StageSlot({
   filled = SLOT_FILLED,
-  views = VIEW_SLOTS,
   ...props
 }: SlotProps & {
   /** Whether each slot's own part has filled it: `SLOT_FILLED` where none is given, and a
    *  view's slot set filled in a test, as that view's part will set it. */
   readonly filled?: SlotsFilled;
-  /** The slot each view draws in place of the outline: `VIEW_SLOTS` where none is given, and a
-   *  stand-in view in a test, which reads the stage's rule apart from what each view draws. */
-  readonly views?: ViewSlots;
 }): ReactNode {
   const { hash, search } = useLocation();
   const following = useFollowing();
@@ -93,7 +89,7 @@ export function StageSlot({
   const acts = useFollowingReaderActs();
   const swapped = undrawn === following;
   const outline = beside && (!filled[preset] || swapped);
-  const View = outline ? undefined : views[preset];
+  const View = outline ? undefined : VIEW_SLOTS[preset];
   return (
     <DocumentStages>
       {View === undefined ? (

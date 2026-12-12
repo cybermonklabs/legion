@@ -24,6 +24,7 @@ import { answerThreadReads } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
 import type { CommentWithTrees, Message } from "../../../api/types";
+import { loadRowTextEntry } from "../../../lib/row-text-entry";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { pageHairBorder, pagePaneBg, pagePaperBg } from "../../../theme/classes";
 import { pageInkText, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
@@ -109,6 +110,7 @@ function restoreClock(): void {
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadRowTextEntry();
 });
 
 afterEach(() => {

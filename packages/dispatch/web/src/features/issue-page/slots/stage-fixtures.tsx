@@ -24,7 +24,7 @@ import type { Preset } from "../page-words";
 import { FollowingReaderActsProvider } from "../reader-acts";
 import { FAILED_READ_RETRY } from "../tree-focus";
 import { ProvidersSlot } from "./providers";
-import { type SlotsFilled, StageSlot, type ViewSlots } from "./stage";
+import { type SlotsFilled, StageSlot } from "./stage";
 
 /**
  * What the stage's unit tests share (`stage.test.tsx`, `view-decisions-slot.test.tsx`,
@@ -46,15 +46,14 @@ const NO_NAVIGATION: Navigator = {
   replace: () => {},
 };
 
-/** Whether each slot is filled and the slot each view draws, where a case gives the stage its
- *  own (`StageSlot`'s `filled` and `views`); the page's own where it gives none. */
+/** Whether each slot is filled, where a case gives the stage its own (`StageSlot`'s `filled`);
+ *  the page's own where it gives none. */
 interface StageViews {
   readonly filled?: SlotsFilled;
-  readonly views?: ViewSlots;
 }
 
-/** The stage's own slots where the case gives them, the issue it is drawn for, and `held`, whose
- *  `navigate` the stage sets to the call that moves the router. */
+/** The stage's filled-slot states where the case gives them, the issue it is drawn for, and
+ *  `held`, whose `navigate` the stage sets to the call that moves the router. */
 interface StageProps extends StageViews {
   readonly held: { navigate?: NavigateFunction };
   readonly issue: IssueDetails;
@@ -62,16 +61,16 @@ interface StageProps extends StageViews {
 
 /** The page's stage at the address the router holds, under the page's own providers, as the
  *  page's root draws it (`IssueOutlinePage.tsx`): the route read from the address at every
- *  render, and the slots `filled` and `views` give where the case gives them. `held.navigate`
- *  moves the router, as a press of a view's control does. */
-export function AddressedStage({ filled, held, issue, views }: StageProps): ReactNode {
+ *  render, and whether each slot is `filled` where the case gives it. `held.navigate` moves the
+ *  router, as a press of a view's control does. */
+export function AddressedStage({ filled, held, issue }: StageProps): ReactNode {
   const { pathname, search } = useLocation();
   held.navigate = useNavigate();
   const route = parseIssuePath(pathname, search);
   if (route === undefined) throw new Error(`${pathname} names no route`);
   return (
     <ProvidersSlot issue={issue} route={route}>
-      <StageSlot filled={filled} issue={issue} route={route} views={views} />
+      <StageSlot filled={filled} issue={issue} route={route} />
     </ProvidersSlot>
   );
 }
@@ -161,7 +160,7 @@ export function renderAtBrowserEntry(
 /** The page's stage at `address` under the location the browser makes for it, as a load does or
  *  a fragment typed in the address bar (`renderAtBrowserEntry`): `follow` draws the stage at
  *  another address under the same key, as the browser changes the fragment alone, with no load.
- *  `stage` gives the stage its own slots (`AddressedStage`). */
+ *  `stage` gives the stage its filled-slot states (`AddressedStage`). */
 export function drawAtBrowserEntry(
   address: string,
   issue: IssueDetails,

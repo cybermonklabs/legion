@@ -1,3 +1,4 @@
+import { Popover, PopoverPopup, SPACE_SCALE } from "@legion/design";
 import { boxInSight } from "@legion/design/components/focus-place";
 import { useTooltips } from "@legion/design/components/surface";
 import {
@@ -11,8 +12,7 @@ import {
 } from "@legion/design/theme/shell-classes";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Definition } from "../../api/types";
@@ -61,7 +61,7 @@ const ON_PAGE = {
 const AGENT_POLL_MS = 1_000;
 const AGENT_WAIT_MS = 60_000;
 const WIDTH = 340;
-const GAP = 6;
+const GAP = SPACE_SCALE[2];
 /** A selection that starts this close to its column's left edge opens the popover on that edge,
  *  so no sliver of the text it covers shows to its left. */
 const SNAP = 120;
@@ -77,15 +77,68 @@ export interface SelectedWords {
   column: { left: number; right: number };
 }
 
-/** Words selected under `root`, with where they stand on screen, or null when the selection is
- *  empty or reaches outside `root`. */
-export function selectedWordsIn(root: HTMLElement | null): SelectedWords | null {
-  const selection = window.getSelection();
-  if (root === null || selection === null || selection.rangeCount === 0 || selection.isCollapsed)
+/** The elements a line of a document's text ends at: a selection of the page reads a line
+ *  between the text of two of them. */
+const TEXT_BLOCKS = "p, pre, h1, h2, h3, h4, h5, h6, li, td, th, div, section, article, blockquote";
+
+/**
+ * The text of `range` as a reader reads it: what the page draws of it, with a line between the
+ * text of two blocks and at each line break, as the page's selection reads its own
+ * (`Selection.toString`). A range's own text (`Range.toString`) holds every character under it,
+ * text the page draws as nothing - a reference's stored text under the title drawn in its place,
+ * the blocks a fold hides - among them, and runs two blocks' text together. It reads from the
+ * range's start to its end alone, however large the element both stand in.
+ */
+function rangeText(range: Range): string {
+  const {
+    commonAncestorContainer: root,
+    endContainer,
+    endOffset,
+    startContainer,
+    startOffset,
+  } = range;
+  const walker = (root.ownerDocument ?? document).createTreeWalker(
+    root,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT
+  );
+  walker.currentNode = startContainer;
+  let text = "";
+  let block: Element | null = null;
+  for (let node: Node | null = startContainer; node !== null; node = walker.nextNode()) {
+    if (range.comparePoint(node, 0) > 0) break;
+    if (!range.intersectsNode(node)) continue;
+    if (node.nodeName === "BR") {
+      text += "\n";
+      continue;
+    }
+    const drawnIn = node.parentElement;
+    if (node.nodeType !== node.TEXT_NODE || drawnIn?.checkVisibility?.() === false) continue;
+    const owner = drawnIn?.closest(TEXT_BLOCKS) ?? null;
+    if (text !== "" && owner !== block) text += "\n";
+    block = owner;
+    const characters = node.nodeValue ?? "";
+    text += characters.slice(
+      node === startContainer ? startOffset : 0,
+      node === endContainer ? endOffset : characters.length
+    );
+  }
+  return text;
+}
+
+/** The words of `range`, a range under `root`, with where they stand on screen, or null when the
+ *  range is empty, holds no words or reaches outside `root`. `text` is the range's text as the
+ *  page reads it: a selection of the page gives its own (`selectedWordsIn`), and a range alone -
+ *  the one the editor hands its Define, which stays on the words once the page's selection has
+ *  left them - is read by `rangeText`. */
+export function selectedWordsOf(
+  range: Range,
+  root: HTMLElement | null,
+  text?: string
+): SelectedWords | null {
+  if (root === null || range.collapsed || !root.contains(range.commonAncestorContainer)) {
     return null;
-  const range = selection.getRangeAt(0);
-  if (!root.contains(range.commonAncestorContainer)) return null;
-  const words = selection.toString().replace(/\s+/g, " ").trim();
+  }
+  const words = (text ?? rangeText(range)).replace(/\s+/g, " ").trim();
   if (words === "") return null;
   const box = root.getBoundingClientRect();
   const style = getComputedStyle(root);
@@ -98,6 +151,14 @@ export function selectedWordsIn(root: HTMLElement | null): SelectedWords | null 
     rect: rangeBoxOutsideFolds(range),
     column: { left: box.left + inset("Left"), right: box.right - inset("Right") },
   };
+}
+
+/** Words selected under `root`, with where they stand on screen, or null when the selection is
+ *  empty or reaches outside `root`. */
+export function selectedWordsIn(root: HTMLElement | null): SelectedWords | null {
+  const selection = window.getSelection();
+  if (selection === null || selection.rangeCount === 0 || selection.isCollapsed) return null;
+  return selectedWordsOf(selection.getRangeAt(0), root, selection.toString());
 }
 
 /** Where the words of `range` stand now, or null once the reader can see none of them: their
@@ -166,7 +227,7 @@ function DefinitionLink({ href, onFollow }: { href: string; onFollow: () => void
   );
 }
 
-const definitionLinkShape = "mt-1.5 mr-3 inline-block text-xs font-medium";
+const definitionLinkShape = "mt-2 mr-3 inline-block type-meta font-medium";
 
 function ReferenceDefinitionLink({
   route,
@@ -222,6 +283,7 @@ function WebDefinitionLink({ href }: { href: string }): ReactNode {
  */
 export function DefinePopover({
   column,
+  container,
   onClose,
   place,
   range,
@@ -231,6 +293,8 @@ export function DefinePopover({
 }: {
   /** The text column the words are in: the popover keeps inside it where it can. */
   column: SelectedWords["column"];
+  /** The modal layer that hosts this document's bar, without changing its React context. */
+  container?: HTMLElement;
   onClose: () => void;
   place: DefinitionPlace;
   /** The selection's range when Define was pressed: where the words stand as the page scrolls. */
@@ -318,27 +382,13 @@ export function DefinePopover({
       current.left === left && current.top === top ? current : { left, top }
     );
   });
+  const anchor = useMemo(
+    () => ({ getBoundingClientRect: () => new DOMRect(position.left, position.top, 0, 0) }),
+    [position.left, position.top]
+  );
 
   const close = useRef(onClose);
   close.current = onClose;
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      close.current();
-    };
-    const onPointer = (event: PointerEvent) => {
-      if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
-      close.current();
-    };
-    document.addEventListener("keydown", onKey, true);
-    document.addEventListener("pointerdown", onPointer, true);
-    return () => {
-      document.removeEventListener("keydown", onKey, true);
-      document.removeEventListener("pointerdown", onPointer, true);
-    };
-  }, []);
   // A scroll outside the popover moves the words, the reader's scroll or one the page makes by
   // itself, as when an image above them loads or fails to: the popover follows them while the
   // reader can still see them.
@@ -354,7 +404,7 @@ export function DefinePopover({
   }, [range, rect]);
 
   const tooltips = useTooltips();
-  const prose = `text-[13px] leading-5 ${tooltips ? textSecondaryOnSurface : ON_PAGE.prose}`;
+  const prose = `type-prose ${tooltips ? textSecondaryOnSurface : ON_PAGE.prose}`;
   const failure =
     definition === undefined
       ? answer?.failure
@@ -362,94 +412,103 @@ export function DefinePopover({
         ? definition.failure
         : undefined;
   const defining = `Defining “${words}”…`;
-  return createPortal(
-    <div
-      aria-label={`What “${words}” means`}
-      className={`fixed z-50 rounded-xl border p-3 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
-      data-define-popover=""
-      ref={panelRef}
-      role="dialog"
-      style={{
-        left: position.left,
-        top: position.top,
-        width: Math.min(WIDTH, window.innerWidth - 32),
+  return (
+    <Popover
+      open
+      restoreFocusTo={() => false}
+      onOpenChange={(next) => {
+        if (!next) onClose();
       }}
     >
-      {definition === undefined ? (
-        failure !== undefined ? (
-          <p className={prose}>
-            Dispatch could not define these words. Press {retryKey} to try again.
-          </p>
+      <PopoverPopup
+        aria-label={`What “${words}” means`}
+        anchor={anchor}
+        align="start"
+        container={container}
+        side="bottom"
+        sideOffset={0}
+        keepFocus
+        closeOnOutsidePointerDown
+        className={`rounded-card border p-3 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
+        data-define-popover=""
+        ref={panelRef}
+        style={{ width: Math.min(WIDTH, window.innerWidth - SPACE_SCALE[8]) }}
+      >
+        {definition === undefined ? (
+          failure !== undefined ? (
+            <p className={prose}>
+              Dispatch could not define these words. Press {retryKey} to try again.
+            </p>
+          ) : (
+            <div aria-label={defining} className="space-y-2 py-1" role="status">
+              <p className={prose}>{defining}</p>
+              <div
+                className={`h-3 w-full animate-pulse rounded-control ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
+              />
+              <div
+                className={`h-3 w-4/5 animate-pulse rounded-control ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
+              />
+            </div>
+          )
+        ) : meaning === undefined ? (
+          // The record's half gave no meaning (`failure` says why); the agent's may still come.
+          <p className={prose}>Dispatch could not define these words.</p>
         ) : (
-          <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
-            <p className={prose}>{defining}</p>
-            <div
-              className={`h-3 w-full animate-pulse rounded ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
-            />
-            <div
-              className={`h-3 w-4/5 animate-pulse rounded ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
-            />
-          </div>
-        )
-      ) : meaning === undefined ? (
-        // The record's half gave no meaning (`failure` says why); the agent's may still come.
-        <p className={prose}>Dispatch could not define these words.</p>
-      ) : (
-        <>
-          <p className={prose}>{meaning.meaning}</p>
-          {(meaning.links ?? []).map((href) => (
-            <DefinitionLink href={href} key={href} onFollow={onClose} />
-          ))}
-        </>
-      )}
-      {failure === undefined ? null : (
-        <p
-          className={`mt-1 max-w-full text-xs [overflow-wrap:anywhere] ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
-        >
-          {failure}
-        </p>
-      )}
-      {!agentShown || agent?.session === undefined ? null : (
-        <div
-          className={`mt-2.5 border-t pt-2.5 ${tooltips ? borderDefault : ON_PAGE.agentRule}`}
-          data-define-agent={agent.state}
-        >
-          {/* The agent's name is the one label: it tells its words from the record's. Inside
+          <>
+            <p className={prose}>{meaning.meaning}</p>
+            {(meaning.links ?? []).map((href) => (
+              <DefinitionLink href={href} key={href} onFollow={onClose} />
+            ))}
+          </>
+        )}
+        {failure === undefined ? null : (
+          <p
+            className={`mt-1 max-w-full type-meta [overflow-wrap:anywhere] ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+          >
+            {failure}
+          </p>
+        )}
+        {!agentShown || agent?.session === undefined ? null : (
+          <div
+            className={`mt-3 border-t pt-3 ${tooltips ? borderDefault : ON_PAGE.agentRule}`}
+            data-define-agent={agent.state}
+          >
+            {/* The agent's name is the one label: it tells its words from the record's. Inside
               `NoTooltips` it is the page's name of the session - An agent for one nothing names -
               and a value, which breaks anywhere beside its dot. */}
-          <p
-            className={`flex items-center gap-1.5 text-xs font-medium ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
-          >
-            <span
-              aria-hidden="true"
-              className={`size-1.5 shrink-0 rounded-full ${tooltips ? liveDotBg : pageSegmentDoneBg}`}
-            />
-            {tooltips ? (
-              agentText.sessionShown(agent.session, undefined)
+            <p
+              className={`flex items-center gap-2 type-meta font-medium ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+            >
+              <span
+                aria-hidden="true"
+                className={`size-1.5 shrink-0 rounded-full ${tooltips ? liveDotBg : pageSegmentDoneBg}`}
+              />
+              {tooltips ? (
+                agentText.sessionShown(agent.session, undefined)
+              ) : (
+                <span className="min-w-0 [overflow-wrap:anywhere]">
+                  {agentText.sessionShown(agent.session, undefined)}
+                </span>
+              )}
+            </p>
+            {agent.state === "answered" ? (
+              // The session's answer in its own words, as the characters it gave: the reading
+              // list's `define-agent-answer`.
+              <p className={`mt-1 ${prose}`}>{agent.answer}</p>
             ) : (
-              <span className="min-w-0 [overflow-wrap:anywhere]">
-                {agentText.sessionShown(agent.session, undefined)}
+              <span aria-label="Asking the agent" className="mt-2 flex gap-1" role="status">
+                {[0, 200, 400].map((delay) => (
+                  <span
+                    className={`size-1.5 animate-pulse rounded-full bg-current ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+                    key={delay}
+                    style={{ animationDelay: `${delay}ms` }}
+                  />
+                ))}
               </span>
             )}
-          </p>
-          {agent.state === "answered" ? (
-            // The session's answer in its own words, as the characters it gave: the reading
-            // list's `define-agent-answer`.
-            <p className={`mt-1 ${prose}`}>{agent.answer}</p>
-          ) : (
-            <span aria-label="Asking the agent" className="mt-2 flex gap-1" role="status">
-              {[0, 200, 400].map((delay) => (
-                <span
-                  className={`size-1.5 animate-pulse rounded-full bg-current ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
-                  key={delay}
-                  style={{ animationDelay: `${delay}ms` }}
-                />
-              ))}
-            </span>
-          )}
-        </div>
-      )}
-    </div>,
-    document.body
+          </div>
+        )}
+      </PopoverPopup>
+    </Popover>
   );
 }

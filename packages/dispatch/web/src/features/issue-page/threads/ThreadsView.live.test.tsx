@@ -19,6 +19,7 @@ import { prependEventToLog } from "../../../api/event-feed";
 import { eventRefreshTargets } from "../../../api/event-refresh";
 import { refreshQueries } from "../../../api/query-refresh";
 import type { Actor, DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../../api/types";
+import { loadRowTextEntry } from "../../../lib/row-text-entry";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
@@ -405,6 +406,7 @@ function expectEachStayed(seen: readonly (readonly string[])[], paged: readonly 
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadRowTextEntry();
 });
 
 describe("live updates (R14)", () => {

@@ -1,11 +1,8 @@
-import { lazy, type ReactNode, Suspense, useEffect } from "react";
+import { type ReactNode, Suspense, useEffect } from "react";
 
+import { DashboardTab } from "../../../lib/dashboard-entry";
 import { pageInkText } from "../../../theme/shell-classes";
 import type { ViewSlotProps } from "./stage";
-
-/** Dashboard's code, in the chunk of its own that today's page loads it from too
- *  (`issue/IssuePage.tsx`), fetched only when the reader opens it (R14). */
-const DashboardTab = lazy(() => import("../../dashboard/DashboardTab"));
 
 /**
  * The Dashboard view (dispatch://INFRA-5702/spec#b-r-new-page): the issue's Dashboard drawn in the

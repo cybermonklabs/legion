@@ -2,7 +2,11 @@ import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "re
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
 import { firstFocusableIn, focusableIn } from "../components/focus-place";
-import { dialogOwnsFocus, tellPanelsDialogOpens } from "../components/panel-nesting";
+import {
+  dialogOwnsFocus,
+  hearOwnPanelsMount,
+  tellPanelsDialogOpens,
+} from "../components/panel-nesting";
 import { designConfig } from "../config";
 import { DIALOG_SCOPE, type KeyBinding, useKeymap, useKeymapScope } from "./keymap";
 
@@ -67,6 +71,20 @@ export function dialogOpen(): boolean {
   return openDialogs.size > 0;
 }
 
+/** Records the selected foundation's dialog without installing the legacy interaction engine. */
+export function registerOpenDialog(container: HTMLElement): () => void {
+  tellPanelsDialogOpens(container);
+  openDialogs.add(container);
+  return () => {
+    openDialogs.delete(container);
+  };
+}
+
+/** Page adapters such as selection shortcuts act only in the foremost open dialog. */
+export function isInnermostDialog(container: HTMLElement | null): boolean {
+  return container !== null && innermostOpenDialog() === container;
+}
+
 /** The mark of an element a dialog gives the focus back to as it closes where the control it was
  *  to give the focus back to has gone since. A row of the new issue page carries it, whose acts
  *  are drawn only while the row holds the focus, so a dialog opened from an act takes the act away
@@ -84,9 +102,10 @@ const markedAncestors = new WeakMap<HTMLElement, HTMLElement>();
 
 /** Where an open dialog gives the focus back when it closes; whether the hook made its element
  *  focusable, as it took the focus or for a dialog inside it to give the focus back to it, so that
- *  its frame or its cleanup takes the `tabindex` off again; and whether its first frame, which
- *  points every record that gives the focus back to its element at its field (`giveBackToField`),
- *  is still to run. */
+ *  its frame or its cleanup takes the `tabindex` off again, or a panel of its own that takes the
+ *  focus after it opened (`keepFocusInOwnPanel`); and whether its first frame, which points every
+ *  record that gives the focus back to its element at its field (`giveBackToField`), is still to
+ *  run. */
 interface FocusRecord {
   firstFramePending: boolean;
   giveBackTo: HTMLElement | null;
@@ -103,18 +122,22 @@ interface FocusRecord {
 // makes that dialog's element focusable (`makeFocusableFor`), and `handOverFocus` (passive
 // cleanup) gives the closing dialog's target to the dialogs that hold the focus, or, where that
 // target is none, clears every target inside the closing dialog's element. A dialog's own
-// frame clears its `firstFramePending`. `ownField` and `dialogOpenWithin` read the map.
+// frame clears its `firstFramePending`, and a panel of its own that takes the focus after it
+// opened clears its `madeFocusable` (`keepFocusInOwnPanel`). `ownField` and `dialogOpenWithin`
+// read the map.
 const focusRecords = new Map<HTMLElement, FocusRecord>();
 
 /** Whether an open dialog's element stands inside one of `layers`: a dialog opened from a panel
  *  and drawn inside it, which stands in front of that panel while it is open. Escape is then the
  *  dialog's wherever the focus is, and the panel passes over it and stays open behind it
- *  (`AnchoredPanel`, `usePanelDismiss`). Read from the dialogs' records, which a dialog's layout
- *  effect writes in the commit that opens it. */
+ *  (`AnchoredPanel`, `usePanelDismiss`). Both the legacy hook and the foundation register the
+ *  open fact without sharing their interaction engines. */
 export function dialogOpenWithin(layers: Iterable<Element | null>): boolean {
   for (const layer of layers) {
     if (layer === null) continue;
-    for (const container of focusRecords.keys()) if (layer.contains(container)) return true;
+    for (const container of openDialogs) {
+      if (container !== null && layer.contains(container)) return true;
+    }
   }
   return false;
 }
@@ -187,6 +210,24 @@ function giveBackToEnclosing(container: HTMLElement, record: FocusRecord): void 
   if (outerRecord?.firstFramePending !== true) return;
   record.giveBackTo = nearest;
   makeFocusableFor(nearest, outerRecord);
+}
+
+/** Layout phase, by a dialog (`container`, its `record`) that took the focus as it opened, when a
+ *  panel of its own that opened in the same commit is counted after that with the focus in it
+ *  (`hearOwnPanelsMount`): Base UI mounts a popover's element in the commits after the one that
+ *  opens it, so the popover's control takes the focus as it mounts after the dialog took it. The
+ *  focus stays there, the dialog's own (`dialogOwnsFocus`), and the dialog's element stops being
+ *  focusable, as it is where the panel's element came in the opening commit and the dialog found
+ *  the focus its own as it opened. Only while its first frame is still to run, and only a
+ *  `tabindex` the hook added (`makeFocusableFor`); and not while a dialog inside it is to give the
+ *  focus back to its element, which takes the focus then. */
+function keepFocusInOwnPanel(container: HTMLElement, record: FocusRecord): void {
+  if (!record.firstFramePending || !record.madeFocusable) return;
+  for (const other of focusRecords.values()) {
+    if (other.giveBackTo === container) return;
+  }
+  container.removeAttribute("tabindex");
+  record.madeFocusable = false;
 }
 
 /** The first control of an open dialog's element that no other open dialog inside it holds: the
@@ -362,8 +403,11 @@ export function useDialog<T extends HTMLElement>({
   // that dialog's first frame is still to run (`giveBackToEnclosing`). The element is made
   // focusable (`tabindex="-1"`, out of the Tab order) when it takes the focus here, or when a
   // dialog inside it is to give the focus back to it (`takeOverTargetOfInner`,
-  // `giveBackToEnclosing`), unless it already is (`makeFocusableFor`). A layout effect, so this
-  // holds whatever update opened the dialog.
+  // `giveBackToEnclosing`), unless it already is (`makeFocusableFor`). A panel of its own that
+  // opened in this commit but whose element mounts in a later one, as a Base UI popover's does,
+  // takes the focus after the dialog took it here: the focus stays in that panel, and the element
+  // stops being focusable then (`keepFocusInOwnPanel`). A layout effect, so this holds whatever
+  // update opened the dialog.
   useLayoutEffect(() => {
     if (!open) {
       return;
@@ -395,9 +439,11 @@ export function useDialog<T extends HTMLElement>({
     if (container === null) {
       return;
     }
+    let stopHearing: (() => void) | undefined;
     if (!dialogOwnsFocus(container, active)) {
       makeFocusableFor(container, record);
       container.focus({ preventScroll: true });
+      stopHearing = hearOwnPanelsMount(container, () => keepFocusInOwnPanel(container, record));
     } else if (takeOverTargetOfInner(container, active, record)) {
       // The dialog inside now gives the focus back to this element until this dialog's frame
       // points it at this dialog's field, so the element must take the focus until then: a
@@ -408,6 +454,7 @@ export function useDialog<T extends HTMLElement>({
     }
     focusRecords.set(container, record);
     return () => {
+      stopHearing?.();
       focusRecords.delete(container);
     };
   }, [open]);

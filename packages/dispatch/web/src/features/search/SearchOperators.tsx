@@ -26,23 +26,23 @@ export function SearchOperators({ inUse }: { inUse: readonly SearchOperator[] })
   return (
     <ul
       aria-label="What the words can do"
-      className={`flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2 text-xs ${textMutedOnSurface}`}
+      className={`flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2 type-meta ${textMutedOnSurface}`}
       data-testid="search-operators"
     >
       {operatorForms.map(({ form, name, what }) => {
         const used = inUse.includes(name);
         return (
           <li
-            className="inline-flex items-center gap-1.5"
+            className="inline-flex items-center gap-2"
             data-in-use={used}
             data-operator={name}
             key={name}
           >
-            <code className={`rounded px-1 py-0.5 ${surfaceMutedBg}`}>{form}</code>
+            <code className={`rounded-control px-1 py-0 ${surfaceMutedBg}`}>{form}</code>
             <span>{what}</span>
             {used ? (
               <span
-                className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}
+                className={`rounded-full px-2 py-0 font-medium ${badgeLow.bg} ${badgeLow.text}`}
                 data-testid={`search-operator-in-use-${name}`}
               >
                 in use

@@ -1,17 +1,26 @@
-import { type ReactNode, useRef } from "react";
+import {
+  createContext,
+  type FocusEvent,
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useId,
+  useRef,
+} from "react";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { borderDefault, card, surfaceMutedBg, textSecondaryOnCanvas } from "../theme/shell-classes";
-import { AnchoredPanel } from "./AnchoredPanel";
 import { type BarLook, type BarTone, badged, barButton } from "./bar-look";
 import { CONTROL, type ControlName, type ControlSize, controlPadding } from "./control-names";
+import { ChevronIcon } from "./DisclosureToggle";
 import { ARM_ON_PRESS, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
+import { Popover, PopoverPopup, PopoverTrigger } from "./Popover";
+import { Tooltip } from "./Tooltip";
 
 /** The frame of a panel a trigger opens: a card over the page, at most 20rem tall and 16rem wide
  *  and never past the window's edges, that scrolls what it cannot hold. The row's `+N more` panel
  *  is drawn in it too (`ControlRow`). */
 export const PANEL_FRAME =
-  "flex max-h-[min(20rem,calc(100dvh-16px))] w-64 max-w-[calc(100vw-16px)] flex-col overflow-y-auto rounded-lg border shadow-lg";
+  "flex max-h-[min(20rem,calc(100dvh-var(--space-4)),var(--available-height))] w-64 max-w-[calc(100vw-var(--space-4))] flex-col overflow-y-auto rounded-card border border-border bg-surface text-text shadow-[var(--shadow-popup)]";
 
 /**
  * How a trigger is drawn where it does not keep its own look, a bordered button on the muted
@@ -91,16 +100,17 @@ export interface PanelTriggerProps {
    *  to fill the panel, a search box, says so itself (`w-full`). */
   readonly stacked?: boolean;
   /** The accessible name of both the trigger and the panel: a trigger whose label is a glyph is
-   *  nameless without it. */
+   *  nameless without it. It is also the trigger's tooltip where no `tooltip` is given. */
   readonly title?: string;
   /** The trigger's tooltip where it is not its name: why a refused action of the bar that opens
-   *  a panel is held (`PanelAction`). */
+   *  a panel is held (`PanelAction`). The foundation's Tooltip draws it, on hover and focus, and
+   *  draws none inside `NoTooltips`. */
   readonly tooltip?: string;
 }
 
 /**
  * The one button that opens a panel: every menu, column filter and display picker in Dispatch is
- * this component over `AnchoredPanel`, so each is dismissed, placed and named by the same rules
+ * this component over Base UI's `Popover`, so each is dismissed, placed and named by the same rules
  * and a reader who learns one has learned them all. The panel is a `dialog` the trigger says it
  * opens, and whatever closes it — a choice inside, Escape, Tab or Shift+Tab past its last or
  * first control, a press outside — leaves the reader on the trigger rather than on the document,
@@ -122,10 +132,10 @@ export function PanelTrigger({
   appearance,
   ariaDisabled = false,
   children,
-  control = CONTROL.panelTrigger,
+  control,
   count,
   describedBy,
-  focusOnOpen,
+  focusOnOpen = true,
   label,
   onOpenChange,
   open,
@@ -134,11 +144,92 @@ export function PanelTrigger({
   panelLabel,
   pressClosesToTrigger = false,
   role,
-  size = "comfortable",
+  size,
   stacked = false,
   title,
   tooltip,
 }: PanelTriggerProps): ReactNode {
+  return (
+    <PanelRoot
+      ariaDisabled={ariaDisabled}
+      onOpenChange={onOpenChange}
+      open={open}
+      pressClosesToTrigger={pressClosesToTrigger}
+    >
+      <PanelRootTrigger
+        actionName={actionName}
+        appearance={appearance}
+        control={control}
+        count={count}
+        describedBy={describedBy}
+        openOnArrow={openOnArrow}
+        role={role}
+        size={size}
+        title={title}
+        tooltip={tooltip}
+      >
+        {label}
+      </PanelRootTrigger>
+      <PanelPopup
+        align={align}
+        className={panelClassName}
+        focusOnOpen={focusOnOpen}
+        label={panelLabel ?? title ?? (typeof label === "string" ? label : undefined)}
+        stacked={stacked}
+      >
+        <PanelContent>{children}</PanelContent>
+      </PanelPopup>
+    </PanelRoot>
+  );
+}
+
+/** What a panel's root shares with its trigger and its panel: refs, state and callbacks alone. */
+interface PanelParts {
+  readonly open: boolean;
+  readonly trigger: RefObject<HTMLButtonElement | null>;
+  readonly content: RefObject<HTMLDivElement | null>;
+  readonly noteFocus: (event: FocusEvent) => void;
+  readonly close: () => void;
+  /** The trigger's hold (`heldPress`): what it says, and its press that opens the panel. */
+  readonly press: { readonly "aria-disabled": true | undefined; readonly onClick: () => void };
+}
+
+const PanelPartsContext = createContext<PanelParts | null>(null);
+
+function usePanelParts(part: string): PanelParts {
+  const parts = useContext(PanelPartsContext);
+  if (parts === null) throw new Error(`${part} stands outside a PanelRoot`);
+  return parts;
+}
+
+export interface PanelRootProps {
+  /** The host owns it, as `PanelTrigger`'s `open`. */
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  /** As `PanelTrigger`'s `ariaDisabled`. */
+  readonly ariaDisabled?: boolean;
+  /** As `PanelTrigger`'s `pressClosesToTrigger`. */
+  readonly pressClosesToTrigger?: boolean;
+  /** The part of the page that holds the trigger (`PanelRootTrigger`) and the panel
+   *  (`PanelPopup`): a trigger that stands inside a composition of its own, such as a person's
+   *  name in a card header (`Person`'s `disclosure`), and the panel it opens. */
+  readonly children: ReactNode;
+}
+
+/**
+ * The root of one panel and its trigger, which `PanelTrigger` draws together and a host may draw
+ * apart, the trigger inside a composition and the panel beside it. It owns what `PanelTrigger`
+ * describes: the open state's changes, the held trigger's refusal of an open, the target-owned
+ * Escape, the focus a close leaves on the trigger, and the focus hand-off of a press that takes a
+ * control out of the panel (`useFocusPlace`).
+ */
+export function PanelRoot({
+  ariaDisabled = false,
+  children,
+  onOpenChange,
+  open,
+  pressClosesToTrigger = false,
+}: PanelRootProps): ReactNode {
   const trigger = useRef<HTMLButtonElement>(null);
   // The panel's content, without a box of its own (`contents`), so the panel lays it out as it
   // always has: the container a focused control in the panel is counted in.
@@ -157,8 +248,84 @@ export function PanelTrigger({
   // Held, the trigger refuses only an open: a press on it while its panel is open closes it, and
   // puts the focus back on it where the host asks it to (`pressClosesToTrigger`).
   const press = heldPress(ariaDisabled, () => onOpenChange(true));
-  const pressWhileOpen = pressClosesToTrigger ? close : () => onOpenChange(false);
-  const ownTrigger = `rounded-lg border text-sm font-semibold whitespace-nowrap refused:opacity-40 ${controlPadding[size]} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`;
+  return (
+    <PanelPartsContext.Provider value={{ close, content, noteFocus, open, press, trigger }}>
+      <Popover
+        open={open}
+        restoreFocusTo={() => {
+          const focused = document.activeElement;
+          if (focused instanceof HTMLElement && focused !== document.body && focused.isConnected) {
+            return focused;
+          }
+          return trigger.current ?? false;
+        }}
+        onOpenChange={(next, details) => {
+          if (next && ariaDisabled) {
+            details.cancel();
+            return;
+          }
+          if (!next && details.reason === "escape-key") {
+            const target = details.event.target;
+            const panel = content.current?.parentElement;
+            if (
+              !(target instanceof Node) ||
+              (!panel?.contains(target) && !trigger.current?.contains(target))
+            ) {
+              details.cancel();
+              details.allowPropagation();
+              return;
+            }
+          }
+          if (!next && details.reason === "trigger-press" && pressClosesToTrigger) close();
+          else onOpenChange(next);
+        }}
+      >
+        {children}
+      </Popover>
+    </PanelPartsContext.Provider>
+  );
+}
+
+export type PanelRootTriggerProps = Pick<
+  PanelTriggerProps,
+  | "actionName"
+  | "appearance"
+  | "control"
+  | "count"
+  | "describedBy"
+  | "openOnArrow"
+  | "role"
+  | "size"
+  | "title"
+  | "tooltip"
+> & {
+  /** Draws the disclosure's chevron after the trigger's content, turned while the panel is
+   *  open. */
+  readonly chevron?: boolean;
+  /** The trigger's content, as `PanelTrigger`'s `label`. */
+  readonly children: ReactNode;
+};
+
+/** The trigger of the enclosing `PanelRoot`: the button that opens its panel, as `PanelTrigger`
+ *  draws it, holding the root's trigger ref. */
+export function PanelRootTrigger({
+  actionName,
+  appearance,
+  chevron = false,
+  children,
+  control = CONTROL.panelTrigger,
+  count,
+  describedBy,
+  openOnArrow = false,
+  role,
+  size = "comfortable",
+  title,
+  tooltip,
+}: PanelRootTriggerProps): ReactNode {
+  const { open, press, trigger } = usePanelParts("PanelRootTrigger");
+  // Base UI keys the popover trigger by id; tooltip activation must not change that key.
+  const triggerId = useId();
+  const ownTrigger = `rounded-control border border-border bg-surface-hover type-body font-semibold text-text-muted whitespace-nowrap refused:opacity-40 ${controlPadding[size]}`;
   // In the bar's look the count is said only while above zero, and a glyph drawn alone leaves
   // the label and the count to the name.
   const look = appearance?.kind === "bar" ? appearance.look : undefined;
@@ -166,16 +333,16 @@ export function PanelTrigger({
   const glyph = look?.icon;
   const name =
     title ??
-    (glyph === undefined || typeof label !== "string"
+    (glyph === undefined || typeof children !== "string"
       ? undefined
       : counted
-        ? `${label} · ${count}`
-        : label);
+        ? `${children} · ${count}`
+        : children);
   let face: ReactNode;
   if (look === undefined) {
     face = (
       <>
-        {label}
+        {children}
         {count === undefined ? null : ` · ${count}`}
       </>
     );
@@ -184,22 +351,25 @@ export function PanelTrigger({
   } else {
     face = (
       <>
-        {label}
+        {children}
         {counted ? ` · ${count}` : null}
       </>
     );
   }
   const tone: BarTone = look?.filled === true ? "filled" : counted ? "tint" : "quiet";
-  const corners = look?.joined === true ? "rounded-l-lg" : "rounded-lg";
+  const corners = look?.joined === true ? "rounded-l-control" : "rounded-control";
   const className =
     look !== undefined
       ? barButton(size, tone, glyph !== undefined, corners)
       : appearance?.kind === "class"
         ? appearance.className
         : ownTrigger;
+  // A glyph face has a name to show and a worded face has none, and a host's `tooltip` may come
+  // and go: the tooltip keeps the trigger's one element, its focus and the panel's anchor through
+  // each change.
   return (
-    <>
-      <button
+    <Tooltip content={tooltip ?? name} keepTrigger>
+      <PopoverTrigger
         aria-describedby={describedBy}
         aria-disabled={press["aria-disabled"]}
         aria-expanded={open}
@@ -208,7 +378,8 @@ export function PanelTrigger({
         className={className}
         data-control={control}
         data-dd-action-name={actionName}
-        onClick={open ? pressWhileOpen : press.onClick}
+        id={triggerId}
+        render={<button type="button" />}
         onKeyDown={
           openOnArrow && !open
             ? (event) => {
@@ -224,30 +395,64 @@ export function PanelTrigger({
         }
         ref={trigger}
         role={role}
-        title={tooltip ?? name}
         type="button"
       >
         {face}
-      </button>
-      {open ? (
-        <AnchoredPanel
-          align={align}
-          anchorRef={trigger}
-          className={
-            panelClassName ??
-            `${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`
-          }
-          focusOnOpen={focusOnOpen}
-          label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}
-          onDismiss={() => onOpenChange(false)}
-          role="dialog"
-        >
-          {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the panel took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the panel (`armOnPress`), so the box needs no role of its own. */}
-          <div className="contents" {...ARM_ON_PRESS} onFocus={noteFocus} ref={content}>
-            {children(close)}
-          </div>
-        </AnchoredPanel>
-      ) : null}
-    </>
+        {chevron ? <ChevronIcon expanded={open} /> : null}
+      </PopoverTrigger>
+    </Tooltip>
   );
+}
+
+export interface PanelPopupProps {
+  readonly align?: "left" | "right";
+  /** As `PanelTrigger`'s `focusOnOpen`. */
+  readonly focusOnOpen?: boolean;
+  /** As `PanelTrigger`'s `stacked`. */
+  readonly stacked?: boolean;
+  /** As `PanelTrigger`'s `panelClassName`. */
+  readonly className?: string;
+  /** The panel's accessible name. */
+  readonly label?: string;
+  /** The panel's content. */
+  readonly children: ReactNode;
+}
+
+/** The panel of the enclosing `PanelRoot`, anchored to its trigger, as `PanelTrigger` draws it;
+ *  nothing while the root is closed. */
+export function PanelPopup({
+  align = "left",
+  children,
+  className,
+  focusOnOpen = true,
+  label,
+  stacked = false,
+}: PanelPopupProps): ReactNode {
+  const { content, noteFocus, open, trigger } = usePanelParts("PanelPopup");
+  if (!open) return null;
+  return (
+    <PopoverPopup
+      align={align === "right" ? "end" : "start"}
+      anchor={trigger}
+      className={
+        className ??
+        `${PANEL_FRAME} type-body font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"}`
+      }
+      closeOnTabExit
+      data-anchored-panel=""
+      keepFocus={!focusOnOpen}
+      aria-label={label}
+      role="dialog"
+    >
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the panel took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the panel (`armOnPress`), so the box needs no role of its own. */}
+      <div className="contents" {...ARM_ON_PRESS} onFocus={noteFocus} ref={content}>
+        {children}
+      </div>
+    </PopoverPopup>
+  );
+}
+
+/** `PanelTrigger`'s content, handed the root's one way to close its panel. */
+function PanelContent({ children }: { children: (close: () => void) => ReactNode }): ReactNode {
+  return children(usePanelParts("PanelTrigger").close);
 }

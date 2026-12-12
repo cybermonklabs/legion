@@ -32,6 +32,7 @@ import {
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
 import type { Message } from "../../../api/types";
+import { loadRowTextEntry } from "../../../lib/row-text-entry";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
@@ -87,6 +88,7 @@ async function write(user: UserEvent, target: HTMLTextAreaElement, words = BODY)
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadRowTextEntry();
 });
 
 for (const kind of ["comment", "ask"] as const) {

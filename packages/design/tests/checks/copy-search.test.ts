@@ -23,6 +23,7 @@ function app(
     classModules: [],
     builtDir: join(root, "dist"),
     functionBranches: [],
+    headerCards: [],
     exemptions: {},
     minimums: {},
     local: [],

@@ -1,3 +1,4 @@
+import { Button } from "@legion/design";
 import { heldPress, useHeldThroughAnswer } from "@legion/design/components/held-press";
 import { type ListMarks, MultiSelect } from "@legion/design/components/MultiSelect";
 import { badgeLow, textMutedOnCanvas } from "@legion/design/theme/classes";
@@ -204,7 +205,7 @@ export function SnoozeControl({
   // The row's return time, which a snooze in flight already shows: it is the moment being saved.
   const returnTime =
     snoozedUntil === null ? null : (
-      <span className={`text-xs ${textMutedOnCanvas}`} data-inbox-snoozed-until={snoozedUntil}>
+      <span className={`type-meta ${textMutedOnCanvas}`} data-inbox-snoozed-until={snoozedUntil}>
         {isIndefinite(snoozedUntil) ? (
           "Snoozed until you clear it"
         ) : (
@@ -220,14 +221,14 @@ export function SnoozeControl({
       <>
         {status}
         {returnTime}
-        <button
+        <Button
           aria-label={`Un-snooze ${label}`}
           className={secondaryButtonCompact}
           {...heldPress(held, () => write.submit(null))}
           type="button"
         >
           {pendingLabel ?? "Un-snooze"}
-        </button>
+        </Button>
         {failure}
       </>
     );

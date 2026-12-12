@@ -3,8 +3,7 @@ import { createPortal } from "react-dom";
 import { useCopyFeedback } from "../hooks/useCopyFeedback";
 import { COPY_FALLBACK_ATTRIBUTE } from "../lib/clipboard";
 import { focusOnDocument, watchFocusLeaving } from "../shell/roving";
-import { successText } from "../theme/classes";
-import { dangerText, linkHoverText, linkText } from "../theme/shell-classes";
+import { Button } from "./Button";
 import { copyBoxClassName, copyIconBoxClassName } from "./copy-button-classes";
 import { useSurface } from "./surface";
 
@@ -49,7 +48,8 @@ export function CopyButton({
   const surface = useSurface();
   const tooltips = surface === null;
   // SurfaceProvider supplies the control's resting, copied and failed colours.
-  const look = tooltips ? `${linkText} ${linkHoverText}` : surface.copyButton.look;
+  // Without one, the button takes the ghost variant's own ink.
+  const look = tooltips ? "" : surface.copyButton.look;
   const { copy, reset, status } = useCopyFeedback();
   // Under SurfaceProvider the clipboard write is the button's own write. Until `status`
   // leaves `idle` the copy is out: the button carries `aria-disabled` (never `disabled`, which
@@ -82,7 +82,7 @@ export function CopyButton({
   const box =
     children === undefined
       ? copyIconBoxClassName
-      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 px-1 font-mono text-xs font-medium select-text`;
+      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 px-1 font-mono type-meta font-medium select-text`;
   // `data-copy-status` names the state for the rows that read it (`e2e/ask-header-sweep.e2e.ts`).
   // A failure goes to the host's element where it gives one, on a line of its own, so it keeps no
   // margin from the button. A copy confirmed in the button's own box (`copiedMark`) keeps its word
@@ -93,17 +93,17 @@ export function CopyButton({
   const tone =
     status === "copied"
       ? tooltips
-        ? successText
+        ? "text-success"
         : surface.copyButton.copied
       : tooltips
-        ? dangerText
+        ? "text-danger"
         : surface.copyButton.failed;
   const statusNote =
     status === "idle" ? null : (
       <span
         aria-live="polite"
         className={
-          marked ? "sr-only" : `${failureHost === null ? "ml-1 " : ""}text-xs font-medium ${tone}`
+          marked ? "sr-only" : `${failureHost === null ? "ml-1 " : ""}type-meta font-medium ${tone}`
         }
         data-copy-status={status === "copied" ? "copied" : "failed"}
       >
@@ -126,7 +126,7 @@ export function CopyButton({
 
   return (
     <>
-      <button
+      <Button
         aria-disabled={copyOut || undefined}
         aria-label={name}
         className={`${box} ${look} ${className ?? ""}`}
@@ -145,6 +145,7 @@ export function CopyButton({
         }}
         title={tooltips ? name : undefined}
         type="button"
+        variant="ghost"
       >
         {children === undefined ? null : (
           <span className={tooltips ? undefined : "min-w-0 max-w-full [overflow-wrap:anywhere]"}>
@@ -185,7 +186,7 @@ export function CopyButton({
             </>
           )}
         </svg>
-      </button>
+      </Button>
       {failureHost === null ? statusNote : createPortal(statusNote, failureHost)}
     </>
   );

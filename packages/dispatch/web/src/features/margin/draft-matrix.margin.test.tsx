@@ -159,9 +159,9 @@ import {
   DESKTOP_WIDTH,
   issue,
   PHONE_WIDTH,
+  resizableViewport,
   specArtifact,
   stubDocumentBridge,
-  stubViewport,
 } from "./margin-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -334,6 +334,8 @@ interface Page {
   /** Ends the page as a reload does and loads it again over the same tab, signed in as the same
    *  reader, with a new query client (`endAsAReload`, `signedInAsReader`). */
   readonly reload: () => Promise<void>;
+  /** Gives the window another width, as the reader's resize of it does (`resizableViewport`). */
+  readonly resize: (widthPx: number) => void;
   readonly restore: () => void;
   readonly user: UserEvent;
 }
@@ -388,7 +390,7 @@ async function openMargin(
     await stopSend(queryClient, stopped.key, stopped.request, [createComment]);
   }
   createComment.mockRejectedValue(REFUSAL);
-  const restoreViewport = stubViewport(phone ? PHONE_WIDTH : DESKTOP_WIDTH);
+  const viewport = resizableViewport(phone ? PHONE_WIDTH : DESKTOP_WIDTH);
   const drawPage = host === "details" ? detailsPage : marginPage;
   const tree = (client: QueryClient) =>
     drawPage(
@@ -420,9 +422,10 @@ async function openMargin(
       view = render(tree(queryClient));
       await marginDrawn();
     },
+    resize: viewport.resize,
     restore: () => {
       view.unmount();
-      restoreViewport();
+      viewport.restore();
       createComment.mockRestore();
       for (const read of reads) read.mockRestore();
     },
@@ -510,20 +513,27 @@ for (const held of HELD) {
 }
 
 // On the new issue page the margin is Details, and on a phone a thread opens full-screen inside
-// it. The reader's Close of Details is the host's move for the reply: a closed Details draws no
-// thread view (`MarginSheet`'s `phoneThread`), so the reply unmounts, while its thread stays
-// selected and the reply's draft stays under its send name. Opening Details again draws the
-// thread view, and the reply holds its text and its note.
+// it, over Details' Close. The reader's Close of Details is the host's move for the reply: a
+// closed Details draws no thread view (`MarginSheet`'s `phoneThread`), so the reply unmounts,
+// while its thread stays selected and the reply's draft stays under its send name. The reader
+// reaches that Close as the read of main shows they can: wider than a phone, where Details is a
+// drawer beside the page and draws no thread view, then back at a phone's width with Details
+// closed. Opening Details again draws the thread view, and the reply holds its text and its note.
 for (const held of HELD) {
   test(`${HOST} · phone · Details closed, then reopened (phone thread view) · ${held}`, async () => {
     const page = await openMargin(true, stoppedReply(held), "spec", false, issue, "details");
     try {
       const thread = await holdInDetailsThreadA(page, held);
       const reply = replyField(thread);
-      const details = screen.getByRole("dialog", { name: "Details" });
+      act(() => page.resize(900));
+      const details = screen.getByRole("complementary", { name: "Details" });
       await page.user.click(within(details).getByRole("button", { name: "Close" }));
       await waitFor(() => expect(details.hidden).toBe(true));
-      const away = reply.isConnected ? "the thread view's reply still mounted" : "unmounted";
+      act(() => page.resize(PHONE_WIDTH));
+      const away =
+        reply.isConnected || screen.queryByRole("dialog", { name: "Thread" }) !== null
+          ? "the thread view's reply still mounted"
+          : "unmounted";
       await page.user.click(screen.getByRole("button", { name: "Open Details" }));
       const place = await screen.findByRole("dialog", { name: "Thread" });
       expect({ away, back: heldIn(place) }).toEqual({

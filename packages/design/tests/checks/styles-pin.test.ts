@@ -318,6 +318,12 @@ describe("the pin accepts an annotated 6-digit hex or rgb() and nothing else", (
     expect(unpinned(uses)).toEqual([]);
   });
 
+  test("the sheet's one-word white swatch is a pin", () => {
+    const uses = findColors("@theme static { --color-bg: #ffffff; /* white */ }");
+    expect(uses.map(({ annotation }) => annotation)).toEqual(["white"]);
+    expect(unpinned(uses)).toEqual([]);
+  });
+
   test("the annotation belongs to the literal that ends the declaration", () => {
     const uses = findColors("a { box-shadow: 0 0 0 #0084d1, 0 0 0 #00bcff; /* sky-400 */ }");
     expect(uses.map((use) => [use.literal, use.annotation])).toEqual([

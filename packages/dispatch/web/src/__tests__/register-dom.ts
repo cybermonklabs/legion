@@ -13,6 +13,7 @@
  */
 
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { readFocusOptions } from "@legion/design/testing/focus-options";
 
 /**
  * The origin the page is registered at, and the base every relative request resolves against. A
@@ -23,3 +24,5 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 export const TEST_ORIGIN = "http://dispatch.test";
 
 GlobalRegistrator.register({ url: `${TEST_ORIGIN}/` });
+// happy-dom's `focus` reads no option, where every desktop browser reads `preventScroll`.
+readFocusOptions();

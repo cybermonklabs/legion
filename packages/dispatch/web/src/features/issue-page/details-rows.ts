@@ -2,7 +2,7 @@ import { useDelayedFocus } from "@legion/design/components/reader-acts";
 import { placeInView } from "@legion/design/shell/readers-place";
 import { useCallback } from "react";
 import { PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
-import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
+import { DETAILS_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, useMarginDrawer } from "./margin-slot";
 import { freeze } from "./page-structure";
 import { detailsDialogOpeningFocus } from "./reader-acts";
 import { firstUsable, firstUsableIn } from "./usable-control";
@@ -43,11 +43,6 @@ const MARKS_ITS_OPENER: Readonly<Record<DetailsRow, boolean>> = {
   parent: true,
   route: true,
 };
-
-/** The event the opener sends on Details' `aside` before it looks for the row, with the row as
- *  its `detail`: the section of Details that holds the row opens on it, so a row inside a
- *  closed section, which is hidden, is shown and can take the focus. */
-export const DETAILS_ROW_REQUEST_EVENT = "details-row-request";
 
 /** A followed address keeps reveal/scroll work for its live following, separately from the
  *  focus permission that a reader act may end. */

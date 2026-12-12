@@ -1,6 +1,6 @@
 import type { Column } from "@tanstack/react-table";
 import { type ReactNode, useState } from "react";
-import { checkboxAccent, surfaceMutedHoverBg } from "../theme/classes";
+import { Checkbox } from "./Checkbox";
 import { CONTROL, type ControlSize } from "./control-names";
 import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 
@@ -40,18 +40,13 @@ export function ColumnsMenu<TData>({
         columns
           .filter((column) => column.getCanHide())
           .map((column) => (
-            <label
-              className={`flex items-center gap-2 rounded px-2 py-1 ${surfaceMutedHoverBg}`}
-              key={column.id}
-            >
-              <input
+            <div className="rounded-control px-2 py-1 hover:bg-surface-hover" key={column.id}>
+              <Checkbox
                 checked={column.getIsVisible()}
-                className={checkboxAccent}
-                onChange={column.getToggleVisibilityHandler()}
-                type="checkbox"
+                label={String(column.columnDef.header)}
+                onCheckedChange={(checked) => column.toggleVisibility(checked)}
               />
-              {String(column.columnDef.header)}
-            </label>
+            </div>
           ))
       }
     </PanelTrigger>

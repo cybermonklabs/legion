@@ -50,7 +50,9 @@ test("a rewrite in place reads Rewritten, and the badge or w shows the original 
   try {
     const badge = screen.getByRole("button", { name: "Rewritten" });
     expect(badge).toHaveAttribute("aria-pressed", "false");
-    expect(badge).toHaveAttribute("title", "Show the original wording (w)");
+    await user.hover(badge);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Show the original wording (w)");
+    await user.unhover(badge);
     await user.click(badge);
     expect(onToggle).toHaveBeenCalledTimes(1);
 
@@ -64,21 +66,22 @@ test("a rewrite in place reads Rewritten, and the badge or w shows the original 
     );
     const original = screen.getByRole("button", { name: "Original" });
     expect(original).toHaveAttribute("aria-pressed", "true");
-    expect(original).toHaveAttribute("title", "Show the rewrite (w)");
+    await user.unhover(original);
+    await user.hover(original);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Show the rewrite (w)");
   } finally {
     view.unmount();
   }
 });
 
-test("a surface with no key for the original names none in the tooltip", () => {
+test("a surface with no key for the original names none in the tooltip", async () => {
+  const user = userEvent.setup();
   const view = render(
     <RewriteBadge onToggle={() => {}} rewrite={{ state: "rewritten" }} showingOriginal={false} />
   );
   try {
-    expect(screen.getByRole("button", { name: "Rewritten" })).toHaveAttribute(
-      "title",
-      "Show the original wording"
-    );
+    await user.hover(screen.getByRole("button", { name: "Rewritten" }));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Show the original wording");
   } finally {
     view.unmount();
   }
@@ -101,7 +104,9 @@ test("a failed rewrite reads Rewrite failed, says why only in its tooltip, and t
     const badge = screen.getByRole("button", { name: "Rewrite failed" });
     expect(badge.textContent).toBe("Rewrite failed");
     expect(view.container.textContent).not.toContain(reason);
-    expect(badge).toHaveAttribute("title", `${reason} Try again (r)`);
+    await user.hover(badge);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(`${reason} Try again (r)`);
+    await user.unhover(badge);
     await user.click(badge);
     expect(onRetry).toHaveBeenCalledTimes(1);
   } finally {

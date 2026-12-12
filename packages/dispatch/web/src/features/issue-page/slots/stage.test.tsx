@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { nextFrame } from "@legion/design/testing/frames";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../../../api/client";
@@ -171,8 +171,10 @@ function SayingView({ onAddressDrawn }: ViewSlotProps): ReactNode {
 // (`ViewSlotProps.onAddressDrawn`), so a view may say it on every render. The body's reads never
 // answer here: the case reads which slot the stage draws, not what the body draws.
 test("the stage takes the first thing a view says for each following of an address beside it, and an address not beside the view keeps the view whatever the view says", () => {
-  const reads = (
-    [
+  const reads: { mockRestore(): void }[] = [];
+  const decisions = presetPath(KEY, "decisions");
+  try {
+    for (const read of [
       "getArtifactBlocks",
       "getIssueCoverage",
       "getIssueDecisions",
@@ -183,16 +185,19 @@ test("the stage takes the first thing a view says for each following of an addre
       "listIssueAsks",
       "listIssueMessages",
       "whoAmI",
-    ] as const
-  ).map((read) => spyOn(api, read).mockReturnValue(Promise.withResolvers<never>().promise));
-  const decisions = presetPath(KEY, "decisions");
-  try {
+    ] as const) {
+      const spy = spyOn(api, read);
+      reads.push(spy);
+      spy.mockReturnValue(Promise.withResolvers<never>().promise);
+    }
+    const slot = spyOn(VIEW_SLOTS, "decisions");
+    reads.push(slot);
+    slot.mockImplementation(SayingView);
     // The view says first that it draws no node: the body is drawn in its place, and a later
     // word in that following that it does draw the node never undoes that first word.
     saying.drawn = false;
     const stage = drawAtBrowserEntry(`${decisions}?comment=reply-b`, issueDetails(), {
       filled: { ...SLOT_FILLED, decisions: true },
-      views: { ...VIEW_SLOTS, decisions: SayingView },
     });
     expect(drawnSlot(stage), "the view said it draws no node").toBe("the body");
     act(() => saying.tell?.(true));
@@ -215,7 +220,11 @@ test("the stage takes the first thing a view says for each following of an addre
     );
     stage.unmount();
   } finally {
-    for (const read of reads) read.mockRestore();
+    try {
+      cleanup();
+    } finally {
+      for (const read of reads) read.mockRestore();
+    }
   }
 });
 
@@ -273,11 +282,12 @@ test("a cached view keeps its own-act landing in its first layout with the follo
       </div>
     );
   }
-  act(() => (document.activeElement as HTMLElement | null)?.blur());
-  const view = drawAtBrowserEntry(presetPath(KEY, "spec"), issueDetails(), {
-    views: { ...VIEW_SLOTS, spec: CachedView },
-  });
   try {
+    const slot = spyOn(VIEW_SLOTS, "spec");
+    reads.push(slot);
+    slot.mockImplementation(CachedView);
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    const view = drawAtBrowserEntry(presetPath(KEY, "spec"), issueDetails());
     const row = view.getByRole("treeitem");
     expect(
       held.focusedInLayout,
@@ -287,8 +297,11 @@ test("a cached view keeps its own-act landing in its first layout with the follo
     await act(nextFrame);
     expect(row).toHaveFocus();
   } finally {
-    view.unmount();
-    for (const read of reads) read.mockRestore();
+    try {
+      cleanup();
+    } finally {
+      for (const read of reads) read.mockRestore();
+    }
   }
 });
 
@@ -314,13 +327,15 @@ test.each(["reader stays", "reader act", "unrelated focus loss"] as const)(
         </>
       );
     }
-    act(() => (document.activeElement as HTMLElement | null)?.blur());
-    const view = drawAtBrowserEntry(presetPath(KEY, "spec"), issueDetails(), {
-      views: { ...VIEW_SLOTS, spec: LateRetryView },
-    });
+    const slots: { mockRestore(): void }[] = [];
     const elsewhere = document.createElement("button");
     elsewhere.textContent = "Elsewhere";
     try {
+      const slot = spyOn(VIEW_SLOTS, "spec");
+      slots.push(slot);
+      slot.mockImplementation(LateRetryView);
+      act(() => (document.activeElement as HTMLElement | null)?.blur());
+      const view = drawAtBrowserEntry(presetPath(KEY, "spec"), issueDetails());
       document.body.append(elsewhere);
       act(() => elsewhere.focus());
       expect(elsewhere).toHaveFocus();
@@ -348,10 +363,14 @@ test.each(["reader stays", "reader act", "unrelated focus loss"] as const)(
         "the fresh tree-focus take ignored its own focus permission"
       ).toBe(after === "reader stays" ? retry : after === "reader act" ? tree : document.body);
     } finally {
-      view.unmount();
-      elsewhere.remove();
-      frames.restore();
-      for (const read of reads) read.mockRestore();
+      try {
+        cleanup();
+      } finally {
+        for (const slot of slots) slot.mockRestore();
+        elsewhere.remove();
+        frames.restore();
+        for (const read of reads) read.mockRestore();
+      }
     }
   }
 );

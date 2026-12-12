@@ -117,8 +117,9 @@ test("an action with a panel given a refusal is held with its refusal as its des
   try {
     const trigger = screen.getByRole("button", { name: "Save view" });
     expect(trigger).toHaveAttribute("aria-disabled", "true");
-    expect(trigger).toHaveAttribute("title", "This issue is closed.");
     expect(trigger).toHaveAccessibleDescription("This issue is closed.");
+    await user.hover(trigger);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("This issue is closed.");
     await user.click(trigger);
     expect(onPress).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).toBeNull();

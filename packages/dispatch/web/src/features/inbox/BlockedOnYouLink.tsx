@@ -32,7 +32,7 @@ export function BlockedOnYou({
   if (count === 0) return null;
   return (
     <Link
-      className={`${className ?? ""} inline-flex min-h-11 items-center rounded-full px-3 text-xs font-medium md:min-h-9 md:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary}`}
+      className={`${className ?? ""} inline-flex min-h-11 items-center rounded-full px-3 type-meta font-medium md:min-h-9 md:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary}`}
       to="/"
     >
       Blocked on you · {count}

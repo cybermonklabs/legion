@@ -2,13 +2,16 @@ import { SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts/dispatch-api-
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { ControlRow } from "@legion/design/components/ControlRow";
+import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
+import { Field } from "@legion/design/components/Field";
+import { Listbox, ListOption } from "@legion/design/components/List";
 import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { SearchBox } from "@legion/design/components/SearchBox";
 import type { ViewPanelProps } from "@legion/design/components/ViewPanel";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "@legion/design/shell/keymap";
 import { placeInView } from "@legion/design/shell/readers-place";
-import { useCloseOnNavigation, useDialog } from "@legion/design/shell/useDialog";
+import { useCloseOnNavigation } from "@legion/design/shell/useDialog";
 import {
   badgeLow,
   selectedCardBg,
@@ -18,10 +21,7 @@ import {
   textSecondaryOnSurfaceMuted,
 } from "@legion/design/theme/classes";
 import {
-  backdrop50,
   borderDefault,
-  card,
-  inputClasses,
   kbdHint,
   surfaceMutedBg,
   textMutedOnSurface,
@@ -30,6 +30,7 @@ import {
 } from "@legion/design/theme/shell-classes";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  type ChangeEvent,
   Fragment,
   type KeyboardEvent,
   type ReactNode,
@@ -127,7 +128,8 @@ interface RecentRow {
 type PaletteRow = ActionRow | OfferRow | ProjectRow | RecentRow | ResultRow;
 
 /** One row of the listbox, a hit or a command: the selected outline and fill, and a click, Enter
- *  or Space selecting it. `layout` arranges the row's own content. */
+ *  or Space selecting it. `layout` arranges the row's own content. The fill is the row's own
+ *  background, under everything the row draws. */
 function PaletteOption({
   active,
   children,
@@ -148,10 +150,10 @@ function PaletteOption({
   // found, so nothing drawn inside it is a link of its own.
   return (
     <ReferenceHostIs host="control">
-      <div
+      <ListOption
         aria-selected={active}
-        className={`relative isolate min-h-11 cursor-pointer border-b px-3 py-2 last:border-b-0 ${layout} ${
-          active ? selectedCardBorder : borderDefault
+        className={`min-h-11 cursor-pointer border-b px-3 py-2 last:border-b-0 ${layout} ${
+          active ? `${selectedCardBorder} ${selectedCardBg}` : borderDefault
         }`}
         id={id}
         onClick={onSelect}
@@ -161,18 +163,11 @@ function PaletteOption({
             onSelect();
           }
         }}
-        role="option"
         tabIndex={-1}
         {...(reference === undefined ? undefined : referenceTriggerProps(reference))}
       >
-        {active ? (
-          <div
-            aria-hidden="true"
-            className={`pointer-events-none absolute inset-0 -z-10 ${selectedCardBg}`}
-          />
-        ) : null}
         {children}
-      </div>
+      </ListOption>
     </ReferenceHostIs>
   );
 }
@@ -223,12 +218,12 @@ function ResultOption({
       reference={nodeRouteFromHref(result.href)}
     >
       <div
-        className={`flex min-w-0 items-center gap-2 text-xs ${
+        className={`flex min-w-0 items-center gap-2 type-meta ${
           muted ? textMutedOnSelectedCard : textSecondaryOnSurface
         }`}
       >
         {kind === undefined ? null : <RefKindIcon kind={kind} />}
-        <span className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
+        <span className={`rounded-full px-2 py-0 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
           {kind === undefined ? result.kind : kindLabel(kind)}
         </span>
         {result.artifact === undefined ? null : (
@@ -239,8 +234,8 @@ function ResultOption({
       </div>
       {deleted === null ? (
         <MarkdownPreview
-          className={`mt-1 text-sm ${muted ? textMutedOnSelectedCard : textPrimaryOnSurface}`}
-          highlightClassName={`rounded px-0.5 ${searchHitBg} ${searchHitText}`}
+          className={`mt-1 type-body ${muted ? textMutedOnSelectedCard : textPrimaryOnSurface}`}
+          highlightClassName={`rounded-control px-1 ${searchHitBg} ${searchHitText}`}
           lines={2}
           markdown={source}
           source={record}
@@ -248,7 +243,7 @@ function ResultOption({
           tree={result.snippet_tree}
         />
       ) : (
-        <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
+        <DeletedBody className="mt-1 block type-body" deleted={deleted} />
       )}
       {result.ask === undefined ? null : (
         <AskHitStatus ask={result.ask} muted={muted} source={record} />
@@ -256,6 +251,11 @@ function ResultOption({
     </PaletteOption>
   );
 }
+
+/** What a command row shows at its end: the keys that run an action, or a project's key. */
+type CommandHint =
+  | { readonly kind: "keys"; readonly keys: readonly string[] }
+  | { readonly kind: "project"; readonly key: string };
 
 /** An action or project row: a label and an optional trailing hint. */
 function CommandOption({
@@ -266,7 +266,7 @@ function CommandOption({
   onSelect,
 }: {
   active: boolean;
-  hint: ReactNode;
+  hint?: CommandHint;
   id: string;
   label: string;
   onSelect: () => void;
@@ -278,8 +278,12 @@ function CommandOption({
       layout="flex items-center justify-between gap-4"
       onSelect={onSelect}
     >
-      <span className={`min-w-0 truncate text-sm ${textPrimaryOnSurface}`}>{label}</span>
-      {hint}
+      <span className={`min-w-0 truncate type-body ${textPrimaryOnSurface}`}>{label}</span>
+      {hint === undefined ? null : hint.kind === "keys" ? (
+        <KeyHints keys={hint.keys} />
+      ) : (
+        <span className={`shrink-0 font-mono type-meta ${textMutedOnSurface}`}>{hint.key}</span>
+      )}
     </PaletteOption>
   );
 }
@@ -291,7 +295,7 @@ interface CommandSection {
   id: string;
   label: string;
   options: readonly {
-    hint: ReactNode;
+    hint?: CommandHint;
     label: string;
     row: ActionRow | OfferRow | ProjectRow | RecentRow;
   }[];
@@ -305,7 +309,7 @@ function offerSection(id: string, label: string, offer: Offer | undefined): Comm
   return {
     id,
     label,
-    options: row === undefined ? [] : [{ hint: null, label: row.label, row }],
+    options: row === undefined ? [] : [{ label: row.label, row }],
   };
 }
 
@@ -329,7 +333,7 @@ function CommandGroup({
     <>
       <div
         aria-hidden="true"
-        className={`flex min-w-0 items-center border-b px-3 py-1.5 text-xs font-semibold ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnSurfaceMuted}`}
+        className={`flex min-w-0 items-center border-b px-3 py-1 type-meta font-semibold ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnSurfaceMuted}`}
         id={section.id}
         role="presentation"
       >
@@ -378,9 +382,8 @@ function AuthorFilter({
   useImperativeHandle(clearRef, () => () => setAuthor(""), []);
 
   // Escape in the box drops what was typed. The key is read in the window's capture phase, ahead
-  // of the panel's own handler (`AnchoredPanel`), which stops it at the document before the box
-  // could hear it, so the text is gone whichever of the blur and the shut that handler sets off
-  // runs first. An Escape that ends an IME composition is the input method's (`inputMethodKey`),
+  // of Base UI's dismissal listener, so the draft is gone before closing can blur the box
+  // and commit it. An Escape that ends an IME composition is the input method's (`inputMethodKey`),
   // and the panel stays open with the text in its box.
   useEffect(() => {
     const listening = new AbortController();
@@ -435,7 +438,7 @@ function AuthorFilter({
  * The project and the status are each picked from the shared list's single-pick mode
  * (`MultiSelect`), a text box over the options that narrows them. Its `option` rows join neither
  * the rows this dialog's arrows walk nor the hits a reader is told there are: the list is
- * portalled to the body (`AnchoredPanel`), outside the dialog. A pick takes its control out of
+ * portalled by Base UI's `Popover`, outside the dialog's result list. A pick takes its control out of
  * the panel, and the panel hands the focus to the control now at its place (`PanelTrigger`).
  *
  * The author is typed rather than picked: an item's author is a person's login or a session id,
@@ -524,26 +527,22 @@ function useSearchNarrowing({
               date format and nothing else, so without them a reader cannot tell what the box
               narrows. */}
         {filters.updatedSince === undefined ? (
-          <label className={`inline-flex items-center gap-2 text-sm ${textSecondaryOnSurface}`}>
-            Updated since
-            <input
-              className={`min-h-11 rounded-lg border px-3 py-2 text-sm ${inputClasses(true)}`}
-              onChange={(event) => {
-                // A date the reader types is taken once its year is whole: an engine reports a
-                // valid date from the year's first digit (Chromium reads `2` as the year 0002),
-                // and taking that would narrow to a year the reader is still typing and draw
-                // the box away from under their next keys. The box holds no `value` of its
-                // own: React puts a controlled empty value back after every change it hands
-                // here, so Chromium's date would be emptied at each digit before its year is
-                // whole.
-                const { value } = event.target;
-                if (Number(value.slice(0, 4)) >= 1000) {
-                  set({ updatedSince: value });
-                }
-              }}
-              type="date"
-            />
-          </label>
+          <Field
+            as="date"
+            label="Updated since"
+            onChange={(event: ChangeEvent<HTMLInputElement>) => {
+              // A date the reader types is taken once its year is whole: an engine reports a
+              // valid date from the year's first digit (Chromium reads `2` as the year 0002),
+              // and taking that would narrow to a year the reader is still typing and draw the
+              // box away from under their next keys. The box holds no `value` of its own: React
+              // puts a controlled empty value back after every change it hands here, so
+              // Chromium's date would be emptied at each digit before its year is whole.
+              const { value } = event.target;
+              if (Number(value.slice(0, 4)) >= 1000) {
+                set({ updatedSince: value });
+              }
+            }}
+          />
         ) : null}
       </>
     ),
@@ -557,20 +556,15 @@ export function SearchPalette({
   onClose: () => void;
   open: boolean;
 }): ReactNode {
-  // A chosen row runs once the bar is gone and `useDialog`'s cleanup has put focus back on
-  // whatever opened it: run inside the bar, with focus in its input, it would act on nothing,
-  // and a row that moves focus would have its move undone by that cleanup a moment later.
+  // Base UI restores the opener in a cleanup microtask; a chosen command runs after it.
   const pendingAction = useRef<(() => void) | null>(null);
-  // On the commit that closes the bar React runs every passive-effect cleanup, the unmounted
-  // bar's `useDialog` among them, before any passive-effect setup, so focus is back by the
-  // time this effect runs the chosen row.
   useEffect(() => {
     if (open) {
       return;
     }
     const run = pendingAction.current;
     pendingAction.current = null;
-    run?.();
+    if (run) queueMicrotask(run);
   }, [open]);
 
   if (!open) {
@@ -617,12 +611,9 @@ function PaletteDialog({
   // are one person's own, so they wait for the signed-in identity the shell already read.
   const whoAmI = useQuery(whoAmIQuery());
   const [recents] = useState(() => readRecents(whoAmI.data?.login));
-  // The rows this open offers, decided on its first render, while focus is still on whatever
-  // opened the bar, since `useDialog` moves it into the input after that commit. Read any
-  // later and a `when()` that asks what is focused would answer "the bar", withdrawing every
-  // row bound to the card, row or control the reader was actually on.
+  // Read bindings before Base UI moves focus into the dialog, while the page's card,
+  // row or control still owns the focus the reader opened search from.
   const [actions] = useState(() => appKeymap.actions());
-  const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
   // Every global key is masked while any dialog is open; the palette keeps `$mod+k` as its own
   // close, so pressing it twice still opens and closes.
   useKeymap(DIALOG_SCOPE, [
@@ -684,8 +675,9 @@ function PaletteDialog({
         id: `search-option-action-${action.scope}-${action.id}`,
         kind: "action",
       };
+      const hint: CommandHint = { keys: action.keys, kind: "keys" };
       return {
-        hint: <KeyHints keys={action.keys} />,
+        hint,
         label: action.label,
         leads: action.label.toLowerCase().startsWith(needle),
         row,
@@ -767,11 +759,7 @@ function PaletteDialog({
     {
       id: RECENT_GROUP_ID,
       label: "Recent",
-      options: recentRows.map((row) => ({
-        hint: null,
-        label: row.item.label,
-        row,
-      })),
+      options: recentRows.map((row) => ({ label: row.item.label, row })),
     },
     {
       id: ACTIONS_GROUP_ID,
@@ -782,11 +770,7 @@ function PaletteDialog({
       id: PROJECTS_GROUP_ID,
       label: "Projects",
       options: projectRows.map((row) => ({
-        hint: (
-          <span className={`shrink-0 font-mono text-xs ${textMutedOnSurface}`}>
-            {row.project.key}
-          </span>
-        ),
+        hint: { key: row.project.key, kind: "project" },
         label: row.project.name,
         row,
       })),
@@ -946,251 +930,251 @@ function PaletteDialog({
   };
 
   return (
-    <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={onClose} />
-      {/* The wrapper holds the palette's place: below the top bar, to the screen's foot (1rem
-          short of it from `xl`). The dialog is a column no taller than that, in which only the
-          list scrolls, and the list keeps one row's height, so a short window cuts the key hints
-          and then the message rather than the row the reader is on. */}
-      <div className="pointer-events-none fixed inset-x-0 top-12 bottom-0 z-50 flex items-start justify-center xl:top-20 xl:bottom-4 xl:px-4">
-        <div
-          aria-label="Search"
-          aria-modal="true"
-          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl xl:max-w-2xl xl:rounded-lg ${card} ${borderDefault}`}
-          ref={dialog.containerRef}
-          role="dialog"
-        >
-          {scope.header}
-          {/* The search bar's control bar, in the dialog's own strip rather than a row added to
+    <Dialog
+      open
+      onOpenChange={(next, details) => {
+        if (details.event instanceof globalThis.KeyboardEvent && inputMethodKey(details.event)) {
+          details.cancel();
+          return;
+        }
+        if (!next) onClose();
+      }}
+    >
+      {/* Only the result list scrolls; the popup stays below the top bar and above the foot. */}
+      <DialogPopup
+        aria-label="Search"
+        initialFocus={inputRef}
+        className="top-8! translate-y-0! flex max-h-[calc(100dvh-var(--space-8))] w-full flex-col gap-0! overflow-hidden p-0! xl:max-h-[calc(100dvh-var(--space-8)-var(--space-4))] xl:w-[calc(100%-var(--space-8))] xl:max-w-2xl"
+      >
+        {scope.header}
+        {/* The search bar's control bar, in the dialog's own strip rather than a row added to
               it: the box the words are typed in, the panel the four narrowings are added from,
               and a chip for each narrowing that is on. The strip keeps the dialog's padding and
               its rule, so the bar itself is one line as tall as its controls. */}
-          <div className={`shrink-0 border-b p-3 ${borderDefault}`}>
-            <ControlRow
-              chips={narrowings.map(({ label, name }) => ({
-                key: name,
-                label,
-                remove: () => setFilters({ ...filters, ...FILTER_REMOVALS[name] }),
-              }))}
-              search={{
-                combobox: {
-                  activeId: activeRow?.id,
-                  controls: "search-results",
-                  expanded: rows.length > 0,
-                },
-                label: "Search",
-                // The bar names the limit rather than cutting the words a reader typed, so its
-                // box takes a query over it (the message below the list says so).
-                maxLength: null,
-                onChange: (value) => {
-                  setQuery(value);
-                  // A new query is a new list, so the highlight is undecided again and the first
-                  // hits to answer it take the head.
-                  setActive({ hits: "", id: null });
-                },
-                onKeyDown: handleKeyDown,
-                placeholder: "Search Dispatch",
-                ref: inputRef,
-                value: query,
-              }}
-              trigger={{ ...narrowing, count: narrowings.length }}
-            />
-          </div>
-          {/* What the words themselves can do, between the controls and the hits: the three
+        <div className={`shrink-0 border-b p-3 ${borderDefault}`}>
+          <ControlRow
+            chips={narrowings.map(({ label, name }) => ({
+              key: name,
+              label,
+              remove: () => setFilters({ ...filters, ...FILTER_REMOVALS[name] }),
+            }))}
+            search={{
+              combobox: {
+                activeId: activeRow?.id,
+                controls: "search-results",
+                expanded: rows.length > 0,
+              },
+              label: "Search",
+              // The bar names the limit rather than cutting the words a reader typed, so its
+              // box takes a query over it (the message below the list says so).
+              maxLength: null,
+              onChange: (value) => {
+                setQuery(value);
+                // A new query is a new list, so the highlight is undecided again and the first
+                // hits to answer it take the head.
+                setActive({ hits: "", id: null });
+              },
+              onKeyDown: handleKeyDown,
+              placeholder: "Search Dispatch",
+              ref: inputRef,
+              value: query,
+            }}
+            trigger={{ ...narrowing, count: narrowings.length }}
+          />
+        </div>
+        {/* What the words themselves can do, between the controls and the hits: the three
               operator forms. The line saying that meaning search did not run is NOT here: it
               arrives with an answer, so a narrowing that degraded the search would push every
               hit down the dialog, and a search's answer moves no hit. It is drawn with
               the other notes about the answer, under the hits. */}
-          <div className={`shrink-0 border-b ${borderDefault}`}>
-            <SearchOperators inUse={operators} />
-          </div>
-          {rows.length === 0 ? null : (
-            // Its options are out of the tab order (the arrows in the search box move through
-            // them), and Firefox makes a box that scrolls a Tab stop of its own, so the list is
-            // named for when the focus lands on it.
-            <div
-              aria-label="Search results"
-              className="max-h-[60vh] min-h-20 flex-1 overflow-y-auto"
-              id="search-results"
-              ref={listRef}
-              role="listbox"
-            >
-              {commandSections.map((section) => (
-                <CommandGroup
-                  activeId={activeRow?.id}
-                  key={section.id}
-                  onSelect={selectRow}
-                  section={section}
-                />
-              ))}
-              {hitGroups.map(({ owner, rows: hitRows }) => {
-                const header =
-                  owner.kind === "issue"
-                    ? {
-                        id: `issue:${owner.key}`,
-                        key: owner.key,
-                        name: owner.title,
-                        status: owner.status,
-                      }
-                    : {
-                        id: `document:${owner.artifact_id}`,
-                        key: owner.project,
-                        name: owner.name,
-                        status: undefined,
-                      };
-                const muted = header.status === "done";
-                return (
-                  <Fragment key={header.id}>
-                    {/* The group's own row: a label for the hits under it, on the recessed
+        <div className={`shrink-0 border-b ${borderDefault}`}>
+          <SearchOperators inUse={operators} />
+        </div>
+        {rows.length === 0 ? null : (
+          // Its options are out of the tab order (the arrows in the search box move through
+          // them), and Firefox makes a box that scrolls a Tab stop of its own, so the list is
+          // named for when the focus lands on it.
+          <Listbox
+            aria-label="Search results"
+            className="max-h-[60vh] min-h-20 flex-1 gap-0 overflow-y-auto"
+            id="search-results"
+            ref={listRef}
+          >
+            {commandSections.map((section) => (
+              <CommandGroup
+                activeId={activeRow?.id}
+                key={section.id}
+                onSelect={selectRow}
+                section={section}
+              />
+            ))}
+            {hitGroups.map(({ owner, rows: hitRows }) => {
+              const header =
+                owner.kind === "issue"
+                  ? {
+                      id: `issue:${owner.key}`,
+                      key: owner.key,
+                      name: owner.title,
+                      status: owner.status,
+                    }
+                  : {
+                      id: `document:${owner.artifact_id}`,
+                      key: owner.project,
+                      name: owner.name,
+                      status: undefined,
+                    };
+              const muted = header.status === "done";
+              return (
+                <Fragment key={header.id}>
+                  {/* The group's own row: a label for the hits under it, on the recessed
                         surface so the hits read as the list and this reads as its heading.
                         Its status is the lifecycle label the rest of the product shows -
                         `Needs review`, never the raw value. */}
-                    {/* `aria-hidden` because the group below takes its name from this row: a
+                  {/* `aria-hidden` because the group below takes its name from this row: a
                         reader would otherwise hear the owner twice, once as the row and once
                         as the group's label. `aria-labelledby` computes a name from a hidden
                         element, so the group keeps it. */}
-                    <div
-                      aria-hidden="true"
-                      aria-label={`${header.key}: ${header.name}`}
-                      className={`flex min-w-0 items-center gap-2 border-b px-3 py-1.5 text-xs ${borderDefault} ${surfaceMutedBg} ${
-                        muted ? textMutedOnSurfaceMuted : ""
+                  <div
+                    aria-hidden="true"
+                    aria-label={`${header.key}: ${header.name}`}
+                    className={`flex min-w-0 items-center gap-2 border-b px-3 py-1 type-meta ${borderDefault} ${surfaceMutedBg} ${
+                      muted ? textMutedOnSurfaceMuted : ""
+                    }`}
+                    data-status={header.status}
+                    id={`search-group-${header.id}`}
+                    role="presentation"
+                  >
+                    <span className="font-semibold">{header.key}</span>
+                    <span
+                      className={`min-w-0 flex-1 truncate ${
+                        muted ? textMutedOnSurfaceMuted : textSecondaryOnSurfaceMuted
                       }`}
-                      data-status={header.status}
-                      id={`search-group-${header.id}`}
-                      role="presentation"
                     >
-                      <span className="font-semibold">{header.key}</span>
+                      {header.name}
+                    </span>
+                    {header.status === undefined ? null : (
                       <span
-                        className={`min-w-0 flex-1 truncate ${
-                          muted ? textMutedOnSurfaceMuted : textSecondaryOnSurfaceMuted
-                        }`}
+                        className={`rounded-full px-2 py-0 font-medium ${badgeLow.bg} ${badgeLow.text}`}
                       >
-                        {header.name}
+                        {statusText(header.status)}
                       </span>
-                      {header.status === undefined ? null : (
-                        <span
-                          className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}
-                        >
-                          {statusText(header.status)}
-                        </span>
-                      )}
-                    </div>
-                    {/* The hits of one owner are a group named by the row above them, so a
+                    )}
+                  </div>
+                  {/* The hits of one owner are a group named by the row above them, so a
                         reader who cannot see that row still hears which issue or document a
                         hit belongs to. The options stay direct children of the group and the
                         listbox's own arrow navigation is untouched. A `fieldset` carries the
                         group role implicitly; `min-w-0` overrides its UA `min-inline-size:
                         min-content`, which a long hit would otherwise widen the palette to. */}
-                    <fieldset aria-labelledby={`search-group-${header.id}`} className="min-w-0">
-                      {hitRows.map((row) => (
-                        <ResultOption
-                          active={activeRow?.id === row.id}
-                          muted={muted}
-                          key={row.id}
-                          onSelect={() => selectRow(row)}
-                          result={row.result}
-                        />
-                      ))}
-                    </fieldset>
-                  </Fragment>
-                );
-              })}
-              {footSections.map((section) => (
-                <CommandGroup
-                  activeId={activeRow?.id}
-                  key={section.id}
-                  onSelect={selectRow}
-                  section={section}
-                />
-              ))}
-            </div>
-          )}
-          {/* What the bar says about what it sent and what it made from these words, above the
+                  <fieldset aria-labelledby={`search-group-${header.id}`} className="min-w-0">
+                    {hitRows.map((row) => (
+                      <ResultOption
+                        active={activeRow?.id === row.id}
+                        muted={muted}
+                        key={row.id}
+                        onSelect={() => selectRow(row)}
+                        result={row.result}
+                      />
+                    ))}
+                  </fieldset>
+                </Fragment>
+              );
+            })}
+            {footSections.map((section) => (
+              <CommandGroup
+                activeId={activeRow?.id}
+                key={section.id}
+                onSelect={selectRow}
+                section={section}
+              />
+            ))}
+          </Listbox>
+        )}
+        {/* What the bar says about what it sent and what it made from these words, above the
               message that says the search found none: each is an answer to that search. */}
-          {sendToAgent?.said}
-          {newIssue?.said}
-          {tooShort ? (
-            <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
-              Type at least 2 characters
-            </p>
-          ) : tooLong ? (
-            <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
-              Search with a short phrase: {searchText.length} characters is over the{" "}
-              {SEARCH_QUERY_MAX}-character limit
-            </p>
-          ) : waitingForQuery || search.isPending ? (
-            <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>Searching…</p>
-          ) : search.isError && search.data === undefined ? (
-            <div className="shrink-0 p-3">
-              <QueryError
-                message="Search failed."
-                onRetry={() => {
-                  void search.refetch();
-                }}
-                retrying={search.isFetching}
-              />
-            </div>
-          ) : results.length === 0 ? (
-            <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
-              No results for &quot;{searchText}&quot;
-            </p>
-          ) : search.data?.total !== undefined &&
-            (search.data.total > results.length || search.data.total_capped === true) ? (
-            <p className={barNoteClassName}>
-              Showing the best {results.length} of {search.data.total}
-              {search.data.total_capped === true ? "+" : ""} matches
-            </p>
-          ) : projects.isError && needle !== "" ? (
-            // Projects are rows of this list too, so a query that found none has to say
-            // whether that is because the list of them never arrived.
-            <div className="shrink-0 p-3">
-              <QueryError
-                message="Could not load projects."
-                onRetry={() => {
-                  void projects.refetch();
-                }}
-                retrying={projects.isFetching}
-              />
-            </div>
-          ) : null}
-          {/* What the answer itself says, under the hits rather than over them: a search that
+        {sendToAgent?.said}
+        {newIssue?.said}
+        {tooShort ? (
+          <p className={`shrink-0 px-3 py-3 type-body ${textMutedOnSurface}`}>
+            Type at least 2 characters
+          </p>
+        ) : tooLong ? (
+          <p className={`shrink-0 px-3 py-3 type-body ${textMutedOnSurface}`}>
+            Search with a short phrase: {searchText.length} characters is over the{" "}
+            {SEARCH_QUERY_MAX}-character limit
+          </p>
+        ) : waitingForQuery || search.isPending ? (
+          <p className={`shrink-0 px-3 py-3 type-body ${textMutedOnSurface}`}>Searching…</p>
+        ) : search.isError && search.data === undefined ? (
+          <div className="shrink-0 p-3">
+            <QueryError
+              message="Search failed."
+              onRetry={() => {
+                void search.refetch();
+              }}
+              retrying={search.isFetching}
+            />
+          </div>
+        ) : results.length === 0 ? (
+          <p className={`shrink-0 px-3 py-3 type-body ${textMutedOnSurface}`}>
+            No results for &quot;{searchText}&quot;
+          </p>
+        ) : search.data?.total !== undefined &&
+          (search.data.total > results.length || search.data.total_capped === true) ? (
+          <p className={barNoteClassName}>
+            Showing the best {results.length} of {search.data.total}
+            {search.data.total_capped === true ? "+" : ""} matches
+          </p>
+        ) : projects.isError && needle !== "" ? (
+          // Projects are rows of this list too, so a query that found none has to say
+          // whether that is because the list of them never arrived.
+          <div className="shrink-0 p-3">
+            <QueryError
+              message="Could not load projects."
+              onRetry={() => {
+                void projects.refetch();
+              }}
+              retrying={projects.isFetching}
+            />
+          </div>
+        ) : null}
+        {/* What the answer itself says, under the hits rather than over them: a search that
               ran on words alone arrives with the answer, and a notice between the controls and
               the first hit would move every hit each time an answer changed. */}
-          {degraded ? (
-            <p
-              className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
-              data-testid="search-degraded"
-              role="status"
-            >
-              Searching words only: meaning search{" "}
-              {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? "timed out" : "is not running"}, so a
-              hit that uses other words may be missing.
-            </p>
-          ) : null}
-          {/* The palette is a keyboard surface and never said so: the keys that drive it sit
+        {degraded ? (
+          <p
+            className={`shrink-0 px-3 pb-2 type-meta ${textMutedOnSurface}`}
+            data-testid="search-degraded"
+            role="status"
+          >
+            Searching words only: meaning search{" "}
+            {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? "timed out" : "is not running"}, so a
+            hit that uses other words may be missing.
+          </p>
+        ) : null}
+        {/* The palette is a keyboard surface and never said so: the keys that drive it sit
               at its foot, quieter than any hit above them - and only where there is a pointer
               that can hover, since a touch reader has none of these keys and the row would
               cost them 33px of hits. */}
-          <div
-            className={`hidden shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t px-3 py-2 text-xs pointer-fine:flex ${borderDefault} ${textMutedOnSurface}`}
-            data-testid="search-keyboard-hints"
-          >
-            <span className="inline-flex items-center gap-1">
-              <kbd className={`rounded px-1 py-0.5 font-medium ${kbdHint}`}>↑</kbd>
-              <kbd className={`rounded px-1 py-0.5 font-medium ${kbdHint}`}>↓</kbd>
-              to move
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <kbd className={`rounded px-1 py-0.5 font-medium ${kbdHint}`}>Enter</kbd>
-              to open
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <kbd className={`rounded px-1 py-0.5 font-medium ${kbdHint}`}>Esc</kbd>
-              to close
-            </span>
-          </div>
+        <div
+          className={`hidden shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t px-3 py-2 type-meta pointer-fine:flex ${borderDefault} ${textMutedOnSurface}`}
+          data-testid="search-keyboard-hints"
+        >
+          <span className="inline-flex items-center gap-1">
+            <kbd className={`rounded-control px-1 py-0 font-medium ${kbdHint}`}>↑</kbd>
+            <kbd className={`rounded-control px-1 py-0 font-medium ${kbdHint}`}>↓</kbd>
+            to move
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <kbd className={`rounded-control px-1 py-0 font-medium ${kbdHint}`}>Enter</kbd>
+            to open
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <kbd className={`rounded-control px-1 py-0 font-medium ${kbdHint}`}>Esc</kbd>
+            to close
+          </span>
         </div>
-      </div>
-    </>
+      </DialogPopup>
+    </Dialog>
   );
 }

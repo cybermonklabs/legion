@@ -1,15 +1,22 @@
 import { expect, jest, spyOn, test } from "bun:test";
+import { Person } from "@legion/design/components/forms/Person";
 import { jump, realClock, tick } from "@legion/design/testing/fake-clock";
 import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { ApiError, api } from "../../api/client";
 import { queryRetry } from "../../api/query-client";
 import type { Actor, Agent } from "../../api/types";
 import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/shell-classes";
 import { useAgents } from "../conversation/useAgents";
-import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "./AgentName";
+import {
+  AgentName,
+  AskResolutionLine,
+  askResolutionParts,
+  useAgentPerson,
+  useAgentText,
+} from "./AgentName";
 import {
   AGENT_REGISTRY_POLL_MS,
   type AgentRegistry,
@@ -888,5 +895,77 @@ test("a registry view that mounts while a read is out names the latest failure, 
     view.unmount();
     client.clear();
     listAgents.mockRestore();
+  }
+});
+
+function TypedAgentLink(): ReactNode {
+  const person = useAgentPerson({ id: LISTED_ID, kind: "session", owner: "alice" });
+  return <Person value={person} />;
+}
+
+function AgentLinkAddress(): ReactNode {
+  const { pathname } = useLocation();
+  return <output data-testid="typed-agent-address">{pathname}</output>;
+}
+
+for (const [name, options] of [
+  ["Control", { ctrlKey: true }],
+  ["Meta", { metaKey: true }],
+  ["Shift", { shiftKey: true }],
+  ["Alt", { altKey: true }],
+  ["middle", { button: 1 }],
+] as const) {
+  test(`a typed agent's ${name} click stays native without changing the in-app address`, () => {
+    const client = newClient();
+    client.setQueryData(["agents"], [listed(LISTED_ID, "Planner")]);
+    const { view } = renderWith(
+      <>
+        <TypedAgentLink />
+        <AgentLinkAddress />
+      </>,
+      client
+    );
+    try {
+      const link = screen.getByRole("link", { name: "Planner" });
+      expect(link).toHaveAttribute("href", `/agents/${LISTED_ID}/live`);
+      expect(link).not.toHaveTextContent("(for alice)");
+      expect(link.parentElement).toHaveTextContent("Planner (for alice)");
+      const click = new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        ...options,
+      });
+      act(() => link.dispatchEvent(click));
+      expect(click.defaultPrevented).toBe(false);
+      expect(screen.getByTestId("typed-agent-address").textContent).toBe("/");
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  });
+}
+
+test("a typed agent's plain click follows its live link inside the app", () => {
+  const client = newClient();
+  client.setQueryData(["agents"], [listed(LISTED_ID, "Planner")]);
+  const { view } = renderWith(
+    <>
+      <TypedAgentLink />
+      <AgentLinkAddress />
+    </>,
+    client
+  );
+  try {
+    const link = screen.getByRole("link", { name: "Planner" });
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    act(() => link.dispatchEvent(click));
+    expect(click.defaultPrevented).toBe(true);
+    expect(screen.getByTestId("typed-agent-address").textContent).toBe(`/agents/${LISTED_ID}/live`);
+    expect(link).toHaveAccessibleName("Planner");
+    expect(link.parentElement).toHaveTextContent("Planner (for alice)");
+  } finally {
+    view.unmount();
+    client.clear();
   }
 });

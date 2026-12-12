@@ -91,9 +91,9 @@ const checks: readonly {
       plant(
         app,
         "pair-fault.tsx",
-        'import { textSecondaryOnSurface, calloutDangerBg } from "@legion/design/theme/shell-classes"; export const PairFault = () => <div className={calloutDangerBg}><p className={textSecondaryOnSurface}>Unreadable pairing</p></div>;'
+        'import { textSecondaryOnSurface, railBg } from "@legion/design/theme/shell-classes"; export const PairFault = () => <div className={railBg}><p className={textSecondaryOnSurface}>Unreadable pairing</p></div>;'
       ),
-    diagnostic: /unregistered pair textSecondaryOnSurface on calloutDangerBg/,
+    diagnostic: /unregistered pair textSecondaryOnSurface on railBg/,
   },
   {
     category: "stylesheet swatches",

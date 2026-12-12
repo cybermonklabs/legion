@@ -455,8 +455,8 @@ test("a row's Change answer opens the seeded form; after Save the row and the ca
   const { view } = renderPage();
   try {
     await user.click(await view.findByRole("button", { name: "Change answer" }));
-    const ship = (await view.findByRole("radio", { name: "Ship" })) as HTMLInputElement;
-    expect(ship.checked).toBe(true);
+    const ship = await view.findByRole("radio", { name: "Ship" });
+    expect(ship).toBeChecked();
     // The form opened, not a second completion card.
     const opened = view.container.querySelector<HTMLElement>('[data-answer-card="ask-1"]');
     if (opened === null) throw new Error("Change answer opened no card");

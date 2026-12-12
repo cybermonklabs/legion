@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/components/Button";
 import { createContext, type ReactNode, useContext, useLayoutEffect } from "react";
 
 /**
@@ -20,11 +21,11 @@ export const ShellNavigationContext = createContext<ShellNavigation | undefined>
 
 /**
  * The control that opens the shell's navigation from a page's header, where the shell provides
- * it, and nothing elsewhere. Its three strokes are a shape rather than the text ☰, which the
- * page's typeface lacks, so no typeface of the reader's machine decides its width. The shape
- * hides itself from assistive technology and holds no words; its span keeps the control's line,
- * and the shape is one `em` of the control's own type. While it is drawn it holds the shell's
- * navigation (`hold`).
+ * it, and nothing elsewhere: the foundation's ghost icon Button. Its three strokes are a shape
+ * rather than the text ☰, which the page's typeface lacks, so no typeface of the reader's
+ * machine decides its width. The shape hides itself from assistive technology and holds no
+ * words; its span keeps the control's line, and the shape is the sheet's 16 px mark. While it is
+ * drawn it holds the shell's navigation (`hold`).
  */
 export function ShellNavigationButton({ className }: { className: string }): ReactNode {
   const navigation = useContext(ShellNavigationContext);
@@ -32,20 +33,17 @@ export function ShellNavigationButton({ className }: { className: string }): Rea
   useLayoutEffect(() => hold?.(), [hold]);
   if (navigation === undefined) return null;
   return (
-    <button
+    <Button
       aria-expanded={navigation.open}
       aria-haspopup="dialog"
       aria-label="Open navigation"
       className={className}
+      iconOnly
       onClick={navigation.onOpen}
-      type="button"
+      variant="ghost"
     >
       <span>
-        <svg
-          aria-hidden="true"
-          className="inline-block size-[1em] align-middle"
-          viewBox="0 0 16 16"
-        >
+        <svg aria-hidden="true" className="inline-block size-4 align-middle" viewBox="0 0 16 16">
           <path
             d="M2.5 4h11M2.5 8h11M2.5 12h11"
             fill="none"
@@ -55,6 +53,6 @@ export function ShellNavigationButton({ className }: { className: string }): Rea
           />
         </svg>
       </span>
-    </button>
+    </Button>
   );
 }

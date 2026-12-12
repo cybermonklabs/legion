@@ -5,13 +5,12 @@ import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import type { Ask } from "../../api/types";
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
-import { AskHeader, RECORD_DOT } from "../ask-body/AskHeader";
+import { AskHeader } from "../ask-body/AskHeader";
 import { AskOptionList } from "../ask-body/AskOptionList";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskCard } from "../inbox/AskCard";
 import { blockFragment } from "../refs/block-reference";
 import { type DocumentOwner, parseNodeReference, referenceHref, shortForm } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import {
   type AskBlockFacts,
@@ -104,40 +103,22 @@ export function AskBlockCard({
             ask={ask}
             block={{ malformed, state: facts.state, urgency: facts.urgency }}
             carded={carded}
-            leading={<strong className={textPrimaryOnSurface}>Decision</strong>}
             owner={owner}
             place="block"
-            trailing={
-              <>
-                {!carded && answered ? (
-                  // From 36rem of header it follows the header's first line where it fits and
-                  // takes the next row where it does not; below 36rem it is a row of its own,
-                  // under who asked and when (`BlockAskHeader`). Its words wrap as text does, the
-                  // dot held to the words beside it (`RECORD_DOT`), so no line of it starts or
-                  // ends on a bare dot.
-                  <span
-                    className="@max-ask-block-line:order-2 @max-ask-block-line:basis-full"
-                    data-dispatch-ask-answered=""
-                  >
-                    Answered by {facts.answeredBy}
-                    {facts.answeredAt === undefined ? null : (
-                      <>
-                        <span aria-hidden="true">{RECORD_DOT}</span>
-                        <Timestamp at={facts.answeredAt} />
-                      </>
-                    )}
-                  </span>
-                ) : null}
-                {ask === undefined && !malformed && facts.copiedFrom !== undefined ? (
-                  <CopiedFromLink
-                    blockId={facts.blockId}
-                    copied={facts.copiedFrom}
-                    state={facts.state}
-                  />
-                ) : null}
-              </>
+            recordLine={
+              !carded && answered
+                ? { text: `Answered by ${facts.answeredBy}`, at: facts.answeredAt }
+                : undefined
             }
-          />
+          >
+            {ask === undefined && !malformed && facts.copiedFrom !== undefined ? (
+              <CopiedFromLink
+                blockId={facts.blockId}
+                copied={facts.copiedFrom}
+                state={facts.state}
+              />
+            ) : null}
+          </AskHeader>
           {malformed ? (
             <p className={`mb-2 text-sm font-medium ${dangerText}`}>{facts.malformedReason}</p>
           ) : null}

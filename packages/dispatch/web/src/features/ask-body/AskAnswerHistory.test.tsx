@@ -7,7 +7,6 @@ import { renderWithQueries as render } from "../../__tests__/query-provider";
 import type { AskAnswerWithTrees } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskAnswerHistory } from "./AskCompletionCard";
-import { markdownText } from "./ask-text";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -32,7 +31,7 @@ test("an earlier answer's chosen options are drawn from the trees of their label
   ] as unknown as AskAnswerWithTrees[];
   const view = render(
     <MemoryRouter>
-      <AskAnswerHistory answers={answers} askId="ask-1" issue="CORE-1" renderText={markdownText} />
+      <AskAnswerHistory answers={answers} askId="ask-1" issue="CORE-1" textReading="markdown" />
     </MemoryRouter>
   );
   try {

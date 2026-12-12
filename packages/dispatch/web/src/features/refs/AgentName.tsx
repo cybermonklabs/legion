@@ -1,25 +1,33 @@
-import { actorActText } from "@legion/contracts/actor-label";
+import { actorActText, shortSessionId } from "@legion/contracts/actor-label";
 import { firstGrapheme } from "@legion/contracts/text-cut";
+import type { PersonValue } from "@legion/design/components/forms/types";
 import { useTooltips } from "@legion/design/components/surface";
 import { inlineWarningText } from "@legion/design/theme/classes";
-import { Fragment, type ReactNode, useMemo } from "react";
+import { Fragment, type ReactNode, useContext, useMemo } from "react";
+import { UNSAFE_LocationContext, UNSAFE_NavigationContext } from "react-router-dom";
 import type { Actor, AskResolution } from "../../api/types";
+import { agentLiveStatusValue, personValue } from "../../components/form-adapters";
 import { type PageWords, usePageWords } from "../../components/tooltips";
 import { pageStateText } from "../../theme/classes";
 import { askResolutionBadge } from "./actor";
 import { type AgentRegistry, type AgentState, useAgentRegistry } from "./agent-registry";
+import { isPlainClick, opensInThisTab } from "./picture-lightbox";
+import { relativeTimeLabel } from "./relative-time";
 import {
   AGENT_SPAN_CLASS,
   type AgentRef,
   type AgentStateWords,
   type AgentVariant,
+  agentLiveHref,
   drawnSessionName,
   isSessionActor,
   type RegistryTitles,
   resolveAgent,
   SessionAgentName,
+  STATE_WORDS,
 } from "./SessionName";
 import { Timestamp } from "./Timestamp";
+import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "./WorkspaceLink";
 
 /**
  * How Dispatch shows an agent (a session), in one place: named by its current registry title
@@ -299,6 +307,104 @@ export function useAgentText(): AgentText {
   }, [page, registry]);
 }
 
+/** The same resolved identity as AgentName, supplied as typed data to foundation compositions. */
+export function useAgentPerson(
+  actor: Actor | undefined,
+  {
+    author = false,
+    live = true,
+    link = true,
+    stateWords = STATE_WORDS,
+  }: {
+    author?: boolean;
+    live?: boolean;
+    link?: boolean;
+    stateWords?: AgentStateWords;
+  } = {}
+): PersonValue {
+  const session = actor !== undefined && isSessionActor(actor);
+  const registry = useAgentRegistry(session && live);
+  const page = usePageWords();
+  const tooltips = useTooltips();
+  const workspace = useContext(AgentWorkspaceNavigation);
+  const navigation = useContext(UNSAFE_NavigationContext);
+  const location = useContext(UNSAFE_LocationContext);
+  const href =
+    session && link
+      ? `${navigation?.basename.replace(/\/$/u, "") ?? ""}${agentLiveHref(actor.id)}`
+      : undefined;
+  if (actor === undefined) return { kind: "unknown" };
+  if (!session) {
+    const person = page === null ? undefined : personAuthor(actor, page);
+    return {
+      ...personValue({
+        kind: actor.kind,
+        name:
+          person === undefined
+            ? actor.kind === "user"
+              ? actorActText(actor.id, actor.act)
+              : actor.id
+            : author
+              ? person.login
+              : `${person.login}${person.through}`,
+      }),
+      dataAttributes: page?.authorText,
+      attribution:
+        !author || person === undefined || person.through === ""
+          ? undefined
+          : { text: person.through, dataAttributes: page?.pageChrome },
+    };
+  }
+  const { attribution } = resolveAgent({ actor }, registry);
+  const { name, unnamed } = drawnSessionName({ actor }, registry, page);
+  const state = registry.state(actor.id);
+  const lastSeen = registry.lastSeen(actor.id);
+  const seen =
+    (state === "running" || state === "unresponsive") && lastSeen !== undefined
+      ? relativeTimeLabel(new Date(lastSeen), Date.now())
+      : undefined;
+  return {
+    kind: "agent",
+    name,
+    href,
+    dataAttributes: unnamed ? page?.pageChrome : page?.authorText,
+    containerDataAttributes: { "data-agent-name": actor.id, "data-agent-state": state },
+    attribution:
+      attribution === "" ? undefined : { text: attribution, dataAttributes: page?.authorText },
+    status: live
+      ? agentLiveStatusValue(state === "not-running" ? "not_running" : state)
+      : undefined,
+    statusDescription: live
+      ? `${stateWords.labels[state]}${seen === undefined ? "" : `${stateWords.seen}${seen}`}${stateWords.notes[state]}`
+      : undefined,
+    tooltip: tooltips && name === shortSessionId(actor.id) ? actor.id : undefined,
+    onNavigate: (event) => {
+      const anchor = event.currentTarget;
+      if (
+        event.defaultPrevented ||
+        !isPlainClick(event.nativeEvent) ||
+        !opensInThisTab(anchor) ||
+        anchor.origin !== window.location.origin
+      )
+        return;
+      if (openStandaloneAgentPath(workspace, anchor, anchor.pathname, anchor.search, anchor.hash)) {
+        event.preventDefault();
+        return;
+      }
+      if (navigation?.navigator == null) return;
+      event.preventDefault();
+      const to = { pathname: anchor.pathname, search: anchor.search, hash: anchor.hash };
+      const current = location?.location;
+      const same =
+        current?.pathname === to.pathname &&
+        current.search === to.search &&
+        current.hash === to.hash;
+      if (same) navigation.navigator.replace(to);
+      else navigation.navigator.push(to);
+    },
+  };
+}
+
 /** The text before and after a resolution's actor. A withdrawal is the close of the ask's issue,
  *  so it names the closer: `Withdrawn when <agent> closed the issue`. A decline is the person's
  *  own act, so it says what they did: `<agent> declined to answer`. Else `<Verb> by <agent>`. */
@@ -347,7 +453,6 @@ export function AgentParts({
   text?: (part: string, index: number) => ReactNode;
 }): ReactNode {
   return parts.map((part, index) => (
-    // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
     <Fragment key={index}>
       {typeof part === "string" ? (
         text === undefined ? (

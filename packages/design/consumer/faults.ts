@@ -186,12 +186,12 @@ export const consumerFaults: readonly Fault[] = [
     name: "unregistered-pair",
     check: "text-on-background",
     diagnostic:
-      /text-on-background:.*pair-fault.tsx.*unregistered pair textSecondaryOnSurface on calloutDangerBg/s,
+      /text-on-background:.*pair-fault.tsx.*unregistered pair textSecondaryOnSurface on railBg/s,
     plant(root) {
       put(
         root,
         source("pair-fault.tsx"),
-        'import { textSecondaryOnSurface, calloutDangerBg } from "@legion/design/theme/shell-classes"; export const PairFault = () => <div className={calloutDangerBg}><p className={textSecondaryOnSurface}>Unregistered pairing</p></div>;'
+        'import { textSecondaryOnSurface, railBg } from "@legion/design/theme/shell-classes"; export const PairFault = () => <div className={railBg}><p className={textSecondaryOnSurface}>Unregistered pairing</p></div>;'
       );
     },
   },

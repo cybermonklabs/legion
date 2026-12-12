@@ -145,7 +145,7 @@ export function MarginComposerSlot({
     // of pixels above wherever the margin is parked.
     <div data-margin-composer="" hidden={hidden}>
       {composer.turnedAway && sending ? (
-        <p className={`pt-3 text-sm ${textMutedOnSurfaceMuted}`} role="status">
+        <p className={`pt-3 type-body ${textMutedOnSurfaceMuted}`} role="status">
           Still sending this one. Select the text again once it's sent.
         </p>
       ) : null}
@@ -225,7 +225,7 @@ export function MarginAskCard({
   return (
     <div
       aria-current={selected ? "true" : undefined}
-      className={selected ? `rounded-xl ${highlightRing}` : undefined}
+      className={selected ? `rounded-card ${highlightRing}` : undefined}
       data-margin-item={ask.id}
       data-margin-section={section}
     >
@@ -288,7 +288,7 @@ export function CommentsTab({
   const askRows: ReactNode[] = [];
   if (needsYou.length > 0) {
     askRows.push(
-      <h2 className={`text-sm font-semibold ${textPrimaryOnSurface}`} key="needs-you">
+      <h2 className={`type-body font-semibold ${textPrimaryOnSurface}`} key="needs-you">
         Needs you
       </h2>
     );

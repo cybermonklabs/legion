@@ -5,6 +5,161 @@
   "type": "module",
   "private": true,
   "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "bun": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./components/CardHeader": {
+      "types": "./src/components/CardHeader.tsx",
+      "bun": "./src/components/CardHeader.tsx",
+      "default": "./src/components/CardHeader.tsx"
+    },
+    "./components/Row": {
+      "types": "./src/components/Row.tsx",
+      "bun": "./src/components/Row.tsx",
+      "default": "./src/components/Row.tsx"
+    },
+    "./components/forms": {
+      "types": "./src/components/forms/index.ts",
+      "bun": "./src/components/forms/index.ts",
+      "default": "./src/components/forms/index.ts"
+    },
+    "./components/forms/types": {
+      "types": "./src/components/forms/types.ts",
+      "bun": "./src/components/forms/types.ts",
+      "default": "./src/components/forms/types.ts"
+    },
+    "./components/forms/Status": {
+      "types": "./src/components/forms/Status.tsx",
+      "bun": "./src/components/forms/Status.tsx",
+      "default": "./src/components/forms/Status.tsx"
+    },
+    "./components/forms/Priority": {
+      "types": "./src/components/forms/Priority.tsx",
+      "bun": "./src/components/forms/Priority.tsx",
+      "default": "./src/components/forms/Priority.tsx"
+    },
+    "./components/forms/Person": {
+      "types": "./src/components/forms/Person.tsx",
+      "bun": "./src/components/forms/Person.tsx",
+      "default": "./src/components/forms/Person.tsx"
+    },
+    "./components/forms/Kind": {
+      "types": "./src/components/forms/Kind.tsx",
+      "bun": "./src/components/forms/Kind.tsx",
+      "default": "./src/components/forms/Kind.tsx"
+    },
+    "./components/forms/Link": {
+      "types": "./src/components/forms/Link.tsx",
+      "bun": "./src/components/forms/Link.tsx",
+      "default": "./src/components/forms/Link.tsx"
+    },
+    "./components/forms/Time": {
+      "types": "./src/components/forms/Time.tsx",
+      "bun": "./src/components/forms/Time.tsx",
+      "default": "./src/components/forms/Time.tsx"
+    },
+    "./components/forms/Attribution": {
+      "types": "./src/components/forms/Attribution.tsx",
+      "bun": "./src/components/forms/Attribution.tsx",
+      "default": "./src/components/forms/Attribution.tsx"
+    },
+    "./components/Select": {
+      "types": "./src/components/Select.tsx",
+      "bun": "./src/components/Select.tsx",
+      "default": "./src/components/Select.tsx"
+    },
+    "./components/Combobox": {
+      "types": "./src/components/Combobox.tsx",
+      "bun": "./src/components/Combobox.tsx",
+      "default": "./src/components/Combobox.tsx"
+    },
+    "./components/overlay-layer": {
+      "types": "./src/components/overlay-layer.tsx",
+      "bun": "./src/components/overlay-layer.tsx",
+      "default": "./src/components/overlay-layer.tsx"
+    },
+    "./components/Menu": {
+      "types": "./src/components/Menu.tsx",
+      "bun": "./src/components/Menu.tsx",
+      "default": "./src/components/Menu.tsx"
+    },
+    "./components/Popover": {
+      "types": "./src/components/Popover.tsx",
+      "bun": "./src/components/Popover.tsx",
+      "default": "./src/components/Popover.tsx"
+    },
+    "./components/Dialog": {
+      "types": "./src/components/Dialog.tsx",
+      "bun": "./src/components/Dialog.tsx",
+      "default": "./src/components/Dialog.tsx"
+    },
+    "./components/Button": {
+      "types": "./src/components/Button.tsx",
+      "bun": "./src/components/Button.tsx",
+      "default": "./src/components/Button.tsx"
+    },
+    "./components/Field": {
+      "types": "./src/components/Field.tsx",
+      "bun": "./src/components/Field.tsx",
+      "default": "./src/components/Field.tsx"
+    },
+    "./components/FoundationChip": {
+      "types": "./src/components/FoundationChip.tsx",
+      "bun": "./src/components/FoundationChip.tsx",
+      "default": "./src/components/FoundationChip.tsx"
+    },
+    "./components/Checkbox": {
+      "types": "./src/components/Checkbox.tsx",
+      "bun": "./src/components/Checkbox.tsx",
+      "default": "./src/components/Checkbox.tsx"
+    },
+    "./components/Radio": {
+      "types": "./src/components/Radio.tsx",
+      "bun": "./src/components/Radio.tsx",
+      "default": "./src/components/Radio.tsx"
+    },
+    "./components/Switch": {
+      "types": "./src/components/Switch.tsx",
+      "bun": "./src/components/Switch.tsx",
+      "default": "./src/components/Switch.tsx"
+    },
+    "./components/FoundationTabs": {
+      "types": "./src/components/FoundationTabs.tsx",
+      "bun": "./src/components/FoundationTabs.tsx",
+      "default": "./src/components/FoundationTabs.tsx"
+    },
+    "./components/Segmented": {
+      "types": "./src/components/Segmented.tsx",
+      "bun": "./src/components/Segmented.tsx",
+      "default": "./src/components/Segmented.tsx"
+    },
+    "./components/Tooltip": {
+      "types": "./src/components/Tooltip.tsx",
+      "bun": "./src/components/Tooltip.tsx",
+      "default": "./src/components/Tooltip.tsx"
+    },
+    "./components/List": {
+      "types": "./src/components/List.tsx",
+      "bun": "./src/components/List.tsx",
+      "default": "./src/components/List.tsx"
+    },
+    "./components/Tree": {
+      "types": "./src/components/Tree.tsx",
+      "bun": "./src/components/Tree.tsx",
+      "default": "./src/components/Tree.tsx"
+    },
+    "./components/recipes": {
+      "types": "./src/components/recipes.ts",
+      "bun": "./src/components/recipes.ts",
+      "default": "./src/components/recipes.ts"
+    },
+    "./dom": {
+      "types": "./src/dom/index.ts",
+      "bun": "./src/dom/index.ts",
+      "default": "./src/dom/index.ts"
+    },
     "./components/SplitButton": {
       "types": "./src/components/SplitButton.tsx",
       "bun": "./src/components/SplitButton.tsx",
@@ -14,6 +169,11 @@
       "types": "./src/theme/palette.ts",
       "bun": "./src/theme/palette.ts",
       "default": "./src/theme/palette.ts"
+    },
+    "./theme/tokens": {
+      "types": "./src/theme/tokens.ts",
+      "bun": "./src/theme/tokens.ts",
+      "default": "./src/theme/tokens.ts"
     },
     "./theme/classes": {
       "types": "./src/theme/classes.ts",
@@ -90,6 +250,7 @@
     "./css/tokens.css": "./css/tokens.css",
     "./css/base.css": "./css/base.css",
     "./css/controls.css": "./css/controls.css",
+    "./css/compositions.css": "./css/compositions.css",
     "./css/theme.css": "./css/theme.css",
     "./components/Pager": {
       "types": "./src/components/Pager.tsx",
@@ -496,6 +657,11 @@
       "bun": "./src/testing/input-method-keys.ts",
       "default": "./src/testing/input-method-keys.ts"
     },
+    "./testing/focus-options": {
+      "types": "./src/testing/focus-options.ts",
+      "bun": "./src/testing/focus-options.ts",
+      "default": "./src/testing/focus-options.ts"
+    },
     "./config": {
       "types": "./src/config.ts",
       "bun": "./src/config.ts",
@@ -505,6 +671,16 @@
       "types": "./src/checks/design-app.ts",
       "bun": "./src/checks/design-app.ts",
       "default": "./src/checks/design-app.ts"
+    },
+    "./checks/ui-rules": {
+      "types": "./src/checks/ui-rules.ts",
+      "bun": "./src/checks/ui-rules.ts",
+      "default": "./src/checks/ui-rules.ts"
+    },
+    "./checks/ui-census": {
+      "types": "./src/checks/ui-census.ts",
+      "bun": "./src/checks/ui-census.ts",
+      "default": "./src/checks/ui-census.ts"
     },
     "./checks/no-raw-colors": {
       "types": "./src/checks/no-raw-colors.ts",
@@ -565,6 +741,9 @@
   "scripts": {
     "test": "bun test --parallel=8 --timeout 60000 --preload ./tests/preload/register-dom.ts --preload ./tests/preload/setup.ts --preload @legion/test-fixtures/row-deadline",
     "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@base-ui/react": "1.9.0"
   },
   "peerDependencies": {
     "@tanstack/react-table": "8.21.3",

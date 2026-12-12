@@ -14,7 +14,7 @@ import {
   useInfiniteQuery,
   useQuery,
 } from "@tanstack/react-query";
-import { act, cleanup, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { pickIn } from "../../__tests__/issue-picks";
@@ -364,7 +364,7 @@ test("below 1280 px `o` on a focused thread row goes to the thread's own page, n
   }
 });
 
-test("a short row's cut texts carry their whole text as a title: an ask's question and an Agent row's session", async () => {
+test("a short row's cut texts retain their whole text: the ask's question and the session owner's tooltip", async () => {
   const question =
     "Should the sandbox tree checkpoint fence hold until the node release that follows it lands?";
   const ask = issueAsk({ id: "ask-long", question });
@@ -374,13 +374,18 @@ test("a short row's cut texts carry their whole text as a title: an ask's questi
   renderInbox(seeded([agent], [ask]));
   await waitFor(() => expect([...rowIds()].sort()).toEqual(["agent:message-1", "ask-long"]));
 
-  // Each is cut with an ellipsis where the line is too narrow, so the whole of it is the title.
+  // The question keeps its full text, and the session's foundation tooltip reveals its cut name.
   const askRow = document.querySelector<HTMLElement>('[data-inbox-row="ask-long"]') as HTMLElement;
   expect(askRow.querySelector(`[title="${CSS.escape(question)}"]`)?.textContent).toBe(question);
-  const owner = document
-    .querySelector<HTMLElement>('[data-inbox-row="agent:message-1"] [data-inbox-row-context]')
-    ?.querySelector<HTMLElement>(`[title="${CSS.escape(agent.session.name)}"]`);
-  expect(owner?.textContent).toBe(agent.session.name);
+  const owner = within(
+    document.querySelector<HTMLElement>(
+      '[data-inbox-row="agent:message-1"] [data-inbox-row-context]'
+    ) as HTMLElement
+  ).getByText(agent.session.name);
+  expect(owner.textContent).toBe(agent.session.name);
+  const user = userEvent.setup();
+  await user.hover(owner);
+  expect((await screen.findByRole("tooltip")).textContent).toBe(agent.session.name);
 });
 
 test("a row a refused dismiss put back is the reader's hand's again, held under the next read", async () => {
@@ -691,9 +696,9 @@ test("the bulk bar offers Snooze for the asks among the selection and Dismiss fo
   expect(screen.queryByLabelText("Snooze selected asks")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Dismiss selected threads" })).toBeTruthy();
 
-  const asksMark = [...document.querySelectorAll<HTMLElement>('input[type="checkbox"]')].find(
-    (box) => box.getAttribute("aria-label")?.startsWith("Select Root") !== true
-  );
+  const asksMark = screen
+    .getAllByRole("checkbox")
+    .find((box) => box.getAttribute("aria-label")?.startsWith("Select Root") !== true);
   await user.click(asksMark as HTMLElement);
   await screen.findByText("2 selected");
   expect(screen.getByLabelText("Snooze selected asks")).toBeTruthy();
@@ -874,7 +879,12 @@ test.each([
           "Deleted by alice"
         )
       );
-      expect(deleted.querySelector('[title="Deleted by alice"]')).not.toBeNull();
+      const user = userEvent.setup();
+      const deletedTitle = deleted.querySelector("[data-base-ui-tooltip-trigger]");
+      expect(deletedTitle).not.toBeNull();
+      if (deletedTitle) await user.hover(deletedTitle);
+      expect(await screen.findByRole("tooltip")).toHaveTextContent("Deleted by alice");
+      if (deletedTitle) await user.unhover(deletedTitle);
       expect(deleted.querySelector('[aria-label="Select Deleted by alice"]')).not.toBeNull();
       expect(deleted.querySelector('[aria-label="Dismiss: Deleted by alice"]')).not.toBeNull();
       expect(deleted.textContent).not.toContain("edited");
@@ -966,7 +976,7 @@ test("a bulk snooze the reader stopped says it may have been saved, not that it 
   try {
     await screen.findByText("Which approach?");
     const user = userEvent.setup();
-    const asksMark = [...document.querySelectorAll<HTMLElement>('input[type="checkbox"]')][0];
+    const asksMark = screen.getAllByRole("checkbox")[0];
     await user.click(asksMark as HTMLElement);
     await screen.findByText("1 selected");
     jest.useFakeTimers();

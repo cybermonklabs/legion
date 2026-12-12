@@ -22,10 +22,10 @@
 
 @theme {
   --color-switch-on: var(--color-sky-600);
-  --color-badge-info-hover: var(--color-sky-200);
+  --color-badge-info-hover: var(--color-surface-hover);
   --color-badge-info-outline: var(--color-sky-300);
   --color-badge-info-edge: var(--color-sky-200);
-  --color-badge-danger-hover: var(--color-rose-200);
+  --color-badge-danger-hover: var(--color-surface-hover);
   --color-diff-removed-ink: var(--color-rose-950);
   --color-search-hit-ink: var(--color-amber-950);
   --color-success-strong: var(--color-emerald-600);
@@ -58,10 +58,9 @@
   --color-contents-shadow: rgb(0 0 0 / 0.2); /* pure-black at 20% alpha */
   --color-sheet-shadow: rgb(15 23 42 / 0.08); /* slate-900-v3 at 8% alpha */
 
-  /* The colours of Markdown's `prose`, which `.dispatch-markdown` reads below: Tailwind
-     Typography's slate scale with the app's link blue. The dark scheme's `:root` overrides each
-     with its inverted slate colour and the dark link blue. */
-  --color-prose-link: #0069a8; /* sky-700 */
+  /* Markdown uses the sheet interaction colour for links and Dispatch's prose greys.
+     The link inherits the accent's scheme change; the dark root changes the other tokens. */
+  --color-prose-link: var(--color-accent);
   --color-prose-counters: var(--color-slate-500);
   --color-prose-bullets: var(--color-slate-300);
   --color-prose-hr: var(--color-slate-200);
@@ -128,10 +127,8 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --color-switch-on: var(--color-sky-500);
-    --color-badge-info-hover: var(--color-sky-900);
     --color-badge-info-outline: var(--color-sky-800);
     --color-badge-info-edge: var(--color-sky-800);
-    --color-badge-danger-hover: var(--color-rose-900);
     --color-diff-removed-ink: var(--color-rose-100);
     --color-search-hit-ink: var(--color-amber-100);
     --color-success-strong: var(--color-emerald-400);
@@ -145,7 +142,6 @@
     --color-chart-split: #1e293b; /* slate-800-v3 */
     --color-chart-outline: #0f172a; /* slate-900-v3 */
 
-    --color-prose-link: #00bcff; /* sky-400 */
     --color-prose-counters: var(--color-slate-400);
     --color-prose-bullets: var(--color-slate-600);
     --color-prose-hr: var(--color-slate-700);
@@ -271,21 +267,6 @@
     --color-page-not-run: #99a1af; /* gray-400 */
     --color-page-in-progress: #51a2ff; /* blue-400 */
   }
-}
-
-/* The new issue page's one stack. `[data-issue-page]` is the attribute that page's outermost
-   element carries, so the rule matches only while the page is in the document, and the whole
-   document then draws in the stack: the selector is on `html` and not on that element, because a
-   menu or a dialog attached to `body` is outside it, and so that the shell's words beside the
-   page share its typeface. It sets `--font-sans` too, which Tailwind's `font-sans` reads. Its
-   specificity, (0,1,1), outranks the (0,1,0) of the root's rule above. No other page matches,
-   so none names `Dispatch Inter` and none requests its file: the root's font and the
-   `font-sans` Tailwind ships stay what they are there. */
-html:has([data-issue-page]) {
-  --font-sans:
-    "Dispatch Inter", "Inter fallback", "Inter fallback DejaVu", ui-sans-serif, system-ui,
-    sans-serif;
-  font-family: var(--font-sans);
 }
 
 /* What a scroll brings into view on the new issue page stands below everything that stays at the
@@ -492,6 +473,8 @@ html:has([data-issue-page]) {
 
 /* biome-ignore lint/correctness/noInvalidPositionAtImportRule: Tailwind expands this import in place to preserve cascade order. */
 @import "@legion/design/css/controls.css";
+/* biome-ignore lint/correctness/noInvalidPositionAtImportRule: Tailwind expands this import in place to preserve cascade order. */
+@import "@legion/design/css/compositions.css";
 
 @media (any-pointer: coarse) {
   /* The first Inbox row's checkbox label reaches one pixel into the phone bar. */
@@ -1036,12 +1019,12 @@ html:has([data-issue-page])
 /* While a margin sheet is expanded, the editor's selection bar stands on the sheet's top edge
    rather than anywhere over it. The bar is `position: fixed` (`@legion/proof-editor`'s lib.css,
    `z-index: 190`): beside the selection, or docked at the foot of a touch screen. Either place
-   can be the sheet's, which holds the foot and up to 85dvh of the screen - and today's issue
-   header, tall at a phone's width, pushes the document down, so a selection in it sits low. The
-   bar then took the taps meant for the sheet's own controls (`e2e/phone.e2e.ts`'s trap rows,
-   `e2e/margin-composer-hold.e2e.ts`). Hiding it is not the answer: a reader does select document
-   text while the review panel is open, and the bar's Comment is how that selection reaches the
-   margin's view (`e2e/deep-links.e2e.ts`). So while the panel is open the bar is docked, in the
+   can be the sheet's, which holds the foot and up to 85dvh of the screen. A reader selects
+   document text before opening Review: while Review is open, its modal backdrop prevents a
+   new document selection. The open popup hosts the operative preselected bar in its own layer
+   (`MarginSheet.tsx`, `setActionBarHost`) so it stays pointer-, keyboard- and AT-reachable
+   without moving the editor. Define's answer and a comment-access refusal use that same layer.
+   The layer creates no containing block for fixed descendants. The bar remains docked in the
    one place that is neither over the sheet nor off the screen: 12 px above the sheet's top edge,
    by the height the sheet publishes (`--margin-sheet-height`,
    `features/margin/MarginSheet.tsx`). The sheet is a modal dialog, so it is no element of the

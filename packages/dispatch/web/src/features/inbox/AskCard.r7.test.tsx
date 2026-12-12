@@ -15,6 +15,7 @@ import type {
   CreateCommentInput,
   TextRewrite,
 } from "../../api/types";
+import { loadRowTextEntry } from "../../lib/row-text-entry";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { quotableSelection } from "../threads/quote-reply";
@@ -33,7 +34,10 @@ installAskCardApiMocks();
 // here wait for something else (a badge, a test id) and then read an option by its name, which
 // passes only where an earlier row of the file loaded the engine: alone, or first in the random
 // order, the read can come before the load. So the engine is loaded before the rows begin.
-beforeAll(warmMarkdownRenderer);
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+  await loadRowTextEntry();
+});
 
 function openAsk(overrides: Partial<Ask> = {}): Ask {
   return {
@@ -504,7 +508,9 @@ test("a failed rewrite reads Rewrite failed, its reason only in the tooltip, and
   const { view } = renderCard(keyedCard(ask));
   try {
     const badge = await card().findByRole("button", { name: "Rewrite failed" });
-    expect(badge).toHaveAttribute("title", `${reason} Try again (r)`);
+    await user.hover(badge);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(`${reason} Try again (r)`);
+    await user.unhover(badge);
     expect(view.container.textContent).not.toContain(reason);
 
     act(() => card().getByRole("radio", { name: /^Ship/ }).focus());

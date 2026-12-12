@@ -256,12 +256,25 @@ stylesheet, and each colour token of the stylesheet to the build's light and dar
 the design package's subset, by its SHA-256. `bun run copy-search` reads `web/src`, `e2e`, the
 stylesheet and `web/public` for a copy of the design package: a shared swatch, token table, font
 file or control, a re-export of a package entry, or a structural copy of package source.
+`bun run census:ui` (`web/scripts/census-ui.ts`) reads `web/src` and `../proof-editor/src` and
+counts each control, value and free element drawn without the design package's components, a
+header drawn by hand among them, and exits 1 while any count is above 0.
 `web/scripts/design-app.ts` gives `check:classes` and `copy-search` Dispatch's paths and
 exceptions. `check:font-hash` reads `web/dist` directly. `packages/design/README.md` ("Checks")
 says what each check refuses. `bun web/scripts/page-build-inputs.ts <scratch dir>` builds the
 page into that directory and prints each repository file outside `node_modules` that the build
 reads: the files lint's image-input check (`.github/scripts/check-image-build-inputs.sh`) holds
 the listener image's web step to.
+
+`bun run check:bundle-budget` reads the manifest, source maps and raw JavaScript in `web/dist`
+after `bun run build:web -- --manifest`. Each `bundle-budget <id> <paths> <bytes> of <budget>
+ok|over` line gives a route's paths, measured bytes and budget from `web/route-budgets.json`.
+The count excludes `index.html` and its static imports, and eager routes count zero. A line
+ending `of none` still gives the measured bytes but fails because the route has no budget. The
+build fails on a route over budget, a budget id with no route, or a lazy page missing from the
+reachable source maps. An empty route list or missing `index.html` prints `UNKNOWN`. A pull
+request that needs a larger budget raises that route's line and shows the budget diff and
+command output in its body.
 
 `bun run typecheck` cleans the outputs of the package's four TypeScript programs with
 `tsc -b --clean`, then builds them with `tsc -b` over `tsconfig.json`: the app

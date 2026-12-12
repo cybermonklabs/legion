@@ -51,6 +51,7 @@ import {
   headings,
   holdThreadsRead,
   inboxIssue,
+  markOf,
   mockIssueReads,
   movableReadingPaneWidth,
   narrowIssueOf,
@@ -307,7 +308,7 @@ test("below 1280 px a short row's checkbox marks the row without opening it, and
     await user.keyboard("{Escape}");
     await screen.findByText("2 selected");
     for (const id of ["ask-a", "ask-b"]) {
-      expect((within(shortRow(id)).getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+      expect(within(shortRow(id)).getByRole("checkbox")).toBeChecked();
     }
   } finally {
     unmount();
@@ -343,17 +344,16 @@ test("below 1280 px with a row open and a row marked, Clear selection on the bar
       const view = await screen.findByTestId("inbox-reading-view");
       expect(view.getAttribute("data-inbox-reading-row")).toBe("ask-b");
       const mark = within(view).getByTestId("inbox-pane-scroller");
-      expect(
-        (within(shortRow("ask-b")).getByRole("checkbox", { hidden: true }) as HTMLInputElement)
-          .checked
-      ).toBe(marked === "ask-b");
+      const rowMark = markOf("ask-b");
+      if (marked === "ask-b") expect(rowMark).toBeChecked();
+      else expect(rowMark).not.toBeChecked();
 
       await user.click(screen.getByRole("button", { name: "Clear selection" }));
       await waitFor(() =>
         expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull()
       );
       await waitFor(() => expect(mark).toHaveFocus());
-      expect(within(shortRow("ask-b")).getByRole("checkbox", { hidden: true })).not.toBeChecked();
+      expect(markOf("ask-b")).not.toBeChecked();
       // The view the reader opened still stands: the press took nothing but the marks.
       expect(view.isConnected).toBe(true);
 
@@ -853,7 +853,7 @@ test("at 390 px, with the bar's Snooze of the open row out, an x on the view's s
     const mark = await snoozeOpenRow(user);
     await user.click(mark);
     await user.keyboard("x");
-    expect(within(shortRow("ask-b")).getByRole("checkbox", { hidden: true })).not.toBeChecked();
+    expect(markOf("ask-b")).not.toBeChecked();
     await afterFrameAndTasks();
     expect(placeOf(document.activeElement)).toBe(placeOf(mark));
     expect(screen.getByRole("toolbar", { name: "Selected rows" })).toBeInTheDocument();
@@ -1402,9 +1402,6 @@ test("below 1280 px the reading view's scroller answers x, j, k and Enter, and d
     act(() => scroller.focus());
     return scroller;
   };
-  /** The open row's own checkbox, in the list the view hides. */
-  const rowMark = (id: string) => within(shortRow(id)).getByRole("checkbox", { hidden: true });
-
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
     shortRow("ask-b").focus();
@@ -1419,13 +1416,13 @@ test("below 1280 px the reading view's scroller answers x, j, k and Enter, and d
     fromScroller();
     await user.keyboard("x");
     expect(screen.getByRole("toolbar", { name: "Selected rows" })).toHaveTextContent("1 selected");
-    expect(rowMark("ask-b")).toBeChecked();
+    expect(markOf("ask-b")).toBeChecked();
     fromScroller();
     await user.keyboard("x");
     await waitFor(() =>
       expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull()
     );
-    expect(rowMark("ask-b")).not.toBeChecked();
+    expect(markOf("ask-b")).not.toBeChecked();
 
     fromScroller();
     await user.keyboard("j");
@@ -1572,11 +1569,7 @@ test("below 1280 px `1`-`9` and `y` on a focused ask row open it and act in its 
     await user.keyboard("2");
     const view = await screen.findByTestId("inbox-reading-view");
     expect(address()).toBe("/?item=ask-a");
-    await waitFor(() =>
-      expect((within(view).getByRole("radio", { name: "Hold" }) as HTMLInputElement).checked).toBe(
-        true
-      )
-    );
+    await waitFor(() => expect(within(view).getByRole("radio", { name: "Hold" })).toBeChecked());
 
     await user.click(within(view).getByRole("button", { name: "Back to the Inbox list" }));
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
@@ -1653,8 +1646,8 @@ test("below 1280 px a pick whose option draws after a live update took away the 
       documentRead.reject(new Error("DOCUMENT_UNLOADABLE"));
       await documentRead.promise.catch(() => undefined);
     });
-    const hold = (await within(view).findByRole("radio", { name: "Hold" })) as HTMLInputElement;
-    expect(hold.checked).toBe(false);
+    const hold = await within(view).findByRole("radio", { name: "Hold" });
+    expect(hold).not.toBeChecked();
     expect(document.activeElement).toBe(document.body);
   } finally {
     unmount();
@@ -2994,7 +2987,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
       async (user, held) => {
         act(() => held.mark.focus());
         await user.keyboard("x");
-        expect(within(shortRow("ask-b")).getByRole("checkbox", { hidden: true })).not.toBeChecked();
+        expect(markOf("ask-b")).not.toBeChecked();
       },
     ],
     [

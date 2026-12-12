@@ -17,9 +17,9 @@
 
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import { CardHeader } from "@legion/design";
 import { placeInView } from "@legion/design/shell/readers-place";
 import {
-  badgePrimary,
   quoteAccentBorder,
   quoteBodyText,
   textMutedOnCanvas,
@@ -61,13 +61,14 @@ import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { useProjectArtifact } from "../document/useProjectArtifact";
-import { AgentName } from "../refs/AgentName";
+import { useAgentPerson } from "../refs/AgentName";
 import { agentsQuery } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { Timestamp } from "../refs/Timestamp";
+import { relativeTimeLabel } from "../refs/relative-time";
+import { useRelativeTimeTick } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type DwellRef, useDwell } from "../shell/useDwell";
@@ -115,7 +116,7 @@ function ThreadQuote({ thread }: { thread: MyReplyRow }): ReactNode {
   if (quote === undefined || quote === "") return null;
   return (
     <blockquote
-      className={`mt-2 border-l-2 pl-2 text-sm ${quoteAccentBorder} ${quoteBodyText}`}
+      className={`mt-2 border-l-2 pl-2 type-body ${quoteAccentBorder} ${quoteBodyText}`}
       data-inbox-thread-quote=""
     >
       {/* The document's own words, as they are: the reading list's `anchor-quote`. */}
@@ -137,27 +138,29 @@ function ThreadTurnView({
   turn: ThreadTurn;
   unread: boolean;
 }): ReactNode {
+  const author = useAgentPerson(turn.author);
+  useRelativeTimeTick();
+  const at = new Date(turn.created_at);
   return (
     <div
-      className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
+      className={`rounded-card p-2 type-body ${surfaceMutedBg}`}
       data-inbox-thread-first-unread={first === true ? "" : undefined}
       data-inbox-thread-turn={turn.id}
       data-inbox-thread-unread={unread ? "" : undefined}
     >
-      <p className={`mb-1 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`}>
-        <span>
-          <AgentName actor={turn.author} inline />
-          <ThreadOn owner={threadOn} /> · <Timestamp at={turn.created_at} />
-          <EditedMark at={turn.edited} deleted={turn.deleted} />
-        </span>
-        {unread ? (
-          <span
-            className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase ${badgePrimary.bg} ${badgePrimary.text}`}
-          >
-            New
-          </span>
-        ) : null}
-      </p>
+      <CardHeader
+        who={{ author }}
+        time={{
+          relative: relativeTimeLabel(at, Date.now()) ?? turn.created_at,
+          full: at.toLocaleString(),
+          dateTime: turn.created_at,
+        }}
+        status={unread ? { record: { word: "New" } } : undefined}
+      />
+      <div className={`mb-1 type-meta ${textMutedOnSurfaceMuted}`}>
+        <ThreadOn owner={threadOn} />
+        <EditedMark at={turn.edited} deleted={turn.deleted} />
+      </div>
       <div className={textPrimaryOnSurfaceMuted}>
         <PostBody
           deleted={turn.deleted}
@@ -178,7 +181,7 @@ function ThreadTurnView({
  * to the newest message. `threadLayout` is the only rule here; this draws what it answers.
  */
 function ThreadTurns({
-  composer,
+  children: composer,
   markNewest,
   openAtFirstUnread,
   replies,
@@ -187,7 +190,7 @@ function ThreadTurns({
   threadOn,
   unread,
 }: {
-  composer: ReactNode;
+  children: ReactNode;
   /** The read mark's watch, placed on the thread's newest message: once that message has been
    *  on screen long enough (`useDwell`), the thread is read. */
   markNewest: DwellRef;
@@ -252,12 +255,13 @@ function ThreadTurns({
       count={folded.length}
       onToggle={() => setShowEarlier(!showEarlier)}
       open={showEarlier}
-      replies={(id) => (
+    >
+      {(id) => (
         <div className="space-y-2" id={id}>
           {folded.map(turnView)}
         </div>
       )}
-    />
+    </EarlierReplies>
   );
   return (
     <div className="mt-2 space-y-2" data-inbox-thread={threadId}>
@@ -331,7 +335,7 @@ function useAgentThreadRead(
 /** A reply thread's quote target and read marks are the same for comments and issue messages.
  *  Each caller supplies its own composer because message replies can also target an agent. */
 function QuotableReplyThread({
-  composer,
+  children: composer,
   markNewest,
   openAtFirstUnread,
   replies,
@@ -339,7 +343,7 @@ function QuotableReplyThread({
   sending,
   thread,
 }: {
-  composer: ReactNode;
+  children: ReactNode;
   markNewest: DwellRef;
   openAtFirstUnread: boolean;
   replies: readonly ThreadTurn[];
@@ -356,7 +360,7 @@ function QuotableReplyThread({
       }
     >
       <ThreadTurns
-        composer={composer}
+        children={composer}
         markNewest={markNewest}
         openAtFirstUnread={openAtFirstUnread}
         replies={replies}
@@ -418,7 +422,7 @@ function CommentThreadBody({
   );
   if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (comments.isError) {
-    return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
+    return <p className={`mt-2 type-body ${dangerText}`}>Could not load this thread.</p>;
   }
   const byId = new Map(comments.data.map((comment) => [comment.id, comment]));
   const root = byId.get(thread.thread_id);
@@ -434,7 +438,7 @@ function CommentThreadBody({
   const rootTurn = root === undefined ? undefined : commentTurn(root);
   return (
     <QuotableReplyThread
-      composer={
+      children={
         root === undefined ? null : postDeletion(root) !== null ? (
           // A root its author deleted takes no reply (`409 POST_DELETED`), so the thread draws no
           // box under it, as the margin's card draws no reply composer there: a reply the reader
@@ -536,7 +540,7 @@ function MessageThreadBody({
   );
   if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (messages.isError) {
-    return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
+    return <p className={`mt-2 type-body ${dangerText}`}>Could not load this thread.</p>;
   }
   const root = read?.message;
   const rootTurn = root === undefined ? undefined : messageTurn(root);
@@ -548,7 +552,7 @@ function MessageThreadBody({
   const target = root?.target;
   return (
     <QuotableReplyThread
-      composer={
+      children={
         root === undefined ? null : postDeletion(root) !== null ? (
           // A deleted root takes no reply, as a comment thread's does (`CommentThreadBody`).
           <KeptReplyToDeleted
@@ -624,7 +628,7 @@ function AskThreadBody({
   );
   if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (read.isError) {
-    return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
+    return <p className={`mt-2 type-body ${dangerText}`}>Could not load this thread.</p>;
   }
   return (
     <div className="mt-2" data-inbox-thread={thread.thread_id} ref={markNewest}>
@@ -659,7 +663,7 @@ function LiveTurnNote({
   withdrawn: boolean;
 }): ReactNode {
   return (
-    <p className={`mt-1 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
+    <p className={`mt-1 flex flex-wrap items-center gap-x-1 type-meta ${textMutedOnSurfaceMuted}`}>
       {withdrawn ? (
         <span data-testid="agent-reply-withdrawn">A stop withdrew this message before it ran.</span>
       ) : (
@@ -712,7 +716,7 @@ function AgentThreadBody({
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
   if (messages.isPending) return <LoadingSkeleton label="Opening the conversation" />;
   if (messages.isError) {
-    return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
+    return <p className={`mt-2 type-body ${dangerText}`}>Could not load this conversation.</p>;
   }
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
   const turn = (message: MessageWithTrees): ThreadTurn => {
@@ -746,14 +750,14 @@ function AgentThreadBody({
         }
       >
         <ThreadTurns
-          composer={
+          children={
             agent === undefined || read === undefined || newest === undefined ? null : (
               <div data-inbox-agent-composer="">
                 {noDelivery !== undefined ? (
                   <>
-                    <p className={`mt-2 text-xs ${textMutedOnCanvas}`}>Takes no messages</p>
+                    <p className={`mt-2 type-meta ${textMutedOnCanvas}`}>Takes no messages</p>
                     <p
-                      className={`mt-1 text-sm ${dangerText}`}
+                      className={`mt-1 type-body ${dangerText}`}
                       data-testid="agent-takes-no-messages"
                     >
                       {noDelivery}
@@ -792,7 +796,7 @@ function AgentThreadBody({
           what the live view shows and offers no composer, as the Agents page's "Replied, no
           longer connected" rows do. */}
       {agent === undefined && !live.isPending ? (
-        <p className={`mt-2 text-xs ${textMutedOnCanvas}`} data-testid="agent-session-ended">
+        <p className={`mt-2 type-meta ${textMutedOnCanvas}`} data-testid="agent-session-ended">
           {ENDED_SESSION_LINE}
         </p>
       ) : null}

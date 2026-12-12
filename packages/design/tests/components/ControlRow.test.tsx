@@ -2334,9 +2334,13 @@ test("on a phone the row draws the page's bar in its first line's place, and its
     expect(options).toHaveAttribute("aria-expanded", "true");
     expect(options).toHaveAttribute("aria-controls", panel.id);
     // Over the page, not in it: the row's box still holds one line.
-    expect(panel.parentElement).toBe(document.body);
+    expect(document.body.contains(panel)).toBe(true);
+    expect(view.container.contains(panel)).toBe(false);
     expect(row().contains(panel)).toBe(false);
-    expectSameElements(Array.from(row().children), [bar]);
+    expectSameElements(
+      Array.from(row().children).filter((child) => !child.hasAttribute("data-base-ui-focus-guard")),
+      [bar]
+    );
     // What the page puts first, then the row's own line, which is no second control row: the
     // page holds one element that carries the row's mark, the row itself.
     const line = panel.lastElementChild;

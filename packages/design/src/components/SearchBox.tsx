@@ -1,8 +1,9 @@
 import type { KeyboardEvent, ReactNode, Ref } from "react";
 import { designConfig } from "../config";
-import { bgTransparent, focusWithinBorder, hasFocusVisibleRing } from "../theme/classes";
-import { borderTransparent, focusVisibleRing, inputClasses, kbdHint } from "../theme/shell-classes";
+import { bgTransparent } from "../theme/classes";
+import { borderTransparent } from "../theme/shell-classes";
 import { CONTROL, type ControlSize, controlPadding, controlSidePadding } from "./control-names";
+import { FieldControl } from "./Field";
 import { useSurface } from "./surface";
 
 export interface SearchBoxProps {
@@ -57,11 +58,12 @@ export const SEARCH_HINT_ROOM = "pr-8";
 /**
  * The one search box: every page that narrows a list by typed words draws this, so the field a
  * reader meets on the Inbox is the field they meet on a project (`MultiSelect`'s own option
- * search is the one other `type="search"`, and it belongs to that panel). It carries the focus
- * ring as well as the border, because a page whose shortcut lands the reader here must show
- * them where they are. While `useTooltips()` permits it, the title shows the whole query and
- * the cap, on separate lines when both are present. Under `SurfaceProvider`, the box uses
- * the supplied field colours and sets no title.
+ * search is the one other `type="search"`, and it belongs to that panel). It is the shared field
+ * (`FieldControl`, `recipes.ts`'s field look), which carries the focus ring as well as the
+ * border, because a page whose shortcut lands the reader here must show them where they are.
+ * While `useTooltips()` permits it, the title shows the whole query and the cap, on separate
+ * lines when both are present. Under `SurfaceProvider`, the box adds the supplied field colours
+ * and sets no title.
  */
 export function SearchBox({
   className,
@@ -82,9 +84,8 @@ export function SearchBox({
 }: SearchBoxProps): ReactNode {
   const surface = useSurface();
   const tooltips = surface === null;
-  // Without an explicit ring colour, the ring takes the field's ink from `pageField`.
-  const colours = tooltips ? `${inputClasses(true)} ${focusVisibleRing}` : surface.searchBox.field;
-  const own = `block min-w-0 rounded-lg border text-sm text-ellipsis outline-none focus-visible:ring-2 ${controlPadding[size]} ${colours}`;
+  const colours = tooltips ? "" : surface.searchBox.field;
+  const own = `block min-w-0 text-ellipsis ${controlPadding[size]} ${colours}`;
   // The combobox's own attributes, which only a box driving a list may carry: a plain search
   // box has no rows to claim, and `aria-expanded` on one is an attribute its role refuses.
   const drives =
@@ -100,7 +101,7 @@ export function SearchBox({
   const wrapped = inBar || hint !== undefined;
   const hintRoom = hint === undefined ? "" : ` ${SEARCH_HINT_ROOM}`;
   const boxClass = inBar
-    ? `bar-search-input block border ${borderTransparent} ${bgTransparent} text-sm text-ellipsis outline-none ${controlSidePadding[size]}${hintRoom}`
+    ? `bar-search-input block ${borderTransparent} ${bgTransparent} text-ellipsis ${controlSidePadding[size]}${hintRoom}`
     : wrapped
       ? `${own} w-full${hintRoom}`
       : `${own}${className === undefined ? "" : ` ${className}`}`;
@@ -108,13 +109,16 @@ export function SearchBox({
   const cap = !tooltips || maxLength === null ? undefined : `At most ${maxLength} characters`;
   const title = !tooltips || value === "" ? cap : cap === undefined ? value : `${value}\n${cap}`;
   const box = (
-    <input
+    <FieldControl
       aria-keyshortcuts={hint}
       aria-label={label}
+      as="search"
       className={boxClass}
       data-control={CONTROL.searchBox}
       data-testid={testId}
       hidden={wrapped ? undefined : hidden}
+      // In the bar the frame around it draws the field, so its ring stays inside that frame.
+      insetFocus={inBar}
       maxLength={maxLength === null ? undefined : maxLength}
       onBlur={onBlur}
       onChange={(event) => onChange(event.target.value)}
@@ -122,14 +126,13 @@ export function SearchBox({
       placeholder={placeholder}
       ref={ref}
       title={title}
-      type="search"
       value={value}
       {...drives}
     />
   );
   if (!wrapped) return box;
   const frame = inBar
-    ? `bar-control block self-center rounded-lg border has-focus-visible:ring-2 ${focusWithinBorder} ${inputClasses(true)} ${hasFocusVisibleRing}`
+    ? "bar-control block self-center rounded-control border border-border-strong bg-bg focus-within:border-accent"
     : "relative block min-w-0";
   return (
     <span className={`${frame}${className === undefined ? "" : ` ${className}`}`} hidden={hidden}>
@@ -138,7 +141,7 @@ export function SearchBox({
       {hint === undefined ? null : (
         <span
           aria-hidden="true"
-          className={`pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded px-1.5 text-xs font-medium ${kbdHint}`}
+          className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded-control bg-surface-hover px-1 type-meta font-medium text-text-muted"
         >
           <kbd className="font-sans">{hint}</kbd>
         </span>

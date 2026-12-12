@@ -1,0 +1,218 @@
+/* The card header and the item row (sheet v4, "The card header's named places" and "How the
+   seven issue views use the language"). Each reads the inline size of the frame it is given, its
+   container, never the window. */
+
+/* The card header: seven named places on two lines in a frame of 32 rem or more, and on four
+   lines below it. An empty place keeps its cell, and the status place keeps 40 px by 180 px. */
+.design-card-header-frame {
+  container-type: inline-size;
+  container-name: card-header;
+}
+
+.design-card-header {
+  display: grid;
+  grid-template-columns: auto auto minmax(var(--size-status-place-min-width), 1fr) auto;
+  grid-template-areas:
+    "issue urgency urgency kind"
+    "who time status actions";
+  align-items: start;
+  row-gap: var(--space-2);
+  column-gap: var(--space-2);
+  padding-block: var(--space-3);
+  padding-inline: var(--size-content-edge);
+}
+
+.design-time-compact {
+  display: none;
+}
+
+@container card-header (width < 32rem) {
+  .design-card-header {
+    grid-template-columns: minmax(var(--size-status-place-min-width), 1fr) auto;
+    grid-template-areas:
+      "issue kind"
+      "urgency urgency"
+      "who time"
+      "status actions";
+    padding-inline: var(--size-content-edge-narrow);
+  }
+
+  .design-time-long {
+    display: none;
+  }
+
+  .design-time-compact {
+    display: inline;
+  }
+}
+
+.design-card-header-issue {
+  grid-area: issue;
+  min-width: 0;
+}
+
+/* Flow-capable unlinked item titles preserve lists, quotes and inline marks on sheet tokens. */
+.design-card-header-rich-title > :first-child {
+  margin-top: 0;
+}
+
+.design-card-header-rich-title > :last-child {
+  margin-bottom: 0;
+}
+
+.design-card-header-rich-title :where(p, ul, ol, blockquote) {
+  margin-block: 0 var(--space-1);
+}
+
+.design-card-header-rich-title ul {
+  list-style-type: disc;
+  padding-inline-start: var(--space-6);
+}
+
+.design-card-header-rich-title ol {
+  list-style-type: decimal;
+  padding-inline-start: var(--space-6);
+}
+
+.design-card-header-rich-title li {
+  margin-block: 0;
+}
+
+.design-card-header-rich-title blockquote {
+  border-inline-start: 2px solid var(--color-border-strong);
+  padding-inline-start: var(--space-3);
+  color: var(--color-text-muted);
+}
+
+.design-card-header-rich-title code {
+  font-family: var(--font-mono);
+}
+
+.design-card-header-rich-title a {
+  color: var(--color-accent);
+  text-decoration: underline;
+}
+
+.design-card-header-rich-title strong {
+  font-weight: 600;
+}
+
+.design-card-header-urgency {
+  grid-area: urgency;
+  min-width: 0;
+}
+
+.design-card-header-kind {
+  grid-area: kind;
+  justify-self: end;
+}
+
+.design-card-header-who {
+  grid-area: who;
+  min-width: 0;
+}
+
+.design-card-header-time {
+  grid-area: time;
+}
+
+.design-card-header-status {
+  grid-area: status;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: flex-start;
+  row-gap: var(--space-2);
+  min-height: var(--size-status-place-height);
+  min-width: var(--size-status-place-min-width);
+}
+
+/* Each subplace keeps its slot when empty; only words that stand after other words take a gap. */
+.design-card-header-subplace:not(:empty) ~ .design-card-header-subplace:not(:empty) {
+  margin-inline-start: var(--space-2);
+}
+
+.design-card-header-actions {
+  grid-area: actions;
+  justify-self: end;
+}
+
+/* The item row: the fold, a 16 px mark, 8 px, then the words, with the status place, the
+   attribution and the actions at the first line's right end. Below a 900 px frame (D11) the
+   status and the attribution stand on reserved lines of their own under the words. */
+.design-row-frame {
+  container-type: inline-size;
+  container-name: item-row;
+}
+
+.design-row {
+  display: grid;
+  grid-template-columns:
+    auto var(--size-mark) minmax(0, 1fr) var(--size-status-place-min-width)
+    auto auto;
+  grid-template-areas:
+    "fold mark words status attribution actions"
+    ". . context context context context";
+  align-items: start;
+  column-gap: var(--space-2);
+}
+
+@container item-row (width < 900px) {
+  .design-row {
+    grid-template-columns: auto var(--size-mark) minmax(0, 1fr) auto;
+    grid-template-areas:
+      "fold mark words words"
+      ". . status status"
+      ". . attribution actions"
+      ". . context context";
+  }
+}
+
+.design-row-fold {
+  grid-area: fold;
+}
+
+.design-row-mark {
+  grid-area: mark;
+}
+
+.design-row-words {
+  grid-area: words;
+  min-width: 0;
+}
+
+.design-row-status {
+  grid-area: status;
+  min-width: 0;
+}
+
+.design-row-attribution {
+  grid-area: attribution;
+  min-width: 0;
+}
+
+.design-row-actions {
+  grid-area: actions;
+  justify-self: end;
+}
+
+.design-row-context {
+  grid-area: context;
+  min-width: 0;
+}
+
+/* A constant-dark surface, the navigation rail and its phone sheet: the sheet's roles drawn in the
+   rail's own colours, in both schemes, so a foundation control inside it (a ghost Button, a
+   Dialog's frame) draws light ink on the dark rail with no colour utility of its own. */
+.design-dark-surface {
+  --color-bg: var(--color-rail);
+  --color-surface: var(--color-rail);
+  --color-surface-hover: var(--color-rail-raised);
+  --color-border: var(--color-rail-raised);
+  --color-border-strong: var(--color-rail-ink-muted);
+  --color-text: var(--color-rail-ink);
+  --color-text-muted: var(--color-rail-ink-secondary);
+  --color-accent: var(--color-rail-accent);
+  --color-danger: var(--color-rail-danger);
+  --color-attention: var(--color-rail-needs-you);
+}

@@ -2,20 +2,15 @@ import { describe, expect, test } from "bun:test";
 
 import { CONTRAST_CHECKS } from "@legion/design/theme/classes";
 import { contrastRatio, oklchToSrgb8 } from "@legion/design/theme/contrast";
-import { SLATE_50, SLATE_900, SLATE_950 } from "@legion/design/theme/palette";
+import { SHEET_BG_DARK, SHEET_SURFACE_LIGHT, SHEET_TEXT_LIGHT } from "@legion/design/theme/palette";
 
 describe("oklchToSrgb8", () => {
-  // Cross-checks against Tailwind's well-known v3 hex constants for the (mostly unchanged)
-  // slate scale, to catch a transposed OKLCH triple or a broken conversion formula.
   test.each([
-    ["slate-50", SLATE_50, [248, 250, 252]],
-    ["slate-900", SLATE_900, [15, 23, 43]],
-    ["slate-950", SLATE_950, [2, 6, 24]],
-  ] as const)("converts %s close to its known sRGB value", (_name, swatch, expected) => {
-    const [r, g, b] = oklchToSrgb8(swatch.oklch);
-    expect(Math.abs(r - expected[0])).toBeLessThanOrEqual(2);
-    expect(Math.abs(g - expected[1])).toBeLessThanOrEqual(2);
-    expect(Math.abs(b - expected[2])).toBeLessThanOrEqual(2);
+    ["sheet-bg-dark", SHEET_BG_DARK, [2, 6, 24]],
+    ["sheet-surface-light", SHEET_SURFACE_LIGHT, [250, 250, 249]],
+    ["sheet-text-light", SHEET_TEXT_LIGHT, [28, 25, 23]],
+  ] as const)("converts %s to its exact sRGB value", (_name, swatch, expected) => {
+    expect(oklchToSrgb8(swatch.oklch)).toEqual(expected);
   });
 });
 

@@ -216,7 +216,7 @@ function HandOnControl({
   // (`badgeSelectPageTrigger`).
   return (
     <div
-      className={`mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs ${page === null ? textMutedOnSurface : pageQuietText}`}
+      className={`mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 type-meta ${page === null ? textMutedOnSurface : pageQuietText}`}
     >
       {/* The wrapper is the tap target with the focus ring, and the badge inside it is the
           list's trigger. */}

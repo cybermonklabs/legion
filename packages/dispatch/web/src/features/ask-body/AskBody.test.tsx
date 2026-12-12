@@ -1,24 +1,24 @@
 import { beforeAll, expect, mock, spyOn, test } from "bun:test";
-import { SurfaceProvider } from "@legion/design/components/surface";
+import { type SurfaceLooks, SurfaceProvider } from "@legion/design/components/surface";
 import { precedes } from "@legion/design/testing/document-order";
 import { pickNamed } from "@legion/design/testing/list-picks";
 import { QueryClient } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { Profiler, type ReactNode, useState } from "react";
+import { displayTree } from "../../__tests__/display-trees";
 import { answerAskHandOns, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask, AskWithTrees } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
+import { loadDashboardEntry } from "../../lib/dashboard-entry";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
-import { PAGE_SURFACE_LOOKS } from "../issue-page/page-looks";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskHandOn } from "./AskHandOn";
 import { ASKER, Body, bodyOf, openAsk, refuse } from "./ask-body-fixture";
-import type { AskTextRenderer } from "./ask-text";
 
 // The ask body drawn on its own, as a caller with no card around it draws it: with the form
 // `useAskAnswerForm` answers, which reads no thread here (`readThread: false`). A write of the form
@@ -30,7 +30,10 @@ import type { AskTextRenderer } from "./ask-text";
 // run in random order. A row that mounts before the engine has loaded gets the label when the load
 // ends. An update between two of the row's waits is outside `act`. The engine loads before the
 // rows begin, so each row draws the label in the commit that mounts it.
-beforeAll(warmMarkdownRenderer);
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+  await loadDashboardEntry();
+});
 
 /** An open approval request for version 12 of `spec.md`, after an approval of version 11. */
 function approvalAsk(): Ask {
@@ -50,8 +53,103 @@ function approvalAsk(): Ask {
   });
 }
 
-/** A renderer that draws each text as it is, as a caller that hands its own renderer does. */
-const plainText: AskTextRenderer = (text) => <p>{text.markdown}</p>;
+// The observation starts with no ask mounted, after the tab's real entry load has answered.
+// Every Profiler commit is read, not only the eventual text after a possible fallback.
+test("a ready Dashboard draws ask text and controls in every reveal and update commit", async () => {
+  await loadDashboardEntry();
+  const first: AskWithTrees = {
+    ...openAsk({ question: "Unstored question" }),
+    question_tree: displayTree("First **stored question**"),
+    options: [
+      {
+        label: "Unstored label",
+        label_tree: displayTree("[Stored label](https://example.com/batch)"),
+        description: "Unstored description",
+        description_tree: displayTree("Stored **description**"),
+      },
+    ],
+  };
+  const updated: AskWithTrees = {
+    ...first,
+    question_tree: displayTree("Updated **stored question**"),
+  };
+  type Phase = "hidden" | "first" | "updated";
+  let phase: Phase = "hidden";
+  const commits: {
+    phase: Phase;
+    fallback: boolean;
+    question: string | null;
+    options: number;
+    label: string | null;
+    description: boolean;
+    tabStop: number | undefined;
+    answer: boolean;
+    actions: boolean;
+  }[] = [];
+  function observe(): void {
+    const root = document.querySelector("[data-dashboard-ready-proof]");
+    if (root === null) throw new Error("the Dashboard proof draws no root");
+    const body = root.querySelector<HTMLElement>("[data-ask-body]");
+    const label = body?.querySelector<HTMLAnchorElement>('a[href="https://example.com/batch"]');
+    commits.push({
+      phase,
+      fallback: root.querySelector("[data-ask-text-fallback]") !== null,
+      question: body?.querySelector("[data-ask-question]")?.textContent ?? null,
+      options: body?.querySelectorAll("[data-ask-option]").length ?? 0,
+      label: label?.textContent ?? null,
+      description: body?.textContent?.includes("Stored description") ?? false,
+      tabStop: label?.tabIndex,
+      answer: body !== null && body.querySelector("[data-ask-answer]") !== null,
+      actions:
+        body !== null && within(body).queryByRole("button", { name: "More actions" }) !== null,
+    });
+  }
+  function DashboardReveal(): ReactNode {
+    const [version, setVersion] = useState(0);
+    return (
+      <Profiler id="dashboard-ready-ask" onRender={observe}>
+        <div data-dashboard-ready-proof="">
+          <button onClick={() => setVersion((value) => value + 1)} type="button">
+            Reveal or update ask
+          </button>
+          {version === 0 ? null : <DashboardAskBody ask={version === 1 ? first : updated} />}
+        </div>
+      </Profiler>
+    );
+  }
+  const view = draw(<DashboardReveal />);
+  try {
+    expect(commits.map((commit) => commit.phase)).toEqual(["hidden"]);
+    const reveal = view.getByRole("button", { name: "Reveal or update ask" });
+    phase = "first";
+    act(() => reveal.click());
+    const field = view.container.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+    if (field === null) throw new Error("the Dashboard ask draws no answer field");
+    phase = "updated";
+    act(() => reveal.click());
+    expect(view.container.querySelector("[data-ask-answer]")).toBe(field);
+    for (const expected of ["first", "updated"] as const) {
+      const observed = commits.filter((commit) => commit.phase === expected);
+      expect(observed.length).toBeGreaterThan(0);
+      for (const commit of observed) {
+        expect(commit).toEqual({
+          phase: expected,
+          fallback: false,
+          question: expected === "first" ? "First stored question" : "Updated stored question",
+          options: 1,
+          label: "Stored label",
+          description: true,
+          tabStop: 0,
+          answer: true,
+          actions: true,
+        });
+      }
+    }
+    expect(commits.some((commit) => commit.fallback)).toBe(false);
+  } finally {
+    view.unmount();
+  }
+});
 
 /** Draws `node` with the reader signed in as `alice`, a fact the shell's cache already holds, so
  *  nothing is read for it. */
@@ -85,6 +183,45 @@ const NO_TOOLTIPS: PageWords = {
   STATE_LINES: wordsByKey(),
   authorText: { "data-author-text": "" },
   pageChrome: { "data-page-chrome": "" },
+};
+
+const NEUTRAL_SURFACE_LOOKS: SurfaceLooks = {
+  chip: {
+    colours: { resting: "", warning: "", neutral: "", blocking: "", high: "", low: "", med: "" },
+    pillShape: "",
+    composer: { shape: "", control: "" },
+  },
+  copyButton: { look: "", copied: "", failed: "" },
+  multiSelect: {
+    checkbox: "",
+    clear: "",
+    detail: "",
+    empty: "",
+    failure: "",
+    panel: "",
+    search: "",
+    trigger: "",
+    rowBorder: "",
+    rowText: "",
+    rowHover: "",
+    rowActive: "",
+  },
+  pill: { tones: { label: "", "selected-label": "", status: "" }, statusDot: "" },
+  refusableButton: { primary: "", secondary: "", "secondary-compact": "" },
+  searchBox: { field: "" },
+  splitButton: {
+    frame: "",
+    item: "",
+    key: "",
+    live: "",
+    liveFrame: "",
+    menu: "",
+    menuRule: "",
+    refusedAction: "",
+    refusedLive: "",
+    rule: "",
+    ruleRefused: "",
+  },
 };
 
 test("the question is drawn whole, with its picture", async () => {
@@ -617,13 +754,12 @@ test("the first line draws the kind, the author and the time on a line of its ow
     const body = bodyOf(card.container);
     const words = await within(body).findByText("Approve spec.md (version 12)?");
     const kind = within(body).getByText("question", { exact: true });
-    // The line's end holds what leads it and who asked in a part of their own, beside the label
-    // and the copy control (`CardAskHeader`), so it is found by its own mark.
-    const end = kind.closest<HTMLElement>("[data-ask-card-end]");
-    if (end === null) throw new Error("the kind stands in no line");
+    // The shared foundation keeps its metadata separate from the question.
+    const end = kind.closest<HTMLElement>(".design-card-header-frame");
+    if (end === null) throw new Error("the kind stands in no foundation header");
     // The line's end and the words share one row, the end first, and the end holds none of the
     // words: they have a line of their own under it.
-    expect(end.parentElement?.contains(words)).toBe(true);
+    expect(end.closest("[data-ask-header]")?.contains(words)).toBe(true);
     expect(end.contains(words)).toBe(false);
     expect(precedes(end, words)).toBe(true);
     // On the line: the approval's mark beside the kind, then who asked, then when.
@@ -657,7 +793,7 @@ test("the first line draws the kind, the author and the time on a line of its ow
   }
 });
 
-test("a rewrite's badge stands in the first line's end, in who asked and when, after the time", async () => {
+test("a rewrite's badge stands in the header's wording subplace after the time", async () => {
   const rewritten = openAsk({
     rewrite: {
       at: "2026-10-08T00:05:00Z",
@@ -672,23 +808,21 @@ test("a rewrite's badge stands in the first line's end, in who asked and when, a
     const badge = await within(body).findByRole("button", { name: "Rewritten" });
     const end = within(body)
       .getByText("question", { exact: true })
-      .closest<HTMLElement>("[data-ask-card-end]");
-    if (end === null) throw new Error("the kind stands in no line");
-    const asked = end.querySelector("[data-ask-card-asked]");
-    if (asked === null) throw new Error("the line draws no who asked and when");
-    const time = asked.querySelector("time");
-    if (time === null) throw new Error("who asked and when draw no time");
-    // On the line itself, in the part that holds who asked and when, after the time: not on a
-    // row of its own under the line, which would move the question's words down.
+      .closest<HTMLElement>(".design-card-header-frame");
+    if (end === null) throw new Error("the kind stands in no foundation header");
+    const wording = end.querySelector('[data-status-subplace="wording"]');
+    if (wording === null) throw new Error("the header draws no wording subplace");
+    const time = end.querySelector("time");
+    if (time === null) throw new Error("the header draws no time");
     expect(end.contains(badge)).toBe(true);
-    expect(asked.contains(badge)).toBe(true);
+    expect(wording.contains(badge)).toBe(true);
     expect(precedes(time, badge)).toBe(true);
   } finally {
     card.unmount();
   }
 });
 
-test("inside NoTooltips no time carries a title", async () => {
+test("foundation times carry no native titles, including inside NoTooltips", async () => {
   const outside = draw(<Body ask={approvalAsk()} />);
   try {
     const body = bodyOf(outside.container);
@@ -696,12 +830,12 @@ test("inside NoTooltips no time carries a title", async () => {
     const times = [...body.querySelectorAll("time")];
     // The first line's time, and the earlier approval's.
     expect(times).toHaveLength(2);
-    for (const time of times) expect(time.hasAttribute("title")).toBe(true);
+    for (const time of times) expect(time.hasAttribute("title")).toBe(false);
   } finally {
     outside.unmount();
   }
   const inside = draw(
-    <SurfaceProvider looks={PAGE_SURFACE_LOOKS}>
+    <SurfaceProvider looks={NEUTRAL_SURFACE_LOOKS}>
       <PageWordsProvider words={NO_TOOLTIPS}>
         <Body ask={approvalAsk()} />
       </PageWordsProvider>
@@ -723,9 +857,16 @@ test("the ask body sends no request", async () => {
   const request = spyOn(globalThis, "fetch").mockRejectedValue(
     new Error("the ask body sent a request")
   );
-  const view = draw(
-    <Body agentNames="cache" ask={approvalAsk()} kindWords renderText={plainText} />
-  );
+  const ask: AskWithTrees = {
+    ...approvalAsk(),
+    question: "Approve this version?",
+    question_tree: displayTree("Approve this version?"),
+    options: [
+      { label: "Approve", label_tree: displayTree("Approve") },
+      { label: "Request changes", label_tree: displayTree("Request changes") },
+    ],
+  };
+  const view = draw(<Body agentNames="cache" ask={ask} kindWords textReading="markdown" />);
   try {
     const body = within(bodyOf(view.container));
     expect(await body.findByRole("radio", { name: "Approve" })).toBeTruthy();
@@ -749,9 +890,10 @@ test("the urgency word stands beside the kind where the caller sets it, and nowh
     const body = bodyOf(set.container);
     const kind = await within(body).findByText("question", { exact: true });
     const high = within(body).getByText("High", { exact: true });
-    // The urgency word, then the mark between them, then the kind: side by side on one line.
-    expect(high.parentElement).toBe(kind.parentElement);
-    expect(high.nextElementSibling?.nextElementSibling).toBe(kind);
+    // Urgency and kind share the foundation composition, each in its named place.
+    expect(high.closest(".design-card-header")).toBe(kind.closest(".design-card-header"));
+    expect(high.closest("[data-place]")?.getAttribute("data-place")).toBe("urgency");
+    expect(kind.closest("[data-place]")?.getAttribute("data-place")).toBe("kind");
   } finally {
     set.unmount();
   }
@@ -835,7 +977,7 @@ const HOSTS: readonly { readonly name: string; readonly draw: (ask: Ask) => Reac
   },
   {
     draw: (ask) => (
-      <SurfaceProvider looks={PAGE_SURFACE_LOOKS}>
+      <SurfaceProvider looks={NEUTRAL_SURFACE_LOOKS}>
         <PageWordsProvider words={NO_TOOLTIPS}>
           <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
         </PageWordsProvider>
@@ -845,7 +987,7 @@ const HOSTS: readonly { readonly name: string; readonly draw: (ask: Ask) => Reac
   },
   {
     draw: (ask) => (
-      <SurfaceProvider looks={PAGE_SURFACE_LOOKS}>
+      <SurfaceProvider looks={NEUTRAL_SURFACE_LOOKS}>
         <PageWordsProvider words={NO_TOOLTIPS}>
           <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
         </PageWordsProvider>
@@ -942,8 +1084,10 @@ test("a Rewrite failed badge on an answered ask offers no retry and no Try again
   const view = draw(<AskCard ask={answered} initialThread={thread(answered)} mode="change" />);
   try {
     const badge = await within(view.container).findByRole("button", { name: "Rewrite failed" });
-    expect(badge).toHaveAttribute("title", "Model timed out.");
-    expect(badge.getAttribute("title")).not.toContain("Try again (r)");
+    await user.hover(badge);
+    const tooltip = await within(document.body).findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("Model timed out.");
+    expect(tooltip).not.toHaveTextContent("Try again (r)");
     await user.click(badge);
     expect(rewriteAsk).not.toHaveBeenCalled();
   } finally {
@@ -974,7 +1118,8 @@ test("after a failed rewrite press, an ask read with a later rewrite shows that 
     await user.click(within(document.body).getByRole("menuitem", { name: "Rewrite" }));
 
     const failed = await within(body).findByRole("button", { name: "Rewrite failed" });
-    expect(failed.getAttribute("title")).toContain("Quota exceeded");
+    await user.hover(failed);
+    expect(await within(document.body).findByRole("tooltip")).toHaveTextContent("Quota exceeded");
     expect(rewrite).toHaveBeenCalledTimes(1);
 
     const updated = openAsk({

@@ -6,6 +6,7 @@ import { http } from "msw";
 
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
+import { loadRowTextEntry } from "../../../lib/row-text-entry";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, DASHBOARD_WORDS, THREADS_WORDS } from "../page-words";
 import ask404Body from "./fixtures/ask-404.json";
@@ -112,6 +113,7 @@ async function pressRow(user: UserEvent, id: string): Promise<void> {
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadRowTextEntry();
 });
 
 describe("open, Back and Escape (R12)", () => {

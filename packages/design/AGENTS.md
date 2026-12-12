@@ -21,13 +21,9 @@ An app's own guide holds its product rules: Dispatch's are `packages/dispatch/AG
 - Truncate inside a flex control with `components/TruncatedText.tsx`.
 
 - A page draws its search, sort and filter controls with the shared components of `components/`.
-  `checks/one-definition.ts` refuses a page's own search box, `<table>`, panel, hand-written control mark and value import of the table library, but not a `<select>`.
-  It also refuses a page's own list filter: an `<input>` with `role="combobox"` or `aria-autocomplete`, or a text-taking `<input>` with `aria-controls`.
-  It also refuses a page's own chip, a `<button>` whose opening tag holds `rounded-full` and `aria-pressed`: a page draws `components/Chip.tsx`.
-  The chip mark leaves alone only an element that the app names in its `DesignApp` (`exemptions.chip`), with its file, the exact text that singles it out, and the reason.
-  It also refuses, with no exception, a page's own menu of radio or check items and its own radio group, the role `menuitemradio`, `menuitemcheckbox` or `radiogroup` wherever the page names it: a page draws `components/DisplayMenu.tsx` or `components/MultiSelect.tsx`.
-  It reads an `<input>`'s or a `<button>`'s opening tag as text up to its first `<` or `>` outside a quoted string or a template literal, other than the `>` of an arrow (`=>`), so an attribute written after such a `<` or `>` inside a JSX expression is not seen.
-  Each app runs the check over its own pages.
+  `checks/one-definition.ts` refuses a page's own `<table>` and value import of the table library, and holds each app's page-address and query rules and shared `CONTROL` ownership.
+  `checks/ui-rules.ts` and `checks/ui-census.ts` hold the single list of rules for controls, covered layout and style values, free-element props and card headers, with no file allowlist and no count baseline.
+  Each app runs both checks over its own pages.
 
 - `components/focus-place.ts`: a component's own hand-off of a control a press takes out of it (`useFocusPlace`), armed by the reader's press at the component's root (`armOnPress`).
   `components/row-marker.ts` says what it treats as a row.

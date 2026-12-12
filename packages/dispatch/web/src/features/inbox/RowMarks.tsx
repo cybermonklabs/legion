@@ -3,6 +3,7 @@
  * row titles are cut and their owner groups wrap when they no longer fit.
  */
 
+import { Tooltip } from "@legion/design";
 import { badgeHigh, badgeLow, badgeMed } from "@legion/design/theme/classes";
 import { badgeBlocking } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
@@ -32,8 +33,7 @@ const TYPE_GLYPHS: Record<InboxThreadType, string> = {
   question: "?",
 };
 
-/** The badge tone of each urgency, on the canvas rather than on a decision block's tint, where
- *  `chipTone` lifts the same hues one step. */
+/** The badge tone of each urgency, drawn on the canvas. */
 const URGENCY_BADGES: Record<AskUrgency, { bg: string; text: string }> = {
   blocking: badgeBlocking,
   high: badgeHigh,
@@ -47,7 +47,7 @@ export function RowKindIcon({ type }: { type: InboxThreadType }): ReactNode {
   return (
     <span
       aria-label={TYPE_LABELS[type]}
-      className={`grid size-5 shrink-0 place-items-center rounded text-xs leading-none ${badgeMed.bg} ${badgeMed.text}`}
+      className={`grid size-5 shrink-0 place-items-center rounded-control type-meta ${badgeMed.bg} ${badgeMed.text}`}
       data-inbox-kind={type}
       role="img"
     >
@@ -67,13 +67,15 @@ export function RowPriorityTag({ priority }: { priority: PriorityView }): ReactN
   const tone = priorityBadge[level];
   const words = from === null ? undefined : inheritedPriorityWords(level, from);
   return (
-    <span
-      className={`inline-flex shrink-0 items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap ${tone.bg} ${tone.text}`}
-      data-inbox-priority={`P${level}`}
-      {...(words === undefined ? {} : { "aria-label": words, role: "img", title: words })}
-    >
-      P{level}
-    </span>
+    <Tooltip content={words}>
+      <span
+        className={`inline-flex shrink-0 items-center rounded-control px-2 py-1 type-meta font-semibold whitespace-nowrap ${tone.bg} ${tone.text}`}
+        data-inbox-priority={`P${level}`}
+        {...(words === undefined ? {} : { "aria-label": words, role: "img" })}
+      >
+        P{level}
+      </span>
+    </Tooltip>
   );
 }
 
@@ -84,7 +86,7 @@ export function RowUrgencyMark({ urgency }: { urgency: AskUrgency | null }): Rea
   const tone = URGENCY_BADGES[urgency];
   return (
     <span
-      className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap ${tone.bg} ${tone.text}`}
+      className={`inline-flex shrink-0 items-center rounded-full px-2 py-1 type-meta font-medium whitespace-nowrap ${tone.bg} ${tone.text}`}
       data-inbox-urgency={urgency}
     >
       {URGENCY_LABELS[urgency]}

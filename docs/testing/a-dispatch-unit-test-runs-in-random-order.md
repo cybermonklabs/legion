@@ -89,6 +89,14 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
   A test file whose rows mount a lazily loaded part that no row reads, such as the shell's margin, imports that module at its top:
   a load that a row starts can arrive between two of that row's `act` scopes or in a later row, where React reports a suspended resource outside `act` (`web/src/app-sign-out.test.tsx`, `web/src/app.test.tsx`, `web/src/__tests__/responsive-shell.test.tsx` and `web/src/features/agents/AgentsPage.test.tsx` do).
 
+- A test that mounts Dashboard's ask body or an opened Threads ask without its host entry awaits `loadRowTextEntry()` in its own `beforeAll`.
+  Production primes that reading in Dashboard's entry and the existing new-page lazy initializer before either host resolves.
+  The ready-Dashboard Profiler case in `web/src/features/ask-body/AskBody.test.tsx` keeps the expected text and controls in every reveal and update commit.
+  `bun run test:harness e2e/__tests__/cold-thread-entry.test.ts` starts a new web-test process for each cold ThreadRecord proof, including reruns.
+  Its first preload observes real entry loads with unmodified source, and a real Dashboard load after unmount calibrates that observer.
+  The proof opens the actual new-page entry at Threads, requires text and controls in its first revealed commit and later updates, and permits no ask-text fallback.
+  `e2e/ask-body-today.e2e.ts` separately observes actual Dashboard and row-leaf script requests for every Markdown host in a fresh browser context.
+
 - A harness test drops a database it made with `dropDatabase` from `e2e/psql.ts`, never with
   `drop database … with (force)`, which refuses a login that is not a superuser, as CI's is not,
   while an autovacuum worker is attached (the doc of `dropDatabase` says why).
