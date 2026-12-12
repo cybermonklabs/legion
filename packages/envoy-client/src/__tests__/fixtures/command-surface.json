@@ -1,5 +1,5 @@
 {
-  "commands": 178,
+  "commands": 180,
   "refusals": 41,
   "runs": [
     {
@@ -2520,6 +2520,29 @@
       ]
     },
     {
+      "tool": "dispatch_list_comment_followers",
+      "call": "valid",
+      "args": {
+        "comment": "<id>"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/comments/0190c7d2-1111-7222-8333-444444444444/followers",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"followers\":[{\"session_id\":\"session-1\",\"title\":\"Record the command surface\",\"how\":\"writer\"},{\"session_id\":\"session-2\",\"title\":\"\",\"how\":\"explicit\"}]}"
+      ]
+    },
+    {
       "tool": "dispatch_list_decisions",
       "call": "valid",
       "args": {
@@ -4484,6 +4507,31 @@
       "outcome": "result",
       "text": [
         "{\"route\":\"GET /api/v1/projects/{key}/legion/daemon\"}"
+      ]
+    },
+    {
+      "tool": "dispatch_read_legion_observations",
+      "call": "valid",
+      "args": {
+        "from": "<time>",
+        "project": "DSP",
+        "to": "<time>"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/projects/DSP/legion/observations?from=2026-12-01T00:00:00Z&to=2026-12-02T00:00:00Z",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v1/projects/{key}/legion/observations\"}"
       ]
     },
     {
