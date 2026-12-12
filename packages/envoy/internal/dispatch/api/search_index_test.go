@@ -320,7 +320,8 @@ func meaningQueryPlan(t *testing.T, database *store.Store, embedder embed.Embedd
 // answer among them (presentMeaningArguments), and returns the plan's root and the EXPLAIN output
 // itself, which a failing test prints. Every plan it reads is held to the reads of search_items a
 // search of the present makes (requirePresentSearchReads): the bm25 read, explained under the same
-// settings, through its ordered bm25 scans, and the statement through the count's index alone.
+// settings, through its ordered bm25 scans, its owner count body through the count's index, and
+// the request statement through owner functions with no direct table read.
 func meaningPlanOf(
 	t *testing.T, database *store.Store, embedder embed.Embedder, statement, project string, settings ...string,
 ) (planNode, []byte) {
@@ -983,7 +984,7 @@ func planCallsFunction(t testing.TB, plan json.RawMessage, function string) bool
 // its match is the arm's candidate function's (dispatch_issue_matches, form F3), since `@@` is
 // not leakproof. The request-role plan must call that function, whose body reads issues_search
 // under a condition naming nothing but the match. The search of the present reads search_items
-// through its bm25 read's ordered scans and its statement's count alone (requirePresentSearchReads).
+// through its bm25 read's ordered scans and owner count/keyed functions (requirePresentSearchReads).
 // No condition of the request or candidate plans may test the vector and the key together.
 //
 // Sequential scans are off for the plans, as every plan test in this package runs: a fixture of a
@@ -1076,11 +1077,10 @@ type searchStatementPlan struct {
 	plan json.RawMessage
 }
 
-// searchStatementPlans is both plans of statement bound to arguments, each read under
-// searchPlanSettings on connection: the generic plan a prepared statement settles on
-// (explaintest.GenericPlan, prepared under name with the parameter types Postgres gives the
-// statement and executed with arguments as literals of those types, statementLiterals), and the
-// plan Postgres builds knowing the values bound, under force_custom_plan.
+// searchStatementPlans reads both plans of statement under searchPlanSettings on connection:
+// prepared under name with the parameter types and literal arguments from statementLiterals,
+// then explained with verbose output under force_generic_plan and force_custom_plan.
+// The latter plan uses the bound values; the former does not.
 func searchStatementPlans(t *testing.T, connection *pgxpool.Conn, name, statement string, arguments []any) []searchStatementPlan {
 	t.Helper()
 	ctx := context.Background()
@@ -1117,10 +1117,9 @@ func searchStatementPlans(t *testing.T, connection *pgxpool.Conn, name, statemen
 	return plans
 }
 
-// statementLiterals is what explaintest.GenericPlan prepares statement under and executes it
-// with: the type Postgres gives each of its parameters (statementTypes), and each of arguments
-// written as a literal of that type, which Postgres writes itself (quote_nullable over the value
-// cast to text), so no value is spelled by hand.
+// statementLiterals supplies searchStatementPlans with the type Postgres gives each parameter
+// (statementTypes) and each argument as a literal of that type. Postgres writes the literals
+// itself (quote_nullable over the value cast to text), so no value is spelled by hand.
 func statementLiterals(t *testing.T, connection *pgxpool.Conn, statement string, arguments []any) (types, literals []string) {
 	t.Helper()
 	ctx := context.Background()

@@ -4001,7 +4001,7 @@ func ownerReadAt(at string) bool {
 // them. It is store.AsOwner's switch, which these tests make themselves because AsOwner switches
 // nothing for a viewer that reads every row (model.Viewer.ReadsEveryRow), and their owner's work
 // must run as the owner under any viewer.
-func setLocalRole(t *testing.T, tx pgx.Tx, role string) {
+func setLocalRole(t testing.TB, tx pgx.Tx, role string) {
 	t.Helper()
 	if _, err := tx.Exec(context.Background(), `select set_config('role', $1, true)`, role); err != nil {
 		t.Fatalf("set the transaction's role to %s: %v", role, err)

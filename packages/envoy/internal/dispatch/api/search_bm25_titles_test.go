@@ -97,8 +97,8 @@ func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 }
 
 // The title list reads the names that hold every word of the query and no others
-// in the ranked and few-name branches of dispatch_bm25_sql. Of three hundred issues whose titles hold
-// orrery, two hold gears too: a search for `orrery gears` answers those two as its title list, and
+// (the ranked and few-name branches of dispatch_bm25_sql). Of three hundred issues whose titles
+// hold orrery, two hold gears too: a search for `orrery gears` answers those two as its title list, and
 // its title scans read those two names and hold back none, through the few names' Boolean scan. The
 // control is the read with its ordered title scans alone: each reads
 // the names that hold any of the words in score order and holds back each that lacks one, so it
@@ -144,9 +144,9 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 			t.Errorf("q=%q answered %v %v; want the ordered title scans' answer %v %v", c.q, read.lists, read.ids, old.lists, old.ids)
 		}
 		name := fmt.Sprintf("q=%q", c.q)
-		requireTitleScansHoldNoNameBack(t, name, explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", bm25ReadOf(parameters), parameters), titled)
+		requireTitleScansHoldNoNameBack(t, name, explainBM25Read(t, ctx, database, true, bm25ReadOf(parameters), parameters), titled)
 		if c.titled < contracts.SearchKindDepth {
-			control := explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", ranked, parameters)
+			control := explainBM25Read(t, ctx, database, true, ranked, parameters)
 			explaintest.RequireControlFails(t, name+" through the ordered title scans alone", "the control",
 				"a title list that reads only the names holding every word from one that reads every name holding any", control,
 				func(tb testing.TB) {
@@ -206,6 +206,22 @@ func bm25MarkedPart(t testing.TB, statement, label string) string {
 	return statement[at : at+length+len(end)]
 }
 
+// bm25MarkedParts collects distinct marked fragments, failing if there is none.
+func bm25MarkedParts(t testing.TB, statement, label string) []string {
+	t.Helper()
+	var parts []string
+	for remaining := statement; ; {
+		part := bm25MarkedPart(t, remaining, label)
+		if !slices.Contains(parts, part) {
+			parts = append(parts, part)
+		}
+		_, remaining, _ = strings.Cut(remaining, part)
+		if !strings.Contains(remaining, "/* bm25 "+label+" */") {
+			return parts
+		}
+	}
+}
+
 // bm25ReadAnswerOf is the answer of read, the text of a bm25 read for parameters, each row's list,
 // kind, id and written time in its order, run as readBM25 runs its read (explainBM25Read), once
 // search_items_queue is drained.
@@ -228,8 +244,8 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 	var arguments []any
 	if read == bm25ReadOf(parameters) {
 		arguments = searchBM25ReadArguments(parameters, engine)
-	} else if _, err := tx.Exec(ctx, "set local role none"); err != nil {
-		t.Fatal(err)
+	} else {
+		setLocalRole(t, tx, "none")
 	}
 	rows, err := tx.Query(ctx, read, arguments...)
 	if err != nil {

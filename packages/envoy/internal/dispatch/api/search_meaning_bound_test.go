@@ -144,11 +144,11 @@ func holdMeaningStatements(t *testing.T, database *store.Store) (release func())
 // on messages, which the keyword statement names as well, since the bm25 read, which a search of
 // the present runs before its keyword statement and before its meaning statement alike
 // (readBM25), names messages too, to leave out the posts a delete has marked
-// (dispatch_bm25_sql's standing-post probes): a hold on messages holds that read, and a hedged search would wait on
-// its read, not on its keyword statement. The meaning statement's page read names message_blocks
-// too, so the hold holds that statement as well, which no test that takes it depends on being
-// otherwise: each lets the meaning statement end first, holds it on embeddings as well, or ends
-// the search before either statement answers.
+// (dispatch_bm25_sql's standing-post probes): a hold on messages holds that read, and a hedged
+// search would wait on its read, not on its keyword statement. The meaning statement's page read
+// names message_blocks too, so the hold holds that statement as well, which no test that takes it
+// depends on being otherwise: each lets the meaning statement end first, holds it on embeddings as
+// well, or ends the search before either statement answers.
 func holdKeywordStatements(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
 	return holdLock(t, database, "lock table message_blocks in access exclusive mode")

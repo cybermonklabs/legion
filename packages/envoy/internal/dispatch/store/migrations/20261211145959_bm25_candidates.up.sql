@@ -52,13 +52,13 @@ begin
         artifact_project_filter := format('%s = any(%L::text[])', 'a.project_key', p_projects);
         owned_project_filter := format('%s = any(%L::text[])', 'coalesce(i.project_key, a.project_key)', p_projects);
     end if;
-    visibility_sql := $sql$/* bm25 viewer */ ((select public.dispatch_caller_reads_every_row()) or case %1$s.kind
+    visibility_sql := $sql$ ((select public.dispatch_caller_reads_every_row()) or case %1$s.kind
         when 'issue' then public.dispatch_issue_visible(%1$s.id)
         when 'document' then public.dispatch_artifact_visible(public.dispatch_uuid_of(%1$s.id))
         when 'comment' then public.dispatch_comment_visible(public.dispatch_uuid_of(%1$s.id))
         when 'ask' then public.dispatch_ask_visible(public.dispatch_uuid_of(%1$s.id))
         when 'message' then public.dispatch_message_id_visible(public.dispatch_uuid_of(%1$s.id))
-        else false end) /* bm25 viewer end */$sql$;
+        else false end) $sql$;
     visibility := format(visibility_sql, 's');
     name_visibility := format(visibility_sql, 'n');
     -- refs.VisibleEnd(searchRowKinds, s.node_kind, s.node_id, true, seen): each of these
@@ -73,6 +73,7 @@ begin
         where visible_node.kind = %1$s.node_kind and visible_node.id = %1$s.node_id), true) /* bm25 author end */$sql$;
     author_visibility := format(author_visibility_sql, 's', seen);
     name_author_visibility := format(author_visibility_sql, 'n', seen);
+    -- OFFSET 0 keeps each owner probe on its item-key lookup, not a whole-table hashed scan.
     owner_filter := format($sql$(case s.kind
         when 'issue' then exists (select from public.issues i
             where i.key = s.id and %1$s offset 0)
@@ -109,6 +110,8 @@ begin
         and s.kind = any(%3$L::text[])%4$s$sql$, visibility, owner_filter, p_kinds, filter_tail);
     few_filters := format($sql$
         and %1$s and %2$s%3$s$sql$, visibility, owner_filter, filter_tail);
+    -- IS NOT NULL leaves the count's row estimate intact. IS NULL estimates few surviving rows,
+    -- which can push the custom plan past the generic plan that reads a negation's GIN index whole.
     stands := $sql$/* bm25 stands */
         and (s.kind <> 'comment' or (select post.id from public.comments post
             where post.id = public.dispatch_uuid_of(s.id) and post.deleted_at is null) is not null)
@@ -128,6 +131,7 @@ begin
         where n.name <> '' and (n.name || '') operator(pg_catalog.@@) plainto_tsquery('english', %1$s)
           and %2$s and %3$s
         limit %4$s$sql$, name_query, name_visibility, name_author_visibility, p_depth + 1);
+    -- pg_textsearch's Boolean scan accepts at most 64 operands: an AND has 2*64-1 = 127 nodes.
     few := format($sql$/* bm25 few */ case when numnode(plainto_tsquery('english', %1$s)) between 1 and 127
         then (select count(*) from (%2$s) named) <= %3$s else false end /* bm25 few end */$sql$, name_query, names, p_depth);
     ranked := format($sql$/* bm25 ranked */ case when numnode(plainto_tsquery('english', %1$s)) = 0 then false
@@ -165,6 +169,7 @@ begin
         return 'select null::text as list, null::text as kind, null::text as id, null::timestamptz as written_at where false';
     end if;
     if cardinality(named) > 0 then
+        -- IS TRUE keeps the kind test from using an index, so the few names are read only by CTID.
         scans := array_append(scans, format($sql$(select s.kind, s.id, s.written_at, s.text, s.name, false
             from public.search_items s
             where s.ctid = any(array(%1$s)) and %2$s

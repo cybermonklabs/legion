@@ -81,10 +81,9 @@ type SearchIndex struct {
 // chooses these for a list's ordered scan, and scoring a text on one reads its statistics all the
 // same: 300 items scored on it and on an index of the column answered the same scores. The title
 // list reads search_items_name_bm25 only by a Boolean scan of its expression (`name || ” @@`),
-// which finds the names that hold every word of a query where they are few (api's
-// searchBM25EveryWordNames). The
-// configuration of every bm25 index is 'english', the one every search column is built with; k1
-// and b are pg_textsearch's defaults, 1.2 and 0.75.
+// which finds the names that hold every word of a query where they are few (the few-name branch of
+// dispatch_bm25_sql). The configuration of every bm25 index is 'english', the one every search
+// column is built with; k1 and b are pg_textsearch's defaults, 1.2 and 0.75.
 //
 // search_items_search, the GIN index of search_items' vector, which search's count of its matches
 // reads (api/search_bm25.go, searchBM25Totals). The bm25 indexes answer the best matches in score
@@ -97,11 +96,11 @@ type SearchIndex struct {
 // one.
 //
 // search_items_kind_written_at, a btree of each item's kind, written time, newest first, and id,
-// which the body list of a query of conditions alone reads (api/search_bm25.go,
-// searchBM25NewestSQL): each asked kind's newest contracts.SearchKindDepth items that meet the
-// query's conditions, newest first and then by id. A query whose words give BM25 no lexeme to rank
-// by (`the -spec`, !'spec') has no bm25 index to read, and the GIN index answers a query of
-// negations alone only by reading every entry of it; this index reads a kind's items in the
+// which the body list of a query of conditions alone reads (the newest branch of
+// dispatch_bm25_sql): each asked kind's newest contracts.SearchKindDepth items that meet the query's
+// conditions, newest first and then by id. A query whose words give BM25 no lexeme to rank by
+// (`the -spec`, !'spec') has no bm25 index to read, and the GIN index answers a query of negations
+// alone only by reading every entry of it; this index reads a kind's items in the
 // answer's own order, so the read tests the conditions and the reader's visibility on the items it
 // reads until the kind's depth is met and stops there.
 //

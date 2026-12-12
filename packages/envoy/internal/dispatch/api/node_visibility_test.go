@@ -537,17 +537,7 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 		}
 		rendered := bm25RenderedSQL(t, ctx, held.database,
 			searchParameters{text: privateNodePhrase, who: dottedAuthor, viewer: everyProjectViewer}, false)
-		var predicates []string
-		for remaining := rendered; ; {
-			actual := bm25MarkedPart(t, remaining, "author")
-			if !slices.Contains(predicates, actual) {
-				predicates = append(predicates, actual)
-			}
-			_, remaining, _ = strings.Cut(remaining, actual)
-			if !strings.Contains(remaining, "/* bm25 author */") {
-				break
-			}
-		}
+		predicates := bm25MarkedParts(t, rendered, "author")
 		recorded, err := json.Marshal(dottedAuthor.Recorded())
 		if err != nil {
 			t.Fatal(err)

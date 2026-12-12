@@ -37,28 +37,6 @@ import (
 // carries, in buildSearchKeywordLegs' column shape, so ranked, the page and its snippet read them
 // as they read any arm.
 
-// searchBM25Index is the bm25 index of every search_items row's text, and searchBM25NameIndex the
-// partial one of every name, whose corpus statistics the read scores its candidates on, so the
-// scores of two kinds compare. No list scans either in score order: each ordered scan reads one
-// partial index a kind (searchBM25KindIndex), and the title list reads searchBM25NameIndex only by
-// the Boolean scan of the few names that hold every word. store's
-// searchIndexes holds each index's statement and why it is so, and store.BuildSearchIndexes builds
-// them after the boot's migrations.
-const (
-	searchBM25Index     = "search_items_bm25"
-	searchBM25NameIndex = "search_items_name_bm25"
-)
-
-// searchBM25KindIndex is the partial bm25 index of the text of one kind's items, which the body list
-// reads for that kind, and searchBM25KindNameIndex the one of its names, which the title list reads
-// (store's searchIndexes, search_items_bm25_<kind> and search_items_name_bm25_<kind>).
-func searchBM25KindIndex(kind string) string     { return "search_items_bm25_" + kind }
-func searchBM25KindNameIndex(kind string) string { return "search_items_name_bm25_" + kind }
-
-// searchBM25Named is whether the title list reads a kind: an issue and a document have a name, and
-// the other kinds' names are empty (store.searchItemSources).
-func searchBM25Named(kind string) bool { return kind == "issue" || kind == "document" }
-
 // The lists of a search of the present (displaymodel.SearchResult has no list; legs and fused read it):
 // the body list ranks an item's text by BM25, the title list its name, and the meaning list its
 // windows by cosine similarity. Fusion sums a hit's reciprocal place over the lists that hold it
@@ -72,21 +50,22 @@ const (
 // The answer says the count stopped there (displaymodel.SearchResponse.TotalCapped).
 const searchTotalCap = contracts.SearchTotalCap
 
-// searchBM25Params is where a statement binds what the bm25 read narrows by: the words it ranks by
-// (words, searchEngine.ranked), the conditions an item must meet (must, searchEngine.conditions),
-// q's three filters and the date window's end (status, author, since, until; until is 0 where the
-// statement names no end), the acting credential (seen), and its viewer. A statement of the
-// present also binds the read's answer after them (top): four arrays in the read's order.
+// searchBM25Params holds parameter positions for the ranked words (words, searchEngine.ranked),
+// conditions (must, searchEngine.conditions), status, author, date window (since and until,
+// with until 0 for no end), and acting credential (seen). A page statement also binds the bm25
+// read's answer at top: list, kind, id and written-time arrays (searchBM25StatementArguments).
+// The candidate read binds its name query after seen (searchBM25ReadArguments); its viewer comes
+// from the transaction, not an argument.
 type searchBM25Params struct {
-	words, must, status, author, since, until, seen, viewer, top int
+	words, must, status, author, since, until, seen, top int
 }
 
-// searchBM25ParamsFor is the numbering of a statement whose opener binds its own four from base
-// (searchQOpenerIn: own_keys at base, then status, author and updated_since, and updated_to fifth
-// under searchUntil), the acting credential at seen, and the viewer immediately after it. The
-// words, conditions and read's four arrays follow (searchBM25StatementArguments).
+// searchBM25ParamsFor numbers a page statement's parameters: searchQOpenerIn binds own_keys at
+// base, then status, author, updated_since and, under searchUntil, updated_to. The acting
+// credential is at seen and q's viewer at seen+1. searchBM25StatementArguments appends the ranked
+// words at seen+2, conditions at seen+3, and the read's four arrays at top (seen+4) through top+3.
 func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
-	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, viewer: seen + 1, words: seen + 2, must: seen + 3, top: seen + 4}
+	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, words: seen + 2, must: seen + 3, top: seen + 4}
 	if window == searchUntil {
 		p.until = base + 4
 	}
@@ -98,7 +77,6 @@ func searchBM25ReadParams(window searchWindow) searchBM25Params {
 	if window == searchUntil {
 		p.until, p.seen = 7, 8
 	}
-	p.viewer = p.seen + 2
 	return p
 }
 
@@ -451,12 +429,6 @@ func (e searchEngine) operators() []string {
 		operators = append(operators, contracts.SearchOperatorExclude)
 	}
 	return operators
-}
-
-// searchBM25AnyWord is the tsquery of an item that holds any analysed word of text: plainto_tsquery
-// ANDs the words it reads and writes only &, so its text with each & an | is their OR.
-func searchBM25AnyWord(text string) string {
-	return `replace(plainto_tsquery('english', ` + text + `)::text, ' & ', ' | ')::tsquery`
 }
 
 // searchBM25Read is the bm25 read's answer: each candidate's list, kind, id and written time, in the

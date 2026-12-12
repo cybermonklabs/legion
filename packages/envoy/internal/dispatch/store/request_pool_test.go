@@ -33,11 +33,12 @@ var (
 
 // deploymentWideCoverageTables are the tables of RowSecurityNoPrivilege (class X) whose privileges
 // the role migration revokes from dispatch_app: main's three search coverage tables
-// (20261124011834), search_items (20261201082431, written only on the system
-// pool and read by nothing in this release), main's pull_request_closes (20261202061244, read
-// and written only on the system pool) and main's three tables of the merge window's evaluator,
-// merge_window_verdicts (20261129143843), merge_window_passes and merge_window_post_attempts
-// (20261129191113), each read and written only on the system pool.
+// (20261124011834), search_items (20261201082431, written only on the system pool and read through
+// the owner-run dispatch_bm25_candidates, dispatch_bm25_matches and dispatch_bm25_item_matches),
+// main's pull_request_closes (20261202061244, read and written only on the system pool) and main's
+// three tables of the merge window's evaluator, merge_window_verdicts (20261129143843),
+// merge_window_passes and merge_window_post_attempts (20261129191113), each read and written only
+// on the system pool.
 // The fields and order fills' progress tables, priority_members_fields_fill and
 // priority_members_order_fill, the word classifier's reserved cursor, writing_check_events and the
 // cancellation worker's event and call tables use it too.

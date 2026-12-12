@@ -19,11 +19,12 @@ import (
 // and the private phase answers the hits the public phase did.
 //
 // The bulk is written as SQL, as document_search_test.go writes its own, and the planner is left
-// with no statistics, as on a database no ANALYZE has reached, so it misjudges the document arm's
-// row count. The arm takes its candidate function's matches from a materialized CTE, run once for
-// the statement (matchedOnce); a call in its FROM list, whose place among the arm's joins is the
-// planner's, would be called once for each of the 1,200 documents, each call running the document
-// rule on every document while SHUT is private, and the search would answer 503 SEARCH_TIMEOUT.
+// with no statistics, as on a database no ANALYZE has reached. The search's reads stay bounded by
+// the word's matches, not by the 1,200 documents: its bm25 read takes each kind's candidates in
+// score order from that kind's index and tests each candidate's visibility before its limit
+// (dispatch_bm25_candidates), and its meaning statement reads document windows through their
+// owner's lookups within their budgets. A read that ran the document rule on every document while
+// SHUT is private would pass the bound, and the search would answer 503 SEARCH_TIMEOUT.
 func TestAFullMembersSearchAnswersWithinItsBoundWhileAProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	const word = "quillbbai"

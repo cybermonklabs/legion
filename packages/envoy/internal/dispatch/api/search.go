@@ -3056,12 +3056,12 @@ type hedgedKeywordRead struct {
 //
 // A delete clears the post's body and marks it, so the keyword arm drops the post with it: a
 // search at a cut leaves out a post its present row marks deleted, and a search of the present
-// leaves out the search_items row of such a post (searchBM25PostStands), which the search items
-// worker and the fill rewrite from the cleared body only after the delete commits. The meaning arm
-// drops it too, since the delete drops the post's windows in its own transaction
-// (clearDeletedPostBody, refs.TombstoneItem). This stamp is the backstop for a hit of a deleted
-// post all the same, which no path of this build produces: it carries the empty snippet the
-// cleared body gives, and the mark is what tells its reader the post is deleted.
+// leaves out the search_items row of such a post (the standing-post probes of dispatch_bm25_sql),
+// which the search items worker and the fill rewrite from the cleared body only after the delete
+// commits. The meaning arm drops it too, since the delete drops the post's windows in its own
+// transaction (clearDeletedPostBody, refs.TombstoneItem). This stamp is the backstop for a hit of a
+// deleted post all the same, which no path of this build produces: it carries the empty snippet
+// the cleared body gives, and the mark is what tells its reader the post is deleted.
 func (s *server) stampSearchPostMarks(ctx context.Context, results []displaymodel.SearchResult) error {
 	var comments, messages []string
 	for _, result := range results {

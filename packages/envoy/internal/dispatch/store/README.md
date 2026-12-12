@@ -334,13 +334,6 @@ a question of plain words matches an item that holds any of them, and BM25 gives
 The keyword candidates come from `bm25` indexes over `search_items`, each with the configuration `english`, k1 1.2 and b 0.75, pg_textsearch's defaults, one partial index a kind, which the boot builds after its migrations:
 the read takes the best `contracts.SearchKindDepth` matches of each asked kind's `text` from that kind's index (`search_items_bm25_issue` to `search_items_bm25_message`), and the best of each issue's and document's `name` (`search_items_name_bm25_issue`, `search_items_name_bm25_document`).
 
-`search_items` remains class X: `dispatch_app` has no table privilege.
-The request transaction calls `dispatch_bm25_candidates`, `dispatch_bm25_matches` and the keyed `dispatch_bm25_item_matches` instead.
-They apply the existing item-policy functions before every limit, including both the few-name threshold and its CTID selection; original items are then re-read by primary key under row security.
-Only keys, list/rank and the cached `written_at` needed for main's document metadata leave the candidate function, never cached text or names.
-The owner-only, invoker `dispatch_bm25_sql` renders quoted typed inputs for both execution and exact-body plan tests; it accepts no SQL and is not executable by the request role.
-Index builds, readiness and the synchronous worker fallback remain system-pool bookkeeping.
-
 One index a kind keeps each kind's own best matches when another kind holds many better ones, where one index over every kind filtered a rare kind out row by row.
 Each kind's index scores on its own kind's statistics, so the read scores every candidate on the indexes over every kind's text and name (`search_items_bm25`, `search_items_name_bm25`), which index the expressions `text || ''` and `name || ''` so that no ordered scan can choose them.
 The body list holds the candidates of the text scans by their text's score.
@@ -350,6 +343,14 @@ Where at most `contracts.SearchKindDepth` visible names hold every word, the rea
 on a copy of production's shape, 701,617 items, the document name scan read 25,907 names for `write the spec for legion` to answer 3, 11.8 s from a cold cache, and the read then ran past the search's 15 s bound.
 Where more names hold every word, the name scans run, and stop at their depth.
 Scoring a candidate reads and parses its whole text, about 120 ns a character, so the read scores each candidate once, whichever lists hold it: the 700 candidates of `spec` on that copy hold 3.84 million characters, and scoring them is 465 ms of a read of about 550 ms warm.
+
+`search_items` remains class X: `dispatch_app` has no table privilege.
+The request transaction calls `dispatch_bm25_candidates`, `dispatch_bm25_matches` and the keyed `dispatch_bm25_item_matches` instead.
+They apply the existing item-policy functions before every limit, including both the few-name threshold and its CTID selection; original items are then re-read by primary key under row security.
+Only keys, list/rank and the cached `written_at` needed for main's document metadata leave the candidate function, never cached text or names.
+The owner-only, invoker `dispatch_bm25_sql` renders quoted typed inputs for both execution and exact-body plan tests; it accepts no SQL and is not executable by the request role.
+Index builds, readiness and the synchronous worker fallback remain system-pool bookkeeping.
+
 The read of those indexes is a statement of its own at the top level of its query, run before the statement that ranks the page in the same REPEATABLE READ transaction, so both read one snapshot (`searchBM25ReadSQL`, `readBM25`, `beginSearchScan`):
 pg_textsearch 1.5.1, the version Cloud SQL offers, takes its ranked top-k path only there or in a subquery of its FROM, and the same ordered scan took 5.4 ms as a statement and 512 ms inside a CTE on a corpus of 74,500 items.
 The read runs with the question as a literal and with sequential scans, bitmap scans and sorts off inside a savepoint it rolls back, since on another plan pg_textsearch answers non-matching rows at score 0 or sorts by a value one for every row;

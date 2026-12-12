@@ -333,8 +333,8 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 // A search of the present matches no document through document_search:
 // its bm25 read ranks search_items, every kind's item in one table, and its statement joins the
 // read's answer to artifacts. So search's two statements are held to that instead: the bm25 read
-// reaches search_items through an ordered scan of each of its bm25 indexes, and the statement
-// reads no search_items row but through search_items_search, which the capped count reads, and
+// reaches search_items through an ordered scan of each of its bm25 indexes. The statement calls
+// owner functions for its count and keyed match tests, reads no search_items row directly, and
 // tests no tsquery against artifact_versions.
 //
 // The related-item check's two statements are read in both shapes, since both are statements
@@ -353,9 +353,6 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 			if statement.present != nil {
 				requirePresentSearchReads(t, t.Context(), fixture.database, statement.name, *statement.present,
 					plan, searchRequestRole, "set local enable_seqscan = off")
-				if requireSearchItemsReadThroughTheCount(t, statement.name, plan) == 0 {
-					t.Errorf("%s reads search_items nowhere, so its count reads no match:\n%s", statement.name, explaintest.Outline(t, plan))
-				}
 			} else if !planCallsFunction(t, plan, "dispatch_document_matches") {
 				t.Fatalf("%s's plan under the request role does not call dispatch_document_matches, the document arm's candidate function:\n%s", statement.name, plan)
 			}

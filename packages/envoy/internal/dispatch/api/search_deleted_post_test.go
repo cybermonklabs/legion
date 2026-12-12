@@ -134,10 +134,9 @@ func requireProbeKeepsEstimate(tb testing.TB, name string, with, without float64
 	}
 }
 
-// countScanEstimate is the planner's estimate of the rows the scan of search_items under the
-// counted CTE keeps (planNode's Rows), in the plan of statement, a keyword statement of the
-// present, planned with the values of parameters' search (pgx.QueryExecModeDescribeExec, an
-// unnamed statement Postgres plans with its values), from the bm25 read of parameters.
+// countScanEstimate is the planner's estimate of the rows the search_items scan keeps
+// (planNode's Rows) in statement, the rendered owner count body of parameters' search or a
+// control derived from it. The body carries literal inputs and is explained as the owner.
 func countScanEstimate(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, statement string) float64 {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -145,21 +144,18 @@ func countScanEstimate(t *testing.T, ctx context.Context, database *store.Store,
 		t.Fatalf("begin the plan's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, "set local role none"); err != nil {
-		t.Fatal(err)
-	}
+	setLocalRole(t, tx, "none")
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (format json) "+statement).Scan(&raw); err != nil {
-		t.Fatalf("explain the keyword statement of %q: %v", parameters.text, err)
+		t.Fatalf("explain the owner count body of %q: %v", parameters.text, err)
 	}
 	var root planNode
 	if err := json.Unmarshal(explaintest.OnePlan(t, raw), &root); err != nil {
-		t.Fatalf("read the keyword statement's plan: %v", err)
+		t.Fatalf("read the owner count body's plan: %v", err)
 	}
-	var scan *planNode
-	scan = root.find(func(node planNode) bool { return node.Relation == "search_items" })
+	scan := root.find(func(node planNode) bool { return node.Relation == "search_items" })
 	if scan == nil {
-		t.Fatalf("the keyword statement's plan of %q holds no scan of search_items under the counted CTE:\n%s",
+		t.Fatalf("the owner count body's plan of %q holds no scan of search_items:\n%s",
 			parameters.text, explaintest.Outline(t, explaintest.OnePlan(t, raw)))
 	}
 	return scan.Rows

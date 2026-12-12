@@ -347,13 +347,7 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, requests *s
 
 func planCorpusBM25Body(t *testing.T, ctx context.Context, tx pgx.Tx, parameters searchParameters, engine searchEngine, countOnly bool) []byte {
 	t.Helper()
-	window := searchSince
-	if parameters.until != nil {
-		window = searchUntil
-	}
-	p := searchBM25ReadParams(window)
-	statement := `select pg_temp.bm25_plan(` + searchBM25Inputs(parameters.projectScope(),
-		parameters.kinds.candidateKinds(), p, searchBM25NameQuery(p)) + fmt.Sprintf(`, %t, true)`, countOnly)
+	statement := bm25PlanStatement(parameters, countOnly, true)
 	var raw []byte
 	if err := tx.QueryRow(ctx, statement, searchBM25ReadArguments(parameters, engine)...).Scan(&raw); err != nil {
 		t.Fatalf("explain the exact BM25 body (count=%t): %v", countOnly, err)
