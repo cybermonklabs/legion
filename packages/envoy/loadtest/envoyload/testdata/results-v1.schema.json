@@ -1262,13 +1262,14 @@
       }
     },
     "restart_lost_event": {
-      "$comment": "Side B's restart_lost: each restart's session, a fresh restart target the maker started, its listener, the stream sequence of the message it answered done, and its owed count read before the delete, its consumer's delivered sequence, the delete's answer, the listener's missing-consumer line, the alert's wait, the resume point, the registration's answer (a session transcript, with Go's field names) and the new consumer's CREATED advisory.",
+      "$comment": "Side B's restart_lost: each restart's session, a fresh restart target the maker started, its listener, the stream sequence of the message it answered done, and its owed count read before the delete, its consumer's delivered sequence, the delete's answer, the listener's missing-consumer line, the alert's wait, the resume point, the registration's answer (a session transcript, with Go's field names) and the new consumer's CREATED advisory. With wait_for_alert a restart leaves its session without its consumer, with no alert wait and no registration yet; the restart_lost with register_after_alert that registers it later records it again whole, with its alert's wait, and counts the sessions it registered.",
       "allOf": [{ "$ref": "#/$defs/event_common" }],
       "type": "object",
       "required": ["count", "wait_for_alert", "restarts"],
       "properties": {
         "count": { "$ref": "#/$defs/count" },
         "wait_for_alert": { "type": "boolean" },
+        "register_after_alert": { "type": "boolean" },
         "restarts": {
           "type": "array",
           "items": {
@@ -1460,6 +1461,231 @@
         "unanswered_within_bound": { "$ref": "#/$defs/count" }
       }
     },
+    "lifecycle_feed": {
+      "$comment": "One series a side B lifecycle maker's count feeds: its name and labels, as the comparator reads the harness's value of it, and the count the maker made, null for a series the comparator reads from the transcripts of the maker's sessions.",
+      "type": "object",
+      "required": ["series", "labels", "value"],
+      "properties": {
+        "series": { "type": "string", "minLength": 1 },
+        "labels": { "type": "object", "additionalProperties": { "type": "string" } },
+        "value": { "$ref": "#/$defs/nullable_number" }
+      }
+    },
+    "lifecycle_feeds": { "type": "array", "items": { "$ref": "#/$defs/lifecycle_feed" } },
+    "lifecycle_answer": {
+      "$comment": "One answer a listener gave a side B lifecycle maker's request: when it came, the session it is of, its status (0 for a request no answer came to), its Retry-After and its body.",
+      "type": "object",
+      "required": ["at", "session_id", "status", "retry_after", "body"],
+      "properties": {
+        "at": { "$ref": "#/$defs/time" },
+        "session_id": { "type": "string" },
+        "status": { "type": "integer", "minimum": 0, "maximum": 599 },
+        "retry_after": { "type": "string" },
+        "body": { "type": "string" }
+      }
+    },
+    "lifecycle_stored": {
+      "$comment": "A message the stream stored, as a side B lifecycle maker's record keeps it.",
+      "type": "object",
+      "required": ["subject", "stream_seq", "stored_at"],
+      "properties": {
+        "subject": { "type": "string" },
+        "stream_seq": { "$ref": "#/$defs/count" },
+        "stored_at": { "$ref": "#/$defs/time" }
+      }
+    },
+    "lifecycle_registry_read": {
+      "$comment": "One read of a session's state from its listener's registry, GET /v1/registry/<session id>?include=unresponsive: the answer and the state its body names, empty for none.",
+      "type": "object",
+      "required": ["state", "answer"],
+      "properties": {
+        "state": { "type": "string" },
+        "answer": { "$ref": "#/$defs/lifecycle_answer" }
+      }
+    },
+    "keep_owed_recipient_event": {
+      "$comment": "Side B's keep_owed_recipient: the recipient's state, the messages owed to it from the start, its session, listener and own topic, its registration's answer time, when its registrations were held (null for a live recipient), each owed message with its first frame, and the owed age it feeds.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["state", "messages", "session_id", "listener", "topic", "registered_at", "held_at", "owed", "feeds"],
+      "properties": {
+        "state": { "type": "string" },
+        "messages": { "$ref": "#/$defs/count" },
+        "session_id": { "type": "string" },
+        "listener": { "type": ["string", "null"] },
+        "topic": { "type": "string" },
+        "registered_at": { "$ref": "#/$defs/nullable_time" },
+        "held_at": { "$ref": "#/$defs/nullable_time" },
+        "owed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["subject", "stream_seq", "stored_at", "framed_at"],
+            "properties": {
+              "subject": { "type": "string" },
+              "stream_seq": { "$ref": "#/$defs/count" },
+              "stored_at": { "$ref": "#/$defs/time" },
+              "framed_at": { "$ref": "#/$defs/nullable_time" }
+            }
+          }
+        },
+        "feeds": { "$ref": "#/$defs/lifecycle_feeds" }
+      }
+    },
+    "sends_unresponsive_event": {
+      "$comment": "Side B's sends_unresponsive: the sends and the duplicates among them, the sender, the unresponsive recipients, each send with its idempotency key, whether it repeats one, and the answer's duplicate, recipient state, state and last registration, the registry's reads before and after the sends, the messages the stream stored for them, and the sends the listener stored for an unresponsive recipient, which feed envoy_sends_unresponsive_total.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["sends", "duplicates", "sender", "targets", "answers", "registry", "stored", "counted", "feeds"],
+      "properties": {
+        "sends": { "$ref": "#/$defs/count" },
+        "duplicates": { "$ref": "#/$defs/count" },
+        "sender": { "type": "string" },
+        "targets": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "answers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["target", "idempotency_key", "repeat", "duplicate", "recipient_state", "state", "last_seen", "answer"],
+            "properties": {
+              "target": { "type": "string", "minLength": 1 },
+              "idempotency_key": { "type": "string" },
+              "repeat": { "type": "boolean" },
+              "duplicate": { "type": "boolean" },
+              "recipient_state": { "type": "string" },
+              "state": { "type": "string" },
+              "last_seen": { "type": "integer" },
+              "answer": { "$ref": "#/$defs/lifecycle_answer" }
+            }
+          }
+        },
+        "registry": { "type": "array", "items": { "$ref": "#/$defs/lifecycle_registry_read" } },
+        "stored": { "type": "array", "items": { "$ref": "#/$defs/lifecycle_stored" } },
+        "counted": { "$ref": "#/$defs/count" },
+        "feeds": { "$ref": "#/$defs/lifecycle_feeds" }
+      }
+    },
+    "fanout_unresponsive_event": {
+      "$comment": "Side B's fanout_unresponsive: the messages stored on each unresponsive recipient's own topic, the followers and their topics, the registry's reads, each message the stream stored, and the deliveries the fan-out skipped, which feed envoy_fanout_unresponsive_skipped_total.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["messages", "followers", "topics", "registry", "published", "skipped", "feeds"],
+      "properties": {
+        "messages": { "$ref": "#/$defs/count" },
+        "followers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "topics": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "registry": { "type": "array", "items": { "$ref": "#/$defs/lifecycle_registry_read" } },
+        "published": { "type": "array", "items": { "$ref": "#/$defs/lifecycle_stored" } },
+        "skipped": { "$ref": "#/$defs/count" },
+        "feeds": { "$ref": "#/$defs/lifecycle_feeds" }
+      }
+    },
+    "reap_sessions_event": {
+      "$comment": "Side B's reap_sessions: whether it awaits the reaper or silences sessions, how many, each session with its listener, registration and hold, and, once awaited, the registry's read naming it gone, when, and its consumer's DELETED advisory, and the sessions seen reaped, which feed envoy_sessions_reaped_total.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["await", "sessions", "silenced", "reaped", "feeds"],
+      "properties": {
+        "await": { "type": "boolean" },
+        "sessions": { "$ref": "#/$defs/count" },
+        "silenced": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["session_id", "listener", "topic", "registered_at", "held_at", "gone", "gone_at", "consumer_deleted"],
+            "properties": {
+              "session_id": { "type": "string", "minLength": 1 },
+              "listener": { "type": "string" },
+              "topic": { "type": "string" },
+              "registered_at": { "$ref": "#/$defs/time" },
+              "held_at": { "$ref": "#/$defs/time" },
+              "gone": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/lifecycle_registry_read" }] },
+              "gone_at": { "$ref": "#/$defs/nullable_time" },
+              "consumer_deleted": { "type": ["object", "null"] }
+            }
+          }
+        },
+        "reaped": { "$ref": "#/$defs/count" },
+        "feeds": { "$ref": "#/$defs/lifecycle_feeds" }
+      }
+    },
+    "nak_recipient_event": {
+      "$comment": "Side B's nak_recipient: the messages stored for the recipient, its session and listener, their stream sequences, each frame it answered nak, which feed the nak outcome and relay reply, the frames it answered done, and the acknowledgement tap's -NAK entries of its consumer, null where the tap was not read.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["messages", "session_id", "listener", "stream_seqs", "nak_frames", "naks", "done", "tap_naks", "feeds"],
+      "properties": {
+        "messages": { "$ref": "#/$defs/count" },
+        "session_id": { "type": "string" },
+        "listener": { "type": ["string", "null"] },
+        "stream_seqs": { "type": "array", "items": { "$ref": "#/$defs/count" } },
+        "nak_frames": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["stream_seq", "delivered", "received_at"],
+            "properties": {
+              "stream_seq": { "$ref": "#/$defs/count" },
+              "delivered": { "$ref": "#/$defs/count" },
+              "received_at": { "$ref": "#/$defs/time" }
+            }
+          }
+        },
+        "naks": { "$ref": "#/$defs/count" },
+        "done": { "$ref": "#/$defs/count" },
+        "tap_naks": { "$ref": "#/$defs/nullable_count" },
+        "feeds": { "$ref": "#/$defs/lifecycle_feeds" }
+      }
+    },
+    "kept_copy_publish": {
+      "$comment": "One role publish of a side B kept-copy maker and the listener's answer: whether it kept the copy, why, and the end of the copy's window.",
+      "type": "object",
+      "required": ["answer", "kept", "kept_reason", "kept_until"],
+      "properties": {
+        "answer": { "$ref": "#/$defs/lifecycle_answer" },
+        "kept": { "type": "boolean" },
+        "kept_reason": { "type": "string" },
+        "kept_until": { "$ref": "#/$defs/nullable_time" }
+      }
+    },
+    "expire_kept_copies_event": {
+      "$comment": "Side B's expire_kept_copies: the copies kept for a role nobody holds, the role, the listener, the sender and the claimant, when the claim was sent, each publish, the dead letters the stream stored for the sender, and the copies whose window had ended at the claim, which feed the expired and dead_letter outcomes.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["copies", "role", "listener", "sender", "claimant", "claimed_at", "publishes", "dead_letter_messages", "dead_letters", "expired", "feeds"],
+      "properties": {
+        "copies": { "$ref": "#/$defs/count" },
+        "role": { "type": "string" },
+        "listener": { "type": ["string", "null"] },
+        "sender": { "type": "string" },
+        "claimant": { "type": "string" },
+        "claimed_at": { "$ref": "#/$defs/nullable_time" },
+        "publishes": { "type": "array", "items": { "$ref": "#/$defs/kept_copy_publish" } },
+        "dead_letter_messages": { "type": "array", "items": { "$ref": "#/$defs/lifecycle_stored" } },
+        "dead_letters": { "$ref": "#/$defs/count" },
+        "expired": { "$ref": "#/$defs/count" },
+        "feeds": { "$ref": "#/$defs/lifecycle_feeds" }
+      }
+    },
+    "dead_letters_event": {
+      "$comment": "Side B's dead_letters: the copies kept for a role nobody holds, each asking for a delivery mode the claimant does not advertise, the mode, the role, the listener, the sender and the claimant, when the claim was sent, each publish, and the dead letters the stream stored for the sender, which feed the dead_letter outcome.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["letters", "mode", "role", "listener", "sender", "claimant", "claimed_at", "publishes", "dead_letter_messages", "dead_letters", "feeds"],
+      "properties": {
+        "letters": { "$ref": "#/$defs/count" },
+        "mode": { "type": "string", "minLength": 1 },
+        "role": { "type": "string" },
+        "listener": { "type": ["string", "null"] },
+        "sender": { "type": "string" },
+        "claimant": { "type": "string" },
+        "claimed_at": { "$ref": "#/$defs/nullable_time" },
+        "publishes": { "type": "array", "items": { "$ref": "#/$defs/kept_copy_publish" } },
+        "dead_letter_messages": { "type": "array", "items": { "$ref": "#/$defs/lifecycle_stored" } },
+        "dead_letters": { "$ref": "#/$defs/count" },
+        "feeds": { "$ref": "#/$defs/lifecycle_feeds" }
+      }
+    },
     "events": {
       "$comment": "One field for each event of the README's catalogue, each a list of the event's instances in the run. A side B maker records under comparison, by side B's schema.",
       "type": "object",
@@ -1485,7 +1711,14 @@
         "plant_gap": { "type": "array", "items": { "$ref": "#/$defs/plant_gap_event" } },
         "forget_then_complete": { "type": "array", "items": { "$ref": "#/$defs/forget_then_complete_event" } },
         "uncounted_window": { "type": "array", "items": { "$ref": "#/$defs/uncounted_window_event" } },
-        "plant_unrelayed_at_bind": { "type": "array", "items": { "$ref": "#/$defs/plant_unrelayed_at_bind_event" } }
+        "plant_unrelayed_at_bind": { "type": "array", "items": { "$ref": "#/$defs/plant_unrelayed_at_bind_event" } },
+        "keep_owed_recipient": { "type": "array", "items": { "$ref": "#/$defs/keep_owed_recipient_event" } },
+        "sends_unresponsive": { "type": "array", "items": { "$ref": "#/$defs/sends_unresponsive_event" } },
+        "fanout_unresponsive": { "type": "array", "items": { "$ref": "#/$defs/fanout_unresponsive_event" } },
+        "reap_sessions": { "type": "array", "items": { "$ref": "#/$defs/reap_sessions_event" } },
+        "nak_recipient": { "type": "array", "items": { "$ref": "#/$defs/nak_recipient_event" } },
+        "expire_kept_copies": { "type": "array", "items": { "$ref": "#/$defs/expire_kept_copies_event" } },
+        "dead_letters": { "type": "array", "items": { "$ref": "#/$defs/dead_letters_event" } }
       }
     },
     "comparison_side": {

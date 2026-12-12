@@ -793,8 +793,13 @@ func (w *makerWorld) KillFences() *KillFences { return &w.fences }
 
 func (w *makerWorld) AlertFor(string) (time.Duration, error) { return w.alertFor, nil }
 
-func (w *makerWorld) AlertFiring(context.Context, string) (bool, error) {
-	return !w.alertFiresAt.IsZero() && !time.Now().Before(w.alertFiresAt), nil
+// AlertFiredAt is when the world's alert fired, once that time has come and where it is at or
+// after since.
+func (w *makerWorld) AlertFiredAt(_ context.Context, _ string, since time.Time) (*time.Time, error) {
+	if w.alertFiresAt.IsZero() || time.Now().Before(w.alertFiresAt) || w.alertFiresAt.Before(since) {
+		return nil, nil
+	}
+	return new(w.alertFiresAt), nil
 }
 
 // StartReplacement starts generation id beside old; where replacementBound is set, the
@@ -1094,29 +1099,66 @@ func TestRestartLostDeletesOnlyAConsumerThatOwesNothing(t *testing.T) {
 	for _, row := range []struct {
 		name       string
 		firesAfter time.Duration
-		wantAfter  time.Duration
+		completeAt time.Duration
+		wants      string
 	}{
-		{"once the rule fires", 3 * time.Minute, 3 * time.Minute},
-		{"once its for plus 60 s passes", 0, 11 * time.Minute},
+		{"once the rule has fired, keeping when it fired", 3 * time.Minute, 4 * time.Minute, ""},
+		{"once its for plus 60 s has passed", 0, 11*time.Minute + time.Second, ""},
+		{"from a later completion where an earlier one comes before both", 0, 5 * time.Minute, "schedule it later"},
 	} {
-		t.Run("the alert's session registers "+row.name+", with no heartbeat meanwhile", func(t *testing.T) {
+		t.Run("the alert's session is left without its consumer and registers "+row.name+", with no heartbeat meanwhile", func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				w := newMakerWorld()
+				w := newLifecycleWorld()
 				e := w.context()
-				w.keepAlive, w.alertFor = 90*time.Second, 10*time.Minute
+				w.alertFor = 10 * time.Minute
 				if row.firesAfter > 0 {
 					w.alertFiresAt = time.Now().Add(row.firesAfter)
 				}
-				record, err := runMakerEvent(e, "restart_lost", map[string]any{"count": 1, "wait_for_alert": true})
+				w.session(t, e, "s0", "r1", makerReceivedOnly)
+				first, err := runMakerEvent(e, "restart_lost", map[string]any{"count": 1, "wait_for_alert": true})
+				requireFaultRecordSchema(t, "restart_lost_event", first)
 				if err != nil {
 					t.Fatal(err)
 				}
-				target := restartTargetOf(t, record, "restarts")
+				target := restartTargetOf(t, first, "restarts")
 				deleted, _ := w.callAt("delete-consumer " + target)
+				left := makerField[[]lostRestart](t, first, "restarts")[0]
+				if _, registered := w.callAt("register maker " + target); registered || left.Registration != nil || left.MissingConsumerLine == nil || !w.run[target] {
+					t.Fatalf("the first event registered %t, recorded %+v, and its target is of the run %t: want a session of the run left without its consumer after its line, unregistered", registered, left, w.run[target])
+				}
+				if returned := time.Since(w.began); returned-deleted > time.Minute {
+					t.Fatalf("the first event returned %s after the delete: it waits for the alert", returned-deleted)
+				}
+				time.Sleep(row.completeAt - (time.Since(w.began) - deleted))
+				completion, err := runMakerEvent(e, "restart_lost", map[string]any{"register_after_alert": true})
+				requireFaultRecordSchema(t, "restart_lost_event", completion)
+				if row.wants != "" {
+					makerFailed(t, completion, err, row.wants)
+					if _, registered := w.callAt("register maker " + target); registered {
+						t.Fatal("a completion before the alert and its for registered the session")
+					}
+					time.Sleep(7 * time.Minute)
+					if completion, err = runMakerEvent(e, "restart_lost", map[string]any{"register_after_alert": true}); err != nil {
+						t.Fatalf("the later completion of the session the early one left: %v", err)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				restart := makerField[[]lostRestart](t, completion, "restarts")[0]
+				reg := restart.Registration
+				if restart.SessionID != target || reg == nil || reg.ConsumerStart != restart.Resume.Seq+1 || restart.Alert == nil || restart.Delete == nil || restart.ConsumerCreated == nil {
+					t.Fatalf("the completion's restart %+v: want the target's delete, alert wait, registration from its last done and new consumer", restart)
+				}
+				switch fired := restart.Alert.FiredAt; {
+				case row.firesAfter > 0 && (fired == nil || !fired.Equal(w.alertFiresAt)):
+					t.Fatalf("the alert fired at %s, recorded %v", w.alertFiresAt, fired)
+				case row.firesAfter == 0 && fired != nil:
+					t.Fatalf("the alert never fired, recorded %v", fired)
+				}
 				registered, _ := w.callAt("register maker " + target)
-				if got := registered - deleted; got < row.wantAfter || got > row.wantAfter+time.Second {
-					t.Fatalf("the alert's session registered %s after its delete, want %s", got, row.wantAfter)
+				if got := registered - deleted; got < row.completeAt {
+					t.Fatalf("the alert's session registered %s after its delete, before its completion at %s", got, row.completeAt)
 				}
 				for _, c := range w.acted() {
 					if strings.HasPrefix(c, "register keep-alive "+target) {
@@ -1126,7 +1168,23 @@ func TestRestartLostDeletesOnlyAConsumerThatOwesNothing(t *testing.T) {
 						break
 					}
 				}
-				requireFaultRecordSchema(t, "restart_lost_event", record)
+			})
+		})
+	}
+	for _, row := range []struct {
+		name   string
+		params map[string]any
+		wants  string
+	}{
+		{"a completion with no session left without its consumer is refused", map[string]any{"register_after_alert": true}, "no earlier restart_lost"},
+		{"a completion that names a count is refused", map[string]any{"register_after_alert": true, "count": 1}, "names no count"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				w := newLifecycleWorld()
+				record, err := runMakerEvent(w.context(), "restart_lost", row.params)
+				makerFailed(t, record, err, row.wants)
 			})
 		})
 	}

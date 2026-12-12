@@ -313,11 +313,12 @@ type MakerFences interface {
 }
 
 // MakerAlerts is the optional extension of Sessions through which restart_lost reads the
-// evaluator: an alert rule's for, as the rules file at the harness commit gives it, and whether
-// its alert fires now.
+// evaluator: an alert rule's for, as the rules file at the harness commit gives it, and when its
+// alert first fired at or after a time, nil where it has not, so a read after the fire still
+// gives its time.
 type MakerAlerts interface {
 	AlertFor(alert string) (time.Duration, error)
-	AlertFiring(ctx context.Context, alert string) (bool, error)
+	AlertFiredAt(ctx context.Context, alert string, since time.Time) (*time.Time, error)
 }
 
 // SetupHook is a hook side A's setup hook registry runs once every program of a run is ready and
@@ -410,6 +411,12 @@ func makerExtension[T any](e *EventContext, event, name string) (T, error) {
 // awaitMaker reads check every makerPoll until it holds, it fails, or within has passed, and then
 // fails naming what.
 func awaitMaker(ctx context.Context, e *EventContext, within time.Duration, what string, check func() (bool, error)) error {
+	return awaitEvery(ctx, e, makerPoll, within, what, check)
+}
+
+// awaitEvery reads check every poll until it holds, it fails, or within has passed, and then fails
+// naming what.
+func awaitEvery(ctx context.Context, e *EventContext, poll, within time.Duration, what string, check func() (bool, error)) error {
 	deadline := e.now().Add(within)
 	for {
 		held, err := check()
@@ -420,7 +427,7 @@ func awaitMaker(ctx context.Context, e *EventContext, within time.Duration, what
 		if !now.Before(deadline) {
 			return fmt.Errorf("%s within %s", what, within)
 		}
-		if err := e.sleep(ctx, min(makerPoll, deadline.Sub(now))); err != nil {
+		if err := e.sleep(ctx, min(poll, deadline.Sub(now))); err != nil {
 			return err
 		}
 	}
@@ -628,28 +635,45 @@ func targetReplicas(e *EventContext) []ReplicaProcess {
 // startRestartTarget starts the nth restart target of event: a fresh session, direct-only, which
 // answers every frame done, at the next of targetReplicas; stores one message for it, waits within
 // the settle bound for its done, and answers its spec, the message's stream sequence and its debt,
-// which must be nothing.
-func startRestartTarget(ctx context.Context, e *EventContext, stream MakerStream, event string, n int) (SessionSpec, uint64, sessionDebt, error) {
+// which must be nothing. With kept, the target is a session of the run (LifecycleSessions.StartKept),
+// which no later step stops, and its message is sent through its listener's send route; without it,
+// a session of the step whose message the run's StoreMessages stores.
+func startRestartTarget(ctx context.Context, e *EventContext, stream MakerStream, kept LifecycleSessions, event string, n int) (SessionSpec, uint64, sessionDebt, error) {
 	replicas := targetReplicas(e)
 	if len(replicas) == 0 {
 		return SessionSpec{}, 0, sessionDebt{}, fmt.Errorf("%s: no live listener replica for a restart target", event)
 	}
-	if e.StoreMessages == nil {
+	if kept == nil && e.StoreMessages == nil {
 		return SessionSpec{}, 0, sessionDebt{}, fmt.Errorf("%s: no stream observer stores a restart target's message", event)
 	}
 	spec := SessionSpec{ID: freshSessionID(e, "restart-target"), Listener: replicas[n%len(replicas)].InstanceID, Policy: AnswerPolicy{DoneShare: 1}}
-	if err := e.Sessions.StartSession(ctx, spec); err != nil {
-		return spec, 0, sessionDebt{}, err
-	}
-	e.SessionSpecs = append(e.SessionSpecs, spec)
-	stored, err := e.StoreMessages(ctx, []string{spec.ID}, 1)
-	if err != nil {
-		return spec, 0, sessionDebt{}, err
+	var stored []StoredMessage
+	if kept != nil {
+		if err := kept.StartKept(ctx, spec); err != nil {
+			return spec, 0, sessionDebt{}, err
+		}
+		e.SessionSpecs = append(e.SessionSpecs, spec)
+		var err error
+		if stored, err = sendOwed(ctx, e, kept, stream, event, silencedSession{SessionID: spec.ID, Listener: spec.Listener}, 1); err != nil {
+			return spec, 0, sessionDebt{}, err
+		}
+	} else {
+		if err := e.Sessions.StartSession(ctx, spec); err != nil {
+			return spec, 0, sessionDebt{}, err
+		}
+		e.SessionSpecs = append(e.SessionSpecs, spec)
+		moved, err := e.StoreMessages(ctx, []string{spec.ID}, 1)
+		if err != nil {
+			return spec, 0, sessionDebt{}, err
+		}
+		for _, m := range moved {
+			stored = append(stored, m.Stored)
+		}
 	}
 	if len(stored) != 1 {
 		return spec, 0, sessionDebt{}, fmt.Errorf("%s: the stream stored %d messages for the restart target %s, want 1", event, len(stored), spec.ID)
 	}
-	seq := stored[0].Stored.StreamSeq
+	seq := stored[0].StreamSeq
 	if err := awaitMaker(ctx, e, e.bound(), fmt.Sprintf("%s: the restart target %s did not answer its message %d done", event, spec.ID, seq), func() (bool, error) {
 		return slices.ContainsFunc(e.Sessions.Transcripts(), func(f FrameTranscript) bool {
 			return f.SessionID == spec.ID && f.StreamSeq == seq && f.AnswerWord == bus.RelayReplyDone && f.AnswerErr == ""
@@ -763,27 +787,77 @@ type alertWait struct {
 	EndedAt time.Time  `json:"ended_at"`
 }
 
-// makeRestartLost is the maker of restart_lost: count times, it starts a fresh restart target that
+// alertRestart is a restart of restart_lost with wait_for_alert whose session has lost its
+// consumer and waits for the missing-consumer alert: the restart as recorded so far, when its
+// consumer was deleted, and the release of its held registrations.
+type alertRestart struct {
+	restart lostRestart
+	deleted time.Time
+	release func()
+}
+
+// makeRestartLost is the maker of restart_lost. Count times, it starts a fresh restart target that
 // owes nothing (startRestartTarget), has its consumer deleted as the harness's own user, the
 // listener logs its missing-consumer line within 30 s, and only then the session registers with its
 // own body and its last done as its resume point, with no registration of its own from the delete
-// to that one. With wait_for_alert it registers only once the missing-consumer alert fires, or the
-// rule's for plus 60 s passes.
+// to that one.
+//
+// With wait_for_alert, each target is a session of the run, and the maker returns once the line is
+// logged, leaving the session without its consumer and its registrations held, so the schedule
+// runs on while the missing-consumer alert's for passes. A later restart_lost with
+// register_after_alert registers each such session of the run once the alert has fired, or the
+// rule's for plus 60 s has passed since its delete, and records the alert's fire and the
+// registration (registerAfterAlert).
 func makeRestartLost(ctx context.Context, e *EventContext, event ScheduledEvent) (record EventRecord, err error) {
 	record = beginEvent(e, event)
 	restarts := []lostRestart{}
-	record.Fields["count"], record.Fields["wait_for_alert"], record.Fields["restarts"] = 0, false, restarts
+	record.Fields["count"], record.Fields["wait_for_alert"], record.Fields["register_after_alert"], record.Fields["restarts"] = 0, false, false, restarts
 	defer func() {
 		ids := make([]string, len(restarts))
 		for i := range restarts {
 			ids[i] = restarts[i].SessionID
 		}
 		for i, created := range consumersCreated(e, &record, ids) {
-			restarts[i].ConsumerCreated = created
+			if restarts[i].Registration != nil {
+				restarts[i].ConsumerCreated = created
+			}
 		}
 		record.Fields["restarts"] = restarts
 		record, err = finishEvent(e, record, err)
 	}()
+	flag := func(name string) (bool, error) {
+		raw, ok := event.Params[name]
+		if !ok {
+			return false, nil
+		}
+		if b, ok := raw.(bool); ok {
+			return b, nil
+		}
+		return false, fmt.Errorf("restart_lost: %s %v is not true or false", name, raw)
+	}
+	waitForAlert, err := flag("wait_for_alert")
+	if err != nil {
+		return record, err
+	}
+	afterAlert, err := flag("register_after_alert")
+	if err != nil {
+		return record, err
+	}
+	record.Fields["wait_for_alert"], record.Fields["register_after_alert"] = waitForAlert, afterAlert
+	sessions, err := makerExtension[MakerSessions](e, event.Name, "MakerSessions")
+	if err != nil {
+		return record, err
+	}
+	if afterAlert {
+		if _, named := event.Params["count"]; named || waitForAlert {
+			return record, errors.New("restart_lost: register_after_alert names no count and no wait_for_alert: it registers the sessions an earlier restart_lost of wait_for_alert left without their consumer")
+		}
+		alerts, err := makerExtension[MakerAlerts](e, event.Name, "MakerAlerts")
+		if err != nil {
+			return record, err
+		}
+		return record, registerAfterAlert(ctx, e, sessions, alerts, &record, &restarts)
+	}
 	count, err := eventCount(event.Params, "count", 1)
 	if err != nil {
 		return record, err
@@ -792,13 +866,6 @@ func makeRestartLost(ctx context.Context, e *EventContext, event ScheduledEvent)
 		return record, errors.New("restart_lost: count is 0")
 	}
 	record.Fields["count"] = count
-	waitForAlert := false
-	if raw, ok := event.Params["wait_for_alert"]; ok {
-		if waitForAlert, ok = raw.(bool); !ok {
-			return record, fmt.Errorf("restart_lost: wait_for_alert %v is not true or false", raw)
-		}
-	}
-	record.Fields["wait_for_alert"] = waitForAlert
 	stream, err := makerExtension[MakerStream](e, event.Name, "MakerStream")
 	if err != nil {
 		return record, err
@@ -807,43 +874,56 @@ func makeRestartLost(ctx context.Context, e *EventContext, event ScheduledEvent)
 	if err != nil {
 		return record, err
 	}
-	sessions, err := makerExtension[MakerSessions](e, event.Name, "MakerSessions")
-	if err != nil {
-		return record, err
-	}
-	var alerts MakerAlerts
+	var kept LifecycleSessions
 	if waitForAlert {
-		if alerts, err = makerExtension[MakerAlerts](e, event.Name, "MakerAlerts"); err != nil {
+		if _, err := makerExtension[MakerAlerts](e, event.Name, "MakerAlerts"); err != nil {
+			return record, err
+		}
+		if kept, err = makerExtension[LifecycleSessions](e, event.Name, "LifecycleSessions"); err != nil {
 			return record, err
 		}
 	}
 	for i := range count {
-		spec, seq, debt, err := startRestartTarget(ctx, e, stream, event.Name, i)
+		spec, seq, debt, err := startRestartTarget(ctx, e, stream, kept, event.Name, i)
 		if spec.ID != "" {
 			restarts = append(restarts, lostRestart{SessionID: spec.ID, Listener: spec.Listener, MessageStreamSeq: seq, Owed: debt.owed(), Resume: debt.last})
 		}
 		if err != nil {
 			return record, err
 		}
-		if err := restartLost(ctx, e, stream, log, sessions, alerts, &restarts[len(restarts)-1]); err != nil {
+		restart := &restarts[len(restarts)-1]
+		release, deleted, err := loseConsumer(ctx, e, stream, log, sessions, restart)
+		if waitForAlert && err == nil {
+			run := lifecycleRunOf(e)
+			run.mu.Lock()
+			run.alerts = append(run.alerts, &alertRestart{restart: *restart, deleted: deleted, release: release})
+			run.mu.Unlock()
+			continue
+		}
+		if release != nil {
+			err = errors.Join(err, registerLost(ctx, sessions, restart))
+			release()
+		}
+		if err != nil {
 			return record, err
 		}
 	}
 	return record, nil
 }
 
-// restartLost makes one restart of restart_lost on restart's session.
-func restartLost(ctx context.Context, e *EventContext, stream MakerStream, log MakerLog, sessions MakerSessions, alerts MakerAlerts, restart *lostRestart) error {
+// loseConsumer reads restart's consumer, holds the session's own registrations, deletes the
+// consumer and waits at most 30 s for the listener's missing-consumer line, and answers the
+// release of the hold, nil where it held nothing, and the time of the delete.
+func loseConsumer(ctx context.Context, e *EventContext, stream MakerStream, log MakerLog, sessions MakerSessions, restart *lostRestart) (func(), time.Time, error) {
 	read, err := stream.SessionConsumer(ctx, restart.SessionID)
 	if err != nil {
-		return fmt.Errorf("restart_lost: read the consumer of %s: %w", restart.SessionID, err)
+		return nil, time.Time{}, fmt.Errorf("restart_lost: read the consumer of %s: %w", restart.SessionID, err)
 	}
 	restart.DeliveredStreamSeq = read.Delivered
 	release, err := sessions.HoldRegistrations(restart.SessionID)
 	if err != nil {
-		return err
+		return nil, time.Time{}, err
 	}
-	defer release()
 	deleted := e.now()
 	answer, err := stream.DeleteSessionConsumer(ctx, restart.SessionID)
 	restart.Delete = &answer
@@ -851,9 +931,10 @@ func restartLost(ctx context.Context, e *EventContext, stream MakerStream, log M
 		err = errors.New(answer.Error)
 	}
 	if err != nil {
-		return fmt.Errorf("restart_lost: delete the consumer of %s: %w", restart.SessionID, err)
+		release()
+		return nil, deleted, fmt.Errorf("restart_lost: delete the consumer of %s: %w", restart.SessionID, err)
 	}
-	if err := awaitMaker(ctx, e, missingConsumerWait, fmt.Sprintf("restart_lost: no missing-consumer line of %s at %s", restart.SessionID, restart.Listener), func() (bool, error) {
+	err = awaitMaker(ctx, e, missingConsumerWait, fmt.Sprintf("restart_lost: no missing-consumer line of %s at %s", restart.SessionID, restart.Listener), func() (bool, error) {
 		lines, err := log.MissingConsumerLines(ctx, restart.Listener)
 		for _, line := range lines {
 			if line.SessionID == restart.SessionID && !line.At.Before(deleted) {
@@ -862,14 +943,17 @@ func restartLost(ctx context.Context, e *EventContext, stream MakerStream, log M
 			}
 		}
 		return false, err
-	}); err != nil {
-		return err
+	})
+	if err != nil {
+		release()
+		return nil, deleted, err
 	}
-	if alerts != nil {
-		if restart.Alert, err = awaitAlert(ctx, e, alerts, deleted); err != nil {
-			return err
-		}
-	}
+	return release, deleted, nil
+}
+
+// registerLost registers restart's session with its own body and its last done as its resume
+// point, which its listener must answer 200 with the consumer start after that done.
+func registerLost(ctx context.Context, sessions MakerSessions, restart *lostRestart) error {
 	registration, err := sessions.Register(ctx, restart.SessionID, restart.Resume)
 	restart.Registration = &registration
 	if err != nil {
@@ -884,8 +968,51 @@ func restartLost(ctx context.Context, e *EventContext, stream MakerStream, log M
 	return nil
 }
 
-// awaitAlert waits until the missing-consumer alert fires, or its rule's for plus alertGrace has
-// passed since deleted, whichever comes first.
+// registerAfterAlert is restart_lost with register_after_alert: for each session an earlier
+// restart_lost of wait_for_alert left without its consumer in e's run, it waits until the
+// missing-consumer alert has fired since the session's delete, or the rule's for plus alertGrace
+// has passed since it, then registers the session (registerLost) and puts its registrations back.
+// A wait that would pass the settle bound fails at once, naming the event to schedule later, and
+// leaves that session and the ones after it to a later register_after_alert. Each restart's record
+// keeps its earlier evidence, its alert's wait and its registration; count is the sessions it
+// registered.
+func registerAfterAlert(ctx context.Context, e *EventContext, sessions MakerSessions, alerts MakerAlerts, record *EventRecord, restarts *[]lostRestart) error {
+	run := lifecycleRunOf(e)
+	run.mu.Lock()
+	waiting := run.alerts
+	run.alerts = nil
+	run.mu.Unlock()
+	if len(waiting) == 0 {
+		return errors.New("restart_lost: no earlier restart_lost of wait_for_alert in this run left a session without its consumer")
+	}
+	leave := func(rest []*alertRestart) {
+		run.mu.Lock()
+		run.alerts = slices.Concat(rest, run.alerts)
+		run.mu.Unlock()
+	}
+	for i, w := range waiting {
+		*restarts = append(*restarts, w.restart)
+		restart := &(*restarts)[len(*restarts)-1]
+		wait, err := awaitAlert(ctx, e, alerts, w.deleted)
+		restart.Alert = wait
+		if err != nil {
+			leave(waiting[i:])
+			return err
+		}
+		err = registerLost(ctx, sessions, restart)
+		w.release()
+		record.Fields["count"] = len(*restarts)
+		if err != nil {
+			leave(waiting[i+1:])
+			return err
+		}
+	}
+	return nil
+}
+
+// awaitAlert waits until the missing-consumer alert has fired since deleted, or its rule's for
+// plus alertGrace has passed since deleted, whichever comes first, and keeps when it fired, nil
+// where it did not. A wait that neither ends by the settle bound fails at once.
 func awaitAlert(ctx context.Context, e *EventContext, alerts MakerAlerts, deleted time.Time) (*alertWait, error) {
 	rule, err := alerts.AlertFor(sessionWithoutConsumerAlert)
 	if err != nil {
@@ -893,20 +1020,22 @@ func awaitAlert(ctx context.Context, e *EventContext, alerts MakerAlerts, delete
 	}
 	wait := &alertWait{Alert: sessionWithoutConsumerAlert, ForS: rule.Seconds()}
 	deadline := deleted.Add(rule + alertGrace)
+	bound := e.now().Add(e.bound())
 	for {
-		firing, err := alerts.AlertFiring(ctx, sessionWithoutConsumerAlert)
+		fired, err := alerts.AlertFiredAt(ctx, sessionWithoutConsumerAlert, deleted)
 		if err != nil {
 			return wait, err
 		}
 		now := e.now()
-		if firing {
-			wait.FiredAt = new(now)
-		}
-		if firing || !now.Before(deadline) {
+		wait.FiredAt = fired
+		if fired != nil || !now.Before(deadline) {
 			wait.EndedAt = now
 			return wait, nil
 		}
-		if err := e.sleep(ctx, min(makerPoll, deadline.Sub(now))); err != nil {
+		if !now.Before(bound) {
+			return wait, fmt.Errorf("restart_lost: register_after_alert came %s before the missing-consumer alert's for plus %s had passed since the delete at %s, and the alert has not fired: schedule it later", deadline.Sub(now).Round(time.Second), alertGrace, deleted.Format(time.RFC3339))
+		}
+		if err := e.sleep(ctx, min(makerPoll, deadline.Sub(now), bound.Sub(now))); err != nil {
 			return wait, err
 		}
 	}
@@ -980,7 +1109,7 @@ func makeRepairAtConfirm(ctx context.Context, e *EventContext, event ScheduledEv
 		return record, err
 	}
 	for i := range count {
-		spec, seq, debt, err := startRestartTarget(ctx, e, stream, event.Name, i)
+		spec, seq, debt, err := startRestartTarget(ctx, e, stream, nil, event.Name, i)
 		if spec.ID != "" {
 			repairs = append(repairs, repairRestart{SessionID: spec.ID, Listener: spec.Listener, MessageStreamSeq: seq, Owed: debt.owed(), Resume: debt.last})
 		}
@@ -2238,17 +2367,27 @@ func (s *workloadSessions) AlertFor(alert string) (time.Duration, error) {
 	return 0, fmt.Errorf("the evaluator evaluates no rule %s", alert)
 }
 
-// AlertFiring is MakerAlerts' read of whether alert's rule fires, by the last state the evaluator's
-// reads saw it in.
-func (s *workloadSessions) AlertFiring(_ context.Context, alert string) (bool, error) {
+// AlertFiredAt is MakerAlerts' read of when alert's rule first fired at or after since, by the
+// transitions the evaluator's reads saw: the evaluation that made it firing, or the read that first
+// saw it firing where Prometheus gave no evaluation time.
+func (s *workloadSessions) AlertFiredAt(_ context.Context, alert string, since time.Time) (*time.Time, error) {
 	if s.work.evaluator == nil {
-		return false, errors.New("the run prepared no evaluator")
+		return nil, errors.New("the run prepared no evaluator")
 	}
 	for _, rule := range s.work.evaluator.engine.Record().Rules {
-		if rule.Alert == alert {
-			n := len(rule.Transitions)
-			return n > 0 && rule.Transitions[n-1].State == "firing", nil
+		if rule.Alert != alert {
+			continue
 		}
+		for _, t := range rule.Transitions {
+			at := t.ReadAt
+			if t.At != nil {
+				at = *t.At
+			}
+			if t.State == "firing" && !at.Before(since) {
+				return new(at), nil
+			}
+		}
+		return nil, nil
 	}
-	return false, fmt.Errorf("the evaluator has no rule %s", alert)
+	return nil, fmt.Errorf("the evaluator has no rule %s", alert)
 }
