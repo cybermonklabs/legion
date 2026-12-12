@@ -79,7 +79,7 @@ DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" /work/freeze-scenarios/bin/freeze-tes
 ```
 
 The command's `--timeout` bounds the whole drive, not the product's VACUUM statement.
-The direct CLI default is four hours; the shared helper's seed invocation alone passes `--timeout 5h`.
+The direct CLI default is four hours; the shared helper's seed invocation alone passes `--timeout 7h`.
 See the [seed guide](../hnsw-freeze-seed.md) for the enclosing Job and timeout recipe.
 Scenario lock waits use the product's real 30 seconds.
 Before each seed measurement or control, the driver passively observes persisted fill and queue markers and catalog search-index readiness.

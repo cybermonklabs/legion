@@ -127,7 +127,7 @@ Handler-only regression fixtures supply explicitly labelled canonical pass evide
 High-threshold head processes use a one-second duty period; the low-threshold head uses one hour.
 The proof uses both controls and the unmodified scale-1 corpus.
 The direct CLI default is four hours.
-Only the shared helper's seed invocation passes `--timeout 5h`, bounding the entire driver, including database setup, seeding, drain, measurements and controls.
-Use a builds Job with `--deadline 21600` and wrap the whole invocation with `timeout --kill-after=5m 330m` to leave shutdown and artifact-packing margin.
+Only the shared helper's seed invocation passes `--timeout 7h`, bounding the entire driver, including database setup, seeding, drain, measurements and controls.
+Use a builds Job with `--deadline 28800` and wrap the whole invocation with `timeout --kill-after=5m 450m` to leave shutdown and artifact-packing margin.
 These are execution bounds, not a promise that the fixture and drain finish within them.
 Retain the evidence directory with the builds runner's `--artifacts /work/freeze-seed`.
