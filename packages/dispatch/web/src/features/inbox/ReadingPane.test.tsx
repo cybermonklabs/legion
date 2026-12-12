@@ -331,31 +331,6 @@ function AnswerWrites({ children }: { children: ReactNode }): ReactNode {
   return <AskAnswerWritesContext value={writes}>{children}</AskAnswerWritesContext>;
 }
 
-/** Portal targets for the phone's strip and More, kept outside the pane as in the reading view. */
-function PhoneSlots({
-  children,
-  slots,
-}: {
-  children: ReactNode;
-  slots: { mark: HTMLElement; menu: HTMLElement };
-}) {
-  const { mark, menu } = slots;
-  useEffect(() => {
-    globalThis.document.body.append(mark, menu);
-    return () => {
-      mark.remove();
-      menu.remove();
-    };
-  }, [mark, menu]);
-  return (
-    <ReadingViewSlotsContext
-      value={{ closeMenu: () => {}, holdPanels: () => () => {}, mark, menu }}
-    >
-      {children}
-    </ReadingViewSlotsContext>
-  );
-}
-
 function renderPane({
   ask,
   createEditor,
@@ -393,12 +368,6 @@ function renderPane({
   const recordHandOnsOut = (out: ReadonlySet<string>) => {
     handOnsOut.push([...out]);
   };
-  const targets = slots
-    ? {
-        mark: globalThis.document.createElement("span"),
-        menu: globalThis.document.createElement("div"),
-      }
-    : undefined;
   const tree = (row: InboxRow) => {
     const pane = (
       <ReadingPane
@@ -417,10 +386,10 @@ function renderPane({
                   <SnoozeWrites onOut={recordOut}>
                     {/* The head reads the Inbox's Assign to me state for the ask. */}
                     <AskAssignWritesProvider>
-                      {targets === undefined ? (
-                        pane
+                      {slots ? (
+                        <ReadingViewSlotsContext value>{pane}</ReadingViewSlotsContext>
                       ) : (
-                        <PhoneSlots slots={targets}>{pane}</PhoneSlots>
+                        pane
                       )}
                     </AskAssignWritesProvider>
                   </SnoozeWrites>
@@ -441,7 +410,6 @@ function renderPane({
     rerender: (row: InboxRow) => view.rerender(tree(row)),
     runtime: fake,
     snoozesOut,
-    targets,
     view,
   };
 }
@@ -804,12 +772,9 @@ function seedTwoDocuments(client: QueryClient, specVersion = 4): void {
 
 function renderPhonePane(options: Omit<Parameters<typeof renderPane>[0], "slots">) {
   const pane = renderPane({ ...options, slots: true });
-  if (pane.targets === undefined) throw new Error("the phone slots were not created");
   return {
     ...pane,
     card: pane.view.getByTestId(`ask-${options.ask.id}`),
-    mark: pane.targets.mark,
-    oldMenu: pane.targets.menu,
   };
 }
 
@@ -877,7 +842,7 @@ function expectUnknownSecondDocument(card: HTMLElement): void {
 test("on a phone the item shows no approval state until its document is read", async () => {
   const read = Promise.withResolvers<Artifact>();
   getArtifact.mockReturnValue(read.promise);
-  const { card, mark, oldMenu, view } = renderPhonePane({
+  const { card, view } = renderPhonePane({
     ask: approvalAsk(EARLIER_APPROVAL),
     seed: (client) => {
       client.setQueryData(["artifact", "artifact-1", "version", 3], versionText(3, "# Earlier"));
@@ -887,14 +852,10 @@ test("on a phone the item shows no approval state until its document is read", a
   try {
     await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
     expectNoApprovalState(approvalItem());
-    expectNoApprovalState(mark);
     expectRequestActions(card, false);
     expect(within(card).queryByRole("list", { name: "Documents of this request" })).toBeNull();
-    expectNoApprovalState(oldMenu);
-    expect(within(oldMenu).queryByText(/^Approved at version 3 on/)).toBeNull();
     await act(async () => read.resolve(phoneSpec("approved")));
     await within(approvalItem()).findByRole("button", { name: "Approved v4" });
-    expectNoApprovalState(mark);
   } finally {
     view.unmount();
     read.resolve(phoneSpec("approved"));
@@ -902,7 +863,7 @@ test("on a phone the item shows no approval state until its document is read", a
 });
 
 test("on a phone the item of a one-document request shows a chip that opens the document's reviews", async () => {
-  const { card, mark, oldMenu, view } = renderPhonePane({
+  const { card, view } = renderPhonePane({
     ask: approvalAsk(EARLIER_APPROVAL),
     seed: (client) => {
       seedPhoneSpec(client, "awaiting");
@@ -917,8 +878,6 @@ test("on a phone the item of a one-document request shows a chip that opens the 
     expect(chip).toHaveAttribute("aria-haspopup", "dialog");
     expect(chip).not.toHaveAttribute("title");
     expect(item.querySelector("[data-request-awaits]")).toBeNull();
-    expectNoApprovalState(mark);
-    expectNoApprovalState(oldMenu);
     await userEvent.setup().click(chip);
     expect(screen.getByRole("dialog", { name: "Reviews" })).toHaveTextContent("No reviews yet.");
   } finally {
@@ -927,14 +886,13 @@ test("on a phone the item of a one-document request shows a chip that opens the 
 });
 
 test("on a phone the item of an approved one-document request shows its chip", async () => {
-  const { card, mark, view } = renderPhonePane({
+  const { card, view } = renderPhonePane({
     ask: approvalAsk(EARLIER_APPROVAL),
     seed: (client) => seedPhoneSpec(client, "approved"),
   });
   try {
     await within(approvalItem()).findByRole("button", { name: "Approved v4" });
     expectApprovedSpecChip(approvalItem());
-    expectNoApprovalState(mark);
     expectRequestActions(card, false);
     expect(within(card).getAllByText(/^Approved at version 3 on/)).toHaveLength(1);
   } finally {
@@ -949,7 +907,7 @@ test("on a phone the item shows no approval state while the second document is s
     versions: [version(2)],
   });
   getArtifact.mockReturnValue(read.promise);
-  const { card, mark, view } = renderPhonePane({
+  const { card, view } = renderPhonePane({
     ask: twoDocumentApproval(EARLIER_APPROVAL),
     seed: (client) => seedPhoneSpec(client, "approved"),
   });
@@ -958,12 +916,10 @@ test("on a phone the item shows no approval state while the second document is s
     await within(approvalDocument()).findByLabelText("Document version 4");
     expectUnknownSecondDocument(card);
     expectNoApprovalState(approvalItem());
-    expectNoApprovalState(mark);
     expectRequestActions(card, false);
     await act(async () => read.resolve(verification));
     await within(approvalItem()).findByText("Verification v2");
     expectWaitingState(approvalItem(), "Verification v2", "Verification v2 awaits you");
-    expectNoApprovalState(mark);
     await waitFor(() => expectRequestActions(card, true));
     expect(within(card).getByRole("list", { name: "Documents of this request" })).toHaveTextContent(
       "spec.md v4 · Approved"
@@ -977,7 +933,7 @@ test("on a phone the item shows no approval state while the second document is s
 test("on a phone the item names the waiting lead document while the second is still being read", async () => {
   const read = Promise.withResolvers<Artifact>();
   getArtifact.mockReturnValue(read.promise);
-  const { card, mark, view } = renderPhonePane({
+  const { card, view } = renderPhonePane({
     ask: twoDocumentApproval(EARLIER_APPROVAL),
     seed: (client) => seedPhoneSpec(client, "awaiting"),
   });
@@ -985,7 +941,6 @@ test("on a phone the item names the waiting lead document while the second is st
     await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-v"));
     await within(approvalItem()).findByText("Spec v4");
     expectWaitingState(approvalItem(), "Spec v4", "Spec v4 awaits you");
-    expectNoApprovalState(mark);
     await waitFor(() => expectRequestActions(card, true));
   } finally {
     view.unmount();
@@ -994,7 +949,7 @@ test("on a phone the item names the waiting lead document while the second is st
 });
 
 test("on a phone the item shows Verification v2, not Approved, when the spec is approved at v1", async () => {
-  const { card, mark, view } = renderPhonePane({
+  const { card, view } = renderPhonePane({
     ask: twoDocumentApproval(undefined, 1),
     seed: (client) => seedTwoDocuments(client, 1),
   });
@@ -1009,7 +964,6 @@ test("on a phone the item shows Verification v2, not Approved, when the spec is 
       0
     );
     expect(item).not.toHaveTextContent("Approved");
-    expectNoApprovalState(mark);
     await waitFor(() => expectRequestActions(card, true));
     expect(within(card).getByRole("list", { name: "Documents of this request" })).toHaveTextContent(
       "spec.md v1 · Approved"
@@ -1020,7 +974,7 @@ test("on a phone the item shows Verification v2, not Approved, when the spec is 
 });
 
 test("on a phone the item counts the documents that wait", async () => {
-  const { card, mark, view } = renderPhonePane({
+  const { card, view } = renderPhonePane({
     ask: twoDocumentApproval(EARLIER_APPROVAL),
     seed: (client) => {
       seedTwoDocuments(client);
@@ -1030,7 +984,6 @@ test("on a phone the item counts the documents that wait", async () => {
   try {
     await within(approvalItem()).findByText("2 await you");
     expectWaitingState(approvalItem(), "2 await you");
-    expectNoApprovalState(mark);
     await waitFor(() => expectRequestActions(card, true));
   } finally {
     view.unmount();
@@ -1038,7 +991,7 @@ test("on a phone the item counts the documents that wait", async () => {
 });
 
 test("on a phone the item shows the lead chip when all documents are approved", async () => {
-  const { card, mark, view } = renderPhonePane({
+  const { card, view } = renderPhonePane({
     ask: twoDocumentApproval(EARLIER_APPROVAL),
     seed: (client) => {
       seedPhoneSpec(client, "approved");
@@ -1054,7 +1007,6 @@ test("on a phone the item shows the lead chip when all documents are approved", 
     await within(approvalItem()).findByRole("button", { name: "Approved v4" });
     expectApprovedSpecChip(approvalItem());
     expect(approvalItem().querySelector("[data-request-awaits]")).toBeNull();
-    expectNoApprovalState(mark);
     expectRequestActions(card, false);
     expect(within(card).getAllByText(/^Approved at version 3 on/)).toHaveLength(1);
   } finally {
@@ -1065,7 +1017,7 @@ test("on a phone the item shows the lead chip when all documents are approved", 
 test("on a phone the item shows no approval state when the second read fails, but the card offers Approve", async () => {
   const quiet = quietConsoleError();
   getArtifact.mockRejectedValue(new Error("Verification could not be read"));
-  const { card, client, mark, view } = renderPhonePane({
+  const { card, client, view } = renderPhonePane({
     ask: twoDocumentApproval(EARLIER_APPROVAL),
     seed: (client) => seedPhoneSpec(client, "approved"),
   });
@@ -1077,7 +1029,6 @@ test("on a phone the item shows no approval state when the second read fails, bu
     await within(approvalDocument()).findByLabelText("Document version 4");
     expectNoApprovalState(approvalItem());
     expect(approvalItem()).not.toHaveTextContent("Approved");
-    expectNoApprovalState(mark);
     await within(card).findByRole("button", { name: "Approve" });
     expectRequestActions(card, true);
   } finally {
@@ -1099,14 +1050,13 @@ test("on a phone the item keeps its waiting state while an edited approval is re
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(
     versionText(4, "# Spec")
   );
-  const { card, client, mark, view } = renderPhonePane({
+  const { card, client, view } = renderPhonePane({
     ask,
     seed: seedTwoDocuments,
   });
   try {
     await within(approvalItem()).findByText("Verification v2");
     expectWaitingState(approvalItem(), "Verification v2", "Verification v2 awaits you");
-    expectNoApprovalState(mark);
     await waitFor(() => expectRequestActions(card, true));
     await userEvent.setup().click(within(card).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
@@ -1122,7 +1072,6 @@ test("on a phone the item keeps its waiting state while an edited approval is re
       expect(client.getQueryState(["artifact", id])?.fetchStatus).toBe("fetching");
     }
     expectWaitingState(approvalItem(), "Verification v2", "Verification v2 awaits you");
-    expectNoApprovalState(mark);
     expectRequestActions(card, true);
   } finally {
     view.unmount();

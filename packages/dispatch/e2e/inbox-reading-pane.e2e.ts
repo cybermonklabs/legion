@@ -945,13 +945,13 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await expect(pane).toHaveCount(0);
     await assertPageFits(page);
 
-    // A decision block opens as its document; Skip to the answer, under the view's More, brings
-    // the block into the view, and two taps answer it.
+    // A decision block opens as its document; Skip to the answer, in the document's own head,
+    // brings the block into the view, and two taps answer it.
     await selectRow(page, seed.decisionAskId);
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block).toContainText(DECISION_QUESTION);
-    // The way back to the block stands in the document's own head, inside the card, not in the
-    // view's More panel (the design's Part 2, 9.6 row 3; step 9's review, fix 5).
+    // The way back to the block stands in the document's own head, inside the card (the design's
+    // Part 2, 9.6 row 3; step 9's review, fix 5); the view draws no More.
     await pane.getByRole("button", { exact: true, name: "Skip to the answer" }).click();
     await expect(block).toBeInViewport();
     // The card stands around the document the block is in, and answers it (c-fixes row 11).
@@ -964,8 +964,8 @@ test("on a phone the reading view answers a decision block, steps and approves a
 
     // The view reads the next row, the request to approve version 4: Next change steps to its
     // first changed block, and Approve approves the version it shows. Next change stands in the
-    // document's own head, inside the card, not in the view's More panel (the design's Part 2,
-    // 9.6 row 3; step 9's review, fix 5).
+    // document's own head, inside the card (the design's Part 2, 9.6 row 3; step 9's review,
+    // fix 5).
     await expect(page.locator(`[data-inbox-reading-row="${seed.approvalAskId}"]`)).toBeVisible();
     await expect(pane.getByRole("region", { name: "Document version 4" })).toBeVisible();
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(CHANGED_BLOCKS);
@@ -1156,7 +1156,6 @@ test("an option key's pick whose decision block draws after a live update took a
 
     // While the document is out the reader moves to Un-snooze, and their other session ends the
     // snooze in Dispatch.
-    await view.getByRole("button", { name: "More", exact: true }).click();
     const unsnooze = view.getByRole("button", { name: /^Un-snooze / });
     await unsnooze.focus();
     await expect(unsnooze).toBeFocused();

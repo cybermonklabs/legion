@@ -1195,8 +1195,7 @@ test("below the split width Assign to me in the reading view's head PATCHes the 
     await user.click(shortRow("ask-orphan"));
     const view = await screen.findByTestId("inbox-reading-view");
     // In the reading view the card's head has no room for Assign to me, so it stands in the
-    // card's own "⋯" (c-fixes row 15; `AskFrameHead`'s `inReadingView`); the strip's More holds
-    // Open page and the copy handles alone (`ReadingPaneHead`'s `actionsInCard`).
+    // card's own "⋯" (c-fixes row 15; `AskFrameHead`'s `inReadingView`).
     await user.click(within(view).getByRole("button", { name: /^More for / }));
     await user.click(within(view).getByRole("button", { name: "Assign to me" }));
     await waitFor(() =>

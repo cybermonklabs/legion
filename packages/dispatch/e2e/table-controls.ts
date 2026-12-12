@@ -460,9 +460,8 @@ async function expectPhoneHeight(locator: Locator, where: string): Promise<void>
 
 // The bar's own line, in reading order: the item's controls in its leading slot (Back and the
 // two steps, portalled there by the open item's head), then the selection's own Clear and its
-// overflow. The item's More is not among them: it stands only where its panel holds something,
-// and the card carries every control of the item in its own frame head (`PhoneReadingView`'s
-// `menuHolds`).
+// overflow. The item's More is not among them: the card carries every control of the item in its
+// own frame head.
 const PHONE_SELECTION_BUTTONS = [
   "Back to the Inbox list",
   "Previous item",
@@ -591,9 +590,8 @@ export async function expectPhoneInboxOneRow(
   // names it (`UrgencyWord`'s `card` place; `AskCard`'s doc: the head replaces the urgency tab
   // the card hung over its edge, which the strip carried). The strip carries Back and the issue.
   await expect(card.locator("[data-ask-urgency]")).toHaveText("High");
-  // The strip's own controls. More stands only where its panel holds something: the card
-  // carries every control of the item in its own frame head, so the panel is empty over an open
-  // question and a control that opens nothing is not drawn (`PhoneReadingView`'s `menuHolds`).
+  // The strip's own controls. The card carries every control of the item in its own frame head,
+  // so the strip draws no More over an open question.
   // The bar that replaces the strip below does draw it, since the selection's Snooze and Dismiss
   // go in its panel.
   await expect(strip).not.toContainText("HIGH");
@@ -607,7 +605,7 @@ export async function expectPhoneInboxOneRow(
   ).toHaveCount(0);
   await expect(
     card.locator("[data-ask-card-head]"),
-    `${where}: the card's own frame head, which holds the controls the strip's More would`
+    `${where}: the card's own frame head, which holds the item's controls`
   ).toBeVisible();
   await expectPhoneAskBody(card, scene.question, `${where}: opened question`);
   await expectPhoneFixedPart(page, `${where}: opened question`);
@@ -622,8 +620,8 @@ export async function expectPhoneInboxOneRow(
   await expectPhoneFixedPart(page, `${where}: opened question, one row marked`);
   const selectionButton = (name: string) => selection.getByRole("button", { exact: true, name });
   // Next item comes first so the control without the portal fails on its locator. The bar's
-  // own overflow is named "More selection actions" (`SelectionBar`), where the strip's
-  // is "More": the bar holds the selection's Snooze and Dismiss behind it, and the item's
+  // own overflow is named "More selection actions" (`SelectionBar`), and the strip draws no
+  // More: the bar holds the selection's Snooze and Dismiss behind it, and the item's
   // controls stand in its leading slot beside Back.
   for (const name of ["Next item", "Previous item", "Back to the Inbox list"]) {
     await expect(selectionButton(name)).toBeVisible();

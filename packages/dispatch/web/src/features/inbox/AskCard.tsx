@@ -150,8 +150,8 @@ export interface AskCardProps {
  *
  * In the Inbox's phone reading view the card draws the same head as one 36 px line, so the
  * priority and Snooze stand where they stand at every other width (the owner's finding of
- * 2026-11-30 16:03Z, c-fixes row 15); the strip over the card carries the issue, the card's own
- * "⋯" holds Assign to me, and the view's More the pane's copy handles.
+ * 2026-11-30 16:03Z, c-fixes row 15); the strip over the card carries the issue, and the card's
+ * own "⋯" holds Assign to me.
  *
  * It also holds the form that holds the ask's state (`useAskAnswerForm`), which reads the ask's
  * thread. It reads it only while the card stands on screen or near it (`useQueriesOnScreen`): a
@@ -219,9 +219,8 @@ export function AskCard({
   const reference = itemRoute("ask", displayedAsk, askOwner);
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
   const urgency = askUrgency(displayedAsk.urgency);
-  // In a phone's reading view the strip above the card carries the item's title, and Open page
-  // and the copy handles stand in its More panel, so the card takes the tighter padding of that
-  // width.
+  // In a phone's reading view the strip above the card carries the item's title, so the card
+  // takes the tighter padding of that width.
   const dense = useContext(ReadingViewSlotsContext) !== null;
   // The card's children - its options, its record, Decline to answer and the approval it
   // follows - take the page's colours wherever the card is drawn inside `NoTooltips` (the new

@@ -135,9 +135,8 @@ function QuestionCard({
 
 /** An anchored question, and a question in no document: the card, whose frame's head carries
  *  the issue and the Inbox's controls, so the column draws no head line
- *  of its own above it. In a phone's reading view the strip carries the kind, the urgency and
- *  the title, and the card its own actions under its question; the view draws no More, since
- *  the head's panel holds nothing (step 9's review, fix 5). */
+ *  of its own above it. In a phone's reading view the strip carries the title, and the card its
+ *  own actions under its question. */
 function CardBody(flow: PaneFlowProps): ReactNode {
   return (
     <PaneFrame head={null}>
@@ -704,9 +703,8 @@ function ApprovalBody({
    *  to fill (row 26). */
   const [drawnFor, setDrawnFor] = useState<string | undefined>(undefined);
   const onDrawn = useCallback((askId: string) => setDrawnFor(askId), []);
-  // The request's first document, which the head's strip mark and the approval's state are
-  // drawn from (`ApprovalState`, `RequestAwaits`); the panel under the question reads whichever
-  // document the reader is on.
+  // The request's first document, which the approval's state is drawn from (`ApprovalState`,
+  // `RequestAwaits`); the panel under the question reads whichever document the reader is on.
   const settled = useSettledOnDocument(approval.artifact_id);
   const artifact = useQuery({
     ...artifactQueryOptions(approval.artifact_id),

@@ -858,8 +858,7 @@ for (const { control, opens, where } of [
 }
 
 /** A More panel on the page, with a control of its own, a Labels list opened from inside it, and
- *  a Search that opens the palette drawn inside the panel's element, as Request changes is drawn
- *  among a phone reading view's More controls (`usePanelDismiss`). */
+ *  a Search that opens the palette drawn inside the panel's element (`usePanelDismiss`). */
 function PaletteInsideAPanel() {
   const [more, setMore] = useState(false);
   const [labels, setLabels] = useState(false);

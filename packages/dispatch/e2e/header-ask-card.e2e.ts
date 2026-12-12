@@ -680,7 +680,7 @@ const AUDITED_CONTROLS = [
 ].join(", ");
 
 /** Every control the press-square audit reads: those above, the phone reading view's strip
- *  - Back, the item's steps and More where it draws one - and the asker's name in the card's
+ *  - Back and the item's steps - and the asker's name in the card's
  *  byline, the link to its live view that takes a press square of its own under a finger
  *  (`styles.css`'s `data-byline-name`). The strip is no part of the height audit's roots (it is
  *  the separately scoped control bar), but its squares stand over the card's head below it, so
@@ -2300,7 +2300,7 @@ test("row 12: the card draws the question, its options, the thread and then the 
   await readSettledInInbox("the Inbox's reading view at 390 px");
   // The approval request is read in the same places and orders: request, then its document in
   // the Inbox only, then the thread. The note box and its controls follow the replies in Oldest
-  // first and precede them in Newest first. At 390 px they stay in the item's flow, not More.
+  // first and precede them in Newest first. At 390 px they stay in the item's flow.
   const approval = await seedApprovalWithReplies(3);
   // The words `seedApprovalWithReplies` writes under the request, which are not the question
   // thread's: a reply of this seed reads "Reply 3 on the request."
@@ -2347,7 +2347,9 @@ test("row 12: the card draws the question, its options, the thread and then the 
         named
       );
       // Approve and the request for changes stand under the box, in the thread's slot with it,
-      // and nowhere else: neither in the pane's head nor behind the reading view's More.
+      // and nowhere else: not in the pane's head. The check below also names the reading view's
+      // More panel (`[data-inbox-more-menu]`), which the view no longer draws, so that half of
+      // it finds nothing.
       for (const name of ["Approve", "Request changes"]) {
         const control = card.getByRole("button", { exact: true, name }).first();
         await expect(control, `${named}: ${name} in the card`).toBeVisible();
@@ -3853,8 +3855,8 @@ test("row 23: the card's box and its bylines @phone", async ({ page }) => {
 // The owner's finding of 2026-11-30 01:39Z, item 4 (plan v10): on a phone the card's own actions
 // stand in the card. The reading view draws no More beside them: the column's own head holds
 // nothing now, since the card's frame head carries the issue, Open page and the copy handles
-// (the design's Part 2, 9.4; step 9's review, fix 5), and a control whose panel is empty is one
-// the reader presses for nothing (`inbox/PhoneReadingView.tsx`).
+// (the design's Part 2, 9.4; step 9's review, fix 5), so the view draws no More whose panel would
+// hold nothing for the reader to press.
 test("on a phone the card holds its own actions and the view draws no More @phone", async ({
   page,
 }) => {
@@ -5184,10 +5186,12 @@ function cardHead(card: Locator, host: CardHost, width: number): Locator {
     .first();
 }
 
-/** Where a member that R2 puts in a phone's strip or its More is looked for: below 768 px in the
- *  Inbox, the reading view around the card, which holds the strip (the plan's R2 heights: the
- *  strip keeps the kind mark and the title, and More holds Open page and the copy handles); the
- *  card everywhere else. */
+/** Where a member that R2 put in a phone's strip or its More is looked for: below 768 px in the
+ *  Inbox, the reading view around the card, which holds the strip; the card everywhere else. The
+ *  plan's R2 heights kept the kind mark and the title in the strip, and Open page and the copy
+ *  handles in the view's More. The view draws no More now, and its strip no kind mark, so inside
+ *  the view the kind mark, Open page and the copy handles are found in the card's own frame head
+ *  and its "⋯". */
 function stripScope(page: Page, card: Locator, host: CardHost, width: number): Locator {
   return host === "inbox" && width < 768 ? readingView(page) : card;
 }
@@ -5277,7 +5281,7 @@ interface FieldContext {
   readonly host: CardHost;
   readonly named: string;
   readonly page: Page;
-  /** Where the field is looked for: the card, or `stripScope` for a member R2 puts in a phone's
+  /** Where the field is looked for: the card, or `stripScope` for a member R2 put in a phone's
    *  strip or its More (`CardField.strip`). */
   readonly scope: Locator;
   readonly seed: OpenAskSeed;
@@ -5309,7 +5313,8 @@ interface CardField {
   readonly shapes: readonly CardShape[];
   /** The hosts that draw it; both where it names none. */
   readonly hosts?: readonly CardHost[];
-  /** A member R2 puts in a phone's strip or its More, outside the card (`stripScope`). */
+  /** A member R2 put in a phone's strip or its More, outside the card (`stripScope`, which says
+   *  where each stands now). */
   readonly strip?: boolean;
   readonly check: (context: FieldContext) => Promise<void>;
 }
@@ -7316,10 +7321,11 @@ async function expectKindOnce(pane: Locator, named: string): Promise<void> {
   await expect(pane.locator("[data-ask-kind]"), `${named}: the kind, once`).toHaveCount(1);
 }
 
-/** Reads that neither menu of the phone's reading view holds what answers the approval: the
- *  card's own "⋯" and the view's More, each opened and closed in turn (PreviewSmoke's
- *  smoke-inbox-approval-more-menu-390-png, where Approve and Request changes stand behind
- *  "⋯"). A menu the page does not draw hides nothing, so it is passed over. */
+/** Reads that the card's own "⋯" in the phone's reading view does not hold what answers the
+ *  approval, opened and closed in turn (PreviewSmoke's smoke-inbox-approval-more-menu-390-png,
+ *  where Approve and Request changes stand behind "⋯"). The list also names the view's More,
+ *  which the view no longer draws: a menu the page does not draw hides nothing, so it is passed
+ *  over. */
 async function expectNotBehindAMenu(page: Page, named: string): Promise<void> {
   for (const [what, control, panel] of [
     ["the card's ⋯", "[data-ask-more]", "[data-ask-more-menu]"],
@@ -7351,7 +7357,7 @@ async function expectNotBehindAMenu(page: Page, named: string): Promise<void> {
 // design's Part 4, 9.6 row 4), and draws the kind once in its head. With no reply the box and
 // the two controls stand there, in view with no scroll; with replies the jump to them stands
 // there instead, and a press on it brings the discussion and those controls into view. At 390 px
-// none of them stands behind the card's "⋯" or the reading view's More.
+// none of them stands behind the card's "⋯".
 test(`${APPROVAL_FOOT}: no replies, the pane opens: Approve, Request changes and the note box stand pinned at its foot @phone`, async ({
   page,
 }) => {

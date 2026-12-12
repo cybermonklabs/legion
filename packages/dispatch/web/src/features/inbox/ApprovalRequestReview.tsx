@@ -101,14 +101,14 @@ function stripName(name: string): string {
 }
 
 /**
- * The request's state on a phone's reading strip (`PaneHead`'s `mark`) while a document of it
- * waits on the reader: which one, at the version the request names, in the awaiting pill's
- * colour, or how many. The strip drew the request's first document's chip alone, so a request
- * whose spec stays approved while its Verification document waits read "Approved v1" there, the
- * fault this column fixes. One line, as wide as that
- * chip: at 390 px the strip holds the item's key beside about 110 px of mark, and "Verification
- * v2 awaits you" whole, 172 px, pushed the key under it and More off the screen. So "awaits you"
- * is read out and shown as the mark's title, and the pill shows the document and its version.
+ * The request's state in the card (`ApprovalState`) while a document of it waits on the reader:
+ * which one, at the version the request names, in the awaiting pill's colour, or how many. The
+ * strip drew the request's first document's chip alone, so a request whose spec stays approved
+ * while its Verification document waits read "Approved v1" there, the fault this column fixes.
+ * One line, as wide as that chip: at 390 px the strip held the item's key beside about 110 px of
+ * mark, and "Verification v2 awaits you" whole, 172 px, pushed the key under it and More off the
+ * screen. So "awaits you" is read out and shown as the pill's title, and the pill shows the
+ * document and its version.
  */
 export function RequestAwaits({ documents }: { documents: readonly RequestDocument[] }): ReactNode {
   const waiting = documents.filter(({ approved }) => approved === false);

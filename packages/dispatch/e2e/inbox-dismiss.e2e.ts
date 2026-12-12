@@ -334,10 +334,10 @@ test("on a phone a row is marked from its short row, a thread's reply keeps it a
     await expect(readingView(page)).toHaveCount(0);
     await selectRow(page, agentRowId(seeded.agent));
     await page.mouse.move(0, 0);
-    // The unrelated Ask mark keeps the selection bar in place of the reading strip's More.
+    // The unrelated Ask mark keeps the selection bar in place of the reading strip.
     await expect(page.getByRole("toolbar", { name: "Selected rows" })).toContainText("1 selected");
-    // The strip and its More are what the bar replaces; the card's own "⋯" over the question is
-    // this part's and stays (`AskFrameHead`).
+    // The strip is what the bar replaces, and it draws no More; the card's own "⋯" over the
+    // question is this part's and stays (`AskFrameHead`).
     await expect(
       readingView(page)
         .locator("[data-inbox-reading-bar]")

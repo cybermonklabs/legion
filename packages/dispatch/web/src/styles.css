@@ -1012,9 +1012,9 @@ html:has([data-issue-page]) {
    `e2e/header-ask-card.e2e.ts`) - lands inside it. 44 px and not 45: the head wraps to a second
    line on a narrow screen, and a square that ran 45 px down shared its last pixel with the
    square of the control under it, where a press at that pixel landed on the control below
-   (the audit's reading at 390 px, 2026-12-03). The strip over the head draws no More where its
-   panel holds nothing (`PhoneReadingView`), so the pixel the head's square shares with the
-   strip's carries no control of the strip's at the x of the head's own. */
+   (the audit's reading at 390 px, 2026-12-03). The strip over the head draws no More
+   (`PhoneReadingView`), so the pixel the head's square shares with the strip's carries no
+   control of the strip's at the x of the head's own. */
 @media (any-pointer: coarse) {
   [data-testid="inbox-reading-view"]
     [data-ask-card-head]

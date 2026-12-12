@@ -2744,9 +2744,9 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   const [repositoryWord, repositoryLeft, repositoryPicked] =
     step === 0 ? ["acme/gadgets", [], /^acme\/gadgets$/] : ["inh", ["Inherit"], /^acme\/widgets$/];
   // The head of the pane a row opens, for the row picked: the reading column's, or below its
-  // width the reading view's (INFRA-5200), whose head's controls a phone draws under the view's
-  // More (#6159's `PhoneReadingView`), outside the pane, which each list's reach opens there
-  // (`headControls`).
+  // width the reading view's, where the card's own frame head inside the pane holds the item's
+  // controls (`headControls`). The view's More panel, which this also names, is no longer drawn,
+  // so that half finds nothing.
   const paneHead = inboxPane(page).or(readingView(page).locator("[data-inbox-more-menu]"));
   // The Inbox's two Snoozes. A row's Snooze is in the head of the pane its row opens.
   const snoozed = seed.snoozes[step] ?? { after: "", bulk: "", row: "" };
@@ -6388,9 +6388,8 @@ test("at 390 the Inbox selection bar replaces the reading strip and preserves it
   const bar = page.getByRole("toolbar", { name: "Selected rows" });
   const item = (surface: Locator, name: string) =>
     surface.getByRole("button", { exact: true, name });
-  // The strip draws More only where its panel holds something, and this part's card carries
-  // every control of the item in its own frame head, so an open question's strip draws none
-  // (`PhoneReadingView`'s `menuHolds`; step 9's review, fix 5). The bar that replaces it does
+  // This part's card carries every control of the item in its own frame head, so an open
+  // question's strip draws no More (step 9's review, fix 5). The bar that replaces it does
   // draw one, for the selection's Snooze and Dismiss, so that control has no strip control to
   // carry the focus back to.
   await expect(

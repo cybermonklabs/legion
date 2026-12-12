@@ -312,8 +312,8 @@ test("on a phone the Inbox lists its first row within 56 px of the top, under on
 // The phone's opened item: the card's body starts within 92 px of the screen's top, an urgent
 // question's too, and at most one strip of 44 px holds still, top and foot together. The strip
 // slides away as the item scrolls down, so nothing holds still then, and comes back as it scrolls
-// up. The arrows step through the rows in the list's order, and More holds the item's controls.
-// The numbers are read first, before any check of the design.
+// up. The arrows step through the rows in the list's order, and the card's own frame head holds
+// the item's controls. The numbers are read first, before any check of the design.
 // SLOW(>=2s): two questions and a thread seeded, then three opened items, two scrolls and the
 // arrows through all three.
 test("on a phone an opened item's card body starts within 92 px of the top, under one strip of 44 px that slides away on scroll @phone @phone-only", async ({
@@ -641,8 +641,9 @@ test("on a phone an opened item's strip comes first in the focus order and stays
 });
 
 // The Inbox's keys reach what they name on a phone: `f` opens the bar's search with the focus in
-// it, and `h`, from a question's row or from its opened item, opens More at the question's
-// Snooze, on the screen.
+// it, and `h`, from a question's row or from its opened item, puts the focus on the question's
+// Snooze, in the card's own frame head, on the screen. The title's "opens More" is from when the
+// reading view's More held that Snooze; the view draws no More now.
 // SLOW(>=2s): two questions and a thread seeded, then the keys from the list and the item.
 test("on a phone f opens the search and h opens More at the question's Snooze @phone @phone-only", async ({
   browser,
@@ -666,7 +667,8 @@ test("on a phone f opens the search and h opens More at the question's Snooze @p
     await expect(snooze).toBeFocused();
     await expect(snooze).toBeVisible();
 
-    // From the opened item: the same Snooze, with More shut before the key.
+    // From the opened item: the same Snooze. The view draws no More now, so the check below that
+    // its panel is shut before the key finds no panel.
     await backToList(page);
     await selectRow(page, seed.longId);
     await expect(paneScroller(page)).toBeFocused();

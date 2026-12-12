@@ -134,8 +134,7 @@ export function KindMark({ kind }: { kind: AskKind }): ReactNode {
   );
 }
 
-/** The kind with its mark and its word, in 14 px weight 600: the head's first item, and on a
- *  phone the reading view's strip's, beside the item's title (`StripMark`). Inside
+/** The kind with its mark and its word, in 14 px weight 600: the head's first item. Inside
  *  `NoTooltips` the word is the page's own (R21), as every word the head draws is. */
 export function KindLabel({
   kind,
@@ -302,10 +301,9 @@ export function sessionHandles(
  *  title and tmux target. It is drawn closed as `hidden`, so the Inbox's `o` and `y` still find
  *  Open page and the copy control in it. Where several cards stand together it is named after
  *  the question it belongs to, as Snooze and every other control of a row is
- *  (`useControlName`): the phone's reading view draws its own More beside this one, and two
- *  controls called "More" would name the same thing twice. A host that draws one question
- *  alone, at that question's own address, draws the plain "More" (`AskCardHead.oneQuestion`):
- *  there is no second question for it to be told apart from.
+ *  (`useControlName`). A host that draws one question alone, at that question's own address,
+ *  draws the plain "More" (`AskCardHead.oneQuestion`): there is no second question for it to be
+ *  told apart from.
  *
  *  It is exported for the one host that draws the card with no frame head of its own: a
  *  question inside a document's decision block, whose header mounts this menu so that the

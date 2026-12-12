@@ -221,7 +221,7 @@ import {
 } from "./own-send-landing";
 import { columnTemplate, PaneDivider, useListWidth } from "./PaneDivider";
 import { PhoneInboxBar } from "./PhoneInboxBar";
-import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
+import { PhoneReadingView } from "./PhoneReadingView";
 import { PhoneAnsweredRow, PhoneAskRow, PhoneThreadRow } from "./PhoneRows";
 import { type PlacedRow, usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
@@ -408,7 +408,6 @@ const PHONE_ITEM_CONTROLS = [
   "[data-inbox-back]",
   "[data-inbox-previous]",
   "[data-inbox-next]",
-  "[data-inbox-more]",
 ];
 /** The bulk bar's snooze picker, its list's trigger: `h` hands it focus and Escape takes it back
  *  to the list. */
@@ -1433,7 +1432,7 @@ export interface InboxProps {
  * and `n` open stands here, over the list rather than in it, so neither the list's loading line
  * nor its error takes the message the person is writing.
  * On a phone, while rows are marked over an opened item, the selection bar takes the strip's
- * place. It holds Back and the item's Previous item, Next item and More before the count.
+ * place. It holds Back and the item's Previous item and Next item before the count.
  */
 export function Inbox({
   filter,
@@ -1557,8 +1556,6 @@ function InboxBody({
     setAddressSearch(filter.q);
     if ((filter.q ?? "") !== "") setPhoneSearching(true);
   }
-  // The phone reading view's More, which a key that reaches one of the head's controls shows.
-  const phoneMore = useRef<PhoneMore | null>(null);
   // One inbox query, shared with the nav badge, the sidebar, the agents page and the margin; the
   // list below is a client-side partition of it, so an answered row leaves every surface at once.
   const inbox = useQuery(inboxQuery());
@@ -1788,13 +1785,6 @@ function InboxBody({
   const openPhoneSearch = () => {
     flushSync(() => setPhoneSearching(true));
     searchRef.current?.focus();
-  };
-  /** Acts on `element` once the reader can see it: on a phone the head's controls are under the
-   *  reading view's More, which shows them first (`PhoneMore.reach`). */
-  const reach = (element: HTMLElement, act: (element: HTMLElement) => void) => {
-    const more = phoneMore.current;
-    if (more === null) act(element);
-    else more.reach(element, act);
   };
   const agentText = useAgentText();
   // Every row's snooze write, held by ask around this list (`Inbox`) rather than by the control
@@ -3179,12 +3169,12 @@ function InboxBody({
         if (mode === "cards") {
           inDrawerCard(
             (row) => row.querySelector<HTMLElement>(COPY_REF_SELECTOR),
-            (control) => reach(control, (copy) => copy.click())
+            (control) => control.click()
           );
           return;
         }
         const copy = inHand(COPY_REF_SELECTOR);
-        if (copy !== null) reach(copy, (control) => control.click());
+        if (copy !== null) copy.click();
       },
       when: () => {
         if (mode !== "list" && mode !== "cards") return inHand(COPY_REF_SELECTOR) !== null;
@@ -3396,14 +3386,14 @@ function InboxBody({
         if (mode === "cards") {
           inDrawerCard(
             (row) => row.querySelector<HTMLElement>(ROW_SNOOZE_SELECTOR),
-            (control) => reach(control, (snooze) => snooze.focus())
+            (control) => control.focus()
           );
           return;
         }
         // The selected short row carries no Snooze of its own: the reading column's head does,
         // for the row it is showing.
         const snooze = inHand(ROW_SNOOZE_SELECTOR);
-        if (snooze !== null) reach(snooze, (control) => control.focus());
+        if (snooze !== null) snooze.focus();
       },
       // The selection's key works from wherever marking leaves the reader - a row, the checkbox
       // they just ticked, the bar - but not from inside an ask they are answering: an option
@@ -4731,7 +4721,6 @@ function InboxBody({
                   {readingView ? (
                     <PhoneReadingView
                       itemControlsHost={phoneItemControlsHost}
-                      more={phoneMore}
                       onBack={paneSelection.close}
                       row={subject}
                       selectionShown={bulkBarShown}
