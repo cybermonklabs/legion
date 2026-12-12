@@ -112,7 +112,7 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 		takeTurn := func(ctx context.Context) (bool, error) {
 			bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), turnGuard)
 			defer cancel()
-			release, err := pool.FactTurn(bounded)
+			release, err := pool.FactGate(bounded, true)
 			if err != nil {
 				return false, err
 			}

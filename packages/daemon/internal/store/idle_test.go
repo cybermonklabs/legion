@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -19,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // The idle view is one read per issue and it reads the four activity columns from the store, not
@@ -679,7 +679,7 @@ func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = park.Rollback(ctx) }()
-	if err := treelifecycle.Serialize(ctx, park); err != nil {
+	if err := takeExclusiveForTest(ctx, park); err != nil {
 		t.Fatal(err)
 	}
 	// The park stands the root at done with its tree lingering (moveIssueTx, which ends its runs), in
