@@ -111,9 +111,9 @@ Each item below names a subtest, then what it requires.
 
   the real edit that commits at 4.75 s, whose `ReadyForQuery` the relay holds back to 6.5 s, reads as a pass with no long transaction, no coverage failure and no gap
 
-- `an end interval straddling 5 s, the observer held across its look before 5 s, stays incomplete`
+- `an end interval straddling 5 s, the observer held across its look before 5 s, is settled short by its backend's state_change`
 
-  the same edit with the observer's answers held back from 4.65 s to 5.4 s reads as incomplete: one unresolved coverage record naming its transaction and R1 path, length bounds on both sides of 5 s, and no long transaction; the check of the first edit's window fails on it
+  the same edit with the observer's answers held back from 4.65 s to 5.4 s: by the client's clock its end interval straddles 5 s, but the late look finds its backend idle, whose `state_change`, no earlier than the commit, is within 5 s of the transaction's `xact_start`; it reads as a pass with no long transaction, no coverage failure and no gap, and the reader holds one `dispatch: transaction ended within 5s` record of its transaction naming that bound; the same check of a short record over the first edit's window, which needed none, fails
 
 - `an export missing one serving process is nonpassing`
 

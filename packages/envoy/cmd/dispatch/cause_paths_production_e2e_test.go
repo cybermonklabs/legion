@@ -615,6 +615,21 @@ func cppKnownShort(report causepaths.Report) []string {
 	return nil
 }
 
+// cppSettledShort holds report's reading to one short record of tx: the transaction its backend's
+// state_change, read idle, bounds within 5 s of its xact_start.
+func cppSettledShort(report causepaths.Report, tx string) []string {
+	var short []longtx.Line
+	for _, line := range report.Reader.Verdict.Records {
+		if line.Kind == longtx.ShortLine && line.Tx == tx {
+			short = append(short, line)
+		}
+	}
+	if tx == "" || len(short) != 1 || short[0].BoundMs > longtx.After.Milliseconds() || short[0].StateChange == "" {
+		return []string{fmt.Sprintf("short records %+v, want one of %q bounded within 5 s by its backend's state_change", short, tx)}
+	}
+	return nil
+}
+
 // observerPort is the port process A's observer connection comes to PostgreSQL from, through
 // the relay.
 func (rig *cppRig) observerPort(t *testing.T) int {
@@ -700,8 +715,8 @@ func TestCausePathsProductionControls(t *testing.T) {
 	straddleFrom, straddleTo := straddle.sent, straddle.answered.Add(cppSettle)
 	time.Sleep(time.Until(straddleTo.Add(cppSettle)))
 	// The same edit with what the server sends the observer's connection held back across its look
-	// before 5 s: that look answers past 5 s and finds the transaction gone, so the transaction's
-	// end interval straddles 5 s on an R1 path.
+	// before 5 s: that look answers past 5 s and finds the transaction gone, so by the client's
+	// clock its end interval straddles 5 s on an R1 path, and the look finds its backend idle.
 	observerPort := rig.observerPort(t)
 	heldObserver := rig.holdOn(t, "artifact_versions",
 		func() (httpAnswer, error) { return edit(rig.a, issues["held-observer-edit"], "before", "after") },
@@ -828,18 +843,16 @@ func TestCausePathsProductionControls(t *testing.T) {
 		}
 	})
 
-	t.Run("an end interval straddling 5 s, the observer held across its look before 5 s, stays incomplete", func(t *testing.T) {
+	t.Run("an end interval straddling 5 s, the observer held across its look before 5 s, is settled short by its backend's state_change", func(t *testing.T) {
 		report := rig.judge(t, "straddling end", heldFrom, heldTo)
-		if report.Verdict != causepaths.Incomplete || len(report.ByPath) != 0 || len(report.CoverageFailures) != 1 {
-			t.Fatalf("the straddling edit %s reads %s, %d long paths, coverage failures %+v; want incomplete with one coverage record and no long transaction: %s",
-				heldObserver.tx, report.Verdict, len(report.ByPath), report.CoverageFailures, cppReasons(report))
+		for _, fault := range cppKnownShort(report) {
+			t.Errorf("the edit %s, whose look before 5 s came late: %s", heldObserver.tx, fault)
 		}
-		record := report.CoverageFailures[0]
-		if record.Reason != longtx.ReasonUnresolved || record.Tx != heldObserver.tx || record.Class.Role != causepaths.R1 || record.Class.ID != "version-insert" ||
-			record.LengthMinMs >= longtx.After.Milliseconds() || record.LengthMs <= longtx.After.Milliseconds() {
-			t.Errorf("the straddling edit's record reads %+v; want an unresolved record of %s on the R1 path version-insert, its length's bounds on both sides of 5 s", record, heldObserver.tx)
+		for _, fault := range cppSettledShort(report, heldObserver.tx) {
+			t.Errorf("the edit %s, whose look before 5 s came late: %s", heldObserver.tx, fault)
 		}
-		txobsControl(t, "the check of the edit read on time, over the edit whose look before 5 s came late", cppKnownShort(report))
+		txobsControl(t, "the settled check of the edit whose look came late, over the edit read on time",
+			cppSettledShort(rig.judge(t, "end before the look before 5 s, settled check", straddleFrom, straddleTo), straddle.tx))
 	})
 
 	t.Run("an export missing one serving process is nonpassing", func(t *testing.T) {

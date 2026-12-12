@@ -460,6 +460,56 @@ func TestJudgeRejectsIncompleteAcknowledgements(t *testing.T) {
 	}
 }
 
+// A short record reads with its evidence, the backend's state_change, the transaction's
+// xact_start and the bound between them, and is no failure: a span it falls in passes, with the
+// record among its records and no long transaction or coverage record. One with no tx, no
+// state_change, no bound, or a bound over 5000 ms does not parse.
+func TestAShortRecordReadsWithItsEvidenceAndPasses(t *testing.T) {
+	t.Parallel()
+	start := parsedTime(t, "2026-12-06T12:00:00Z")
+	short := fmt.Sprintf(`time=%s level=INFO msg=%q process=p1 tx=9@1#2/2 path="dispatch/api.run x.go:1" pid=9 backend_start=2026-12-06T11:00:00Z vxid=2/2 xact_start=2026-12-06T12:00:10Z earliest_start=2026-12-06T12:00:09.9Z application="" length_min_ms=4500 state_change=2026-12-06T12:00:14.8Z bound_ms=4800`,
+		start.Add(15500*time.Millisecond).Format(time.RFC3339Nano), ShortMessage)
+	var malformed []string
+	for _, part := range []string{" tx=9@1#2/2", " state_change=2026-12-06T12:00:14.8Z", " bound_ms=4800"} {
+		malformed = append(malformed, strings.Replace(short, part, "", 1))
+	}
+	malformed = append(malformed, strings.Replace(short, "bound_ms=4800", "bound_ms=5001", 1))
+	text := lifecycle("p1", start, 12, true) + short + "\n" + strings.Join(malformed, "\n") + "\n"
+	verdict, err := Judge([]Log{{Source: "local", Reader: strings.NewReader(text)}}, start.Add(10*time.Second), start.Add(30*time.Second), nil)
+	if err != nil || !verdict.Pass || len(verdict.Transactions) != 0 || len(verdict.Coverage) != 0 {
+		t.Fatalf("a span with a short record: %+v, %v; want a pass", verdict, err)
+	}
+	var found []Line
+	for _, line := range verdict.Records {
+		if line.Kind == ShortLine {
+			found = append(found, line)
+		}
+	}
+	if len(found) != 1 || found[0].Tx != "9@1#2/2" || found[0].XactStart != "2026-12-06T12:00:10Z" ||
+		found[0].StateChange != "2026-12-06T12:00:14.8Z" || found[0].BoundMs != 4800 || found[0].LengthMinMs != 4500 {
+		t.Errorf("short records %+v, want the one well-formed record with its evidence", found)
+	}
+}
+
+// An acknowledgement counting incomplete candidates gives its gap their names; one written before
+// acknowledgements named them gives the same gap with none.
+func TestAnIncompleteGapNamesItsCandidates(t *testing.T) {
+	t.Parallel()
+	start := parsedTime(t, "2026-12-06T12:00:00Z")
+	const names = "pid=23994 backend_start=2026-12-12T22:27:33.195272Z looks=144/3123,- earliest_start=2026-12-12T22:35:59.6165Z reason=unsettled"
+	for _, row := range []struct{ attribute, want string }{
+		{` incomplete_candidates="` + names + `"`, names},
+		{"", ""},
+	} {
+		log := strings.Replace(lifecycle("p", start, 3, true), "observations=0 failures=0",
+			"observations=0 failures=0 incomplete=1"+row.attribute, 2)
+		verdict, err := Judge([]Log{{Source: "local", Reader: strings.NewReader(log)}}, start.Add(5*time.Second), start.Add(7*time.Second), nil)
+		if err != nil || verdict.Pass || len(verdict.Gaps) != 1 || verdict.Gaps[0].Reason != GapIncomplete || verdict.Gaps[0].Candidates != row.want {
+			t.Errorf("incomplete acknowledgement%s: %+v, %v; want one incomplete gap naming %q", row.attribute, verdict, err, row.want)
+		}
+	}
+}
+
 // Each gives every line of a log that carries a time, a record or not, in the log's order, with
 // the time and source Read gives a record: a TextHandler line with its message and attributes, a
 // jsonPayload with its message, and an entry whose payload reads as no line with its time and pod

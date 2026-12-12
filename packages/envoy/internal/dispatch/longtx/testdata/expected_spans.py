@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 MESSAGES = {
     "dispatch: transaction open longer than 5s": "open",
     "dispatch: long transaction ended": "end",
+    "dispatch: transaction ended within 5s": "short",
     "dispatch: transaction observation incomplete": "coverage",
     "dispatch: transaction observer started": "started",
     "dispatch: transaction observer covered": "covered",
@@ -17,10 +18,11 @@ MESSAGES = {
 }
 STRINGS = {"process": "Process", "tx": "Tx", "path": "Path", "application": "Application",
            "backend_start": "BackendStart", "vxid": "VXID", "xact_start": "XactStart", "end": "End",
-           "seen": "Seen", "reason": "Reason", "error": "Error"}
+           "seen": "Seen", "reason": "Reason", "error": "Error", "state_change": "StateChange",
+           "incomplete_candidates": "Candidates"}
 NUMBERS = {"pid": "PID", "age_ms": "AgeMs", "length_ms": "LengthMs", "length_min_ms": "LengthMinMs",
            "observations": "Observations", "failures": "Failures", "unresolved": "Unresolved",
-           "interval_ms": "IntervalMs", "incomplete": "Incomplete"}
+           "interval_ms": "IntervalMs", "incomplete": "Incomplete", "bound_ms": "BoundMs"}
 PAIR = re.compile(r'([^\s=]+)=("(?:[^"\\]|\\.)*"|\S*)')
 
 

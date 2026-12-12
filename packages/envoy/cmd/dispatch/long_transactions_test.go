@@ -55,6 +55,26 @@ time=2026-01-01T00:00:11.000Z level=INFO msg="dispatch: transaction observer cov
 		t.Fatalf("incomplete acknowledgement: exit=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
 	}
 
+	out.Reset()
+	errOut.Reset()
+	const names = "pid=42 backend_start=2026-01-01T00:00:00Z looks=3/7,3/8 earliest_start=2026-01-01T00:00:04Z reason=unsettled"
+	named := strings.Replace(lifecycle, "observations=1 failures=0", `observations=1 failures=0 incomplete=1 incomplete_candidates="`+names+`"`, 1)
+	if code := readLongTransactions(args, strings.NewReader(named), &out, &errOut); code != 1 ||
+		!strings.Contains(out.String(), `unresolved=0 incomplete=1 incomplete_candidates="`+names+`"`) ||
+		!strings.Contains(out.String(), ": incomplete observation ("+names+")\n") {
+		t.Fatalf("incomplete acknowledgement naming its candidate: exit=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	short := lifecycle + `time=2026-01-01T00:00:06.000Z level=INFO msg="dispatch: transaction ended within 5s" process=p1 tx=42@1#3/7 path="dispatch/api.run x.go:1" pid=42 backend_start=2026-01-01T00:00:00Z vxid=3/7 xact_start=2026-01-01T00:00:00.5Z earliest_start=2026-01-01T00:00:00.250Z application="" length_min_ms=4500 state_change=2026-01-01T00:00:05.3Z bound_ms=4800
+`
+	if code := readLongTransactions(args, strings.NewReader(short), &out, &errOut); code != 0 ||
+		!strings.Contains(out.String(), "2026-01-01T00:00:06.000Z stdin short process=p1 tx=42@1#3/7 bound_ms=4800 state_change=2026-01-01T00:00:05.3Z xact_start=2026-01-01T00:00:00.5Z") ||
+		!strings.Contains(out.String(), "long-transactions: PASS from "+from+" to "+to+": 3 records, 0 long transactions, 0 coverage records, 0 gaps, 1 processes, 2 acknowledgements\n") {
+		t.Fatalf("a short record: exit=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
+	}
+
 	long := lifecycle + `time=2026-01-01T00:00:06.000Z level=WARN msg="dispatch: long transaction ended" process=p1 tx=42@1#3/7 path="dispatch/api.run x.go:1" pid=42 backend_start=2026-01-01T00:00:00Z vxid=3/7 xact_start=2026-01-01T00:00:00.5Z earliest_start=2026-01-01T00:00:00.250Z application="" length_min_ms=5400 length_ms=5600 end=commit seen=ready
 time=2026-01-01T00:00:05.600Z level=WARN msg="dispatch: transaction open longer than 5s" process=p1 tx=42@1#3/7 path="dispatch/api.run x.go:1" pid=42 backend_start=2026-01-01T00:00:00Z vxid=3/7 xact_start=2026-01-01T00:00:00.5Z earliest_start=2026-01-01T00:00:00.250Z application="" age_ms=5100
 `

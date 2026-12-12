@@ -471,7 +471,7 @@ const testSource = "dispatch-transaction-watch-test"
 // reading program should read it: at its time to the millisecond, as the text handler writes it.
 func recordedLines(records []slog.Record, from, to time.Time) []longtx.Line {
 	kinds := map[string]longtx.Kind{
-		longtx.OpenMessage: longtx.OpenLine, longtx.EndMessage: longtx.EndLine, longtx.CoverageMessage: longtx.CoverageLine,
+		longtx.OpenMessage: longtx.OpenLine, longtx.EndMessage: longtx.EndLine, longtx.ShortMessage: longtx.ShortLine, longtx.CoverageMessage: longtx.CoverageLine,
 		longtx.StartedMessage: longtx.StartedLine, longtx.CoveredMessage: longtx.CoveredLine, longtx.StoppedMessage: longtx.StoppedLine,
 	}
 	var lines []longtx.Line
@@ -529,6 +529,12 @@ func recordedLines(records []slog.Record, from, to time.Time) []longtx.Line {
 				line.Failures = attr.Value.Int64()
 			case longtx.IncompleteKey:
 				line.Incomplete = attr.Value.Int64()
+			case longtx.CandidatesKey:
+				line.Candidates = attr.Value.String()
+			case longtx.StateChangeKey:
+				line.StateChange = attr.Value.String()
+			case longtx.BoundKey:
+				line.BoundMs = attr.Value.Int64()
 			case longtx.UnresolvedKey:
 				line.Unresolved = attr.Value.Int64()
 			case longtx.IntervalKey:

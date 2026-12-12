@@ -811,6 +811,21 @@ func txobsStraddles(run txobsRun, lines []longtx.Line, tx string) []string {
 	return nil
 }
 
+// txobsSettledShort holds records to one short record of run's way, of tx, that its backend's
+// state_change bounds within 5000 ms of its xact_start.
+func txobsSettledShort(run txobsRun, records []longtx.Line, tx string) []string {
+	var short []longtx.Line
+	for _, line := range records {
+		if line.Kind == longtx.ShortLine && strings.HasPrefix(line.Path, run.way.pathPrefix()) {
+			short = append(short, line)
+		}
+	}
+	if tx == "" || len(short) != 1 || short[0].Tx != tx || short[0].BoundMs > 5000 || short[0].StateChange == "" || short[0].XactStart == "" {
+		return []string{fmt.Sprintf("%s: want one short record of %q bounded within 5000 ms by its backend's state_change, got %+v", run.way.name, tx, short)}
+	}
+	return nil
+}
+
 // txobsOneMessageFaults holds the one-message fixture's lines to its two transactions apart: the
 // first, which only the message's xact_start dates, an unresolved coverage record under its own id,
 // and the second, open long enough for reads more than 5 s apart to find it, its long records and
@@ -1427,16 +1442,17 @@ func TestTransactionObserverLive(t *testing.T) {
 		txobsReport(t, txobsNone(run, txobsLinesOf(verdict.Records, run)))
 	})
 
-	t.Run("with the observer held across its look before 5 s, the same end is incomplete coverage, never long and never a pass", func(t *testing.T) {
+	t.Run("with the observer held across its look before 5 s, the same end is settled short by its backend's state_change", func(t *testing.T) {
 		verdict := rig.judge(t, "held before 5 s", final, heldBefore.from, heldBefore.to)
 		run := heldBefore.run(txobsUnread.name)
 		txobsReport(t, txobsStray(verdict.Records, heldBefore.runs))
-		txobsReport(t, txobsStraddles(run, txobsLinesOf(verdict.Records, run), run.tx(0)))
+		txobsReport(t, txobsNone(run, txobsLinesOf(verdict.Records, run)))
+		txobsReport(t, txobsSettledShort(run, verdict.Records, run.tx(0)))
 		txobsReport(t, txobsNone(heldRun, txobsLinesOf(verdict.Records, heldRun)))
-		if verdict.Pass || len(verdict.Transactions) > 0 || len(verdict.Coverage) != 1 {
-			t.Errorf("the window with the observer held: pass %t, %+v, %+v; want no pass, no long transaction and its one coverage record", verdict.Pass, verdict.Transactions, verdict.Coverage)
-		}
-		txobsControl(t, "the short check of the window with the observer held", txobsShortWindow(verdict))
+		txobsReport(t, txobsShortWindow(verdict))
+		dropped := rig.writeLocal(t, "control-no-short", txobsWithout(final.text, `msg="`+longtx.ShortMessage+`"`))
+		without := rig.read(t, "control held before 5 s without its short record", dropped, heldBefore.from, heldBefore.to, true, txobsSource)
+		txobsControl(t, "the settled check over the window without its short record", txobsSettledShort(run, without.Records, run.tx(0)))
 	})
 
 	t.Run("the observer's reads are bounded at the server and it never reads its own backend", func(t *testing.T) {
@@ -1565,7 +1581,7 @@ func TestTransactionObserverLive(t *testing.T) {
 		txobsControl(t, "no coverage", txobsIdle(rig.read(t, "control no coverage", log, idleFrom, idleTo, true, txobsSource)))
 	})
 
-	t.Run("control: a dropped failure, late or straddling record still fails the reader", func(t *testing.T) {
+	t.Run("control: a dropped failure, late or own-read record still fails the reader", func(t *testing.T) {
 		dropped := rig.writeLocal(t, "control-no-failure-record", txobsWithout(final.text, `msg="`+longtx.CoverageMessage+`"`))
 		for _, row := range []struct {
 			name   string
@@ -1575,7 +1591,6 @@ func TestTransactionObserverLive(t *testing.T) {
 		}{
 			{"failed", failed, func(run txobsRun, lines []longtx.Line) []string { return txobsFailed(run, lines, 7*time.Second) }},
 			{"late", late, func(run txobsRun, lines []longtx.Line) []string { return txobsLate(run, lines, 5300*time.Millisecond) }},
-			{"held before 5 s", heldBefore, func(run txobsRun, lines []longtx.Line) []string { return txobsStraddles(run, lines, run.tx(0)) }},
 			{"own backend ended", endedOwn, func(run txobsRun, lines []longtx.Line) []string { return txobsEndedOwn(run, lines, 7*time.Second) }},
 		} {
 			verdict := rig.read(t, "control dropped "+row.name, dropped, row.window.from, row.window.to, true, txobsSource)
@@ -1684,7 +1699,7 @@ func TestTransactionObserverLive(t *testing.T) {
 			txobsGoesOn.name:     {"long", "long"},
 		}},
 		{shortUnread, "short", nil},
-		{heldBefore, "coverage", map[string][]string{txobsHeldObserver.name: {"short"}}},
+		{heldBefore, "short", nil},
 		{ownRead, "coverage", nil},
 		{late, "coverage", nil},
 		{failed, "coverage", nil},

@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/sjawhar/envoy/internal/dispatch/longtx"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -169,21 +170,17 @@ func TestAnUnreadResponseThatEndsBeforeTheLookBefore5sLogsNothing(t *testing.T) 
 	}
 }
 
-// The same unread response, with the observer's one connection held across the look due before
-// 5 s: that look comes past 5 s and finds the transaction gone, so its length is known only to lie
-// on both sides of 5 s. That is incomplete evidence: one unresolved coverage record naming the
-// transaction, never a long-transaction record and never silence, and the check that passes the
-// look on time fails on it.
-func TestAnUnreadResponseThatEndsWhileTheObserverIsHeldIsIncompleteCoverage(t *testing.T) {
+// A look answered past 5 s need not leave the length unresolved: the same backend's state_change,
+// read with it idle and no transaction or transaction id, is no earlier than the transaction's
+// end. This bound is under 5 s even while its answer waits unread.
+func TestAnUnreadResponseThatEndsWhileTheObserverIsHeldIsSettledByStateChange(t *testing.T) {
 	t.Parallel()
 	lines := unreadResponse(t, true)
-	if len(lines) != 1 || lines[0].Kind != longtx.CoverageLine || lines[0].Reason != longtx.ReasonUnresolved {
-		t.Fatalf("want one unresolved coverage record, got %+v", lines)
+	if len(lines) != 1 || lines[0].Kind != longtx.ShortLine || lines[0].BoundMs < 4800 ||
+		lines[0].BoundMs > 5000 || lines[0].StateChange == "" || lines[0].XactStart == "" || lines[0].Tx == "" {
+		t.Fatalf("want the unread transaction settled within 5 s with its idle-state bound, got %+v", lines)
 	}
-	if line := lines[0]; line.LengthMinMs >= 5000 || line.LengthMs <= 5000 || line.Tx == "" {
-		t.Errorf("the record %+v, want bounds that straddle 5000 ms and the transaction's identity", line)
-	}
-	requireFails(t, "the check of the look on time, over the late look's records", unreadShortFaults(lines))
+	requireFails(t, "the no-record check over the late look's short settlement", unreadShortFaults(lines))
 }
 
 // A read of Postgres's view that fails is a coverage record with its error, and the transaction it
@@ -268,8 +265,8 @@ func TestFailedObservationsStayIncompleteAcrossAcknowledgements(t *testing.T) {
 }
 
 // Feed changing-transaction views directly so this episode does not depend on racing Postgres.
-// It counts from the first unsettled read, writes one coverage record at the third, stays counted
-// over further acknowledgements, and clears only on a settled read or when the candidate ends.
+// With no evidence of a recent start, the old backend counts from its first unsettled read,
+// writes one coverage record at the third, and clears on a settled read or the candidate's end.
 func TestUnsettledObservationsStayIncompleteUntilSettledOrEnded(t *testing.T) {
 	t.Parallel()
 	text := &logtest.Buffer{}
@@ -282,7 +279,7 @@ func TestUnsettledObservationsStayIncompleteUntilSettledOrEnded(t *testing.T) {
 		defer conn.mu.Unlock()
 		conn.finish()
 	})
-	view := backendView{found: true, backendStart: time.Now(), xactStart: time.Now()}
+	view := backendView{found: true, backendStart: time.Now().Add(-time.Hour), xactStart: time.Now(), before: "1/1", after: "1/2"}
 	observe := func(readErr error) {
 		now := time.Now()
 		view.lower, view.upper = now, now
@@ -298,8 +295,9 @@ func TestUnsettledObservationsStayIncompleteUntilSettledOrEnded(t *testing.T) {
 	lines := readLines(t, text.String(), time.Time{}, endOfTime)
 	coverage := 0
 	for _, line := range lines {
-		if line.Kind == longtx.CoveredLine && line.Incomplete != 1 {
-			t.Errorf("unsettled acknowledgement %+v, want one incomplete candidate", line)
+		if line.Kind == longtx.CoveredLine && (line.Incomplete != 1 ||
+			!strings.Contains(line.Candidates, "pid=1 backend_start="+stamp(view.backendStart)+" looks=1/1,1/2 earliest_start=")) {
+			t.Errorf("unsettled acknowledgement %+v, want the incomplete candidate and both lock looks", line)
 		}
 		if line.Kind == longtx.CoverageLine {
 			coverage++
@@ -1238,5 +1236,301 @@ func TestOpenFollowsNoTransactionAndOpensNoObserver(t *testing.T) {
 	t.Cleanup(opened.Pool.Close)
 	if opened.Pool.watch != nil || opened.Pool.observer != nil || holdsWatch(opened.Pool.Config().ConnConfig.Tracer) {
 		t.Errorf("Open's store: watch %v, observer pool %v, tracer watched %t; want none", opened.Pool.watch, opened.Pool.observer, holdsWatch(opened.Pool.Config().ConnConfig.Tracer))
+	}
+}
+
+// captureBackend reads one backend of a connection of the test's own, apart from store's pools,
+// through store's observer, as the observer reads every backend: once while the connection holds a
+// transaction, and once after it committed and, where after is not empty, ran after too, so that
+// the backend went idle that much later. Each answers as Postgres's view had it.
+func captureBackend(t *testing.T, store *Store, database, after string) (open, idle backendView) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	pid := conn.PgConn().PID()
+	read := func() backendView {
+		views, err := store.Pool.watch.observer.read(ctx, []int32{int32(pid)})
+		if err != nil {
+			t.Fatalf("read backend %d: %v", pid, err)
+		}
+		return views[pid]
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open = read()
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if after != "" {
+		if _, err := conn.Exec(ctx, after); err != nil {
+			t.Fatal(err)
+		}
+	}
+	idle = read()
+	if !open.found || open.vxid == "" || open.xactStart.IsZero() || !idle.found || !idle.xactStart.IsZero() ||
+		idle.idleSince.IsZero() || !idle.backendStart.Equal(open.backendStart) || idle.pid != pid {
+		t.Fatalf("backend %d: read in its transaction %+v, read idle %+v; want it open, then the same backend idle", pid, open, idle)
+	}
+	return open, idle
+}
+
+// boundRecords is what a candidate of pid 7 writes, inside a synctest bubble, when its first read,
+// 4.5 s after it opened, finds open, the transaction it tracks, and its next, answered 5.3 s after
+// it opened, finds later: by the client's clock the transaction's length lies on both sides of
+// 5 s.
+func boundRecords(t *testing.T, open, later backendView) []longtx.Line {
+	t.Helper()
+	var lines []longtx.Line
+	synctest.Test(t, func(t *testing.T) {
+		conn, text, epoch, _ := lookCandidate()
+		defer finishCandidate(conn)
+		first, late := epoch.Add(firstLook), epoch.Add(5300*time.Millisecond)
+		observeAt(conn, open, first, first, nil)
+		observeAt(conn, later, late, late, nil)
+		lines = readLines(t, text.String(), time.Time{}, endOfTime)
+	})
+	return lines
+}
+
+// within is whether bound, in whole milliseconds, is length rounded up.
+func within(bound int64, length time.Duration) bool {
+	return time.Duration(bound)*time.Millisecond >= length && time.Duration(bound-1)*time.Millisecond < length
+}
+
+// A captured backend found idle, with no transaction and no transaction id, changed state no
+// earlier than the end of the transaction a read found it hold, so its state_change less that
+// transaction's xact_start bounds the transaction's length. A bound within 5 s settles a straddle:
+// one short record naming the state_change, the xact_start and the bound, and no coverage record.
+func TestAnIdleBackendsStateChangeSettlesAStraddleShort(t *testing.T) {
+	t.Parallel()
+	database := watchedDatabase(t)
+	store, _ := openWatched(t, database, false)
+	open, idle := captureBackend(t, store, database, "")
+	lines := boundRecords(t, open, idle)
+	if len(lines) != 1 || lines[0].Kind != longtx.ShortLine || lines[0].Tx != longtx.TxID(7, open.backendStart, open.vxid) ||
+		lines[0].StateChange != stamp(idle.idleSince) || lines[0].XactStart != stamp(open.xactStart) ||
+		!within(lines[0].BoundMs, idle.idleSince.Sub(open.xactStart)) || lines[0].BoundMs > 5000 {
+		t.Fatalf("backend idle since %s after a transaction from %s: want one short record of %s naming both and their bound, got %+v",
+			idle.idleSince, open.xactStart, longtx.TxID(7, open.backendStart, open.vxid), lines)
+	}
+}
+
+// The same backend, idle only after a statement more than 5 s past its transaction's start: the
+// bound is above 5 s, which says nothing of which side of 5 s the transaction ended on. It stays an
+// unresolved coverage record, never a long transaction, naming the bound that did not settle it.
+func TestAnIdleBackendsStateChangePast5sLeavesTheStraddleUnresolved(t *testing.T) {
+	t.Parallel()
+	database := watchedDatabase(t)
+	store, _ := openWatched(t, database, false)
+	open, idle := captureBackend(t, store, database, "select pg_sleep(5.1)")
+	lines := boundRecords(t, open, idle)
+	if len(lines) != 1 || lines[0].Kind != longtx.CoverageLine || lines[0].Reason != longtx.ReasonUnresolved ||
+		lines[0].LengthMinMs >= 5000 || lines[0].LengthMs <= 5000 || lines[0].StateChange != stamp(idle.idleSince) ||
+		lines[0].XactStart != stamp(open.xactStart) || !within(lines[0].BoundMs, idle.idleSince.Sub(open.xactStart)) ||
+		lines[0].BoundMs <= 5000 {
+		t.Fatalf("backend idle since %s, more than 5 s after a transaction from %s: want one unresolved record naming both and their bound, got %+v",
+			idle.idleSince, open.xactStart, lines)
+	}
+}
+
+// An idle backend of another start, which a read of the tracked backend's pid finds once that
+// backend is gone, bounds nothing of the tracked transaction, though its state_change would: the
+// straddle stays unresolved and names no state_change. The tracked backend's own idle read, with a
+// later state_change than the other's, settles the same straddle short.
+func TestAnotherBackendsStateChangeDoesNotSettleAStraddle(t *testing.T) {
+	t.Parallel()
+	database := watchedDatabase(t)
+	store, _ := openWatched(t, database, false)
+	open, own := captureBackend(t, store, database, "")
+	_, other := captureBackend(t, store, database, "")
+	if lines := boundRecords(t, open, own); len(lines) != 1 || lines[0].Kind != longtx.ShortLine {
+		t.Fatalf("the transaction's own backend idle: want its short record, got %+v", lines)
+	}
+	lines := boundRecords(t, open, other)
+	if len(lines) != 1 || lines[0].Kind != longtx.CoverageLine || lines[0].Reason != longtx.ReasonUnresolved ||
+		lines[0].StateChange != "" || lines[0].BoundMs != 0 {
+		t.Fatalf("a backend of another start found idle: want one unresolved record naming no state_change, got %+v", lines)
+	}
+}
+
+// unsettledView is a read of the backend started at started that found its transaction changing:
+// the first look at its lock found 3/9 and the second 3/10, the snapshot taken at at on the
+// database's clock, or, with at zero, with no time a look could read.
+func unsettledView(started, at time.Time) backendView {
+	return backendView{found: true, pid: 7, backendStart: started, xactStart: started.Add(time.Minute),
+		before: "3/9", after: "3/10", lower: at, upper: at}
+}
+
+// An unsettled read hides nothing where no transaction the backend can hold at the read began
+// 5 s or more before it. Only looks at the backend bound that: here the read before it, which
+// found 3/9 open since the candidate opened, on the database's clock. A read under 5 s past that
+// start is not incomplete; one 5 s or more past it is; one whose snapshot time no look could read
+// gives no bound and is; and a candidate unsettled across 5 s is incomplete from the first read
+// at or past it. Each runs in a bubble whose clock only the test moves.
+func TestAnUnsettledReadIsIncompleteOnlyWhereItsBackendMayHoldA5sTransaction(t *testing.T) {
+	t.Parallel()
+	ms := func(n int) time.Duration { return time.Duration(n) * time.Millisecond }
+	for _, row := range []struct {
+		name       string
+		reads      []time.Duration
+		unbounded  bool
+		incomplete []int64
+	}{
+		{"a young candidate", []time.Duration{ms(4900)}, false, []int64{0}},
+		{"a bound 5 s before the read", []time.Duration{ms(5000)}, false, []int64{1}},
+		{"no readable bound", []time.Duration{ms(4900)}, true, []int64{1}},
+		{"crossing 5 s while unsettled", []time.Duration{ms(4900), ms(4950), ms(5000), ms(5050)}, false, []int64{0, 0, 1, 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				conn, _, epoch, started := lookCandidate()
+				defer finishCandidate(conn)
+				first := epoch.Add(firstLook)
+				observeAt(conn, openView(started, epoch, "3/9", first), first, first, nil)
+				for i, after := range row.reads {
+					at := epoch.Add(after)
+					view := unsettledView(started, at)
+					if row.unbounded {
+						view.lower, view.upper = time.Time{}, time.Time{}
+					}
+					observeAt(conn, view, at, at, nil)
+					if got := conn.watch.incomplete.Load(); got != row.incomplete[i] {
+						t.Errorf("an unsettled read %s after the transaction began: %d incomplete, want %d", after, got, row.incomplete[i])
+					}
+				}
+			})
+		})
+	}
+}
+
+// protocolCandidate is a connection of pid 7, its backend started an hour ago and identified, whose
+// protocol the watch follows whole through a writer and a reader of the test's own, for a test
+// inside a synctest bubble: write is the client sending message, and answer the server's
+// ReadyForQuery of status.
+func protocolCandidate(t *testing.T) (conn *watchedConn, write func(pgproto3.FrontendMessage), answer func(byte)) {
+	conn = &watchedConn{watch: newTransactionWatch(slog.New(slog.DiscardHandler), 0), pid: 7, whole: true,
+		backendStart: time.Now().Add(-time.Hour)}
+	conn.connected.Store(true)
+	writer := &protocolWriter{Writer: io.Discard, conn: conn}
+	reader := &protocolReader{conn: conn}
+	write = func(message pgproto3.FrontendMessage) {
+		encoded, err := message.Encode(nil)
+		if err == nil {
+			_, err = writer.Write(encoded)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	answer = func(status byte) {
+		encoded, err := (&pgproto3.ReadyForQuery{TxStatus: status}).Encode(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader.scan(encoded)
+	}
+	return conn, write, answer
+}
+
+// readUnsettledAt hands conn's candidate an unsettled read of its backend answered now whose
+// snapshot no look could time, so that only the client's sends can bound it, and answers how many
+// candidates are incomplete after it.
+func readUnsettledAt(conn *watchedConn) int64 {
+	conn.mu.Lock()
+	view := unsettledView(conn.backendStart, time.Time{})
+	conn.mu.Unlock()
+	at := time.Now()
+	observeAt(conn, view, at, at, nil)
+	return conn.watch.incomplete.Load()
+}
+
+// A BEGIN pipelined behind a query, sent before the query's ReadyForQuery 'I' came, starts its
+// transaction no earlier than its own send, which bounds it: the first message the 'I' does not
+// answer, not the first sent after the 'I' came. Measured to each read's answer, the read 4.9 s
+// after the BEGIN's send is not incomplete, and the one 5 s after is, where the 'I”s arrival would
+// still be 4.5 s back.
+func TestAPipelinedBeginGetsNoLaterBoundThanItsOwnSend(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		conn, write, answer := protocolCandidate(t)
+		defer finishCandidate(conn)
+		write(&pgproto3.Query{String: "select 1"})
+		time.Sleep(time.Second)
+		write(&pgproto3.Query{String: "begin"})
+		sent := time.Now()
+		time.Sleep(500 * time.Millisecond)
+		answer('I')
+		answer('T')
+		time.Sleep(time.Until(sent.Add(4900 * time.Millisecond)))
+		if got := readUnsettledAt(conn); got != 0 {
+			t.Errorf("4.9 s after the BEGIN's send: %d incomplete, want none", got)
+		}
+		time.Sleep(time.Until(sent.Add(5 * time.Second)))
+		if got := readUnsettledAt(conn); got != 1 {
+			t.Errorf("5 s after the BEGIN's send, 4.5 s after the 'I' came: %d incomplete, want one", got)
+		}
+	})
+}
+
+// A connection whose ReadyForQuery 'I' the watch has not seen gives no bound from the client's
+// sends, however recent its only message.
+func TestAConnectionWithNoObservedIdleAnswerGetsNoClientBound(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		conn, write, _ := protocolCandidate(t)
+		defer finishCandidate(conn)
+		write(&pgproto3.Query{String: "begin"})
+		time.Sleep(time.Second)
+		if got := readUnsettledAt(conn); got != 1 {
+			t.Errorf("1 s after the only message, with no 'I' seen: %d incomplete, want one", got)
+		}
+	})
+}
+
+// The client's sends bound only the backend the watch identified for the connection: the pid of
+// its BackendKeyData, with the start the watch held for it before the read. A read of another pid,
+// or of a backend whose start the watch learns only from that read, gets no bound from them, where
+// the matched backend's read 1 s after the BEGIN's send is not incomplete.
+func TestAMismatchedBackendGetsNoClientBound(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		pid        uint32
+		identified bool
+		incomplete int64
+	}{
+		{"the matched backend", 7, true, 0},
+		{"another pid", 8, true, 1},
+		{"a start not held before the read", 7, false, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				conn, write, answer := protocolCandidate(t)
+				defer finishCandidate(conn)
+				write(&pgproto3.Query{String: "select 1"})
+				answer('I')
+				write(&pgproto3.Query{String: "begin"})
+				answer('T')
+				time.Sleep(time.Second)
+				view := unsettledView(conn.backendStart, time.Time{})
+				view.pid = row.pid
+				if !row.identified {
+					conn.mu.Lock()
+					conn.backendStart = time.Time{}
+					conn.mu.Unlock()
+				}
+				at := time.Now()
+				observeAt(conn, view, at, at, nil)
+				if got := conn.watch.incomplete.Load(); got != row.incomplete {
+					t.Errorf("%d incomplete, want %d", got, row.incomplete)
+				}
+			})
+		})
 	}
 }

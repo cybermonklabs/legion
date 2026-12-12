@@ -3537,6 +3537,23 @@ test("an R3 coverage record of the cold phase fails nothing at the head, stays i
   });
 });
 
+test("an R3 incomplete-observation gap names its candidates where the acknowledgement does, and an older gap reads as before", () => {
+  const names =
+    "pid=23994 backend_start=2026-12-12T22:27:33.195272Z looks=144/3123,- earliest_start=2026-12-12T22:35:59.6165Z reason=unsettled";
+  const named = {
+    Process: "p1",
+    From: "a",
+    To: "b",
+    Reason: "incomplete observation",
+    Candidates: names,
+  };
+  const older = { Process: "p1", From: "c", To: "d", Reason: "incomplete observation" };
+  const result = analyze(writeRun({ r3: { Gaps: [named, older] } }), "head");
+  expect(result.failures).toContain(
+    `R3's coverage does not hold its span: p1 a to b: incomplete observation (${names}); p1 c to d: incomplete observation`
+  );
+});
+
 /** An R3 coverage record of each phase, each naming its transaction and the stack that opened it. */
 const COLD_COVERAGE = {
   Kind: "coverage",

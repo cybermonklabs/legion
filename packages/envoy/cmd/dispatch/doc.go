@@ -424,9 +424,19 @@
 // evidence: a read is judged by when it was sent and answered and by the database's own times, so
 // a late read that finds the transaction gone past 5 s writes a coverage line, and one that finds
 // it open with a proven age past 5 s writes its line. A transaction that ends between the look
-// before 5 s and the read after it stays a coverage line. Every read goes through the observer's
-// one connection, a read starting no sooner than 10 ms after the one before it, with every request
-// made meanwhile in it.
+// before 5 s and the read after it stays a coverage line, unless the read that finds it gone finds
+// its backend idle, with no transaction and no transaction id: that backend's state_change is no
+// earlier than the transaction's end, and where it lies within 5 s of the transaction's
+// xact_start, the transaction ended within 5 s, which the observer writes at INFO with its
+// evidence:
+//
+//	time=2026-12-06T12:56:00.311Z level=INFO msg="dispatch: transaction ended within 5s" process=9e6f5480ea59efec tx=1234@1796557400123456#73/1842 path="…" pid=1234 backend_start=2026-12-06T11:43:20.123456Z vxid=73/1842 xact_start=2026-12-06T12:55:55Z earliest_start=2026-12-06T12:55:54.997Z application="" length_min_ms=4500 state_change=2026-12-06T12:55:59.812Z bound_ms=4812
+//
+// bound_ms is state_change less xact_start, rounded up to the millisecond. A state_change never
+// proves a transaction long, and one more than 5 s past the xact_start leaves the coverage line,
+// which then names it and its bound too. Every read goes through the observer's one connection, a
+// read starting no sooner than 10 ms after the one before it, with every request made meanwhile in
+// it.
 //
 // Each of the observer's own connections reads its backend's start as it connects. When pgx closes
 // one with a read of the observer still open, a FATAL answer of the server among the causes, that
@@ -453,10 +463,17 @@
 // in from the moment of the line before it, and "dispatch: transaction observer stopped" when its
 // store closes, which counts in unresolved the work it left unclassified. An unbroken chain of these
 // lines is the evidence that the process was observed over that time. Each covered and stopped line
-// also counts incomplete: candidates whose latest read failed or found the transaction changing,
-// from the first such read until a read settles them or they end. The failure or unsettled coverage
-// line is written once per episode; later acknowledgements keep the episode nonpassing even when its
-// first line precedes the selected span.
+// also counts incomplete: candidates whose latest read failed, or found the transaction changing
+// where the backend may hold a transaction that began 5 s or more before that read, from the first
+// such read until a read settles them or they end. Only times no transaction the backend holds can
+// predate bound that: the transaction the last settled read found began at its xact_start, and
+// any later one after that read, or else after the backend started; and, where the watch saw every
+// message of the connection, any one after the client began the first message the latest
+// ReadyForQuery 'I' does not answer. Where the line counts any, incomplete_candidates names each:
+// its backend's pid and start, the virtual transaction id each of the read's two looks at its lock
+// found, the earliest its work can have begun, and why it is incomplete. The failure or unsettled
+// coverage line is written once per episode; later acknowledgements keep the episode nonpassing even
+// when its first line precedes the selected span.
 //
 // The serving process writes these lines, and so does each operator command that writes through the
 // store: backfill-block-ids, backfill-anchor-blocks, backfill-graph-store, backfill-files,

@@ -148,10 +148,10 @@ Each item below names a subtest, then what it requires.
 
   the response unread past its transaction's end at 4.8 s writes no record and the window passes: the observer's look due 4.95 s after the candidate opened finds the transaction gone while the client's bound on its length is still within 5 s
 
-- `with the observer held across its look before 5 s, the same end is incomplete coverage, never long and never a pass`
+- `with the observer held across its look before 5 s, the same end is settled short by its backend's state_change`
 
-  with that look held past 5 s, the same response is one unresolved coverage record, its length's bounds on both sides of 5 s, naming the transaction the fixture read, with no long transaction, and the window does not pass;
-  the observer-held fixture's 0.1 s transaction writes nothing, and the check that passes the 4.8 s window read on time fails on this one
+  with that look held past 5 s, the client's bounds on the same response's length lie on both sides of 5 s, but the look finds its backend idle with no transaction, and the backend's `state_change`, no earlier than the transaction's end, is within 5 s of its `xact_start`: one `dispatch: transaction ended within 5s` record naming the transaction the fixture read, its `state_change`, `xact_start` and `bound_ms`, no coverage record and no long transaction, and the window passes;
+  the observer-held fixture's 0.1 s transaction writes nothing, and the same check over the log without its short record fails
 
 - `the observer's reads are bounded at the server and it never reads its own backend`
 
@@ -181,7 +181,7 @@ Each item below names a subtest, then what it requires.
   The export's first four entries were captured with the `gcloud logging read` command `internal/dispatch/longtx/testdata/README.md` names
 
 `classifications.json` records a separate entry for each transaction identity, from the actual reader verdict, beside the class that window's check expects.
-The two transactions of one message remain separate `coverage` and `long` entries; the 4.8 s unread response is `short` read on time and `coverage` with the observer held, the observer-held fixture beside it is `short`, and the transaction on the ended own backend is `coverage`.
+The two transactions of one message remain separate `coverage` and `long` entries; the 4.8 s unread response is `short` read on time and `short` with the observer held, settled by its backend's `state_change`, the observer-held fixture beside it is `short`, and the transaction on the ended own backend is `coverage`.
 The migration runner and the concurrent index build are `exempt`, never `short`.
 Short implicit fixtures that return no identity are explicitly unnamed, rather than assigned a fabricated id.
 Every entry keeps its identity source, fixture hold, reader transaction and records, and a class different from the expected one fails the test.
@@ -205,10 +205,10 @@ The reader's controls change the captured log, not the code.
 
 - `control: removed coverage records fail the idle window`
 
-- `control: a dropped failure, late or straddling record still fails the reader`
+- `control: a dropped failure, late or own-read record still fails the reader`
 
-  with every coverage record removed, the failed, late, held-before-5-s and ended-own-backend windows still fail, each with a `missing failure record` gap, since the acknowledgement after each counts the failure its record held;
-  each window's own check of its records (the failed read's record and the unresolved one, the late record, the straddling record, the own-read record and the unresolved one) fails too
+  with every coverage record removed, the failed, late and ended-own-backend windows still fail, each with a `missing failure record` gap, since the acknowledgement after each counts the failure its record held;
+  each window's own check of its records (the failed read's record and the unresolved one, the late record, the own-read record and the unresolved one) fails too
 
 - `control: a later acknowledgement counting the ended backend incomplete fails the recovery`
 

@@ -14357,7 +14357,10 @@ interface R3Verdict {
         [key: string]: unknown;
       }[]
     | null;
-  Gaps: { Reason?: string; Process?: string; From?: string; To?: string }[] | null;
+  /** An incomplete-observation gap's Candidates names its candidates; older readers write none. */
+  Gaps:
+    | { Reason?: string; Process?: string; From?: string; To?: string; Candidates?: string }[]
+    | null;
   Acknowledgements?: number;
 }
 
@@ -16574,7 +16577,7 @@ function readR3(
           .slice(0, 5)
           .map(
             (gap) =>
-              `${gap.Process ?? ""} ${gap.From ?? ""} to ${gap.To ?? ""}: ${gap.Reason ?? ""}`
+              `${gap.Process ?? ""} ${gap.From ?? ""} to ${gap.To ?? ""}: ${gap.Reason ?? ""}${gap.Candidates ? ` (${gap.Candidates})` : ""}`
           )
           .join("; ")}`
       );

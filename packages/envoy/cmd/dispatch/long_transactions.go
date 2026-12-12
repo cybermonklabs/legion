@@ -102,10 +102,19 @@ func writeVerdict(w io.Writer, verdict longtx.Verdict) {
 		case longtx.EndLine:
 			fmt.Fprintf(w, " tx=%s length_min_ms=%d length_ms=%d end=%s seen=%s closed=%t earliest_start=%s path=%q",
 				line.Tx, line.LengthMinMs, line.LengthMs, line.End, line.Seen, line.Closed, longtx.Stamp(line.EarliestStart), line.Path)
+		case longtx.ShortLine:
+			fmt.Fprintf(w, " tx=%s bound_ms=%d state_change=%s xact_start=%s earliest_start=%s path=%q",
+				line.Tx, line.BoundMs, line.StateChange, line.XactStart, longtx.Stamp(line.EarliestStart), line.Path)
 		case longtx.CoverageLine:
 			fmt.Fprintf(w, " reason=%q from=%s tx=%s path=%q", line.Reason, longtx.Stamp(line.From), line.Tx, line.Path)
+			if line.StateChange != "" {
+				fmt.Fprintf(w, " bound_ms=%d state_change=%s xact_start=%s", line.BoundMs, line.StateChange, line.XactStart)
+			}
 		case longtx.CoveredLine, longtx.StoppedLine:
 			fmt.Fprintf(w, " from=%s failures=%d unresolved=%d incomplete=%d", longtx.Stamp(line.From), line.Failures, line.Unresolved, line.Incomplete)
+			if line.Candidates != "" {
+				fmt.Fprintf(w, " incomplete_candidates=%q", line.Candidates)
+			}
 		}
 		fmt.Fprintln(w)
 	}
@@ -117,7 +126,11 @@ func writeVerdict(w io.Writer, verdict longtx.Verdict) {
 		fmt.Fprintf(w, "coverage %s %s %s reason=%q from=%s tx=%s\n", line.Source, line.Process, longtx.Stamp(line.Time), line.Reason, longtx.Stamp(line.From), line.Tx)
 	}
 	for _, gap := range verdict.Gaps {
-		fmt.Fprintf(w, "gap %s %s %s to %s: %s\n", gap.Source, gap.Process, longtx.Stamp(gap.From), longtx.Stamp(gap.To), gap.Reason)
+		fmt.Fprintf(w, "gap %s %s %s to %s: %s", gap.Source, gap.Process, longtx.Stamp(gap.From), longtx.Stamp(gap.To), gap.Reason)
+		if gap.Candidates != "" {
+			fmt.Fprintf(w, " (%s)", gap.Candidates)
+		}
+		fmt.Fprintln(w)
 	}
 	for _, process := range verdict.Processes {
 		fmt.Fprintf(w, "process %s %s started=%s stopped=%s covered=%d\n", process.Source, process.Process, longtx.Stamp(process.Started), longtx.Stamp(process.Stopped), process.Covered)

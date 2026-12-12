@@ -6,10 +6,13 @@
 // transaction showed it open longer than After; the record repeats at each further After while
 // the transaction stays open, and EndMessage follows once it has ended. A transaction is
 // identified by its backend session (the backend's pid and start time) and its virtual
-// transaction id, never by a client's span or by its xact_start alone. A transaction known to
-// have ended within After writes nothing. Evidence that cannot settle which side of After a
-// transaction fell on, an observation that failed or came too late among them, writes a coverage
-// record (CoverageMessage) instead: never a long-transaction record, and never a pass.
+// transaction, never by a client's span or by its xact_start alone. A transaction known to
+// have ended within After writes nothing, but for one whose other bounds lie on both sides of
+// After and that its backend's state_change, read with the backend idle, proves ended within
+// After: that writes a short record (ShortMessage), which names the evidence and is no failure.
+// Evidence that cannot settle which side of After a transaction fell on, an observation that
+// failed or came too late among them, writes a coverage record (CoverageMessage) instead: never
+// a long-transaction record, and never a pass.
 //
 // Each serving process also writes lifecycle records: StartedMessage when its observer starts,
 // CoveredMessage every CoverageInterval while it runs, each naming the moment the record before
@@ -48,6 +51,7 @@ const CoverageInterval = 4 * time.Second
 const (
 	OpenMessage     = "dispatch: transaction open longer than 5s"
 	EndMessage      = "dispatch: long transaction ended"
+	ShortMessage    = "dispatch: transaction ended within 5s"
 	CoverageMessage = "dispatch: transaction observation incomplete"
 	StartedMessage  = "dispatch: transaction observer started"
 	CoveredMessage  = "dispatch: transaction observer covered"
@@ -104,9 +108,23 @@ const (
 	ObservationsKey = "observations"
 	// FailuresKey is how many coverage records the process wrote since its previous record.
 	FailuresKey = "failures"
-	// IncompleteKey counts candidates whose latest observation failed or found a changing
-	// transaction, until a read settles them or they end.
+	// IncompleteKey counts candidates whose latest observation failed, is the observer's own read
+	// still open, or found a changing transaction that may have begun After or more before it,
+	// until a read settles them or they end.
 	IncompleteKey = "incomplete"
+	// CandidatesKey is, on a covered or a stopped record that counts incomplete candidates, each
+	// of them, "; " between two: its backend's pid and start, the virtual transaction id each of
+	// the latest read's two looks at the backend's lock found ("-" for none, or where no read
+	// answered), the earliest its work can have begun on the serving process's clock, and why it
+	// is incomplete.
+	CandidatesKey = "incomplete_candidates"
+	// StateChangeKey is, on a short record and on an unresolved coverage record of a tracked
+	// transaction, the state_change of the transaction's backend that a read found idle, with no
+	// transaction and no transaction id: no earlier than the transaction's end.
+	StateChangeKey = "state_change"
+	// BoundKey is, beside StateChangeKey, that state_change less the transaction's xact_start, in
+	// whole milliseconds rounded up: the most the transaction can have lasted.
+	BoundKey = "bound_ms"
 	// UnresolvedKey is, on a stop record, how many transactions were still unclassified.
 	UnresolvedKey = "unresolved"
 	// IntervalKey is, on a start record, CoverageInterval in milliseconds.
@@ -165,6 +183,8 @@ const (
 	OpenLine Kind = "open"
 	// EndLine is a record of EndMessage.
 	EndLine Kind = "end"
+	// ShortLine is a record of ShortMessage.
+	ShortLine Kind = "short"
 	// CoverageLine is a record of CoverageMessage.
 	CoverageLine Kind = "coverage"
 	// StartedLine is a record of StartedMessage.
@@ -176,7 +196,7 @@ const (
 )
 
 var kinds = map[string]Kind{
-	OpenMessage: OpenLine, EndMessage: EndLine, CoverageMessage: CoverageLine,
+	OpenMessage: OpenLine, EndMessage: EndLine, ShortMessage: ShortLine, CoverageMessage: CoverageLine,
 	StartedMessage: StartedLine, CoveredMessage: CoveredLine, StoppedMessage: StoppedLine,
 }
 
@@ -197,6 +217,8 @@ type Line struct {
 	BackendStart  string
 	VXID          string
 	XactStart     string
+	StateChange   string
+	BoundMs       int64
 	EarliestStart time.Time
 	AgeMs         int64
 	LengthMs      int64
@@ -210,6 +232,7 @@ type Line struct {
 	Observations  int64
 	Failures      int64
 	Incomplete    int64
+	Candidates    string
 	Unresolved    int64
 	IntervalMs    int64
 }
@@ -485,6 +508,8 @@ func parseLine(attributes map[string]string, line Line) (Line, bool) {
 	line.BackendStart = attributes[BackendStartKey]
 	line.VXID = attributes[VXIDKey]
 	line.XactStart = attributes[XactStartKey]
+	line.StateChange = attributes[StateChangeKey]
+	line.Candidates = attributes[CandidatesKey]
 	line.End = attributes[EndKey]
 	line.Seen = attributes[SeenKey]
 	line.Reason = attributes[ReasonKey]
@@ -507,6 +532,7 @@ func parseLine(attributes map[string]string, line Line) (Line, bool) {
 	integer(FailuresKey, &line.Failures)
 	integer(UnresolvedKey, &line.Unresolved)
 	integer(IncompleteKey, &line.Incomplete)
+	integer(BoundKey, &line.BoundMs)
 	integer(IntervalKey, &line.IntervalMs)
 	if closed, set := attributes[ClosedKey]; set {
 		parsed, err := strconv.ParseBool(closed)
@@ -531,6 +557,9 @@ func parseLine(attributes map[string]string, line Line) (Line, bool) {
 		return line, line.Tx != "" && line.AgeMs > After.Milliseconds()-1
 	case EndLine:
 		return line, line.Tx != "" && (line.End == Commit || line.End == Rollback || line.End == Unknown)
+	case ShortLine:
+		_, bounded := attributes[BoundKey]
+		return line, line.Tx != "" && line.StateChange != "" && bounded && line.BoundMs >= 0 && line.BoundMs <= After.Milliseconds()
 	case CoverageLine:
 		return line, line.Reason != "" && !line.From.IsZero()
 	case CoveredLine, StoppedLine:
@@ -638,6 +667,9 @@ type Gap struct {
 	Source, Process string
 	From, To        time.Time
 	Reason          string
+	// Candidates is, on a GapIncomplete gap, the incomplete candidates its acknowledgement names
+	// (CandidatesKey), empty where it names none.
+	Candidates string
 }
 
 // The values of Gap.Reason.
@@ -857,7 +889,7 @@ func coverageOf(lines []Line, from, to time.Time) ([]ProcessCoverage, []Gap) {
 		}
 		if line.Incomplete > 0 && !line.Time.Before(from) && !line.From.After(to) {
 			gaps = append(gaps, Gap{Source: line.Source, Process: line.Process,
-				From: line.From, To: line.Time, Reason: GapIncomplete})
+				From: line.From, To: line.Time, Reason: GapIncomplete, Candidates: line.Candidates})
 		}
 		h.last = line.Time
 		switch line.Kind {

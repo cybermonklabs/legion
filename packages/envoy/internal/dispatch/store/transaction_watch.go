@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -39,8 +41,9 @@ import (
 // before the client reads the answer), so a candidate that closes within longtx.After is known
 // short and writes nothing. A candidate still open just before After asks the observer, which
 // names each transaction by its backend session and virtual transaction id and writes a record
-// only where Postgres's view proves one open past After. Evidence that settles neither side writes
-// a coverage record (longtx.CoverageMessage).
+// only where Postgres's view proves one open past After. A read that finds the backend idle
+// bounds a transaction it tracked by the backend's state_change (endTracked). Evidence that
+// settles neither side writes a coverage record (longtx.CoverageMessage).
 //
 // One state, one reusable timer and a fixed array of program counters belong to each connection,
 // in its CustomData, so a short statement allocates nothing: the opening stack is symbolized only
@@ -59,8 +62,9 @@ type transactionWatch struct {
 	process string
 	// unresolved counts the candidates open and not exempt, which the stop record names.
 	unresolved atomic.Int64
-	// incomplete counts candidates whose latest observation failed or found a changing transaction.
-	incomplete atomic.Int64
+	// incomplete is each candidate whose latest observation failed or left it unsettled
+	// (setIncomplete), by its name on the lifecycle records.
+	incomplete incompleteCandidates
 }
 
 // newTransactionWatch is a watch writing to log (nil: slog.Default at each write) whose observer
@@ -71,6 +75,43 @@ func newTransactionWatch(log *slog.Logger, coverage time.Duration) *transactionW
 	watch := &transactionWatch{log: log, process: hex.EncodeToString(id[:])}
 	watch.observer = newTransactionObserver(watch, coverage)
 	return watch
+}
+
+// incompleteCandidates is each incomplete candidate and its name. A candidate's mu is taken before
+// mu here, never after.
+type incompleteCandidates struct {
+	mu    sync.Mutex
+	names map[*watchedConn]string
+}
+
+// Load is how many candidates are incomplete.
+func (s *incompleteCandidates) Load() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return int64(len(s.names))
+}
+
+func (s *incompleteCandidates) name(c *watchedConn, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.names == nil {
+		s.names = map[*watchedConn]string{}
+	}
+	s.names[c] = name
+}
+
+func (s *incompleteCandidates) drop(c *watchedConn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.names, c)
+}
+
+// named is how many candidates are incomplete, and their names in order, "; " between two.
+func (s *incompleteCandidates) named() (int64, string) {
+	s.mu.Lock()
+	names := slices.Sorted(maps.Values(s.names))
+	s.mu.Unlock()
+	return int64(len(names)), strings.Join(names, "; ")
 }
 
 // install puts the watch on config's tracer, beside what config already traces.
@@ -90,7 +131,10 @@ type connectingWatchKey struct{}
 // On the observer's own connection it also chains identify after the configuration's pgconn
 // AfterConnect, so the connection reads its backend's start before anything watches it.
 func (w *transactionWatch) TraceConnectStart(ctx context.Context, data pgx.TraceConnectStartData) context.Context {
-	state := &watchedConn{watch: w, own: data.ConnConfig.RuntimeParams["application_name"] == observerApplicationName}
+	// pgx writes a batch of QueryExecModeExec past the frontend (pgconn.ExecBatch), so the watch
+	// never sees every message of a connection that defaults to it.
+	state := &watchedConn{watch: w, own: data.ConnConfig.RuntimeParams["application_name"] == observerApplicationName,
+		whole: data.ConnConfig.DefaultQueryExecMode != pgx.QueryExecModeExec}
 	data.ConnConfig.BuildFrontend = func(r io.Reader, out io.Writer) *pgproto3.Frontend {
 		return w.frontend(&protocolReader{Reader: r, conn: state}, &protocolWriter{Writer: out, conn: state, headerFilled: 1})
 	}
@@ -265,6 +309,9 @@ const (
 	// unsettledReads is how many reads in a row that find a backend's transaction changing write
 	// a coverage record.
 	unsettledReads = 3
+	// syncRoom is how many groups of messages no ReadyForQuery has answered yet a connection keeps
+	// the start of (watchedConn.syncs).
+	syncRoom = 8
 )
 
 // The command tags whose CommandComplete the reader tells apart.
@@ -328,6 +375,29 @@ type watchedConn struct {
 	seq          uint64
 	// retired is whether pgx has closed this, the observer's own, connection (retire).
 	retired bool
+	// settledStart is the earliest any transaction the backend holds can have begun, on the
+	// database's clock, by its last settled read: the xact_start that read found, or, where it
+	// found none, the start of its snapshot (backendView.lower). Zero before the first.
+	settledStart time.Time
+	// whole is whether the watch sees every message on the connection. A ReadyForQuery that
+	// answers no Sync, Query or FunctionCall the writer saw shows a message that went past it.
+	whole bool
+	// The client's groups of messages, against the ReadyForQuery answering each, on the
+	// observer's monotonic clock: groupStart is when the writer began the group its next Sync,
+	// Query or FunctionCall ends, zero where none is begun; syncs holds the starts of the oldest
+	// syncLen groups no ReadyForQuery has answered yet, from syncHead, and unanswered counts
+	// those groups, those past syncs' room among them, which take a place in syncs only once every
+	// older one has its own; answeredStart is the start of the group the latest ReadyForQuery
+	// answered, which no group unanswered began before.
+	groupStart                    time.Time
+	syncs                         [syncRoom]time.Time
+	syncHead, syncLen, unanswered int
+	answeredStart                 time.Time
+	// idleSeen is whether a ReadyForQuery 'I' has come since the connection connected, and
+	// idleAfter when the client began the first message the latest one does not answer: zero
+	// until the writer begins one.
+	idleSeen  bool
+	idleAfter time.Time
 }
 
 // candidate is the client's work from a write that can open a transaction to the ReadyForQuery
@@ -436,7 +506,7 @@ func (c *watchedConn) finish() {
 	if c.timer != nil {
 		c.timer.Stop()
 	}
-	c.setIncomplete(false)
+	c.settle()
 	if !c.cand.exempt {
 		c.watch.unresolved.Add(-1)
 	}
@@ -459,7 +529,7 @@ func (c *watchedConn) fire() {
 		// incomplete until it ends. A retired connection's candidate writes it too, once overdue,
 		// and goes on asking for the read a replacement connection makes.
 		if !c.cand.ownRead && !now.Before(c.cand.epoch.Add(firstLook)) {
-			c.setIncomplete(true)
+			c.setIncomplete(longtx.ReasonOwnRead, backendView{})
 			c.cand.ownRead = true
 			c.coverage(longtx.ReasonOwnRead, c.cand.epoch, -1, -1, nil)
 		}
@@ -498,6 +568,7 @@ func (c *watchedConn) ready(status byte, at time.Time) {
 	c.lastReady.Store(uint32(status))
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.answer(status)
 	if !c.cand.open {
 		c.answered()
 		return
@@ -533,7 +604,7 @@ func (c *watchedConn) ready(status byte, at time.Time) {
 		default:
 			outcome = longtx.Commit
 		}
-		c.ended(at, outcome, longtx.SeenReady, false)
+		c.ended(at, outcome, longtx.SeenReady, false, time.Time{})
 	}
 	c.errored.Store(false)
 	c.answered()
@@ -604,18 +675,19 @@ func (c *watchedConn) retireLocked() {
 	if !c.cand.open || c.cand.exempt {
 		return
 	}
-	c.setIncomplete(true)
+	c.setIncomplete(longtx.ReasonOwnRead, backendView{})
 	c.schedule(time.Now())
 	c.request()
 }
 
 // ended is evidence at at that every transaction the candidate ran so far has ended: the tracked
-// one ends with outcome found by seen, and one never seen is short only if the epoch says so.
-// The caller holds mu.
-func (c *watchedConn) ended(at time.Time, outcome, seen string, closed bool) {
+// one ends with outcome found by seen, within idle, the state_change of its backend found idle
+// where the evidence is such a read (zero otherwise), and one never seen is short only if the
+// epoch says so. The caller holds mu.
+func (c *watchedConn) ended(at time.Time, outcome, seen string, closed bool, idle time.Time) {
 	if c.cand.tracked.valid {
 		next := c.cand.tracked.lastSeen
-		c.endTracked(at, outcome, seen, closed)
+		c.endTracked(at, outcome, seen, closed, idle)
 		c.cand.epoch = maxTime(c.cand.epoch, next)
 		c.cand.endedSince++
 		return
@@ -626,34 +698,137 @@ func (c *watchedConn) ended(at time.Time, outcome, seen string, closed bool) {
 }
 
 // endTracked writes the tracked transaction's end at the latest at: its end record where it was
-// proven long, nothing where it is known short, and a coverage record where neither holds. The
+// proven long, nothing where it is known short, a short record where its bounds straddle
+// longtx.After and idle, the state_change of its backend found idle, which is no earlier than
+// the transaction's end, bounds it within longtx.After of its xact_start, and a coverage record
+// otherwise, naming that bound where there is one. idle never proves a transaction long. The
 // caller holds mu.
-func (c *watchedConn) endTracked(at time.Time, outcome, seen string, closed bool) {
+func (c *watchedConn) endTracked(at time.Time, outcome, seen string, closed bool, idle time.Time) {
 	t := &c.cand.tracked
 	least := t.lengthMin()
 	most := max(at.Sub(t.startLo), least)
 	switch {
 	case t.confirmed:
 		c.writeEnd(least, most, outcome, seen, closed)
-	case most > longtx.After:
+	case most <= longtx.After:
+	case idle.IsZero():
 		c.coverage(longtx.ReasonUnresolved, t.startLo, least, most, nil)
+	case idle.Sub(t.xactStart) <= longtx.After:
+		c.writeShort(least, idle)
+	default:
+		c.coverage(longtx.ReasonUnresolved, t.startLo, least, most, nil,
+			append([]slog.Attr{slog.String(longtx.XactStartKey, stamp(t.xactStart))}, c.idleBound(idle)...)...)
 	}
 	t.valid = false
 }
 
-// setIncomplete counts the candidate from its first failed or unsettled read until a read settles
-// it or it ends. The caller holds mu.
-func (c *watchedConn) setIncomplete(incomplete bool) {
-	if c.cand.incomplete == incomplete {
+// setIncomplete counts the candidate incomplete, from its first failed or unsettled read until a
+// read settles it or it ends, and names it (incompleteName) by reason and by what the read found
+// (view, empty where none answered). The caller holds mu.
+func (c *watchedConn) setIncomplete(reason string, view backendView) {
+	c.cand.incomplete = true
+	c.watch.incomplete.name(c, c.incompleteName(reason, view))
+}
+
+// settle ends the candidate's run of unsettled reads and its incomplete episode. The caller holds
+// mu.
+func (c *watchedConn) settle() {
+	c.cand.unsettled = 0
+	if c.cand.incomplete {
+		c.cand.incomplete = false
+		c.cand.failed = false
+		c.watch.incomplete.drop(c)
+	}
+}
+
+// incompleteName names the candidate on the lifecycle records: its backend's pid and start, what
+// each of the latest read's two looks at the backend's lock found, the earliest its work in
+// question can have begun on the client's clock, and why it is incomplete. The caller holds mu.
+func (c *watchedConn) incompleteName(reason string, view backendView) string {
+	earliest := c.cand.epoch
+	if c.cand.tracked.valid {
+		earliest = c.cand.tracked.startLo
+	}
+	return "pid=" + strconv.FormatUint(uint64(c.pid), 10) + " backend_start=" + cmp.Or(stamp(c.backendStart), "-") +
+		" looks=" + cmp.Or(view.before, "-") + "," + cmp.Or(view.after, "-") +
+		" earliest_start=" + stamp(earliest) + " reason=" + reason
+}
+
+// heldAtMost is the most any transaction the backend holds at an unsettled read can have been
+// open when the read's answer came: the youngest of the ages that the sources that apply give,
+// each a time no transaction the backend holds at the read can predate. On the database's clock,
+// to the end of the read's snapshot (upper): the last settled read's settledStart, else the
+// backend's start. On the observer's monotonic clock, to the read's answer: when the client began
+// the first message that the latest ReadyForQuery 'I' does not answer, where the watch sees every
+// message on the connection, and the read's backend is the one of the connection's BackendKeyData
+// pid, with the start the watch held for it before this read (identified). It answers false where
+// no source applies. The caller holds mu.
+func (c *watchedConn) heldAtMost(view backendView, answered time.Time, identified bool) (time.Duration, bool) {
+	var held time.Duration
+	bounded := false
+	if !view.upper.IsZero() {
+		start := c.settledStart
+		if start.IsZero() {
+			start = c.backendStart
+		}
+		held, bounded = view.upper.Sub(start), true
+	}
+	if identified && c.whole && view.pid == c.pid && !c.idleAfter.IsZero() {
+		if sinceSent := answered.Sub(c.idleAfter); !bounded || sinceSent < held {
+			held, bounded = sinceSent, true
+		}
+	}
+	return held, bounded
+}
+
+// sent is the writer about to write a message that begins a group of messages a ReadyForQuery
+// will answer, ends one, or both. The caller does not hold mu.
+func (c *watchedConn) sent(begins, ends bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if begins {
+		c.groupStart = time.Now()
+		if c.idleSeen && c.idleAfter.IsZero() {
+			c.idleAfter = c.groupStart
+		}
+	}
+	if ends {
+		if c.syncLen == c.unanswered && c.syncLen < len(c.syncs) {
+			c.syncs[(c.syncHead+c.syncLen)%len(c.syncs)] = c.groupStart
+			c.syncLen++
+		}
+		c.unanswered++
+		c.groupStart = time.Time{}
+	}
+}
+
+// answer is a ReadyForQuery with status, which answers the oldest group of messages unanswered.
+// The caller holds mu.
+func (c *watchedConn) answer(status byte) {
+	if c.unanswered == 0 {
+		c.whole = false
+	} else {
+		c.unanswered--
+		if c.syncLen > 0 {
+			c.answeredStart = c.syncs[c.syncHead]
+			c.syncHead = (c.syncHead + 1) % len(c.syncs)
+			c.syncLen--
+		}
+	}
+	if status != 'I' {
 		return
 	}
-	c.cand.incomplete = incomplete
-	if incomplete {
-		c.watch.incomplete.Add(1)
-	} else {
-		c.watch.incomplete.Add(-1)
-		c.cand.failed = false
-		c.cand.unsettled = 0
+	// Postgres held no transaction when it sent this answer, so any it holds later serves a
+	// message this answer does not answer, which may have been sent before this answer came.
+	c.idleSeen = true
+	switch {
+	case c.syncLen > 0:
+		c.idleAfter = c.syncs[c.syncHead]
+	case c.unanswered > 0:
+		// A group past syncs' room began no earlier than the one this answers.
+		c.idleAfter = c.answeredStart
+	default:
+		c.idleAfter = c.groupStart
 	}
 }
 
@@ -668,7 +843,7 @@ func (c *watchedConn) observed(view backendView, sent, answered time.Time, readE
 		return
 	}
 	if readErr != nil {
-		c.setIncomplete(true)
+		c.setIncomplete(longtx.ReasonFailed, backendView{})
 		if !c.cand.failed {
 			c.cand.failed = true
 			c.coverage(longtx.ReasonFailed, c.cand.epoch, -1, -1, readErr)
@@ -689,27 +864,30 @@ func (c *watchedConn) observed(view backendView, sent, answered time.Time, readE
 		if c.cand.closing {
 			outcome = c.cand.closeOutcome
 		}
-		c.ended(answered, outcome, longtx.SeenClosed, true)
+		c.ended(answered, outcome, longtx.SeenClosed, true, time.Time{})
 		c.finish()
 		return
 	}
-	if view.found && c.backendStart.IsZero() {
+	identified := !c.backendStart.IsZero()
+	if view.found && !identified {
 		c.backendStart = view.backendStart
 	}
 	switch {
 	case !view.found || !view.backendStart.Equal(c.backendStart):
 		// The backend is gone: its connection closed, and Postgres ended what it held.
-		c.setIncomplete(false)
+		c.settle()
 		outcome := longtx.Unknown
 		if c.cand.closing {
 			outcome = c.cand.closeOutcome
 		}
-		c.ended(answered, outcome, longtx.SeenClosed, true)
+		c.ended(answered, outcome, longtx.SeenClosed, true, time.Time{})
 		c.finish()
 		return
 	case view.xactStart.IsZero():
-		// No transaction at the read: the tracked one, and any before, ended before it.
-		c.setIncomplete(false)
+		// No transaction at the read: the tracked one, and any before, ended before it, and any
+		// later one begins after its snapshot.
+		c.settle()
+		c.settledStart = view.lower
 		outcome, seen := longtx.Unknown, longtx.SeenObserved
 		if c.cand.closing {
 			outcome, seen = c.cand.closeOutcome, longtx.SeenClosed
@@ -717,31 +895,35 @@ func (c *watchedConn) observed(view backendView, sent, answered time.Time, readE
 			// A failed block whose transaction the read no longer finds: it was aborted.
 			outcome = longtx.Rollback
 		}
-		c.ended(answered, outcome, seen, c.cand.closing)
+		c.ended(answered, outcome, seen, c.cand.closing, view.idleSince)
 		if c.cand.closing {
 			c.finish()
 			return
 		}
 		c.cand.epoch = sent
-		c.cand.unsettled = 0
 		c.schedule(sent.Add(firstLook))
 		return
 	case view.vxid == "":
-		// The transaction changed between the read's two looks at its lock.
-		c.setIncomplete(true)
+		// The transaction changed between the read's two looks at its lock. That hides nothing
+		// where no transaction the backend can hold at the read began longtx.After or more before
+		// it, so the candidate is incomplete from the first read where one may have.
 		c.cand.unsettled++
 		if c.cand.unsettled == unsettledReads {
 			c.coverage(longtx.ReasonUnsettled, c.cand.epoch, -1, -1, nil)
 		}
+		if held, bounded := c.heldAtMost(view, answered, identified); !bounded || held >= longtx.After {
+			c.setIncomplete(longtx.ReasonUnsettled, view)
+		}
 		c.schedule(answered.Add(unsettledLook))
 		return
 	}
-	c.setIncomplete(false)
+	c.settle()
+	c.settledStart = view.xactStart
 	t := &c.cand.tracked
 	if !t.valid || t.vxid != view.vxid {
 		if t.valid {
 			// The tracked transaction ended before this one was found.
-			c.ended(answered, longtx.Unknown, longtx.SeenObserved, false)
+			c.ended(answered, longtx.Unknown, longtx.SeenObserved, false, time.Time{})
 		}
 		trusted := !c.multi.Load()
 		*t = tracked{valid: true, vxid: view.vxid, xactStart: view.xactStart, trusted: trusted,
@@ -824,9 +1006,9 @@ func (c *watchedConn) transactionAttrs(key string, value int64) []slog.Attr {
 }
 
 // coverage writes a coverage record of reason for the time from from, with the bounds of the
-// length in question where they are known (negative where not) and the read's error where one
-// failed. The caller holds mu.
-func (c *watchedConn) coverage(reason string, from time.Time, least, most time.Duration, readErr error) {
+// length in question where they are known (negative where not), the read's error where one
+// failed, and evidence. The caller holds mu.
+func (c *watchedConn) coverage(reason string, from time.Time, least, most time.Duration, readErr error, evidence ...slog.Attr) {
 	attrs := []slog.Attr{
 		slog.String(longtx.ProcessKey, c.watch.process),
 		slog.String(longtx.ReasonKey, reason),
@@ -844,11 +1026,28 @@ func (c *watchedConn) coverage(reason string, from time.Time, least, most time.D
 	if most >= 0 {
 		attrs = append(attrs, slog.Int64(longtx.LengthKey, most.Milliseconds()))
 	}
+	attrs = append(attrs, evidence...)
 	if readErr != nil {
 		attrs = append(attrs, slog.String(longtx.ErrorKey, readErr.Error()))
 	}
 	c.watch.observer.failures.Add(1)
 	c.watch.logger().LogAttrs(context.Background(), slog.LevelWarn, longtx.CoverageMessage, attrs...)
+}
+
+// writeShort writes the record of the tracked transaction that idle, the state_change of its
+// backend found idle, proves ended within longtx.After of its xact_start. The caller holds mu.
+func (c *watchedConn) writeShort(least time.Duration, idle time.Time) {
+	attrs := append(c.transactionAttrs(longtx.LengthMinKey, least.Milliseconds()), c.idleBound(idle)...)
+	c.watch.logger().LogAttrs(context.Background(), slog.LevelInfo, longtx.ShortMessage, attrs...)
+}
+
+// idleBound names idle, the state_change of the tracked transaction's backend found idle, and the
+// bound it sets on the transaction's length: idle less its xact_start, rounded up to the
+// millisecond. The caller holds mu.
+func (c *watchedConn) idleBound(idle time.Time) []slog.Attr {
+	bound := idle.Sub(c.cand.tracked.xactStart)
+	return []slog.Attr{slog.String(longtx.StateChangeKey, stamp(idle)),
+		slog.Int64(longtx.BoundKey, int64((bound+time.Millisecond-1)/time.Millisecond))}
 }
 
 // stamp is t as a record writes it, empty for the zero time.
@@ -1005,6 +1204,9 @@ type protocolWriter struct {
 	// semicolon is whether the Query being written holds a ";" with nothing after it yet but
 	// white space.
 	semicolon bool
+	// grouped is whether the writer began a group of messages that no Sync, Query or FunctionCall
+	// has ended yet.
+	grouped bool
 }
 
 func (w *protocolWriter) Write(b []byte) (int, error) {
@@ -1054,6 +1256,11 @@ func (w *protocolWriter) message() {
 		if !c.active.Load() {
 			c.begin()
 		}
+	}
+	ends := w.kind == 'Q' || w.kind == 'S' || w.kind == 'F'
+	if !w.grouped || ends {
+		c.sent(!w.grouped, ends)
+		w.grouped = !ends
 	}
 }
 

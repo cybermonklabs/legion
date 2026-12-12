@@ -62,13 +62,14 @@ func configureObserver(config *pgxpool.Config) {
 // statement, between the two reads of the virtual transaction ids' own locks: a backend whose id
 // is the same in both held that one transaction throughout, so the snapshot's xact_start is that
 // transaction's. Each statement's statement_timestamp bounds the snapshot on the database's
-// clock: the second's from below, the third's from above. pg_stat_get_activity shows a role its
-// own backends' rows in full without pg_read_all_stats, and the server's connections all log in
-// as one role.
+// clock: the second's from below, the third's from above, which it answers in a row of its own
+// even where it finds no lock. The snapshot's state, state_change and backend_xid tell an idle
+// backend apart (backendView.idleSince). pg_stat_get_activity shows a role its own backends' rows
+// in full without pg_read_all_stats, and the server's connections all log in as one role.
 const (
 	observerLocks       = `select pid, virtualxid from pg_locks where locktype = 'virtualxid' and mode = 'ExclusiveLock' and granted and pid = any($1)`
-	observerActivity    = `select statement_timestamp(), pid, backend_start, xact_start from pg_stat_get_activity(null) where pid = any($1)`
-	observerLocksBehind = `select statement_timestamp(), pid, virtualxid from pg_locks where locktype = 'virtualxid' and mode = 'ExclusiveLock' and granted and pid = any($1)`
+	observerActivity    = `select statement_timestamp(), pid, backend_start, xact_start, state, state_change, backend_xid is not null from pg_stat_get_activity(null) where pid = any($1)`
+	observerLocksBehind = `select statement_timestamp(), l.pid, l.virtualxid from (values (true)) one left join pg_locks l on l.locktype = 'virtualxid' and l.mode = 'ExclusiveLock' and l.granted and l.pid = any($1)`
 )
 
 // observerIdentity reads the start of the backend it runs on, in microseconds since the Unix
@@ -223,12 +224,18 @@ func (o *transactionObserver) observe(batch []*watchedConn) {
 // backendView is one backend as a read found it.
 type backendView struct {
 	found        bool
+	pid          uint32
 	backendStart time.Time
 	// xactStart is zero where no transaction was open.
 	xactStart time.Time
+	// idleSince is the backend's state_change where the snapshot found it idle, with no
+	// transaction and no transaction id: no transaction it ran before the read ended after it.
+	// Zero otherwise.
+	idleSince time.Time
 	// vxid is the open transaction's virtual transaction id, empty where the two looks at its
-	// lock differ or found none.
-	vxid string
+	// lock differ or found none; before and after are what the first and the second look found,
+	// empty for none.
+	vxid, before, after string
 	// lower and upper bound the snapshot on the database's clock.
 	lower, upper time.Time
 }
@@ -249,29 +256,39 @@ func (o *transactionObserver) read(ctx context.Context, pids []int32) (map[uint3
 	}
 	views := map[uint32]backendView{}
 	var lower, upper time.Time
-	var backendStart, xactStart pgtype.Timestamptz
-	if err := eachRow(results, []any{&lower, &pid, &backendStart, &xactStart}, func() {
-		view := backendView{found: backendStart.Valid, backendStart: backendStart.Time}
-		if xactStart.Valid {
+	var backendStart, xactStart, stateChange pgtype.Timestamptz
+	var state pgtype.Text
+	var holdsXid bool
+	if err := eachRow(results, []any{&lower, &pid, &backendStart, &xactStart, &state, &stateChange, &holdsXid}, func() {
+		view := backendView{found: backendStart.Valid, pid: uint32(pid), backendStart: backendStart.Time}
+		switch {
+		case xactStart.Valid:
 			view.xactStart = xactStart.Time
+		case state.String == "idle" && stateChange.Valid && !holdsXid:
+			view.idleSince = stateChange.Time
 		}
 		views[uint32(pid)] = view
 	}); err != nil {
 		return nil, err
 	}
 	after := map[uint32]string{}
-	if err := eachRow(results, []any{&upper, &pid, &vxid}, func() { after[uint32(pid)] = vxid }); err != nil {
+	var lockPID pgtype.Int4
+	var lockVXID pgtype.Text
+	if err := eachRow(results, []any{&upper, &lockPID, &lockVXID}, func() {
+		if lockPID.Valid {
+			after[uint32(lockPID.Int32)] = lockVXID.String
+		}
+	}); err != nil {
 		return nil, err
 	}
 	if err := results.Close(); err != nil {
 		return nil, err
 	}
-	// A vxid is only taken where the third statement found its lock, so upper is set wherever a
-	// view carries one.
 	for pid, view := range views {
 		view.lower, view.upper = lower, upper
-		if vxid := before[pid]; vxid != "" && vxid == after[pid] {
-			view.vxid = vxid
+		view.before, view.after = before[pid], after[pid]
+		if view.before != "" && view.before == view.after {
+			view.vxid = view.before
 		}
 		views[pid] = view
 	}
@@ -293,7 +310,8 @@ func eachRow(results pgx.BatchResults, scans []any, fn func()) error {
 
 // lifecycle writes a lifecycle record with message and attrs, when the observer writes them: a
 // covered or a stopped record names the moment of the record before it, to the millisecond a text
-// log keeps, the reads and coverage records since, and the candidates whose evidence is incomplete.
+// log keeps, the reads and coverage records since, and the candidates whose evidence is
+// incomplete, each by its name (watchedConn.incompleteName) where there are any.
 func (o *transactionObserver) lifecycle(message string, attrs ...slog.Attr) {
 	if o.coverage <= 0 {
 		return
@@ -305,11 +323,15 @@ func (o *transactionObserver) lifecycle(message string, attrs ...slog.Attr) {
 	o.mu.Unlock()
 	head := []slog.Attr{slog.String(longtx.ProcessKey, o.watch.process)}
 	if message != longtx.StartedMessage {
+		incomplete, names := o.watch.incomplete.named()
 		head = append(head,
 			slog.String(longtx.FromKey, stamp(previous.Truncate(time.Millisecond))),
 			slog.Int64(longtx.ObservationsKey, o.observations.Swap(0)),
 			slog.Int64(longtx.FailuresKey, o.failures.Swap(0)),
-			slog.Int64(longtx.IncompleteKey, o.watch.incomplete.Load()))
+			slog.Int64(longtx.IncompleteKey, incomplete))
+		if names != "" {
+			head = append(head, slog.String(longtx.CandidatesKey, names))
+		}
 	}
 	logger := o.watch.logger()
 	ctx := context.Background()
