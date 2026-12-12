@@ -400,6 +400,7 @@ go_test(
         "experiments_test.go",
         "fence_drop_test.go",
         "first_message_completion_live_test.go",
+        "first_message_failed_keep_live_test.go",
         "first_message_fence_test.go",
         "first_message_identity_live_test.go",
         "first_message_lifecycle_live_test.go",
