@@ -148,6 +148,11 @@ It exits 0 when every verdict passes, 1 on a `FAIL`, and 4 on an `INVALID` with 
 `--listener-bin` and `--natsd-bin` run other builds, such as the merge base's listener for a negative control.
 A natsd given with `--natsd-bin` must honor `-a` and `-p`:
 the run claims its address, passes it with `-a` at each start, and refuses a server that reports another host.
+`--refillrig-bin` supplies the rig executable instead of building it.
+`LEGION_LOOPBACKHOST_BIN` supplies the loopback helper as an executable regular file.
+A relative helper path resolves under `TEST_SRCDIR` when set, or from the current directory otherwise.
+The Bazel target declares and supplies all four binaries, so its proof builds none at test time.
+
 The evidence (each scenario's listener and NATS logs and every poll, one JSON line each) goes to `--out`
 (default `$TMPDIR/envoy-e2e-refill`).
 `E2E_REFILL_NATS_PORT` (14232) and `E2E_REFILL_PORT` (19030) move the ports.

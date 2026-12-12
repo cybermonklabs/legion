@@ -14,8 +14,8 @@
 # __STORAGE_CLASS__, __RUN_ID__ and __OMP_SESSION__, which cluster.sh fills.
 #
 # It needs sha256sum, and one of two helms. Where the helm on PATH answers that version to
-# `helm version --template '{{.Version}}'`, it runs that helm and needs no go: CI's
-# .github/actions/install-helm installs it, from the helm row of .github/ci-tools.yaml, which
+# `helm version --template '{{.Version}}'`, it runs that helm and needs no go: the Bazel target
+# that runs it declares that helm, from the helm row of .github/ci-tools.yaml, which
 # .github/scripts/check-ci-tools.sh holds to HELM. Otherwise it needs go, and runs
 # `go run "$HELM"`, which builds that helm from its module and fetches the module through go's
 # module proxy where the module cache does not hold it.

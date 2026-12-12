@@ -153,10 +153,19 @@ go_test(
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
     ],
     embed = [":gcp"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Under --config=natslive its tests build cmd/listener with go in the checkout in workspace
+    # mode and `go install` helm and the NATS binaries with GOWORK=off; as a with_tools_test, the
+    # declared go reads the declared module closure, with module and build caches of the test's
+    # own. daily-compare: the scheduled run on main compares its cached and fresh results
+    # (bazel-cache daily).
     tags = [
+        "daily-compare",
         "no-sandbox",
         "requires-network",
+    ],  # keep
+    tools = [
+        "go",
+        "go_modules",
     ],  # keep
     deps = [
         "//packages/envoy/infra/core",

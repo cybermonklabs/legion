@@ -31,10 +31,11 @@ A target that names tools is a with_tools_test of that name, which runs the go_t
 with them: the wrapper holds the tools' data and env and the target's tags, and runs as the target
 (its args, env, env_inherit, flaky, shard_count, size, timeout). `<name>_inner` holds everything
 else and keeps those run attributes too, so it reads as the go_test the target is without tools;
-its one tag is manual, so no wildcard runs it on its own. A go_test_part whose `of` is such a
-target reads its base from `<of>_inner` and its tags from `of`. When data is omitted, a part takes
-the data of its base; an explicit data list replaces it, with all_files and bazel_pins added. Tool
-activation is per target: a part runs only the tools it names.
+its tags are INNER_TAGS (bazel/tools/defs.bzl): manual, so no wildcard runs it on its own, and
+ci-inner. A go_test_part whose `of` is such a target reads its base from `<of>_inner` and its tags
+from `of`. When data is omitted, a part takes the data of its base; an explicit data list replaces
+it, with all_files and bazel_pins added. Tool activation is per target: a part runs only the tools
+it names.
 
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 """
@@ -45,8 +46,9 @@ load(
     _go_library = "go_library",
     _go_test = "go_test",
 )
-load("//bazel/sh:defs.bzl", "step_test", "test_tags")
-load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
+load("//bazel/sh:defs.bzl", "step_test")
+load("//bazel/sh:tags.bzl", "test_tags")
+load("//bazel/tools:defs.bzl", "INNER_TAGS", "RUN_ATTRS", "merge_data", "with_tools_test")
 
 # The files the root .dockerignore drops from an image build's context: testdata wherever it is
 # (`**/testdata/**`), and the Go test files of packages/daemon and packages/envoy
@@ -91,18 +93,14 @@ def _wrapped(name):
     """The name of the go_test that the target name runs through with_tools_test."""
     return name + "_inner"
 
-# The attributes of how a test runs, which the with_tools_test of a target that names tools takes.
-# The wrapped go_test keeps them as well: `bazel test` of it alone runs as the target does without
-# tools, go_test_part reads a base from it, and readers of the args of go_test rules
-# (.github/scripts/go_name_lists.py) read them there. Bazel passes a target's args to that target's
-# executable only, so the wrapped binary runs with the wrapper's args, given once.
-_RUN_ATTRS = ["args", "env", "env_inherit", "flaky", "shard_count", "size", "timeout", "visibility"]
-
+# The wrapped go_test keeps the run attributes (bazel/tools/defs.bzl, RUN_ATTRS) as well:
+# go_test_part reads a base from it, and readers of the args of go_test rules
+# (.github/scripts/go_name_lists.py) read them there.
 def _go_test_with_tools(name, data, tags, tools, cacheable, kwargs):
-    """Declares the go_test _wrapped(name), tagged manual alone, and the test name: the
+    """Declares the go_test _wrapped(name), tagged INNER_TAGS, and the test name: the
     with_tools_test that runs it with tools, the tags and the run attributes of kwargs."""
-    _go_test(name = _wrapped(name), data = data, tags = ["manual"], **kwargs)
-    run = {attr: kwargs[attr] for attr in _RUN_ATTRS if attr in kwargs}
+    _go_test(name = _wrapped(name), data = data, tags = INNER_TAGS, **kwargs)
+    run = {attr: kwargs[attr] for attr in RUN_ATTRS if attr in kwargs}
 
     # rules_go's go_test sets GO_TEST_RUN_FROM_BAZEL in its own run environment, which Bazel reads
     # only where it runs that go_test itself; without it the binary stays in the runfiles root
@@ -184,7 +182,7 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, **k
     else:
         _go_test(name = name, data = part_data, tags = test_tags(tags, cacheable = cacheable), **common)
 
-def go_vet_darwin(name, data = [], tags = []):
+def go_vet_darwin(name, data = [], tags = [], tools = [], cacheable = False):
     """The darwin vet of the Go module whose root is this package.
 
     One GOOS=darwin GOARCH=arm64 go vet for each tag set .github/scripts/go_build_tags.py reads
@@ -200,6 +198,8 @@ def go_vet_darwin(name, data = [], tags = []):
       name: the target's name.
       data: the trees of the other modules the module imports.
       tags: tags beside no-sandbox and requires-network (exclusive, where a unit runs it alone).
+      tools: the names of bazel/tools/defs.bzl's TOOLS the vet runs, passed to step_test.
+      cacheable: opt out of automatic external tagging for this target only, passed to step_test.
     """
     directory = native.package_name()
     root = "../" * (directory.count("/") + 1)
@@ -228,4 +228,6 @@ def go_vet_darwin(name, data = [], tags = []):
             "no-sandbox",
             "requires-network",
         ],
+        tools = tools,
+        cacheable = cacheable,
     )

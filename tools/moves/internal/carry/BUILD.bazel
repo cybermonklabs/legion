@@ -35,7 +35,6 @@ go_test(
     ],
     # The split recovery tests build the CLI with the host go from this target's runfiles.
     data = [
-        "//:go_work",  # keep
         "//tools/moves/cmd/legion-carry:legion-carry_go_srcs",  # keep
     ],
     embed = [":carry"],
@@ -45,10 +44,21 @@ go_test(
     # the carry writes, and go list -export of the standard library), which write the build cache
     # that GOCACHE names: outside the sandbox, which mounts the runner's HOME read-only (.bazelrc).
     # Its TypeScript test starts a bridge in Bun, which installs the bridge's TypeScript with
-    # `bun install --frozen-lockfile` from npm's registry.
+    # `bun install --frozen-lockfile`. As a with_tools_test, the declared go reads the declared
+    # module closure, with module and build caches of the test's own, and the bridge installs from
+    # the declared carry_typescript cache, with no registry. daily-compare: the scheduled run on
+    # main compares its cached and fresh results (bazel-cache daily).
     tags = [
+        "daily-compare",
         "no-sandbox",
         "requires-network",
+    ],  # keep
+    tools = [
+        "bun",
+        "carry_typescript",
+        "go",
+        "go_modules",
+        "jj",
     ],  # keep
     deps = [
         "//tools/moves/internal/gitx",

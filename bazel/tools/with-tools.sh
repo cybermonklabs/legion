@@ -35,6 +35,49 @@ for variable in ${LEGION_TOOL_DIRS:-}; do
   export "$variable=${file%/*}"
 done
 
+if [ -n "${LEGION_GO_MODULE_PROXY:-}" ]; then
+  # go_modules: the declared closure beside proxy.root is the go command's only module source, a
+  # GOPRIVATE module's included, with no network fallback. Bazel's fetch checked its bytes against
+  # go.sum or the checksum database. The module cache is this test's own and writable, so the
+  # job's module cache is never read; so is the build cache, but for a target that sets
+  # LEGION_GO_BUILD_CACHE=job, which reads the job's.
+  proxy="${LEGION_GO_MODULE_PROXY%/*}/proxy"
+  export GOPROXY="file://$proxy" GONOPROXY=none GOSUMDB=off
+  export GOMODCACHE="${TEST_TMPDIR:?go_modules needs TEST_TMPDIR}/go/mod"
+  export GOFLAGS="${GOFLAGS:+$GOFLAGS }-modcacherw" GOTOOLCHAIN=local
+  if [ "${LEGION_GO_BUILD_CACHE:-}" = job ] && [ -n "${GOCACHE:-}" ]; then
+    # A target that sets LEGION_GO_BUILD_CACHE=job reads the build cache its job restored, which
+    # --test_env=GOCACHE passes in. The go command keys each entry by a hash of its inputs, so the
+    # cache changes the time and not the result. -trimpath keys a module package by its path and
+    # version rather than its directory, so the job's fill, built with -trimpath from another
+    # module cache, matches this test's own; -count=1 runs every nested go test.
+    export GOFLAGS="$GOFLAGS -trimpath -count=1"
+  else
+    export GOCACHE="$TEST_TMPDIR/go/cache"
+  fi
+  # A go command that sets GOPROXY=off itself (legion-carry's build in
+  # tools/moves/internal/carry/split_test.go, .github/scripts/go_build_tags.py's listing) reads
+  # its module cache's download directory and nothing else. That directory gets every file of the
+  # closure, each a link to the declared one, in real writable directories where the go command
+  # takes its lock files, so such a command still finds every module and extracts it into this
+  # test's own GOMODCACHE.
+  mkdir -p "$GOMODCACHE/cache/download"
+  cp -rs "$proxy/." "$GOMODCACHE/cache/download/"
+  chmod -R u+w "$GOMODCACHE/cache/download"
+fi
+
+if [[ " ${LEGION_TOOL_DIRS:-} " == *" BUN_INSTALL_CACHE_DIR "* ]]; then
+  # carry_typescript: Bun 1.4.4 refuses a read-only cache directory, and when it copies a package
+  # out of its cache it skips each symbolic link, which is what every file of a runfiles tree is.
+  # So the declared cache is copied, its links followed, into a writable directory of this test's
+  # own, which BUN_INSTALL_CACHE_DIR then names; an install from it reads no registry.
+  cache="${TEST_TMPDIR:?carry_typescript needs TEST_TMPDIR}/bun-install-cache"
+  mkdir -p "$cache"
+  cp -rL "$BUN_INSTALL_CACHE_DIR/." "$cache/"
+  chmod -R u+w "$cache"
+  export BUN_INSTALL_CACHE_DIR="$cache"
+fi
+
 if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
   # The checkout this test reads: runfiles link its files, .bazelrc among them. The same
   # publisher a workflow step runs as `bazel run //bazel/tools:publish_bun_checkout` publishes

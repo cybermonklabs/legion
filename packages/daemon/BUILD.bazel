@@ -120,11 +120,18 @@ step_test(
 )
 
 # Job typecheck (unit typecheck/typecheck): the module's darwin vet, its e2e-tagged live proofs
-# included (bazel/go/defs.bzl, go_vet_darwin).
+# included (bazel/go/defs.bzl, go_vet_darwin). It is a with_tools_test, so the declared go reads
+# the declared module closure, with module and build caches of the test's own. daily-compare: the
+# scheduled run on main compares its cached and fresh results (bazel-cache daily).
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
     data = ["//packages/envoy:tree"],
+    tags = ["daily-compare"],
+    tools = [
+        "go",
+        "go_modules",
+    ],
 )
 
 # The Azure CLI lock and the requirements it is compiled from, which the harness of lint's lock

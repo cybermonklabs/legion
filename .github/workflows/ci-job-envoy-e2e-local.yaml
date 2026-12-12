@@ -7,8 +7,8 @@ name: CI job envoy-e2e-local
 # whole `if:` that decides whether its job runs, so the `if:` here only picks which of the two
 # that is. The two share a file because ci.yaml already calls as many reusable workflows as
 # .github/scripts/check-workflow-files.sh allows it
-# (.github/ci-notes/ci.md#two-jobs-that-call-one-file), and both build the same listener and
-# natsd from the go-envoy cache.
+# (.github/ci-notes/ci.md#two-jobs-that-call-one-file), and both run the listener and natsd:
+# envoy-e2e-local builds them from the go-envoy cache, and envoy-refill runs the ones Bazel builds.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
@@ -122,22 +122,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # go-envoy: the listener and natsd e2e-refill.sh builds, as envoy-e2e-local's e2e-local.sh
-      # does.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -145,12 +129,12 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-          export-go-env: 'true'
-      # Every scenario of the proof (INFRA-261): reread, interrupt (stop and restart),
-      # recreate-live (both shapes) and refuse (//packages/envoy/scripts:e2e_refill). The script
-      # needs curl, flock, go, jq and setsid, which the runner image carries and setup-go adds. Each
-      # scenario's listener and NATS logs, polls and judge commands, less the binaries the script
-      # built, are the target's undeclared outputs, which this step uploads beside its BEP file.
+      # Every scenario of the proof: reread, interrupt (stop and restart),
+      # recreate-live (both shapes) and refuse (//packages/envoy/scripts:e2e_refill). The target
+      # declares the curl, flock, jq and setsid the script needs, which the wrapper the flags name
+      # puts first on PATH, and runs the listener, natsd, refillrig and loopbackhost Bazel built.
+      # Each scenario's listener and NATS logs, polls and judge commands are the target's
+      # undeclared outputs, which this step uploads beside its BEP file.
       - name: Refill live proof
         uses: ./.github/actions/bazel-test
         with:

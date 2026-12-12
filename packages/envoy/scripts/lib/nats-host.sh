@@ -17,7 +17,9 @@
 # 127.0.0.1::4222): the first stack's clients then reach the wrong server, and its own restart
 # fails. A server on a loopback address no other stack's server holds is out of their reach.
 #
-# claim_nats_host BIN_DIR builds internal/testnats/cmd/loopbackhost at every call, into a private
+# claim_nats_host BIN_DIR uses LEGION_LOOPBACKHOST_BIN when set to an executable regular file.
+# A relative path is resolved under TEST_SRCDIR when set, or from the current directory otherwise.
+# Without it, claim_nats_host builds internal/testnats/cmd/loopbackhost at every call, into a private
 # directory it makes in BIN_DIR, and renames the built binary over any BIN_DIR/loopbackhost already
 # there: go build refuses to write over a file that is not an object file, such as a script, and a
 # rename within one file system puts the new binary in place whole, and only once it is built. It
@@ -35,7 +37,7 @@
 # there is none. The script passes the address to every start of its server (`-a "$nats_host"`,
 # `docker run -p "$nats_host::4222"`), and builds every URL from it, never from 127.0.0.1.
 #
-# Needs go on PATH. The module is the checkout this file is in.
+# Needs go on PATH only without LEGION_LOOPBACKHOST_BIN. The module is the checkout this file is in.
 
 nats_host=""
 nats_host_bin=""
@@ -44,22 +46,33 @@ nats_host_bin=""
 # (e2e-refill.sh's bin_dir) would refuse a plain `local bin_dir`.
 claim_nats_host() {
   local _nats_host_dir=$1 _nats_host_envoy _nats_host_build
-  _nats_host_envoy="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-  mkdir -p -- "$_nats_host_dir" || return 1
-  _nats_host_dir="$(cd -- "$_nats_host_dir" && pwd)" || return 1
-  nats_host_bin="$_nats_host_dir/loopbackhost"
-  _nats_host_build="$(mktemp -d "$_nats_host_dir/loopbackhost.XXXXXX")" || return 1
-  go -C "$_nats_host_envoy" build -o "$_nats_host_build/loopbackhost" ./internal/testnats/cmd/loopbackhost || {
-    echo "nats-host.sh: internal/testnats/cmd/loopbackhost did not build" >&2
+  if [ -n "${LEGION_LOOPBACKHOST_BIN:-}" ]; then
+    nats_host_bin="$LEGION_LOOPBACKHOST_BIN"
+    if [[ "$nats_host_bin" != /* && -n "${TEST_SRCDIR:-}" ]]; then
+      nats_host_bin="${TEST_SRCDIR}/${nats_host_bin}"
+    fi
+    if [ ! -f "$nats_host_bin" ] || [ ! -x "$nats_host_bin" ]; then
+      echo "nats-host.sh: LEGION_LOOPBACKHOST_BIN=$nats_host_bin is not an executable regular file" >&2
+      return 1
+    fi
+  else
+    _nats_host_envoy="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+    mkdir -p -- "$_nats_host_dir" || return 1
+    _nats_host_dir="$(cd -- "$_nats_host_dir" && pwd)" || return 1
+    nats_host_bin="$_nats_host_dir/loopbackhost"
+    _nats_host_build="$(mktemp -d "$_nats_host_dir/loopbackhost.XXXXXX")" || return 1
+    go -C "$_nats_host_envoy" build -o "$_nats_host_build/loopbackhost" ./internal/testnats/cmd/loopbackhost || {
+      echo "nats-host.sh: internal/testnats/cmd/loopbackhost did not build" >&2
+      rm -rf -- "$_nats_host_build"
+      return 1
+    }
+    mv -f -- "$_nats_host_build/loopbackhost" "$nats_host_bin" || {
+      echo "nats-host.sh: the built loopbackhost did not replace $nats_host_bin" >&2
+      rm -rf -- "$_nats_host_build"
+      return 1
+    }
     rm -rf -- "$_nats_host_build"
-    return 1
-  }
-  mv -f -- "$_nats_host_build/loopbackhost" "$nats_host_bin" || {
-    echo "nats-host.sh: the built loopbackhost did not replace $nats_host_bin" >&2
-    rm -rf -- "$_nats_host_build"
-    return 1
-  }
-  rm -rf -- "$_nats_host_build"
+  fi
   nats_host=$("$nats_host_bin" -owner "$$") || {
     echo "nats-host.sh: no loopback address could be claimed" >&2
     return 1

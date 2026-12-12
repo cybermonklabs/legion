@@ -1,5 +1,5 @@
 {
-  "comment": "PostgreSQL 18 clients and their matching libpq, for Ubuntu 24.04 on both CI architectures. Each fallback must serve the same SHA-256. The repository resolves the actual host-library closure and declares its watched byte digests as host-runtime.json.",
+  "comment": "The Debian packages of the declared test tools, for Ubuntu 24.04 on both CI architectures: the PostgreSQL 18 clients and their matching libpq from apt.postgresql.org, and curl (with libcurl4t64), jq (with libjq1 and libonig5) and util-linux from Ubuntu 24.04's archive. Each fallback must serve the same SHA-256. Each repository resolves the actual host-library closure of its executables and declares its watched byte digests as host-runtime.json.",
   "packages": {
     "postgresql": {
       "amd64": [
@@ -40,6 +40,132 @@
             "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/libpq5_18.7-1.pgdg24.04+2_arm64.deb"
           ],
           "sha256": "e353458aa40b7c3dfa70b907941213555b5956f4af0e2d043a6a7213f218729d"
+        }
+      ]
+    },
+    "curl": {
+      "amd64": [
+        {
+          "name": "curl",
+          "version": "8.5.0-2ubuntu10.16",
+          "urls": [
+            "http://archive.ubuntu.com/ubuntu/pool/main/c/curl/curl_8.5.0-2ubuntu10.16_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/curl_8.5.0-2ubuntu10.16_amd64.deb"
+          ],
+          "sha256": "3c5ca6af64370cfb0fac85876d8025563005cbd399fcaf7e34bbde9051058ae0"
+        },
+        {
+          "name": "libcurl4t64",
+          "version": "8.5.0-2ubuntu10.16",
+          "urls": [
+            "http://archive.ubuntu.com/ubuntu/pool/main/c/curl/libcurl4t64_8.5.0-2ubuntu10.16_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libcurl4t64_8.5.0-2ubuntu10.16_amd64.deb"
+          ],
+          "sha256": "8196381b41f0078083a2a52b43f7e7ca9b0b79e5325451bf3948e4af7693cd8d"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "curl",
+          "version": "8.5.0-2ubuntu10.16",
+          "urls": [
+            "http://ports.ubuntu.com/ubuntu-ports/pool/main/c/curl/curl_8.5.0-2ubuntu10.16_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/curl_8.5.0-2ubuntu10.16_arm64.deb"
+          ],
+          "sha256": "b3f66040e895d5a2bb9eb3fca5d98766997348080e445c209a29b1819a9a7d60"
+        },
+        {
+          "name": "libcurl4t64",
+          "version": "8.5.0-2ubuntu10.16",
+          "urls": [
+            "http://ports.ubuntu.com/ubuntu-ports/pool/main/c/curl/libcurl4t64_8.5.0-2ubuntu10.16_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libcurl4t64_8.5.0-2ubuntu10.16_arm64.deb"
+          ],
+          "sha256": "41fa5964da7f422e0729d2355317254e3ee1a28eda9eba70423ed43f77cc7477"
+        }
+      ]
+    },
+    "jq": {
+      "amd64": [
+        {
+          "name": "jq",
+          "version": "1.7.1-3ubuntu0.24.04.3",
+          "urls": [
+            "http://archive.ubuntu.com/ubuntu/pool/main/j/jq/jq_1.7.1-3ubuntu0.24.04.3_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/jq_1.7.1-3ubuntu0.24.04.3_amd64.deb"
+          ],
+          "sha256": "da7ab71a9a6f83fa43578bc73cb04c215c5d505cdd49e3a50d488d439d7cafbf"
+        },
+        {
+          "name": "libjq1",
+          "version": "1.7.1-3ubuntu0.24.04.3",
+          "urls": [
+            "http://archive.ubuntu.com/ubuntu/pool/main/j/jq/libjq1_1.7.1-3ubuntu0.24.04.3_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libjq1_1.7.1-3ubuntu0.24.04.3_amd64.deb"
+          ],
+          "sha256": "57b6846719ac84caf7b3949f98d0f9177bba5eb7c13d23d13cdb301efbd4eeff"
+        },
+        {
+          "name": "libonig5",
+          "version": "6.9.9-1build1",
+          "urls": [
+            "http://archive.ubuntu.com/ubuntu/pool/main/libo/libonig/libonig5_6.9.9-1build1_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libonig5_6.9.9-1build1_amd64.deb"
+          ],
+          "sha256": "605f42287d2bcb6c84f5a02377c7cd777090c5e857259a4030a571989f19dde2"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "jq",
+          "version": "1.7.1-3ubuntu0.24.04.3",
+          "urls": [
+            "http://ports.ubuntu.com/ubuntu-ports/pool/main/j/jq/jq_1.7.1-3ubuntu0.24.04.3_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/jq_1.7.1-3ubuntu0.24.04.3_arm64.deb"
+          ],
+          "sha256": "59a3914f2b73efe9f5df6c7c0a885f6b4e3944a0cdcee99c2baa46970d9a5bcc"
+        },
+        {
+          "name": "libjq1",
+          "version": "1.7.1-3ubuntu0.24.04.3",
+          "urls": [
+            "http://ports.ubuntu.com/ubuntu-ports/pool/main/j/jq/libjq1_1.7.1-3ubuntu0.24.04.3_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libjq1_1.7.1-3ubuntu0.24.04.3_arm64.deb"
+          ],
+          "sha256": "a871136061a8cfd101795ab3ae0d61a431a6d3ea9e72188b0a88c34b31bad2d5"
+        },
+        {
+          "name": "libonig5",
+          "version": "6.9.9-1build1",
+          "urls": [
+            "http://ports.ubuntu.com/ubuntu-ports/pool/main/libo/libonig/libonig5_6.9.9-1build1_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libonig5_6.9.9-1build1_arm64.deb"
+          ],
+          "sha256": "12044a8919f3aae339652bfcd8b424245d6606a6124ae3ce08682485c12b124f"
+        }
+      ]
+    },
+    "util-linux": {
+      "amd64": [
+        {
+          "name": "util-linux",
+          "version": "2.39.3-9ubuntu6.7",
+          "urls": [
+            "http://archive.ubuntu.com/ubuntu/pool/main/u/util-linux/util-linux_2.39.3-9ubuntu6.7_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/util-linux_2.39.3-9ubuntu6.7_amd64.deb"
+          ],
+          "sha256": "87935e6e31f3619836c2976dfd3febf4c0f9a4a5b9c63a40adc77934f2ad5086"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "util-linux",
+          "version": "2.39.3-9ubuntu6.7",
+          "urls": [
+            "http://ports.ubuntu.com/ubuntu-ports/pool/main/u/util-linux/util-linux_2.39.3-9ubuntu6.7_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/util-linux_2.39.3-9ubuntu6.7_arm64.deb"
+          ],
+          "sha256": "88779eb2d821a5d27f800dcb8123a3c34032ab25ccc9a2719e8013b05b78754d"
         }
       ]
     }

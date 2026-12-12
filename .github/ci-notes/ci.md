@@ -238,14 +238,14 @@ ci-caches.yaml's dispatch-builds job fills both on main (the two-build section b
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
 actions/cache/restore: go-daemon (typecheck, daemon-go, step-models-chain, which compiles
-internal/daemon's test binary under the `e2e` tag, pi-legion, and text-checks, whose host-go tests load
-the daemon module with packages.Load against the export data typecheck's vet compiles; the test job restored
+internal/daemon's test binary under the `e2e` tag, pi-legion, and text-checks, whose host-go tests that
+declare no go_modules tool run on the job's module and build caches; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
-of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-stall and
-envoy-refill, which build the same listener and natsd, listener-server-change and
-envoy-go-build, which builds the listener and the paired architecture-check and spec-check commands;
-envoy-go-build's readme-guard job builds the Dispatch server twice), go-envoy-test (envoy-go,
-whose Bazel tests start host go builds, the multiprocess
+of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local and envoy-session-stall, which
+build the same listener and natsd, listener-server-change and envoy-go-build, which builds the
+listener and the paired architecture-check and spec-check commands; envoy-go-build's
+readme-guard job builds the Dispatch server twice), go-envoy-test (envoy-go, whose Bazel tests
+start host go builds, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
 whose ceiling step and twobuild test step build out of it too, the dispatch-memory job of
@@ -263,7 +263,12 @@ no other family holds; .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
 (envoy-go-build's darwin vet, whose step's env gives it a build cache directory of its own,
 so the standard library and the envoy module's dependencies compiled for darwin ride in
 neither the go-envoy nor the
-go-envoy-test entry, which the other envoy jobs download), go-envoy-infra (envoy-infra-build
+go-envoy-test entry, which the other envoy jobs download), go-envoy-darwin-vet-trimpath
+(envoy-go-build's lookup of it, which downloads nothing, since no step of that job reads it yet;
+.github/ci-notes/ci-caches.md#what-the-go-envoy-darwin-vet-trimpath-fill-builds), go-textcheck-trimpath
+(text-checks' two daemon textcheck targets, which build under the wrapper's -trimpath in the
+build cache the job restores it into after go-daemon;
+.github/ci-notes/ci-caches.md#what-the-go-textcheck-trimpath-fill-builds), go-envoy-infra (envoy-infra-build
 and envoy-infra-go) and go-notices (lint's notices step). Every family but go-docs is filled by
 .github/workflows/ci-caches.yaml, which builds those sets on a push to main and saves them;
 go-docs stays with docs-pages.yaml, which saves it on that same push. Each family is kept per
@@ -275,7 +280,7 @@ go-notices puts the architecture before the OS in its key and the other families
 its entry holds go-licenses, a program lint's notices step runs, and a run of a workflow file
 older than the architecture in the key restores by go-notices-<os>-, which an <os>-<arch> key
 starts with (ci-job-lint.yaml's restore step says what that did). go-daemon, go-notices,
-go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race, go-envoy-darwin-vet and go-browser-binaries are filled on every push to main: the fill
+go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race, go-envoy-darwin-vet, go-envoy-darwin-vet-trimpath, go-textcheck-trimpath and go-browser-binaries are filled on every push to main: the fill
 restores the newest entry
 of the family, runs on it the build the job runs, which compiles only what changed since, deletes
 from the build cache every entry that build did not use (.github/scripts/go-cache-working-set.sh;
@@ -300,7 +305,7 @@ only when that key is missing, and ci-caches.yaml deletes the entry each such fi
 envoy-infra job says how); its save takes the key its lookup computed, since a hash of the module
 files taken after the build drifted from the lookup's and made every push build it again (run
 45088325195). What changed under it in eleven days had cost its linux vet 83 to 85%
-of what the same vet for darwin took with nothing cached. Since no entry of the eight refilled
+of what the same vet for darwin took with nothing cached. Since no entry of the ten refilled
 families carries a job's key itself, every restore of them takes the newest entry by prefix, on
 main too: the key is a prefix of the fill's keys, so the dispatch-browser.yaml jobs that hold
 their restore-keys off main still find the last fill's entry. Those restore-keys were held off
@@ -1940,7 +1945,7 @@ The secrets broker's TypeScript client likewise has no build because its consume
 test and tooling-checks call ci-job-test.yaml,
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
 call ci-job-envoy-infra-go.yaml,
-envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
+envoy-e2e-local and envoy-refill, which both run the listener and natsd, call
 ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
 `if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
@@ -2412,9 +2417,9 @@ The guard tests use `testcheckout` for Git access to the real checkout and run o
 envoy's script tests: the bash harnesses of packages/envoy (scripts/, loadtest/, deploy/scripts/
 and infra/scripts/), over fakes. A pull request runs them when Bazel reaches their targets, and
 envoy-go-build's build and checks are held on pull requests.
-The job sets up what they read (Bun, the workspace install and Go), so no harness lacks a tool it
-reads; it restores no Go cache, since each harness that names go puts a stand-in on PATH
-(.github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners). Each harness is a Bazel target of the job's one unit
+The job sets up Bun and the workspace install, the setup these tests ran under in envoy-go-build's job.
+A harness that runs go or helm declares it and is a with_tools_test (bazel/tools/defs.bzl), whose with-tools.sh puts each declared tool first on PATH, with Go module and build caches of the test's own.
+Each harness is a Bazel target of the job's one unit
 (`envoy-go-checks/envoy-go-checks`), and its step "Run the reached envoy script harnesses with
 Bazel" runs the reached ones beside each other and is their verdict. The minter check's harness
 (packages/envoy/infra/scripts/operator-token-minters.test.sh) is one target in eight shards, each
@@ -2772,9 +2777,8 @@ too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok r
 `timeout-minutes: 2`. The start's `timeout-minutes: 1` bounds its probe, which hashes 256 MiB once
 and once on each CPU, and its `continue-on-error: true` keeps a start that runs past that minute
 from failing the job or its tests, since no test result may depend on the record. Each job's
-`timeout-minutes` and `JOB_TIMEOUT_MINUTES` include those 3. envoy-go-checks, which runs no go
-test, runs the same two steps, its report printing the usage line alone (`rows: "false"`, with no
-Postgres and no upload).
+`timeout-minutes` and `JOB_TIMEOUT_MINUTES` include those 3.
+envoy-go-checks, which runs no go test and restores no Go cache, runs the same two steps, its report printing the usage line alone (`rows: "false"`, with no Postgres and no upload).
 
 ## Why envoy-go-alone pulls no test image
 
@@ -3858,7 +3862,12 @@ In a job that restores a cache entry (actions/cache/restore, or the restore half
 the restore runs before every step that can write a path the restore names. For the Go module
 cache, `~/go/pkg/mod`, that is every step that can run a go command: a `go` line of the step's own,
 a script that runs one, or a test that starts one. A lookup (`lookup-only: true`) extracts nothing
-and is not held to it.
+and is not held to it. Nor is a restore of `~/.cache/go-build` alone after another restore of it:
+Go names each file of its build cache by a hash, an action's file by the action's inputs and an
+output's file by its bytes, so a file both entries hold records the same action or holds the same
+bytes, and the later restore's tar replaces it with no loss. text-checks restores
+go-textcheck-trimpath so, after go-daemon
+(.github/ci-notes/ci-job-text-checks.md#which-go-caches-the-job-restores-and-for-which-targets).
 
 Each restore step carries a `# why:` line naming this section: those of ci.yaml's job workflows,
 ci-caches.yaml, codeql.yaml, dispatch-browser.yaml, docs-site.yaml, dispatch-browser-nightly.yaml
