@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os/exec"
 	"slices"
 	"strings"
@@ -68,7 +69,7 @@ func newRCWorld(t *testing.T, check string) *rcWorld {
 	}
 	return &rcWorld{t: t, cseq: map[string]uint64{}, in: ReceiptsInput{
 		Checks: []string{check}, Processes: slices.Clone(rcProcesses), Lifetimes: lifetimes, Connz: []ConnzRead{read},
-		BindingMoveRelays: map[string]bool{}, FinalScrapeAt: rcAt(1000), Readings: wide,
+		BindingMoveRelays: map[string]bool{}, FinalScrapeAt: rcAt(1000), Readings: wide, Lines: map[string]RecordLine{},
 	}}
 }
 
@@ -77,7 +78,8 @@ func rcProcess(instance string) RelayProcess {
 	return rcProcesses[i]
 }
 
-// record adds a relay log record of event at instance.
+// record adds a relay log record of event at instance, with a line of its own in the instance's
+// stderr.
 func (w *rcWorld) record(at float64, instance, event, session, relay string, change func(*RelayRecord)) {
 	p := rcProcess(instance)
 	r := RelayRecord{At: rcAt(at), Event: event, MachineID: p.MachineID, Instance: instance, ProcessID: p.ProcessID, SessionID: session, RelayID: relay, RunID: relay + "-run"}
@@ -85,6 +87,25 @@ func (w *rcWorld) record(at float64, instance, event, session, relay string, cha
 		change(&r)
 	}
 	w.in.Records = append(w.in.Records, r)
+	w.in.Lines[recordIdentity(r)] = RecordLine{InstanceID: instance, Stream: "stderr", Offset: int64(len(w.in.Lines)) * 512}
+}
+
+// headRecordLines is each relay log record of the head capture's listeners instances, by its
+// identity, with its line in the listener's captured output.
+func headRecordLines(t *testing.T, instances ...string) map[string]RecordLine {
+	t.Helper()
+	lines := map[string]RecordLine{}
+	for _, instance := range instances {
+		for _, stream := range []string{"stdout", "stderr"} {
+			_, located, err := ReadRelayLog(instance, stream, capturedFixture(t, headCapture+"/processes/"+instance+"/"+stream))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, of := RecordLines(located)
+			maps.Copy(lines, of)
+		}
+	}
+	return lines
 }
 
 func (w *rcWorld) start(at float64, instance, session, relay string, lastSeq uint64, kind string) {
@@ -556,7 +577,7 @@ func headSessionTranscript(t *testing.T, rel, session string) ([]ReceiptFrame, [
 // replies.
 func headRelayInput(t *testing.T) ReceiptsInput {
 	t.Helper()
-	in := ReceiptsInput{Checks: []string{"h-v-events"}, Lifetimes: headProcessLifetimes(t), BindingMoveRelays: map[string]bool{},
+	in := ReceiptsInput{Checks: []string{"h-v-events"}, Lifetimes: headProcessLifetimes(t), BindingMoveRelays: map[string]bool{}, Lines: headRecordLines(t, "m0a", "m1a", "m1b"),
 		Connz: headConnz(t, "relay-frames/connz-subs-server-0-both-listeners.json", "relay-frames/connz-subs-server-1-both-listeners.json",
 			"relay-frames/connz-subs-server-2-both-listeners.json", "binding-reads/4-moved-session/connz-server-0-offset-0.json",
 			"binding-reads/4-moved-session/connz-server-1-offset-0.json", "binding-reads/4-moved-session/connz-server-2-offset-0.json")}
@@ -876,7 +897,7 @@ func headAckInput(t *testing.T) ReceiptsInput {
 		t.Fatal(err)
 	}
 	m0a := capturedListenerLog(t, headCapture+"/processes/m0a")
-	in := ReceiptsInput{Checks: []string{"h-v-events"}, Lifetimes: headProcessLifetimes(t), Records: log.Records, BindingMoveRelays: map[string]bool{},
+	in := ReceiptsInput{Checks: []string{"h-v-events"}, Lifetimes: headProcessLifetimes(t), Records: log.Records, BindingMoveRelays: map[string]bool{}, Lines: headRecordLines(t, "m0a"),
 		Processes: []RelayProcess{{InstanceID: "m0a", MachineID: m0a.MachineID, ProcessID: m0a.ProcessID}},
 		Connz:     headConnz(t, "relay-frames/connz-subs-server-0-both-listeners.json")}
 	sessions := map[string][]ReceiptFrame{}
@@ -1419,5 +1440,57 @@ func TestTheDropMoveKindCopyFailsTheMachineMoves(t *testing.T) {
 	}
 	if _, err := transform(countersRecord(t, "h-v-events", NewComparisonRecord([]string{"h-v-events"}, []string{"core", "counters"}, false), nil)); err == nil {
 		t.Error("the copy of a record with no receipts section is made")
+	}
+}
+
+// Each record row of each relay carries its record's line in its listener's captured output, as
+// comparison-v1's relay_record requires. A record with no line is left out of its relay, never
+// written without one, and named, which leaves the records and the move kinds incomplete.
+func TestEachRelayRecordRowCarriesItsLine(t *testing.T) {
+	t.Parallel()
+	in := headRelayInput(t)
+	c := BuildReceipts(in)
+	rows := 0
+	for _, rel := range c.Record.Relays {
+		for _, row := range rel.Records {
+			rows++
+			if row.Line.InstanceID != rel.Process.InstanceID || row.Line.Stream != "stderr" {
+				t.Errorf("the %s row of relay %s carries the line %+v, not one of %s's output", row.Event, rel.RelayID, row.Line, rel.Process.InstanceID)
+			}
+		}
+	}
+	if rows == 0 || len(c.Record.UnlocatedRecords) != 0 {
+		t.Fatalf("%d rows, unlocated %v; want the capture's rows, each with its line", rows, c.Record.UnlocatedRecords)
+	}
+	if err := comparisonSchemaError(t, "#/$defs/receipts", c.Record); err != nil {
+		t.Errorf("the receipts violate comparison-v1: %v", err)
+	}
+	for clause, v := range rcVerdicts(t, "h-v-events", c, nil) {
+		if strings.Contains(v.Detail, "no line") {
+			t.Errorf("with every line %s reads %s (%s)", clause, v.Status, v.Detail)
+		}
+	}
+
+	start := slices.IndexFunc(in.Records, func(r RelayRecord) bool { return r.Event == relayEventStart })
+	unlocated := in
+	unlocated.Lines = maps.Clone(in.Lines)
+	delete(unlocated.Lines, recordIdentity(in.Records[start]))
+	u := BuildReceipts(unlocated)
+	if len(u.Record.UnlocatedRecords) != 1 || !strings.Contains(u.Record.UnlocatedRecords[0], in.Records[start].RelayID) {
+		t.Fatalf("a start with no line: unlocated %v", u.Record.UnlocatedRecords)
+	}
+	for _, rel := range u.Record.Relays {
+		if rel.RelayID == in.Records[start].RelayID && slices.ContainsFunc(rel.Records, func(row ReceiptRecordRow) bool { return row.Event == relayEventStart }) {
+			t.Errorf("relay %s still writes the start that has no line", rel.RelayID)
+		}
+	}
+	if err := comparisonSchemaError(t, "#/$defs/receipts", u.Record); err != nil {
+		t.Errorf("the receipts with a record left out violate comparison-v1: %v", err)
+	}
+	verdicts := rcVerdicts(t, "h-v-events", u, nil)
+	for _, clause := range []string{"events.records", "events.machine-moves"} {
+		if v := verdicts[clause]; v.Status != ClauseIncomplete || !strings.Contains(v.Detail, "no line") {
+			t.Errorf("with a start that has no line %s reads %s (%s), want incomplete for it", clause, v.Status, v.Detail)
+		}
 	}
 }

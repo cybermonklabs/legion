@@ -152,18 +152,21 @@ type ReceiptTaps struct {
 }
 
 // ReceiptsInput is what the receipt comparison reads: the run's checks and whether its build
-// predates the delivery change; every listener's relay log records and the driver's record of its
-// processes; the program map and the /connz reads that tell each reply inbox's process; the
-// sessions' frames and replies; the acknowledgement tap's acknowledgements and the deliveries the
-// listeners pulled; the taps' completeness; the stream reads and each record's cause; the records
-// the harness's events must cause; the open-receipts gauge's scrapes and the final settled scrape's
-// time; the harness's own moves; binding.go's true binding moves by relay id
-// (BindingMoves(records).TrueMoveRelays); the program's delivered at the final settled scrape,
-// summed over the listeners; the run's control patches; and forget_then_complete's session.
+// predates the delivery change; every listener's relay log records, each record's line in its
+// listener's output by the record's identity (recordIdentity; RecordLines makes both from
+// ReadRelayLog's records), and the driver's record of its processes; the program map and the
+// /connz reads that tell each reply inbox's process; the sessions' frames and replies; the
+// acknowledgement tap's acknowledgements and the deliveries the listeners pulled; the taps'
+// completeness; the stream reads and each record's cause; the records the harness's events must
+// cause; the open-receipts gauge's scrapes and the final settled scrape's time; the harness's own
+// moves; binding.go's true binding moves by relay id (BindingMoves(records).TrueMoveRelays); the
+// program's delivered at the final settled scrape, summed over the listeners; the run's control
+// patches; and forget_then_complete's session.
 type ReceiptsInput struct {
 	Checks            []string
 	BeforeCounters    bool
 	Records           []RelayRecord
+	Lines             map[string]RecordLine
 	Processes         []RelayProcess
 	Lifetimes         *ProgramLifetimes
 	Connz             []ConnzRead
@@ -184,6 +187,17 @@ type ReceiptsInput struct {
 	ForgetCaseSession string
 }
 
+// RecordLines is the records of located and each one's line, by its identity, as ReceiptsInput
+// takes them.
+func RecordLines(located []LocatedRecord) ([]RelayRecord, map[string]RecordLine) {
+	records, lines := make([]RelayRecord, 0, len(located)), make(map[string]RecordLine, len(located))
+	for _, r := range located {
+		records = append(records, r.RelayRecord)
+		lines[recordIdentity(r.RelayRecord)] = r.Line
+	}
+	return records, lines
+}
+
 // ReceiptProcess is comparison-v1's process_ids: a listener process's machine id, process id and
 // instance id.
 type ReceiptProcess struct {
@@ -193,7 +207,8 @@ type ReceiptProcess struct {
 }
 
 // ReceiptRecordRow is one relay log record of a relay (comparison-v1's relay_record), each field
-// its event does not carry null, and the move kind a relay start names.
+// its event does not carry null, the move kind a relay start names, and its line in its listener's
+// output.
 type ReceiptRecordRow struct {
 	Event             string     `json:"event"`
 	At                time.Time  `json:"at"`
@@ -208,6 +223,7 @@ type ReceiptRecordRow struct {
 	ConsumerDelivered *uint64    `json:"consumer_delivered"`
 	MoveCounted       *bool      `json:"move_counted"`
 	MoveKind          *string    `json:"move_kind"`
+	Line              RecordLine `json:"line"`
 }
 
 // ReceiptRelay is one relay (comparison.receipts.relays[]): its id, session and process, its
@@ -355,23 +371,24 @@ type ForgetCase struct {
 
 // ReceiptsRecord is comparison.receipts (comparison-v1's $defs.receipts), with the machine counts,
 // the problems of the relay ids and of the records' process ids, the unattributed receipts, the
-// planted controls' shares and the forget case beside its fields.
+// planted controls' shares, the forget case and the records with no line beside its fields.
 type ReceiptsRecord struct {
-	Relays          []ReceiptRelay    `json:"relays"`
-	StreamReadings  StreamReadings    `json:"stream_readings"`
-	Brackets        []StreamBracket   `json:"brackets"`
-	Receipts        []FirstReceipt    `json:"receipts"`
-	DoneAfterForget []DoneAfterForget `json:"done_after_forget"`
-	OpenSets        []OpenSet         `json:"open_sets"`
-	Moves           []RelayMove       `json:"moves"`
-	Excess          MoveExcess        `json:"excess"`
-	MissingRecords  []MissingRecord   `json:"missing_records"`
-	Tap             ReceiptTapRecord  `json:"tap"`
-	MachineMoves    MachineMoveCounts `json:"machine_moves"`
-	RelayProblems   []string          `json:"relay_problems"`
-	Unattributed    []string          `json:"unattributed"`
-	Shares          []ReceiptShare    `json:"shares"`
-	ForgetCase      *ForgetCase       `json:"forget_case"`
+	Relays           []ReceiptRelay    `json:"relays"`
+	StreamReadings   StreamReadings    `json:"stream_readings"`
+	Brackets         []StreamBracket   `json:"brackets"`
+	Receipts         []FirstReceipt    `json:"receipts"`
+	DoneAfterForget  []DoneAfterForget `json:"done_after_forget"`
+	OpenSets         []OpenSet         `json:"open_sets"`
+	Moves            []RelayMove       `json:"moves"`
+	Excess           MoveExcess        `json:"excess"`
+	MissingRecords   []MissingRecord   `json:"missing_records"`
+	Tap              ReceiptTapRecord  `json:"tap"`
+	MachineMoves     MachineMoveCounts `json:"machine_moves"`
+	RelayProblems    []string          `json:"relay_problems"`
+	Unattributed     []string          `json:"unattributed"`
+	Shares           []ReceiptShare    `json:"shares"`
+	ForgetCase       *ForgetCase       `json:"forget_case"`
+	UnlocatedRecords []string          `json:"unlocated_records"`
 }
 
 // ReceiptsComparison is what the receipt comparison gives the record: comparison.receipts, nil
@@ -445,6 +462,7 @@ type boundaryStep struct {
 // started it, "" for none.
 type relayState struct {
 	view     ReceiptRelay
+	records  []RelayRecord
 	start    time.Time
 	end      time.Time
 	ended    bool
@@ -539,6 +557,31 @@ func recordRow(r RelayRecord) ReceiptRecordRow {
 	return row
 }
 
+// locateRows is the relays as the record writes them: each relay's record rows with their lines in
+// their listener's output, by each record's identity in lines. A row whose record has no line is
+// left out of its relay, never written without one, and named, which leaves the records and the
+// move kinds incomplete. views are the relays of order, one for one.
+func locateRows(views []ReceiptRelay, order []*relayState, lines map[string]RecordLine) ([]ReceiptRelay, []string) {
+	unlocated := []string{}
+	out := make([]ReceiptRelay, len(views))
+	for i, view := range views {
+		rows := make([]ReceiptRecordRow, 0, len(view.Records))
+		for j, row := range view.Records {
+			r := order[i].records[j]
+			line, ok := lines[recordIdentity(r)]
+			if !ok {
+				unlocated = append(unlocated, fmt.Sprintf("the %s record at %s of relay %s at %s has no line in its listener's output", r.Event, r.At.Format(time.RFC3339Nano), r.RelayID, r.Instance))
+				continue
+			}
+			row.Line = line
+			rows = append(rows, row)
+		}
+		view.Records = rows
+		out[i] = view
+	}
+	return out, unlocated
+}
+
 // buildRelays reads the relays from records, every listener's, in time order: a relay start makes
 // a relay with a relay id not seen before; every other record belongs to the relay of its session
 // live at its listener, and names that relay's id; a relay end ends it. A relay's process ids are
@@ -576,7 +619,7 @@ func buildRelays(records []RelayRecord, processes []RelayProcess) relayIndex {
 			}
 			rel := &relayState{view: ReceiptRelay{RelayID: r.RelayID, SessionID: r.SessionID, Process: process}, start: r.At, startRec: r}
 			rel.steps = append(rel.steps, boundaryStep{r.At, r.LastSeq})
-			rel.view.Records = append(rel.view.Records, recordRow(r))
+			rel.view.Records, rel.records = append(rel.view.Records, recordRow(r)), append(rel.records, r)
 			x.byID[r.RelayID], live[key] = rel, rel
 			x.order = append(x.order, rel)
 			x.byKey[key] = append(x.byKey[key], rel)
@@ -591,7 +634,7 @@ func buildRelays(records []RelayRecord, processes []RelayProcess) relayIndex {
 			x.problemf("the %s record at %s of %s at %s names relay %s, not its relay %s", r.Event, at, r.SessionID, r.Instance, r.RelayID, rel.id())
 			continue
 		}
-		rel.view.Records = append(rel.view.Records, recordRow(r))
+		rel.view.Records, rel.records = append(rel.view.Records, recordRow(r)), append(rel.records, r)
 		switch r.Event {
 		case relayEventConsumerRecreated:
 			rel.steps = append(rel.steps, boundaryStep{r.At, r.LastSeq})
@@ -971,6 +1014,7 @@ func BuildReceipts(in ReceiptsInput) ReceiptsComparison {
 	rec.MachineMoves = machineMoveCounts(rec.Relays)
 	rec.Excess = st.excess(in, rec)
 	rec.ForgetCase = st.forgetCase(in.ForgetCaseSession, rec.OpenSets)
+	rec.Relays, rec.UnlocatedRecords = locateRows(rec.Relays, st.relays.order, in.Lines)
 
 	var ordinary, handover, afterMove float64
 	for _, f := range st.firsts {
@@ -1339,6 +1383,9 @@ func readRelayRecords(rec *ComparisonRecord) ClauseVerdict {
 	for _, p := range r.RelayProblems {
 		parts = append(parts, ClauseVerdict{ID: id, Status: ClauseFail, Detail: p})
 	}
+	for _, u := range r.UnlocatedRecords {
+		parts = append(parts, ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: u})
+	}
 	for _, m := range r.MissingRecords {
 		if !m.Found {
 			parts = append(parts, ClauseVerdict{ID: id, Status: ClauseFail, Detail: fmt.Sprintf("the event %s caused no record: %s", m.Event, m.Expected)})
@@ -1375,6 +1422,9 @@ func readMoveKinds(clause string) CountersClauseReader {
 		r, why := receiptsOf(rec)
 		if r == nil {
 			return ClauseVerdict{ID: clause, Status: ClauseIncomplete, Detail: why}
+		}
+		if len(r.UnlocatedRecords) > 0 {
+			return ClauseVerdict{ID: clause, Status: ClauseIncomplete, Detail: "relay records with no line, which the record leaves out, so no relay start's move kind can be read whole: " + strings.Join(r.UnlocatedRecords, "; ")}
 		}
 		m := machineMoveCounts(r.Relays)
 		if len(m.StartsWithoutKind) > 0 {
