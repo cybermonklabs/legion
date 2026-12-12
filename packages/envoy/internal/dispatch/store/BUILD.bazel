@@ -76,6 +76,7 @@ go_test(
     name = "store_test",
     timeout = "eternal",  # keep
     srcs = [
+        "after_merge_states_rollback_test.go",
         "agent_artifacts_migration_test.go",
         "agent_token_scopes_issue_create_migration_test.go",
         "agent_token_scopes_p0_migration_test.go",

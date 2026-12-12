@@ -1,0 +1,149 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
+// afterMergeStatesVersion is the migration that stores merge metadata, commit ancestry answers and
+// deploys (20261125125702_after_merge_states).
+const afterMergeStatesVersion = 20261125125702
+
+// afterMergeStatesObjects is what 20261125125702 adds and its down migration drops: each table,
+// index and sequence by name, and each column as <table>.<column>.
+var afterMergeStatesObjects = []string{
+	"check_results_live",
+	"check_results.check_program",
+	"check_results.check_subject",
+	"deploys",
+	"deploys_pkey",
+	"deploys_id_seq",
+	"deploys_newest",
+	"deploys_run",
+	"commit_holds",
+	"commit_holds_pkey",
+	"pull_request_heads_merged_head_ref",
+	"pull_request_heads.merged_at",
+	"pull_request_heads.merge_commit_sha",
+	"delivery_runs.run_attempt",
+}
+
+// runAfterMergeStatesDownByStatement runs 20261125125702_after_merge_states.down.sql on store's
+// database as `psql -v ON_ERROR_STOP=1 -f` runs a file with autocommit: each statement on its own,
+// each its own transaction, stopping at the first that fails. It answers that statement's error.
+// Sending the whole file in one Exec would run it as one implicit transaction, which an operator's
+// psql run does not.
+func runAfterMergeStatesDownByStatement(t *testing.T, store *Store) error {
+	t.Helper()
+	down, err := migrationFiles.ReadFile("migrations/20261125125702_after_merge_states.down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range pgmigrate.Statements(string(down)) {
+		if _, err := store.Pool.Exec(context.Background(), statement); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// afterMergeStatesObjectsPresent is which of afterMergeStatesObjects store's database holds, in
+// that list's order, joined by ", ".
+func afterMergeStatesObjectsPresent(t *testing.T, store *Store) string {
+	t.Helper()
+	var present string
+	if err := store.Pool.QueryRow(context.Background(), `
+		select coalesce(string_agg(object, ', ' order by place), '')
+		from unnest($1::text[]) with ordinality as objects (object, place)
+		where case
+			when strpos(object, '.') > 0 then exists (
+				select 1 from pg_attribute
+				where attrelid = to_regclass(split_part(object, '.', 1))
+					and attname = split_part(object, '.', 2)
+					and not attisdropped)
+			else to_regclass(object) is not null
+		end`, afterMergeStatesObjects).Scan(&present); err != nil {
+		t.Fatalf("read which objects of %d are there: %v", afterMergeStatesVersion, err)
+	}
+	return present
+}
+
+// afterMergeStatesVersionRecorded is whether schema_migrations records the migration's version.
+func afterMergeStatesVersionRecorded(t *testing.T, store *Store) bool {
+	t.Helper()
+	var recorded bool
+	if err := store.Pool.QueryRow(context.Background(), `select exists (select 1 from schema_migrations where version = $1)`, afterMergeStatesVersion).Scan(&recorded); err != nil {
+		t.Fatalf("read whether %d is recorded: %v", afterMergeStatesVersion, err)
+	}
+	return recorded
+}
+
+// TestAfterMergeStatesRollbackIsAtomicWhenVersionDeleteFails: run statement by statement, as psql
+// runs it with autocommit, a down migration whose delete of its version row fails leaves every
+// table, index and column the migration added, and the version row. A release that carries the
+// migration then still finds what it reads, rather than a recorded version whose schema is gone,
+// which no boot would add back.
+func TestAfterMergeStatesRollbackIsAtomicWhenVersionDeleteFails(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, afterMergeStatesVersion)
+	if _, err := store.Pool.Exec(ctx, `
+		create function refuse_after_merge_states_version_delete() returns trigger language plpgsql as $$
+		begin
+			raise exception 'refused the delete of version %', old.version;
+		end $$`); err != nil {
+		t.Fatalf("create the refusing trigger's function: %v", err)
+	}
+	if _, err := store.Pool.Exec(ctx, fmt.Sprintf(`
+		create trigger refuse_after_merge_states_version_delete before delete on schema_migrations
+		for each row when (old.version = %d)
+		execute function refuse_after_merge_states_version_delete()`, afterMergeStatesVersion)); err != nil {
+		t.Fatalf("create the trigger that refuses the version row's delete: %v", err)
+	}
+	err := runAfterMergeStatesDownByStatement(t, store)
+	if refusal := fmt.Sprintf("refused the delete of version %d", afterMergeStatesVersion); !isSQLState(err, "P0001") || !strings.Contains(err.Error(), refusal) {
+		t.Fatalf("run the down migration with its version delete refused = %v, want that refusal", err)
+	}
+	if present, want := afterMergeStatesObjectsPresent(t, store), strings.Join(afterMergeStatesObjects, ", "); present != want {
+		t.Fatalf("after the refused down migration the database holds %q of the migration's objects, want all: %q", present, want)
+	}
+	if !afterMergeStatesVersionRecorded(t, store) {
+		t.Fatalf("schema_migrations no longer records %d after the refused down migration", afterMergeStatesVersion)
+	}
+}
+
+// TestAfterMergeStatesRollbackDropsObjectsAndReapplies: run statement by statement, the down
+// migration drops every table, index and column the migration added and deletes the version row,
+// so the next migrate applies the migration again and all of them are back.
+func TestAfterMergeStatesRollbackDropsObjectsAndReapplies(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, afterMergeStatesVersion)
+	if err := runAfterMergeStatesDownByStatement(t, store); err != nil {
+		t.Fatalf("run the down migration: %v", err)
+	}
+	if present := afterMergeStatesObjectsPresent(t, store); present != "" {
+		t.Fatalf("after the down migration the database still holds %q of the migration's objects, want none", present)
+	}
+	if afterMergeStatesVersionRecorded(t, store) {
+		t.Fatalf("schema_migrations still records %d after the down migration", afterMergeStatesVersion)
+	}
+	for _, table := range []string{"check_results", "pull_request_heads", "delivery_runs"} {
+		if !tableExists(t, store, table) {
+			t.Fatalf("the down migration dropped existing table %s", table)
+		}
+	}
+	if err := store.migrate(ctx, migrationsThrough(t, afterMergeStatesVersion)); err != nil {
+		t.Fatalf("migrate to %d again: %v", afterMergeStatesVersion, err)
+	}
+	if present, want := afterMergeStatesObjectsPresent(t, store), strings.Join(afterMergeStatesObjects, ", "); present != want {
+		t.Fatalf("after the migration applied again the database holds %q of the migration's objects, want all: %q", present, want)
+	}
+	if !afterMergeStatesVersionRecorded(t, store) {
+		t.Fatalf("schema_migrations does not record %d after the migration applied again", afterMergeStatesVersion)
+	}
+}
