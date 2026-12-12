@@ -1866,8 +1866,9 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   recorded head once its pull request is recorded; a first message sent to it meanwhile is kept by
   Envoy for its keep (one hour at the default), and its sender gets a dead letter when the keep
   ends first. When the issue leaves the workflow, the claim's suspension is held, as any launching
-  claim's is, and the next try suspends the claim instead of launching it; the tree's cleanup
-  retires it when the tree's linger ends. Nothing to do.
+  claim's is, and the next try suspends the claim instead of launching it; when the issue is its
+  tree's root and the tree's cleanup runs first (at once where the tree lingers for no time), the
+  cleanup retires the claim. Nothing to do.
 - **`first-message start released: its message's keep has ended and no turn started from it, so
   the claim's later starts run`** (INFO) means a role started by its first message (the start row
   marked `firstMessage`) took no turn from that message within 3 hours 5 minutes of the row's
