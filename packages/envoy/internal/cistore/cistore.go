@@ -2406,9 +2406,7 @@ func (s *Store) markPublishing(key string, own SettlementClaim, requested uint64
 	if err != nil {
 		return State{}, contracts.Envelope{}, false, err
 	}
-	if stream == 0 || current != stream {
-		return State{}, contracts.Envelope{}, false, errPublicationHistory
-	}
+	stream = current
 	var env contracts.Envelope
 	var held bool
 	state, marked, err := s.casStateAt(key, func(state *State, revision uint64) (bool, error) {
