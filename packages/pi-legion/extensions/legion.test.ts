@@ -1210,6 +1210,9 @@ async function bootPane(options: Parameters<typeof claimPane>[0]): Promise<Claim
   return pane;
 }
 
+const isRoleSetPath = (path: string): boolean =>
+  path === "/v1/roles/set" || path === "/v1/roles/set-if-holder";
+
 /**
  * The session's first turn, which is when the claim boot takes its Envoy name (INFRA-1573): the
  * entry's own `agent_start` handler — the last registered for the event, the Envoy entry's
@@ -1223,7 +1226,7 @@ async function firstTurn(pane: ClaimPane): Promise<void> {
   const claimed = (): boolean =>
     pane.requests.some(
       (request) =>
-        request.path === "/v1/roles/set" &&
+        isRoleSetPath(request.path) &&
         typeof request.body === "object" &&
         request.body !== null &&
         "role" in request.body &&
@@ -1582,7 +1585,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     ]);
     // INFRA-1573: the name is taken last, so nothing of this session holds the role until one of
     // its turns has started. The boot is over and no role has been claimed.
-    expect(pane.requests.map((request) => request.path)).not.toContain("/v1/roles/set");
+    expect(pane.requests.some((request) => isRoleSetPath(request.path))).toBe(false);
 
     // The host's first-turn signal: `agent_start`, which `legion.ts` answers by telling the claim
     // session its turn has started, and the claim that runs behind it.
@@ -1691,7 +1694,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // Envoy's own baseline self-registration (every session subscribes to its
     // own agent subject) still fires; nothing Legion-specific does.
     expect(requests.some((request) => request.path.startsWith("/legion/"))).toBe(false);
-    expect(requests.some((request) => request.path === "/v1/roles/set")).toBe(false);
+    expect(requests.some((request) => isRoleSetPath(request.path))).toBe(false);
     expect(fixture.tools.find((tool) => tool.name === "legion")).toBeUndefined();
     expect(fixture.title.set).toEqual([]);
   });
@@ -1711,7 +1714,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       await pane.start();
 
       expect(daemonRequests(pane.requests)).toEqual([]);
-      expect(pane.requests.some((request) => request.path === "/v1/roles/set")).toBe(false);
+      expect(pane.requests.some((request) => isRoleSetPath(request.path))).toBe(false);
       expect(pane.exits).toEqual([]);
       expect(pane.tools.find((tool) => tool.name === "legion")).toBeUndefined();
       expect(pane.title.set).toEqual([]);
@@ -4364,7 +4367,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(daemonRequests(pane.requests).map((request) => request.path)).toEqual([
         "/legion/v1/claims/register",
       ]);
-      expect(pane.requests.map((request) => request.path)).not.toContain("/v1/roles/set");
+      expect(pane.requests.some((request) => isRoleSetPath(request.path))).toBe(false);
     });
   }
 
