@@ -361,9 +361,29 @@ anchors, and the cancelled record's computed, empty anchor: that request is on n
 only its anchor shows that initialization reached it.
 Its evidence keeps the sources and recorded file identities before and after the command,
 never the signed body, and the command's PID, exit, duration and readback.
-The collector keeps the migrate command's native phase error separately from its seven
+The collector keeps the migrate command's native errors separately from its seven
 structured report fields; missing, duplicate or malformed report fields still invalidate
 the readback, and an error cannot accompany a valid success.
+For `historical-0026-omission`, the failed row earns `CAUGHT` only with native exit 1
+within the same 1,800-second bound, valid seven-field readback and one reconciliation-stage
+native error.
+The report must show completed seeding, active tracking, no seeded or backfilled rows,
+no uncomputed anchors, failed reconciliation with zero anchors and one source record,
+and incomplete readiness at reconciliation.
+Independent database reads must find that one source record, its absent cancelled-record
+anchor, no other anchors and no active entries.
+Every recorded-file, 0026-effect, audit, event, session-control and index check must still pass.
+Reconciliation's diagnostic counts describe the failed snapshot, so they need not equal the
+generation's last committed reconciliation counts.
+A missing anchor is failed coverage, not a query error because its SELECT returned no row.
+A predicate that returns SQL `NULL` also fails its assertion without becoming a query error.
+Query failures, wrong stages or causes, additional errors and unrecognized output leave
+the control `UNKNOWN`/`UNJUDGED`; native error wording is not the causal assertion.
+Ordinary head assertion failures remain `FAIL`.
+A valid exit-1 head failure remains `FAIL` when a joined native error adds continuation
+lines; the evidence still records their unexpected-output count.
+Unrecognized output cannot make a successful head pass, and invalid or missing structured
+readback and query failures still leave the head `UNKNOWN`.
 
 Build mode also retains separate `early-checkpoint`, `early-ready`, `stale-backfill`,
 `missing-old-trigger`, `second-pool-acquisition`, `boot-backfill`, `ignored-cancellation`,
@@ -385,12 +405,12 @@ database, requiring zero executed active-entry scans.
 Activated page comparisons use authoritative SQL order, exact page contents and
 decoded cursor boundaries for all four nonempty filters.
 
-For the fast local privilege checks and driver smoke, on a disposable PostgreSQL server:
+For the fast local privilege and evidence-verdict checks and driver smoke, on a disposable PostgreSQL server:
 
 ```sh
 BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   go test -tags=hotreadsprocess -vet=off ./cmd/cipherd \
-  -run '^TestMembership(AnchorRightsExact|DriverSmoke|ObserverJudgesTheActualRunner|ObserverLabelsTransactions)$' -count=1 -timeout=60s -v
+  -run '^TestMembership(AnchorRightsExact|DriverSmoke|ObserverJudgesTheActualRunner|ObserverLabelsTransactions|ReadbackPreservesReadyOnActiveMaintenanceFailure|HistoryRequiresTheOmissionCause|HistoryRejectsIncompleteReports|HistoryNullablePredicatesRemainAssertions|HistoryNullableIdentitiesRemainAssertions)$' -count=1 -timeout=60s -v
 ```
 
 These local tests start no brokers and load no historical corpus.
@@ -409,6 +429,20 @@ It shows the observer's classes on the runner's real statements, not native M4 p
 `TestMembershipObserverLabelsTransactions` sends its own transactions through the observer
 to real PostgreSQL, independently of the runner's transaction choices.
 It checks bare and explicit `BEGIN` labels, including label clearing after `COMMIT` and `ROLLBACK`.
+`TestMembershipHistoryRequiresTheOmissionCause` exercises the history producer's row
+judgment and terminal summary for the genuine omission, successful head, ordinary head
+assertion failures, missing-anchor SELECTs, wrong causes, unrelated effects and query errors.
+`TestMembershipHistoryRejectsIncompleteReports` exercises the same path with every
+missing, malformed or duplicate report field, missing reports and protocol errors.
+`TestMembershipHistoryNullablePredicatesRemainAssertions` reads true, false, SQL `NULL`,
+no-row and failed-query predicates from real PostgreSQL through the history's predicate
+helper, then checks the actual head and control row judgments and terminal summaries.
+`TestMembershipHistoryNullableIdentitiesRemainAssertions` uses the runner's nullable
+identity reader on real PostgreSQL and retains exact version, name, checksum and
+applied-checksum comparisons.
+It checks matching records, NULL and mismatched identity fields, missing or extra records
+and query failures through the historical row judgment and terminal summary.
+These deterministic regressions start no broker and need no historical corpus.
 
 `MEMBERSHIP_DEPLOYMENT_INPUT` names private captured deployment-contract inputs, including
 the actual declaration/readback paths, merged source commit, producer-validator command,

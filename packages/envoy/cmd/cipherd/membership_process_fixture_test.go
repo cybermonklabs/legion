@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -161,9 +162,9 @@ var membershipReadbackPatterns = func() []*regexp.Regexp {
 }()
 
 // cmdtest captures both streams. The migrate command writes its structured report to stdout
-// and a phase error to stderr under the same prefix. Keep only that exact error grammar
-// separately; every other prefixed line stays in Readback, where malformed or extra fields
-// invalidate the report rather than disappearing from evidence.
+// and a phase error to stderr under the same prefix. Keep phase errors and other command
+// errors separately; every other membership-prefixed line stays in Readback, where malformed
+// or extra fields invalidate the report rather than disappearing from evidence.
 var membershipPhaseError = regexp.MustCompile(`^migrate: pending membership (active_maintenance|seed|cutover|backfill|reconciliation|index_validity): .+$`)
 
 func membershipCollectReadback(output string) (readback, nativeErrors []string) {
@@ -172,6 +173,8 @@ func membershipCollectReadback(output string) (readback, nativeErrors []string) 
 			nativeErrors = append(nativeErrors, line)
 		} else if strings.HasPrefix(line, "migrate: pending membership ") || line == "migrate: all migrations applied" {
 			readback = append(readback, line)
+		} else if strings.HasPrefix(line, "migrate: ") {
+			nativeErrors = append(nativeErrors, line)
 		}
 	}
 	return readback, nativeErrors
@@ -473,7 +476,11 @@ const membershipAuthoritative = `with expected as(select cr.id,cr.approver,cr.cr
  case cr.kind when 'agent_secret' then case when req.state='pending' and(req.pending_expires_at is null or req.pending_expires_at>now()) and req.judge_until>now() then 'held' when req.state='pending' and(req.pending_expires_at is null or req.pending_expires_at>now())then 'pending' when req.state in('pending','expired')then 'expired' when req.state='cancelled' and req.pending_expires_at<=req.decided_at then 'expired' end when 'launcher_credential' then case coalesce((select e.event from credential_request_events e where e.record_id=cr.id and e.event in('approved','denied','expired','cancelled')),'')when 'expired' then 'expired' when '' then case when cr.expires_at<=now()then 'expired' else 'pending' end end end state,
  exists(select 1 from credential_request_dismissals d where d.record_id=cr.id)dismissed from credential_requests cr left join requests req on req.record_id=cr.id)`
 
-func membershipLists(t *testing.T, db *pgx.Conn) bool {
+type membershipQueryer interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func membershipLists(t *testing.T, db membershipQueryer) bool {
 	t.Helper()
 	var mismatch, activeMismatch int64
 	// Independent legacy predicates, including retained empty anchors for deletions.
@@ -500,7 +507,7 @@ func membershipJSONReader(t testing.TB, body any) io.Reader {
 	}
 	return bytes.NewReader(raw)
 }
-func membershipIndexValidity(t *testing.T, db *pgx.Conn) bool {
+func membershipIndexValidity(t *testing.T, db membershipQueryer) bool {
 	t.Helper()
 	var valid bool
 	err := db.QueryRow(t.Context(), `select count(*)=11 and bool_and(i.indisvalid and i.indisready)from unnest(array['pending_memberships_pkey','pending_memberships_stored_pending','pending_memberships_pending','pending_memberships_expired_stored','pending_memberships_expired_due','pending_memberships_uncomputed',
