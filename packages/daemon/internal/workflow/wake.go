@@ -572,9 +572,8 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // success, has a newer run, whatever skipped runs stand beside it: a re-run that fails again
 // settles so, beside newer runs of the jobs that depend on it, which `gh run rerun --failed` runs
 // again and which skip again, and beside the skipped runs of a review or an edit that landed
-// while it ran; the worker that re-ran the red check is woken by that result, as
-// skills/legion-worker/references/results.md says, even where its line is the one told already
-// and checks tells no role of it.
+// while it ran; the worker that re-ran the red check is woken by that result, even where its line
+// is the one told already and checks tells no role of it.
 //
 // The settlement wakes the roles whose business it is (settlementWakeRoles): the worker of each
 // step that takes work (OpenStepsOf) of the task whose branch the pull request is on

@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The texts the daemon sends every role follow the single catalog: the merge-forward message
+  names no skill and says that every role but the reviewer
+  shares the issue workspace; the pod update task tells the reviewer to push only what its role
+  text lets it push; the claim-write-refused notice tells the architect to send a role that stays
+  stuck to the controller with the legion tool's escalate; and the skip of a test with no
+  LEGION_TEST_PG_DSN gives the pod's own `legion-testpg ensure` route again, beside the route for
+  a machine outside a pod.
+time: 2026-12-05T21:53:00Z
+custom:
+  Issue: pr7332
