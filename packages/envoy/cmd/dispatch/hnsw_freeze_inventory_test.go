@@ -15,7 +15,8 @@ import (
 // inventory line follows the pass's table attempts, so that line also lets the test check that a
 // below-threshold table got no run line without racing an unfinished pass.
 func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the fixture advances the server-wide xid counter, and its young table must
+	// stay below the threshold through the first pass.
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	// Build before staging the ages: compilation must not spend the young table's headroom.

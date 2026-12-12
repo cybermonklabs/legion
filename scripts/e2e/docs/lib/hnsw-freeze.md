@@ -17,6 +17,10 @@ These are scratch-server prerequisites; do not change production flags or restar
 The helper builds `cmd/dispatch` and `cmd/dispatch-freeze-test` from the checkout and records the checkout commit and each binary's SHA-256.
 Scenario mode uses `dispatch-freeze-test --mode mutants` to write checked source overlays outside the checkout, then builds the five wrong server binaries.
 Seed mode archives the recorded main commit into its own scratch directory and builds that server, then builds the checkout's unmodified `cmd/dispatch-seed`.
+Only seed mode stamps its two server builds with production's `-ldflags "-X main.buildCommit=<full-source-SHA>"` syntax.
+The head stamp is the recorded `git rev-parse HEAD` value, shared by the exact same warm, high-control and low binary.
+The distinct main binary carries the validated `--base-commit` value.
+Scenario and wrong-build overlay arguments remain unchanged, and the seed generator remains unmodified.
 Builds are serial and each uses `-p 2`.
 Go's cache, module cache and temporary files stay under its private `TMPDIR` directory.
 Each build, baseline fetch/archive, proof driver and cleanup operation prints labelled begin/end lines with elapsed seconds and status.
@@ -83,6 +87,41 @@ It also observes this build's document block-index debt, whole/block grammar and
 It reuses the document block-index consumer's SQL and the window consumers' APIs, including their retired-document and marking-rule semantics.
 It reads grammar queues, item block-index markers and pending settlements directly in one SQL snapshot.
 The `search_indexes` probe calls `SearchIndexesReady`; it issues no HTTP search that could drain queues.
+Each Warm tick first reads the real `/healthz` response once for its nullable commit and decisions counter.
+It resolves the unique live `processes.Live` row matching that commit once and returns the actual instance ID, commit and registry `StartedAt` without another health request.
+Missing or ambiguous identity, or a missing registry start, is an error.
+Registry `StartedAt` is not the facts loop's private `schedule.started`; the database and process clocks can differ, and no universal registration/start ordering is assumed.
+Warm also captures the first complete actual `dispatch: Legion facts pass started` line from this process's own `Process.Logs` once, using the existing complete-row and text-field log helpers.
+It parses that line's `started` field, not its header `time`, and adds one millisecond to round outward from the real text handler's millisecond truncation.
+It retains the raw field as `facts_pass_started_raw` and the result as `facts_loop_start_upper_bound`, then never calls `Logs` again during that Warm invocation.
+The pass line follows capture of the private start, so this is a conservative upper bound, not an exact private timestamp.
+While the first complete line is absent, Warm records `facts_loop_start_missing` and not-quiet evidence, with no facts snapshot, and continues polling all the other completion predicates.
+Malformed first-pass evidence errors; no registry-time, zero or observation-now fallback is allowed.
+Once evidence is available, `legion_facts_quiet` and `legion_facts_owed` use the facts consumer's helpers in one repeatable-read, read-only snapshot.
+Each bounded tick records structured `legion_facts`: registry identity/start, raw first-pass field and bound, observation time, project marks and standing, and the named debt list.
+Each project mark records its build, time and row count, or null when no mark exists.
+Standing records both `whole` and `yielded`, evaluated with the observed health commit and loop-start upper bound in the consumer's strict `computed_at < start` comparison.
+The bound can add potential whole debt but cannot erase it.
+Whole standing under this bound is not evidence that a whole computation occurred.
+A foreign mark inside the uncertainty window may remain not quiet even when the actual loop yields; the proof fails closed rather than bypassing the debt or claiming a recomputation.
+Empty project maps and debt lists are recorded too.
+A project is in that observation when it has a Legion setting, a recorded observation or a stored facts row, the consumer's own membership rule.
+With no such project, the server needs no stamp, but still needs its registry identity and first-pass bound; with a project, a server whose health commit is null or empty is an error.
+The observer requires recorded cursors, no lost delivery cursor, no whole-project standing and no unrecorded stamped-build roll.
+It allows the consumer's legitimate yielded standing, including the unmodified seed's `dispatch-seed` mark dated `2027-01-01` when the loop-start bound precedes it, without requiring current-build ownership.
+Applicable other-build rows, filings and workflow plan/run comparisons must still owe nothing.
+The cursors must cover committed events, observations through their head rather than only ahead, and the delivery change head.
+The delivery outbox must be empty.
+After the high control stops gracefully and its unchanged-frozen-XID control passes, the driver takes a new passive facts snapshot with the retained registry identity, health commit, raw first-pass field and loop-start upper bound.
+It neither resolves the stopped server's identity again nor substitutes a new registry-time or fence-time bound.
+The structured `seed-pre-low-facts` record must have empty debt before the low process starts, or `seed_pre_low_facts` fails without waiting.
+The low process still runs every Warm probe after restart.
+These observations write no marker, start no consumer and drain no work.
+The facts snapshot describes committed state at its read, not a guarantee against later writers.
+Empty debt does not establish that the observed build recomputed the project whole.
+The proof uses the seeder at its measured head and records its actual standing rather than forcing a yield or a whole read.
+Live Warm regression fixtures use the actual process's `Output.String` log callback.
+Stopped-consumer health-handler fixtures use explicitly labelled canonical first-pass evidence from a real `slog.TextHandler`, not a hand-typed timestamp or a claim that those handlers run the consumer.
 The observation cadence is one second; the [seed guide](../hnsw-freeze-seed.md) lists the complete barrier.
 A failed behavior is distinguished from a failed prerequisite in each `verdict.json`, so shell controls cannot accept an unrelated nonzero exit.
 An unfinished stage's begin line and latest labelled records identify where execution stopped; a silent interval alone is not evidence that seeding or VACUUM is slow.

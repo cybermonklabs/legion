@@ -132,7 +132,14 @@ build() {
   checkpoint "$output/binary-sha256.txt" binary-sha256.txt
 }
 
-build dispatch-head "$root" ./cmd/dispatch
+# Seed mode stamps its server builds as the image build does (packages/envoy/docker/Dockerfile),
+# so every process of one binary names one build to the Legion facts consumer. Scenario mode's
+# builds, the five wrong builds among them, stay unstamped.
+if [ "$mode" = seed ]; then
+  build dispatch-head "$root" ./cmd/dispatch -ldflags "-X main.buildCommit=$head"
+else
+  build dispatch-head "$root" ./cmd/dispatch
+fi
 build freeze-test "$root" ./cmd/dispatch-freeze-test
 
 case "$mode" in
@@ -188,7 +195,7 @@ case "$mode" in
     run_stage baseline-fetch "$output/builds/baseline-fetch.log" fetch_baseline
     mkdir "$work/base"
     run_stage baseline-archive "$output/builds/baseline-archive.log" archive_baseline
-    build dispatch-main "$work/base" ./cmd/dispatch
+    build dispatch-main "$work/base" ./cmd/dispatch -ldflags "-X main.buildCommit=$base"
     build dispatch-seed "$root" ./cmd/dispatch-seed
     run_stage seed-proof "$output/seed.log" \
       "$output/bin/freeze-test" --mode seed --binary "$output/bin/dispatch-head" \

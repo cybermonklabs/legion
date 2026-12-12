@@ -1,16 +1,25 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
+	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -70,7 +79,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		return nil
 	}
 	h := freezetest.Harness{DB: database, Record: record}
-	if err := h.Warm(ctx, freezetest.Process{URL: process.url("")}, "live-baseline"); err != nil {
+	if _, err := h.Warm(ctx, freezetest.Process{URL: process.url(""), Logs: process.Output.String}, "live-baseline"); err != nil {
 		t.Fatalf("warm the real server's fills and queues: %v", err)
 	}
 	process.Terminate(t)
@@ -84,9 +93,50 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	if err := step.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), nil, nil, nil, "", nil, step, issuers{}, nil)
-	p := freezetest.Process{URL: serviceDescServer(t, handler)}
-	if err := h.Warm(ctx, p, "handler-baseline"); err != nil {
+	// Handler-only fixtures have no facts loop. Their pass evidence is explicitly canonical
+	// fixture output from the real text handler, not a claim that the handler emitted a pass.
+	fixturePass := func(t *testing.T, p *freezetest.Process, identity *legionfacts.ProcessIdentity, started time.Time) {
+		t.Helper()
+		var log bytes.Buffer
+		slog.New(slog.NewTextHandler(&log, nil)).Info("dispatch: Legion facts pass started", "started", started)
+		raw, ok := horizontest.Field(strings.TrimSuffix(log.String(), "\n"), "started")
+		if !ok {
+			t.Fatal("the canonical fixture pass line has no started field")
+		}
+		identity.FactsPassStartedRaw = raw
+		identity.FactsLoopStartUpperBound = started.Truncate(time.Millisecond).Add(time.Millisecond)
+		p.Logs = func() string { return log.String() }
+	}
+
+	// Give each real health handler its own real registry identity. The fixture runs no facts
+	// consumer unless a row explicitly starts the actual Run loop below.
+	registerHandler := func(t *testing.T, commit string) (freezetest.Process, legionfacts.ProcessIdentity, func()) {
+		t.Helper()
+		registration, err := processes.Register(ctx, database.Pool, processes.Instance{
+			Commit: commit, SigningKeys: []string{"freeze-warm-fixture-key"},
+		})
+		if err != nil {
+			t.Fatalf("register the health fixture: %v", err)
+		}
+		stop := sync.OnceFunc(func() {
+			if err := registration.Deregister(context.Background()); err != nil {
+				t.Errorf("deregister the health fixture: %v", err)
+			}
+		})
+		t.Cleanup(stop)
+		var identity legionfacts.ProcessIdentity
+		if err := database.Pool.QueryRow(ctx, `select instance::text, commit, started_at
+			from server_processes where instance = $1::uuid`, registration.ID).
+			Scan(&identity.ID, &identity.Commit, &identity.StartedAt); err != nil {
+			t.Fatalf("read the registered health fixture's actual identity: %v", err)
+		}
+		handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), nil, nil, nil, commit, nil, step, issuers{}, nil)
+		p := freezetest.Process{URL: serviceDescServer(t, handler)}
+		fixturePass(t, &p, &identity, time.Now().UTC())
+		return p, identity, stop
+	}
+	p, unstampedIdentity, _ := registerHandler(t, "")
+	if _, err := h.Warm(ctx, p, "handler-baseline"); err != nil {
 		t.Fatalf("warm against the real health handler: %v", err)
 	}
 
@@ -234,7 +284,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 				cancel()
 				return nil
 			}
-			err = h.Warm(probeCtx, p, row.name)
+			_, err = h.Warm(probeCtx, p, row.name)
 			if row.wantReady {
 				if err != nil {
 					t.Fatalf("Warm blocked on debt this build does not owe: %v", err)
@@ -257,7 +307,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 				t.Fatalf("clear only the fixture's debt: changed %d rows: %v", changed.RowsAffected(), err)
 			}
 			h.Record = record
-			if err := h.Warm(ctx, p, "cleared-"+row.name); err != nil {
+			if _, err := h.Warm(ctx, p, "cleared-"+row.name); err != nil {
 				t.Fatalf("Warm did not become ready after clearing the debt: %v", err)
 			}
 		}) {
@@ -279,7 +329,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			cancel()
 			return nil
 		}
-		if err := h.Warm(probeCtx, p, "missing-search-index"); !errors.Is(err, context.Canceled) {
+		if _, err := h.Warm(probeCtx, p, "missing-search-index"); !errors.Is(err, context.Canceled) {
 			t.Fatalf("Warm returned %v with search index %s missing; want cancellation after observing not-ready", err, index.Name)
 		}
 		for _, key := range readyProbes {
@@ -300,8 +350,483 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			t.Fatalf("BuildSearchIndexes built %q, want only %s", built, index.Name)
 		}
 		h.Record = record
-		if err := h.Warm(ctx, p, "rebuilt-search-index"); err != nil {
+		if _, err := h.Warm(ctx, p, "rebuilt-search-index"); err != nil {
 			t.Fatalf("Warm did not become ready after building the missing search index: %v", err)
 		}
 	})
+
+	t.Run("legion_facts_eligible_project", func(t *testing.T) {
+		const commit = "3333333333333333333333333333333333333333"
+		stamped, identity, _ := registerHandler(t, commit)
+		h.Record = record
+		if observed, err := h.Warm(ctx, stamped, "facts-stamped-baseline"); err != nil || observed != identity {
+			t.Fatalf("Warm returned identity %+v (%v), want the actual registered fixture %+v", observed, err, identity)
+		}
+		var project string
+		if err := database.Pool.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project); err != nil {
+			t.Fatal(err)
+		}
+		changed, err := database.Pool.Exec(ctx, `insert into legion_settings (project, state_url, created_by)
+			values ($1, 'http://legion-fixture.internal.example', '{"kind":"user","id":"alice"}')`, project)
+		if err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("make the existing project eligible for Legion facts: %d rows (%v)", changed.RowsAffected(), err)
+		}
+		probeCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var sample map[string]any
+		h.Record = func(label string, value any) error {
+			sample = value.(map[string]any)
+			t.Logf("%s: %+v", label, sample)
+			cancel()
+			return nil
+		}
+		observed, err := h.Warm(probeCtx, stamped, "legion-facts-owed")
+		if !errors.Is(err, context.Canceled) || observed != identity {
+			t.Fatalf("Warm returned identity %+v (%v) with an uncomputed eligible project; want %+v and cancellation after observing debt", observed, err, identity)
+		}
+		debt, ok := sample["legion_facts_owed"].([]string)
+		if sample["legion_facts_quiet"] != false || !ok || !slices.Contains(debt, "project_whole:"+project) {
+			t.Errorf("Warm did not report the project's whole-read debt: %+v", sample)
+		}
+		for _, key := range readyProbes {
+			if sample[key] != true {
+				t.Errorf("unrelated completion probe %s = %#v, want true", key, sample[key])
+			}
+		}
+		decisions, ok := sample["decisions_step_owed"].(*int64)
+		if !ok || decisions == nil || *decisions != 0 {
+			t.Errorf("decisions_step_owed = %#v, want non-null zero", sample["decisions_step_owed"])
+		}
+		var untouched bool
+		if err := database.Pool.QueryRow(ctx, `select exists(select from legion_settings where project = $1)
+			and not exists(select from issue_facts_computed where project_key = $1)
+			and not exists(select from issue_facts where project_key = $1)`, project).Scan(&untouched); err != nil || !untouched {
+			t.Fatalf("the passive barrier consumed or completed the injected facts work: unchanged %t (%v)", untouched, err)
+		}
+		changed, err = database.Pool.Exec(ctx, `delete from legion_settings where project = $1`, project)
+		if err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("remove only the injected eligibility: %d rows (%v)", changed.RowsAffected(), err)
+		}
+		h.Record = record
+		if observed, err := h.Warm(ctx, stamped, "cleared-legion-facts"); err != nil || observed != identity {
+			t.Fatalf("Warm returned identity %+v (%v) after clearing only eligibility, want %+v and ready", observed, err, identity)
+		}
+	})
+
+	t.Run("legion_facts_unstamped_project", func(t *testing.T) {
+		var project string
+		if err := database.Pool.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project); err != nil {
+			t.Fatal(err)
+		}
+		changed, err := database.Pool.Exec(ctx, `insert into legion_settings (project, state_url, created_by)
+			values ($1, 'http://legion-fixture.internal.example', '{"kind":"user","id":"alice"}')`, project)
+		if err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("make the project eligible without stamping the health handler: %d rows (%v)", changed.RowsAffected(), err)
+		}
+		h.Record = record
+		if observed, err := h.Warm(ctx, p, "unstamped-legion-facts"); observed != unstampedIdentity || err == nil {
+			t.Fatalf("Warm returned identity %+v (%v), want the actual unstamped identity %+v and an error", observed, err, unstampedIdentity)
+		}
+		changed, err = database.Pool.Exec(ctx, `delete from legion_settings where project = $1`, project)
+		if err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("remove only the unstamped project's injected eligibility: %d rows (%v)", changed.RowsAffected(), err)
+		}
+		if observed, err := h.Warm(ctx, p, "cleared-unstamped-legion-facts"); err != nil || observed != unstampedIdentity {
+			t.Fatalf("Warm returned identity %+v (%v) with no eligible project, want %+v and ready", observed, err, unstampedIdentity)
+		}
+	})
+
+	const factsCommit = "3333333333333333333333333333333333333333"
+	stamped, identity, stopStamped := registerHandler(t, factsCommit)
+	var project string
+	if err := database.Pool.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into legion_settings (project, state_url, created_by)
+		values ($1, 'http://legion-fixture.internal.example', '{"kind":"user","id":"alice"}')`, project); err != nil {
+		t.Fatalf("make the fixture eligible for the real facts consumer: %v", err)
+	}
+
+	// Run the actual leased consumer separately from the passive observer. Its committed mark,
+	// drained outbox and through-cursors, not Owed's answer, decide when this fixture has cleared.
+	consumeFacts := func(t *testing.T, wantBuild string) {
+		t.Helper()
+		running, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		wake := make(chan struct{}, 1)
+		deps := legionfacts.Deps{
+			Pool: database.Pool, Build: factsCommit, Horizon: events.NewHorizon(database.Pool),
+			Leases: storetest.Leases(t, database.Pool), Deliveries: wake,
+		}
+		go func() {
+			defer close(done)
+			legionfacts.Run(running, deps)
+		}()
+		stop := sync.OnceFunc(func() {
+			cancel()
+			testwait.Receive(t, "the actual facts consumer to stop", done)
+		})
+		t.Cleanup(stop)
+		defer stop()
+		testwait.Until(t, "the actual facts consumer to commit its mark, drain and read through every feed", func() (bool, bool) {
+			// A real listener would deliver the drain's notification. Give this isolated loop
+			// that wake too, so a second pass reads the changes the first one drained.
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+			var cleared bool
+			if err := database.Pool.QueryRow(ctx, `select
+				exists(select from issue_facts_computed where project_key = $1 and computed_build = $2)
+				and not exists(select from delivery_changes_pending)
+				and exists(select from issue_facts_cursor where name = 'events'
+					and position >= (select coalesce(max(id), 0) from events))
+				and exists(select from issue_facts_cursor where name = 'legion_observations'
+					and position >= (select coalesce(max(id), 0) from legion_observations))
+				and exists(select from issue_facts_cursor where name = 'delivery_changes'
+					and position >= (select coalesce(max(seq), 0) from delivery_changes))`, project, wantBuild).Scan(&cleared); err != nil {
+				t.Fatalf("read the real consumer's committed progress: %v", err)
+			}
+			return cleared, cleared
+		})
+	}
+	consumeFacts(t, factsCommit)
+
+	observeFacts := func(t *testing.T, label string, quiet bool) legionfacts.Observation {
+		t.Helper()
+		probeCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var sample map[string]any
+		h.Record = func(label string, value any) error {
+			sample = value.(map[string]any)
+			t.Logf("%s: %+v", label, sample)
+			cancel()
+			return nil
+		}
+		observed, err := h.Warm(probeCtx, stamped, label)
+		if observed != identity {
+			t.Fatalf("Warm returned identity %+v, want the actual registered server %+v", observed, identity)
+		}
+		if quiet && err != nil {
+			t.Fatalf("Warm rejected a quiet facts snapshot: %v", err)
+		}
+		if !quiet && !errors.Is(err, context.Canceled) {
+			t.Fatalf("Warm returned %v with facts debt; want cancellation after observing not-ready", err)
+		}
+		for _, key := range readyProbes {
+			if sample[key] != true {
+				t.Errorf("unrelated completion probe %s = %#v, want true", key, sample[key])
+			}
+		}
+		decisions, ok := sample["decisions_step_owed"].(*int64)
+		if !ok || decisions == nil || *decisions != 0 {
+			t.Errorf("decisions_step_owed = %#v, want non-null zero", sample["decisions_step_owed"])
+		}
+		facts, ok := sample["legion_facts"].(legionfacts.Observation)
+		if !ok || facts.Process != identity || facts.Debt == nil || sample["legion_facts_quiet"] != quiet || (len(facts.Debt) == 0) != quiet {
+			t.Fatalf("Warm did not record the actual identity and debt snapshot: %+v", sample)
+		}
+		standing, ok := facts.Projects[project]
+		if !ok || standing.Mark == nil {
+			t.Fatalf("Warm did not record the eligible project's mark and standing: %+v", facts)
+		}
+		var mark legionfacts.ComputedMark
+		if err := database.Pool.QueryRow(ctx, `select computed_build, computed_at, computed_rows
+			from issue_facts_computed where project_key = $1`, project).Scan(&mark.Build, &mark.At, &mark.Rows); err != nil {
+			t.Fatal(err)
+		}
+		if mark.Build == nil || standing.Mark.Build == nil || *standing.Mark.Build != *mark.Build ||
+			!standing.Mark.At.Equal(mark.At) || standing.Mark.Rows != mark.Rows {
+			t.Fatalf("Warm recorded mark %+v, want the actual stored mark %+v", standing.Mark, mark)
+		}
+		return facts
+	}
+
+	future := identity.FactsLoopStartUpperBound.AddDate(1, 0, 0)
+	if !t.Run("legion facts yield without debt", func(t *testing.T) {
+		if _, err := database.Pool.Exec(ctx, `update issue_facts_computed
+			set computed_build = 'dispatch-seed', computed_at = $2 where project_key = $1`, project, future); err != nil {
+			t.Fatal(err)
+		}
+		facts := observeFacts(t, "legion-facts-yield-without-debt", true)
+		standing := facts.Projects[project]
+		if standing.Whole || !standing.Yielded || *standing.Mark.Build != "dispatch-seed" || !standing.Mark.At.Equal(future) {
+			t.Fatalf("the future fixture mark did not yield quietly: %+v", facts)
+		}
+	}) {
+		return
+	}
+
+	if !t.Run("legion facts yield with owed work", func(t *testing.T) {
+		var before int64
+		if err := database.Pool.QueryRow(ctx, `select position from issue_facts_cursor
+			where name = 'delivery_changes'`).Scan(&before); err != nil {
+			t.Fatal(err)
+		}
+		ref := issue
+		if _, err := database.Pool.Exec(ctx, `insert into delivery_changes_pending (kind, repo, ref)
+			values ('issue_facts', $2, $1)`, ref, project); err != nil {
+			t.Fatal(err)
+		}
+		facts := observeFacts(t, "legion-facts-yield-owed", false)
+		standing := facts.Projects[project]
+		if standing.Whole || !standing.Yielded || !slices.Contains(facts.Debt, "delivery_changes_pending") {
+			t.Fatalf("the yield excused its outbox obligation: %+v", facts)
+		}
+		var untouched bool
+		if err := database.Pool.QueryRow(ctx, `select exists(select from delivery_changes_pending
+			where kind = 'issue_facts' and ref = $1) and (select position from issue_facts_cursor
+			where name = 'delivery_changes') = $2`, ref, before).Scan(&untouched); err != nil || !untouched {
+			t.Fatalf("the observer drained or advanced the injected work: unchanged %t (%v)", untouched, err)
+		}
+		consumeFacts(t, "dispatch-seed")
+		var consumed bool
+		if err := database.Pool.QueryRow(ctx, `select exists(select from delivery_changes
+			where kind = 'issue_facts' and ref = $1 and seq > $2
+			and seq <= (select position from issue_facts_cursor where name = 'delivery_changes'))`,
+			ref, before).Scan(&consumed); err != nil || !consumed {
+			t.Fatalf("the real consumer did not drain and read the injected change: consumed %t (%v)", consumed, err)
+		}
+		facts = observeFacts(t, "legion-facts-yield-cleared", true)
+		standing = facts.Projects[project]
+		if standing.Whole || !standing.Yielded || *standing.Mark.Build != "dispatch-seed" || !standing.Mark.At.Equal(future) {
+			t.Fatalf("clearing the actual outbox work changed the yielded mark: %+v", facts)
+		}
+	}) {
+		return
+	}
+
+	// These rows model clock skew and timestamp uncertainty without changing any consumer clock.
+	// Restore only their injected foreign mark; no fixture update counts as a consumer pass.
+	foreignMark := func(t *testing.T, at time.Time) {
+		t.Helper()
+		var build *string
+		var before time.Time
+		if err := database.Pool.QueryRow(ctx, `select computed_build, computed_at
+			from issue_facts_computed where project_key = $1`, project).Scan(&build, &before); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := database.Pool.Exec(ctx, `update issue_facts_computed
+				set computed_build = $2, computed_at = $3 where project_key = $1`, project, build, before); err != nil {
+				t.Errorf("restore the row's injected mark: %v", err)
+			}
+		})
+		if _, err := database.Pool.Exec(ctx, `update issue_facts_computed
+			set computed_build = 'dispatch-seed', computed_at = $2 where project_key = $1`, project, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if !t.Run("registry start cannot hide whole debt", func(t *testing.T) {
+		previousProcess, previousIdentity := stamped, identity
+		defer func() { stamped, identity = previousProcess, previousIdentity }()
+		// Model a process clock ahead of the database's registry clock. This is not a claim
+		// that registration precedes the real goroutine, which startup launches first.
+		privateStart := identity.StartedAt.Add(time.Second)
+		markAt := identity.StartedAt.Add(500 * time.Millisecond)
+		fixturePass(t, &stamped, &identity, privateStart)
+		foreignMark(t, markAt)
+		inward := identity
+		inward.FactsLoopStartUpperBound = identity.StartedAt
+		unsafe, err := legionfacts.Owed(ctx, database.Pool, inward, time.Now().UTC())
+		if err != nil || len(unsafe.Debt) != 0 || !unsafe.Projects[project].Yielded || unsafe.Projects[project].Whole {
+			t.Fatalf("the skew fixture does not distinguish the unsafe registry-only comparison: %+v (%v)", unsafe, err)
+		}
+		facts := observeFacts(t, "registry-start-whole-debt", false)
+		if standing := facts.Projects[project]; !standing.Whole || standing.Yielded ||
+			!slices.Contains(facts.Debt, "project_whole:"+project) || !markAt.Before(privateStart) {
+			t.Fatalf("the earlier registry clock hid the whole-read obligation: %+v", facts)
+		}
+	}) {
+		return
+	}
+
+	if !t.Run("pass timestamp truncation rounds outward", func(t *testing.T) {
+		previousProcess, previousIdentity := stamped, identity
+		defer func() { stamped, identity = previousProcess, previousIdentity }()
+		truncated := time.Now().UTC().Truncate(time.Millisecond)
+		privateStart := truncated.Add(750 * time.Microsecond)
+		markAt := truncated.Add(250 * time.Microsecond)
+		fixturePass(t, &stamped, &identity, privateStart)
+		if identity.FactsPassStartedRaw != truncated.Format("2006-01-02T15:04:05.000Z07:00") {
+			t.Fatalf("the real text handler did not floor the sub-millisecond fixture: %q", identity.FactsPassStartedRaw)
+		}
+		foreignMark(t, markAt)
+		inward := identity
+		inward.FactsLoopStartUpperBound = truncated
+		unsafe, err := legionfacts.Owed(ctx, database.Pool, inward, time.Now().UTC())
+		if err != nil || len(unsafe.Debt) != 0 || !unsafe.Projects[project].Yielded || unsafe.Projects[project].Whole {
+			t.Fatalf("the precision fixture does not distinguish an inward bound: %+v (%v)", unsafe, err)
+		}
+		facts := observeFacts(t, "pass-truncation-outward", false)
+		if !facts.Process.FactsLoopStartUpperBound.Equal(truncated.Add(time.Millisecond)) ||
+			!facts.Projects[project].Whole || facts.Projects[project].Yielded ||
+			!slices.Contains(facts.Debt, "project_whole:"+project) {
+			t.Fatalf("the sub-millisecond foreign mark escaped the outward bound: %+v", facts)
+		}
+		// The mark predates both the modeled private start and its outward bound. An inward
+		// bound falsely hides actual whole debt by treating the foreign mark as a yield.
+		if !markAt.Before(privateStart) || !markAt.Before(facts.Process.FactsLoopStartUpperBound) {
+			t.Fatalf("the mark %s must precede private start %s and outward bound %s", markAt, privateStart, facts.Process.FactsLoopStartUpperBound)
+		}
+	}) {
+		return
+	}
+
+	if !t.Run("missing pass bound is not quiet", func(t *testing.T) {
+		defer func() { h.Record = record }()
+		// A missing callback is evidence still absent, not permission to use registry time.
+		noLog := stamped
+		noLog.Logs = nil
+		missingCtx, cancelMissing := context.WithCancel(ctx)
+		defer cancelMissing()
+		h.Record = func(label string, value any) error {
+			t.Logf("%s: %+v", label, value)
+			cancelMissing()
+			return nil
+		}
+		missing, err := h.Warm(missingCtx, noLog, "no-pass-log-callback")
+		if !errors.Is(err, context.Canceled) || missing.ID != identity.ID ||
+			missing.FactsPassStartedRaw != "" || !missing.FactsLoopStartUpperBound.IsZero() {
+			t.Fatalf("absent logs did not remain not quiet without a substitute bound: %+v (%v)", missing, err)
+		}
+		var malformed bytes.Buffer
+		slog.New(slog.NewTextHandler(&malformed, nil)).Info("dispatch: Legion facts pass started", "started", "not-a-time")
+		badLog := malformed.String() + stamped.Logs()
+		bad := stamped
+		bad.Logs = func() string { return badLog }
+		h.Record = record
+		invalid, err := h.Warm(ctx, bad, "malformed-first-pass")
+		if err == nil || invalid.ID != identity.ID || invalid.FactsPassStartedRaw != "not-a-time" ||
+			!invalid.FactsLoopStartUpperBound.IsZero() {
+			t.Fatalf("malformed first-pass evidence fell back to another start: %+v (%v)", invalid, err)
+		}
+
+		// Keep an unrelated old predicate owed until a complete first pass has been captured,
+		// so another poll must reuse the cached bound without even calling Logs again.
+		if _, err := database.Pool.Exec(ctx, `insert into block_grammar_owed (kind, id)
+			values ('comment', $1::uuid)`, items[refs.ItemComment]); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := database.Pool.Exec(ctx, `delete from block_grammar_owed
+				where kind = 'comment' and id = $1::uuid`, items[refs.ItemComment]); err != nil {
+				t.Errorf("clear the missing-pass fixture's grammar debt: %v", err)
+			}
+		})
+		first := stamped.Logs()
+		visible := ""
+		reads, samples := 0, 0
+		delayed := stamped
+		delayed.Logs = func() string {
+			reads++
+			return visible
+		}
+		h.Record = func(label string, value any) error {
+			samples++
+			sample := value.(map[string]any)
+			t.Logf("%s: %+v", label, sample)
+			for _, key := range readyProbes {
+				want := key != "block_grammar_owed_empty" || samples == 4
+				if sample[key] != want {
+					t.Errorf("completion probe %s = %#v, want %t on sample %d", key, sample[key], want, samples)
+				}
+			}
+			if samples <= 2 {
+				debt, ok := sample["legion_facts_owed"].([]string)
+				if sample["legion_facts_quiet"] != false || sample["legion_facts"] != nil ||
+					!ok || !slices.Contains(debt, "facts_loop_start_missing") {
+					t.Fatalf("missing or partial pass evidence became a quiet snapshot: %+v", sample)
+				}
+				if samples == 1 {
+					visible = strings.TrimSuffix(first, "\n")
+				} else {
+					visible = first
+				}
+			} else {
+				facts, ok := sample["legion_facts"].(legionfacts.Observation)
+				if !ok || facts.Process != identity || sample["legion_facts_quiet"] != true || len(facts.Debt) != 0 {
+					t.Fatalf("the complete canonical first pass did not produce a quiet facts snapshot: %+v", sample)
+				}
+				if samples == 3 {
+					if _, err := database.Pool.Exec(ctx, `delete from block_grammar_owed
+						where kind = 'comment' and id = $1::uuid`, items[refs.ItemComment]); err != nil {
+						t.Fatal(err)
+					}
+					// Re-reading this malformed later output must not replace captured evidence.
+					visible = "not a pass line\n"
+				}
+			}
+			return nil
+		}
+		observed, err := h.Warm(ctx, delayed, "missing-then-complete-pass")
+		if err != nil || observed != identity || samples != 4 || reads != 3 {
+			t.Fatalf("Warm did not poll for complete evidence and cache it: identity %+v (%v), samples %d, log reads %d", observed, err, samples, reads)
+		}
+	}) {
+		return
+	}
+
+	if !t.Run("stopped process retains its pass bound", func(t *testing.T) {
+		facts := observeFacts(t, "facts-before-stop", true)
+		retained := facts.Process
+		stopStamped()
+		var registered bool
+		if err := database.Pool.QueryRow(ctx, `select exists(select from server_processes
+			where instance = $1::uuid)`, retained.ID).Scan(&registered); err != nil || registered {
+			t.Fatalf("the stopped fixture is still registered: %t (%v)", registered, err)
+		}
+		// A later foreign mark must still yield under the retained bound. Replacing that
+		// bound with this new snapshot's time would spuriously call it whole.
+		markAt := retained.FactsLoopStartUpperBound.Add(time.Millisecond)
+		if !markAt.After(facts.At) {
+			markAt = facts.At.Add(time.Millisecond)
+		}
+		foreignMark(t, markAt)
+		if _, err := database.Pool.Exec(ctx, `insert into delivery_changes_pending (kind, repo, ref)
+			values ('issue_facts', $1, $2)`, project, issue); err != nil {
+			t.Fatal(err)
+		}
+		afterStop, err := legionfacts.Owed(ctx, database.Pool, retained, markAt.Add(time.Millisecond))
+		if err != nil || afterStop.Process != retained || !afterStop.At.After(facts.At) ||
+			retained.FactsPassStartedRaw == "" || retained.FactsLoopStartUpperBound.IsZero() ||
+			afterStop.Projects[project].Whole || !afterStop.Projects[project].Yielded ||
+			!slices.Contains(afterStop.Debt, "delivery_changes_pending") {
+			t.Fatalf("the fresh post-stop snapshot lost retained pass evidence or missed later committed debt: %+v (%v)", afterStop, err)
+		}
+	}) {
+		return
+	}
+
+	if !t.Run("legion facts restart with whole work owed", func(t *testing.T) {
+		// Write the foreign mark first, then create the new handler's canonical pass evidence.
+		// This fixture orders those events; real registration and private loop clocks need not agree.
+		if _, err := database.Pool.Exec(ctx, `update issue_facts_computed
+			set computed_at = now() where project_key = $1`, project); err != nil {
+			t.Fatal(err)
+		}
+		previous := identity
+		stopStamped()
+		stamped, identity, stopStamped = registerHandler(t, factsCommit)
+		if identity.ID == previous.ID || !identity.StartedAt.After(previous.StartedAt) {
+			t.Fatalf("the restarted fixture has not acquired its own later registry identity: before %+v, after %+v", previous, identity)
+		}
+		facts := observeFacts(t, "legion-facts-restart-owed", false)
+		standing := facts.Projects[project]
+		if !standing.Whole || standing.Yielded || !standing.Mark.At.Before(identity.FactsLoopStartUpperBound) ||
+			*standing.Mark.Build != "dispatch-seed" || !slices.Contains(facts.Debt, "project_whole:"+project) {
+			t.Fatalf("the restarted server did not owe the other build's older mark whole: %+v", facts)
+		}
+		consumeFacts(t, factsCommit)
+		facts = observeFacts(t, "legion-facts-restart-cleared", true)
+		standing = facts.Projects[project]
+		// This fixture invokes Run after registration. Keep its observed rewrite ordering
+		// without treating the registry timestamp as the private start used for standing.
+		if standing.Whole || standing.Yielded || *standing.Mark.Build != factsCommit || !standing.Mark.At.After(identity.StartedAt) {
+			t.Fatalf("the real consumer did not complete and record its whole-project read: %+v", facts)
+		}
+	}) {
+		return
+	}
 }
