@@ -366,6 +366,26 @@ func TestKeyedControllerSettingsWriteRechecksTheBinding(t *testing.T) {
 	}
 }
 
+func TestUnchangedRankOrderStillRechecksTheController(t *testing.T) {
+	t.Parallel()
+	rig := newSettingsScopeRig(t)
+	rig.saySession("controller", brokerTestProject, brokerTestSession)
+	rig.publishRevision(t, brokerTestProject, new(brokerTestSession), 1)
+	path := "/api/v2/projects/" + brokerTestProject + "/delivery-rank-order"
+	body := map[string]any{"rank_order": "board_rank_alone"}
+	requireTaken(t, "set initial order", rig.send(t, "controller", http.MethodPut, path, body), http.StatusOK)
+	before := settingsEvents(t, rig, brokerTestProject)
+	rig.served.afterControllerAdmitted = func(context.Context) {
+		rig.publishRevision(t, brokerTestProject, new("replacement-controller-session"), 2)
+	}
+	refused := rig.send(t, "controller", http.MethodPut, path, body)
+	rig.served.afterControllerAdmitted = nil
+	requireSettingsRefusal(t, "unchanged order after controller replacement", refused)
+	if after := settingsEvents(t, rig, brokerTestProject); after != before {
+		t.Fatalf("the unchanged write appended %d events", after-before)
+	}
+}
+
 // A credential named for one project that is no controller still makes an ordinary write in
 // another public project, as it did before the controller rule: the rule narrows nothing but the
 // settings writes and P0 writes it admits.
