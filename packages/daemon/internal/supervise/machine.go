@@ -220,6 +220,16 @@ type Claim struct {
 	// Session and SessionFile are the agent's reported session id and absolute transcript path.
 	Session     string
 	SessionFile string
+	// CompletedPhase records a phase assignment that this registered session completed.
+	CompletedPhase PhaseCompletion
+	// WorkRevision orders completion against work invalidated after it. Zero means unknown.
+	WorkRevision WorkRevision
+	// WorkRevisionOp is the last work operation committed with WorkRevision.
+	WorkRevisionOp string
+	// WorkAdvance is a transient request to commit pending work operations, not a stored field.
+	WorkAdvance WorkAdvance
+	// CompletionWrite is a transient proposal used only by a delivery's retirement.
+	CompletionWrite PhaseCompletion
 	// SessionAgent is the agent whose session the claim holds, in the identity a workflow start
 	// names it by (plan.Agent.ID, StartWork.Agent): the agent of a key, or of a step with no key.
 	// One name can go to two agents of an issue in turn — a later version of a plan can give the
@@ -2108,10 +2118,10 @@ type Machine struct {
 	// the rule neither logs nor tells again. The decision ends by reading the claim's row and
 	// building the machine again over it (settleRefusal), which clears it.
 	refusal *claimRefusal
-	// rereadOwed is the store call of a refused claim write whose read of the claim's row then
-	// failed or found no row (settleRefusal), "" for none and once a read lands: the line of each
-	// read tried again names that call, as the first one's does. While it stands the machine
-	// decides nothing: memory is what the refused decision left, given back of what it held
+	// rereadOwed names a failed read after a refused claim write (settleRefusal), "" for none and
+	// once the read lands. The line of each
+	// retry names it. While it stands the machine decides nothing: memory is the state left by
+	// the decision, given back of what it held
 	// (giveBackHeld), and no reader reads it — Claim answers the view published before that
 	// decision, and unlock publishes nothing. Its one timer (TimerReread) tries the read at each
 	// probe interval; a request, and every other locked section, answers a wait until that try
@@ -2292,6 +2302,11 @@ type Machine struct {
 	// only: the stored row records the result too (Delivery.Ran), and a build from the store reads
 	// that alone.
 	ranTask string
+	// completedTask is the pending delivery whose own result reported status completed. It is
+	// memory-only until the delivery is retired with the claim's CompletedPhase record.
+	completedTask string
+	// workAdvance retains uncommitted invalidations through claim writes and rereads.
+	workAdvance WorkAdvance
 	// restoredDoubt is the pending delivery whose confirmation is in doubt where this machine holds
 	// no send or prompt of its own whose answer could settle it, and the event that left it so. Two
 	// things leave such a confirmation. One is a build from the store over a row whose delivery is
@@ -2846,6 +2861,8 @@ func (m *Machine) build(c Claim, event string) {
 	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.resulted, m.ranTask, m.carryPending = nil, "", "", "", false
+	m.completedTask = ""
+	m.workAdvance = WorkAdvance{}
 	m.askFirst, m.unansweredAsks = false, 0
 	m.held, m.heldLaunch, m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, false, nil, nil, false
 	m.turnsDelivery, m.cutTurnOf, m.carried = "", "", sentences{}
@@ -6705,7 +6722,10 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	if keepsWakePlace(cause) {
 		m.keepWakePlace()
 	}
-	m.recordEnd(ctx, cause, "", false, false, false)
+	mayHaveLostBackground := m.recordEnd(ctx, cause, "", false, false, false)
+	if m.claim.Locator != nil && mayHaveLostBackground {
+		m.invalidateWork(fmt.Sprintf("loss:%d:%d:%s", m.claim.TreeEpoch, m.claim.Generation, m.claim.Locator.Incarnation))
+	}
 	m.disarmAll()
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
 	m.wake = nil
@@ -7386,10 +7406,11 @@ func (m *Machine) forgetSend() {
 // dispatch://INFRA-3904). A call made again may have been applied the first time, whatever its
 // answer said, so each call that comes here must be safe to make twice, each for a reason of its
 // own: PutClaim, PutClaimAndDelivery and PauseStopped are the writes the repair itself makes again
-// (repair); PutDelivery is an upsert of one row; RetireDelivery reads ErrNoSuchDelivery after a
-// landed first try as the retirement made; MarkDeliveryRan sets a mark the first try may have
-// set, and folds a copy whose second fold changes nothing; HoldSessions inserts on conflict do
-// nothing; StartAtRefused tells each task once (Deps.StartAtRefused). A new caller of write must
+// (repair); PutDelivery is an upsert of one row; RetireDelivery treats ErrNoSuchDelivery after a
+// landed first try as a completed delete, while owing any later claim write; MarkDeliveryRan sets
+// a mark the first try may have set, and folds a copy whose second fold changes nothing;
+// HoldSessions inserts on conflict do nothing; StartAtRefused tells each task once
+// (Deps.StartAtRefused). A new caller of write must
 // have such a reason too. The one bounded write that has none is the exception to the retry and
 // does not come here: ReleaseHolds answers the names it freed, so ReleaseNames makes it once under
 // bounded. A second cut is owed as every write the database did not take is (claimWriteFailed,
@@ -7495,6 +7516,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaim(ctx, c) })
 	m.publishAnswered(err)
 	if err == nil {
+		m.confirmWork(c.WorkAdvance)
 		m.rowState = c.State
 		m.settleOwedWrite(ctx, "PutClaim")
 	}
@@ -7602,6 +7624,7 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) }); err != nil {
 		return err
 	}
+	m.confirmWork(c.WorkAdvance)
 	m.rowState = c.State
 	return nil
 }
@@ -7854,7 +7877,9 @@ func (m *Machine) stored() Claim {
 	if enrollment, _ := NormalizeClaim(&m.claim); enrollment != nil {
 		m.awaitRecord(afterRecord{revoke: []Enrollment{*enrollment}})
 	}
-	return StoredClaim(m.claim)
+	c := StoredClaim(m.claim)
+	c.WorkAdvance = m.workAdvance
+	return c
 }
 
 // HoldsCapability says whether a claim in state has a registered agent with a running process.
@@ -8010,6 +8035,7 @@ func claimOf(ev Event) claim.Token {
 }
 
 func copyClaim(c Claim) Claim {
+	c.WorkAdvance.IDs = slices.Clone(c.WorkAdvance.IDs)
 	c.Locator = cloneLocator(c.Locator)
 	c.AwaitsPod = cloneLocator(c.AwaitsPod)
 	c.RegisteredPods = c.RegisteredPods.clone()
