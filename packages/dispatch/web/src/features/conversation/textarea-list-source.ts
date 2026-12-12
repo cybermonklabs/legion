@@ -1309,10 +1309,14 @@ export function innerLead(text: string, start: number, head: ListMarker): string
  *  the line's quotes, with no blank after the last, and a line break. */
 export function quotedBlankLine(text: string, start: number, head: ListMarker): string {
   const line = sourceLine(text, start);
-  const last = line.pieces.findLast(
-    (piece) => piece.kind === "quote" && piece.end <= start + head.prefixEnd
-  );
-  return `${text.slice(start, last?.end ?? start)}\n`;
+  const limit = start + head.prefixEnd;
+  for (let index = line.pieces.length - 1; index >= 0; index--) {
+    const piece = line.pieces[index];
+    if (piece.kind === "quote" && piece.end <= limit) {
+      return `${text.slice(start, piece.end)}\n`;
+    }
+  }
+  return "\n";
 }
 
 /** Whether CommonMark lets the item whose marker `head` reads start on the line right after a
