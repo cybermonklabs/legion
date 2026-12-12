@@ -123,6 +123,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 		assertSameRowCounts(t, first, second)
 		assertSameChecksums(t, first, second)
 	})
+	t.Run("no row the seed wrote holds a time after its run", func(t *testing.T) {
+		assertNoSeededTimeAfterTheRead(t, first)
+	})
 	t.Run("the seeded database owes no background work", func(t *testing.T) {
 		assertNoOwedWork(t, first, staleExcerptCounts)
 	})

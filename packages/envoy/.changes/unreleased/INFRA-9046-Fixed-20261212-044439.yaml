@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `dispatch-seed` dates no row after its run: its history starts at 2025-01-01T00:00:00Z, so the
+  newest time it writes, the close of a done issue a tenth of the span after the span's end, is
+  2026-02-06T12:00:00Z. Its newest rows were dated up to 2027-02-06, and its Legion facts
+  whole-read record at 2027-01-01, after the runs of 2026, so a Dispatch server started on the seed
+  yielded to that record and never read the Legion project whole. Now every seeded time, in a
+  column or inside a value, is 365 days earlier and nothing else the seed writes changes, and a
+  server on the seed reads the project whole once and writes its own record.
+time: 2026-12-12T04:44:39Z
+custom:
+    Issue: INFRA-9046
