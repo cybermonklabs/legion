@@ -9913,6 +9913,8 @@ test("at 1024 px a delayed /collaborators address after native focus loss keeps 
         FOLDED_BODY_SENTENCE
       );
       await expect.poll(() => recorder.evaluate((watch) => watch.ready())).toBe(true);
+      // The poll above saw `ready()`, which holds only once `first` is recorded, and nothing
+      // clears `first` again, so this read's `first` is never null.
       const mounted = await recorder.evaluate((watch) => watch.read());
       if (mounted.first === null) throw new Error("the issue read drew no first body frame");
       expectBodySentenceStill(

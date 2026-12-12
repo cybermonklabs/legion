@@ -885,6 +885,8 @@ test("removing the agent while Type is open keeps the Filter usable and every ro
     await expect(choices).toBeVisible();
     await expect(choices.getByRole("option")).toHaveCount(Object.keys(TYPE_LABELS).length);
     const height = await page.evaluate(() => (matchMedia("(pointer: coarse)").matches ? 36 : 28));
+    // The agent filter's rows were waited out above, and every other Filter row was drawn with
+    // the panel, so the set of rows this loop walks no longer changes.
     for (const row of await panel.locator("[data-field-row]").all()) {
       await expect
         .poll(() => row.evaluate((node) => node.getBoundingClientRect().height), {
