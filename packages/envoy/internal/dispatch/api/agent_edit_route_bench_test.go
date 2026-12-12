@@ -216,7 +216,7 @@ func newAgentEditRouteFixture(b *testing.B, markdown string) *agentEditRouteFixt
 		r.URL.RawQuery = query.Encode()
 		documents.ServeHTTP(w, r)
 	}))
-	b.Cleanup(server.Close)
+	testcleanup.Add(b, server.Close)
 	fixture.serverURL = server.URL
 	return fixture
 }

@@ -188,7 +188,13 @@ func TestATextReadKeepsNoResidentBlockProjection(t *testing.T) {
 	if got := service.ResidentReadBuildsForTest(); got != builds {
 		t.Fatalf("text-only reads built %d resident block projections, want none", got-builds)
 	}
-	checkBlocksRead(t, service, artifactID)
+	blocks, err := service.Blocks(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("Blocks read on %s: %v", artifactID, err)
+	}
+	if len(blocks) == 0 {
+		t.Fatalf("Blocks read on %s returned no blocks", artifactID)
+	}
 	if got := service.ResidentReadBuildsForTest(); got != builds+1 {
 		t.Fatalf("the following blocks read built %d projections, want one", got-builds)
 	}

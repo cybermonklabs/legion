@@ -55,6 +55,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // replayOutEnv names the file the replay writes its lines to. Unset, the replay runs and writes
@@ -201,7 +202,7 @@ func (r *replayRun) open(t *testing.T) {
 		t.Fatalf("create the replay file %s: %v", path, err)
 	}
 	r.out = file
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := file.Close(); err != nil {
 			t.Errorf("close the replay file %s: %v", path, err)
 		}

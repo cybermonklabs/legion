@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // Every commit a room makes inside a live write's window is stored with the class a measure of it
@@ -663,7 +664,7 @@ func withoutTopLevelBlocks(texts ...string) func(*pmdoc.Node) *pmdoc.Node {
 func boundedContext(t *testing.T, within time.Duration) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), within)
-	t.Cleanup(cancel)
+	testcleanup.Add(t, cancel)
 	return ctx
 }
 

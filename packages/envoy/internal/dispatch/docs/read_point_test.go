@@ -40,6 +40,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestALaterOperationSeesTheEarlierOnes is a parity test, a pass in both trees: a write's second
@@ -914,7 +915,7 @@ func TestTheReadPointClockIsTheReadPointsWhenACommitFollows(t *testing.T) {
 		t.Fatalf("this tree's *Service holds no SetAfterFirstSpeculationForTest, the hook that lands a commit between the read point's " +
 			"capture and the write's next operation: the test is the head's (section 9; head only)")
 	}
-	t.Cleanup(func() { callServiceHookForTest(t, service, "SetAfterFirstSpeculationForTest", (func())(nil)) })
+	testcleanup.Add(t, func() { callServiceHookForTest(t, service, "SetAfterFirstSpeculationForTest", (func())(nil)) })
 
 	state := readPointRoomState(t, service, artifactID)
 	var version int
