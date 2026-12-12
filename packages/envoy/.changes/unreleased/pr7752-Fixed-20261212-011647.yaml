@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A drain of the bus client whose NATS server stops answering now fails. nats.go closes such a connection once its flush times out, as it closes one that drained, and records the timeout only as the connection's last error; `bus.Client.Drain` took that close for a drain that ended and returned nil. It now returns the error the drain recorded, so the intake processor's stop exits nonzero and the listener logs `nats drain error` when NATS stopped answering during the stop. The intake processor's reads also no longer read a head from GitHub again when a listing of the verify requests, taken from the watch's copy before the copy saw the delete, still holds a request they answered and deleted.
+time: 2026-12-12T01:16:47Z
+custom:
+    Issue: pr7752
