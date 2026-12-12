@@ -303,9 +303,8 @@ func assertFreshPass(t *testing.T, ctx context.Context, tx pgx.Tx, a *Admission,
 // tickToTheFinalJudgement applies a controller tick through a's handlers (Handlers, over reads) in
 // one serialized transaction that keeps its writes (record.WithIssueWrites) and settles them, as
 // the daemon applies a fact, with before, where not nil, run in that transaction ahead of the tick.
-// It answers the final judgement after settlement (finalJudgement), taken by an operation that
-// starts from the last read and judgement the fact attempt's operations handed on (factAttempt),
-// which it holds to a fresh read of the transaction (assertFreshPass).
+// It answers the final judgement after settlement (finalJudgement) of the fact attempt's
+// operation (factAttempt), which it holds to a fresh read of the transaction (assertFreshPass).
 func tickToTheFinalJudgement(t *testing.T, pool *pgxpool.Pool, a *Admission, reads *passReads, before func(context.Context, pgx.Tx)) *passJudgement {
 	t.Helper()
 	var final *passJudgement
@@ -325,7 +324,7 @@ func tickToTheFinalJudgement(t *testing.T, pool *pgxpool.Pool, a *Admission, rea
 		if err := settle(ctx, tx); err != nil {
 			return err
 		}
-		op := &operation{Admission: a, last: ctx.Value(factAttemptKey{a}).(*factAttempt).last}
+		op := ctx.Value(factAttemptKey{a}).(*factAttempt).op
 		var err error
 		if final, err = op.finalJudgement(ctx, tx); err != nil {
 			return err
@@ -405,11 +404,26 @@ func TestAdmissionFactReadBudgetsWithAndWithoutPublication(t *testing.T) {
 	}
 }
 
+// A promotion of each kind of the line, and a permitted run's row given back after its wait
+// (restoreContinuations), reads the project once: the promotion or the restore writes only the
+// records of the issues it names, so the read after it is the read the line was judged from with
+// those issues read again by key (refreshWritten), and the pass's final judgement is the judgement
+// of a fresh read of the transaction.
 func TestPromotionRefreshMatchesTheFinalSnapshot(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-100"
-	for _, kind := range []record.LineKind{record.LineReturning, record.LineWaitingOnIssue, record.LineAnswered, record.LineQueuedRoot} {
-		t.Run(fmt.Sprint(kind), func(t *testing.T) {
+	for _, row := range []struct {
+		kind      record.LineKind
+		permitted bool
+	}{
+		{kind: record.LineReturning}, {kind: record.LineWaitingOnIssue}, {kind: record.LineWaitingOnIssue, permitted: true},
+		{kind: record.LineAnswered}, {kind: record.LineQueuedRoot},
+	} {
+		kind, name := row.kind, fmt.Sprint(row.kind)
+		if row.permitted {
+			name += " with a run permit"
+		}
+		t.Run(name, func(t *testing.T) {
 			pool := migratedPool(t)
 			a, reads := passCounted(t, 1)
 			reads.Store = publishingStore()
@@ -430,6 +444,12 @@ func TestPromotionRefreshMatchesTheFinalSnapshot(t *testing.T) {
 					oweStart(t, pool, root, root, phase.Implementing)
 				} else {
 					inTx(t, pool, func(tx pgx.Tx) {
+						if row.permitted {
+							if _, err := record.NewStore().GrantRunPermit(t.Context(), tx, root, record.RunPermit{Generation: 1, GrantedAt: fixedNow,
+								Source: record.RunPermitAdmission}); err != nil {
+								t.Fatal(err)
+							}
+						}
 						if _, err := tx.Exec(t.Context(), `update issues set released_for_wait_at = $1 where key = $2`, fixedNow, root); err != nil {
 							t.Fatal(err)
 						}
@@ -446,47 +466,17 @@ func TestPromotionRefreshMatchesTheFinalSnapshot(t *testing.T) {
 				}
 			})
 			if reads.live != 1 {
-				t.Fatalf("%v promotion read the project %d times, want one read and a keyed refresh", kind, reads.live)
+				t.Fatalf("%s read the project %d times, want one read and a keyed refresh", name, reads.live)
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
-			if got := issue(t, pool, root); got.RunPermit == nil {
+			got := issue(t, pool, root)
+			if got.RunPermit == nil {
 				t.Fatal("the promoted snapshot has no run permit")
 			}
+			if row.permitted && got.ReleasedForWaitAt != nil {
+				t.Fatalf("the restored run keeps its release mark %v, want it cleared with its row's return", got.ReleasedForWaitAt)
+			}
 		})
-	}
-}
-
-// A pass that gives a permitted run its row back after its wait (restoreContinuations) reads the
-// project once: the restore writes only that row and the run's release mark, so the read after it
-// is the read the line was judged from with the run read again by key (refreshWritten), and the
-// pass's final judgement is the judgement of a fresh read of the transaction.
-func TestARestoredRowsRefreshMatchesTheFinalSnapshot(t *testing.T) {
-	t.Parallel()
-	const root = "LEGION-100"
-	pool := migratedPool(t)
-	a, reads := passCounted(t, 1)
-	reads.Store = publishingStore()
-	firstAdmissionProject(t, pool, testProject)
-	putIssue(t, pool, quietRootRecord(root, "A", phase.Implementing))
-	seedLifecycle(t, pool, root)
-	inTx(t, pool, func(tx pgx.Tx) {
-		if _, err := record.NewStore().GrantRunPermit(t.Context(), tx, root, record.RunPermit{Generation: 1, GrantedAt: fixedNow,
-			Source: record.RunPermitAdmission}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(t.Context(), `update issues set released_for_wait_at = $1 where key = $2`, fixedNow, root); err != nil {
-			t.Fatal(err)
-		}
-	})
-	seedFixtureRank(t, pool, a)
-	reads.live = 0
-	tickToTheFinalJudgement(t, pool, a, reads, nil)
-	if reads.live != 1 {
-		t.Fatalf("the restore's pass read the project %d times, want one read and a keyed refresh", reads.live)
-	}
-	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
-	if got := issue(t, pool, root); got.ReleasedForWaitAt != nil {
-		t.Fatalf("the restored run keeps its release mark %v, want it cleared with its row's return", got.ReleasedForWaitAt)
 	}
 }
 
@@ -731,7 +721,7 @@ func (s uncountedPassStore) JudgedWrites(context.Context, pgx.Tx) (int64, bool, 
 func TestPromotionRefreshRejectsAnIncompleteSnapshot(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-100"
-	for _, boundary := range []string{"not stood", "uncounted snapshot", "counts unavailable", "new issue", "missing issue", "done issue", "unknown key"} {
+	for _, boundary := range []string{"not stood", "counts unavailable", "new issue", "missing issue", "done issue", "unknown key"} {
 		t.Run(boundary, func(t *testing.T) {
 			pool := migratedPool(t)
 			a, reads := passCounted(t, 1)
@@ -742,11 +732,14 @@ func TestPromotionRefreshRejectsAnIncompleteSnapshot(t *testing.T) {
 				}
 				ctx = record.WithIssueWrites(ctx)
 				op := &operation{Admission: a}
-				before, err := op.finalJudgement(ctx, tx)
-				if err != nil {
+				if _, err := op.finalJudgement(ctx, tx); err != nil {
 					return err
 				}
-				read, keys, stood := before.passRead, []string{root}, true
+				read, err := op.standingLast(ctx, tx)
+				if err != nil || read == nil {
+					t.Fatalf("the first read stands = %+v, %v; want it standing before any write", read, err)
+				}
+				keys := []string{root}
 				// A handout writes the root's record after the read, so the read no longer stands,
 				// and the fallback reads the project again.
 				if err := a.store.StartHandout(ctx, tx, root); err != nil {
@@ -754,9 +747,7 @@ func TestPromotionRefreshRejectsAnIncompleteSnapshot(t *testing.T) {
 				}
 				switch boundary {
 				case "not stood":
-					stood = false
-				case "uncounted snapshot":
-					read.counted = false
+					read = nil
 				case "counts unavailable":
 					reads.Store = uncountedPassStore{Store: reads.Store}
 				case "new issue":
@@ -769,7 +760,7 @@ func TestPromotionRefreshRejectsAnIncompleteSnapshot(t *testing.T) {
 						return err
 					}
 				case "done issue":
-					done := before.issues[0]
+					done := read.issues[0]
 					done.Phase, done.Status = phase.Done, "done"
 					if err := a.store.PutIssue(ctx, tx, done); err != nil {
 						return err
@@ -777,7 +768,7 @@ func TestPromotionRefreshRejectsAnIncompleteSnapshot(t *testing.T) {
 				case "unknown key":
 					keys = append(keys, "LEGION-199")
 				}
-				refreshed, err := op.refreshWritten(ctx, tx, read, keys, stood)
+				refreshed, err := op.refreshWritten(ctx, tx, read, keys)
 				if err != nil {
 					return err
 				}
