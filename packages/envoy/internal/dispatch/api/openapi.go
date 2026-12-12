@@ -986,7 +986,7 @@ var callerCodes = []apicode.Code{
 // no slot, since a GET carries no limiter. A read whose handler ends that wait by a deadline of its
 // own first answers that deadline's refusal instead: the references read waits at most its
 // closure's context, referencesClosureBound and a second, and answers the REFERENCES_TIMEOUT its
-// row declares (boundedClosure, closureBoundHit).
+// row declares (inClosureRead, closureBoundHit).
 func openAPIOperationCodes(route apiRoute) map[string]any {
 	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
 	for _, refusal := range route.Refusals {

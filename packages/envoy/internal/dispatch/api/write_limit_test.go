@@ -603,7 +603,7 @@ func requireFreeWriteSlots(t *testing.T, limiter *writeLimiter, want int, when s
 // line reads 499 where that one's reads 503: the caller gave up, and the server shed nothing.
 // writeLimiter.Take joins the request's own end to the refusal, which accesslog.ClosedByClient
 // reads, and the refusal it joins is still the one writeHandlerError answers. Each row is a read
-// whose handler opens a transaction through server.begin, as boundedClosure does: a GET passes no
+// whose handler opens a transaction through server.begin, as inClosureRead does: a GET passes no
 // entry probe (holdWriteLimit), so it meets the limit at its transaction alone.
 //
 // The caller closes its request once the handler is about to open the transaction, so the close

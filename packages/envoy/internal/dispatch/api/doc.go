@@ -345,7 +345,7 @@
 // ttlCache.get). A server built apart from the serving one (&server{deps: deps}, as RepairIssueAsks,
 // RunIssueAskRepair and RunParentStatusFixAtBoot build) takes slots of its own limiter, 48 apart
 // from the serving server's. A wait for a slot that ends at its context's own end, its caller's
-// close or a deadline of its handler's such as boundedClosure's, carries that error beside the
+// close or a deadline of its handler's such as inClosureRead's, carries that error beside the
 // refusal (writeLimiter.Take), so a caller's close is logged 499.
 //
 // Every route that is not a GET passes holdWriteLimit, directly inside the drain. It resolves the
@@ -358,8 +358,8 @@
 // or 503 BODY_TOO_SLOW, in place of the 400 the decode, the multipart parser or a relay's read
 // (readRelayBody) would make of a body it never had whole.
 //
-// endedWithACancelledContext answers 503 DOC_SERVICE_UNAVAILABLE, not 500 INTERNAL, for a
-// handler's error that is the end of its own call; a request its own client closed is logged 499
+// writeHandlerError answers 503 DOC_SERVICE_UNAVAILABLE, not 500 INTERNAL, for a handler's error
+// that endedWithACancelledContext reads as the end of its own call; a request its own client closed is logged 499
 // with no ERROR line (accesslog.ClosedByClient), and any other such end writes one WARN line naming
 // what ended it (callEnd). Each read-phase owner lock of a caller's write, and its wait for the project
 // documents' lock (docs.LockProjectArtifacts), waits under the write-request bound from the same
