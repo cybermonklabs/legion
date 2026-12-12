@@ -1,6 +1,6 @@
 # plan-task-size.sh
 
-`bash scripts/e2e/plan-task-size.sh` runs `TestPlanTaskSizeLive`, a focused real-process proof of a plan task's `size`, a whole number of minutes from 1 to 10000, and of a size-only change of a running plan.
+`bash scripts/e2e/plan-task-size.sh` runs `TestPlanTaskSizeLive`, a focused real-process proof of a plan task's `size`, a whole number of minutes from 1 to 10000, at the size pull request's head, and of a size-only change of a running plan.
 It uses `ownerStepsRig`: real Dispatch subprocesses, real HTTP registration, the whole daemon and the claimant worker stream.
 GitHub, Envoy's listener and the worker runtime are the rig's stand-ins; no model, Docker, user namespace or external service account is used.
 The project uses `config.Project{}`, with no experiment override.
@@ -11,6 +11,8 @@ The project uses `config.Project{}`, with no experiment override.
 
 - `LEGION_TEST_PG_DSN`: a loopback PostgreSQL server with pgvector and permission to create and drop databases.
   The harness creates disposable Dispatch and daemon databases; it does not use the named database as the application database.
+
+- `LEGION_E2E_SIZE_V16_BINARY`: the absolute path of Dispatch built at `6cece6d2631cdcae657df24b08c873a9acc6e08d`, the version-16 build of the release before, which creates `size` and stores it as its total minutes followed by one `m` (`size="90m"`).
 
 - `LEGION_E2E_SIZE_READER_BINARY`: the absolute path of the ordinary Dispatch build, from the source as it is.
 
@@ -34,15 +36,23 @@ The wrapper owns a native JetStream broker and passes `LEGION_E2E_NATS_URL`; it 
 A direct test invocation must also supply a broker through `LEGION_E2E_NATS_URL`.
 The package test harness's own NATS pool requires both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` when those inputs select an existing server.
 
+The daemon's plan read (`dispatch.HTTPClient.PlanDocument`, which decodes Dispatch's answer as `versionBlockAnswer`) decodes a size only where the daemon package holds the decoder of a numeric attribute value, which the daemon's own pull request adds to `main`.
+A daemon package without it fails the driver at its first daemon read of a size, the read of the stored `size="90m"`, and fails `register_plan` of a plan holding a size.
+
 ## Candidate build
 
 Build outside the shared issue pod.
 Keep the source manifest unchanged and use a local Go overlay, following `packages/envoy/cmd/dispatch/older_build_test.go`.
 The overlay raises only the manifest's `version`, to `size.creatable_since` (18), the version that creates `size`.
+The version-16 build comes from a worktree of `6cece6d2631c`, fetched first where the checkout is shallow.
 For example, from the repository root, with `TMPDIR` already set and `jq` available:
 
 ```bash
 scratch=$(mktemp -d "$TMPDIR/plan-task-size-build.XXXXXXXX")
+git cat-file -e 6cece6d2631cdcae657df24b08c873a9acc6e08d^{commit} 2>/dev/null ||
+  git fetch --depth 1 origin 6cece6d2631cdcae657df24b08c873a9acc6e08d
+git worktree add --detach "$scratch/v16" 6cece6d2631cdcae657df24b08c873a9acc6e08d
+go -C "$scratch/v16/packages/envoy" build -o "$scratch/v16-dispatch" ./cmd/dispatch
 manifest="$PWD/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json"
 jq '.version = (.types[] | select(.name == "plan_task") | .attributes.size.creatable_since)' "$manifest" > "$scratch/blocks.json"
 jq -n --arg source "$manifest" --arg replacement "$scratch/blocks.json" \
@@ -51,6 +61,7 @@ go -C packages/envoy build -o "$scratch/reader" ./cmd/dispatch
 go -C packages/envoy build -overlay "$scratch/overlay.json" -o "$scratch/writer" ./cmd/dispatch
 go -C packages/daemon test -c -tags e2e -o "$scratch/size.test" ./internal/daemon
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  LEGION_E2E_SIZE_V16_BINARY="$scratch/v16-dispatch" \
   LEGION_E2E_SIZE_READER_BINARY="$scratch/reader" \
   LEGION_E2E_SIZE_WRITER_BINARY="$scratch/writer" \
   LEGION_E2E_SIZE_DRIVER="$scratch/size.test" \
@@ -59,17 +70,35 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 
 To read the document with the deployed command too, add `LEGION_E2E_SIZE_DISPATCH_CLI=<wrapper>` to the run, where `<wrapper>` is an executable script holding `exec bun <the release's dist/dispatch.js> "$@"`.
 
-The driver first boots the ordinary build on a disposable store, which that build migrates, at its own schema version, 16.
-It then stops that process, raises the disposable store's block-type versions to 18 and starts the candidate on the same database.
+The driver first boots the version-16 build on an empty disposable store, which that build migrates, and stores plans through its document API.
+It then stops that process and starts the ordinary build on the same database, whose migrations run forward, at its own schema version, 16; from then on every read and write goes through this source's builds.
+Later it stops that process, raises the disposable store's block-type versions to 18 and starts the candidate on the same database.
 It asserts that the candidate actually serves 18: an embedded-only raise is insufficient because `pmdoc.Install` reads the store schema.
 No creation bypass, test-only production setting or mutation control is part of the driver.
 
 ## Observations
 
-`c-size-document` records the ordinary build's schema: `plan_task.size` of kind `minutes`, with no default, `since` 16 and `creatable_since` 18, above the version the build serves.
-The ordinary build refuses an edit that adds `size="90"` to a task that holds none, and the creation of a document that holds one, saying it reads the attribute but cannot write it yet; the edited document and the issue's documents stay as they were.
-It reads `size="90"` in the parse an upload makes of a text alone (`POST /api/v2/markdown-round-trips`), and refuses `size="90m"`, the form a version-16 build of the duration grammar writes, in that parse and in the creation of a document, saying a size must be a whole number of minutes from 1 to 10000.
-The driver records each refusal's status and body.
+`c-size-document` starts at the version-16 build, which stores three plans on one issue: `stored-plan.md`, whose task `a` holds `size="90m"` and task `b` none, in one version; and `stored-zero.md` and `stored-big.md`, whose task `a` holds `size="0m"` and `size="10001m"`, each in a document and a second numbered version.
+The driver reads each stored version's row and requires each task's opening line as it was written, the size in that build's unit form among them.
+
+The ordinary build's schema has `plan_task.size` of kind `minutes`, with no default, `since` 16 and `creatable_since` 18, above the version the build serves.
+It refuses an edit that adds `size="90"` to a task that holds none, and the creation of a document that holds one, saying it reads the attribute but cannot write it yet; the edited document and the issue's documents stay as they were.
+
+Each stored plan, `stored-plan.md` first, reads its sizes as the JSON numbers they count, 90, 0 and 10001, with `b` holding none: through the live document's text read with `blocks=true`, `GET /api/v1/artifacts/{id}/blocks` and `/api/v2`'s document read with `include=text,blocks`, and, for each stored version, `GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`, `/api/v2`'s version read with `include=blocks` and the daemon's plan read, which holds the decimal text of each count.
+The parse a write makes of a text alone (`POST /api/v2/markdown-round-trips`), and the creation of a document, are each refused for a size spelled with any other unit, saying a size must be a whole number of minutes from 1 to 10000:
+
+- `1h30m`, `2h`, `90s` and `90M`.
+
+An unrelated edit of each stored plan, a quote-anchored replace of its task's text, is taken, and the live text, `/api/v2`'s read and the new version keep the stored form, `size="90m"`, `size="0m"` or `size="10001m"`, each read giving the same JSON number.
+In `stored-plan.md` these writes are each refused, saying the build reads the attribute but cannot write it yet, and each leaves the live text, its token and version, the stored version rows, every read's attributes and the daemon's plan read unchanged:
+a whole-document upload changing `a`'s size to 45, a quote-anchored edit rewriting `a` under its own id with size 45, and an edit of `a`'s attributes giving it 45;
+the same three giving `b` size 30, and an insert at the document's end of a new task holding size 30;
+and uploads setting `a`'s size to 0 and to 10001, and attribute edits setting `b`'s to 0 and to 10001.
+A whole-document upload repeating `a`'s size as `90m`, and another as `90`, each with new text, is taken, and `a` keeps `size="90m"`.
+One giving `b`, which holds no size, `size="90m"` is refused with the document unchanged.
+An attribute edit removing `a`'s size is taken, and every read then lists no size on `a`.
+The creation of a document holding `size="90m"` is refused, and no document is written.
+The browser editor's update of a typed block's attribute is not the driver's: the editor refuses it itself, which `packages/proof-editor/tests/manifest-schema.test.ts`'s test "task skills and docs are created at 16, size is read from 16 and created from 18, and a version-15 editor knows none of them" holds (its editor at this manifest throws on `setBlockAttributes("task", { size: 90 })`).
 
 The candidate creates `size="90"`, changes it to 45, removes it, and writes 120, 1 and 10000 through the edit route, one version each.
 Each version is read as the live text with its token and version (`GET /api/v1/artifacts/{id}/text?blocks=true`), as `/api/v2`'s document read with `include=text,blocks`, as `GET /api/v1/artifacts/{id}/blocks`, as the stored version (`GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`), as the stored version rows, and as the daemon client's typed plan read.
@@ -83,7 +112,7 @@ The driver then attempts each refused value on the candidate in a replacement up
 
 Each attempt must be refused 400 with a code, naming `size` and saying it must be a whole number of minutes from 1 to 10000.
 Refused replacements and edits must leave the live text, its token and version, the stored version rows and every read's attributes unchanged; refused creations must leave no document.
-The ordinary build then reads every version the candidate stored, and the live document, at its own version over the raised store, each read giving the same text and the same JSON numbers.
+The ordinary build then reads every version the candidate stored, at its own version over the raised store: each version read, `/api/v2`'s version read and the daemon's plan read give the same text and the same numbers.
 
 `c-size-plan` creates a separate plan with `size="45"`, registers version 1, opens its gate and holds the implementer working without completing it.
 It publishes version 2, changing only the task's size to 90 through the edit route, and registers it through the daemon's HTTP route.
@@ -93,31 +122,50 @@ Nothing calls `stop_task`, finishes the task or replaces its worker, and no prod
 
 The wrapper requires the driver's own PASS line; a skip or an unmatched test name is not a successful proof.
 The evidence records observations, not a production deployment result.
-The read of the three texts that no longer ask for a `size` and production's `/healthz` are a person's records outside this driver, and so is the deployed `dispatch doc-read --blocks` read when `LEGION_E2E_SIZE_DISPATCH_CLI` names no command.
+The read of `packages/daemon/internal/prompts/roles/architect.md` and `roles/planner.md` for a request for a `size`, and production's `/healthz`, are a person's records outside this driver, and so is the deployed `dispatch doc-read --blocks` read when `LEGION_E2E_SIZE_DISPATCH_CLI` names no command.
 
 ## External controls
 
-Run each mutation alone in a disposable source overlay and keep it out of the delivered code.
-Build the reader and the writer from the mutated source as above, and the driver too where the mutation is the daemon's.
+Run each mutation alone in a disposable worktree and keep it out of the delivered code.
+Build the three Dispatch executables as above, the reader and the writer from the mutated source, and the driver from the mutated source where the mutation is the daemon's.
+Each names the first assertion that must fail.
 
-- Accept the unit form in a write: let `minutesAttributeValue` in `packages/envoy/internal/dispatch/pmdoc/schema.go`, which checks the value an edit gives, take a string in the unit form as its minutes.
-  The ordinary build's checks still pass; the candidate's refusal of the edit giving the first unit-form value must fail, and that of `90m` with it.
+- Accept the unit form in a write: in `packages/envoy/internal/dispatch/pmdoc/refusals.go`, `typedDirectiveRefusal`, make the reader a write uses where this build creates the attribute (`read = parseTypedAttributeValue`) take `1h30m` and `90m` as 90.
+  The candidate's refusal of the replacement upload holding `1h30m` must fail, and that of `90m` after it.
 
-- Keep the unit-form reader: let `parseTypedAttributeValue` in the same file read a `minutes` value that `strconv.ParseUint` refuses with the duration grammar `6cece6d2631c` has (`git show 6cece6d2631c:packages/envoy/internal/dispatch/pmdoc/schema.go`, `parseMinutesAttributeValue`).
-  The ordinary build's refused parse of `size="90m"` must fail.
+- Read every unit spelling, as `6cece6d2631c`'s reader does: let `storedMinutes` in `packages/envoy/internal/dispatch/pmdoc/schema.go` read the grammar `^(?:([0-9]+)h)?(?:([0-9]+)m)?$` that `6cece6d2631c`'s `parseMinutesAttributeValue` reads.
+  The ordinary build's refused parse of a document holding `size="1h30m"` must fail, and that of `2h` after it.
+
+- Refuse the stored form on read: let `storedMinutes` read no value.
+  The read of `stored-plan.md`, which version 16 stored with `size="90m"`, must fail.
 
 - Return size in the API as a string: let `BlockAttributeValue.MarshalJSON` in `packages/envoy/internal/dispatch/model/model.go` write a `minutes` value as the JSON string it writes for every other kind.
-  The ordinary build's checks still pass; the candidate's first read of the plan it created must fail its JSON-number assertion.
+  The first JSON-number assertion, in the read of `stored-plan.md`, must fail.
 
-- Make size creatable at 16, as `20261210181500` made it: set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_18.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
-  The ordinary build's refusal of the edit that adds a size must fail.
+- Make size creatable at the size pull request's version, 16: set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_18.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
+  The ordinary build's refusal of the edit that adds `size="90"` must fail.
 
-- Restore the three texts of `6cece6d2631c`: check out `6cece6d2631c`'s `packages/daemon/internal/prompts/go/architect-common.md`, `packages/daemon/internal/prompts/roles/planner.md` and `skills/legion-architect/references/plan.md`.
-  This control is a read of those three files, not the driver: ``git grep -n -e 'size="' -e 'Use `size`' -e 'Give the block `size`' -- <the three files>`` must find that commit's request for a size and its example in each of them, and finds nothing in this change's three.
+- Put back the request for a size: add to `packages/daemon/internal/prompts/roles/architect.md` the request for a `size` that `6cece6d2631c`'s texts held, with its `size="2h"` example.
+  This control is a read, not the driver: ``git grep -n -e 'size="' -e 'Use `size`' -e 'Give the block `size`' -e 'as its `size`' -- packages/daemon/internal/prompts/roles/architect.md packages/daemon/internal/prompts/roles/planner.md`` must find the request, where it finds nothing at the head.
+
+- Apply the bound of 1 to 10000 on read: let `heldMinutesValue` in `packages/envoy/internal/dispatch/pmdoc/schema.go` hold only 1 to `contracts.MinutesAttributeMax`.
+  The read of `stored-zero.md`, which version 16 stored with `size="0m"`, must fail, and that of `stored-big.md` after it.
+
+- Write an unchanged stored size as the integer before the raise: let `encodeTypedAttribute` in the same file write a `minutes` value with no `m` where this build cannot create the attribute.
+  The unrelated edit of `stored-plan.md`, which must keep `size="90m"`, must fail.
+
+- Decode value as a string in the daemon's plan read, as `main` did before the daemon's decoder: in `packages/daemon/internal/dispatch/wire.go`, make `versionBlockAnswer`'s attribute `Value` a `string`.
+  The daemon's plan read of `stored-plan.md`'s version 1, which holds the stored size 90, must fail.
+
+- Refuse only a size that the held document lacks, as the store's own rule does: in `refuseSetMinutes` in `packages/envoy/internal/dispatch/pmdoc/schema.go`, refuse a size this build cannot create as `refuseUncreatable` does, only where the document the write starts from holds no `size` at all.
+  The refusal of the whole-document upload changing `a`'s size to 45 must fail, and those of the other writes on `a` and `b` after it.
+
+- Refuse the change in the markdown write alone: in `packages/proof-editor/src/typed-block-commands.ts`, `clientAttributes`, drop the refusal of an attribute value the editor cannot create yet, so the editor's update of a typed block's attribute refuses no size and only the parse of a markdown write does.
+  This control is the editor's test, not the driver: `bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline tests/manifest-schema.test.ts` in `packages/proof-editor`, after `bun install --frozen-lockfile` at the root, must fail at the test named above, whose editor no longer throws on `setBlockAttributes("task", { size: 90 })`.
 
 - Refuse a size-only change in the running-task comparison: let `compareVersion` in `packages/daemon/internal/workflow/plan_given.go` refuse a later version that changes no task (`plan.ChangedTasks` empty) while a task of the plan runs, with `intake.PlanRefused`.
   The daemon's plan reads no size, so a size-only version changes no task, and `plan.RunningChange` alone is never reached for it.
   Version 1's registration must still pass and version 2's acceptance assertion must fail.
 
-Each control uses the same real database/process/registration path and its own evidence directory.
+Each control of the driver uses the same real database/process/registration path and its own evidence directory.
 There is no committed control branch or control flag.

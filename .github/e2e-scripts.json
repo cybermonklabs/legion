@@ -705,7 +705,7 @@
     },
     {
       "script": "plan-task-size.sh",
-      "needs": "the caller's own builds of the ordinary Dispatch and of the overlay-built candidate writer, whose embedded manifest alone is raised to size's creatable_since (LEGION_E2E_SIZE_READER_BINARY and LEGION_E2E_SIZE_WRITER_BINARY), a disposable loopback PostgreSQL with pgvector and permission to create and drop databases (LEGION_TEST_PG_DSN), a writable TMPDIR, go, awk, python3 and libpq. The wrapper uses a native nats-server from LEGION_E2E_NATS_BIN or installs its pinned version. The daemon's boot also needs git and jj 0.38 or later. scripts/e2e/docs/plan-task-size.md gives the build commands"
+      "needs": "the caller's own builds of Dispatch at 6cece6d2631c, the version-16 release before (LEGION_E2E_SIZE_V16_BINARY), of the ordinary Dispatch and of the overlay-built candidate writer, whose embedded manifest alone is raised to size's creatable_since (LEGION_E2E_SIZE_READER_BINARY and LEGION_E2E_SIZE_WRITER_BINARY), a disposable loopback PostgreSQL with pgvector and permission to create and drop databases (LEGION_TEST_PG_DSN), a writable TMPDIR, go, awk, python3 and libpq. The wrapper uses a native nats-server from LEGION_E2E_NATS_BIN or installs its pinned version. The daemon's boot also needs git and jj 0.38 or later. scripts/e2e/docs/plan-task-size.md gives the build commands"
     },
     {
       "script": "role-profile-tmux.sh",
