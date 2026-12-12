@@ -219,6 +219,9 @@ type ConsumerSpec struct {
 	// Now is the clock Consumers reads when it records a consumer opened or a message handled,
 	// and when Lag measures a stall and the oldest waiting message's age; nil is time.Now.
 	Now func() time.Time
+	// MinuteNow is the daemon's clock, which stamps each message's first delivery for the minute
+	// line (PrefixLag, whose now the line reads from the same clock); nil is Now.
+	MinuteNow func() time.Time
 	// ReviewPermission answers whether review's author has write access or higher to its
 	// repository, which is what lets a review decide a review round
 	// (PullRequestReview.AuthorCanWrite). The workflow decides inside a transaction and performs no
@@ -778,13 +781,17 @@ type ConsumerLag struct {
 
 // consumerProgress is what Lag needs of one durable consumer that JetStream does not keep: when
 // this daemon opened it (OpenConsumers) and when it last handled a message of it (Run). Run's
-// consumer loop writes handled while a state read reads it, so it is kept under mu.
+// consumer loop writes handled while a state read reads it, so it is kept under mu. unfinished is
+// the minute line's record of its delivered messages that have not finished and of the facts it
+// applied (PrefixLag, TakeApplied).
 type consumerProgress struct {
 	name   string
 	opened time.Time
 
 	mu      sync.Mutex
 	handled time.Time
+
+	unfinished unfinished
 }
 
 func (p *consumerProgress) handle(at time.Time) {
@@ -942,10 +949,16 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 			metadata = nil
 		}
 		lag.observe(message, metadata)
+		if metadata != nil {
+			progress.unfinished.deliver(metadata.Sequence.Stream, c.spec.MinuteNow())
+		}
 		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, names: names, remade: c.remade,
-			dropped: dropped}
+			dropped: dropped, applied: progress.unfinished.apply}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Now())
+			if metadata != nil {
+				progress.unfinished.finish(metadata.Sequence.Stream)
+			}
 		}
 	}, jetstream.PullMaxMessages(consumerFetchBatch))
 	if err != nil {
@@ -1310,6 +1323,12 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		}
 	}
 
+	// The fact of an applied outcome has committed by now (handleMessage returns after its
+	// transaction ends), so a fact whose transaction kept a new mark counts as applied here, once:
+	// its redelivery, if the acknowledgement is lost, is a duplicate.
+	if outcome.kind == outcomeApplied && outcome.marked && run.applied != nil {
+		run.applied()
+	}
 	switch outcome.kind {
 	case outcomeNak:
 		return run.failed(ctx, message, metadata, decoded, outcome)
@@ -1368,19 +1387,24 @@ const (
 // one of the outcomes outcomeKind names, and for a nak what nakResolve logs and the failure. Only
 // its five constructors make one. handleMessage returns one rather than ending the message
 // itself, so its caller can stop the progress keeper before the one terminal call, and so a
-// replay, which has no message to end, reads it as the record's outcome (GiveUps.Replay).
+// replay, which has no message to end, reads it as the record's outcome (GiveUps.Replay). marked
+// says, of an applied fact, that its committed transaction kept a new processed_events mark.
 type messageOutcome struct {
 	kind    outcomeKind
 	what    string
 	nakWhat string
 	err     error
+	marked  bool
 }
 
 // ackOutcome asks for the acknowledgement of a message handled with no transaction.
 func ackOutcome() messageOutcome { return messageOutcome{kind: outcomeAcked} }
 
-// appliedOutcome asks for the acknowledgement of a fact ApplyFact committed.
-func appliedOutcome() messageOutcome { return messageOutcome{kind: outcomeApplied} }
+// appliedOutcome asks for the acknowledgement of a fact ApplyFact committed, whose transaction kept
+// a new processed_events mark where marked.
+func appliedOutcome(marked bool) messageOutcome {
+	return messageOutcome{kind: outcomeApplied, marked: marked}
+}
 
 // duplicateOutcome asks for the acknowledgement of a fact found applied already.
 func duplicateOutcome() messageOutcome { return messageOutcome{kind: outcomeDuplicate} }
@@ -1462,7 +1486,7 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 	}
 	decoded.Fact = fact
 
-	result, err := ApplyFact(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
+	result, marked, err := applyFact(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
 	if err != nil {
 		return nakOutcome("retryable intake processing failure", "nak intake processing failure", err)
 	}
@@ -1479,7 +1503,7 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 			"error", result.Refusal.Message,
 		)
 	}
-	return appliedOutcome()
+	return appliedOutcome(marked)
 }
 
 // readDispatchFact reads a decoded Dispatch fact back from Dispatch before any other read and
@@ -1851,6 +1875,9 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 	}
 	if spec.Now == nil {
 		spec.Now = time.Now
+	}
+	if spec.MinuteNow == nil {
+		spec.MinuteNow = spec.Now
 	}
 	spec.watched = newWatchedRuns(spec.WatchedWorkflows)
 	if spec.Alerts == nil {
