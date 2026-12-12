@@ -71,9 +71,9 @@ type ProgramLifetime struct {
 	Lifetime        *ServedLifetime
 }
 
-// ObserverIdentity is one of the harness's own observers: a name, a NATS user and the inbox
-// prefixes of its connections, none shared with a program generation.
-type ObserverIdentity struct {
+// HarnessObserverIdentity is one of the harness's own observers: a name, a NATS user and the
+// inbox prefixes of its connections, none shared with a program generation.
+type HarnessObserverIdentity struct {
 	Name          string
 	NATSUser      string
 	InboxPrefixes []string
@@ -121,7 +121,7 @@ func (c ConnzConnection) subscribes(subject string) bool {
 // observers. It does not change once made; a read of a served lifetime makes a new one.
 type ProgramLifetimes struct {
 	generations []ProgramLifetime
-	observers   []ObserverIdentity
+	observers   []HarnessObserverIdentity
 	// prefixes is every prefix, longest first, as jsapitap orders its own; owners gives each its
 	// holder.
 	prefixes []string
@@ -144,10 +144,10 @@ type prefixOwner struct {
 // the host reading before the process started (Started) at or before that start, and an id no
 // other generation serves: a restart never carries a lifetime's identity. Any failure returns no
 // map and an error naming each.
-func NewProgramLifetimes(generations []ProgramLifetime, observers []ObserverIdentity) (*ProgramLifetimes, error) {
+func NewProgramLifetimes(generations []ProgramLifetime, observers []HarnessObserverIdentity) (*ProgramLifetimes, error) {
 	m := &ProgramLifetimes{
 		generations: make([]ProgramLifetime, len(generations)),
-		observers:   make([]ObserverIdentity, len(observers)),
+		observers:   make([]HarnessObserverIdentity, len(observers)),
 		owners:      map[string]prefixOwner{},
 		byUser:      map[string]prefixOwner{},
 	}
@@ -270,8 +270,8 @@ func (m *ProgramLifetimes) Generations() []ProgramLifetime {
 }
 
 // Observers is every observer, in the order the map was made with, detached from the map.
-func (m *ProgramLifetimes) Observers() []ObserverIdentity {
-	out := make([]ObserverIdentity, len(m.observers))
+func (m *ProgramLifetimes) Observers() []HarnessObserverIdentity {
+	out := make([]HarnessObserverIdentity, len(m.observers))
 	for i, o := range m.observers {
 		o.InboxPrefixes = slices.Clone(o.InboxPrefixes)
 		out[i] = o

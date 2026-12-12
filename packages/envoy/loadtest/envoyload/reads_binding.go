@@ -347,9 +347,6 @@ func ParseBindingDurable(payload []byte) (BindingDurableAnswer, error) {
 	return BindingDurableAnswer{Found: true, PushBound: answer.PushBound, Created: answer.Created, DeliverSubject: answer.Config.DeliverSubject, Timestamp: answer.Timestamp}, nil
 }
 
-// connzPageLimit is the page size of the harness's /connz reads.
-const connzPageLimit = 1024
-
 // MonitorConnz reads a server's /connz?subs=1&auth=true, every page of it, from its monitor in
 // monitors, with client.
 func MonitorConnz(client *http.Client, monitors map[string]string) func(context.Context, string) ([]ConnzRead, error) {

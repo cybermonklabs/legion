@@ -172,6 +172,7 @@ go_test(
         "counters_observer_test.go",
         "delivery_tap_test.go",
         "denial_logs_test.go",
+        "driver_test.go",
         "drives_test.go",
         "durables_test.go",
         "evaluator_test.go",

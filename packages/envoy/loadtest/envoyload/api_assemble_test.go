@@ -66,7 +66,7 @@ func apiAssemblyInput(t *testing.T) (APIAssemblyInput, memoryStore) {
 		{ProgramGeneration: ProgramGeneration{Program: cmdListener, Generation: 2}, MachineID: "contract-api", InstanceID: "api-b",
 			NATSUser: "envoy-listener-api-b", InboxPrefixes: []string{"_INBOX.api-b"}, Started: beforeExec},
 	}
-	lifetimes, err := NewProgramLifetimes(generations, []ObserverIdentity{{Name: "recorder", NATSUser: "harness-audit", InboxPrefixes: []string{"_INBOX.harness-audit"}}})
+	lifetimes, err := NewProgramLifetimes(generations, []HarnessObserverIdentity{{Name: "recorder", NATSUser: "harness-audit", InboxPrefixes: []string{"_INBOX.harness-audit"}}})
 	if err != nil {
 		t.Fatal(err)
 	}

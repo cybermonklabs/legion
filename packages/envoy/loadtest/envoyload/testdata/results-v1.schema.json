@@ -438,7 +438,19 @@
         "file_sha256": { "$ref": "#/$defs/sha256" },
         "checks": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "variant": {
-          "enum": ["normal", "invalid_build", "pre_counter_baseline", "unrelayed_plant"]
+          "enum": [
+            "normal",
+            "invalid_build",
+            "pre_counter_baseline",
+            "unrelayed_plant",
+            "repair_window",
+            "census_eligibility",
+            "census_record_loss",
+            "census_full_erasure",
+            "census_same_sequence",
+            "gauge_two_process",
+            "gauge_binding_expiry"
+          ]
         },
         "effective": { "type": "object" },
         "observers": {
@@ -2373,7 +2385,11 @@
         "no_client": { "$ref": "#/$defs/count" },
         "no_jetstream_accounts": { "$ref": "#/$defs/counts_by_name" },
         "next_pulls": { "$ref": "#/$defs/count" },
-        "unknown_clients": { "type": "array", "items": { "type": "string" } }
+        "unknown_clients": { "type": "array", "items": { "type": "string" } },
+        "observers": {
+          "$comment": "The advisories of each connection the program map files as an observer's, by client name: counted in by_client and the totals, and made by no measured program.",
+          "$ref": "#/$defs/counts_by_name"
+        }
       }
     },
     "audit": {

@@ -46,7 +46,7 @@ func TestTheTapsGiveEachRequestAndAcknowledgementToItsProgram(t *testing.T) {
 		{ProgramGeneration: ProgramGeneration{Program: ProgramListener}, MachineID: "m-taps", InstanceID: "l0.g0", NATSUser: listenerUser, InboxPrefixes: []string{"_INBOX.l0g0"}, ConnectionNames: []string{"envoy-listener l0.g0"}},
 		{ProgramGeneration: ProgramGeneration{Program: ProgramDispatch}, MachineID: "m-taps", InstanceID: "d0.g0", NATSUser: dispatchUser, InboxPrefixes: []string{"_INBOX.d0g0"}, ConnectionNames: []string{"envoy-dispatch d0.g0"}},
 		{ProgramGeneration: ProgramGeneration{Program: "envoy-mcp"}, InstanceID: "m0.g0", NATSUser: mcpUser, InboxPrefixes: []string{"_INBOX.m0g0"}, ConnectionNames: []string{"envoy-mcp m0.g0"}},
-	}, []ObserverIdentity{{Name: "harness", NATSUser: harnessUser, InboxPrefixes: []string{"_INBOX.harness"}}})
+	}, []HarnessObserverIdentity{{Name: "harness", NATSUser: harnessUser, InboxPrefixes: []string{"_INBOX.harness"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +222,7 @@ func TestTheTapsGiveEachRequestAndAcknowledgementToItsProgram(t *testing.T) {
 
 	captured, err := NewProgramLifetimes([]ProgramLifetime{
 		{ProgramGeneration: ProgramGeneration{Program: "capture"}, InstanceID: "capture-accepted", NATSUser: "capture-accepted", InboxPrefixes: []string{"_INBOX.capture"}},
-	}, []ObserverIdentity{
+	}, []HarnessObserverIdentity{
 		{Name: "observer", NATSUser: "capture-observer", InboxPrefixes: []string{"_INBOX.observer"}},
 		{Name: "audit", NATSUser: "capture-audit", InboxPrefixes: []string{"_INBOX.audit"}},
 	})

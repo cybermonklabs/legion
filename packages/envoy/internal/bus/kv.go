@@ -744,11 +744,12 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 	answers := make(chan answer, 1)
 	watches := make(chan connWatch, 1)
 	go func() { watches <- watch() }()
-	run := observeCallAside(func() {
+	run, stopped := observeCallAside(func() {
 		value, err := call()
 		answers <- answer{value: value, err: err}
 	})
 	go run()
+	defer stopped()
 	// lost stays nil, and so never ready, until the watch is taken on a connection.
 	var lost <-chan struct{}
 	stop := func() {}
@@ -1451,11 +1452,12 @@ func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)
 		err   error
 	}
 	answers := make(chan answer, 1)
-	run := observeCallAside(func() {
+	run, stopped := observeCallAside(func() {
 		value, err := call()
 		answers <- answer{value: value, err: err}
 	})
 	go run()
+	defer stopped()
 	select {
 	case got := <-answers:
 		return got.value, true, got.err

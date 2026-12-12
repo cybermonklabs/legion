@@ -276,7 +276,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			t.Fatalf("the manifest's checks and sides are %v, want %v", sides, want)
 		}
 		counts := map[string]int{"h-v-job": 8, "h-v-profiles": 10, "h-v-event-faults": 10, "h-v-events": 18, "h-v-memory": 7, "h-v-api-audit": 14, "h-v-replay": 5,
-			"h-v-drive-events": 12, "h-v-counters": 30, "h-v-recipients": 13, "h-v-api-accounting": 6, "h-v-traffic": 30, "h-v-probe": 18,
+			"h-v-drive-events": 12, "h-v-counters": 29, "h-v-recipients": 8, "h-v-api-accounting": 6, "h-v-traffic": 28, "h-v-probe": 18,
 			"hb-v-production": 7, "h-v-production": 5}
 		for check, n := range counts {
 			m, _ := CheckClauseManifest(check)
@@ -1169,6 +1169,133 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			t.Errorf("an external test that exits 0 with a missing artifact reads %s (%s)", r.Status, r.Error)
 		}
 	})
+}
+
+// A case variant requires only the clauses that name it, side B's lists among them, and the
+// addition variant unrelayed_plant the normal clauses and its own. A variant that a check's
+// manifest names no clause of is refused.
+func TestEachVariantRequiresTheClausesOfItsKind(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		check, variant string
+		want           []string
+	}{
+		{"h-v-job", VariantInvalidBuild, []string{"job.invalid-build"}},
+		{"h-v-counters", VariantRepairWindow, []string{"counters.repair-window"}},
+		{"h-v-recipients", VariantCensusEligibility, []string{"recipients.eligibility"}},
+		{"h-v-recipients", VariantCensusRecordLoss, []string{"recipients.committed-uncounted", "recipients.record-loss"}},
+		{"h-v-recipients", VariantCensusFullErasure, []string{"recipients.full-erasure"}},
+		{"h-v-recipients", VariantCensusSameSequence, []string{"recipients.full-erasure", "recipients.baseline-clock"}},
+		{"h-v-traffic", VariantGaugeTwoProcess, []string{"traffic.binding-gauges"}},
+		{"h-v-traffic", VariantGaugeBindingExpiry, []string{"traffic.binding-freshness"}},
+	} {
+		m, _ := CheckClauseManifest(row.check)
+		if ids, err := m.RequiredClauses(row.variant); err != nil || !slices.Equal(ids, row.want) || variantKinds[row.variant] != caseVariant {
+			t.Errorf("a run of variant %s for %s requires %v (%v), kind %d; want the case clauses %v alone", row.variant, row.check, ids, err, variantKinds[row.variant], row.want)
+		}
+	}
+
+	events, _ := CheckClauseManifest("h-v-events")
+	normal, _ := events.RequiredClauses(VariantNormal)
+	if ids, err := events.RequiredClauses(VariantUnrelayedPlant); err != nil || !slices.Equal(ids, append(slices.Clone(normal), "events.unrelayed-population")) || variantKinds[VariantUnrelayedPlant] != additionVariant {
+		t.Errorf("an unrelayed_plant run requires %v (%v); want the normal clauses %v and events.unrelayed-population", ids, err, normal)
+	}
+
+	for _, row := range []struct{ check, variant string }{
+		{"h-v-traffic", VariantCensusRecordLoss},
+		{"h-v-recipients", VariantGaugeTwoProcess},
+		{"h-v-counters", VariantCensusFullErasure},
+		{"h-v-recipients", VariantUnrelayedPlant},
+		{"h-v-memory", VariantRepairWindow},
+	} {
+		m, _ := CheckClauseManifest(row.check)
+		if ids, err := m.RequiredClauses(row.variant); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("check %s has no variant %q", row.check, row.variant)) {
+			t.Errorf("a run of variant %s for %s requires %v (%v), want a refusal", row.variant, row.check, ids, err)
+		}
+	}
+}
+
+// A normal or pre_counter_baseline run of a split check requires every clause of its manifest but
+// the case clauses. The judge reads each record by its own variant: a judge that fails one normal
+// clause of h-v-recipients fails a normal record and passes a census_record_loss record, which
+// requires only its two clauses.
+func TestANormalRunOfASplitCheckRequiresNoCaseClause(t *testing.T) {
+	t.Parallel()
+	for check, caseClauses := range map[string][]string{
+		"h-v-counters": {"counters.repair-window"},
+		"h-v-recipients": {"recipients.eligibility", "recipients.committed-uncounted", "recipients.record-loss",
+			"recipients.full-erasure", "recipients.baseline-clock"},
+		"h-v-traffic": {"traffic.binding-gauges", "traffic.binding-freshness"},
+	} {
+		m, _ := CheckClauseManifest(check)
+		var want []string
+		for _, c := range m.Clauses {
+			if !slices.Contains(caseClauses, c.ID) {
+				want = append(want, c.ID)
+			}
+		}
+		for _, variant := range []string{VariantNormal, VariantPreCounterBaseline} {
+			if ids, err := m.RequiredClauses(variant); err != nil || !slices.Equal(ids, want) {
+				t.Errorf("a %s run of %s requires %v (%v), want %v: every clause but the case clauses %v", variant, check, ids, err, want, caseClauses)
+			}
+		}
+	}
+
+	recipients, _ := CheckClauseManifest("h-v-recipients")
+	reg := newJudgeRegistry()
+	reg.addCheck("h-v-recipients", SideB, func(context.Context, *JudgeInput) ([]ClauseVerdict, error) {
+		out := make([]ClauseVerdict, 0, len(recipients.Clauses))
+		for _, c := range recipients.Clauses {
+			status := ClausePass
+			if c.ID == "recipients.scripted" {
+				status = ClauseFail
+			}
+			out = append(out, ClauseVerdict{ID: c.ID, Status: status, Detail: "test verdict"})
+		}
+		return out, nil
+	})
+	normal, _ := recipients.RequiredClauses(VariantNormal)
+	if r := judgeOK(t, reg, "h-v-recipients", judgeBase("h-v-recipients"), JudgeOptions{}); r.Passed || len(r.Clauses) != len(normal) || statusOf(r, "recipients.scripted") != ClauseFail {
+		t.Errorf("a normal record whose recipients.scripted fails reads %s passed=%v (%s)\n%s", r.Status, r.Passed, r.Error, verdictText(r))
+	}
+	record := judgeBase("h-v-recipients")
+	record["run"].(jobj)["variant"] = VariantCensusRecordLoss
+	r := judgeOK(t, reg, "h-v-recipients", record, JudgeOptions{})
+	var ids []string
+	for _, v := range r.Clauses {
+		ids = append(ids, v.ID)
+	}
+	if !r.Passed || r.Variant != VariantCensusRecordLoss || !slices.Equal(ids, []string{"recipients.committed-uncounted", "recipients.record-loss"}) {
+		t.Errorf("a census_record_loss record reads %s passed=%v (%s), clauses %v; want a pass of its two clauses\n%s", r.Status, r.Passed, r.Error, ids, verdictText(r))
+	}
+}
+
+// The package refuses to load where the variant table and the clause manifest disagree
+// (checkVariantKinds, which init runs): a variant a clause names that the table lacks, one the
+// table holds that no clause names, one of no kind, and normal in the table are each refused.
+func TestTheVariantTableAndTheManifestMustAgree(t *testing.T) {
+	t.Parallel()
+	manifests := []CheckManifest{{Check: "h-v-test", Side: SideA, Clauses: []ManifestClause{
+		{ID: "test.normal", Side: SideA},
+		{ID: "test.case", Side: SideA, Only: []string{"test_case"}},
+	}}}
+	if err := checkVariantKinds(manifests, map[string]variantKind{"test_case": caseVariant}); err != nil {
+		t.Errorf("a table that gives the one named variant its kind: %v", err)
+	}
+	for _, row := range []struct {
+		name  string
+		kinds map[string]variantKind
+		want  string
+	}{
+		{"a named variant the table lacks", map[string]variantKind{}, `clause test.case of check h-v-test names the variant "test_case", which the variant table lacks`},
+		{"a variant no clause names", map[string]variantKind{"test_case": caseVariant, "test_orphan": additionVariant}, `the variant table holds "test_orphan", which no clause names`},
+		{"a variant of no kind", map[string]variantKind{"test_case": 0}, `the variant table gives "test_case" no kind`},
+		{"normal in the table", map[string]variantKind{"test_case": caseVariant, VariantNormal: caseVariant}, `the variant table holds "normal", which every check has`},
+	} {
+		if err := checkVariantKinds(manifests, row.kinds); err == nil || !strings.Contains(err.Error(), row.want) {
+			t.Errorf("%s: %v, want a refusal naming %q", row.name, err, row.want)
+		}
+	}
 }
 
 // judgeExternal is an external test's execution that exited code with each artifact stored.

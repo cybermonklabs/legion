@@ -113,7 +113,7 @@ type CountersDriver interface {
 // /connz?subs=1&auth=true, every page, and /varz now. Every tap and reader connects as that user.
 type CountersCluster struct {
 	Conn     *nats.Conn
-	Observer ObserverIdentity
+	Observer HarnessObserverIdentity
 	Servers  []string
 	Connz    func(ctx context.Context, server string) ([]ConnzRead, error)
 	Varz     func(ctx context.Context, server string) (time.Time, error)
@@ -747,7 +747,7 @@ func (s countersSettleSource) Scrape(ctx context.Context) (SettleScrape, error) 
 
 // runLifetimes is the program lifetime map of run: each generation of each program, with the
 // identities the run file gives it, and the harness's observer identity.
-func runLifetimes(run *EffectiveRun, observer ObserverIdentity) (*ProgramLifetimes, error) {
+func runLifetimes(run *EffectiveRun, observer HarnessObserverIdentity) (*ProgramLifetimes, error) {
 	var generations []ProgramLifetime
 	for _, p := range run.Run.Programs {
 		for i, g := range p.Generations {
@@ -758,7 +758,7 @@ func runLifetimes(run *EffectiveRun, observer ObserverIdentity) (*ProgramLifetim
 			})
 		}
 	}
-	return NewProgramLifetimes(generations, []ObserverIdentity{observer})
+	return NewProgramLifetimes(generations, []HarnessObserverIdentity{observer})
 }
 
 // listenerMachines is each machine id of the run's listeners, once, in order.

@@ -152,7 +152,7 @@ func TestTheDeliveryTapGivesEachPulledDeliveryItsListenerAndGeneration(t *testin
 	live, err := NewProgramLifetimes([]ProgramLifetime{
 		{ProgramGeneration: ProgramGeneration{Program: ProgramListener}, MachineID: "m-taps", InstanceID: "l0.g0", NATSUser: firstUser, InboxPrefixes: []string{"_INBOX.l0g0"}, ConnectionNames: []string{"envoy-listener l0.g0"}},
 		{ProgramGeneration: ProgramGeneration{Program: ProgramListener, Generation: 1}, MachineID: "m-taps", InstanceID: "l0.g1", NATSUser: secondUser, InboxPrefixes: []string{"_INBOX.l0g1"}, ConnectionNames: []string{"envoy-listener l0.g1"}},
-	}, []ObserverIdentity{{Name: "harness", NATSUser: harnessUser, InboxPrefixes: []string{"_INBOX.harness"}}})
+	}, []HarnessObserverIdentity{{Name: "harness", NATSUser: harnessUser, InboxPrefixes: []string{"_INBOX.harness"}}})
 	if err != nil {
 		t.Fatal(err)
 	}

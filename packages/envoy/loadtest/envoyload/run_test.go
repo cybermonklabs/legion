@@ -636,7 +636,7 @@ func TestTheRunFileRefusesAnUnknownDriver(t *testing.T) {
 // the render's checks for h-v-events, whose manifest holds events.unrelayed-population for that
 // variant alone, and its record keeps the variant. The same file is refused, naming the check,
 // where a check whose manifest has no clause of the variant stands beside h-v-events or in its
-// place; an unknown variant is refused with the four variants named.
+// place; an unknown variant is refused with every variant named.
 func TestAnUnrelayedPlantRunServesOnlyTheChecksWhoseManifestNamesIt(t *testing.T) {
 	t.Parallel()
 	plantRun := func(checks string) string {
@@ -680,8 +680,48 @@ func TestAnUnrelayedPlantRunServesOnlyTheChecksWhoseManifestNamesIt(t *testing.T
 
 	unknown := runTestFile(t, runTestLoadRun)
 	unknown.Variant = "no_such_variant"
-	if _, err := ValidateRunFile(unknown, nil); err == nil || !strings.Contains(err.Error(), `variant "no_such_variant" is not normal, invalid_build, pre_counter_baseline or unrelayed_plant`) {
-		t.Errorf("an unknown variant: %v, want a refusal naming the four variants", err)
+	if _, err := ValidateRunFile(unknown, nil); err == nil || !strings.Contains(err.Error(), `variant "no_such_variant" is not normal, pre_counter_baseline or a variant of the clause manifest (census_eligibility, census_full_erasure, census_record_loss, census_same_sequence, gauge_binding_expiry, gauge_two_process, invalid_build, repair_window, unrelayed_plant)`) {
+		t.Errorf("an unknown variant: %v, want a refusal naming every variant", err)
+	}
+}
+
+// A run file of each case variant of a split check passes the driver's and the render's checks for
+// the check whose manifest names the variant, and is refused, naming the check, where a check whose
+// manifest names no clause of it stands beside that check or in its place.
+func TestACaseRunServesOnlyTheChecksWhoseManifestNamesItsVariant(t *testing.T) {
+	t.Parallel()
+	caseRun := func(checks, variant string) string {
+		return strings.Replace(runTestLoadRun, "checks: [h-v-job]\n", "checks: "+checks+"\nvariant: "+variant+"\n", 1)
+	}
+	for _, row := range []struct{ variant, check, lacking string }{
+		{VariantRepairWindow, "h-v-counters", "h-v-recipients"},
+		{VariantCensusEligibility, "h-v-recipients", "h-v-counters"},
+		{VariantCensusRecordLoss, "h-v-recipients", "h-v-traffic"},
+		{VariantCensusFullErasure, "h-v-recipients", "h-v-traffic"},
+		{VariantCensusSameSequence, "h-v-recipients", "h-v-job"},
+		{VariantGaugeTwoProcess, "h-v-traffic", "h-v-recipients"},
+		{VariantGaugeBindingExpiry, "h-v-traffic", "h-v-counters"},
+	} {
+		text := caseRun("["+row.check+"]", row.variant)
+		if eff, err := ValidateRunFile(runTestFile(t, text), nil); err != nil || eff.Run.Variant != row.variant {
+			t.Errorf("a run of variant %s for %s: %v", row.variant, row.check, err)
+		}
+		if _, err := RenderJobManifest(jobTestOptions(text)); err != nil {
+			t.Errorf("the render of a run of variant %s for %s: %v", row.variant, row.check, err)
+		}
+		want := fmt.Sprintf("variant %s is refused for check %q", row.variant, row.lacking)
+		for _, checks := range []string{"[" + row.check + ", " + row.lacking + "]", "[" + row.lacking + "]"} {
+			text := caseRun(checks, row.variant)
+			switch _, err := ValidateRunFile(runTestFile(t, text), nil); {
+			case err == nil || !strings.Contains(err.Error(), want):
+				t.Errorf("variant %s, checks %s: %v, want a refusal naming %s", row.variant, checks, err, row.lacking)
+			case strings.Contains(err.Error(), fmt.Sprintf("check %q", row.check)):
+				t.Errorf("variant %s, checks %s: %v, which names %s, whose manifest names the variant", row.variant, checks, err, row.check)
+			}
+			if _, err := RenderJobManifest(jobTestOptions(text)); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("the render of variant %s, checks %s: %v, want a refusal naming %s", row.variant, checks, err, row.lacking)
+			}
+		}
 	}
 }
 

@@ -68,7 +68,7 @@ type RequestObservation struct {
 // ObserverRequests are the harness's own, never a program's.
 type RequestTapObservation struct {
 	Generations      []ProgramLifetime
-	Observers        []ObserverIdentity
+	Observers        []HarnessObserverIdentity
 	Connections      []ObservedConnection
 	Requests         []RequestObservation
 	ObserverRequests []RequestObservation

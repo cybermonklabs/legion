@@ -92,6 +92,11 @@ type workloadTestRig struct {
 	countAtSend  bool
 	sessionHosts map[string]string
 	relayed      map[string]int64
+	// replyInboxes, set before the run starts, is the inbox prefix of the listener generation each
+	// stub address (the request's Host) stands for: a stub relays a frame from it as the listener
+	// does (bus.SessionReplySubject), so its reply subject names that generation. A stub with none
+	// replies on a plain inbox.
+	replyInboxes map[string]string
 }
 
 // workloadTestSubscribe is a registration a stub listener took: its session, the client instance
@@ -227,7 +232,7 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 				return
 			}
 			subject := "notifications.agent." + body.TargetSession
-			if err := r.deliver(subject, subject, "", body.SourceSession, []string{body.TargetSession}); err != nil {
+			if err := r.deliver(subject, subject, "", body.SourceSession, body.Message, r.replyInboxes[req.Host], []string{body.TargetSession}); err != nil {
 				http.Error(w, err.Error(), 500)
 				return
 			}
@@ -261,7 +266,7 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 				}
 			}
 			r.mu.Unlock()
-			if err := r.deliver(subject, body.Topic, role, body.SourceSession, recipients); err != nil {
+			if err := r.deliver(subject, body.Topic, role, body.SourceSession, body.Message, r.replyInboxes[req.Host], recipients); err != nil {
 				http.Error(w, err.Error(), 500)
 				return
 			}
@@ -389,10 +394,13 @@ func signedWithSecretIn(req *http.Request, file string) (bool, error) {
 	return req.Header.Get("X-Slack-Signature") == signature, nil
 }
 
-func (r *workloadTestRig) deliver(subject, original, role, sender string, recipients []string) error {
+// deliver stores a message of text on subject as a listener stores it, the text in the envelope's
+// payload, and relays a frame of it to each of recipients, whose reply subject names inbox, the
+// inbox prefix of the listener generation the stub stands for, where it has one.
+func (r *workloadTestRig) deliver(subject, original, role, sender, text, inbox string, recipients []string) error {
 	id := fmt.Sprintf("stub-%d", r.sequence.Add(1))
 	envelope := listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id,
-		Topic: original, Role: role, SourceSession: sender, DedupeKey: id, IssuedAt: time.Now().UnixMilli(), PayloadSummary: "Stub delivery"}
+		Topic: original, Role: role, SourceSession: sender, DedupeKey: id, IssuedAt: time.Now().UnixMilli(), PayloadSummary: "Stub delivery", Payload: text}
 	ack, err := r.js.Publish(subject, workloadRaw(envelope))
 	if err != nil {
 		return err
@@ -404,6 +412,9 @@ func (r *workloadTestRig) deliver(subject, original, role, sender string, recipi
 	for _, recipient := range recipients {
 		message := nats.NewMsg(bus.DeliverSubject(recipient))
 		message.Reply = nats.NewInbox() + "." + recipient + ".answer"
+		if inbox != "" {
+			message.Reply = bus.SessionReplySubject(inbox, recipient)
+		}
 		message.Data = workloadRaw(envelope)
 		message.Header.Set(listenerclient.HeaderSubject, original)
 		message.Header.Set(listenerclient.HeaderStreamSeq, strconv.FormatUint(ack.Sequence, 10))
@@ -1060,7 +1071,7 @@ func TestAClusterPreparationThatFailsKeepsWhatItObserved(t *testing.T) {
 // TestLoadWorkloadRunsEndToEndWithInProcessStubs makes it: an in-process NATS server from the
 // rendered configuration, two stub listeners, builds of a sleeping script, and a one-second
 // transport schedule of three sessions and one role. A test changes effective and options
-// before run.
+// before run. A server whose LogFile a test sets logs there, as envoy-node has a Job's server log.
 type workloadTestRun struct {
 	store     memoryStore
 	rig       *workloadTestRig
@@ -1133,9 +1144,16 @@ func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEve
 				return err
 			}
 			config.NoSigs, config.NoLog = true, true
+			logFile := r.options.Servers[0].LogFile
+			if logFile != "" {
+				config.NoLog, config.LogFile = false, logFile
+			}
 			server, err = natsserver.NewServer(config)
 			if err != nil {
 				return err
+			}
+			if logFile != "" {
+				server.ConfigureLogger()
 			}
 			r.server = server
 			go server.Start()
@@ -1259,29 +1277,12 @@ func TestLoadWorkloadRunsTheAuditRunAroundItsPrograms(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	run := newWorkloadTestRun(ctx, t, nil)
-	run.effective.Run.Audit = &RunAudit{PendingLimits: &AuditPendingLimits{Msgs: 4096, Bytes: 1 << 24}}
-	clock := &auditFakeClock{now: time.Now().UTC()}
-	fake := &auditFakeReads{clock: clock, servers: map[string]*auditFakeServer{"nats-0": {name: "nats-0", id: "NSERVER0", cid: 20, total: 100}}}
-	reads := &workloadAuditReads{auditFakeReads: fake}
-	var connected []AuditConnectionConfig
-	run.options.AuditReads, run.options.AuditClock, run.options.Command = reads, clock, reads.command
-	run.options.AuditConnect = func(cfg AuditConnectionConfig, sink AuditSink) (AuditConn, error) {
-		connected = append(connected, cfg)
-		s := fake.server(cfg.Server)
-		engine, ok := sink.(*AuditEngine)
-		if s == nil || !ok {
-			return nil, fmt.Errorf("no fake server %s, or a sink that is no engine", cfg.Server)
-		}
-		return &auditFakeConn{
-			state: AuditConnState{Server: cfg.Server, ServerID: s.id, ClientID: s.cid, ConnectedAt: clock.Now(), Subscriptions: []string{">"},
-				PendingMsgs: cfg.PendingMsgs, PendingBytes: cfg.PendingBytes},
-			engine: engine, reads: fake, markers: make(chan []byte, 4),
-		}, nil
-	}
+	reads, _, connections := driverTestAudit(run)
 	end := run.run(ctx, t, "load-audit")
 	if end.Status != StatusComplete || !end.LoadOffered {
 		t.Fatalf("end: status=%s offered=%t failures=%+v", end.Status, end.LoadOffered, end.Failures)
 	}
+	connected := connections()
 	if len(connected) != 1 || connected[0].User != HarnessAuditUser || connected[0].URL != fmt.Sprintf("nats://127.0.0.1:%d", run.options.Servers[0].ClientPort) || connected[0].PendingMsgs != 4096 || connected[0].PendingBytes != 1<<24 {
 		t.Errorf("the audit connections are %+v, want one as %s to nats-0's own client port with the run's pending limits", connected, HarnessAuditUser)
 	}
@@ -1414,19 +1415,17 @@ func setupTestStream(t *testing.T, run *workloadTestRun) map[uint64]string {
 	return subjects
 }
 
-// setupTestRecord is plant's entry of end's setup section, after one entry of each registered
-// hook, with its one evidence entry of kind planted holding seq, between its start and its end.
+// setupTestRecord is plant's entry of end's setup section, which follows the entries of the hooks
+// registered at init, with its one evidence entry of kind planted holding seq, between its start
+// and its end.
 func setupTestRecord(t *testing.T, end EndRecord, seq uint64) SetupRecord {
 	t.Helper()
-	registered, err := setupHooksOf(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	n := registeredSetupHooks(t)
 	var setup []SetupRecord
-	if err := json.Unmarshal(end.Setup, &setup); err != nil || len(setup) != len(registered)+1 || setup[len(registered)].Name != "plant" {
-		t.Fatalf("the setup section is %s (%v), want each registered hook's entry and then plant's", end.Setup, err)
+	if err := json.Unmarshal(end.Setup, &setup); err != nil || len(setup) != n+1 || setup[n].Name != "plant" {
+		t.Fatalf("the setup section is %s (%v), want the entries of the %d hooks registered at init, then plant's", end.Setup, err, n)
 	}
-	record := setup[len(registered)]
+	record := setup[n]
 	if len(record.Evidence) != 1 || record.Evidence[0].Kind != "planted" || record.Evidence[0].Detail != strconv.FormatUint(seq, 10) {
 		t.Fatalf("plant's evidence is %+v, want its message's sequence %d", record.Evidence, seq)
 	}
@@ -1434,6 +1433,17 @@ func setupTestRecord(t *testing.T, end EndRecord, seq uint64) SetupRecord {
 		t.Errorf("plant ran from %v to %v and added its evidence at %v, want the evidence within its run", record.StartedAt, record.EndedAt, at)
 	}
 	return record
+}
+
+// registeredSetupHooks is how many setup hooks are registered at init. Every load run runs them
+// before the hooks its options add (setupHooksOf), so a test's own hook's entry follows theirs.
+func registeredSetupHooks(t *testing.T) int {
+	t.Helper()
+	hooks, err := setupHooksOf(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(hooks)
 }
 
 // A setup hook the run's runtime options add runs once, with the run file, after every program is
@@ -1893,8 +1903,9 @@ func TestTheRunStartsTheProbeAndItsControlKillsAndStartsItsGenerations(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			if registered, err := setupHooksOf(nil); err != nil || probesAtSetup != 0 || len(setup) != len(registered)+1 || setup[len(setup)-1].EndedAt.After(probeStarted) {
-				t.Errorf("the setup hook saw %d probes started and ended at %v, probe-a started at %v; want the probe started after it", probesAtSetup, setup, probeStarted)
+			n := registeredSetupHooks(t)
+			if probesAtSetup != 0 || len(setup) != n+1 || setup[n].Name != "probe-order" || setup[n].EndedAt.After(probeStarted) {
+				t.Errorf("the setup hook saw %d probes started, the setup section is %v after %d hooks registered at init, probe-a started at %v; want probe-order's entry after them, ended before the probe started", probesAtSetup, setup, n, probeStarted)
 			}
 			if len(routes) == 0 || slices.ContainsFunc(routes, func(r map[string]any) bool { return r["build"] == programProbe }) {
 				t.Errorf("the route probe asked %v, want the listeners' routes and none of the probe", routes)

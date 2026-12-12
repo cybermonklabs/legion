@@ -164,7 +164,7 @@ func countersTestCluster(t *testing.T) (string, CountersCluster) {
 	if _, err := js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}}); err != nil {
 		t.Fatal(err)
 	}
-	return url, CountersCluster{Conn: conn, Observer: ObserverIdentity{Name: "harness", NATSUser: "harness", InboxPrefixes: []string{"_INBOX.harness"}},
+	return url, CountersCluster{Conn: conn, Observer: HarnessObserverIdentity{Name: "harness", NATSUser: "harness", InboxPrefixes: []string{"_INBOX.harness"}},
 		Servers: []string{"nats-0"},
 		Connz: func(context.Context, string) ([]ConnzRead, error) {
 			return []ConnzRead{{ServerID: "nats-0", Now: time.Now()}}, nil
