@@ -135,10 +135,10 @@ harness_test(
 )
 
 # Job test-arm64: the steps of a test job's leg (ci-leg.sh): the validated empty part and each
-# refusal of the targets job's selection by name, the frozen runtime.bazelrc, the ordinary run, the
-# scheduled daily pair and the leg verdict. A stand-in Bazel answers every Bazel command but
-# `bazel-cache verdict`, which CI_LEG_TEST_BAZEL_CACHE makes the real reader, so the FLAKY control is
-# that reader's judgment of the captured flaky shape.
+# refusal of the targets job's selection by name, the second Postgres prepare starts, the frozen
+# runtime.bazelrc, the ordinary run, the scheduled daily pair and the leg verdict. Stand-in Bazel and
+# Docker answer every command of theirs but `bazel-cache verdict`, which CI_LEG_TEST_BAZEL_CACHE
+# makes the real reader, so the FLAKY control is that reader's judgment of the captured flaky shape.
 harness_test(
     name = "ci_leg_test",
     src = "ci-leg.test.sh",

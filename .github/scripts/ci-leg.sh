@@ -34,17 +34,23 @@
 #             bazel-cache verdict refuses an empty requested set as INCOMPLETE, so the proof that an
 #             empty leg is legitimate is the selection's, never that reader's.
 #   prepare   Prepares the part's tests, before any test runs: the user-namespace sysctl the machine
-#             watch's tests need where the entry says machine_watch; the checkout's node_modules,
-#             published from @bun_checkout (`bazel run //bazel/tools:publish_bun_checkout`) where the
-#             entry says bun_checkout, since its with_tools_test refuses any other install, else the
-#             plain `bun install --frozen-lockfile --ignore-scripts`; and, in a test-x86_64 or
-#             test-browser leg, dispatch-e2e-prepare.sh over the part, which prepares only what the
-#             part's Playwright tests read and uses the node_modules already there.
+#             watch's tests need where the entry says machine_watch; in every leg that runs a test,
+#             whatever its job, the checkout's node_modules (bun on PATH), which repository checks
+#             and Bun tests read, published from @bun_checkout where the entry says bun_checkout
+#             (`bazel run //bazel/tools:publish_bun_checkout`), since its with_tools_test refuses
+#             any other install, else the plain `bun install --frozen-lockfile --ignore-scripts`;
+#             where a test of the part inherits DISPATCH_PG_STAT_DATABASE_URL (a bazel query of the
+#             part's env_inherit), a second Postgres on port 5433 that preloads pg_stat_statements,
+#             the container pg-stat-statements, failing the leg unless it answers and holds its two
+#             settings, recorded in leg/pg-stat-statements; and, in a test-x86_64 or test-browser
+#             leg, dispatch-e2e-prepare.sh over the part, which prepares only what the part's
+#             Playwright tests read and uses the node_modules already there.
 #   service   Writes $RUNNER_TEMP/runtime.bazelrc once, after the leg's services started, as
 #             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
 #             test:ci --test_env=NAME after every plain test line): LEGION_SERVICE_IMAGES and
 #             LEGION_SERVICE_SETTINGS from `runtime-inputs services` over CI_LEG_SERVICES_JSON
-#             (toJSON(job.services)) and the optional CI_LEG_SERVICE_IMAGES_JSON and
+#             (toJSON(job.services)), with prepare's pg-stat-statements container added where it
+#             started one, and the optional CI_LEG_SERVICE_IMAGES_JSON and
 #             CI_LEG_SERVICE_SETTINGS_JSON (services the job starts itself); LEGION_TEST_RUNTIME_ID,
 #             one SHA-256 over .github/workflows/ci.yaml, .github/ci-images.yaml and
 #             .github/ci-tools.yaml, as the bazel-test action computed it for its workflow; in a
@@ -124,6 +130,7 @@ unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
 
 manifest=$RUNNER_TEMP/ci-targets/selection.json
 part=$RUNNER_TEMP/ci-targets/parts/$job-$leg.txt
+base_file=$RUNNER_TEMP/ci-targets/base.txt
 legdir=$RUNNER_TEMP/leg
 rc=$RUNNER_TEMP/runtime.bazelrc
 rc_lines=$RUNNER_TEMP/runtime.bazelrc.d
@@ -141,8 +148,8 @@ same_run() {
   [ "$value" = "$2" ] || fail "selection manifest of another run: its $1 is $value, and this leg's is $2"
 }
 
-# validate_selection: checks the manifest and the part (the header's validate) and sets labels,
-# daily, bun_checkout, machine_watch and manifest_sha from them.
+# validate_selection: checks the manifest, the part and the base (the header's validate), sets
+# labels, daily, bun_checkout, machine_watch and manifest_sha from them, and exports LEGION_BASE_SHA.
 validate_selection() {
   [ -f "$manifest" ] || fail "no selection manifest: $manifest is missing (the targets job's artifact ci-targets)"
   local shape
@@ -181,6 +188,12 @@ validate_selection() {
   machine_watch=$(jq -r '.machine_watch' <<<"$entry")
   manifest_sha=$(sha256sum < "$manifest")
   manifest_sha=${manifest_sha%% *}
+  [ -f "$base_file" ] || fail "no change base: $base_file is missing (the targets job's artifact ci-targets)"
+  local base
+  base=$(< "$base_file")
+  [[ $base =~ ^[0-9a-f]{40}$ ]] || fail "malformed change base: $base_file holds \"$base\", not one 40-hex commit id"
+  [ -n "${GITHUB_EVENT_NAME:-}" ] || fail "GITHUB_EVENT_NAME is unset or empty; the tests read it through env_inherit"
+  export LEGION_BASE_SHA=$base
 }
 
 # frozen_rc: fails unless runtime.bazelrc is the file the service step froze.
@@ -216,15 +229,61 @@ cmd_prepare() {
   else
     bun install --frozen-lockfile --ignore-scripts
   fi
+  # The tests that inherit DISPATCH_PG_STAT_DATABASE_URL read a second Postgres that preloads
+  # pg_stat_statements, which the job's service, held to postgres-service-settings.sh --command,
+  # does not. The workflow sets the variable to this container's port, 5433. The query reads the
+  # variable from each test's env_inherit, so a test that declares it later needs no edit here.
+  local query="$RUNNER_TEMP/ci-leg-pg-stat.query" quoted=() label pg_stat
+  for label in "${labels[@]}"; do
+    quoted+=("\"$label\"")
+  done
+  printf 'attr(env_inherit, "\\bDISPATCH_PG_STAT_DATABASE_URL\\b", set(%s))\n' "${quoted[*]}" > "$query"
+  pg_stat=$(bazel query --query_file="$query" --output=label)
+  if [ -n "$pg_stat" ]; then
+    echo "ci-leg: $job leg $leg: starting the Postgres that preloads pg_stat_statements, for:"
+    sed 's/^/  /' <<<"$pg_stat"
+    start_pg_stat
+    # The service step adds the container to the services whose identities it writes.
+    mkdir -p "$legdir"
+    printf '%s\n' "$pg_stat" > "$legdir/pg-stat-statements"
+  fi
   case "$job" in
     test-x86_64 | test-browser) bash "$script_dir/dispatch-e2e-prepare.sh" "$part" ;;
   esac
 }
 
+# start_pg_stat: the second Postgres on port 5433, from the pgvector-textsearch row of
+# .github/ci-images.yaml with pg_stat_statements preloaded, as the envoy-go job started it; fails
+# unless it answers and holds the two settings asked for.
+start_pg_stat() {
+  docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
+  local ready=false value
+  for _ in $(seq 1 60); do
+    if docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1; then
+      ready=true
+      break
+    fi
+    sleep 2
+  done
+  if [ "$ready" != true ]; then
+    docker logs pg-stat-statements >&2 || true
+    fail "the Postgres that preloads pg_stat_statements did not answer pg_isready within 120 s (its log above)"
+  fi
+  value=$(docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries')
+  [ "$value" = pg_stat_statements,pg_textsearch ] ||
+    fail "the Postgres on port 5433 preloads \"$value\", not pg_stat_statements,pg_textsearch"
+  value=$(docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show pg_textsearch.compress_segments')
+  [ "$value" = off ] || fail "the Postgres on port 5433 has pg_textsearch.compress_segments \"$value\", not off"
+}
+
 cmd_service() {
   [ ! -e "$rc" ] || fail "$rc exists already; the service step writes it once"
+  local services=${CI_LEG_SERVICES_JSON:-}
+  if [ -f "$legdir/pg-stat-statements" ]; then
+    services=$(jq -c '(if . == null then {} else . end) + {"pg-stat-statements": {id: "pg-stat-statements"}}' <<<"${services:-null}")
+  fi
   bazel run --config=ci //tools/bazelci/cmd/runtime-inputs -- services \
-    --services-json "${CI_LEG_SERVICES_JSON:-}" \
+    --services-json "$services" \
     --images-json "${CI_LEG_SERVICE_IMAGES_JSON:-}" \
     --settings-json "${CI_LEG_SERVICE_SETTINGS_JSON:-}" \
     --bazelrc "$rc"
