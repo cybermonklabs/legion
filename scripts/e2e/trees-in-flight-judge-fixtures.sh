@@ -55,7 +55,7 @@ for name in "${!reason[@]}"; do
     pass:0 | fail:1) ;;
     *) echo "FAIL $name: expected $expected, exit $status: $output" >&2; exit 1 ;;
   esac
-  [ "$output" = "${reason[$name]}" ] || { echo "FAIL $name: wrong verdict line: $output" >&2; exit 1; }
+  [[ $output == "${reason[$name]}" ]] || { echo "FAIL $name: wrong verdict line: $output" >&2; exit 1; }
   echo "PASS $name (from $from): $output"
   count=$((count + 1))
 done
@@ -76,7 +76,7 @@ declare -A unnamed=(
 for name in "${!unnamed[@]}"; do
   output=$(jq -n -L "$fixtures" -f "$fixtures/$name.jq" |
     bash "$here/trees-in-flight-judge.sh" --revision fixture --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z 2>&1) && status=0 || status=$?
-  [ "$output" = "${unnamed[$name]}" ] || { echo "FAIL $name with no consumers named: exit $status: $output" >&2; exit 1; }
+  [[ $output == "${unnamed[$name]}" ]] || { echo "FAIL $name with no consumers named: exit $status: $output" >&2; exit 1; }
   echo "PASS $name with no consumers named: $output"
 done
 

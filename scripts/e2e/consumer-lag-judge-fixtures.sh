@@ -72,7 +72,7 @@ for name in "${!reason[@]}"; do
     pass:0 | fail:1) ;;
     *) echo "FAIL $name: expected $expected, exit $status: $output" >&2; exit 1 ;;
   esac
-  test "$output" = "${reason[$name]}" || { echo "FAIL $name: wrong verdict line: $output" >&2; exit 1; }
+  [[ $output == "${reason[$name]}" ]] || { echo "FAIL $name: wrong verdict line: $output" >&2; exit 1; }
   echo "PASS $name: $output"
   count=$((count + 1))
 done

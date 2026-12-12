@@ -140,7 +140,7 @@ result=$(jq -Rsr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg sta
     end
   end) |
   if startswith("FAIL") then
-    # A run, hour or coverage FAIL over minutes that unparsed lines may fill comes in part from the
+    # A run, hour or minute-rule FAIL over minutes that unparsed lines may fill comes in part from the
     # instrument: the verdict says how many such lines there are.
     (if test(" minutes in a row with no counted sample, from ") then ($parsed | in_range | longest_gap) as $g | unparsed_in($g.start; $g.start + $g.length - 1)
      elif test(" handled no message in hour ") then ($parsed | in_range | silent_hour) as $h |
