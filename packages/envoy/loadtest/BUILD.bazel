@@ -114,6 +114,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/listenerwire",
@@ -333,6 +334,7 @@ filegroup(
         "replay.sh",
         "stack.sh",
     ],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): one run at a time for run-step.sh
@@ -417,5 +419,6 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
     ],
 )

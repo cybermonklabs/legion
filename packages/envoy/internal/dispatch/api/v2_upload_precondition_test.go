@@ -46,7 +46,7 @@ func TestV2UploadReplacingADocumentChecksTheBaseItNames(t *testing.T) {
 	if read := readDocumentPrecondition(t, handler, artifactID); read.Markdown != unchecked {
 		t.Fatalf("the document after the v2 replacement naming no token = %q, want %q", read.Markdown, unchecked)
 	}
-	if sample, want := unguardedReplacementSample(t, registry), unguardedReplacementsMetric+" 1"; sample != want {
+	if sample, want := counterSampleLine(t, registry, unguardedReplacementsMetric), unguardedReplacementsMetric+" 1"; sample != want {
 		t.Fatalf("after the v2 replacement naming no token the counter reads %q, want %q", sample, want)
 	}
 	versionsBefore++
@@ -95,7 +95,7 @@ func TestV2UploadReplacingADocumentChecksTheBaseItNames(t *testing.T) {
 	if after := uploadedVersionCount(t, database, artifactID); after != versionsBefore+1 {
 		t.Fatalf("the refused v2 upload wrote: %d versions, want %d", after, versionsBefore+1)
 	}
-	if sample, want := unguardedReplacementSample(t, registry), unguardedReplacementsMetric+" 1"; sample != want {
+	if sample, want := counterSampleLine(t, registry, unguardedReplacementsMetric), unguardedReplacementsMetric+" 1"; sample != want {
 		t.Fatalf("the counter reads %q, want %q: the one replacement naming no token, and none of the uploads naming a token", sample, want)
 	}
 }
@@ -148,7 +148,7 @@ func TestV2MultipartUploadNamesItsBaseInItsForm(t *testing.T) {
 	if code, _ := refusalOf(t, first); first.Code != http.StatusConflict || code != "PRECONDITION_FAILED" {
 		t.Fatalf("a v2 first upload naming a token = %d %s, want 409 PRECONDITION_FAILED: %s", first.Code, code, first.Body.String())
 	}
-	if sample, want := unguardedReplacementSample(t, registry), unguardedReplacementsMetric+" 1"; sample != want {
+	if sample, want := counterSampleLine(t, registry, unguardedReplacementsMetric), unguardedReplacementsMetric+" 1"; sample != want {
 		t.Fatalf("the counter reads %q, want %q: the one multipart replacement naming no token", sample, want)
 	}
 }

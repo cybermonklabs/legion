@@ -1870,6 +1870,35 @@ its cache of the build by before it builds.
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 ```
 
+## capture-stored-formats.sh
+
+Captures the `artifact_versions` rows that one Dispatch release stores, for the stored-format
+fixtures of `internal/dispatch/api/testdata/stored-formats/` (its `README.md` names each fixture's
+release, commit and command), which `TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase` reads.
+It builds the release's server alone from `git archive <tag>`, with the tag's own `go.mod` and
+`GOTOOLCHAIN=auto`, boots it on the empty database `CAPTURE_DATABASE_URL` names, signs in as that
+release's own local harness does, and drives it with `curl`: a project, an issue, a document, its
+replacement and a named version. Once the server has stopped it writes
+`select to_jsonb(v) - 'search' from artifact_versions v order by number` to `<out-dir>/rows.jsonl`.
+
+If another socket takes the server's port before it binds, the script starts it again on another
+port on the same database, up to five starts in all.
+Before sign-in or writes, readiness requires `GET /api/v1/projects` to reject a different bearer
+with 401 and accept the capture's fresh `DISPATCH_AGENT_TOKEN` with 200.
+The probes give `curl` their bearer headers on standard input, not in process arguments.
+An unauthenticated `/healthz` 200 alone cannot pass this check.
+Each start has a 600-second readiness deadline.
+Only an address-in-use bind error permits another start.
+
+```bash
+CAPTURE_DATABASE_URL='postgres://<user>@127.0.0.1:5432/<empty database>?sslmode=disable' \
+  packages/envoy/scripts/capture-stored-formats.sh legion-envoy-v<version> <out-dir>
+```
+
+It needs `git`, `tar`, `go`, `curl`, `jq` and `psql`, and a clone that holds the tag. A capture of
+every release builds sixteen servers, which is heavy work: run it in a Kubernetes Job, not on a
+machine that runs other work.
+
 ## build-released-scalar-client.sh
 
 Builds a small scalar introspection client from the source of an actual released Envoy, and with

@@ -121,7 +121,8 @@ type readEntry struct {
 
 // docsCompactionNote is the WriteNote of every read that reads a document's live text through
 // the document service (docs.Service's Text, TextWithBlocks, TextWithToken,
-// TextWithTokenAndBlocks, Blocks and BlockPath, each through its readDocument).
+// TextWithSchemaVersion, TextWithTokenAndBlocks, Blocks and BlockPath, each through its
+// readDocument).
 const docsCompactionNote = "Writes nothing itself. A cold read of a document whose stored history holds more than one doc_updates row queues the document on the document service's compaction queue (noteStoredUpdates), and the queue's worker compacts it later on its own context: it updates and deletes doc_updates and deletes doc_compaction_owed, as the hourly sweep does for every due document, whoever reads it. A compaction changes nothing a reader reads."
 
 // asOfDescription is the paragraph that routes() adds to the description of each GET row, from

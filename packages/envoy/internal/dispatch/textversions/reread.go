@@ -102,7 +102,7 @@ func (f *filler) rereadBatch(ctx context.Context, tx pgx.Tx, started time.Time, 
 	if err != nil {
 		return batchResult{}, err
 	}
-	got, n, err := decideReread(ctx, tx, f.logger, f.rules, read, cursor, again, f.maxBytes)
+	got, n, err := decideReread(ctx, tx, f.logger, f.rules, f.reads, read, cursor, again, f.maxBytes)
 	if err != nil && !errors.Is(err, errUnreadablePayload) {
 		return batchResult{}, fmt.Errorf("keyword fill: read again: %w", err)
 	}
@@ -124,7 +124,7 @@ func (f *filler) rereadBatch(ctx context.Context, tx pgx.Tx, started time.Time, 
 	if err := writeRedone(ctx, tx, got.redone); err != nil {
 		return batchResult{}, fmt.Errorf("keyword fill: read again: %w", err)
 	}
-	if err := insertVersions(ctx, tx, got.Versions, true); err != nil {
+	if err := insertVersions(ctx, tx, f.reads, got.Versions, true); err != nil {
 		return batchResult{}, fmt.Errorf("keyword fill: read again: %w", err)
 	}
 	if raise {
@@ -176,9 +176,11 @@ type rereadPost struct {
 // Each event counts against maxBytes, in order, what a batch counts of it (decider.size), and, at
 // the first event of a post, the bodies of the post's redone rows: the first event past the bound,
 // after the first, ends the events decided, and the redone rows of the posts it alone names are
-// left with it. It answers what it decided, how many events from the first it took, and the error
-// naming an unreadable payload where one ended them.
-func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ruleSet, events []event, cursor int64, again []string, maxBytes int64) (rereadDecided, int, error) {
+// left with it. reads is the statements of the fill's reads of a document version, for the
+// database's form (versionReadsOf), which the decider reads through as a batch's does. It answers
+// what it decided, how many events from the first it took, and the error naming an unreadable
+// payload where one ended them.
+func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ruleSet, reads *versionReads, events []event, cursor int64, again []string, maxBytes int64) (rereadDecided, int, error) {
 	decide := make(map[string]bool, len(again))
 	for _, eventType := range again {
 		decide[eventType] = true
@@ -225,7 +227,7 @@ func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ru
 		last[post.key] = e.Seq
 	}
 	events, posts = events[:read], posts[:read]
-	d := &decider{tx: tx, logger: logger, rules: rules, batch: map[item]*version{}, specs: map[specVersion]specText{}}
+	d := &decider{tx: tx, logger: logger, rules: rules, reads: reads, batch: map[item]*version{}, specs: map[specVersion]specText{}}
 	var out rereadDecided
 	redone, err := d.redo(ctx, items, last)
 	if err != nil {

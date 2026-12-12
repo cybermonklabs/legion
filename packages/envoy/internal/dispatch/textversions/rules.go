@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // RulesVersion is the version of the event rules versionRules holds, which the fill writes in the
@@ -530,13 +531,15 @@ type decided struct {
 // events decided, and the next batch starts at it. Only an event decided is warned of, so the
 // batch that writes an event warns of it once, and Cut counts the versions decided alone.
 //
-// logger takes the warnings. The first event whose payload a rule cannot read
+// logger takes the warnings. reads is the statements of the fill's reads of a document version,
+// for the database's form (versionReadsOf), through which the batch measures the primary document
+// versions and reads an issue's rows. The first event whose payload a rule cannot read
 // (errUnreadablePayload) ends the events decided too, where the bound has not ended them before
 // it. It answers the versions decided with their bytes (decided.Bytes), how many events, from
 // the first, it decided, and the error naming an unreadable payload where one ended them; with
 // every event decided, that count is len(events). Any other error, a statement that failed,
 // events out of id order or an ask's event read with no body (askVersion), answers no version.
-func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ruleSet, events []event, maxBytes int64) (decided, int, error) {
+func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ruleSet, reads *versionReads, events []event, maxBytes int64) (decided, int, error) {
 	// A first pass runs each event through the rule of its type with no latest version
 	// (noLatest), as though the event were its item's first, and names the item of each version
 	// it starts, so the table's latest rows of all of them are read in one statement. That names
@@ -598,11 +601,11 @@ func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *
 	for _, v := range stored {
 		measure(v)
 	}
-	texts, err := readSpecVersions(ctx, tx, specs)
+	texts, err := readSpecVersions(ctx, tx, reads, specs)
 	if err != nil {
 		return decided{}, 0, err
 	}
-	d := &decider{tx: tx, logger: logger, rules: rules, stored: stored, batch: map[item]*version{}, specs: texts}
+	d := &decider{tx: tx, logger: logger, rules: rules, reads: reads, stored: stored, batch: map[item]*version{}, specs: texts}
 	for index, e := range events {
 		v, starts, err := d.start(ctx, e)
 		if err != nil {
@@ -629,10 +632,11 @@ func eventError(e event, err error) error {
 }
 
 // decider is one batch's decision as decideVersions makes it: the rules it decides under, the
-// latest versions the table held of the batch's items, the latest each item has taken in this
-// batch and the seq of the first, the primary document versions the batch's rows can name,
-// measured, the versions decided so far, and the warnings of the event being decided, which wait
-// until it is known to be in the batch.
+// statements its reads of a document version take (versionReads), the latest versions the table
+// held of the batch's items, the latest each item has taken in this batch and the seq of the
+// first, the primary document versions the batch's rows can name, measured, the versions decided
+// so far, and the warnings of the event being decided, which wait until it is known to be in the
+// batch.
 //
 // A re-read batch (decideReread) gives it, in place of the latest versions, the row each event's
 // item held just before the event's own seq (before, by event id), and the event being decided
@@ -641,6 +645,7 @@ type decider struct {
 	tx       pgx.Tx
 	logger   *slog.Logger
 	rules    *ruleSet
+	reads    *versionReads
 	stored   map[item]*version
 	before   map[int64]*version
 	event    int64
@@ -709,7 +714,7 @@ func (d *decider) complete(ctx context.Context, e event, v *version) (bool, erro
 		case prior == nil:
 			return d.seedIssue(ctx, e, v)
 		case e.Type == "artifact.version" && prior.SpecArtifactID == nil:
-			rows, found, err := readIssueRows(ctx, d.tx, v.ID, e.CreatedAt)
+			rows, found, err := readIssueRows(ctx, d.tx, d.reads, v.ID, e.CreatedAt)
 			if err != nil {
 				return false, err
 			}
@@ -797,7 +802,7 @@ func (d *decider) flush() {
 }
 
 func (d *decider) seedIssue(ctx context.Context, e event, v *version) (bool, error) {
-	rows, found, err := readIssueRows(ctx, d.tx, v.ID, e.CreatedAt)
+	rows, found, err := readIssueRows(ctx, d.tx, d.reads, v.ID, e.CreatedAt)
 	if err != nil {
 		return false, err
 	}
@@ -836,20 +841,27 @@ type issueRows struct {
 	specBytes   int64
 }
 
-const issueRowsQuery = `
+// issueRowsQuery reads issueRows of issue $1 at time $2 on a database of form: the bytes are the
+// version's text's (versions.Form.DocumentSizeOf), read from the row's own length without reading
+// the text.
+func issueRowsQuery(form versions.Form) string {
+	return `
 	select i.title, a.id::text, s.number, coalesce(s.bytes, 0)
 	  from public.issues i
 	  left join public.artifacts a on a.issue_key = i.key and a.is_primary
 	  left join lateral (
-	        select av.number, octet_length(av.markdown) as bytes from public.artifact_versions av
+	        select av.number, ` + form.DocumentSizeOf("av") + ` as bytes from public.artifact_versions av
 	         where av.artifact_id = a.id and av.created_at <= $2
 	         order by av.number desc
 	         limit 1) s on true
 	 where i.key = $1`
+}
 
-func readIssueRows(ctx context.Context, tx pgx.Tx, key string, at time.Time) (issueRows, bool, error) {
+// readIssueRows reads issueRows of issue key at time at in tx, with the statement of reads
+// (issueRowsQuery).
+func readIssueRows(ctx context.Context, tx pgx.Tx, reads *versionReads, key string, at time.Time) (issueRows, bool, error) {
 	var rows issueRows
-	err := tx.QueryRow(ctx, issueRowsQuery, key, at).Scan(&rows.title, &rows.primary, &rows.specVersion, &rows.specBytes)
+	err := tx.QueryRow(ctx, reads.issueRows, key, at).Scan(&rows.title, &rows.primary, &rows.specVersion, &rows.specBytes)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return issueRows{}, false, nil
@@ -883,16 +895,19 @@ type specText struct {
 }
 
 // specVersionsQuery measures each primary document version ($1 its documents' ids and $2 its
-// numbers): the bytes of its markdown, read from the column's own length without reading the
-// markdown, and when it was made. A version that is not there is answered with nulls.
-const specVersionsQuery = `
-	select s.artifact_id, s.number, octet_length(v.markdown), v.created_at
+// numbers) on a database of form: the bytes of its text (versions.Form.DocumentSizeOf), read from
+// the row's own length without reading the text, and when it was made. A version that is not
+// there is answered with nulls.
+func specVersionsQuery(form versions.Form) string {
+	return `
+	select s.artifact_id, s.number, ` + form.DocumentSizeOf("v") + `, v.created_at
 	  from unnest($1::text[], $2::integer[]) as s (artifact_id, number)
 	  left join public.artifact_versions v on v.artifact_id = s.artifact_id::uuid and v.number = s.number`
+}
 
-// readSpecVersions measures specs in tx, in one statement (specVersionsQuery): each of them is in
-// the map.
-func readSpecVersions(ctx context.Context, tx pgx.Tx, specs []specVersion) (map[specVersion]specText, error) {
+// readSpecVersions measures specs in tx, in one statement of reads (specVersionsQuery): each of
+// them is in the map.
+func readSpecVersions(ctx context.Context, tx pgx.Tx, reads *versionReads, specs []specVersion) (map[specVersion]specText, error) {
 	texts := make(map[specVersion]specText, len(specs))
 	if len(specs) == 0 {
 		return texts, nil
@@ -902,7 +917,7 @@ func readSpecVersions(ctx context.Context, tx pgx.Tx, specs []specVersion) (map[
 	for index, key := range specs {
 		artifacts[index], numbers[index] = key.artifact, key.number
 	}
-	rows, err := tx.Query(ctx, specVersionsQuery, artifacts, numbers)
+	rows, err := tx.Query(ctx, reads.specVersions, artifacts, numbers)
 	if err != nil {
 		return nil, fmt.Errorf("measure %d versions of the issues' primary documents: %w", len(specs), err)
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // carryCase is one kind of difference between an approved version and a later one that carries
@@ -537,25 +538,26 @@ func (input carryInput) neutral(cases []carryCase, skipped []bool) (approved, ve
 // turn across it (changesAskAttributesAlone): R10's.
 var turnCases = []carryCase{attributeRemovalCase}
 
-// changesAskAttributesAlone reports whether the version number of artifactID, written as markdown
-// from tree, differs from its stored version earlier in the server-owned attributes of its ask
-// blocks alone, by the test R10's case makes for the carry: every ask block of the version agrees
-// with its node (asksAgreeWithTheirNodes), and the two texts, earlier's as stored, or as this build
-// renders it where another renderer version stored it or none stamped it, and this version's, are
-// byte for byte the same once the eight attributes are taken off every ask block of each
-// (carryVerdictOver with attributeRemovalCase alone), every block id earlier holds still standing.
-// It is MoveApprovalAsk's keep-turn rule beside restoresApprovedText: the version a person's
-// answer, resolve or decline writes, or a reopen's settlement, changes no more than that when the
-// answer, resolve, decline or reopen is that version's whole change. Text a person was editing in
-// the browser and settled into the same version makes this false, and the request goes back to its
-// agent. A nil tree is markdown's read-back, parsed here; a version holding no ask block differs in
-// no ask attribute. Its reads run where it is called, and its lines go to the logger of the service
-// whose ledger ctx holds (Ledger.logger), as the move that calls it holds no service
-// (MoveApprovalAsk).
-func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, markdown string, tree *pmdoc.Node) (bool, error) {
+// changesAskAttributesAlone reports whether the version number of artifactID, written as
+// stored.Text from tree, differs from its stored version earlier in the server-owned attributes of
+// its ask blocks alone, by the test R10's case makes for the carry: every ask block of the version
+// agrees with its node (asksAgreeWithTheirNodes), and the two texts, earlier's as stored, or as
+// this build renders it where another renderer version stored it or none stamped it, and this
+// version's, are byte for byte the same once the eight attributes are taken off every ask block of
+// each (carryVerdictOver with attributeRemovalCase alone), every block id earlier holds still
+// standing. It is MoveApprovalAsk's keep-turn rule beside restoresApprovedText: the version a
+// person's answer, resolve or decline writes, or a reopen's settlement, changes no more than that
+// when the answer, resolve, decline or reopen is that version's whole change. Text a person was
+// editing in the browser and settled into the same version makes this false, and the request goes
+// back to its agent. A nil tree is stored's read-back, read here (versions.Stored.Tree), which
+// admits it first by the schema version it declares, 0 for a markdown that is no stored version's
+// or declares none; a version holding no ask block differs in no ask attribute. Its reads run
+// where it is called, and its lines go to the logger of the service whose ledger ctx holds
+// (Ledger.logger), as the move that calls it holds no service (MoveApprovalAsk).
+func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, stored versions.Stored, tree *pmdoc.Node) (bool, error) {
 	logger := ledgerFrom(ctx).logger()
 	if tree == nil {
-		parsed, err := pmdoc.ParseRendering(markdown)
+		parsed, err := stored.Tree()
 		if err != nil {
 			return false, skipUnreadableVersion(logger, artifactID, number, err)
 		}

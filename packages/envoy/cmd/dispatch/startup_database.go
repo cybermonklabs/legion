@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // openServerStore opens the server's database (store.Open), applying any test-only pool options
@@ -142,8 +143,9 @@ func (startup *startupState) openDatabase() {
 	// document_search alone, so a process that served with the table unfilled would answer a
 	// search with documents missing. The rolling deploy keeps that correct - the release
 	// before this one serves every request until this process has filled the table and begins
-	// serving.
-	if filled, err := database.FillDocumentSearch(ctx); err != nil {
+	// serving. The migrations have run, so the database holds the head's schema
+	// (versions.HeadForm).
+	if filled, err := database.FillDocumentSearch(ctx, dispatchversions.HeadForm); err != nil {
 		slog.Error("dispatch: fill document_search for the documents stored before this release", "error", err)
 		os.Exit(1)
 	} else if filled > 0 {

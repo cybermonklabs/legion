@@ -1,0 +1,10 @@
+package updatesearch
+
+import "context"
+
+// setVersionVector writes a version's vector by an update that sets search.
+func setVersionVector(ctx context.Context, q querier, id, text string) error {
+	_, err := q.Exec(ctx,
+		`update artifact_versions set search = to_tsvector('english', $2) where id = $1`, id, text)
+	return err
+}

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // revisionSum is the kept revision of one question-map key, the sum of the weights of its rows
@@ -254,11 +255,13 @@ func questionMap(ctx context.Context, q store.Queryer, who *model.Actor, doc str
 //  2. One statement, from a one-row values list left joined to artifacts, so a document whose
 //     row this write has only queued still gives a row: whether who may see the document, the
 //     owner columns its asks' addresses read, its kept document/owner/project revisions, the
-//     newest non-null-markdown version's number and stamp (with its markdown returned only when
-//     (number, stamp) is not among cache's bound pairs, or was bumped by this transaction), as
-//     three arrays the block id, id and issue of every ask on a block of it that who may see, and,
-//     as two arrays, the block id and source ask of every block node of it holding a standing
-//     copied_from tuple.
+//     newest document version's number and stamp (with its text, read through versions.TextOf,
+//     only when (number, stamp) is not among cache's bound pairs, or was bumped by this
+//     transaction), as three arrays the block id, id and issue of every ask on a block of it
+//     that who may see, and, as two arrays, the block id and source ask of every block node of
+//     it holding a standing copied_from tuple. The newest document version is read as the newest
+//     whole version (versions.IsWhole), which it always is, so the statement reads no form row
+//     (artifact_version_forms), a table no question-map revision trigger watches.
 //  3. The rules each of those parts answered by, in their order, in Go: a document with no stored
 //     row drops its entries from cache; a reader is answered nothing for a document no row holds or
 //     one it may not see; a stored text is needed where none is queued (cache's snapshot on a hit,
@@ -314,12 +317,13 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 			         select 1 from unnest(` + numParam + `::int[], ` + stampParam + `::bigint[]) as cached(number, stamp)
 			         where cached.number = v.number and cached.stamp = coalesce(vs.stamp, 0)
 			     ) then null::text
-			     else v.markdown end`
+			     else (select ` + versions.TextOf("t") + ` from artifact_versions t
+			           where t.artifact_id = d.id and t.number = v.number) end`
 		latestJoin = `
 		left join lateral (
-			select av.number, av.markdown
+			select av.number
 			from artifact_versions av
-			where av.artifact_id = d.id and av.markdown is not null
+			where av.artifact_id = d.id and ` + versions.IsWhole("av") + `
 			order by av.number desc
 			limit 1
 		) v on true

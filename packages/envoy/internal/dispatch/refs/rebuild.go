@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // Pool is the part of the Dispatch connection pool a rebuild uses.
@@ -106,11 +107,7 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 		query string
 		count *int
 	}{
-		{"artifact", `
-			select a.id::text from artifacts a
-			where exists (select 1 from artifact_versions v where v.artifact_id = a.id and v.markdown is not null)
-			  and not ` + DocumentRetired(`a.id`) + `
-			order by a.id`, &report.Documents},
+		{"artifact", rebuildArtifactSources, &report.Documents},
 		{"ask", `select id::text from asks order by id`, &report.Asks},
 		{"comment", `select id::text from comments order by id`, &report.Comments},
 		{"message", `select id::text from messages where issue_key is not null order by id`, &report.Messages},
@@ -345,13 +342,24 @@ func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origin
 	return true, tx.Commit(ctx)
 }
 
-// unretiredDocumentRead is sourceRead's statement of a document with the retirement probe in its
-// `where` (DocumentRetired): a document's latest version's markdown, the first of its authors and
-// its created_at, and no row for a retired document, as for one gone. replaceInTx reads a
-// document's text with it, so the probe runs in the statement after the owner lock.
-var unretiredDocumentRead = `select markdown, authors->0, created_at from artifact_versions
-			where artifact_id = $1::uuid and markdown is not null and not ` + DocumentRetired(`$1::uuid`) + `
-			order by number desc limit 1`
+// rebuildArtifactSources lists documents that hold document text (versions.IsDocument) and are
+// not retired (DocumentRetired). replaceInTx checks retirement again under the owner lock.
+var rebuildArtifactSources = `
+			select a.id::text from artifacts a
+			where exists (select 1 from artifact_versions v where v.artifact_id = a.id and ` + versions.IsDocument("v") + `)
+			  and not ` + DocumentRetired(`a.id`) + `
+			order by a.id`
+
+// artifactSourceRead reads a document's latest version that holds document text
+// (versions.IsDocument), its text (versions.TextOf), its first author and its created_at.
+var artifactSourceRead = `select ` + versions.TextOf("v") + `, v.authors->0, v.created_at from artifact_versions v
+			where v.artifact_id = $1::uuid and ` + versions.IsDocument("v") + ` order by v.number desc limit 1`
+
+// unretiredDocumentRead reads the same fields as artifactSourceRead, but answers no row for a
+// retired document (DocumentRetired). replaceInTx runs it after the document's owner lock.
+var unretiredDocumentRead = `select ` + versions.TextOf("v") + `, v.authors->0, v.created_at from artifact_versions v
+			where v.artifact_id = $1::uuid and ` + versions.IsDocument("v") + ` and not ` + DocumentRetired(`$1::uuid`) + `
+			order by v.number desc limit 1`
 
 // sourceRead is the statement that reads the text one reference source writes, with the author it
 // records and the time that text was written: a document's latest version's markdown (id its
@@ -366,8 +374,7 @@ var unretiredDocumentRead = `select markdown, authors->0, created_at from artifa
 func sourceRead(kind, id string) (string, error) {
 	switch kind {
 	case "artifact":
-		return `select markdown, authors->0, created_at from artifact_versions
-			where artifact_id = $1::uuid and markdown is not null order by number desc limit 1`, nil
+		return artifactSourceRead, nil
 	case "ask":
 		return `select question, author, coalesce(edited_at, created_at) from asks where id = $1::uuid`, nil
 	case "comment":

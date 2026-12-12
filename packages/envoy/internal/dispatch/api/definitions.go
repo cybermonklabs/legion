@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // definitions.go serves Define for a person: what
@@ -829,12 +830,12 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 	err := s.deps.Store.Pool.QueryRow(ctx, `
 		select a.kind, a.session_id is not null,
 			coalesce((select i.project_key from issues i where i.key = a.issue_key), a.project_key, ''),
-			v.number, coalesce(v.markdown, '')
+			v.number, coalesce(v.text, '')
 		from artifacts a
 		left join lateral (
-			select number, markdown from artifact_versions
-			where artifact_id = a.id and ($2::int is null or number = $2)
-			order by number desc limit 1
+			select av.number, `+versions.TextOf("av")+` as text from artifact_versions av
+			where av.artifact_id = a.id and ($2::int is null or av.number = $2)
+			order by av.number desc limit 1
 		) v on true
 		where a.id = $1::uuid`, document, input.Version).Scan(&kind, &agentOwned, &project, &version, &markdown)
 	switch {
@@ -865,25 +866,27 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 // as version of the block's document holds them (docs.AskBlockWording): what the page draws of
 // the block where it draws that version. An ask that is no decision block's has no version, 400
 // DEFINITION_INPUT, and a version the document does not have is 404 VERSION_NOT_FOUND. A version
-// that holds no such block, none that reads as a decision, or markdown the parser cannot read,
-// holds no words of it: the wording answered is empty, so the selection is defined from the record
-// with no side question.
+// that declares a schema version this build does not read, one that holds no such block, none that
+// reads as a decision, or markdown the parser cannot read, holds no words of it.
 func (s *server) blockWordingAt(ctx context.Context, askID string, subject reviewer.Subject, version int) (*model.TextWording, error) {
 	if subject.Text.Kind != reviewer.KindDecisionBlock {
 		return nil, errorf(apicode.DefinitionInput,
 			"version names a version of a decision block's document, and ask %s is no decision block: name no version with it", askID)
 	}
-	var markdown string
-	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select coalesce(markdown, '') from artifact_versions where artifact_id = $1::uuid and number = $2`,
-		subject.DocumentID, version).Scan(&markdown)
+	stored, err := versions.Text(ctx, s.deps.Store.Pool, subject.DocumentID, version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errorf(apicode.VersionNotFound, "the decision block's document has no version %d", version)
 	}
 	if err != nil {
 		return nil, err
 	}
-	question, options, err := docs.AskBlockWording(markdown, subject.BlockID)
+	var (
+		question string
+		options  []model.AskOption
+	)
+	if err = stored.Admit(); err == nil {
+		question, options, err = docs.AskBlockWording(stored.Text, subject.BlockID)
+	}
 	if err != nil {
 		var unreadable *docs.ErrAskBlockUnrepresentable
 		if !errors.Is(err, pmdoc.ErrTargetNotFound) && !errors.As(err, &unreadable) {

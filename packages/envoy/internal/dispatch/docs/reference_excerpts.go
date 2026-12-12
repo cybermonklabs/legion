@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // deferBlockIndexBlocks is the number of blocks above which a document write leaves the block
@@ -403,7 +404,8 @@ func fleetOwesExcerptsByRow(ctx context.Context, db store.Queryer) (bool, error)
 // fence (refs.BlockIndexing.Won): the step of a pass that lost writes nothing. It plans against
 // what the index holds (heldBlockIndex), and records what this one leaves for a later indexing of
 // the same document (recordBlockIndex). Each block's excerpt is cut in the plan, around the
-// dashboard URLs of the server's origins, version.Origins.
+// dashboard URLs of the server's origins, version.Origins. The plan reads the document's stored
+// versions in the head schema's form (versions.HeadForm): the server serves a migrated database.
 func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks) ([]refs.Target, WriteStep, graphstore.Uncaused, bool, error) {
 	index, err := heldBlockIndex(ctx, tx, version.ArtifactID)
 	if err != nil {
@@ -413,7 +415,7 @@ func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.Versi
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}
-	indexing, err := refs.PlanBlocks(ctx, tx, index, rule, now, version)
+	indexing, err := refs.PlanBlocks(ctx, tx, versions.HeadForm, index, rule, now, version)
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}
@@ -743,7 +745,7 @@ const ReferenceExcerptLease = "reference-excerpts"
 // document owner's lock compares the cut with that version's stored text (readVersionText). Only
 // a document that was unreadable, or has no stored state, stands for that stored text with no
 // blocks, which holds no excerpt: its mentions are stored with none, and the keyed read only
-// confirms that the version stores markdown. Every other read is a cut, an empty one included
+// confirms that the version holds document text. Every other read is a cut, an empty one included
 // (textWithBlocksAndState). The first pass each process runs also runs refs.MarkStaleExcerpts,
 // once per process, and a marking that fails is tried again by the next pass. A mention owed an
 // excerpt is answered with the document's name until this stores one.
@@ -873,7 +875,7 @@ func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int
 // schema has no block to show, and neither has one with no stored state. Each such document stands
 // for the listed version's stored markdown with no blocks. That text holds no excerpt, so its
 // mentions are stored with none and keep the document's name until its next version; the keyed
-// read only confirms that the version stores markdown (readVersionText). Every other read is a
+// read only confirms that the version holds document text (readVersionText). Every other read is a
 // cut, an empty one included, held to the listed version's stored text as any cut is: an empty
 // document renders no text and no blocks, so an older read of an empty version, taken for the
 // listed version's stored markdown, would store that version's mentions with no excerpt, stamped
@@ -1028,8 +1030,8 @@ const (
 // A nil cut, the read of a document that was unreadable or has no stored state
 // (reconcileReferenceExcerpts), represents the version's stored markdown with no blocks. No block
 // holds a mention, so excerpts is empty. The keyed read fetches no text and only confirms that the
-// version stores markdown. A missing version or null markdown reports excerptReadMismatch.
-// Otherwise it commits refs.RecordExcerpts and reports excerptRecorded.
+// version holds document text. A missing version, or one that holds no document text, reports
+// excerptReadMismatch. Otherwise it commits refs.RecordExcerpts and reports excerptRecorded.
 func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string) (excerptRecordOutcome, error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
@@ -1056,11 +1058,11 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 	if latest > document.Version {
 		return excerptSkipped, nil
 	}
-	stored, stamp, err := readVersionText(ctx, tx, document.FromID, document.Version, cut)
+	stored, stamp, declared, err := readVersionText(ctx, tx, document.FromID, document.Version, cut)
 	if err != nil {
 		return excerptRecorded, err
 	}
-	if stored == nil || cut != nil && !holdsRendering(*stored, stamp, *cut) {
+	if stored == nil || cut != nil && !holdsRendering(*stored, stamp, declared, *cut) {
 		return excerptReadMismatch, nil
 	}
 	if _, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts); err != nil {

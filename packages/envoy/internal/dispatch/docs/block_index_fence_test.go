@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // fenceWait is how long a step of this test waits for a writer it started on a connection of its
@@ -399,7 +400,7 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 	// The stale pass runs on to its commit, and the fence refuses it.
 	const staleVersion = 1
 	before := highestTuple(t, database)
-	_, won, write, err := refs.IndexBlocks(ctx, staleTx, document, staleVersion, time.Now(), staleMarkdown, staleBlocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+	_, won, write, err := refs.IndexBlocks(ctx, staleTx, versions.HeadForm, document, staleVersion, time.Now(), staleMarkdown, staleBlocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("run the stale pass: %v", err)
 	}
@@ -438,7 +439,7 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 		t.Fatalf("begin the control pass: %v", err)
 	}
 	defer controlTx.Rollback(ctx)
-	_, won, write, err = refs.IndexBlocks(ctx, controlTx, document, third, time.Now(), staleMarkdown, staleBlocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+	_, won, write, err = refs.IndexBlocks(ctx, controlTx, versions.HeadForm, document, third, time.Now(), staleMarkdown, staleBlocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("run the control pass: %v", err)
 	}
@@ -549,7 +550,7 @@ func TestAHigherRulesMarkWrittenDuringALowerRulesPassSurvivesItsStand(t *testing
 		`, document, version).Scan(&versionAt, &now); err != nil {
 			t.Fatalf("read version %d of %s: %v", version, document, err)
 		}
-		indexing, err := refs.PlanBlocks(ctx, pass, index, v, now, refs.VersionBlocks{
+		indexing, err := refs.PlanBlocks(ctx, pass, versions.HeadForm, index, v, now, refs.VersionBlocks{
 			ArtifactID: document, Record: record, Number: version, At: versionAt, Markdown: markdown, Blocks: blocks,
 		})
 		if err != nil {
@@ -864,7 +865,7 @@ func requireTheUploadIsFenced(t *testing.T, database *store.Store, service *Serv
 			if err != nil {
 				return 0, fmt.Errorf("replace the document's text: %w", err)
 			}
-			version, err := ledger.QueueVersion(ctx, document, stored, []model.Actor{alice}, nil)
+			version, err := ledger.QueueVersion(ctx, document, stored, []model.Actor{alice}, nil, ledger.SchemaVersionOf(document, stored))
 			if err != nil {
 				return 0, fmt.Errorf("queue the upload's version: %w", err)
 			}
