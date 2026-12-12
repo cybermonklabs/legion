@@ -421,13 +421,15 @@ no_line() {
   pass "$1" "$2"
 }
 
-# derived SECTION WHAT ID VERDICT SHA CASE NUMBER WORDS [RUN]: the last output holds the derived
-# result of check ID, VERDICT at SHA by ci from RUN (contracts) concluded CASE, at the head of pull
-# request NUMBER, and its pull-request body line, which names the run and no recorder.
+# derived SECTION WHAT ID VERDICT SHA CASE NUMBER WORDS [RUN [STATE]]: the last output holds the
+# derived result of check ID, VERDICT at SHA by ci from RUN (contracts) concluded CASE, at the head
+# of pull request NUMBER, or at its final head where STATE (open) is merged, and its pull-request
+# body line, which names the run and no recorder.
 derived() {
-  local run_name="${9:-contracts}"
+  local run_name="${9:-contracts}" place="the head of pull request #$7"
+  [[ "${10:-open}" != merged ]] || place="the final head of merged pull request #$7"
   line "$1" "$2" \
-    "- $3 (before_merge): $4 at $5 by ci (CI run $run_name, $6), that commit is the head of pull request #$7. $8"
+    "- $3 (before_merge): $4 at $5 by ci (CI run $run_name, $6), that commit is $place. $8"
   line "$1" "$3's pull-request body line, under the head's line, names CI run $run_name" \
     "    Pull request line: - Check $3 (before_merge): $4 at $5, from CI run $run_name. $8"
 }
@@ -637,8 +639,8 @@ no_rows k2 "check_results holds no row for $k2_fail's c-ci" "$k2_fail_artifact" 
 
 stage_head k2 "$k2_open" 101 "$open_sha" merged
 results k2 "$k2_open"
-derived k2 "the merged pull request's head still answers with the pass" c-ci pass "$open_sha" \
-  success 101 "$ci_words"
+derived k2 "the merged pull request's final head still answers with the pass" c-ci pass \
+  "$open_sha" success 101 "$ci_words" contracts merged
 
 ci_issue k2 "three checks CI proves, at one head" \
   "$(check_block c-contracts contracts "The contracts job passes at the head.")" \
