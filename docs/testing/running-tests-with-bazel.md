@@ -285,6 +285,8 @@ Before an owning non-Go target's runner starts, the wrapper sets known unowned j
 Caller `env` cannot replace a service-owned variable, including an alias or a default variable that aliases replaced.
 `env_inherit` cannot override an owned or scrubbed service variable.
 The shared wrapper puts caller, service and declared-tool environment variables only on the public target; `$(rlocationpath)` values resolve against its declared `data`.
+Bun `before` scripts pass unchanged when `service_test` owns the environment.
+Without services, `sh_test` expands Make variables, so the Bun macro doubles script dollars for that expansion.
 
 Service ownership and tool activation are separate.
 For example, `services = ["postgres"]` starts a server, while `tools = ["postgresql"]` declares the client programs a test may run.

@@ -73,8 +73,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         options.append("--store-in-copy")
     env = dict(env or {})
     if before:
-        # Bazel expands Make variables in env: each $ of the script is written $$ for it.
-        env["BUN_RUNNER_BEFORE"] = before.replace("$", "$$")
+        # Only the unwrapped sh_test expands Make variables; service_test owns wrapped env.
+        env["BUN_RUNNER_BEFORE"] = before if services else before.replace("$", "$$")
     tags = list(tags or [])
     if not install:
         # .github/scripts/ci-bazel-jobs.test.sh's lock-inputs case holds the install's inputs to
