@@ -1,4 +1,4 @@
 ---
 title: Legion
-paths: [docs]
+paths: [docs, .dispatch/architecture]
 ---
