@@ -382,7 +382,7 @@ Every launcher of the test hooks starts it:
 the browser suite (`packages/dispatch/e2e/run-server.sh`), `scripts/e2e/verification-results.sh`, this directory's process tests and the acceptance image, which the `dispatchd-test` stage of `docker/Dockerfile` builds.
 It serves what the production build serves, and beside it the test hooks and the end-to-end tests' own settings.
 The production build, `go build ./cmd/dispatch` with no tag, compiles neither:
-it mounts no hook, and it refuses to start when any of the 48 `DISPATCH_TEST_*` settings is set, naming it (`DISPATCH_TEST_SETTLE_DELAY is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it`).
+it mounts no hook, and it refuses to start when any of the 49 `DISPATCH_TEST_*` settings is set, naming it (`DISPATCH_TEST_SETTLE_DELAY is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it`).
 A `DISPATCH_TEST_` variable that is no setting of either build, such as the tests' `DISPATCH_TEST_DATABASE_URL`, is never read.
 
 `dispatchd-test settings` prints the table `envoy-dispatch settings` prints and then the end-to-end tests' settings, each with its default and its one line (`cmd/dispatch/settings_testhooks.go`).
