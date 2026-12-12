@@ -48,7 +48,7 @@ function row(overrides: Partial<MessageDelivery> = {}): MessageDelivery {
 // A row an older writer left can hold both the session's reply and a Stop's withdrawal. The
 // reply means the Send reached the session, so the card reads it answered, not withdrawn.
 test("a delivery holding both a stored reply and a withdrawal reads answered", () => {
-  const attempts = deliveryAttempts([row({ reply_id: "reply-1" })], "planner");
+  const attempts = deliveryAttempts([row({ reply_id: "reply-1" })], "planner", "session:planner");
   const view = render(card(attempts));
   try {
     expect(screen.getByText("Answered")).toBeInTheDocument();
@@ -71,7 +71,8 @@ for (const receipt of ["pending", "legacy"] as const) {
           write_receipt: receipt === "legacy" ? undefined : receipt,
         }),
       ],
-      "planner"
+      "planner",
+      "session:planner"
     );
     const view = render(card(attempts));
     try {
@@ -95,7 +96,8 @@ test("the card keeps withdrawal above Dispatch's own expiry", () => {
         write_receipt_expired_at: "2026-10-12T01:00:06Z",
       }),
     ],
-    "planner"
+    "planner",
+    "session:planner"
   );
   const view = render(card(attempts));
   try {

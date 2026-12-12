@@ -748,7 +748,8 @@ function AgentThreadBody({
         <DeliveryStatus
           deliveries={deliveryAttempts(
             deliveries.slice(0, deliveries.indexOf(latest) + 1),
-            sessionId
+            sessionId,
+            message.target
           )}
           targetName={{ sessionId, storedTitle: undefined }}
         />
