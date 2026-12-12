@@ -32,7 +32,8 @@ A successful construction is usable only when it removes the corresponding rule 
 
 ### Retained drop inputs
 
-Every cut below uses bytes that occur once in its target at `605c67fb7612b3a945ad2430da92443a65069e6e`.
+Every cut of `forward-take-back.txt` and `forward-lane.txt` uses bytes that occur once in its target at `605c67fb7612b3a945ad2430da92443a65069e6e`.
+Every cut of `forward-accept-return.txt` uses bytes that occur once in its target at `f7705423a455c87742034d80b5b62f0f02a56b96`, the first `main` commit after the role rebuild deleted `go/architect-common.md` and `skills/legion-architect`.
 Every target keeps those bytes in this checkout too, so each manifest builds here.
 Each input contains the exact bytes to remove once from the manifest's target.
 Inline cuts preserve their boundary spaces.
@@ -42,26 +43,22 @@ The label directory records the manifest, its checksum, the label commit and `di
 
 | Manifest | Drop input in `controls/drops/` | Removed instruction or code support |
 | --- | --- | --- |
-| `forward-accept-return.txt` | `forward-accept-owner-rule.txt` | The shared architect's acceptance-return choice. |
-| | `forward-accept-fault-return.txt` | The repeated `owner-step` instruction to sign off or return work. |
-| | `forward-accept-old-base.txt` | Return a parent whose pass names an older base commit or none. |
-| | `forward-accept-news-prompt.txt` | Return changed work after design news, naming the version and change. |
-| | `forward-accept-red-head.txt` | Refuse a head whose code the architect read red. |
-| | `forward-accept-retarget-red.txt` | Return retargeted work that conflicts or has a red check. |
-| | `forward-accept-role-root.txt` | The root architect role's acceptance-return choice and parent return. |
-| | `forward-accept-role-child.txt` | The child architect role's acceptance-return choice and parent return. |
-| | `forward-accept-role-child-news.txt` | Return a child after design news. |
+| `forward-accept-return.txt` | `forward-accept-goal-return.txt` | The architect role's return of work that the goal check found unmet. |
+| | `forward-accept-last-round.txt` | The parent's return to testing, reviewing or implementing for missing evidence or an old base: steps 2 and 3 of the parent acceptance procedure. |
+| | `forward-accept-owner-rule.txt` | The architect role's acceptance-return choice. |
+| | `forward-accept-news-prompt.txt` | Return work in accepting after design news, naming the version and change. |
 | | `forward-accept-catch-up-notice.txt` | The catch-up task's acceptance-return choice. |
 | | `forward-accept-news-task.txt` | The design-news task's acceptance-return choice. |
 | | `forward-accept-news-summary.txt`, `forward-accept-news-summary-arg.txt` | The root's instruction to answer another member's news and its format argument. |
 | | `forward-accept-settlement-task.txt` | The CI settlement task's acceptance-return choice. |
-| | `forward-accept-tool-signoff.txt` | The sign-off tool's acceptance conditions and integration-return description. |
+| | `forward-accept-tool-signoff.txt` | The sign-off tool's pointer to the architect prompt's return routes for insufficient parent evidence. |
 | | `forward-accept-tool-move.txt` | The backward-move tool's acceptance and review-count description. |
-| | `forward-accept-last-round.txt` | Return a parent for its last integration round. |
 | `forward-take-back.txt` | `forward-take-back-release.txt`, `forward-take-back-notice.txt` | The child-release and child-status instructions to ask the merger for the move. |
 | `forward-lane.txt` | `forward-lane-implementer.txt` | Follow the repository's instructions for held-back jobs and their labels. |
 | | `forward-lane-ci-checks-rule.txt`, `forward-lane-ci-checks-name.txt` | Add the required job label and start its run as the repository directs. |
 | | `forward-lane-acceptance.txt` | A held-back job without its label has no pass standing. |
+
+The architect role keeps step 6 of the parent acceptance procedure, "If the parent already merged before its last round, move nothing back merely for that round": it is no instruction to return work.
 
 ## `owner-walk-D.patch` (`controls/owner-walk-D.txt`)
 
@@ -162,8 +159,7 @@ and `skills/legion-architect/references/plan.md` at the change's head, byte for 
 there are `e4b46dcc805f302ffa842bad10e2aa20d2f59824` and `99757a9cb97969c68da51b7f2af444bffe1f0d0c`,
 and their sha256 are `1fb2972732d9fef6c9a89c2867c35d21a9b81b8f91e0562495a1b661e68eff4a` and
 `e3c124fa893f5fea2f9af4afeb617145a909f7a5acfb9496b0397a482cf3f9ec`. They are the only files the
-five manifests (`owner-walk-head.txt`, `owner-walk-D.txt`, `owner-walk-E.txt`, `owner-cases-D.txt`
-and `owner-cases-E.txt`) change, and no manifest names a commit (no `file` or `reverse` line).
+three owner-walk manifests (`owner-walk-head.txt`, `owner-walk-D.txt` and `owner-walk-E.txt`) change, and no manifest names a commit (no `file` or `reverse` line).
 The command, in a checkout that holds the commit:
 
 ```bash
@@ -207,8 +203,7 @@ finds five lines, of `architect-common.md` and of three files in
 - `wake-routing-steps.md:7` and `wake-routing.md:22`, which name the fresh agent that runs a role
   after `session-lost` or `session-forgotten`. E keeps them too.
 
-`owner-cases-E.txt`, the manifest of the owner-cases arm (E) below, takes E's two texts too.
-A change that deletes one of them stops scored-job.sh's build of `ctl-e` and `rig.sh label-tree`'s build of the arm (E), since `label_tree` refuses a drop it finds other than once.
+The owner-cases arms (D) and (E) below took these texts too until the role rebuild deleted both files; they now take the owner's role text's bullets instead.
 
 | Drop text | Its file | What it takes out | Forms that take it | Count at the change's head | Count at the base `06e38f48` |
 | --- | --- | --- | --- | --- | --- |
@@ -223,28 +218,22 @@ what else must change with these lines.
 
 ## The owner-cases arms of v-guidance-walk (`controls/owner-cases-D.txt`, `controls/owner-cases-E.txt`)
 
-`v-guidance-walk` runs its arms at the head of branch `legion/INFRA-4115`, and two of them take a manifest.
-(D) is (H), that head's owner prompt with a deployment guidance file, "with the sentence of the owner's prompt part that names the read of earlier plans taken out, and with each heading and sentence of the skill's copy of skills/legion-architect/references/plan.md that names dispatch plans or the read of how finished plans went taken out".
+`scored-job.sh owner-cases` reads each arm's manifest and its texts from the label checkout, and applies them to that checkout's commit, so the manifests here are those of a run at this checkout.
+(D) is (H), the label's owner prompt with a deployment guidance file, "with the sentence of the owner's prompt part that names the read of earlier plans taken out, and with each heading and sentence of the skill's copy of skills/legion-architect/references/plan.md that names dispatch plans or the read of how finished plans went taken out".
 (E) is (N), (H) with no guidance, "with the owner's sentences on the choice of an agent taken out".
 (H) and (N) take no manifest.
-D also takes `owner-walk-plans-read.txt`, and E takes `owner-walk-E-choice-paragraph.txt` and `owner-walk-E-choice-sentence.txt`, the texts of the tables above: each occurs once at the change's head above, and 0 times at the base `06e38f48`.
-Each text of the table below was read from the two files at that head, where `architect-common.md` is blob `e4b46dcc805f` and `plan.md` is blob `99757a9cb979`, and each line number is the text's line there.
-Those are the blobs `controls/pr-4902-head/` copies.
+The role rebuild deleted `skills/legion-architect` and `packages/daemon/internal/prompts/go/architect-common.md`, which these arms took their texts from.
+Its owner's role text, `packages/daemon/internal/prompts/roles/architect.md`, carries both behaviors in one bullet each, and each arm takes that bullet out.
+Each text was read from that file at `f7705423a455c87742034d80b5b62f0f02a56b96`, where it occurs once, and each line number is the text's line there.
 
-| Drop text | Its file | What it takes out | Arms that take it | Count at the change's head | Count at the base `06e38f48` |
-| --- | --- | --- | --- | --- | --- |
-| `owner-cases-D-plans-sentence.txt` | `packages/daemon/internal/prompts/go/architect-common.md` | the paragraph "Before you write a plan, read how the earlier plans of this project went: `dispatch plans --project <PROJECT>` prints …" (line 8) and the blank line above it (line 7) | D | 1 | 0 |
-| `owner-cases-D-plans-heading.txt` | `skills/legion-architect/references/plan.md` | the heading "Reading how plans went" (line 92) and the blank line above it (line 91) | D | 1 | 1 |
-| `owner-cases-E-choice-bullet.txt` | `skills/legion-architect/references/plan.md` | the second line of the bullet "This release gives each role one agent for each issue, …": "It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, …" (line 41) | E | 1 | 1 |
+| Drop text | Its file | What it takes out | Arms that take it | Count at `f7705423` |
+| --- | --- | --- | --- | --- |
+| `owner-cases-D-lessons.txt` | `packages/daemon/internal/prompts/roles/architect.md` | the bullet "**Lessons from earlier plans.** Read how the plans of similar issues went (`dispatch plans`) before you choose the steps. …" (line 44) | D | 1 |
+| `owner-cases-E-agent-choice.txt` | `packages/daemon/internal/prompts/roles/architect.md` | the bullet "**An agent for every step.** Write each choice and its reason in the task's text. …" (line 42) | E | 1 |
 
-D keeps `plan.md:94`, "`dispatch steps --issue <KEY>` lists each run of each step of an issue and how it ended", because it names neither `dispatch plans` nor the read of how finished plans went; with its heading gone, it ends the section "When to give it".
-E keeps the bullet's first sentence, "This release gives each role one agent for each issue, the session that role keeps after the issue leaves the workflow too" (line 40), because it says what Legion does and asks the owner for no choice.
-Unlike form E of owner-walk above, E takes the bullet's second line: the bullet stands at the head, and at a label that carries the skills trim (#5564) the drop would occur 0 times, so `label_tree` would build no tree of E there.
-At the head, `git grep -n -i -E 'dispatch plans|plans went|earlier plans|fresh agent|agent of an earlier|fresh or an earlier|which agent|agent the work needs'` over the two files finds seven lines, `architect-common.md:8` and `:10` and `plan.md:20`, `:41`, `:92`, `:95` and `:96`, and each is in a text that D or E takes out.
-
-This checkout holds neither of the two files, and no row of rig.test.ts reads them.
-A change of either that breaks a drop makes `rig.sh label-tree` refuse that arm's tree when a run of `v-guidance-walk` builds it, since `label_tree` refuses a drop it finds other than once.
-The scored runs of `v-guidance-walk` and `v-guidance-judge` show what each arm's tree tells the owner.
+At `f7705423`, `git grep -n -i -E 'dispatch plans|plans went|earlier plans|fresh agent|agent of an earlier|which agent|agent the work needs'` over `packages/daemon/internal/prompts`, `skills`, `packages/pi-legion/src` and `packages/pi-shared/src` finds four lines: lines 42 and 44 of `roles/architect.md`, which the arms take out, and two code comments that ask the owner for nothing (`packages/pi-legion/src/tools.ts:1411`, `packages/pi-shared/src/jj-attribution.test.ts:29`).
+A change of `roles/architect.md` that breaks a drop makes `rig.sh label-tree` refuse that arm's tree when a run of `v-guidance-walk` builds it, since `label_tree` refuses a drop it finds other than once.
+The scored runs of `v-guidance-walk` show what each arm's tree tells the owner.
 
 ## Controller step 3 (`controls/controller-p0-base-step3.txt`)
 
