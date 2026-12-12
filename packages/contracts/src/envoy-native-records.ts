@@ -48,9 +48,13 @@ export const ENVOY_PRESENCE_MISSING_INSTANCE = "_" as const;
 export const ENVOY_LEGACY_POSITION_TOKEN = "legacy" as const;
 
 /** Why the last write of a native position advanced it: a handled copy, a repeat answered
- *  `already-applied`, a refusal after its dead letter, a gap, a transfer, or the context's
+ *  `already-applied`, a refusal after its dead letter, a gap, a transfer, the context's
  *  registration, whose write holds the register answer's watermark and `registration_seq` before
- *  the context handles its first copy. */
+ *  the context handles its first copy, or an accounted write. An accounted write handles nothing:
+ *  it advances `read_seq`, and `mailbox_seq` with it after activation, past copies the merged view
+ *  excludes or past a marker that carries nothing for the host, or it moves only the watermark,
+ *  `accounted_seq` and `accounted_at`. It keeps `source_stream_id` and `source_seq`, and counts as
+ *  neither a receipt nor a refusal. */
 export const ENVOY_POSITION_OUTCOMES = [
   "handled",
   "repeat",
@@ -58,6 +62,7 @@ export const ENVOY_POSITION_OUTCOMES = [
   "gap",
   "transfer",
   "registered",
+  "accounted",
 ] as const;
 export type EnvoyPositionOutcome = (typeof ENVOY_POSITION_OUTCOMES)[number];
 
