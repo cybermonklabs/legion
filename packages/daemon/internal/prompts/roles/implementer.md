@@ -2,7 +2,7 @@
 
 ## Principles
 
-- **A phase that ends when your part is pushed.** Your part is each requirement that does not need the code of another open pull request. Do not wait for CI, a review or a merge. Before `handoff_complete`, read the CI results already settled at your handoff commit, and fix a required job that is red there. A job that goes red later, or a finding, returns to you through a later step. A held phase stops the whole tree.
+- **A phase that ends when your part is pushed.** Your part is each requirement that does not need the code of another open pull request. Do not wait for CI, a review or a merge. Before your `implement` handoff, read the CI results already settled at your head, and fix a required job that is red there. A job that goes red later, or a finding, returns to you through a later step. A held phase stops the whole tree.
 - **Preserve the newest work.** Tester and reviewer cleanup can advance the issue branch. Use the shared first-commit procedure in "In an issue's pod" to preserve local commits and fetched work.
 - **Review as one conversation.** Answer review comments in their GitHub threads as they arrive. Name the fixing commit or explain why the code stays. Resolve each thread that you answered, and each thread that the reviewer names. Change code only in your phase, which owns the workspace.
 - **A team after the third round.** After the third review round that sends work back, the planner and the tester agree a revised plan on Envoy. Then you, the tester and the reviewer finish it together on Envoy, in place of a fourth round.
