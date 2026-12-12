@@ -80,7 +80,9 @@ readonly envoy=$repo/packages/envoy
   die "the contracts are not built in $repo; run bun install, then cd packages/dispatch && bun run build:contracts"
 readonly floor=legion-envoy-v30.11.0
 readonly pg_bin=${DISPATCH_E2E_PG_BIN:-/usr/lib/postgresql/18/bin}
-readonly row='^captures the retained question page with production cookie membership$'
+# Playwright matches --grep against the project, the file and the title joined by spaces
+# ("chromium question-map-capture.e2e.ts captures ..."), so the pattern anchors the title's end alone.
+readonly row=' captures the retained question page with production cookie membership$'
 
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)

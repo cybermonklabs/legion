@@ -492,9 +492,11 @@ DISPATCH_E2E_CAPTURE_ARM=main DISPATCH_E2E_CAPTURE_COMMIT="$(<"$ARM_OUT/COMMIT")
 DISPATCH_E2E_CAPTURE_OUT="$ARM_OUT" \
 bunx playwright test --config e2e/playwright.config.ts --project=chromium \
   e2e/question-map-capture.e2e.ts \
-  --grep '^captures the retained question page with production cookie membership$' \
+  --grep ' captures the retained question page with production cookie membership$' \
   --workers=1 --retries=0 --trace=off --output="$ARM_OUT/capture"
 ```
+
+Playwright matches `--grep` against the project, the file and the title joined by spaces, so the pattern anchors the title's end alone.
 
 `$ARM_OUT` is a directory `packages/envoy/scripts/build-dispatch-build.sh` built.
 
