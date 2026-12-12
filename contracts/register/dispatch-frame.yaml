@@ -108,11 +108,6 @@ copies:
   - {path: "packages/envoy/loadtest/replay_bundle.go", symbol: "replayEvent", schema: "DispatchEvent", child: "events"}
   - {path: "packages/pi-envoy/extensions/consumer-delivery-cards.test.ts", symbol: "commentPayload", at: "function commentPayload(omitted: boolean): Record<string, unknown> {", schema: "DispatchTargetedCommentPayload", child: "events"}
   - {path: "packages/pi-shared/src/agent-stream.test.ts", symbol: "event", at: "const event = rendered({", schema: "DispatchEvent", child: "events"}
-  - {path: "scripts/approval-eval/__tests__/reserve.test.ts", symbol: "event", at: "function event(id: number, type: string, payload: Record<string, unknown>): DispatchEvent {", schema: "DispatchEvent", child: "events"}
-  - {path: "scripts/approval-eval/__tests__/s10-analysis.test.ts", symbol: "event", at: "function event(", schema: "DispatchEvent", child: "events"}
-  - {path: "scripts/approval-eval/__tests__/s10-inputs.test.ts", symbol: "event", at: "function event(", schema: "DispatchEvent", child: "events"}
-  - {path: "scripts/approval-eval/__tests__/trees.test.ts", symbol: "event", at: "function event(", schema: "DispatchEvent", child: "events"}
-  - {path: "scripts/approval-eval/dispatch-read.ts", symbol: "DispatchEvent", schema: "DispatchEvent", child: "events"}
   - {path: "scripts/e2e/dispatch-claimant-delivery.ts", symbol: "DispatchEvent", schema: "DispatchEvent", child: "events"}
 kept_names: []
 kept_matches:
