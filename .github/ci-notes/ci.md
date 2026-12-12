@@ -154,6 +154,7 @@ Only the long sub-job installs Claude Code and Codex, and only its configuration
 With every test file in one target, the job left its limit too little room.
 Its Bazel step took 625 s in a run at 17827e45, on main, and 630 s in a run at 2e6642c9 (run 48886526326), where Bun's run of the tests inside the target took 612.6 s (`Ran 2062 tests across 106 files. [612.60s]`), its rows 591.0 s of that.
 That is past 576 s, 80% of the limit.
+That run ended in failure, on rows of `codex-real.test.ts` and `open-asks-hook.test.ts`, so its row times may be lower than a passing run's.
 Raising the limit until 612.6 s fell under 80% of it would keep the job past ten minutes; split, the two halves run beside each other, so the job takes about as long as its slower half.
 
 The rows of each half, summed, in that CI run and in two Jobs of 4 CPUs and 8 GiB under gVisor; the last row is instead Bun's whole run of each half, its file loading and hooks included, each half run alone in such a Job:
@@ -172,8 +173,6 @@ The other sub-job (checkout, the pull, zsh and Bazel's setup: 34 s) takes about 
 Both are estimates from one run's parts, each under 576 s.
 
 Neither sub-job runs `bun install`: Bazel's own Bun installs the packages inside the Bazel step (`.github/actions/bazel-test`).
-Before the split, two runs of the job that restored neither Bazel cache (the repository cache and the disk cache both missed) fetched and built all its targets need.
-They took 363 s and 373 s: the Bazel step 318 s and 348 s of that, nearly all of it the test target's 301 s and 322 s, and every other step 19 s or less.
 
 The sections from here on are `.github/workflows/ci.yaml`'s own, the router's, in the order
 their comment blocks stood in it.
