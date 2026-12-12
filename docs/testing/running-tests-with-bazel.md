@@ -296,6 +296,18 @@ A suite using those tools activates the shared helper through `checkout.sh --wit
 bazel test --run_under=//bazel/tools:with_tools //path/to/package:test_target
 ```
 
+### Native NATS fixtures
+
+`//packages/pi-envoy:bun_test` owns core-only NATS for the unchanged OMP suites through `services = ["nats_core"]`.
+Its authenticated reply-grant fixture remains a separate JetStream server with its own users, configuration, claimed loopback address and state.
+The shared `packages/envoy-client/test/nats-server.ts` fixture starts the declared `//packages/envoy/internal/testnats/cmd/natsd` executable rather than a container.
+Pi Envoy, Envoy Client and Claude Envoy's main Bun targets bind that binary as `LEGION_TEST_NATSD` and the existing `process-tree.sh` as `LEGION_TEST_PROCESS_TREE`, both with `$(rlocationpath)` and matching `data`.
+The fixture resolves these paths at startup, not while importing skipped suites.
+A native developer run supplies an absolute `LEGION_TEST_NATSD`; it downloads nothing and has no Docker or ambient-service fallback.
+On Linux under Bazel, the fixture records its own child's PID and start ticks before exec, then appends native readiness and final reaped-exit receipts to the existing `services-lifecycle.jsonl`; its native log survives state cleanup beside those receipts.
+`LEGION_TEST_NATS_OWNER` records the public target label even through service wrapping.
+Startup, client reads and removal use the budgets documented in `nats-server.ts`.
+
 ### Standalone NATS fixture modes and claims
 
 `//packages/envoy/internal/testnats/cmd/natsd` runs the standalone test server.

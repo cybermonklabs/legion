@@ -520,8 +520,9 @@ CI's ARM64 `claude-envoy-share` lane installs the default release in the reposit
 `.codex-pin` is one line ended by a newline: the version, one space, and the npm integrity (`sha512-…`) of that version's `linux-arm64` tarball, the `dist.integrity` the registry gives for `@openai/codex@<version>-linux-arm64`, so a raise of the release writes both.
 Only that lane passes `LEGION_TEST_CODEX` into its Bazel tests.
 Without it the file fails on GitHub Actions (`GITHUB_ACTIONS=true`) with an error naming `LEGION_TEST_CODEX`, and a run anywhere else skips.
-Its reference rows (`real references: …`) also need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
-The SessionStart/inbox, side-question and Stop rows need neither.
+Its reference rows (`real references: …`) also need NATS: `referenceNats` uses `LEGION_TEST_NATS_URL` when set, otherwise it starts a test-owned native `natsd` declared through `LEGION_TEST_NATSD`.
+For native developer runs without `LEGION_TEST_NATS_URL`, set `LEGION_TEST_NATSD` to the executable's absolute path.
+The SessionStart/inbox, side-question and Stop rows need no NATS server.
 Run it from the repository root with the package's `test` script; `/path/to/codex` is the native Codex binary:
 
 ```bash
@@ -1163,8 +1164,9 @@ repository root pins, against a stand-in Messages endpoint and Dispatch: the lis
 at startup, on `--resume`, after `/compact` and in a subagent. It skips without `LEGION_TEST_CLAUDE`,
 except on GitHub Actions, where `.github/actions/install-claude-code` installs the pin.
 
-The reference cases (`real references: …`) need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
-The startup, resume, compaction and subagent cases need neither.
+The reference cases (`real references: …`) need NATS: `referenceNats` uses `LEGION_TEST_NATS_URL` when set, otherwise it starts a test-owned native `natsd` declared through `LEGION_TEST_NATSD`.
+For native developer runs without `LEGION_TEST_NATS_URL`, set `LEGION_TEST_NATSD` to the executable's absolute path.
+The startup, resume, compaction and subagent cases need no NATS server.
 The Legion bridge case also needs `LEGION_TEST_LEGION` to name a `legion` built from this checkout: the one installed in the machine's image is not this checkout's.
 Without the variable only that case skips; a value that resolves to no executable fails the file.
 

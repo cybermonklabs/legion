@@ -133,7 +133,7 @@ fixture() {
     "$root/packages/daemon/docker" "$root/packages/daemon/internal/testnats" \
     "$root/packages/daemon/internal/ompsessions" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
-    "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
+    "$root/packages/envoy/internal/tests3" \
     "$root/scripts/e2e/lib" "$root/packages/dispatch/e2e" \
     "$root/packages/pi-legion/scripts/skill-scenarios" "$root/packages/envoy/deploy/scripts" \
     "$root/tools/quality/internal/tools"
@@ -236,7 +236,7 @@ YAML
   local go_file
   for go_file in packages/daemon/internal/testnats/nats.go \
     packages/daemon/internal/ompsessions/searchpath_test.go \
-    packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
+    packages/envoy/internal/testpg/testpg.go \
     packages/envoy/internal/tests3/seaweedfs.go \
     tools/quality/internal/tools/shellcheck.go tools/quality/internal/tools/sqruff.go; do
     cat > "$root/$go_file" <<YAML
@@ -245,11 +245,13 @@ package testimage
 const Image = "$REGISTRY@$NATS"
 YAML
   done
-  cat > "$root/packages/envoy-client/test/nats-server.ts" <<YAML
-const NATS_IMAGE = "$REGISTRY@$NATS";
-export { NATS_IMAGE };
+  # Exercise image scanning for a string literal passed directly to a call.
+  cat > "$root/packages/envoy/internal/testnats/nats.go" <<YAML
+package testimage
+
+const Image = "$REGISTRY@$NATS"
 // The scanner also reads an image literal passed directly to a call.
-docker("run", "--rm", "$REGISTRY@$NATS", "-js");
+func launch() { docker("run", "--rm", "$REGISTRY@$NATS", "-js") }
 YAML
   cat > "$root/packages/dispatch/e2e/visual-run.sh" <<YAML
 #!/bin/sh
@@ -865,11 +867,11 @@ check "names the action input and asks for a digest" \
 
 echo "case: rule 6 — a reference whose digest no row holds"
 root=$(fixture digest-unknown)
-sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
+sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy/internal/testnats/nats.go"
 run_check tree "$root"
 check "a digest outside the file fails" "$(is "$status" 1)"
 check "names the file to add it to" "$(contains "$out" 'names a digest no row of .github/ci-images.yaml holds')"
-check "and the line to edit" "$(contains "$out" "nats-server.ts${colon}1:")"
+check "and the line to edit" "$(contains "$out" "nats.go${colon}3:")"
 
 # A job's container is read from the parsed YAML, like a service's image, and rule 6 reads its
 # digest against the rows whatever kind of row holds it.

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The Bazel test target owns core-only NATS for Oh My Pi delivery and a separate
+  native JetStream fixture for the authenticated replay-grant case.
+time: 2026-12-12T06:19:44Z
+custom:
+  Issue: pr8923

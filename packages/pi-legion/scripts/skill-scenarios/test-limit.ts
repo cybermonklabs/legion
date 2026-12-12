@@ -75,11 +75,11 @@ export const RIG_STEP: Wait = { part: "a rig.sh step", boundMs: 240_000 };
 export const JUDGE_ROW_WORK: Wait = { part: "a judge-omp row's normal work", boundMs: 5_446 };
 
 /**
- * The margin a judge's Docker call gets over the slowest measured one: the margin
- * packages/envoy-client/test/nats-server.ts gives a NATS container's start (NATS_START_HOOK_MS,
- * 4.4 times the slowest `docker run -d` it measured). A judge's Docker calls bring its image and
- * start its container, so they take a start's margin. It is copied from that file's prose, not
- * read from it.
+ * The margin a judge's Docker call gets over the slowest measured one. On the shared devbox
+ * on 2026-11-21, at one-minute loads of 1,531 to 1,620, `docker run -d` for NATS took
+ * 113.4 s, 81.5 s and 6.3 s. The server was ready at the first logs read, 0.12 to 0.16 s
+ * later. A 500 s startup allowance divided by 113.4 s is about 4.4. A judge's Docker calls
+ * bring its image and start its container, so they take that margin.
  */
 const DOCKER_BOUND_MARGIN = 4.4;
 
@@ -91,9 +91,9 @@ const DOCKER_BOUND_MARGIN = 4.4;
  * it comes from the slowest call of these rows a daemon that answered took: CI's logs time rows,
  * not calls, and a row's time bounds each of its calls from above, so the slowest row
  * (JUDGE_ROW_WORK, 5,446 ms) stands for that call. DOCKER_BOUND_MARGIN times it is 23.96 s, and
- * rig.sh takes whole seconds: 24 s. The devbox's daemon is far slower under load (nats-server.ts
- * measured a `docker run -d` of 113.4 s at a load of 1,531), and there a call past 24 s fails its
- * row, naming the call.
+ * rig.sh takes whole seconds: 24 s. The devbox's daemon is far slower under load (the measurement
+ * above timed a `docker run -d` at 113.4 s at a load of 1,531), and there a call past 24 s
+ * fails its row, naming the call.
  */
 export const JUDGE_DOCKER_CALL: Wait = {
   part: "a Docker call of rig.sh judge-omp",

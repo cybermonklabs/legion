@@ -491,12 +491,12 @@ export function dispatchEnvelope(
  * The NATS server the real-host reference rows of one scope relay their frames over, and the
  * one the plugin under test connects to: hand the same URL to both. A URL the caller names in
  * LEGION_TEST_NATS_URL wins (a builds Job's, or a pod's own nats-server). Without one, it is a
- * container of this file's own (`natsServer`, `@legion/envoy-client/test/nats-server`), started
- * in the scope's `beforeAll` and removed in its `afterAll` with the bounds the reply-grant rows
- * give them, so a run without the variable needs Docker. Call it once where the rows' hooks
- * run: at module scope, or in the `describe` body of the rows. Register the stop before the
- * directory's removal hook, and the start after its creation hook. `skip` is the scope's own
- * skip, so a scope whose rows all skip starts and removes no server.
+ * native server of this file's own (`natsServer`, `@legion/envoy-client/test/nats-server`),
+ * started in the scope's `beforeAll` and removed in its `afterAll` with the bounds the
+ * reply-grant rows give them. The executable is declared as LEGION_TEST_NATSD.
+ * Call it once where the rows' hooks run: at module scope, or in their `describe` body.
+ * Register the stop before the directory's removal hook, and the start after its creation hook.
+ * `skip` is the scope's own skip, so a scope whose rows all skip starts and removes no server.
  */
 export function referenceNats(skip: boolean): () => string {
   const named = process.env["LEGION_TEST_NATS_URL"]

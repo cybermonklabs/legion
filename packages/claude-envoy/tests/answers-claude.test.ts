@@ -649,9 +649,10 @@ interface RealClaudeSetup extends ClaudeSetup {
   readonly routes: ReferenceRoutes
 }
 
-// Only the reference rows relay over NATS, so only they start its server: the one at
-// LEGION_TEST_NATS_URL, else a container of this file's own, which needs Docker (`referenceNats`).
-// A run with neither fails these rows alone.
+// Only the reference rows relay over NATS. `referenceNats` uses LEGION_TEST_NATS_URL when set,
+// else starts its own native natsd declared through LEGION_TEST_NATSD. Native developer runs
+// without a URL set LEGION_TEST_NATSD to the executable's absolute path.
+// A run with neither prerequisite fails these rows alone.
 describe("over NATS", () => {
   const natsUrl = referenceNats(skipped)
 

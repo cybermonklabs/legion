@@ -53,18 +53,7 @@ jobs:
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # The nats service below, for extensions/card-delivery-omp.test.ts; .bazelrc's ci
-      # configuration passes it to the tests.
-      LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
       CONFIGURED_GROUP: pi-envoy/pi-envoy
-    # The NATS server extensions/card-delivery-omp.test.ts delivers Envoy cards and a person's Send
-    # through (LEGION_TEST_NATS_URL above): the copy of nats:2.15.1, the version the deployment
-    # runs, pinned by digest.
-    services:
-      nats:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1 (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
-        ports: ["4222:4222"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,10 +78,9 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # The contracts build, the typecheck, the tests (LEGION_E2E, the target's own env, runs the
-      # docker-backed reply-grant row of extensions/envoy.test.ts, which starts a NATS server from
-      # NATS_IMAGE of packages/envoy-client/test/nats-server.ts, the copy of nats:2.10) and the
-      # release's pack (release.yaml's pi_envoy_build job; scripts/pack-check.sh checks what the
-      # tarball ships), on Bazel's own Bun and install.
+      # reply-grant row on its own authenticated JetStream natsd, separate from the target's
+      # core-only NATS for OMP delivery) and the release's pack (release.yaml's pi_envoy_build
+      # job; scripts/pack-check.sh checks what the tarball ships), on Bazel's own Bun and install.
       - name: Run the reached pi-envoy targets with Bazel
         uses: ./.github/actions/bazel-test
         with:

@@ -176,7 +176,10 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//bazel/nats:__pkg__",
         "//bazel/postgres:__pkg__",
+        "//packages/claude-envoy:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//packages/envoy-client:__pkg__",
+        "//packages/pi-envoy:__pkg__",
     ],
 )

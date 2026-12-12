@@ -53,10 +53,6 @@ jobs:
       # tests/codex-real.test.ts needs the native Codex to exercise the legacy hooks and inbox.
       # Install .codex-pin here so those rows run in this lane instead of skipping.
       - uses: ./.github/actions/install-codex
-      - name: Pre-pull the NATS image the reply-grant row runs
-        uses: ./.github/actions/pull-test-images
-        with:
-          images: ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
       # tests/send-arguments.test.ts runs envoy-send's printed resend command under bash and under
       # zsh, whose EQUALS option reads a bare `=word` as a path, and fails the zsh row on CI where
       # zsh is missing; the runner image has no zsh.
@@ -72,10 +68,10 @@ jobs:
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # The lint, the typecheck, the release's build and check (scripts/verify-build.sh: nothing
       # commits dist/ or legion/, and release.yaml's claude_envoy_build builds them), and the tests
-      # (LEGION_E2E, the target's own env) and the release's two packs (tests/pack-check.sh: the
-      # Claude Code plugin with this tree's legion.daemonApiVersion, and the Codex plugin), each
-      # over the build it makes and checks in its own copy first; all on Bazel's own Bun and
-      # install.
+      # (LEGION_E2E, the target's own env; the NATS fixtures start their own declared native natsd)
+      # and the release's two packs (tests/pack-check.sh: the Claude Code plugin with this tree's
+      # legion.daemonApiVersion, and the Codex plugin), each over the build it makes and checks in
+      # its own copy first; all on Bazel's own Bun and install.
       - name: Run the reached Claude Envoy plugin targets with Bazel
         uses: ./.github/actions/bazel-test
         with:

@@ -90,22 +90,28 @@ bun_script_test(
 )
 
 # Job claude-envoy (unit claude-envoy/claude-envoy): the test script (`bun run test`), after the
-# build its tests read (_BUILT), with LEGION_E2E on, which runs
-# tests/agent-stream-reply-grant.test.ts's NATS image
-# under the runner's Docker. tests/answers-claude.test.ts runs the pinned Claude Code
-# (LEGION_TEST_CLAUDE, which --config=ci passes) and tests/send-arguments.test.ts a row under
+# build its tests read (_BUILT), with LEGION_E2E on. The reply-grant row and real-host answer
+# harness start their own declared native natsd. tests/answers-claude.test.ts runs the pinned
+# Claude Code (LEGION_TEST_CLAUDE, which --config=ci passes) and tests/send-arguments.test.ts a row under
 # zsh, each refusing on GitHub Actions without it. The script runs every test file, so
 # tests/build-inputs.test.ts too, which holds the bundles' reads to paths inside the repository's
 # root: the store is inside the copy (store_in_copy), as in bun_test_build_inputs below. Its hard
-# links and the runner's Docker daemon are outside the sandbox's mounts, so the target runs
-# outside it.
+# links are outside the sandbox's mounts, so the target runs outside it.
 bun_test(
     name = "bun_test",
     timeout = "long",
     srcs = glob(["**/*.test.ts"]),
     before = _BUILT,
-    data = _TEST_DATA,
-    env = {"LEGION_E2E": "1"},
+    data = _TEST_DATA + [
+        "//packages/envoy/internal/testnats/cmd/natsd",
+        "//scripts/e2e/lib:process-tree.sh",
+    ],
+    env = {
+        "LEGION_E2E": "1",
+        "LEGION_TEST_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
+        "LEGION_TEST_NATS_OWNER": "//packages/claude-envoy:bun_test",
+        "LEGION_TEST_PROCESS_TREE": "$(rlocationpath //scripts/e2e/lib:process-tree.sh)",
+    },
     store_in_copy = True,
     tags = [
         "no-sandbox",
