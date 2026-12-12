@@ -9,6 +9,7 @@ body: |-
   `isJson` says whether a type is JSON. Every canned answer, JSON included, is checked against
   the declared status, media type and body schema. A `handler`'s answer remains unchecked and is
   served unchanged, so tests can supply legacy or malformed responses on purpose.
+  Search instructions explain OR alternatives and the different no-hit procedures for plain words and required terms or phrases.
 time: 2026-12-07T19:00:29Z
 custom:
   Issue: contracts-command

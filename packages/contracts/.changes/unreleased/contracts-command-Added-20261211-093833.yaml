@@ -21,6 +21,9 @@ body: |-
   The copy inventory lists the targeted-answer test's partial `SessionAnswer` expectations as copies
   for both Dispatch API versions and keeps incidental matches on ECS container projections and the
   hook's local refresh results.
+  Search tool descriptions explain OR alternatives and distinguish keyword rules from meaning matches at a past time.
+  No-hit guidance distinguishes plain any-word queries from required-term and phrase queries.
+  The instruction not to repeat a search after a server failure is unchanged.
 time: 2026-12-11T09:38:33Z
 custom:
   Issue: contracts-command

@@ -3574,7 +3574,7 @@ The bound after `D` holds while the watch can read: where its dial or its query 
 The race: Postgres can grant the lock between the watch's read of `pg_locks` and the moment the cancel takes effect, in which case the cancel interrupts the statement's own work; a transactional attempt rolls back and the next start runs the migration again.
 So the guarantee is that every wait that holds readers, which the watch sees from `D` on, is cancelled, and no such wait outlasts `D` by more than `deadlineInterval` (100 ms) plus the cleanup — not a promise that no work is ever interrupted.
 The cleanup bound after `D` is the sum of `pgmigrate`'s own constants on that path: the cancel query's timeout (`deadlineCancelTimeout`, 1 s, covering the watch's dial too where it has none yet) + the close of the watch's connection (`watchCloseTimeout`, 1 s) + the deferred diagnosis ([`pgmigrate.LockTimeout`](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) plus `diagnosisCleanupTimeout`, 1 s) = `deadlineCleanup`, plus the rollback of the attempt's already-aborted transaction (one round trip on the attempt's open connection, which no constant bounds) and, in Dispatch, the release of the migration advisory key (`duty.FreeSessionLockThenReset`, each call under `duty`'s `LeaseCall` timeout).
-For a concurrent build or drop, `ExecNonTransactional` also restores session settings under `diagnosisCleanupTimeout` (1 s), and Dispatch's `closeBounded` closes its connection under `pgmigrate.LockTimeout`.
+For a concurrent build or drop, `ExecNonTransactional` also restores session settings under `diagnosisCleanupTimeout` (1 s), and Dispatch's `closeAndDrop` closes its connection under `pgmigrate.LockTimeout`.
 A start that a cancel fails therefore fails by `D` + `deadlineInterval` + `deadlineCleanup` (the cut, the interval and the cleanup), plus `diagnosisCleanupTimeout` and the close of its connection for a build or a drop, plus the rollback (and, in Dispatch, the key's release): `TestARunsBudgetCutCancelsALockWait` asserts that bound for an attempt begun with none of the budget spent, the budget + `deadlineInterval` + `deadlineCleanup`.
 
 So the budget bounds the time a start spends in attempts that time out and in the pauses between them, not the start.
@@ -6170,17 +6170,23 @@ Every indexed text, headline, and duplicate-title comparison passes through `sea
 A document's markdown, and so an issue's spec, passes through `search_document_text` (`20261121060636`), which removes the ask blocks and then applies `search_text`:
 removed after it, a block between two runs joined them into one run that nothing broke, which the text-search parser read again from each letter, so 41,000 bytes of `a_` runs between ask blocks took 5 s per vector.
 The document and issue triggers, the related-item check and the duplicate check each call it, so the text each compares with a stored vector is built as every vector written since that migration was.
-A query is not normalised and is limited to 1,000 characters.
-`websearch_to_tsquery` ANDs a person's words, so a question of theirs answers nothing as soon as one of its words is in no item at all.
-That AND is what every search runs, whatever the question's length, and a question it answers is answered from it and nothing else.
-Only a question it answers nothing at all for is searched a second time, for the `searchBroadenWords` (5) rarest words of the question ORed, each stemmed by the same `websearch_to_tsquery`, the words the question excludes ANDed onto them so that a `-word` still leaves its rows out (`searchRarestWords`).
-Rarest is the document frequency the project's own term statistics hold (`search_term_stats`, the counts the related-item check weighs its terms by: `relatedCoordinationRank`), and a word those statistics do not know is kept only once the words they do know are spent.
-The bound is what keeps that second search a search:
-ORing all thirty of one ask's own words matched about 43,000 items of a corpus of 79,555, where the AND of them matched the one ask the question was written from, and with each leg read `contracts.SearchKindDepth` deep that ask left the page altogether.
-`ts_rank_cd` ranks what either search matched, which puts a row holding all of the words first.
-The operator forms a person writes — a `"phrase"`, an `OR`, a `-word` — are `websearch_to_tsquery`'s own reading throughout, and the answer names the ones it read (`query.operators`, `contracts.SearchOperator*`) and whether that second search is what answered (`query.broadened`).
+A query is limited to 1,000 UTF-16 units (`contracts.SearchQueryMax`).
+At the present, the keyword half ranks matches by BM25 over `search_items` (`readSearchEngine`, `readBM25`).
+A query without operators can match any of its analyzed words.
+An item scores higher for each query word it holds, especially a rare one.
+A quoted phrase, an exclusion or OR applies PostgreSQL's `websearch_to_tsquery` conditions.
+Each OR branch is an alternative, with unquoted indexable words required together within that branch.
+Quoted phrases require word order, and an exclusion rejects its word or phrase.
+Present-time meaning candidates also meet an operator query's conditions (`searchBM25MeaningPage`).
+At a cut, the keyword legs always use `websearch_to_tsquery`, including its AND between plain words.
+Meaning legs at a cut can contribute matches without those words.
+An empty result never triggers a second search over fewer or rarer words.
+A meaning timeout can still trigger the keyword fallback described below.
+The answer names the operators it read (`query.operators`, `contracts.SearchOperator*`).
+It retains `query.broadened: false` at the present and at a cut for clients that require that field.
 
-Three filters narrow every leg of a search beside `project`, each in the arm itself rather than over the page, so a filtered search reads its own matches as deep as any other search reads (`searchRowFilters`):
+Three filters narrow search beside `project`, before candidate limits, so a filtered search reads its own matches rather than filtering a page:
+the present uses `searchBM25Filters` and the meaning-arm filters, while cut-time keyword legs use `searchRowFilters`.
 `status` is the status of the issue a row belongs to, and a row whose kind has no issue — a project document, and a comment or ask on one — matches no status at all;
 `author` is the actor that wrote the item the row names, matched on its id (a person's login or a session's id), an issue's and a document's being their creator;
 and `updated_since` (RFC 3339) is when the item itself was last written, not when anything on its issue moved, since an issue's `updated_at` moves whenever anything on it does.
@@ -6202,7 +6208,6 @@ Each test is written as a null test of its value (`searchPlanNeutral`), which th
 The issue arm also tests, over the issues it reads by key above its limit, each issue's own project, so no answer rests on a vector's label alone.
 A search naming several projects binds only those of them the caller may read (`projectArgument`), so it reads none of the rows of the others; one naming none the caller may read binds them as named, and every arm answers nothing.
 A search at a past time reads the caller's access as it stands today, never the access tables at the cut.
-The rarest-words fallback counts the statistics of those projects alone, so the words it broadens by are the ones it would choose were that project never written.
 A row of no project, a comment or an ask on an agent conversation's file, passes by its owner's rule (`access.OwnedRowClause`, the rule `access.ItemOwnerClause` states, over the owner the arm has joined: `searchOwnedReadable`): to the conversation's own session whatever project is private, and to the readers the session and content rules admit (`access.PartyClause`).
 A search at a past time reads that rule over the document as the cut gives it, and the rule's own reads, of the session's ties and projects, as they stand today.
 The present's meaning ask arm tests that rule above its candidate limit, over its candidates alone (`searchMeaningAskOwnerRule`), and inside its walk lets an ask of no project through: the rule's reads are no walk of an index, and inside the walk they kept it off `embeddings_cosine_ask_part`.
@@ -6210,8 +6215,10 @@ So an ask of no project the caller may not read can take a place among the arm's
 A personal token reads what its own list lets it read, and that list names no project at this release, so it reads no private project, its own person's among them.
 
 Search covers issue titles, the latest settled document text, comments, asks (questions, option labels and descriptions, free-text answers and the options an answer chose), and messages.
-An issue's own vector carries its key and its title at weight `A`, as `0088` left them, and the markdown of the latest version of its primary document at weight `C` (`20261105145242`), so an issue whose title holds none of its spec's words is still found by them, and below every issue whose key or title holds them:
-`ts_rank_cd`, which ranks every keyword arm, scores `A` at 1.0 and `C` at 0.2.
+An issue's own vector carries its key and title at weight `A`, and its primary document's latest markdown at weight `C` (`0088`, `20261105145242`).
+Its spec can therefore match a query even when its title holds none of those words.
+Cut-time keyword legs use `ts_rank_cd`, which scores `A` at 1.0 and `C` at 0.2.
+Present searches rank the issue's text and name by BM25, then fuse list positions as described below.
 The spec is read as the document arm reads that same document, through `search_document_text`, and a new version of it re-indexes its issue through `20261105145243`'s trigger on `artifact_versions`, as `0140`'s queues the issue's embedding.
 An ask hit's excerpt is cut from that same indexed text (the question, then `ask_search_suffix`), never from the options' raw JSON, and the hit carries `ask`, where the ask stands when the search ran:
 `open`, `answered` with its latest answer, or `resolved` with its resolution and, when anyone answered it, the last answer it had, which for an ask that document settlement retracted while it was answered is read from its `ask.answered` events, since its row keeps none.
@@ -6230,15 +6237,23 @@ Meaning search, where an embedder is configured (below), ranks by the embedding 
 Comments and documents have no vector index of their own kind, as issues, asks and messages have (migrations `20261206023335` to `20261206023337`), so a comment or document meaning arm reads every vector of its kind or walks `embeddings_cosine`, which holds every kind's vectors, and on a corpus of production's size that read alone outlasts the meaning statement's 15 s bound.
 Until those kinds have an index of their own, every meaning statement of the present, search's and the related-item check's, leaves the comment and document arms out (`searchMeaningUnindexedKinds`, `internal/dispatch/api/search.go`).
 It finds issues, asks and messages by meaning and by their words, and comments and documents by their words alone: one that shares no word with the query is not found until those kinds have an index of their own.
-Each comment and document its kind's keyword arm keeps (its best 100) takes its meaning term from its own windows (`searchOwnWindowLegs`): the cosine of its nearest window at or above the floor, weighted as a meaning hit's, and that window's best block as `block_id`, which a document hit's `href` links as `#b-<block>`.
-It takes those candidates in keyword-rank order and reads their windows through the index of each window's owner: one statement reads at most 250 document vectors and 50 comment vectors (`searchOwnWindowDocumentWindows`, `searchOwnWindowCommentWindows`), and counts at most one window more than that of each kind to decide which candidates fit, so a cold statement reads a few hundred vectors; a search that matches nothing and runs again for its rarest words spends the budget again.
+Each comment or document among its kind's best 100 keyword candidates can also enter the meaning list (`searchOwnWindowLegs`).
+Its nearest visible window at or above the meaning floor supplies the cosine similarity and the best block as `block_id`.
+A document hit's `href` links that block as `#b-<block>`.
+Candidates are read in keyword-rank order through the index of each window's owner.
+One statement reads at most 250 document vectors and 50 comment vectors (`searchOwnWindowDocumentWindows`, `searchOwnWindowCommentWindows`).
+It counts at most one extra visible window per kind to decide which candidates fit.
 A window counts, for the term and for the budget, only where the reader may see every block it covers, by the same check that decides which covered block a hit names: a window over a block its author keeps to themselves gives a reader who may not see it no meaning term and spends none of their budget, so a hidden block changes nothing that reader's search answers.
 The count tests each window it reads for that, so a candidate with many windows the reader may not see costs reads of those windows' rows beside the budget's, though never their vectors.
 A candidate whose visible windows do not fit in what earlier candidates of its kind left, and every later candidate of the same kind, scores on its words alone and carries no `block_id`, so an issue, ask or message the query matches by meaning can rank above it; each kind has its own walk and budget, so a document that does not fit stops no comment's term.
 Which candidates take the term depends on the query, the corpus and the reader alone, never on `offset` or `limit`, so the pages of one query over an unchanged corpus walk one order.
 A match within the budget scores and names the block its kind's meaning arm gave it, wherever that arm kept its nearest window and the reader may see every block of it.
 The answerer's searches for an answer run (Answering a question, below) run search's statements over every kind at the present (`goingSearch`), so they too find comments and documents by their words alone and rank them so.
-A search whose `kind` names comments, documents or both and no other kind runs this meaning statement when one of the process's meaning slots is free, under that slot, and while every slot is held it answers by its keyword statement, unmarked and with no embedding call, where any other search is refused `503 SEARCH_BUSY`; on a server with no embedder it is answered `degraded: embedder_unavailable`, as every search there is.
+A present search requesting meaning, restricted to comments, documents or both, takes a meaning slot only if one is free.
+If every slot is held, it runs its keyword statement without a degraded mark or an embedding call.
+Other interactive searches wait for a slot, then run keywords if that wait expires.
+That path marks hits `degraded: embedder_unavailable`, or answers `503 SEARCH_BUSY` when the keyword search finds none (`runKeywordBusy`).
+A search requesting meaning on a server with no embedder answers by keywords with `degraded: embedder_unavailable`.
 A search at a past time (`as_of`) is unchanged: it still reads comment and document windows by meaning.
 
 **Issue heap pages reserve room for updates.**
@@ -6408,22 +6423,32 @@ its pass drops every vector the old identity made, and search finds by meaning o
 a new place that cannot embed leaves the old vectors in the database, unused by search, until it can.
 A model change on Azure takes a new deployment name, since the identity names the deployment, not the model behind it.
 
-Every match is ranked on one list across the kinds, by one score, rather than on a list of its own merged with the others by the position it holds there.
-Each leg contributes its own score — the keyword leg's `ts_rank_cd` with length normalisation (flag 32), the meaning leg's cosine similarity — weighted onto the one scale the two can be added on (`searchKeywordWeight` 1, `searchMeaningWeight` 0.4), and the sum is divided by 61, the score reciprocal rank fusion gave the first row of a list, which is the scale `rank` has been published on since LEGION-386.
-A row both legs find scores the sum of both, which is above what either leg alone gives it.
+Search ranks hits across kinds rather than putting each kind's results ahead of the next.
+At the present, the body and title lists rank by BM25, and the meaning list ranks by cosine similarity.
+Each list spans all kinds.
+Reciprocal rank fusion sums `1 / (60 + place)` over the lists holding each distinct hit (`searchBM25FusedSQL`).
+An issue also ranks at least `searchIssueAboveItsDocument` (1e-9) above its best matching document.
+At a cut, each keyword leg contributes length-normalized `ts_rank_cd` (flag 32), and each meaning leg contributes cosine similarity.
+Those scores are weighted by `searchKeywordWeight` (1) and `searchMeaningWeight` (0.4), summed per hit, then divided by 61 (`searchFusedSQL`).
+A hit both legs find receives both contributions.
 No kind is ranked ahead of another, in the legs or in the page: a kind leads only by scoring highest.
 Hits that score alike are ordered by recency and id, so the order is total and consecutive `offset`s walk it once while the corpus holds still.
 An issue the query names by key leads the page by `searchOwnKeyLead`, which is above every score the legs can reach together.
 A query that is one issue key is read in each form a person writes it (`searchKeyForms`): `INFRA-1042`, `infra-1042`, `INFRA 1042` with a space where the hyphen is, and the number alone.
-Only the first two match an issue's own vector, which holds its key as one hyphenated lexeme (`'infra' <-> '-1042'`), so the statement is given the keys themselves (`q.own_keys`) and its issue arm matches an issue named by key as well as one its tsquery finds.
+The statement receives the resolved keys in `q.own_keys`, so the issue arm includes a named issue even without a keyword match.
 The number alone names the issue of that number in the project the request reads it in, or in every project at once, and then every one of them heads the list, in project order, before any other row.
 That project is `project` when the request narrows by one, since an issue the filter leaves out cannot be on the page whatever else a request says, and otherwise `number_project`, the project of the page the search was made from.
 `number_project` narrows nothing: a search carrying it answers every project's rows, as a search carrying nothing does, and the answer's `filters` never echoes it.
 It is the one thing the page a person searches from decides, so the bar can search everything from an issue page and still put that issue first for its own number.
 The forms are read in Go rather than by a pattern inside the statement, because the statement then matches a list of keys against the issues primary key, which an index answers, where a pattern tested over every row of `issues` is a scan of that table on every search.
 A number alone is the one form that costs a read of its own (`searchOwnIssueKeys`), since only `issues` knows which projects hold that number.
-Each leg keeps its best `contracts.SearchKindDepth` (100) hits:
-the answer's `total` counts every match of every kind, and `reachable` the hits the pages can return, so an `offset` at or past `reachable` answers no hits with both counts.
+At the present, each kind contributes its best `contracts.SearchKindDepth` (100) hits per body, title or meaning list.
+At a cut, each kind contributes its best 100 hits per keyword or meaning leg.
+The present-time `total` counts keyword matches up to `contracts.SearchTotalCap` (1,000), then adds reachable hits that count omitted (`searchBM25Totals`).
+The answer sets `total_capped` when the keyword count stopped at that cap.
+A search at a cut counts every match without that cap.
+`reachable` counts the hits the pages can return.
+An `offset` at or past `reachable` answers no hits with both counts.
 Meaning search can walk a vector index for each kind.
 For issues, asks and messages, a walk that stops before its candidate limit checks whether more rows qualify.
 If the walk already covers the qualifying rows, its scored rows are reused; otherwise an exact sort replaces it.
@@ -6450,12 +6475,25 @@ an answerer search names the caller and the client of the request that asked the
 It holds the words, made storable the same way and cut to their first 1,000 UTF-16 units (`contracts.SearchQueryMax`, the longest query a search route takes), with `words_cut` true where the search's words were longer, as an answerer search's can be: a question holds up to 2,000 units and the model's later queries have no bound, and the cut keeps every row within 9,000 bytes and changes nothing the search ran or answered.
 It holds in `filters` what the search narrowed by, each left out where it named none: the first 10 projects it names with `project_count`, how many it names, `number_project`, `status`, `author`, the window's `since` and `until`, the kinds, and `as_of`, the cut of a search at a past time.
 It holds `keywords_only`, `page_limit`, `page_offset`, `total` (null where the search failed), `broadened`, and `shape`, the statement's shape as the request line names it (`keyword`, `meaning-every`, `none` and the rest).
+New records store `broadened: false` (`searchRecordBroadened`).
+Older stored records can carry `broadened: true`, steps named `rarest_words` and `broadened_statement`, or a shape ending in `+broadened`.
 It holds the ranked results as each result's kind and id in rank order, with no title, snippet or other text, so the largest row stays under 9,000 bytes.
 `fallback_reason` is why the meaning half fell back to keywords, read from the contexts and not from the error's text, and null where it did not:
 `no_embedder`; `embed_timeout`, the query embedding's own 3 s bound ended it; `embed_cancelled`, the search's own context ended while it embedded, as when a person types on in the command bar or an answer run's deadline passes; or `embed_failed`, an embedder's error or a wrong number of vectors.
-The fifth, `meaning_timeout`, is a meaning statement that reached its 15 s bound followed by the one keyword read of at most 1 s after it (`runMeaningSearchWithFallback`), whatever that read found: the search that answers the read's hits with `degraded: "meaning_timeout"` and the one that answers `503 SEARCH_TIMEOUT` because it found none both hold it, and a search with under 1 ms left for the read runs none and holds no reason.
+The fifth, `meaning_timeout`, means a meaning statement timed out and a keyword fallback ran, whatever that read found.
+Its hits answer with `degraded: meaning_timeout`, while an empty or failed fallback keeps the timeout refusal.
+Without hedging, a present-time meaning statement has a 15 s bound, followed by a keyword read of at most 1 s.
+At a cut, those statements share 15 s: 9 s for meaning and 6 s reserved for keywords (`searchBoundsAtACut`).
+A present-time hedge starts the keyword read alongside meaning, under the remaining shared bound (`runHedgedMeaningSearch`).
+With less than 1 ms left for an ordinary fallback, no keyword read runs and no fallback reason is recorded.
 `embedder` and `text_version` name the vector set the meaning statement read, the embedder's identity and `refs.EmbeddedTextVersion`, and are both null for a search that read none: a keyword-only one, one that fell back, and one that ran no statement.
-`steps` lists each step that ran, in order, as `{name, us, outcome}`: `keys`, `numnode`, `embed`, `statement`, `rarest_words` and `broadened_statement`, `keyword_fallback` (the keyword read right after a meaning statement its bound ended, whose own step ends `timed_out`), `post_marks`, and on a route `asks_at_cut` and `display`.
+`steps` lists each step that ran, in order, as `{name, us, outcome}`.
+The current names are `keys`, `numnode`, `meaning_slot`, `embed`, `statement`, `keyword_fallback`, `post_marks`, and, on routes, `asks_at_cut` and `display`.
+`numnode` checks a query that names no issue key.
+`meaning_slot` records an interactive wait only when no slot was immediately free.
+`keyword_fallback` follows a timed-out meaning statement with the keyword read's outcome.
+With hedging, that step measures from the meaning statement's end, even if the keyword read started earlier.
+Empty pages run neither `asks_at_cut` nor `display`, and steps that did not run are absent (`searchAnswer`, `search_record.go`).
 No two overlap, so their sum is at most `total_us`, which for a route search is its handler's whole time, and `embed_us` is the `embed` step's.
 `status` is `ok`, `timed_out` (a statement its bound ended, which a route answers `503 SEARCH_TIMEOUT`), `canceled` (the search's own context ended) or `failed`, a failure after `runSearch` answered included;
 `http_status` is the status the route wrote, 499 where the request's access-log line names 499 (a failure that was its client's own close, `accesslog.MarkedClosedByClient`), and null for an answerer search.
@@ -7061,8 +7099,31 @@ Each item below names a field of the line, then what it holds.
 - `search_shape`
 
   Only on a search's line: the statement the search chose, named before it ran, so a search answered `503 SEARCH_TIMEOUT` or closed by its client names it too.
-  `keyword` (`keywords_only`, or a search whose `kind` names only comments, documents or both, answered by keywords because the process's four meaning slots were all held), `keyword-degraded` (keywords because no embedder answered), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done), each followed by `+broadened` when a query that matched nothing ran a second time over its rarest words; `none` for a query of stop words alone, which runs no statement; `busy` for a meaning search answered `503 SEARCH_BUSY` because the process's four meaning slots were all held, which calls no embedder and runs no statement.
-  A search at a past time (`as_of`) names `keyword` or `keyword-degraded` for the keyword statement at its cut, and for the meaning statement it runs at its cut `meaning-as-of-scoped` (of one project, once the embeddings' project fill is done, whatever filter it names) or `meaning-as-of` (of every project, or of one project before that fill is done), and is never broadened.
+  Current searches use these shapes (`search.go`):
+
+  - `keyword`: `keywords_only`, or a present search restricted to comments, documents or both that found no meaning slot immediately free.
+
+  - `keyword-degraded`: keywords because no embedder was configured or the query embedding failed.
+
+  - `keyword-busy`: an interactive meaning-slot wait expired, so the search ran keywords.
+    Hits are marked `degraded: embedder_unavailable`.
+    No keyword match means `503 SEARCH_BUSY`.
+
+  - `meaning-every`: an unfiltered present search with no project scope.
+
+  - `meaning-scoped`: an unfiltered present search of one or several projects after the embeddings' project-label fill finished.
+
+  - `meaning-joined`: a present search filtered by status, author or either time-window bound, or scoped to projects before that fill finished.
+
+  - `meaning-as-of-scoped`: a search at a cut of one project after that fill finished, with or without filters.
+
+  - `meaning-as-of`: a search at a cut with no project, or of one project before that fill finished.
+
+  - `none`: no issue key was named and the query yielded no tsquery node, so no search statement ran.
+
+  A keyword search at a cut uses the same keyword shapes.
+  Current shapes have no `+broadened` suffix.
+  A failure before shape selection can leave a stored record's shape empty.
 
 - `search_fallback`
 
