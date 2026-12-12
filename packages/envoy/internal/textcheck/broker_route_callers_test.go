@@ -193,6 +193,10 @@ var routeCallers = []callerRow{
 		files: []string{"packages/envoy/cmd/cipher-devrelay/main.go"},
 		why:   "not a client of production: the local development stack's stand-in for Dispatch's relay, which decides a machine login by hand without a Dispatch deployment (its package comment)",
 	},
+	{
+		files: []string{"packages/envoy/loadtest/envoyload/brokerstandin.go"},
+		why:   "not a client: the load harness's stand-in for the broker, which answers the introspection and project-repositories routes for a run's listeners (its package comment)",
+	},
 }
 
 // constructionRow is a row of the constructions' table: a file that calls a client package's

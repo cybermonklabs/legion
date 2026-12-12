@@ -46,6 +46,10 @@ var settingsTables = map[string]func(t *testing.T) []string{
 	// The AWS SDK's settings the broker's AWS secret store names where a sign-in or a request
 	// fails (awsSettingsNamed, awsAddressSettings).
 	"internal/cipher/secretstore/aws/failure.go os.Getenv": callConstants("internal/cipher/secretstore/aws"),
+	// The delivery probe hands its lookup to its probe package, which hands it to bus.Dial, and
+	// its getenv to its probe package, which hands it to internal/cipherclient (probe.Deps).
+	"cmd/envoy-probe/main.go os.LookupEnv": callConstants("cmd/envoy-probe", "cmd/envoy-probe/probe", "internal/bus", "natscred"),
+	"cmd/envoy-probe/main.go os.Getenv":    callConstants("cmd/envoy-probe", "cmd/envoy-probe/probe", "internal/cipherclient"),
 }
 
 // readByHand is, for an environment read neither its constants nor settingsTables resolve, the
@@ -67,6 +71,8 @@ var readByHand = map[string][]string{
 	"cmd/cipher/signin_renewer.go os.Environ": nil,
 	// ci-report hands each command it calls the environment callEnv keeps.
 	"cmd/ci-report/main.go os.Environ": nil,
+	// RunChild hands a test binary's own child the test's environment and its added names.
+	"internal/testwait/child.go os.Environ": nil,
 }
 
 // callConstants is a settingsTables reader of every setting name the packages in dirs, relative to
