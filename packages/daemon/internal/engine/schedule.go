@@ -2,11 +2,15 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 const (
@@ -15,6 +19,8 @@ const (
 	// QueueBound is how many tasks wait or run at once by default (Config.QueueBound). A Submit
 	// past it waits for a place holding nothing.
 	QueueBound = 1024
+	// MaxReroutes is how many times Submit runs a task again on the keys its Route moved it to.
+	MaxReroutes = 2
 	// FactsConnections is the connections of class facts the engine holds at most: one per worker
 	// and the message pump's read.
 	FactsConnections = Workers + 1
@@ -22,10 +28,14 @@ const (
 
 // Config is what New builds an engine from.
 type Config struct {
+	// Pool is the database the pump reads its due messages from and delivers them on.
+	Pool *pg.Pool
 	// Project is the project whose messages the engine sends and pumps; "" sends and pumps none.
 	Project string
 	// Owners is the owner table Submit checks each fact against; nil checks none.
 	Owners *Owners
+	// Messages are the handlers of the message kinds the pump delivers, one per kind.
+	Messages []MessageHandler
 	// Workers is how many tasks run at once; 0 is Workers.
 	Workers int
 	// QueueBound is how many tasks wait or run at once; 0 is QueueBound.
@@ -39,12 +49,19 @@ type Config struct {
 // Engine runs tasks on their keys: one task per key at a time, in the order they were submitted on
 // that key, at most Workers at once and at most QueueBound waiting or running.
 type Engine struct {
+	pool       *pg.Pool
 	project    string
 	owners     *Owners
 	workers    int
 	queueBound int
 	log        *slog.Logger
 	now        func() time.Time
+	// handlers is each message kind's handler, and kinds their kinds, as the pump's read takes them.
+	handlers map[MessageKind]MessageHandler
+	kinds    []string
+	// wake tells the pump a sent message committed; dropWakes is a test's crash before the wake.
+	wake      chan struct{}
+	dropWakes atomic.Bool
 	// places holds one token per task that waits or runs; Submit waits on it holding nothing.
 	places chan struct{}
 
@@ -77,6 +94,10 @@ type run struct {
 	started, inFlight, released bool
 }
 
+// ErrTwoHandlers is New's refusal of two message handlers of one kind; it names the kind and both
+// owners.
+var ErrTwoHandlers = errors.New("engine: a message kind has two handlers")
+
 // New is an engine of cfg.
 func New(cfg Config) (*Engine, error) {
 	workers, queueBound := cfg.Workers, cfg.QueueBound
@@ -96,8 +117,22 @@ func New(cfg Config) (*Engine, error) {
 	if now == nil {
 		now = time.Now
 	}
+	handlers := make(map[MessageKind]MessageHandler, len(cfg.Messages))
+	kinds := make([]string, 0, len(cfg.Messages))
+	for _, h := range cfg.Messages {
+		if h.Kind == "" || h.Handle == nil {
+			return nil, fmt.Errorf("engine: a message handler needs a kind and a Handle (kind %q)", h.Kind)
+		}
+		if first, ok := handlers[h.Kind]; ok {
+			return nil, fmt.Errorf("%w: kind %s is handled by %s and by %s", ErrTwoHandlers, h.Kind, first.Owner, h.Owner)
+		}
+		handlers[h.Kind] = h
+		kinds = append(kinds, string(h.Kind))
+	}
+	slices.Sort(kinds)
 	e := &Engine{
-		project: cfg.Project, owners: cfg.Owners, workers: workers, queueBound: queueBound, log: log, now: now,
+		pool: cfg.Pool, project: cfg.Project, owners: cfg.Owners, workers: workers, queueBound: queueBound,
+		log: log, now: now, handlers: handlers, kinds: kinds, wake: make(chan struct{}, 1),
 		places: make(chan struct{}, queueBound),
 		queues: map[Key][]*run{}, holders: map[Key]int{}, flight: map[Root]int{},
 	}
@@ -108,9 +143,24 @@ func New(cfg Config) (*Engine, error) {
 // Submit runs t once it heads the queue of each of its keys and a worker is free, and returns
 // when t's Open has returned. It refuses an invalid task (ErrInvalidTask), a fact whose kind the
 // owner table does not list (ErrUnownedFact), and a task on a key the submitting context's own
-// task still holds (ErrSelfWait), each before t's Open runs. A Submit whose ctx ends while it
-// waits returns ctx's error and leaves no place, key position or connection behind.
+// task still holds outside its transaction (ErrSelfWait), each before t's Open runs. A Submit on a
+// context inside an open write transaction joins it: Open runs at once, with no queue and no
+// worker, and its Body takes its keys' locks inside that transaction. A Submit whose ctx ends while
+// it waits returns ctx's error and leaves no place, key position or connection behind. A task
+// whose Route moved runs again on its new keys, at most MaxReroutes times.
 func (e *Engine) Submit(ctx context.Context, t Task) (Done, error) {
+	for reroutes := 0; ; reroutes++ {
+		done, err := e.submit(ctx, t)
+		var moved *RerouteError
+		if !errors.As(err, &moved) || reroutes == MaxReroutes {
+			return done, err
+		}
+		t.Keys = moved.Keys
+	}
+}
+
+// submit runs t once on its keys.
+func (e *Engine) submit(ctx context.Context, t Task) (Done, error) {
 	if err := checkTask(&t); err != nil {
 		return Done{}, err
 	}
@@ -118,7 +168,10 @@ func (e *Engine) Submit(ctx context.Context, t Task) (Done, error) {
 		return Done{}, err
 	}
 	keys := lockOrder(t.Keys)
-	if outer := scopeOf(ctx); outer != nil && outer.engine == e && overlaps(outer.run.keys, keys) && !e.isReleased(outer.run) {
+	if pg.CommitScoped(ctx) {
+		return runJoined(ctx, e, &t, keys)
+	}
+	if outer := scopeOf(ctx); outer != nil && outer.engine == e && outer.run != nil && overlaps(outer.keys, keys) && !e.isReleased(outer.run) {
 		return Done{}, fmt.Errorf("%w: %q inside %q on %v", ErrSelfWait, t.Name, outer.name, keys)
 	}
 	select {
@@ -133,10 +186,10 @@ func (e *Engine) Submit(ctx context.Context, t Task) (Done, error) {
 		e.release(r)
 		return Done{}, ctx.Err()
 	}
-	scope := &taskScope{engine: e, run: r, name: t.Name, fact: t.Fact}
+	scope := newScope(e, r, &t, keys)
 	defer e.release(r)
-	err := t.Open(withScope(ctx, scope))
-	return scope.done, err
+	err := t.Open(withScope(pg.InClass(ctx, pg.ClassFacts), scope))
+	return scope.result(err)
 }
 
 // checkOwner returns ErrUnownedFact for a fact the owner table does not list, and ErrInvalidTask
@@ -278,40 +331,4 @@ func (e *Engine) leaveFlightLocked(r *run) {
 		delete(e.flight, r.root)
 	}
 	e.series.TreeCommitsInFlight = len(e.flight)
-}
-
-// taskScope is a running task as its context carries it.
-type taskScope struct {
-	engine *Engine
-	run    *run
-	name   string
-	fact   *FactMark
-	done   Done
-}
-
-type scopeKey struct{}
-
-func withScope(ctx context.Context, s *taskScope) context.Context {
-	return context.WithValue(ctx, scopeKey{}, s)
-}
-
-func scopeOf(ctx context.Context) *taskScope {
-	s, _ := ctx.Value(scopeKey{}).(*taskScope)
-	return s
-}
-
-// alone runs each task at once on the caller's goroutine: no queue, no worker, no key.
-type alone struct{}
-
-// Alone is a Submitter with no queue and no workers, for a pool that has no engine: it checks a
-// task and runs its Open at once.
-func Alone() Submitter { return alone{} }
-
-func (alone) Submit(ctx context.Context, t Task) (Done, error) {
-	if err := checkTask(&t); err != nil {
-		return Done{}, err
-	}
-	scope := &taskScope{name: t.Name, fact: t.Fact, run: &run{keys: lockOrder(t.Keys), root: t.Root}}
-	err := t.Open(withScope(ctx, scope))
-	return scope.done, err
 }

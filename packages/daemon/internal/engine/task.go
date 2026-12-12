@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // FactMark is what a fact task marks in its opening statements: its event id under its source in
@@ -30,8 +32,13 @@ type Task struct {
 	Root Root
 	// Fact is the fact the task marks; nil marks nothing.
 	Fact *FactMark
+	// Route reads, inside the task's transaction after its opening statements, the keys the task
+	// must hold now; a task whose keys moved runs again on them (RerouteError). Nil checks no route.
+	Route func(ctx context.Context, tx pg.Tx) ([]Key, error)
 	// Open runs the task: it opens one write transaction on ctx and calls Body in it.
 	Open func(ctx context.Context) error
+	// message is the id of the messages row the task consumes; only the pump sets it.
+	message int64
 }
 
 // Turn is what the task's fact mark decided: FirstSeen is that this delivery made the mark, and
