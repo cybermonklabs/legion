@@ -1031,6 +1031,8 @@ test("the notice of an update refusal says the last edit was not saved, and how 
 });
 
 // The notices of edits still at risk come before the refusal's, which reports edits already lost.
+// The warning of a page that keeps no edit past a reload can stand as long as the page does, so
+// the refusal's notice follows that warning rather than waiting for it to clear.
 test("the notice of edits still at risk comes before the notice of an update refusal", () => {
   const state = { count: 2, readOnly: false, rebuiltAt: undefined, stored: true, refused: 1 };
   expect(pendingNotice("offline", state)).toBe(
@@ -1043,7 +1045,7 @@ test("the notice of edits still at risk comes before the notice of an update ref
     "2 edits saved in this browser can't be sent: this document is read-only."
   );
   expect(pendingNotice("offline", { ...state, count: 0, stored: false })).toBe(
-    "Edits typed now will not survive a reload."
+    "Edits typed now will not survive a reload. Your last edit was not saved: it holds content this document does not take."
   );
   expect(pendingNotice("connected", { ...state, rebuiltAt: 0 })).toBe(
     `Edits saved in this browser at ${new Date(0).toLocaleString()} could not be applied: the document was rebuilt since.`
@@ -1055,6 +1057,24 @@ test("the notice of edits still at risk comes before the notice of an update ref
   expect(pendingNotice("connected", { ...state, count: 0, readOnly: true })).toBe(
     "Your last edit was not saved: it holds content this document does not take."
   );
+});
+
+test("a page that keeps no edit past a reload says an update refusal after its reload warning, and how many later edits built on it", () => {
+  const state = { count: 0, readOnly: false, rebuiltAt: undefined, stored: false };
+  const unkept = "Edits typed now will not survive a reload.";
+  const first = `${unkept} Your last edit was not saved: it holds content this document does not take.`;
+  for (const shown of ["connecting", "connected", "offline"] satisfies ConnectionState[]) {
+    expect(pendingNotice(shown, { ...state, refused: 1 })).toBe(first);
+    expect(pendingNotice(shown, { ...state, count: 2, refused: 1 })).toBe(first);
+  }
+  expect(pendingNotice("connected", { ...state, refused: 2 })).toBe(
+    `${first} 1 later edit that builds on it was not saved.`
+  );
+  expect(pendingNotice("connected", { ...state, refused: 4 })).toBe(
+    `${first} 3 later edits that build on it were not saved.`
+  );
+  expect(pendingNotice("connected", { ...state, refused: 0 })).toBe(unkept);
+  expect(pendingNotice("connected", state)).toBe(unkept);
 });
 
 /** The server's refusal of an update: its message naming `seed`, SyncStatus(0) for the frame, and
@@ -1252,9 +1272,9 @@ test("a page that restores another tab's refused row sends it once, drops it at 
 });
 
 // The editor's repair: y-prosemirror deletes an element the editor's schema cannot build
-// (`createNodeFromYElement`), in a transaction of its own. c-page's case 1 is a pending row that
-// puts a bullet list inside a requirement, so the editor deletes the whole requirement, the
-// person's text among it.
+// (`createNodeFromYElement`), in a transaction of its own. A pending row that puts a bullet list
+// inside a requirement makes the requirement such an element, so the editor deletes the whole
+// requirement, the person's text among it.
 
 /** The corpus document holding a requirement (`editor-frames-requirement`), as stored. */
 function serverWithRequirement(): Y.Doc {
@@ -1288,7 +1308,8 @@ function requirementId(doc: Y.Doc): Y.ID {
   return id;
 }
 
-/** c-refuse's case 1 as client `clientId` makes it over `base`: a bullet list in the requirement. */
+/** An update by client `clientId` over `base` that puts a bullet list in the requirement: content
+ *  the Proof schema never admits. */
 function listInRequirement(clientId: number, base: Y.Doc): Uint8Array {
   return changeOf(browserDoc(clientId, base), (doc) => {
     const paragraph = new Y.XmlElement("paragraph");
@@ -1490,7 +1511,7 @@ test("a reconnect's early Update that parks on the room is cleared by its answer
   );
 });
 
-test("a page with no IndexedDB keeps its rows in memory through a refusal, and its next connection sends the independent edit and nothing of the refused one or the one after it", async () => {
+test("a page with no IndexedDB keeps its rows in memory through a refusal, says what the refusal cost, and its next connection sends the independent edit and nothing of the refused one or the one after it", async () => {
   const realStorage = globalThis.indexedDB;
   const logged = quietConsoleError();
   Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: undefined });
@@ -1500,7 +1521,11 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, and i
     let independent: Uint8Array | undefined;
     let client = 0;
     let refusedAt = 0;
-    await withProvider(artifact, async ({ connection, refused, socket }) => {
+    let dropped: number | undefined;
+    // The notices the page shows from the refusal on, as it computes them: the last pending state
+    // the provider reported, with the count of edits the refusal dropped.
+    const notices: (string | undefined)[] = [];
+    await withProvider(artifact, async ({ connection, pending, refused, socket }) => {
       const first = await socket(0);
       serveInYgoOrder(first, server, "read-write", artifact);
       const doc = connection.doc;
@@ -1514,7 +1539,16 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, and i
       // The room fails to store A, and refuses R.
       first.receive(syncStatusFrame(false, artifact));
       refuseUpdate(first, artifact, [[client, refusedAt]]);
-      expect(await refused[0]).toEqual({ changed: true, dropped: 2 });
+      const answered = await refused[0];
+      expect(answered).toEqual({ changed: true, dropped: 2 });
+      dropped = answered?.dropped;
+      // The page reads the document again, still showing this connection's last state.
+      const state = pending.at(-1);
+      notices.push(
+        state === undefined
+          ? undefined
+          : pendingNotice("connecting", { ...state, refused: dropped })
+      );
     });
     if (independent === undefined) {
       throw new Error("the first connection sent the independent edit");
@@ -1529,7 +1563,15 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, and i
         false
       );
       expect(pending.at(-1)).toMatchObject({ stored: false });
+      // The page keeps the refusal's count through the states the next connection reports.
+      const state = pending.at(-1);
+      notices.push(
+        state === undefined ? undefined : pendingNotice("connected", { ...state, refused: dropped })
+      );
     });
+    const told =
+      "Edits typed now will not survive a reload. Your last edit was not saved: it holds content this document does not take. 1 later edit that builds on it was not saved.";
+    expect(notices).toEqual([told, told]);
   } finally {
     Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: realStorage });
     logged.mockRestore();
