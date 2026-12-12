@@ -1,6 +1,13 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { copyFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import * as path from "node:path";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
@@ -263,52 +270,227 @@ function systemRequest(text: string): Request {
   return { path: "/v1/messages", body: { system: [{ type: "text", text }] } };
 }
 
-// A role's turn carries its role prompt and a subagent's request its agent's body, so a line of the
-// body that a role prompt or another agent file also holds would take their requests for the
-// subagent's.
-test("an agent's matcher takes its own subagent's request and no other agent's or role's", () => {
-  const agents = promptFiles(AGENTS, 2);
-  const roles = promptFiles(ROLES, 1);
-  const requests = [
-    ...agents.map((file) => ({ file, request: systemRequest(definitionBody(file)) })),
-    ...roles.map((file) => ({ file, request: systemRequest(readFileSync(file, "utf8")) })),
-  ];
-  /** The repository-relative paths of the prompts whose requests `agentFile`'s matcher takes. */
-  const takenBy = (agentFile: string) => {
-    const matches = isRequestOf(agentFile);
-    return requests
-      .filter(({ request }) => matches(request))
-      .map(({ file }) => path.relative(REPOSITORY, file));
-  };
+describe("the mark of an agent's requests", () => {
+  /** A non-heading line chosen from a real prompt, without depending on its words. */
+  function firstNonHeadingLine(text: string): string {
+    const line = text
+      .split("\n")
+      .map((line) => line.trim())
+      .find((line) => line !== "" && !line.startsWith("#"));
+    if (line === undefined) throw new Error("The real prompt needs a non-heading line");
+    return line;
+  }
 
-  // One line for each request a matcher takes, of the file itself and of a copy under the same
-  // name elsewhere, so a failure names every matcher that takes another's request, and what.
-  const taken: string[] = [];
-  const own: string[] = [];
-  for (const agent of agents) {
-    const name = path.relative(REPOSITORY, agent);
-    const copy = path.join(copies, path.basename(agent));
-    copyFileSync(agent, copy);
-    for (const [matcher, file] of [
-      [name, agent],
-      [`${name}, copied,`, copy],
-    ] as const) {
-      taken.push(...takenBy(file).map((request) => `${matcher} takes ${request}`));
-      own.push(`${matcher} takes ${name}`);
+  /** A definition whose generated name has no counterpart in the real agents directory. */
+  function agentWithBody(...lines: string[]): string {
+    const name = `made-agent-${randomUUID()}`;
+    const file = path.join(made, `${name}.md`);
+    if (promptFiles(AGENTS, 2).some((agent) => path.basename(agent) === path.basename(file))) {
+      throw new Error(`${file} must not share a real agent's name`);
+    }
+    writeFileSync(file, `---\nname: ${name}\n---\n${lines.join("\n")}`);
+    return file;
+  }
+
+  // A role's turn carries its role prompt and a subagent's request its agent's body, so a line of the
+  // body that a role prompt or another agent file also holds would take their requests for the
+  // subagent's.
+  test("an agent's matcher takes its own subagent's request and no other agent's or role's", () => {
+    const agents = promptFiles(AGENTS, 2);
+    const roles = promptFiles(ROLES, 1);
+    const requests = [
+      ...agents.map((file) => ({ file, request: systemRequest(definitionBody(file)) })),
+      ...roles.map((file) => ({ file, request: systemRequest(readFileSync(file, "utf8")) })),
+    ];
+    /** The repository-relative paths of the prompts whose requests `agentFile`'s matcher takes. */
+    const takenBy = (agentFile: string) => {
+      const matches = isRequestOf(agentFile);
+      return requests
+        .filter(({ request }) => matches(request))
+        .map(({ file }) => path.relative(REPOSITORY, file));
+    };
+
+    // One line for each request a matcher takes, of the file itself and of a copy under the same
+    // name elsewhere, so a failure names every matcher that takes another's request, and what.
+    const taken: string[] = [];
+    const own: string[] = [];
+    for (const agent of agents) {
+      const name = path.relative(REPOSITORY, agent);
+      const copy = path.join(copies, path.basename(agent));
+      copyFileSync(agent, copy);
+      for (const [matcher, file] of [
+        [name, agent],
+        [`${name}, copied,`, copy],
+      ] as const) {
+        taken.push(...takenBy(file).map((request) => `${matcher} takes ${request}`));
+        own.push(`${matcher} takes ${name}`);
+      }
+    }
+    expect(taken).toEqual(own);
+  });
+
+  test("an agent file whose every line is a heading or a line another prompt holds is refused", () => {
+    const [agent] = promptFiles(AGENTS, 2);
+    const [role] = promptFiles(ROLES, 1);
+    // A heading no prompt holds, then a real agent's body and a whole role prompt, under a name no
+    // real agent file has.
+    const file = path.join(made, "no-line-of-its-own.md");
+    writeFileSync(
+      file,
+      `---\nname: no-line-of-its-own\n---\n\n# ${randomUUID()}\n\n${definitionBody(agent)}\n${readFileSync(role, "utf8")}`
+    );
+    expect(() => isRequestOf(file)).toThrow(file);
+  });
+
+  test("a missing agent file preserves the read's ENOENT error", () => {
+    const file = path.join(made, `missing-agent-${randomUUID()}.md`);
+    let failure: unknown;
+    try {
+      isRequestOf(file);
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toHaveProperty("code", "ENOENT");
+  });
+
+  test("an unreadable agent file preserves the read's error", () => {
+    const root = process.getuid?.() === 0;
+    // Root can read a 000 file; a directory still makes the file read fail.
+    const file = root
+      ? path.join(made, `unreadable-agent-${randomUUID()}.md`)
+      : agentWithBody(`a line of its own ${randomUUID()}`);
+    if (root) mkdirSync(file);
+    else chmodSync(file, 0o000);
+    try {
+      let failure: unknown;
+      try {
+        isRequestOf(file);
+      } catch (error) {
+        failure = error;
+      }
+      expect(failure).toHaveProperty("code", root ? "EISDIR" : "EACCES");
+    } finally {
+      if (!root) chmodSync(file, 0o600);
+    }
+  });
+
+  test("an agent file without frontmatter is refused", () => {
+    const file = path.join(made, `no-frontmatter-${randomUUID()}.md`);
+    writeFileSync(file, `a line of its own ${randomUUID()}`);
+    expect(() => isRequestOf(file)).toThrow();
+  });
+
+  test("an empty body below the frontmatter is refused", () => {
+    const file = agentWithBody();
+    expect(() => isRequestOf(file)).toThrow();
+  });
+
+  test("a body of only blank lines is refused", () => {
+    const file = agentWithBody("", "  ", "\t", "");
+    expect(() => isRequestOf(file)).toThrow();
+  });
+
+  test("a body of only unique headings is refused", () => {
+    const file = agentWithBody(`# ${randomUUID()}`, `## ${randomUUID()}`);
+    expect(() => isRequestOf(file)).toThrow();
+  });
+
+  // These generated names have no real agent counterpart, so both rows compare their lines
+  // against every real agent file as well as every role prompt.
+  test("a line held by another agent is skipped for the next unique line", () => {
+    const shared = firstNonHeadingLine(definitionBody(promptFiles(AGENTS, 2)[0]));
+    const unique = `a line of its own ${randomUUID()}`;
+    const matches = isRequestOf(agentWithBody(shared, unique));
+    expect(matches(systemRequest(unique))).toBe(true);
+    expect(matches(systemRequest(shared))).toBe(false);
+  });
+
+  test("a line held by a role prompt is skipped for the next unique line", () => {
+    const shared = firstNonHeadingLine(readFileSync(promptFiles(ROLES, 1)[0], "utf8"));
+    const unique = `a line of its own ${randomUUID()}`;
+    const matches = isRequestOf(agentWithBody(shared, unique));
+    expect(matches(systemRequest(unique))).toBe(true);
+    expect(matches(systemRequest(shared))).toBe(false);
+  });
+
+  test("the last body line is the mark when all earlier lines are shared or headings", () => {
+    const earlier = [
+      firstNonHeadingLine(definitionBody(promptFiles(AGENTS, 2)[0])),
+      firstNonHeadingLine(readFileSync(promptFiles(ROLES, 1)[0], "utf8")),
+      `# ${randomUUID()}`,
+    ];
+    const unique = `a line of its own ${randomUUID()}`;
+    const matches = isRequestOf(agentWithBody(...earlier, unique));
+    expect(matches(systemRequest(unique))).toBe(true);
+    for (const line of earlier) expect(matches(systemRequest(line))).toBe(false);
+  });
+
+  test("the first unique non-heading line wins over every later body line", () => {
+    const unique = `a line of its own ${randomUUID()}`;
+    const leading = ["", "  ", `# ${randomUUID()}`];
+    const otherLines = [
+      firstNonHeadingLine(definitionBody(promptFiles(AGENTS, 2)[0])),
+      firstNonHeadingLine(readFileSync(promptFiles(ROLES, 1)[0], "utf8")),
+      `# ${randomUUID()}`,
+      `another line of its own ${randomUUID()}`,
+    ];
+    const matches = isRequestOf(agentWithBody(...leading, ` \t${unique}\t `, ...otherLines));
+    expect(matches(systemRequest(unique))).toBe(true);
+    expect(matches(systemRequest([...leading, ...otherLines].join("\n")))).toBe(false);
+  });
+
+  test("a line held only by a role prompt in a subdirectory is skipped", () => {
+    const agents = promptFiles(AGENTS, 2).map((file) => readFileSync(file, "utf8"));
+    const roles = promptFiles(ROLES, 1).map((file) => ({
+      nested: path.relative(ROLES, file).includes("/"),
+      text: readFileSync(file, "utf8"),
+    }));
+    const topLevel = roles.filter((role) => !role.nested).map((role) => role.text);
+    const shared = roles
+      .filter((role) => role.nested)
+      .flatMap((role) => role.text.split("\n").map((line) => line.trim()))
+      .find(
+        (line) =>
+          line !== "" &&
+          !line.startsWith("#") &&
+          !agents.some((text) => text.includes(line)) &&
+          !topLevel.some((text) => text.includes(line))
+      );
+    if (shared === undefined) {
+      throw new Error(
+        "A nested role prompt needs a non-heading line absent from agents and top-level roles"
+      );
+    }
+    const unique = `a line of its own ${randomUUID()}`;
+    const matches = isRequestOf(agentWithBody(shared, unique));
+    expect(matches(systemRequest(unique))).toBe(true);
+    expect(matches(systemRequest(shared))).toBe(false);
+  });
+
+  for (const directory of ["agents", "roles"] as const) {
+    for (const contents of ["missing", "holding only a non-Markdown file"] as const) {
+      test(`a ${
+        contents === "missing"
+          ? `missing ${directory} directory`
+          : `${directory} directory ${contents}`
+      } is refused by name`, () => {
+        const root = path.join(made, `prompt-directories-${randomUUID()}`);
+        const agents = path.join(root, "agents");
+        const roles = path.join(root, "roles");
+        const invalid = directory === "agents" ? agents : roles;
+        const valid = directory === "agents" ? roles : agents;
+        mkdirSync(valid, { recursive: true });
+        copyFileSync(
+          promptFiles(directory === "agents" ? ROLES : AGENTS, 1)[0],
+          path.join(valid, "prompt.md")
+        );
+        if (contents !== "missing") {
+          mkdirSync(invalid);
+          writeFileSync(path.join(invalid, "not-markdown.txt"), randomUUID());
+        }
+        const file = agentWithBody(`a line of its own ${randomUUID()}`);
+        expect(() => isRequestOf(file, { agents, roles })).toThrow(invalid);
+      });
     }
   }
-  expect(taken).toEqual(own);
-});
-
-test("an agent file whose every line is a heading or a line another prompt holds is refused", () => {
-  const [agent] = promptFiles(AGENTS, 2);
-  const [role] = promptFiles(ROLES, 1);
-  // A heading no prompt holds, then a real agent's body and a whole role prompt, under a name no
-  // real agent file has.
-  const file = path.join(made, "no-line-of-its-own.md");
-  writeFileSync(
-    file,
-    `---\nname: no-line-of-its-own\n---\n\n# ${randomUUID()}\n\n${definitionBody(agent)}\n${readFileSync(role, "utf8")}`
-  );
-  expect(() => isRequestOf(file)).toThrow();
 });
