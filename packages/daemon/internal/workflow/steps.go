@@ -1,8 +1,10 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -26,7 +29,8 @@ const defaultTask = plan.DefaultTask
 // and the model that answered it last in that session as `<provider>/<model>`, or the model alone
 // when the frame named no provider. Either is "" where the daemon reads none, or reads text outside
 // the form of a step's agent text (the daemon's stepAgent), and the end then leaves that field
-// out, so the record names none.
+// out, so the record names none. The role profile the end names is the run's own launches'
+// (writeCounts), which the store holds, never what the agent's claim names now.
 type StepAgent struct {
 	Session string
 	Model   string
@@ -274,10 +278,14 @@ func StepID(issue string, generation uint64, place record.StepPlace, starts int6
 // named ("" for none) and the commit the end read: the head a review decision names, else the
 // commit the ending role's completion reported ("" for none, where endRun names the head of the
 // pull request the run names, runHead).
+// before is the generation of a relaunch of the run's agent on another role profile, which stops
+// the run there and opens another of the same step (splitAtProfile): the run's launches are those
+// before it (runLaunches). It is 0 for every other end.
 type StepEnd struct {
 	Result     StepResult
 	ReturnedTo *int
 	Report     string
+	before     uint64
 	Commit     string
 }
 
@@ -398,8 +406,8 @@ func (e *Engine) endStep(ctx context.Context, tx pgx.Tx, run record.Run, before 
 // now, end's fields, the commit it ends at — the one end names (a review decision's head, else the
 // ending completion's commit), else the head of the pull request the run names (runHead), none
 // where it names none — and the session and the model of one read of the run's claim now, the only
-// write that names either (startStep). It also carries the set model and the answers the reads of
-// the run's agent give (writeCounts).
+// write that names either (startStep). It also carries the role profile, set model and answers
+// of the run's own launches (writeCounts).
 func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end StepEnd, identity func(ended record.Run) record.StepRecord) (bool, error) {
 	endCommit := end.Commit
 	if endCommit == "" {
@@ -431,7 +439,7 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 	if read.Model != "" {
 		write.Model = new(read.Model)
 	}
-	if err := e.writeCounts(ctx, tx, ended, &write); err != nil {
+	if err := e.writeCounts(ctx, tx, ended, end.before, &write); err != nil {
 		return false, err
 	}
 	return true, e.enqueue(ctx, tx, ended.Ref.Issue(), write)
@@ -892,4 +900,117 @@ func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 	}
 	return nil
+}
+
+// splitAtProfile applies an actual process-start fact (intake.ClaimLaunched), never a ready or a
+// candidate spec. A changed-profile launch stops the agent's open run and starts the same logical
+// step again. It changes no phase, task, phase entry or retry budget. An unchanged-profile launch
+// stays in its run, including a same-session Oh My Pi relaunch.
+//
+// The old run ends stopped, not passed, and excludes the new launch's calls. The new run starts
+// from zero at the actual launch generation, before its registration, so a launch that dies before
+// ready still has its own record. Both writes use the existing start/end-once machinery and the
+// same issue, task, place, role and agent. Unknown old profiles stay unknown on the old record;
+// only the comparison treats them as legacy, the roles those releases ran.
+func (e *Engine) splitAtProfile(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token, launch uint64) error {
+	if token == "" || launch == 0 || !recordsSteps(issue) {
+		return nil
+	}
+	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(runs, func(run record.Run) bool {
+		return run.Claim == token && run.Ref.Generation() == issue.Generation
+	}) {
+		return nil
+	}
+	launches, err := e.store.AgentLaunches(ctx, tx, token, 0)
+	if err != nil {
+		return err
+	}
+	actual := launches.At(launch)
+	if actual == nil {
+		return nil
+	}
+	for _, run := range runs {
+		if run.Claim != token || run.Ref.Generation() != issue.Generation {
+			continue
+		}
+		var switched uint64
+		var previous string
+		if run.StartTotals != nil {
+			if run.StartTotals.Generation >= launch {
+				continue
+			}
+			now := launches
+			now.Generation, now.Live = launch, true
+			switched = switchedAt(*run.StartTotals, now)
+			previous = runProfile(*run.StartTotals, now)
+		} else {
+			// An upgraded run kept no launch bounds. Only its claim's current launch can
+			// split it; replaying an older row must not invent an earlier boundary.
+			if launches.Generation != launch {
+				continue
+			}
+			for _, row := range launches.Launches {
+				if row.Generation < launch {
+					previous = row.Profile
+				}
+			}
+			if profileRoles(previous) != profileRoles(actual.Profile) {
+				switched = launch
+			}
+		}
+		if switched == 0 {
+			continue
+		}
+		if run.Kept.ID == "" {
+			return fmt.Errorf("split the run of %s at %s/%s/%d: no kept start", issue.Key, run.Ref.Task(), run.Ref.Kind(), run.Ref.Position())
+		}
+		// Open runs include a retro after the issue's close. Its kept identity still names
+		// the logical step even when the issue no longer stands on that step's walk.
+		ref, err := e.startAgainAt(ctx, tx, issue, run, StepEnd{Result: ResultStopped, before: switched})
+		if err != nil {
+			return err
+		}
+		// The launch row already exists but the claim's locator need not be written yet.
+		if err := e.store.KeepStartTotals(ctx, tx, ref,
+			record.StartTotals{Generation: launch, FromZero: launch}); err != nil {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: a relaunch on another role profile ends its agent's run and starts the step again",
+			"issue", issue.Key, "task", run.Ref.Task().String(), "kind", run.Ref.Kind(), "place", run.Ref.Position(), "agent", token,
+			"launch", launch, "switchedAt", switched, "runProfile", previous, "launchProfile", actual.Profile)
+	}
+	return nil
+}
+
+// startAgainAt restarts an open run's logical step under its stored claim, entry and pull request.
+// Its settle ends the old run with end; no other run of this fact inherits that end.
+func (e *Engine) startAgainAt(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run, end StepEnd) (record.StepRef, error) {
+	runs, err := factRunsOf(ctx)
+	if err != nil {
+		return record.StepRef{}, err
+	}
+	pull, err := e.store.PullRequestRowOfRun(ctx, tx, run.Ref)
+	if err != nil {
+		return record.StepRef{}, err
+	}
+	at := runAt{issue: run.Ref.Issue(), generation: run.Ref.Generation(), place: run.Ref.Place()}
+	runs.ends[at] = end
+	defer delete(runs.ends, at)
+	// A retro can outlive the plan's standing. The run supplies its own typed task identity.
+	s := TaskScope{issue: issue, taskID: run.Ref.Task(), run: run.Ref}
+	step := standing{place: run.Ref.Place(), role: stepRole(run.Kept.Role), typ: plan.Type(run.Kept.Type)}
+	if err := e.startStep(ctx, tx, &s, step, run.Claim, run.Entry, decidedPull(pull)); err != nil {
+		return record.StepRef{}, err
+	}
+	return s.run, nil
+}
+
+// profileRoles is the roles a launch whose row names profile ran: legacy for a row that names
+// none, which every launch before the profile ran (runtime.LegacyRoleProfile).
+func profileRoles(profile string) string {
+	return cmp.Or(profile, runtime.LegacyRoleProfile)
 }

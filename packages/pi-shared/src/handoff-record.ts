@@ -79,9 +79,8 @@ import { staleGitLockNote } from "./git-lock";
  * `HANDOFF_NO_PULL_REQUEST` (`packages/daemon/internal/api/handoff.go`,
  * `implementationPullRequest`). This deleted-branch exception completes the already merged work.
  * It does not resolve a next change that opened no own pull request and corrected only an external
- * record. That change follows
- * `skill://legion-worker/references/next-change-with-no-pull-request.md`, without a
- * completion claim. These checks hold in the phase the implementer works alone.
+ * record. That change takes the route the refusal's own message names, without a completion claim.
+ * These checks hold in the phase the implementer works alone.
  *
  * A completion of a phase its task has left never checks the workspace. Later roles share that
  * task's working copy, so their commits are not the completing worker's evidence. The worker

@@ -34,12 +34,10 @@ func TestTheCapNoticeAndTheHookPromptNameTheTask(t *testing.T) {
 	}
 	testsFail(t, pool, engine, root.Key, 2)
 
-	// The cap prompts the agents of task a and says so before the end of its notice (capPrompted).
-	want := "task a: Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." +
-		" Legion prompted the implementer, the tester and the reviewer of task a to agree on one list of every finding still open," +
-		" which the implementer records on the issue and closes with one final patch."
-	if blocked := noticesOf(t, pool, root.Key, "pr-blocked"); len(blocked) != 1 || blocked[0].Reason != want {
-		t.Fatalf("the pr-blocked notices = %+v, want one whose reason is %q", blocked, want)
+	// The notice of the cap names the task before its counts (taskLabel).
+	opens := "task a: " + capCounts(3, 3, 0)
+	if blocked := noticesOf(t, pool, root.Key, "pr-blocked"); len(blocked) != 1 || !strings.HasPrefix(blocked[0].Reason, opens) {
+		t.Fatalf("the pr-blocked notices = %+v, want one whose reason opens with %q", blocked, opens)
 	}
 	prompts := hookPrompts(t, pool)
 	if roles := []string{"implementer", "tester", "reviewer"}; !sameStrings(promptRoles(prompts), roles) {
@@ -69,13 +67,15 @@ func TestAnUpgradedLegacyRunsCapAndHooksKeepTheirCounts(t *testing.T) {
 		reviewerRequestsChanges(t, pool, engine, round, headOne)
 	}
 
-	blocked := noticesOf(t, pool, "LEGION-208", "pr-blocked")
-	if len(blocked) != 1 || blocked[0].Kind != "pr-blocked" || blocked[0].Role != claim.RoleArchitect {
-		t.Fatalf("the pr-blocked notices = %+v, want one to the architect", blocked)
-	}
+	counts := capCounts(3, 3, 0)
 	messages, told := capPosts(t, pool)
-	if len(messages) != 1 || told != 1 {
-		t.Fatalf("the cap posted %q and %d pr-blocked notices, want one of each", messages, told)
+	if len(messages) != 1 || !strings.HasPrefix(messages[0], counts) || told != 1 {
+		t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message opening with %q and one notice", messages, told, counts)
+	}
+	blocked := noticesOf(t, pool, "LEGION-208", "pr-blocked")
+	if len(blocked) != 1 || blocked[0].Kind != "pr-blocked" || blocked[0].Role != claim.RoleArchitect ||
+		blocked[0].Reason != "task default: "+strings.TrimSuffix(messages[0], " Task: default.")+" "+stalledWorkWords {
+		t.Fatalf("the pr-blocked notices = %+v, want one to the architect carrying the cap's message %q and then %q", blocked, messages[0], stalledWorkWords)
 	}
 	prompts := hookPrompts(t, pool)
 	if len(prompts) != 3 {
@@ -171,8 +171,16 @@ func TestTwoTasksOfOneIssueKeepTheirOwnCounts(t *testing.T) {
 	if !maps.Equal(prompted, want) {
 		t.Fatalf("the hook prompted %v at a's fifth return, want a's implementer and a's reviewer alone: %v", prompted, want)
 	}
-	if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 {
-		t.Fatalf("the pr-blocked notices of %s = %+v, want the one of a: review_round_cap tells each value once", root.Key, notices)
+	notices := noticesOf(t, pool, root.Key, "pr-blocked")
+	rounds := []int{3, 4, 5}
+	if len(notices) != len(rounds) {
+		t.Fatalf("the pr-blocked notices of %s = %+v, want one for each of task a's counted rounds %v and none for b", root.Key, notices, rounds)
+	}
+	for i, counted := range rounds {
+		opens := "task a: " + capCounts(3, counted, 0)
+		if notices[i].Role != claim.RoleArchitect || !strings.HasPrefix(notices[i].Reason, opens) {
+			t.Fatalf("the pr-blocked notice %d of %s = %+v, want the architect's notice opening with %q", i+1, root.Key, notices[i], opens)
+		}
 	}
 }
 
@@ -200,15 +208,13 @@ func TestTheIssuesMessagesOfATasksCountsNameTheTask(t *testing.T) {
 		taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
 	}
 
-	// The cap's one message keeps its fixed start, with a's counts; names a's own agents, by the
-	// claims a's steps ran on, as the agents it prompted and the one that writes the final patch;
-	// and ends naming task a.
-	capStart := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted."
+	// The cap's message names a's own agents by their stored claims and ends naming task a.
+	capStart := capCounts(3, 3, 0)
 	if messages, _ := capPosts(t, pool); len(messages) != 1 || !strings.HasPrefix(messages[0], capStart) ||
 		!strings.Contains(messages[0], " prompted the implementer-2 and the reviewer-2 of task a ") ||
-		!strings.Contains(messages[0], " which the implementer-2 records ") || !strings.HasSuffix(messages[0], " Task: a.") {
-		t.Fatalf("the cap's messages on %s = %q, want one message that starts %q, names a's implementer-2 and reviewer-2 as prompted"+
-			" and a's implementer-2 as the writer, and ends %q", root.Key, messages, capStart, " Task: a.")
+		!strings.HasSuffix(messages[0], " Task: a.") {
+		t.Fatalf("the cap's messages on %s = %q, want one message that starts %q, names a's implementer-2 and reviewer-2 as prompted and ends %q",
+			root.Key, messages, capStart, " Task: a.")
 	}
 	fired := "Legion hook work-back fired at 5 moves back: reviewing to implementing. Prompted: implementer, reviewer. Task: a."
 	if posted := firingMessages(t, pool); !sameStrings(posted, []string{fired}) {

@@ -764,14 +764,13 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		a.log.Debug("admission: not handed to Legion", "issue", observation.Key, "label", dispatch.LegionLabel)
 		a.refreshHeldSummary(observation)
 		// An issue in todo that nobody handed to Legion wakes the controller while a slot stands
-		// free; the controller takes nothing for it, since only a person hands Legion work
-		// (skill://legion-controller, "Free slots"). The notice waits todoWakeDelay, so the
-		// events of one edit burst find it pending and fold into it. Whether a slot stands free is
-		// a judgement of the whole project, so the fact holds a normal todo notice in the outbox
-		// until its paying pass judges the slot after its own promotion and releases
-		// (wakeForOwedTodo). The row's creation time keeps this event's original due time across a
-		// restart. It owes the pass as one that wrote a record admission reads where the mirror
-		// wrote this issue's row (factRun.wrote).
+		// free; the controller takes nothing for it, since only a person hands Legion work. The
+		// notice waits todoWakeDelay, so the events of one edit burst find it pending and fold into
+		// it. Whether a slot stands free is a judgement of the whole project, so the fact holds a
+		// normal todo notice in the outbox until its paying pass judges the slot after its own
+		// promotion and releases (wakeForOwedTodo). The row's creation time keeps this event's
+		// original due time across a restart. It owes the pass as one that wrote a record admission
+		// reads where the mirror wrote this issue's row (factRun.wrote).
 		now := a.now()
 		if !reparents {
 			a.fact.owes, a.fact.wrote = true, record.RecordsWritten(ctx)
@@ -935,10 +934,9 @@ func (a *Admission) applyReread(ctx context.Context, tx pgx.Tx, reread map[strin
 // wakeForFreeSlot wakes the controller when this transaction released a slot that promotion left
 // free: an issue reached its done or left the workflow, or gave its slot back to wait on another
 // issue (releaseSlotsForWaits), and nothing waiting in the line took its place. The controller
-// names the free slot in its summary and takes no issue for it (skill://legion-controller,
-// "Free slots"). It is one `slot-free` notice on the first issue whose slot was released, under
-// the same rules as every slot wake: a slot free by slotFree over the pass's final judgement
-// (final, endPass), a registered controller, none already unsent (wakeController).
+// takes no issue for it. It is one `slot-free` notice on the first issue whose slot was
+// released, under the same rules as every slot wake: a slot free by slotFree over the pass's
+// final judgement (final, endPass), a registered controller, none already unsent (wakeController).
 func (a *Admission) wakeForFreeSlot(ctx context.Context, tx pgx.Tx, released []string, final func() (*passJudgement, error)) error {
 	if len(released) == 0 {
 		return nil
@@ -965,8 +963,7 @@ const todoWakeDelay = 30 * time.Second
 // slot and may hand Legion work that can actually run. A candidate already holding a row is no
 // taker: the line carries holders (the kinds record.LineEntry.Holds names), and counting such a
 // candidate would say the cap was full while rows stood free, so the wake would not fire. The
-// controller is woken about it and takes nothing for it; only a person hands Legion work
-// (skill://legion-controller, "Free slots").
+// controller is woken about it and takes nothing for it; only a person hands Legion work.
 //
 // The line is the one the promotion itself read where nothing a judgement reads was written after
 // it, else one judged over the transaction's final records (finalJudgement): the same blocker hold
@@ -1001,10 +998,10 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 
 // wakeController queues notice on issue, due at dueAt, when a controller is registered and no
 // notice of the same kind still waits in the outbox, so a burst of events or ticks queues one
-// wake. The wake needs no record: the controller reads Dispatch and the daemon's state
-// (skill://legion-controller). A tick alone carries the daemon's open capabilities
-// (ReportCapabilities), which this adds, and the three lists the tick's own fact built from one
-// read of the project and put on the notice before it reached here (tickWake, tickRead): every
+// wake. The wake needs no record: the controller reads Dispatch and the daemon's state. A tick
+// alone carries the daemon's open capabilities (ReportCapabilities), which this adds, and the
+// three lists the tick's own fact built from one read of the project and put on the notice before
+// it reached here (tickWake, tickRead): every
 // issue Legion waits on another issue for, one it has still to start or one it started that gave
 // its slot back, every issue nothing starts at all, and every issue whose phase worker nothing
 // will prompt (silentWorkers). So a tick that wakes nobody has judged them all the same, and
@@ -4098,10 +4095,8 @@ func (a *Admission) unslotted(issue record.Issue, live map[string]struct{}, wait
 // awaiting-person root is live by design, and leaves only when its hand-over label or its current
 // Dispatch claim makes a resume unsafe (workflow's Unresumable). Legion starts nothing for
 // either — it is someone else's work now, or a person's move to make — and tells nobody: the
-// controller re-admits nothing for it, and reads it from the state, a root at `phase: done`
-// whose status is one only a running tree has (skill://legion-controller, "What happened before
-// you started"). The log line names why it left. A key Reconcile holds is left for release to
-// apply first, when respectHolds is set. It reports whether it released any.
+// controller re-admits nothing for it. The log line names why it left. A key Reconcile holds is
+// left for release to apply first, when respectHolds is set. It reports whether it released any.
 func (a *Admission) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []record.Issue, live map[string]struct{},
 	waits map[string]record.ChildWait, respectHolds bool,
 ) (bool, error) {

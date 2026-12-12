@@ -5,7 +5,8 @@ import "github.com/sjawhar/legion/daemon/internal/claim"
 // CapPrompt carries a kept prompt to an exact task agent. The review round cap, task-input
 // head notifications and rejected-review clarifications reuse this payload: Role is the
 // step's role, Claim its worker's exact claim, and Body the whole message. A message does
-// not end or restart a step. The review round cap asks for one findings list and final patch.
+// not end or restart a step. The review round cap asks the agents to revise their plan and
+// finish it together in place of another review round.
 // Every use must reach that agent: the daemon publishes it with keep to that topic,
 // as it publishes a hook prompt (the daemon's capPrompt, through publishKeptToRole), which wakes a
 // role whose pod an idle release took and waits for a session of the role to hold its topic for up

@@ -318,7 +318,8 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 }
 
 // The third counted review round posts one Dispatch message and sends one pr-blocked notice to
-// the architect. It also prompts the implementer, the tester and the reviewer once each.
+// the architect. It prompts the planner, implementer, tester and reviewer once each.
+// The fourth round posts no message and prompts nobody, but tells the architect again.
 func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -356,15 +357,17 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 				}
 				return
 			}
-			assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "cap_prompt", "cap_prompt", "cap_prompt", "dispatch_status", "supervise", "notice"})
-			if len(messages) != 1 || blocked != 1 {
-				t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message and one notice", messages, blocked)
+			assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "cap_prompt", "cap_prompt", "cap_prompt", "cap_prompt", "dispatch_status", "supervise", "notice"})
+			counts := capCounts(3, 3, 0)
+			if len(messages) != 1 || !strings.HasPrefix(messages[0], counts) || blocked != 1 {
+				t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message opening with %q and one notice", messages, blocked, counts)
 			}
-			if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 1 || notices[0].Role != claim.RoleArchitect || notices[0].Reason == "" {
-				t.Fatalf("the pr-blocked notices = %+v, want one nonempty notice to the architect", notices)
+			reason := "task default: " + strings.TrimSuffix(messages[0], " Task: default.") + " " + stalledWorkWords
+			if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 1 || notices[0].Role != claim.RoleArchitect || notices[0].Reason != reason {
+				t.Fatalf("the pr-blocked notices = %+v, want one to the architect carrying %q", notices, reason)
 			}
 			prompts := queuedOn[record.CapPrompt](queuedRows(t, pool))
-			roles := []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
+			roles := defaultCapAgents
 			if len(prompts) != len(roles) {
 				t.Fatalf("cap prompts = %+v, want one to each of %v", prompts, roles)
 			}
@@ -374,6 +377,15 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 					t.Fatalf("cap prompt %d = %+v, want the %s's claim with the same nonempty body as the other recipients", i, prompt, role)
 				}
 			}
+			reviewerRequestsChanges(t, pool, engine, "4", headOne)
+			fourth := "task default: " + capCounts(3, 4, 0) + " " + stalledWorkWords
+			posted := messages
+			messages, blocked = capPosts(t, pool)
+			notices := noticesOf(t, pool, "LEGION-208", "pr-blocked")
+			if !slices.Equal(messages, posted) || blocked != 2 || len(notices) != 2 || notices[1].Reason != fourth {
+				t.Fatalf("after a fourth counted round the cap posted %q and the notices %+v, want still the one message %q and a second notice carrying %q", messages, notices, posted, fourth)
+			}
+			assertCapPrompts(t, pool, "LEGION-208", promptsTo(t, "LEGION-208", defaultCapAgents...))
 		})
 	}
 }
