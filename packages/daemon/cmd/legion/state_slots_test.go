@@ -157,9 +157,9 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	records := record.NewStore()
 	approved := 1
 	slotIndex := 0
-	seed := func(what string, fn func(tx pgx.Tx) error) {
+	seed := func(what string, fn func(ctx context.Context, tx pgx.Tx) error) {
 		t.Helper()
-		if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(_ context.Context, tx pgx.Tx) error { return fn(tx) }); err != nil {
+		if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), fn); err != nil {
 			t.Fatalf("seed %s: %v", what, err)
 		}
 	}
@@ -171,7 +171,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	// running records issue as a root whose tree runs, its lifecycle open under the workflow,
 	// with its design gate approved where gateOpen says so, holding a slot taken three hours ago
 	// where slotted says so.
-	running := func(tx pgx.Tx, issue record.Issue, gateOpen, slotted bool) error {
+	running := func(ctx context.Context, tx pgx.Tx, issue record.Issue, gateOpen, slotted bool) error {
 		if err := records.PutIssue(ctx, tx, issue); err != nil {
 			return err
 		}
@@ -190,7 +190,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		slotIndex++
 		return records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: slotIndex - 1, AdmittedAt: before(3 * time.Hour)})
 	}
-	mirror := func(tx pgx.Tx, key, status string, waits ...string) error {
+	mirror := func(ctx context.Context, tx pgx.Tx, key, status string, waits ...string) error {
 		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: slotsProject, Seq: 1,
 			Status: record.Carry(status), Parent: record.Carry(""), Blockers: record.Carry(waits)})
 	}
@@ -206,40 +206,40 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		}
 	}
 
-	seed("the six holders", func(tx pgx.Tx) error {
-		if err := running(tx, root("ACME-1", "in_progress", phase.Implementing, "a"), true, true); err != nil {
+	seed("the six holders", func(ctx context.Context, tx pgx.Tx) error {
+		if err := running(ctx, tx, root("ACME-1", "in_progress", phase.Implementing, "a"), true, true); err != nil {
 			return err
 		}
 		held := root("ACME-2", "in_progress", phase.Held, "c")
 		held.Hold = &record.Hold{From: phase.Implementing}
-		if err := running(tx, held, true, true); err != nil {
+		if err := running(ctx, tx, held, true, true); err != nil {
 			return err
 		}
 		// No gate row stands for ACME-3, so the pass's reconciliation answers nothing of its wait.
 		asking := root("ACME-3", "in_progress", phase.AwaitingPerson, "d")
 		asking.Awaiting = &record.Awaiting{Ask: "ask-3", Since: record.EventMark{Seq: 5, At: before(2 * time.Hour)}}
-		if err := running(tx, asking, false, true); err != nil {
+		if err := running(ctx, tx, asking, false, true); err != nil {
 			return err
 		}
-		if err := running(tx, root("ACME-4", "in_progress", phase.Implementing, "e"), true, true); err != nil {
+		if err := running(ctx, tx, root("ACME-4", "in_progress", phase.Implementing, "e"), true, true); err != nil {
 			return err
 		}
 		// The two holders the cap does not count: P0 by the priority Dispatch resolves for it,
 		// with none of its own, and P0 by its own priority.
 		resolved := root("ACME-8", "in_progress", phase.Implementing, "h")
 		resolved.Resolved = record.Resolved{Priority: record.P0, From: "OTHER-9", Known: true}
-		if err := running(tx, resolved, true, true); err != nil {
+		if err := running(ctx, tx, resolved, true, true); err != nil {
 			return err
 		}
 		own := root("ACME-9", "in_progress", phase.Implementing, "i")
 		own.Priority = record.P0
-		return running(tx, own, true, true)
+		return running(ctx, tx, own, true, true)
 	})
 	claimOf("ACME-1", legionclaim.RoleImplementer, supervise.StateWorking, before(50*time.Minute), time.Time{})
 	claimOf("ACME-4", legionclaim.RoleImplementer, supervise.StateIdle, before(40*time.Minute), before(20*time.Minute))
 	claimOf("ACME-8", legionclaim.RoleImplementer, supervise.StateWorking, before(30*time.Minute), time.Time{})
 	claimOf("ACME-9", legionclaim.RoleImplementer, supervise.StateIdle, before(30*time.Minute), before(10*time.Minute))
-	seed("the line", func(tx pgx.Tx) error {
+	seed("the line", func(ctx context.Context, tx pgx.Tx) error {
 		// Each released root took a slot and gave it back for its wait, which is the one write of
 		// the mark (record.Store.ReleaseSlotForWait).
 		for _, released := range []struct {
@@ -249,23 +249,23 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 			{key: "ACME-7", rank: "f", blocker: "ACME-8", status: "in_progress", at: before(150 * time.Minute)},
 			{key: "ACME-6", rank: "b", blocker: "ACME-9", status: "done", at: before(100 * time.Minute)},
 		} {
-			if err := running(tx, root(released.key, "in_progress", phase.Implementing, released.rank), true, true); err != nil {
+			if err := running(ctx, tx, root(released.key, "in_progress", phase.Implementing, released.rank), true, true); err != nil {
 				return err
 			}
 			if err := records.ReleaseSlotForWait(ctx, tx, released.key, released.at); err != nil {
 				return err
 			}
 			slotIndex--
-			if err := mirror(tx, released.key, "in_progress", released.blocker); err != nil {
+			if err := mirror(ctx, tx, released.key, "in_progress", released.blocker); err != nil {
 				return err
 			}
-			if err := mirror(tx, released.blocker, released.status); err != nil {
+			if err := mirror(ctx, tx, released.blocker, released.status); err != nil {
 				return err
 			}
 		}
 		return records.PutIssue(ctx, tx, root("ACME-5", "todo", phase.Admitted, "g"))
 	})
-	seed("Dispatch's decision", func(tx pgx.Tx) error {
+	seed("Dispatch's decision", func(ctx context.Context, tx pgx.Tx) error {
 		// ACME-7 waits on ACME-8, so ACME-6 and ACME-5 wait for a slot alone, ACME-6 first.
 		d := &record.RankDecision{
 			Project: slotsProject, Setting: record.PriorityFirst, ReadAt: now,
