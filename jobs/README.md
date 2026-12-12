@@ -57,6 +57,9 @@ Every step prints `RUN <name>: <command>` and `EXIT <name>: <code>`, and writes 
 The last line of the command's output is `RESULT <json>`: the kind, the exit, the tested commit, the failure if any, and the check's verdicts.
 Scratch goes to `/work/tmp` (checkouts of other commits under `/work/tmp/checkouts/`), `/work/cache`, and for `browser` `$RUNNER_TEMP/pg`.
 
+Known limitation: origin URLs can appear verbatim in command records and Git diagnostics.
+Use an origin URL without embedded userinfo (a user name or password).
+
 ### web
 
 Each step must exit 0; the first that does not ends the run.
@@ -76,23 +79,27 @@ Each step must exit 0; the first that does not ends the run.
 Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
 
 1. `install-head`, `contracts`.
-2. Five control clients, each `bun run build:web` with helper changes that are restored afterward, the build moved to `web/dist-<name>`:
+2. Six control clients, each `bun run build:web` with helper changes that are restored afterward, the build moved to `web/dist-<name>`:
    - `nopaste`: without the two lines `"insertFromPaste",` and `"insertFromPasteAsQuotation",`;
    - `nodrop`: without the line that keeps a drop's data (`dropping = { data, value: field.value }`);
    - `blank`: replaced by `textarea-list-tab.ts` of `50d32843f4c13983c0836f815f4b9cf5de7b706f`;
    - `r14`: replaced by `textarea-list-tab.ts` of `16fbb6d4e759aac7ab7208ad640914d0c5a5217a`.
    - `marker-padding`: all non-test `textarea-list-*.ts` helper modules from `634779c1727272e71e6ad8b5a02d2ace7c88df21`, before marker-line tab expansion.
+   - `new-item-marker`: all non-test `textarea-list-*.ts` helper modules from `aa58e87cdbede464772719b1f6bdccf4abcc6dda`, before single-space new markers and outer-quote padding normalization.
 
    Each passage must be in the file exactly once; each control commit is fetched by its SHA (`fetch-control-<name>`).
    Then `helper-restored` (`git diff --exit-code` of every helper module), `web-build` and `harness-server` (the dispatch-e2e server).
 3. `initdb`, `pg-start`: a PostgreSQL of the run's own at `127.0.0.1:5433`, its data and socket under `$RUNNER_TEMP/pg`, with `pg_textsearch` preloaded, from `/usr/lib/postgresql/18/bin`.
-4. The files of `browser-probes/` copied into `packages/dispatch/e2e/` (the run stops where one would replace a file of the checkout): `tester-r17-probe.e2e.ts`, last round's probes; `tester-kept-task-red.e2e.ts`, the tester's five kept-task cases, as they were written; and `marker-padding.e2e.ts`, which drives Enter and Tab on marker lines whose padding or block indent holds tabs.
-5. Rows that must pass, against the tested tree's client: the 30 groups of `browser-groups.json`, `kept-task-cases` (`e2e/tester-kept-task-red.e2e.ts`) and `marker-padding-cases` (`e2e/marker-padding.e2e.ts`).
-6. The 15 control rows of `browser-controls.json`, each against its control client (`DISPATCH_E2E_SERVER_WEB_DIST`): `expect` 0 must pass and 1 must fail. The marker-padding client must still continue a bullet list but must fail the Enter-code, Tab-code and Enter-quote block-preservation assertions.
+4. The files of `browser-probes/` copied into `packages/dispatch/e2e/` (the run stops where one would replace a file of the checkout): `tester-r17-probe.e2e.ts`, last round's probes; `tester-kept-task-red.e2e.ts`, the tester's five kept-task cases, as they were written; `marker-padding.e2e.ts`, which drives Enter and Tab on marker lines whose padding or block indent holds tabs; `new-item-marker.e2e.ts`, which checks later blocks after padded markers and outer-quote padding; and `container-boundaries.e2e.ts`, which checks Tab and Shift+Tab across nested markers, literal quote tabs and Enter before a tab-padded empty sublist.
+5. Rows that must pass, against the tested tree's client: the 30 groups of `browser-groups.json`, `kept-task-cases` (`e2e/tester-kept-task-red.e2e.ts`), `marker-padding-cases` (`e2e/marker-padding.e2e.ts`), `new-item-marker-cases` (`e2e/new-item-marker.e2e.ts`) and `container-boundary-cases` (`e2e/container-boundaries.e2e.ts`).
+6. The 22 control rows of `browser-controls.json`, each against its control client (`DISPATCH_E2E_SERVER_WEB_DIST`): `expect` 0 must pass and 1 must fail. The marker-padding client must still continue a bullet list but must fail the Enter-code, Tab-code and Enter-quote block-preservation assertions. The new-item-marker client must keep task-item code but must fail bullet-item code, numbered-item fences, outer-quote padding, Tab at a tab-padded nested marker, Tab over a lazy literal quote tab and Enter before a tab-padded empty sublist.
 
-Each row (`row-<label>`) is one spec file, with the grep after `::` in its entry, run by `bunx playwright test --workers=1 --retries=0 --reporter=line` on a database of its own.
-Whether a row held is decided by `row_verdict` of `scripts/e2e/lib/dispatch-browser-rows-job.py` in the tools checkout, the application's browser-rows driver.
-A row that must pass holds on exit 0 with at least one test passed and none failed.
+Each row (`row-<label>`) is one spec file, with the grep after `::` in its entry, run by `bunx playwright test --workers=1 --retries=0 --reporter=line,json` on a database of its own.
+`row_verdict` of `scripts/e2e/lib/dispatch-browser-rows-job.py` in the tools checkout checks the exit and line report.
+`browser.py` also reads Playwright's JSON report for every row that must pass.
+A row that must pass holds on exit 0 with at least one test passed, none failed or skipped, and every title listed for its group among the tests that passed.
+A title in a start line, log, error or source excerpt does not count: its JSON test outcome must be `expected`, its expected status `passed`, and every recorded result `passed`.
+Rows without a `titles` list still need a nonempty passing JSON result and no skipped tests; no source-derived test count substitutes for an explicit title list.
 A row that must fail holds on exit 1 with at least one test failed, each failed test's report naming an assertion's error, and no test interrupted or unrun.
 The run prints one `ROW <label> exit=… expect=… held=…` line per row and `BROWSER_RESULT {"failed": [groups], "wrong_controls": [rows]}`, and fails when either list is not empty.
 
@@ -116,17 +123,18 @@ Each step must answer as stated; the first that does not ends the run.
 
 A failing case is one whose class is `differs`, `path-differs`, `taken-differs` or `render-error`.
 The first four proofs read each case's comparison right after the key and its typed comparisons at the key's caret (`typing.target` `key-caret`).
-The kept-task proof reads the typed comparisons in the new item (`typing.target` `new-item`) and needs `GATE: FAIL` in `compare-go/summary.txt`, so a run that stopped before its comparison does not count as the control's failure.
+The kept-task and marker-padding proofs need a final failing gate in `compare-go/summary.txt`: `GATE: FAIL`, or `GATE: PARTIAL (...; N unnamed differing cases among those compared)` with N greater than zero, so a run that stopped before its comparison does not count as the control's failure.
 It prints one `KEPT_TASK_OFFENDING {"textId", "cases": [{"id", "scope", "failing_paths", "emitted_paths"}]}` line per text, and writes each failing case, as the tool wrote it, to `compare/kept-task/kept-task-offending.jsonl`.
 
 ## Outputs
 
 - `--out`: the runner's copy of the Job's log, with every line above, ending `LEGION_REMOTE_TEST_EXIT=<code>`.
 - The runner stores `/work/out` as the run's `artifacts.tar.gz`; its log names the object and its sha256. It holds:
-  - `results.json`: the inputs, the tested commit, tree and parents, each step's name, command, directory, log, exit, expected exit where that is not 0, and seconds, `failure` where the run failed, and the check's own records: `rows`, `entries` (each client's entry bundle) and `probes` (each probe's sha256) for `browser`, `controls` and `comparison` for `compare`;
+  - `results.json`: the inputs, the tested commit, tree and parents, each step's name, command, directory, log, exit, expected exit where that is not 0, and seconds, `failure` where the run failed, and the check's own records: `rows` (with required, passed, missing and skipped titles for rows that must pass), `entries` (each client's entry bundle) and `probes` (each probe's sha256) for `browser`, `controls` and `comparison` for `compare`;
   - `logs/<step>.log`, and `logs/postgres.log` for `browser`;
   - `web/contracts-dist/`, `web/web-dist/` for `web`;
   - `browser/test-results/<row>/` for `browser`: Playwright's output, traces of failed tests among it;
+  - `browser/reports/<row>.json` for `browser`: Playwright's structured test outcomes, written separately from its line report;
   - `compare/<control>/` and `compare/head/` for `compare`: everything `run-job.sh` wrote, `compare-go/results.jsonl` and `summary.txt` among it;
   - the runner's own files, such as `usage.tsv`.
 
@@ -138,11 +146,11 @@ It prints one `KEPT_TASK_OFFENDING {"textId", "cases": [{"id", "scope", "failing
 | --- | --- |
 | 0 | every step answered as stated: each check passed and each control failed where it must |
 | 1 | a step failed, a control answered otherwise, or a row did not hold; `results.json`'s `failure` and the `FAILED:` line say which |
-| 2 | the kind script refused an input, `RUNNER_TEMP` among them (`JOB_INPUT_REFUSED`) |
+| 2 | the kind script refused an input (`JOB_INPUT_REFUSED`); `launch.sh` checks `RUNNER_TEMP` first and exits 90 if it is missing |
 | 64 | `launch.sh` or the runner refused its inputs |
 | 65 | the runner found no such commit on GitHub |
 | 70 | the runner read no exit line: a setup failure, an OOM kill, the deadline or an eviction |
-| 90 | `RUNNER_TEMP` names no directory, or the tools commit could not be fetched or checked out (`JOB_STAGE_FAILED tools-fetch`) |
+| 90 | `RUNNER_TEMP` is unset or names no directory, or the tools commit could not be fetched or checked out (`JOB_STAGE_FAILED tools-fetch`) |
 | 91 | `$RUNNER_TEMP/tools` is not the tools commit (`JOB_STAGE_FAILED tools-commit`) |
 | 92 | `/work/src` is not `--head` |
 | 93 | the merge of `--merge-with` failed |
@@ -160,7 +168,7 @@ bash jobs/launch.sh --kind compare --head <head> --base <base> --tools <tools> \
   --texts '^task/(empty-line-blank-box|empty-box-no-space(-unchecked|-nested|-quoted)?)$' --shards 1
 ```
 
-The fixtures and the five negative controls run in this run too; only the head comparison is narrowed.
+The fixtures and the six negative controls run in this run too; only the head comparison is narrowed.
 
 Before the work is complete, run each check once over everything, the browser check on the head merged with the base branch's tip:
 
@@ -174,6 +182,16 @@ bash jobs/launch.sh --kind compare --head <head> --base <base> --tools <tools> \
 ```
 
 Read each run's exit from `launch.sh` itself, not through a pipe, and its verdict from the `RESULT` line and `results.json`.
+
+After the checkout's dependencies are installed, run the narrow verdict smoke in a remote runner Job:
+
+```sh
+python3 -B "$RUNNER_TEMP/tools/jobs/review-smoke.py" --checkout /work/src
+```
+
+It feeds real Playwright line and JSON reports to the verdict, checks complete, missing, renamed, skipped and log-only titles, and preserves the assertion-only negative-control checks.
+It also checks that the previous line-only predicate accepts the missing-title and skipped-test cases.
+The temporary specs start no Dispatch server and open no browser page; this smoke does not replace the browser Job above.
 
 ## Against the previous round's scripts
 
@@ -190,8 +208,8 @@ These scripts keep its steps and controls, fetch every commit by SHA from GitHub
 | browser: the web job's client archive, `harness-server` | `web-build-<control>`, `helper-restored`, `web-build`, `harness-server` |
 | browser: `initdb`, `pg-start` | the same |
 | browser: the probe file written from the payload | `browser-probes/tester-r17-probe.e2e.ts`, byte for byte |
-| browser: the 30 groups, judged by exit 0 | the same 30 (`browser-groups.json`), judged by `row_verdict`; `kept-task-cases` and `marker-padding-cases` added |
-| browser: the 11 control rows, judged by exit 0 or not | the same 11 (`browser-controls.json`), judged by `row_verdict`, plus four marker-padding control rows |
+| browser: the 30 groups, judged by exit 0 | the same 30 (`browser-groups.json`), judged by the line verdict plus passed-title and no-skip JSON checks; `kept-task-cases`, `marker-padding-cases`, `new-item-marker-cases` and `container-boundary-cases` added |
+| browser: the 11 control rows, judged by exit 0 or not | the same 11 (`browser-controls.json`), judged by `row_verdict`, plus four marker-padding, four new-item-marker and three container-boundary control rows |
 | compare: `checkout-control*`, `install-control*`, `control*-expected-failure`, `control*-proof` for 4dfd60d8, 10a030c2, 50d32843 and 16fbb6d4 | the same steps, texts and proofs (`lib/compare_proofs.py`), the typed comparisons read at the key's caret |
 | — | compare: `fixtures`, and the kept-task control at d464bd56 |
 | compare: `compare` with `SHARDS=4` | `compare` with `SHARDS=<shards>` (default 4), over the whole set or `--texts` |

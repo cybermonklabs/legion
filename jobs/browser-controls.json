@@ -88,5 +88,47 @@
     "entry": "e2e/marker-padding.e2e.ts::marker padding preserves blocks: Enter, quote before code$",
     "dist": "dist-marker-padding",
     "expect": 1
+  },
+  {
+    "label": "control-new-item-marker-bullet-code",
+    "entry": "e2e/new-item-marker.e2e.ts::new item marker keeps later blocks: bullet, tab, code$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-new-item-marker-numbered-fence",
+    "entry": "e2e/new-item-marker.e2e.ts::new item marker keeps later blocks: numbered, 2 spaces, fence$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-new-item-marker-task-code",
+    "entry": "e2e/new-item-marker.e2e.ts::new item marker keeps later blocks: task, tab, code$",
+    "dist": "dist-new-item-marker",
+    "expect": 0
+  },
+  {
+    "label": "control-new-item-marker-outer-quote",
+    "entry": "e2e/new-item-marker.e2e.ts::outer quote padding becomes spaces: Tab, outer quote tab before marker$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-container-boundary-marker-tab",
+    "entry": "e2e/container-boundaries.e2e.ts::container boundary move: Tab after a marker before a tab and another marker$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-container-boundary-literal-quote",
+    "entry": "e2e/container-boundaries.e2e.ts::container boundary move: Tab keeps a lazy literal quote tab$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-container-boundary-empty-sublist",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps words under an empty tab-padded sublist marker$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
   }
 ]

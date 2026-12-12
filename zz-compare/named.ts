@@ -93,6 +93,12 @@ export interface Compared {
     readonly lines: number;
     readonly at: readonly { readonly line: number; readonly column: number }[];
   };
+  /** Right after Enter at the end of an item's words (plan item 34): the textarea's new item's
+   *  line up to its caret, quotes and indent taken off. Readings cannot see marker padding on an
+   *  empty item, so this byte rule requires one space after the marker and after a new task box. */
+  readonly newItemLine?: string;
+  /** Moved source lines whose outer quote padding must be spaces (`movedQuoteLinesAt`). */
+  readonly movedQuoteLines?: readonly { readonly line: number; readonly quotes: number }[];
   /** Reads Markdown as both boxes' items are read here, and their blocks. */
   read(markdown: string): readonly GfmItem[];
   readBlocks(markdown: string): readonly Block[];
@@ -1036,6 +1042,14 @@ export function classify(
     };
     if (lines.length !== sink.lines || sink.at.some(({ line, column }) => markerColumn(lines[line]) !== column)) return "differs";
   }
+  if (!compared.afterTyping && compared.newItemLine !== undefined && !/^(?:[-+*]|\d{1,9}[.)]) (?:\[ \] )?$/.test(compared.newItemLine))
+    return "differs";
+  if (!compared.afterTyping && compared.movedQuoteLines !== undefined) {
+    const lines = compared.textareaText.split("\n");
+    if (compared.movedQuoteLines.some(({ line, quotes }) =>
+      />\t/.test(new RegExp(`^(?:[ \\t]*>[ \\t]?){${quotes}}`).exec(lines[line] ?? "")?.[0] ?? "")))
+      return "differs";
+  }
   if (alike) return "same";
   const full: Compared = { ...compared, editorBlocks: blocks, editorItems: items, editorMarkdown: markdown };
   // The carried empty-task writer ejection is an editor defect, never difference (3).
@@ -1049,34 +1063,51 @@ export function classify(
     sameItems(compared.textareaItems, document.items) && sameBlocks(compared.textareaBlocks, document.blocks);
   // At a split at a blank inside marked words the textarea keeps the blank outside the marks
   // where the editor's document holds it inside (difference (5)). Where the textarea then reads
-  // as that document but for where the marks start and end, and the stored Markdown reads
+  // as that document by difference (5)'s own trimmed comparison, and the stored Markdown reads
   // otherwise than the document, the writer lost the mark (it wrote delimiters beside Unicode
   // whitespace, which GFM reads as text).
   const caret = compared.keyCaret;
-  const markSplit =
-    compared.key === "Enter" &&
-    caret !== undefined &&
-    ((caret.blank && caret.marks.some((kind) => SPLIT_MARKS.includes(kind))) ||
-      (caret.blankBefore && caret.marksBefore.some((kind) => SPLIT_MARKS.includes(kind))));
-  const unmarked = (list: readonly GfmItem[]) =>
-    JSON.stringify(
-      list.map(([words, parent, depth, checked]) => [
-        squash(words.replace(/\*\*|\*|~~/g, "")),
-        parent === null ? null : squash(parent.replace(/\*\*|\*|~~/g, "")),
-        depth,
-        checked,
-      ])
-    );
+  const marked = (kinds: readonly string[]) => kinds.some((kind) => SPLIT_MARKS.includes(kind));
+  const trims = caret === undefined
+    ? { closing: false, opening: false }
+    : { closing: caret.blankBefore && marked(caret.marksBefore), opening: caret.blank && marked(caret.marks) };
   const markLost =
-    markSplit &&
+    compared.key === "Enter" &&
+    (trims.opening || trims.closing) &&
     !sameItems(items, document.items) &&
-    unmarked(compared.textareaItems) === unmarked(document.items) &&
+    splitAtKey(compared.textareaItems, document.items, trims) &&
     sameBlocks(compared.textareaBlocks, document.blocks);
   const textareaHolds =
     compared.textareaItems.some(([words]) => words.includes("Zed")) ||
     compared.textareaBlocks.some(([, words]) => words.includes("Zed"));
-  const wordsLost = compared.typing !== undefined && textareaHolds && !markdown.includes("Zed");
+  const wordsLost =
+    compared.typing !== undefined &&
+    textareaHolds &&
+    !markdown.includes("Zed") &&
+    typedWordsRemovedReadAsBefore(compared, compared.typing.words);
   return documentKept || markLost || wordsLost ? EDITOR_DEFECT : "differs";
+}
+
+/** Whether the textarea's items and blocks, with the typed words taken out of their words and
+ *  parents, read as the text right before typing. A lost typed word alone is not enough to make
+ *  another lost item or changed structure the editor's defect. */
+function typedWordsRemovedReadAsBefore(compared: Compared, words: string): boolean {
+  if (compared.beforeTyping === undefined) return false;
+  const remove = (value: string) => value.includes(words) ? value.replace(words, "") : value.replace("Zed", "");
+  const items = compared.textareaItems.map(([own, parent, depth, checked]) => [
+    remove(own),
+    parent === null ? null : remove(parent),
+    depth,
+    checked,
+  ] as const);
+  const blocks = compared.textareaBlocks.map(([kind, own, parent, ...rest]) => [
+    kind,
+    remove(own),
+    parent === null ? null : remove(parent),
+    ...rest,
+  ] as const);
+  return sameItems(items, compared.read(compared.beforeTyping.text)) &&
+    sameBlocks(blocks, compared.readBlocks(compared.beforeTyping.text));
 }
 
 /** Paths whose textarea texts disagree where the editor results read alike. Editor agreement

@@ -4,21 +4,22 @@
 At the checkout under test (/work/src, JOB_HEAD merged with JOB_MERGE_WITH where that is set):
 
 1. the install and Dispatch's contracts;
-2. five control clients: nopaste and nodrop omit their respective input paths; blank and r14 use
-   an earlier helper; marker-padding uses the pre-fix helper modules. Restore the modules after
-   each build, then build the checkout's own client and dispatch-e2e server;
+2. six control clients: nopaste and nodrop omit their respective input paths; blank and r14 use
+   an earlier helper; marker-padding and new-item-marker use pre-fix helper modules. Restore the
+   modules after each build, then build the checkout's own client and dispatch-e2e server;
 3. a PostgreSQL of the run's own, its data and socket under $RUNNER_TEMP/pg, at 127.0.0.1:5433;
 4. the probe files of browser-probes/ copied into packages/dispatch/e2e/;
-5. each group of browser-groups.json, the tester's kept-task cases and marker-padding cases
-   against the checkout's own client: each must pass;
+5. each group of browser-groups.json, the tester's kept-task cases, marker-padding cases,
+   new-item-marker cases and container-boundary cases against the checkout's own client: each must pass;
 6. each control row of browser-controls.json against its control client: `expect` 0 must pass
    and 1 must fail.
 
 Each group and control row is one spec file run by Playwright alone (--workers=1, --retries=0), on
-a database of its own, with the line reporter. The application's own browser-rows verdict,
-row_verdict of scripts/e2e/lib/dispatch-browser-rows-job.py in the tools checkout, decides whether
-a row held: a pass is exit 0 with at least one test passed and none failed; a fail is exit 1 with
-each failed test's report naming an assertion's error and no test interrupted or unrun. Steps 1-4
+a database of its own, with the line and JSON reporters. The application's own browser-rows
+verdict, row_verdict of scripts/e2e/lib/dispatch-browser-rows-job.py in the tools checkout, checks
+the exit and line report. A pass also needs every listed title in the JSON report's passed tests
+and no skipped test. A fail is exit 1 with each failed test's report naming an assertion's error
+and no test interrupted or unrun. Steps 1-4
 end the run at the first failure; steps 5 and 6 run every row and the run fails when any row did
 not hold. The run prints `BROWSER_RESULT {"failed": [...], "wrong_controls": [...]}` and writes
 each row's exit, totals, failed tests and verdict to results.json (`rows`), and Playwright's
@@ -43,6 +44,8 @@ import job as jobs  # noqa: E402
 GROUPS = json.loads((HERE / 'browser-groups.json').read_text())
 KEPT_TASK = {'label': 'kept-task-cases', 'entry': 'e2e/tester-kept-task-red.e2e.ts'}
 MARKER_PADDING = {'label': 'marker-padding-cases', 'entry': 'e2e/marker-padding.e2e.ts'}
+NEW_ITEM_MARKER = {'label': 'new-item-marker-cases', 'entry': 'e2e/new-item-marker.e2e.ts'}
+CONTAINER_BOUNDARIES = {'label': 'container-boundary-cases', 'entry': 'e2e/container-boundaries.e2e.ts'}
 CONTROL_ROWS = json.loads((HERE / 'browser-controls.json').read_text())
 HELPER = 'packages/dispatch/web/src/features/conversation/textarea-list-keys.ts'
 CONTROL_FILE = 'packages/dispatch/web/src/features/conversation/textarea-list-tab.ts'
@@ -56,6 +59,7 @@ CONTROL_CLIENTS = [
     ('blank', 'commit', '50d32843f4c13983c0836f815f4b9cf5de7b706f'),
     ('r14', 'commit', '16fbb6d4e759aac7ab7208ad640914d0c5a5217a'),
     ('marker-padding', 'helpers', MARKER_PADDING_CONTROL),
+    ('new-item-marker', 'helpers', 'aa58e87cdbede464772719b1f6bdccf4abcc6dda'),
 ]
 PG_BIN = Path('/usr/lib/postgresql/18/bin')
 PG_URL = 'postgres://legion_test@127.0.0.1:5433/'
@@ -112,20 +116,54 @@ def copy_probes(job, dispatch):
     job.persist()
 
 
-def run_row(job, verdicts, server, dispatch, label, entry, expect, dist=None):
+def row_verdict(verdicts, row, code, log_text, report):
+    """The application's row verdict, with a pass also held to Playwright's JSON report.
+
+    The line reporter prints a title as its test starts and lists only failed, interrupted and
+    flaky titles, so only the JSON report's per-test outcome says which tests passed or skipped."""
+    verdict = verdicts.row_verdict(row, code, log_text)
+    if row['expect'] != 'pass':
+        return verdict
+
+    def tests_in(suites):
+        for suite in suites:
+            for spec in suite.get('specs', []):
+                for test in spec['tests']:
+                    yield spec['title'], test
+            yield from tests_in(suite.get('suites', []))
+
+    passed, skipped = set(), []
+    if report is not None:
+        for title, test in tests_in(report['suites']):
+            results = test['results']
+            if test['status'] == 'skipped':
+                skipped.append(title)
+            if (test['status'] == 'expected' and test['expectedStatus'] == 'passed'
+                    and results and all(result['status'] == 'passed' for result in results)):
+                passed.add(title)
+    missing = [title for title in row.get('titles', []) if title not in passed]
+    return {**verdict, 'held': verdict['held'] and bool(passed) and not skipped and not missing,
+            'passed_tests': sorted(passed), 'skipped_tests': skipped, 'missing_titles': missing}
+
+
+def run_row(job, verdicts, server, dispatch, label, entry, expect, dist=None, titles=()):
     """One spec file, with its grep where `entry` is `<spec>::<grep>`, as row `label`; returns
     whether it held."""
     spec, _, grep = entry.partition('::')
-    row = {'label': label, 'entry': entry, 'expect': expect, 'grep': grep or None, 'client': dist or 'dist'}
+    row = {'label': label, 'entry': entry, 'expect': expect, 'grep': grep or None, 'client': dist or 'dist',
+           'titles': list(titles)}
     database = 'rows_' + re.sub(r'[^a-z0-9]', '_', label.lower())
     pg = dict(os.environ, PGHOST='127.0.0.1', PGPORT='5433', PGUSER='legion_test', PGDATABASE='postgres')
     subprocess.run([str(PG_BIN / 'createdb'), database], env=pg, check=True)
+    report_path = jobs.OUT / 'browser/reports' / (label + '.json')
+    report_path.unlink(missing_ok=True)
     env = dict(os.environ, DATABASE_URL=PG_URL + database, LEGION_TEST_PG_DSN=PG_URL + 'postgres', DISPATCH_E2E_SERVER_BIN=str(server),
-               GOFLAGS='-p=2', GOMAXPROCS='2', NODE_OPTIONS='--max-old-space-size=1536')
+               GOFLAGS='-p=2', GOMAXPROCS='2', NODE_OPTIONS='--max-old-space-size=1536',
+               PLAYWRIGHT_JSON_OUTPUT_FILE=str(report_path))
     if dist:
         env['DISPATCH_E2E_SERVER_WEB_DIST'] = str(dispatch / 'web' / dist)
     command = ['bunx', 'playwright', 'test', '--config', 'e2e/playwright.config.ts', '--project=' + ('stub' if '.stub.' in spec else 'chromium'),
-               '--workers=1', '--retries=0', spec, '--reporter=line',
+               '--workers=1', '--retries=0', spec, '--reporter=line,json',
                '--output=' + str(jobs.OUT / 'browser/test-results' / label / spec.replace('/', '_'))]
     if grep:
         command += ['--grep', grep]
@@ -134,11 +172,20 @@ def run_row(job, verdicts, server, dispatch, label, entry, expect, dist=None):
     finally:
         subprocess.run([str(PG_BIN / 'dropdb'), '--if-exists', database], env=pg)
         subprocess.run([str(PG_BIN / 'dropdb'), '--if-exists', database + '_broker'], env=pg)
-    verdict = verdicts.row_verdict(row, code, (jobs.LOGS / ('row-' + label + '.log')).read_text(errors='replace'))
+    report, report_error = None, None
+    try:
+        report = json.loads(report_path.read_text())
+    except (OSError, ValueError) as error:
+        report_error = str(error)
+    verdict = row_verdict(verdicts, row, code, (jobs.LOGS / ('row-' + label + '.log')).read_text(errors='replace'), report)
+    if report_error:
+        verdict['report_error'] = report_error
     job.state['rows'][label] = {**row, 'exit': code, **verdict}
     job.persist()
     print('ROW ' + label + ' exit=' + str(code) + ' expect=' + expect + ' held=' + str(verdict['held']).lower() + ' '
-          + json.dumps(verdict['totals']) + ' failed: ' + json.dumps(verdict['failed_tests']), flush=True)
+          + json.dumps(verdict['totals']) + ' failed: ' + json.dumps(verdict['failed_tests'])
+          + ' missing: ' + json.dumps(verdict.get('missing_titles', []))
+          + ' skipped: ' + json.dumps(verdict.get('skipped_tests', [])), flush=True)
     return verdict['held']
 
 
@@ -163,8 +210,8 @@ def body(job):
                          'start'], pg_dir)
     copy_probes(job, dispatch)
     job.state['rows'] = {}
-    failed = [group['label'] for group in GROUPS + [KEPT_TASK, MARKER_PADDING]
-              if not run_row(job, verdicts, server, dispatch, group['label'], group['entry'], 'pass')]
+    failed = [group['label'] for group in GROUPS + [KEPT_TASK, MARKER_PADDING, NEW_ITEM_MARKER, CONTAINER_BOUNDARIES]
+              if not run_row(job, verdicts, server, dispatch, group['label'], group['entry'], 'pass', titles=group.get('titles', []))]
     wrong = [row['label'] for row in CONTROL_ROWS
              if not run_row(job, verdicts, server, dispatch, row['label'], row['entry'], 'pass' if row['expect'] == 0 else 'fail', row['dist'])]
     job.state['verdicts'] = {'failed_groups': failed, 'wrong_controls': wrong}

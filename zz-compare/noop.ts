@@ -162,8 +162,9 @@ function listItemsOf(text: string, tree: MdNode): ListItem[] {
 }
 
 /** Actual container tokens on one source line: list markers come from parsed items, quote
- *  markers are counted only to the parsed quote depth. Stop at the first block-content byte. */
-function containerMarkers(line: string, items: readonly ListItem[], quotes: number): { from: number; end: number }[] {
+ *  markers are counted only to the parsed quote depth and within three columns of the current
+ *  container. An indented `>` on a lazy paragraph line is a word, not a quote marker. */
+function containerMarkers(line: string, items: readonly ListItem[], quotes: number, content = 0): { from: number; end: number }[] {
   const found: { from: number; end: number }[] = [];
   let at = 0;
   let seenQuotes = 0;
@@ -173,13 +174,20 @@ function containerMarkers(line: string, items: readonly ListItem[], quotes: numb
     if (item !== undefined) {
       found.push({ from: at, end: at + item.token.length });
       at += item.token.length;
-    } else if (line[at] === ">" && seenQuotes < quotes) {
+      content = widthOf(line.slice(0, item.markerIndex)) + item.width;
+    } else if (line[at] === ">" && seenQuotes < quotes && widthOf(line.slice(0, at)) - content <= 3) {
       found.push({ from: at, end: at + 1 });
       at++;
       seenQuotes++;
+      content = widthOf(line.slice(0, at)) + Number(line[at] === " " || line[at] === "\t");
     } else break;
   }
   return found;
+}
+
+function parentContentColumn(items: readonly ListItem[], lines: readonly string[], line: number): number {
+  const parent = items.findLast((item) => item.startLine < line && item.endLine >= line);
+  return parent === undefined ? 0 : widthOf(lines[parent.startLine].slice(0, parent.markerIndex)) + parent.width;
 }
 
 /** Each literal source line of a code or HTML AST node, with the visual column, tabs expanded
@@ -206,7 +214,7 @@ function literalLinesOf(text: string, tree: MdNode, items: readonly ListItem[]):
     const item = inner === undefined ? undefined : itemOf.get(inner);
     if (item !== undefined) return widthOf(lines[item.startLine].slice(0, item.markerIndex)) + item.width;
     const quotes = containers.filter((node) => node.type === "blockquote").length;
-    const markers = containerMarkers(lines[line], items.filter((item) => item.startLine === line), quotes);
+    const markers = containerMarkers(lines[line], items.filter((item) => item.startLine === line), quotes, parentContentColumn(items, lines, line));
     const quote = markers.findLast(({ from }) => lines[line][from] === ">");
     if (quote === undefined) return 0;
     const after = lines[line][quote.end];
@@ -643,8 +651,9 @@ function boxReadingOf(text: string, parse: (text: string) => MdNode): BoxReading
       for (const child of node.children ?? []) visit(child, next);
     };
     visit(tree, 0);
-    for (const [index, line] of boxText.split("\n").entries()) {
-      const markers = containerMarkers(line, items.filter((item) => item.startLine === index), quoteDepth.get(index) ?? 0);
+    const boxLines = boxText.split("\n");
+    for (const [index, line] of boxLines.entries()) {
+      const markers = containerMarkers(line, items.filter((item) => item.startLine === index), quoteDepth.get(index) ?? 0, parentContentColumn(items, boxLines, index));
       const padding = markers.flatMap((marker, at) => {
         const blanks = /^[ \t]*/.exec(line.slice(marker.end))?.[0] ?? "";
         if (line.slice(marker.end + blanks.length).trim() === "" && !literalLines.has(index)) return [];
@@ -813,6 +822,29 @@ export function plainMoveAt(
   const model = keyModel(text, parse, places, spec);
   const result = plainLinesOf(model.reading, plainMoveFor(places, spec, model));
   return result.map((each) => each.text).join("\n");
+}
+
+/** Item 34's quote-padding byte rule, from the same independent move as the read-back. Only
+ *  parsed quote markers before the item's content count; a `>` in code or HTML is not a quote. */
+export function movedQuoteLinesAt(
+  text: string,
+  parse: (text: string) => MdNode,
+  places: readonly ItemPlaces[],
+  spec: Pick<CaseSpec, "key" | "scope" | "from" | "to">
+): { readonly line: number; readonly quotes: number }[] {
+  if (spec.key === "Enter" || !text.includes(">\t")) return [];
+  const model = keyModel(text, parse, places, spec);
+  const move = plainMoveFor(places, spec, model);
+  const result = plainLinesOf(model.reading, move);
+  const original = model.reading.text.split("\n");
+  return [...move.moved].flatMap((at) => {
+    const lead = LEAD.exec(original[at])?.[0] ?? "";
+    const quotes = (model.reading.containerPadding.get(at) ?? []).filter(({ from }) =>
+      from <= lead.length && original[at][from - 1] === ">").length;
+    const source = model.reading.sourceLines[at];
+    const line = source === undefined ? -1 : result.findIndex((each) => each.source === source);
+    return quotes === 0 || line === -1 ? [] : [{ line, quotes }];
+  });
 }
 
 /** R2's byte rule for Tab into an empty item only the box reads (difference (2), plan v78 item 21):

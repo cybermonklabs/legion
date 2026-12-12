@@ -301,6 +301,60 @@ export function tabAfterNestedMarkerTexts(): TextSpec[] {
   return texts;
 }
 
+/** Item 34: marker padding belongs to structure, unlike a task box's word separator. The new
+ *  item takes later blocks at its one-space content column, without changing their values. */
+export function markerPaddingTexts(): TextSpec[] {
+  const texts: TextSpec[] = [];
+  for (const form of ["bullet", "numbered", "task-before-box", "task-after-box"] as const) {
+    const kind = form === "bullet" || form === "numbered" ? form : "task";
+    const marker = kind === "numbered" ? "1." : "-";
+    for (const [paddingName, padding] of [["tab", "\t"], ["spaces-2", "  "], ["spaces-3", "   "], ["spaces-4", "    "]] as const) {
+      const afterBox = form === "task-after-box";
+      const first = afterBox ? `- [ ]${padding}b` : `${marker}${padding}${kind === "task" ? "[ ] " : ""}b`;
+      const content = afterBox ? 2 : padding === "\t" ? 4 : marker.length + padding.length;
+      const indent = (column: number) => padding === "\t" && column >= 4 ? `\t${" ".repeat(column - 4)}` : " ".repeat(column);
+      for (const [block, later] of [
+        ["indented-code", [`${indent(content + 4)}code`]],
+        ["fenced-code", ["```", "x", "```"].map((line) => indent(content + 3) + line)],
+        ["html-1", [`${indent(content)}<pre>`, `${indent(content + 1)}x`, `${indent(content)}</pre>`]],
+      ] as const) {
+        const side = kind === "task" ? `${afterBox ? "after" : "before"}-box-` : "";
+        texts.push({
+          id: `${kind}/dimensions/new-item-marker/${side}${paddingName}-${block}`,
+          kind,
+          shape: "dimensions-new-item-marker",
+          text: [first, "", ...later].join("\n"),
+        });
+      }
+    }
+  }
+  for (const kind of ["bullet", "numbered", "task"] as const) {
+    const first = kind === "numbered" ? "1. z" : kind === "task" ? "- [ ] z" : "- z";
+    const second = kind === "numbered" ? "2. b" : kind === "task" ? "- [ ] b" : "- b";
+    for (const [form, text] of [
+      ["marker", `>\t${first}\n>\t${second}`],
+      ["nested-marker", `>\t${first}\n>\t${kind === "numbered" ? "   1. b" : `  ${second}`}`],
+      ["continuation", `> ${first}\n> ${second}\n>\tmore`],
+    ] as const) {
+      texts.push({ id: `${kind}/dimensions/outer-quote-tab/${form}`, kind, shape: "dimensions-outer-quote-tab", text });
+    }
+  }
+  for (const [kind, name, text] of [
+    ["bullet", "stacked-tab", "- z\n-\t- b"],
+    ["bullet", "lift-stacked-tabs", "- z\n  - a\n    -\t-\tb"],
+    ["bullet", "inner-quote", "- z\n- a\n  > -\t> q"],
+    ["mixed", "joined-empty", "- z\n-\n  1.\t-\tkid"],
+    ["bullet", "lazy-literal-tab", "- z\n- a\n  > p\n        >\tq"],
+    ["bullet", "lift-lazy-literal-tab", "- z\n  - a\n    > p\n          >\tq"],
+    ["numbered", "newline-lazy-literal-tab", "9. a\n   > p\n         >\tq"],
+    ["bullet", "inner-lazy-quote", "- z\n- a\n   > > p\n   >\tq"],
+    ["bullet", "newline-empty-number-tab", "-  Zed\n\n      2.\t\n         kid"],
+  ] as const) {
+    texts.push({ id: `${kind}/dimensions/move-regressions/${name}`, kind, shape: "dimensions-move-regressions", text });
+  }
+  return texts;
+}
+
 /** Every text of the set, each with a stable id. */
 export function generateTexts(): TextSpec[] {
   const texts: TextSpec[] = [];
@@ -901,7 +955,7 @@ export function generateTexts(): TextSpec[] {
   ] as const) {
     texts.push({ id, kind: id.split("/")[0] as Kind, shape: id.split("/")[1], text });
   }
-  texts.push(...dimensionMatrix().texts, ...tabAfterNestedMarkerTexts());
+  texts.push(...dimensionMatrix().texts, ...tabAfterNestedMarkerTexts(), ...markerPaddingTexts());
   return texts;
 }
 
@@ -1318,8 +1372,9 @@ export function planSet(placesOfText: (text: string) => ItemPlaces[]): {
   const v83 = plans.findIndex(({ spec }) => spec.id === "bullet/v83-tab-indent-paragraph");
   const codeBoundary = plans.findIndex(({ spec }) => spec.id === "bullet/code-boundary-lift");
   const dimensions = plans.findIndex(({ spec }) => spec.id.startsWith("bullet/dimensions/"));
-  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions].includes(-1)) throw new Error("the first text of an appended group is missing");
-  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, plans.length];
+  const markerPadding = plans.findIndex(({ spec }) => spec.id === "bullet/dimensions/new-item-marker/tab-indented-code");
+  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding].includes(-1)) throw new Error("the first text of an appended group is missing");
+  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, plans.length];
   for (const group of starts.slice(1).map((end, index) => plans.slice(starts[index], end))) {
     for (const casesOf of phases) {
       for (const plan of group) {

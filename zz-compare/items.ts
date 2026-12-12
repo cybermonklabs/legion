@@ -58,12 +58,13 @@ export type Block = readonly [
   itemsBefore: number,
 ];
 
-/** Whether two block lists read alike: HTML values exactly, their opening indent already read
- *  by columns (plan v86); other words and all parent words squashed as items' are; the rest exactly. */
+/** Whether two block lists read alike: code values exactly, since R2 keeps a code block's bytes;
+ *  HTML values exactly, their opening indent already read by columns (plan v86); other words and
+ *  all parent words squashed as items' are; the rest exactly. */
 export function sameBlocks(left: readonly Block[], right: readonly Block[]): boolean {
   const squash = (words: string) => words.replace(/\s+/g, " ").trim();
   const read = (blocks: readonly Block[]) =>
-    blocks.map(([kind, words, parent, ...rest]) => [kind, kind === "html" ? words : squash(words), parent === null ? null : squash(parent), ...rest]);
+    blocks.map(([kind, words, parent, ...rest]) => [kind, kind === "html" || kind === "code" ? words : squash(words), parent === null ? null : squash(parent), ...rest]);
   return JSON.stringify(read(left)) === JSON.stringify(read(right));
 }
 
@@ -115,15 +116,18 @@ export function sameHtmlValue(left: string, right: string): boolean {
  *  paragraph reads as GFM's `html` block at the same place only where its joined value is that
  *  block's (`sameHtmlValue`) and the stored Markdown holds the paragraph's own value there, or
  *  where that round trip failed only through `WRITER_EJECTION`. Any other stays a paragraph, so
- *  the blocks differ and the comparison fails. */
+ *  the blocks differ and the comparison fails. `stored` is the stored blocks with each admitted
+ *  non-carried round trip read as GFM's block, so item 33's first-line indentation applies only
+ *  where the HTML conditions held; every other stored HTML block stays exact. */
 export function checkedHtmlBlocks(
   document: readonly Block[],
   gfm: readonly Block[],
   stored: readonly Block[] | null,
   storedMarkdown?: string,
   docItems?: readonly GfmItem[]
-): { readonly blocks: Block[]; readonly reading: HtmlReading } {
+): { readonly blocks: Block[]; readonly reading: HtmlReading; readonly stored: Block[] | null } {
   const reading = { admitted: 0, carried: 0, notHtmlOnly: 0, roundTripDiffers: 0, valueDiffers: 0 };
+  const storedBlocks = stored === null ? null : [...stored];
   const writerEjected = (target: Block, words: string): boolean => {
     if (stored === null || storedMarkdown === undefined || !WRITER_EJECTION.test(storedMarkdown) || docItems === undefined) return false;
     const [, , parent, depth, quotes, before] = target;
@@ -172,9 +176,16 @@ export function checkedHtmlBlocks(
       reading.valueDiffers++;
       return paragraph;
     }
-    const own = stored?.[index];
-    if (own?.[0] === "html" && samePlace(own) && htmlBlockValue(own[1]) === htmlBlockValue(words)) reading.admitted++;
-    else if (writerEjected(target, words)) {
+    // A preceding later paragraph may become its item's first paragraph when written, so the
+    // stored block index can change. Match this block's place and occurrence, not its array slot.
+    const occurrence = document.slice(0, index).filter(([previousKind, , ...previousPlace]) =>
+      previousKind === HTML_PARAGRAPH && JSON.stringify(previousPlace) === JSON.stringify(place)).length;
+    const ownIndex = stored?.flatMap((other, at) => (other[0] === "html" && samePlace(other) ? [at] : []))[occurrence] ?? -1;
+    const own = stored?.[ownIndex];
+    if (own !== undefined && htmlBlockValue(own[1]) === htmlBlockValue(words)) {
+      reading.admitted++;
+      if (storedBlocks !== null) storedBlocks[ownIndex] = target;
+    } else if (writerEjected(target, words)) {
       reading.admitted++;
       reading.carried++;
     } else {
@@ -183,7 +194,7 @@ export function checkedHtmlBlocks(
     }
     return target;
   });
-  return { blocks, reading };
+  return { blocks, reading, stored: storedBlocks };
 }
 
 /** `items` as the textarea reads a box-only line (`- [ ]`, `- [x]`), its empty task: GFM reads an

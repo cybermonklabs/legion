@@ -9,12 +9,15 @@ proofs: they read each case's comparison right after the key and its typed compa
 key's caret (`typing.target` "key-caret", or no target in a record of a tool that had no other).
 kept-task reads the typed comparisons in the new item above a kept task box (`typing.target`
 "new-item"), writes each case that failed there, as the tool wrote it, to
-<out>/kept-task-offending.jsonl, and also needs compare-go/summary.txt to end on a failing gate, so
-a run that stopped before its comparison proves nothing. Each record is read as JSON whatever
-other fields it holds.
+<out>/kept-task-offending.jsonl, and, like marker-padding, also needs compare-go/summary.txt to end
+on a failing gate, so a run that stopped before its comparison proves nothing. A control runs on
+its texts alone, so run.ts ends it on `GATE: PARTIAL (...; N unnamed differing cases among those
+compared)` with N > 0 where it fails, and on `GATE: FAIL` only where its coverage errs; both are
+failing gates. Each record is read as JSON whatever other fields it holds.
 """
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -25,10 +28,18 @@ KEPT_TASK_TEXTS = {
 }
 TYPING_PATHS = {'keys', 'insert-text', 'paste', 'drop', 'composition'}
 
+FAILING_PARTIAL = re.compile(r'^GATE: PARTIAL \(.*; ([1-9][0-9]*) unnamed differing cases? among those compared\)$')
+
 
 def require(holds, reason):
     if not holds:
         sys.exit('PROOF FAILED: ' + json.dumps(reason))
+
+
+def failing_gate(out, control):
+    gates = [line for line in (out / 'compare-go/summary.txt').read_text().splitlines() if line.startswith('GATE: ')]
+    require(gates and (gates[-1].startswith('GATE: FAIL') or FAILING_PARTIAL.match(gates[-1])),
+            (control + ' reached no failing gate', gates))
 
 
 def lines(out):
@@ -81,8 +92,7 @@ def r14(out):
 
 
 def kept_task(out):
-    gates = [line for line in (out / 'compare-go/summary.txt').read_text().splitlines() if line.startswith('GATE: ')]
-    require(gates and gates[-1].startswith('GATE: FAIL'), ('kept-task control at d464bd56 reached no failing gate', gates))
+    failing_gate(out, 'kept-task control at d464bd56')
     offending, records, elsewhere = {}, [], 0
     for line in lines(out):
         row = json.loads(line)
@@ -116,8 +126,7 @@ MARKER_PADDING_CASES = {
 
 
 def marker_padding(out):
-    gates = [line for line in (out / 'compare-go/summary.txt').read_text().splitlines() if line.startswith('GATE: ')]
-    require(gates and gates[-1].startswith('GATE: FAIL'), ('marker-padding control at 634779c1 reached no failing gate', gates))
+    failing_gate(out, 'marker-padding control at 634779c1')
     failed = set()
     for line in lines(out):
         row = json.loads(line)

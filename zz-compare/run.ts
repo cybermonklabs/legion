@@ -69,7 +69,7 @@ import {
   NO_OP_CHANGED,
   pathsDiffering,
 } from "./named.ts";
-import { boxEmptySinkColumns, NO_OP_KINDS, type NoOpKind, noOpOf, plainMoveAt, type ReadBackRefusal, readBackRefusalAt } from "./noop.ts";
+import { boxEmptySinkColumns, movedQuoteLinesAt, NO_OP_KINDS, type NoOpKind, noOpOf, plainMoveAt, type ReadBackRefusal, readBackRefusalAt } from "./noop.ts";
 import {
   holdsShapesAndPaths,
   openTyping,
@@ -695,10 +695,10 @@ async function collect(args: Args) {
     const byId = new Map(plans.map((plan) => [plan.spec.id, plan]));
     const cells = [
       ...dimensionMatrix().cells,
-      ...plans.filter((plan) => plan.spec.id.includes("/tab-after-nested-marker/")).map((plan) => ({
+      ...plans.filter((plan) => /\/(tab-after-nested-marker|new-item-marker|outer-quote-tab|move-regressions)\//.test(plan.spec.id)).map((plan) => ({
         kind: plan.spec.kind,
         shape: plan.spec.id.split("/").at(-1) ?? plan.spec.shape,
-        dimension: "tab-after-nested-marker",
+        dimension: plan.spec.id.split("/")[2],
         textId: plan.spec.id,
         reused: false,
       })),
@@ -1070,6 +1070,8 @@ async function compare(args: Args) {
       readonly refusedMove?: boolean;
       /** Right after a Tab: R2's sink column into a box-only empty item (`Compared.boxEmptySink`). */
       readonly boxEmptySink?: Compared["boxEmptySink"];
+      readonly newItemLine?: Compared["newItemLine"];
+      readonly movedQuoteLines?: Compared["movedQuoteLines"];
       /** Whether this path differs as the editor over the text as it parses it reads it. */
       readonly pathDiffersAsParsed?: boolean;
     },
@@ -1120,7 +1122,7 @@ async function compare(args: Args) {
         textareaItems,
         typing,
       },
-      { blocks, document: { blocks: document.blocks, items: docItems }, items, markdown: rendering.markdown },
+      { blocks: document.stored, document: { blocks: document.blocks, items: docItems }, items, markdown: rendering.markdown },
       record.textarea.taken,
       record.editor.taken
     );
@@ -1145,7 +1147,7 @@ async function compare(args: Args) {
           },
           before.error === undefined
             ? {
-                blocks: reading.plainBlocks(before.markdown),
+                blocks: asParsedDocument.stored,
                 document: beforeDocument,
                 items: reading.gfmItems(before.markdown),
                 markdown: before.markdown,
@@ -1253,6 +1255,15 @@ async function compare(args: Args) {
       record.textarea.text === record.text &&
       start === record.textarea.range[0] &&
       end === record.textarea.range[1];
+    const own = plan?.items[plan.spec.from.item];
+    const afterWords = record.key === "Enter" && plan !== undefined && own !== undefined &&
+      own.itemLine && own.box === undefined && own.firstLine !== "" && offsetOf(plan.items, plan.spec.from) === own.lineEnd;
+    const caret = record.textarea.taken ? record.textarea.caretAfterKey : undefined;
+    const text = record.textarea.text;
+    const lineEnd = caret === undefined ? -1 : text.indexOf("\n", caret);
+    const newItemLine = !afterWords || caret === undefined || text.slice(caret, lineEnd === -1 ? undefined : lineEnd) !== ""
+      ? undefined
+      : text.slice(text.lastIndexOf("\n", caret - 1) + 1, caret).replace(/^(?:[ \t]*>[ \t]?)*[ \t]*/, "");
     return {
       afterKey: judge(
         record,
@@ -1263,6 +1274,8 @@ async function compare(args: Args) {
           noOp: kind === undefined ? undefined : { kept, kind },
           refusedMove: kind === undefined && record.key !== "Enter" && kept && record.editor.doc !== record.editor.before,
           boxEmptySink: plan === undefined ? undefined : boxEmptySinkColumns(record.text, readers.parse, plan.items, plan.spec),
+          newItemLine,
+          movedQuoteLines: plan === undefined ? undefined : movedQuoteLinesAt(record.text, readers.parse, plan.items, plan.spec),
           typedAt: undefined,
         },
         record.textarea.text,

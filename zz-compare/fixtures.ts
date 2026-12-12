@@ -51,7 +51,7 @@ import {
   r7Offset,
   withPlaceholders,
 } from "./cases.ts";
-import { boxEmptySinkColumns, noOpOf, plainMoveAt, readBackRefusalAt } from "./noop.ts";
+import { boxEmptySinkColumns, movedQuoteLinesAt, noOpOf, plainMoveAt, readBackRefusalAt } from "./noop.ts";
 import { editorBlocks, editorItems, editorPlaceOf, loadEditor, type MarksEditor } from "./editor.ts";
 import {
   holdsShapesAndPaths,
@@ -114,6 +114,8 @@ interface Fixture {
   readonly noOp?: Compared["noOp"];
   readonly refusedMove?: Compared["refusedMove"];
   readonly boxEmptySink?: Compared["boxEmptySink"];
+  readonly newItemLine?: Compared["newItemLine"];
+  readonly movedQuoteLines?: Compared["movedQuoteLines"];
   readonly docItems?: readonly GfmItem[];
   readonly docBlocks?: readonly Block[];
   readonly htmlReading?: Compared["htmlReading"];
@@ -140,6 +142,8 @@ const classOf = (fixture: Fixture) => {
       noOp: fixture.noOp,
       refusedMove: fixture.refusedMove,
       boxEmptySink: fixture.boxEmptySink,
+      newItemLine: fixture.newItemLine,
+      movedQuoteLines: fixture.movedQuoteLines,
       parse,
       personCaret: fixture.personCaret,
       typing: fixture.typing,
@@ -169,6 +173,85 @@ const want = (name: string, got: unknown, expected: unknown) => {
   rows++;
   console.log(`PASS ${name}: ${JSON.stringify(got)}`);
 };
+
+const fencedCodeValue = (value: string) => `- Zed\n\n  \`\`\`\n${value.split("\n").map((line) => `  ${line}`).join("\n")}\n  \`\`\``;
+for (const afterTyping of [false, true]) {
+  want(
+    `R2 code values keep their bytes ${afterTyping ? "after typing" : "after the key"}`,
+    [" code", "code ", "co  de", "\tcode", "code\nmore", "code\n\nmore"].map((value) =>
+      classOf({ afterTyping, box: fencedCodeValue(value), editor: fencedCodeValue(value.replace(/\s+/g, " ").trim()) })
+    ),
+    ["differs", "differs", "differs", "differs", "differs", "differs"]
+  );
+  want(
+    `R2 identical code values agree ${afterTyping ? "after typing" : "after the key"}`,
+    classOf({ afterTyping, box: fencedCodeValue(" \tcode\n\nmore "), editor: fencedCodeValue(" \tcode\n\nmore ") }),
+    "same"
+  );
+}
+for (const [box, editorMarkdown] of [
+  ["9. a\n10. \n    -\tb\n\n             code", "9. a\n10. * b\n\n      ```\n      code\n      ```\n"],
+  ["9. a\n10. \n    -\t    code", "9. a\n10.\n    *\n      ```\n         code\n      ```\n"],
+] as const) {
+  want(
+    "R2 v37 changed code is rejected at the key and after typing",
+    [false, true].map((afterTyping) => classOf({ afterTyping, box, editor: editorMarkdown })),
+    ["differs", "differs"]
+  );
+}
+
+for (const [box, editorMarkdown, before, caret] of [
+  ["- Alpha\n- \n- **Zed**\n  - Bravo", "* Alpha\n*\n* * Bravo\n* Charlie", "- Alpha\n- \n- \n  - Bravo\n- Charlie", 13],
+  ["- **Zed**- Bravo", "* * Bravo", "- - Bravo", 2],
+] as const) {
+  want(
+    "T2 missing typed words do not excuse another lost item or a changed item structure",
+    classOf({ afterTyping: true, box, editor: editorMarkdown, beforeTyping: { text: before, caret }, typing: { words: "**Zed**", path: "insert-text", pathDiffers: false } }),
+    "differs"
+  );
+}
+want(
+  "T2 a textarea preserving every pre-typing item still reports the editor's lost typed words",
+  classOf({ afterTyping: true, box: "- **Zed**\n  - Bravo", editor: "* * Bravo", beforeTyping: { text: "- \n  - Bravo", caret: 2 }, typing: { words: "**Zed**", path: "insert-text", pathDiffers: false } }),
+  "editor-defect"
+);
+want(
+  "T3 a missing reopened mark in the textarea is not the writer's lost mark",
+  classOf({ box: "- **Bold**\n- \u00a0text", document: "- **Bold**\n- **&#xA0;text**", editor: "- **Bold**\n- **\u00a0text**", keyCaret: { blank: true, blankBefore: false, marks: ["strong"], marksBefore: ["strong"] } }),
+  "differs"
+);
+
+const shiftedHtmlBox = "- [ ] Alpha\n- [ ] \n\n  Para\n- [ ] Charlie\n\n  <div>\n  literal\n  </div>";
+const shiftedHtmlStored = "- [ ] Alpha\n- Para\n- [ ] Charlie\n\n  <div>\n  literal\n  </div>";
+const shiftedHtmlDocument = readBlocks(shiftedHtmlBox).map(([kind, ...rest]): Block => [kind === "html" ? HTML_PARAGRAPH : kind, ...rest]);
+const shiftedHtml = checkedHtmlBlocks(shiftedHtmlDocument, readBlocks(shiftedHtmlBox), readBlocks(shiftedHtmlStored));
+want(
+  "F1 stored HTML keeps its same place when an earlier later paragraph becomes first",
+  [shiftedHtml.reading, classOf({ box: shiftedHtmlBox, editor: shiftedHtmlStored, document: shiftedHtmlBox, docBlocks: shiftedHtml.blocks, htmlReading: shiftedHtml.reading })],
+  [{ admitted: 1, carried: 0, notHtmlOnly: 0, roundTripDiffers: 0, valueDiffers: 0 }, "typed-after-blank-paragraph"]
+);
+want(
+  "F1 a changed later HTML byte is not a shifted-block match",
+  checkedHtmlBlocks(shiftedHtmlDocument, readBlocks(shiftedHtmlBox), readBlocks(shiftedHtmlStored.replace("literal", "other"))).reading,
+  { admitted: 0, carried: 0, notHtmlOnly: 0, roundTripDiffers: 1, valueDiffers: 0 }
+);
+want(
+  "F3 opening HTML indentation up to three columns is the same reading only after admission",
+  [1, 2, 3, 4].map((width) => {
+    const checked = checkedHtmlBlocks(
+      [[HTML_PARAGRAPH, "<div>\n  literal\n</div>", null, 0, 0, 2]],
+      [["html", `${" ".repeat(width)}<div>\n  literal\n</div>`, null, 0, 0, 2]],
+      [["html", "<div>\n  literal\n</div>", null, 0, 0, 2]]
+    );
+    return checked.reading.admitted === 1 && sameBlocks(checked.blocks, checked.stored ?? []);
+  }),
+  [true, true, true, false]
+);
+want(
+  "F3 later HTML indentation remains exact",
+  sameBlocks([["html", "  <div>\n  literal\n</div>", null, 0, 0, 2]], [["html", "<div>\n literal\n</div>", null, 0, 0, 2]]),
+  false
+);
 
 // 1. Blocks outside items' first paragraphs.
 const rightZed = "- Alpha\n\nZed\n\n- Bravo";
@@ -2109,12 +2192,13 @@ want("10 a blank at the end of pasted words the editor's paste drops is (9)", cl
 want("10 the same blank typed holds no syntax: differs", classOf({ afterTyping: true, box: blankBox, editor: blankEditor, typing: typedAs(" Zed", "keys") }), "differs");
 want("10 (9) needs typed words", classOf({ box: marked, editor: "* Alpha\n*\n* \\- Zed\n  * Bravo\n* Charlie\n" }), "differs");
 const strongBox = "- Alpha\n- \n- **Zed**\n  - Bravo\n- Charlie";
+const strongBefore = "- Alpha\n- \n- \n  - Bravo\n- Charlie";
 // The document lost the typed words, as one insertText of `**Zed**` loses them (section 9), and
 // its Markdown with it: the textarea does not read as that document, so only the rule of the
 // lost `Zed` takes it.
 want(
   "10 the editor's Markdown holds no Zed the box holds: editor-defect",
-  classOf({ afterTyping: true, box: strongBox, editor: "* Alpha\n*\n* * Bravo\n* Charlie\n", typing: typedAs("**Zed**", "insert-text") }),
+  classOf({ afterTyping: true, beforeTyping: { text: strongBefore, caret: 13 }, box: strongBox, editor: "* Alpha\n*\n* * Bravo\n* Charlie\n", typing: typedAs("**Zed**", "insert-text") }),
   "editor-defect"
 );
 want(
@@ -3019,12 +3103,87 @@ want("4 a textarea plain item where the document holds an unchecked task fails a
 const matrix = dimensionMatrix();
 const dimensionPlans = allPlans.filter((plan) => plan.spec.id.includes("/dimensions/"));
 const tabAfterPlans = dimensionPlans.filter((plan) => plan.spec.id.includes("/tab-after-nested-marker/"));
+const item34Plans = dimensionPlans.filter((plan) => /\/(new-item-marker|outer-quote-tab|move-regressions)\//.test(plan.spec.id));
 const planById = new Map(allPlans.map((plan) => [plan.spec.id, plan]));
 want(
   "M every kind × shape × dimension cell names a generated text: 3 × 16 × 16 cells, 48 + 6 + 3 reused, 711 appended",
-  [matrix.cells.length, matrix.cells.filter((cell) => !planById.has(cell.textId)).length, matrix.cells.filter((cell) => cell.reused).length, dimensionPlans.length - tabAfterPlans.length],
+  [matrix.cells.length, matrix.cells.filter((cell) => !planById.has(cell.textId)).length, matrix.cells.filter((cell) => cell.reused).length, dimensionPlans.length - tabAfterPlans.length - item34Plans.length],
   [768, 0, 57, 711]
 );
+want(
+  "M item 34 appends 48 padded-newline, 9 outer-quote and 9 move-regression texts after every existing case id",
+  [item34Plans.length, item34Plans.filter((plan) => plan.spec.id.includes("/new-item-marker/")).length,
+    Math.min(...item34Plans.flatMap((plan) => plan.specs.map((spec) => spec.id)))],
+  [66, 48, 271561]
+);
+want(
+  "M item 34 every padded-newline text holds words and exactly one later code, fence or HTML block",
+  item34Plans.filter((plan) => plan.spec.id.includes("/new-item-marker/")).filter((plan) =>
+    read(plan.spec.text)[0]?.[0] !== "b" || readBlocks(plan.spec.text).length !== 1).map((plan) => plan.spec.id),
+  []
+);
+want(
+  "M item 34 new-item marker bytes are not hidden by equal empty-item readings",
+  ["-\t", "-  ", "-   ", "-    ", "- ", "2.\t", "2. ", "-\t[ ] ", "- [ ]\t", "- [ ] "].map((newItemLine) => {
+    const box = `- Alpha\n${newItemLine}`;
+    return classOf({ box, editor: box, newItemLine });
+  }),
+  ["differs", "differs", "differs", "differs", "same", "differs", "same", "differs", "differs", "same"]
+);
+for (const [text, key, movedText, keptTab] of [
+  [">\t- z\n>\t- b", "Tab", ">\t- z\n>     - b", ">\t- z\n>\t  - b"],
+  [">\t- z\n>\t  - b", "Shift-Tab", ">\t- z\n>   - b", ">\t- z\n>\t- b"],
+  ["> - z\n> - b\n>\tmore", "Tab", "> - z\n>   - b\n>     more", "> - z\n>   - b\n>\t  more"],
+] as const) {
+  const plan = adHoc(text);
+  const spec: KeySpec = { from: { item: 1, name: "line-end" }, key, scope: "caret" };
+  const movedQuoteLines = movedQuoteLinesAt(text, parse, plan.items, spec);
+  want(
+    `M item 34 ${key} outer quote padding follows the independent moved lines`,
+    [plainMoveAt(text, parse, plan.items, spec), readBackRefusalAt(text, parse, plan.items, spec),
+      classOf({ beforeKey: text, box: movedText, editor: movedText, key, movedQuoteLines }),
+      classOf({ beforeKey: text, box: keptTab, editor: movedText, key, movedQuoteLines })],
+    [movedText, undefined, "same", "differs"]
+  );
+}
+for (const [name, key, place] of [
+  ["stacked-tab", "Tab", "line-start"],
+  ["lift-stacked-tabs", "Shift-Tab", "line-end"],
+  ["inner-quote", "Tab", "line-end"],
+  ["joined-empty", "Tab", "line-start"],
+] as const) {
+  const plan = planOf(`${name === "joined-empty" ? "mixed" : "bullet"}/dimensions/move-regressions/${name}`);
+  want(
+    `A1 ${name}: an unjustified refusal is not blessed by the independent model`,
+    await refusedAt(plan, { from: { item: 1, name: place }, key, scope: "caret" }),
+    [undefined, "differs", true]
+  );
+}
+for (const [name, key, expected] of [
+  ["lazy-literal-tab", "Tab", "- z\n  - a\n    > p\n          >\tq"],
+  ["lift-lazy-literal-tab", "Shift-Tab", "- z\n- a\n  > p\n        >\tq"],
+  ["inner-lazy-quote", "Tab", "- z\n  - a\n     > > p\n     >    q"],
+] as const) {
+  const plan = planOf(`bullet/dimensions/move-regressions/${name}`);
+  const spec: KeySpec = { from: { item: 1, name: "line-end" }, key, scope: "caret" };
+  const edit = helper.listTabEdit(plan.spec.text, offsetOf(plan.items, spec.from), key === "Shift-Tab");
+  const actual = edit === undefined ? plan.spec.text : plan.spec.text.slice(0, edit.start) + edit.replacement + plan.spec.text.slice(edit.end);
+  want(`A2 ${name}: the parsed quote boundary keeps literal tab bytes`, [
+    plainMoveAt(plan.spec.text, parse, plan.items, spec),
+    readBackRefusalAt(plan.spec.text, parse, plan.items, spec),
+    actual,
+  ], [expected, undefined, expected]);
+}
+const lazyNewline = textareaEnter(planOf("numbered/dimensions/move-regressions/newline-lazy-literal-tab").spec.text, 4);
+want("A2 a widening newline keeps the lazy paragraph's literal tab", [
+  lazyNewline.text.endsWith(">\tq"),
+  lazyNewline.text.slice(lazyNewline.text.lastIndexOf("\n", lazyNewline.caretAfterKey - 1) + 1, lazyNewline.caretAfterKey),
+], [true, "10. "]);
+const emptyNumberNewline = textareaEnter(planOf("bullet/dimensions/move-regressions/newline-empty-number-tab").spec.text, 6);
+want("A3 a new marker's one-space content column keeps kid under the empty numbered marker", [
+  read(emptyNumberNewline.text),
+  emptyNumberNewline.text.slice(emptyNumberNewline.text.lastIndexOf("\n", emptyNumberNewline.caretAfterKey - 1) + 1, emptyNumberNewline.caretAfterKey),
+], [[["Zed", null, 1, null], ["", null, 1, null], ["kid", "", 2, null]], "- "]);
 want(
   "M tab after a non-empty nested marker: 18 later-block texts, four same-line code, four quote-chain and two quoted-fence texts, the two original cases byte for byte",
   [
