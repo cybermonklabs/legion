@@ -20,8 +20,8 @@ const cloneLockPoll = 100 * time.Millisecond
 // clone's own git directory (<clone>/.git). Each process that adds a working copy to the clone or
 // writes its store holds it for that work: the tmux daemon's provisions and removals of every issue
 // of the repository (its store lock takes this one after its own), and a pane's or a pod's shim
-// adding the working copy of a task (ProvisionTask). Two of them that registered workspaces at one
-// time would each rewrite the clone's operation heads and its git worktree entries under the
+// adding the working copy of a task (ProvisionLockedTask). Two of them that registered workspaces
+// at one time would each rewrite the clone's operation heads and its git worktree entries under the
 // other. A flock belongs to the open file it was taken through, so two holders in one process
 // exclude each other as two processes do, and the kernel lets it go when its holder exits, so a
 // killed process leaves nothing held.

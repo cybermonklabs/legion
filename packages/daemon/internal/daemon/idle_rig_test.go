@@ -133,6 +133,27 @@ type idleWakeRig struct {
 	baseline map[string]int
 	// toolsPath holds the rig's `legion` and `omp` stand-ins, made once.
 	toolsPath string
+	// orphanSweep is the daemon's sweep interval (overrides.orphanSweep), which carries the pod
+	// update rounds a step among the rest; zero is the daemon's own minute.
+	orphanSweep time.Duration
+	// clock is the supervisor's clock (overrides.clock); nil is stillClock, whose timers never
+	// fire, so a test sees only what it drove.
+	clock supervise.Clock
+	// launchTools changes the runtime's options after newRuntime has set the rig's own, before
+	// sandbox.New: a driver that starts the real `legion` and Oh My Pi in place of the rig's
+	// stand-ins names them there (the launch adapter, launch_adapter_rig_test.go), set through
+	// idleRigOptions.Tune. nil changes nothing.
+	launchTools func(*sandbox.Options)
+	// wrapRuntime is what the daemon is handed in place of the Sandbox runtime newRuntime built,
+	// set through idleRigOptions.Tune: a driver that reads every Spawn and Resume the daemon asks of
+	// the runtime wraps it in a recorder there (relaunch_plugin_contract_live_test.go). nil hands the
+	// daemon the runtime itself. A wrapper that embeds *sandbox.Runtime keeps every method, so every
+	// interface the daemon asks the runtime for; what it cannot keep is the daemon's reads of the
+	// concrete type (repositoryCachesOf, dispatchTokensOf, callerPodOf, newReviewerPods and the
+	// boot's image probe), each of which answers nothing for this rig either way: it caches no
+	// repository, runs without dispatch_token_broker, gives its pods no address, runs no reviewer
+	// and probes no image.
+	wrapRuntime func(*sandbox.Runtime) legionruntime.Runtime
 
 	// stop ends the running daemon, and done answers when it has.
 	stopMu sync.Mutex
@@ -189,9 +210,13 @@ func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string
 // idleRigOptions is what a test changes of the rig's parts before it boots. ListenerEnv is each
 // NAME=VALUE the Envoy listener is started with beside the rig's own, such as the session windows
 // a test shortens so a session it stops hearing from is unresponsive, then gone, and its role
-// claim freed within the test.
+// claim freed within the test. Tune changes the rig after its parts are built, before the issues
+// are seeded and the daemon boots: its configuration (cfg), the daemon's sweep interval
+// (orphanSweep), the supervisor's clock (clock), the runtime's tools (launchTools) and what wraps
+// the runtime (wrapRuntime); nil changes nothing.
 type idleRigOptions struct {
 	ListenerEnv []string
+	Tune        func(*idleWakeRig)
 }
 
 // newIdleWakeRigWith is newIdleWakeRig with the parts opts changes.
@@ -257,6 +282,9 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	rig.kube.onPodGone = rig.pods.podGone
 	rig.kube.onSecret = rig.pods.project
 	rig.kube.run(t)
+	if opts.Tune != nil {
+		opts.Tune(rig)
+	}
 
 	for i, name := range issues {
 		key, tree := cfg.Project+"-"+strconv.Itoa(i+1), ""
@@ -514,9 +542,13 @@ func (r *idleWakeRig) boot() {
 	// registered after r.stopDaemon and so run before it, printing a log that ends where the
 	// shutdown begins, or none at all when the stop is what failed.
 	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(r.logs, r.logFile()), &slog.HandlerOptions{Level: slog.LevelDebug}))
+	var clock supervise.Clock = stillClock{}
+	if r.clock != nil {
+		clock = r.clock
+	}
 	go func() {
 		done <- run(ctx, r.cfg, logger, overrides{
-			listen: heldListen, runtime: r.newRuntime, clock: stillClock{}, idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
+			listen: heldListen, runtime: r.newRuntime, clock: clock, idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep, orphanSweep: r.orphanSweep,
 			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t), owedRest: testOwedPassRest,
 		})
 	}()
@@ -645,7 +677,8 @@ func (r *idleWakeRig) restart() {
 // newRuntime is the runtime factory the daemon boots with: the real Sandbox runtime
 // (sandbox.New) over the rig's Kubernetes API, with the worker stream, store and connection
 // directory the boot hands it, and the rig's own tools — a `legion` that is the role process
-// stand-in, and an agent command it never has to run.
+// stand-in, and an agent command it never has to run — which launchTools, where a test set it,
+// changes last. Where a test set wrapRuntime, the daemon is handed what it answers for the runtime.
 func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source,
 	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 ) (legionruntime.Runtime, error) {
@@ -691,12 +724,18 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	opts.Agent = idleRigAgentTool(r.t, tools)
 	opts.DaemonURL = r.cfg.DaemonURL
 	opts.EnvoyURL = r.cfg.EnvoyURL
+	if r.launchTools != nil {
+		r.launchTools(&opts)
+	}
 	rt, err := sandbox.New(ctx, sandboxRESTConfig(r.kube.url), opts)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox.New: %w", err)
 	}
 	listener.SetLauncherResolver(rt.LauncherResolver())
 	_ = tokens
+	if r.wrapRuntime != nil {
+		return r.wrapRuntime(rt), nil
+	}
 	return rt, nil
 }
 

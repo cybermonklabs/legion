@@ -416,6 +416,10 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 			MinAgeMinutes: t.MinAgeMinutes, IntervalSeconds: t.IntervalSeconds,
 		}
 	}
+	// The pair this daemon pins, read where specs.plugins is (ResolvedPlugins over the same
+	// configuration), nil where it knows none; sandbox.Options.Plugins says where the runtime
+	// installs it.
+	plugins, _ := ResolvedPlugins(cfg)
 	var watchedWorkflows []sandbox.WatchedWorkflow
 	for _, entry := range cfg.Projects[cfg.Project].WatchedWorkflows {
 		watchedWorkflows = append(watchedWorkflows, sandbox.WatchedWorkflow(entry))
@@ -446,6 +450,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		ProvidersSecrets:        providersSecrets(cfg, lookup),
 		SessionStore:            k.SessionStore,
 		Setup:                   k.Setup,
+		Plugins:                 plugins,
 		TestPostgres:            k.TestPostgres,
 		TestPostgresDisk:        testPostgresDisk,
 		// The guard's settings reach an accepted launcher on the answer to its hello (sandbox

@@ -1,0 +1,1124 @@
+package supervise
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+)
+
+// A turn that starts while the adoption of a task's send runs confirms the task and tells the
+// claim's untold records by the task's id (confirmCarrying). When that adoption brings a stale
+// working copy up to date and leftEdits rotates the task to a new id, what it does with that
+// confirmation splits on !m.awaitsResult() && m.confirmationInDoubt():
+//
+//   - With no earlier prompt outstanding and the confirmation still in doubt, the turn began
+//     before this send called Prompt and belongs to another input: leftEdits takes back the
+//     task's and handshake's confirmations (takeBackConfirmation) and untells the records
+//     (moveTelling to ""). Subtest 1 verifies that the prompt under the new id carries both
+//     sentences and the real turn later confirms and tells both records (negative control:
+//     leftEdits without the take-back branch, always calling moveTelling(was, id)). Subtest 2
+//     verifies that a restart after leftEdits' write and before Prompt does not retire the
+//     unserved task and resends it with both sentences (negative control: leftEdits untelling
+//     alone without takeBackConfirmation). Subtest 4 verifies that an owed write failure in
+//     leftEdits carries the take-back so a later claim-only write cannot move the stored claim
+//     beside the old confirmed delivery, and the unserved task stays pending and is sent with
+//     both sentences once writes recover (negative control: leftEdits without carryTakeBack).
+//   - With an earlier prompt of the task still outstanding, the turn may be that prompt's, which
+//     never carried the new LeftEdits: leftEdits keeps the confirmation and moves ToldBy to the
+//     new id (moveTelling). Subtest 3 verifies that the earlier prompt's clean result leaves
+//     LeftEdits untold for the next task (negative control: leftEdits dropping !m.awaitsResult()
+//     from the take-back guard).
+//   - With a clean result of an earlier prompt already in hand while the later send's adoption
+//     runs, confirmationInDoubt is false: leftEdits keeps the confirmation and moves both ToldBy
+//     and ranTask to the new id. Subtest 5 verifies that the served task retires at the turn's end
+//     without being sent again, that the next task names only the stale commit, and that a false
+//     death before the turn's end still reads the earlier launch's end as told by the prompt that
+//     ran (negative controls: leftEdits dropping && m.confirmationInDoubt() from the take-back
+//     guard, and leftEdits without moving ranTask from the old id to the new id).
+//   - With an earlier stale adoption's commit still untold, a foreign turn that starts during a
+//     second stale adoption confirms the task and marks that earlier LeftEdits told under the
+//     pending id. Because leftEdits runs its take-back and untelling before LeftEdits.with joins
+//     the new commit, both commits stay untold and are named in the prompt under the new id.
+//     Subtest 6 verifies that memory, store, and the prompt under the new id name both commits
+//     (negative control: leftEdits calling LeftEdits.with before taking back the confirmation and
+//     untelling).
+//   - With an earlier prompt of the task still outstanding and unconfirmed when a later send's
+//     stale adoption records LeftEdits, each prompt keeps the sentences it carried (sending and
+//     awaitedPrompt): neither the earlier prompt's turn starting (beginTurn) nor its clean result
+//     arriving with no matched turn start (promptResulted) marks LeftEdits told, and the next task
+//     carries the stale-edits sentence. Subtests 7 and 8 verify both paths (negative control:
+//     process-wide carried sentences OR'd at compose, including when leftEdits composes the later
+//     send's prompt).
+//   - The join keeps one rule in either branch: it never drops commits whose telling a
+//     confirmation in doubt holds. A record told by the pending task's id while that confirmation
+//     is in doubt goes back to untold before the join, and the carry holds the whole joined
+//     record across a refused write (leftEdits). The two retirements of a task a turn has taken,
+//     by a newer task (queue) and by the workflow's stop (RetireStoppedTask), keep the same rule
+//     for the task they retire (untellInFlight). Subtest 9 holds a row for each reachable
+//     cell of the state table below, or one row for a group of cells whose outcome an axis does
+//     not change, each named by its cell, and rows for those retirements, of a task whose
+//     confirmation is in doubt and of one whose confirmation stands, and reads the record and the
+//     let-go's telling after the join, the stored confirmation, and the commits the next prompt
+//     that runs names (negative controls: leftEdits before the rule, each of its guards dropped in
+//     turn, its guard on the id dropped for a moving send alone, and the untelling dropped from
+//     each retirement in turn).
+//
+// The state table of the join. Its axes: (a) the send is still the pending task's (moves) or not
+// (stays: an older send's adoption answering after the task moved on); (b) a prompt of the task
+// awaits its result (awaitsResult); (c) the pending task's confirmation is in doubt
+// (confirmationInDoubt), stands (a clean result set ranTask, or the machine knows of no send whose
+// answer is still to come and of no prompt that awaits its result, though a rebuild after a
+// refused write forgets a send still out (5)), or there is none, (3) for a moving send; (d)
+// the record is untold, told by the pending id (the new id where the send moves) or told by
+// another id; (e) the claim write lands, fails for a cause the rule owes, or is refused (5). Kept
+// is the record keeping its commits, untold, with the adoption's after them; replaced is the
+// adoption's commits in their place. All is a row for each write; any is one row for every write.
+//
+//	cell, as its rows are named              a      b    c       d           e    outcome
+//	moves, turn during the adoption          moves  no   doubt   pending id  all  kept (the take-back)
+//	moves, earlier prompt's turn             moves  yes  doubt   pending id  all  kept (the rule)
+//	moves, clean result                      moves  no   stands  pending id  any  replaced
+//	stays, in doubt                          stays  any  doubt   pending id  all  kept (the rule)
+//	stays, clean result                      stays  no   stands  pending id  any  replaced
+//	moves, untold; stays, untold             any    any  any     untold      any  kept (4)
+//	moves, past task; stays, past task       any    any  any     another id  any  replaced (4)
+//	moves, earlier prompt's turn, past task  moves  yes  doubt   another id  any  replaced (4)
+//	unreachable (1)                          any    any  none    pending id  -    -
+//	unreachable (2)                          any    yes  stands  any         -    -
+//
+// The numbers in the table name these reasons:
+//
+//  1. A record told by the pending id needs a confirmation of the pending task that stands:
+//     confirmCarrying tells by the id it confirms, and every take-back of a confirmation untells
+//     what it told or moves the telling with the id (refused, takeBackPending, leftEdits, letGo
+//     and interrupted through untellInFlight), but for interrupted's take-back of a confirmation
+//     that stands. There takeBackInterrupted clears the confirmation and gives the task a new id,
+//     while untellInFlight, with no doubt to read, untells nothing, so the telling stays on the old
+//     id; that id is no longer the pending one, so no record is told by the pending id there
+//     either. With no confirmation, whether the send moves or stays, no record is told by the
+//     pending id.
+//  2. A clean result (promptResulted) forgets every prompt outstanding as it sets ranTask, and
+//     after it only an outcome of a send could add one: its acknowledgement, or a held send's
+//     wait running out (keepHeldPrompt). While the send moves, that outcome is its own, still to
+//     come. Where the send stays, fenceOutcome drops the outcome of any send in flight at the
+//     result, which the result marked answered (sending.resulted) or which names an id other
+//     than the pending one, and sendPending sends no confirmed task, so no later send has one. A
+//     clean result and a prompt that awaits its result do not meet, whether the send moves or
+//     stays.
+//  3. While the send moves, its answer is still to come but for one that came while the adoption
+//     ran: a result that ran a turn, which sets ranTask to the pending id, or a no-turn answer of
+//     the pending id, which gives the task a new id (the send then stays) unless its write fails,
+//     and then clears the confirmation or leaves a prompt awaiting. So doubt, for a moving send,
+//     is a confirmation set and ranTask not the pending id, and (b) picks the branch.
+//  4. Untold, the record keeps its commits in every cell, since the join keeps an untold record
+//     and tells nothing. Told by another id, the commits are replaced in every cell, since a turn
+//     read them: an id the pending task leaves while its confirmation stands takes the telling
+//     along (takeBackPending, leftEdits), a let-go that gives a confirmed task a new id untells
+//     first what its doubt holds (interrupted), a task retires as served only once no result of
+//     it is pending (settle), and the retirements of a task a turn has taken, by a newer task
+//     (queue) and by the workflow's stop (RetireStoppedTask), untell first what the task's doubt
+//     holds (untellInFlight). A row of each branch stands for each group, and
+//     told by another id the moving branch has three. Untold, each branch has one more, which
+//     reaches the cell through one of those two retirements of a task whose confirmation told the
+//     record in doubt: "stays, untold by a newer task's retirement", where a foreign turn
+//     confirmed the task during the adoption of its send, which then stays, and "moves, untold by
+//     the workflow's stop", where a turn confirmed it while its acknowledged prompt awaited its
+//     result, and the next task's send moves. "moves, past task retired by a newer task after its
+//     clean result" reaches the told-by-another-id cell through the newer task's retirement of a
+//     task whose confirmation stands: the clean result of its prompt came while its turn still
+//     ran, so the retirement leaves the telling alone (the rule's guard on the doubt), and the
+//     join replaces the commits that turn read. "moves, earlier prompt's turn, past task" stands
+//     for the cell where an earlier prompt waits on its result and the confirmation is in doubt:
+//     there only the rule's guard that the record is told by the pending id (l.ToldBy == told)
+//     keeps the past task's telling. "moves, past task" stands for the cells where none waits:
+//     there the take-back clears the confirmation before the rule reads it, so that guard changes
+//     nothing. For a send that stays, (b) matters only through (c).
+//  5. Owed, memory holds what a landed write leaves and the next decision makes the write
+//     (repair, with the take-back carried: carryTakeBack), so owed rows are made only where the
+//     untelling decides. Refused, memory is built again over the row, which still reads the
+//     record told by the pending id, and reread joins the carry, the whole joined record, back
+//     untold; where the record is kept untold or replaced, the row and the carry give the same
+//     record back. After a refused write the rebuilt machine knows of no send or prompt
+//     outstanding and reads the stored confirmation as standing, which retires the task at the
+//     turn's end where that confirmation was in doubt: in the take-back cell it is the foreign
+//     turn's, and that task never reached the agent. That is the refusal's, not the join's, so the
+//     refused rows assert only the commits the next prompt names, the task's sent again or the
+//     next task's. A read of the row owed (rereadWait) is no cell: that decision touches neither
+//     memory nor the store. Nor is a refusal of another decision's claim write while a send
+//     adopts. The rebuild forgets that send and the prompts outstanding (giveBackHeld, build), so
+//     at the send's join confirmationInDoubt reads false and a record told by the pending id is
+//     replaced, though that send's own outcome can still pass fenceOutcome and a busy refusal
+//     then takes the confirmation back. That is doubt that lives only in memory, lost at the
+//     rebuild after a refused write, and it is not covered here.
+func TestAStaleAdoptionUnderATurnThatConfirmedTheTaskStillTellsWhyTheProcessEnded(t *testing.T) {
+	const task, nextTask = "implement the plan", "the next task"
+	setup := func(t *testing.T) (*harness, *gatedAdoption, string) {
+		t.Helper()
+		c := queuedClaim()
+		c.Generation = 1
+		c.Handshake = EntryHandshake{Entry: 2, Generation: 5}
+		c.EndedWork = EndedWork{At: epoch, Cause: endDisplaced, Generation: 1, Turn: true,
+			Background: true, Kinds: []string{"subagent"}, Reported: true}
+		h := newBareHarness(t)
+		h.token = c.Token
+		h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
+			return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
+		}
+		gated := &gatedAdoption{Runtime: h.rt, entered: make(chan string, 1), release: make(chan struct{}, 1)}
+		h.deps.Runtime = gated
+		if err := h.store.PutClaim(h.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		h.start(c)
+		h.reach(StateRegistered)
+		h.must(RequestDeliver{Claim: testToken, Task: task, Phase: phase.Implementing, Entry: 2, Generation: 5})
+		return h, gated, relaunchSentence(c.EndedWork, true) + "\n\n" + task + "\n\n" + staleEditsSentence([]string{staleEditsCommit})
+	}
+	passLaterAdoptions := func(h *harness, gated *gatedAdoption) {
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+		go func() {
+			for {
+				select {
+				case <-h.ctx.Done():
+					return
+				case <-gated.entered:
+					gated.release <- struct{}{}
+				}
+			}
+		}()
+	}
+	finishAdoption := func(h *harness, gated *gatedAdoption) {
+		gated.release <- struct{}{}
+		h.m.Wait()
+		passLaterAdoptions(h, gated)
+	}
+	confirmDuringAdoption := func(t *testing.T, h *harness, gated *gatedAdoption) string {
+		t.Helper()
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: []string{staleEditsCommit}})
+		if err := h.m.Handle(h.ctx, RequestReady{Claim: testToken, Generation: h.generation(), Session: session}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the adoption of the ready's send", gated.entered)
+		before := h.pending().ID
+		if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
+			t.Fatal(err)
+		}
+		h.wantEndedTold(true, before, "once the turn that began during the adoption confirmed the task")
+		if h.claim().Handshake.ConfirmedAt.IsZero() {
+			t.Fatal("the handshake was not confirmed by the turn during the adoption")
+		}
+		return before
+	}
+	// startSecondAdoptionUnderOutstandingPrompt sends and acknowledges prompt 1, lets its turn
+	// wait expire so noTurn rotates the task while prompt 1 stays outstanding, starts the sweep's
+	// second send whose adoption names staleEditsCommit, and confirms the rotated id with prompt
+	// 1's turn while that adoption is paused.
+	startSecondAdoptionUnderOutstandingPrompt := func(t *testing.T) (*harness, *gatedAdoption, string, string) {
+		t.Helper()
+		h, gated, _ := setup(t)
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+		if err := h.m.Handle(h.ctx, RequestReady{Claim: testToken, Generation: h.generation(), Session: session}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the first send's adoption", gated.entered)
+		gated.release <- struct{}{}
+		h.m.Wait()
+		first := h.wantPrompts(1)[0]
+		// Prompt 1's turn wait runs out: noTurn rotates the id while prompt 1 stays outstanding.
+		h.advance(testRPC)
+		secondID := h.pending().ID
+		if secondID == first.DeliveryID {
+			t.Fatalf("noTurn did not rotate %s", first.DeliveryID)
+		}
+		// The sweep starts a second send whose adoption names a stale commit; prompt 1's turn
+		// starts while that adoption is out and confirms secondID.
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: []string{staleEditsCommit}})
+		if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the second send's adoption", gated.entered)
+		if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
+			t.Fatal(err)
+		}
+		h.wantEndedTold(true, secondID, "once the outstanding prompt's turn confirmed the task")
+		return h, gated, first.DeliveryID, secondID
+	}
+
+	t.Run("no earlier prompt is outstanding; the real turn tells both records", func(t *testing.T) {
+		h, gated, want := setup(t)
+		before := confirmDuringAdoption(t, h, gated)
+		finishAdoption(h, gated)
+
+		p := h.pending()
+		stored, ok := h.store.delivery(testToken)
+		if p.ID == before || !p.ConfirmedAt.IsZero() || !ok || !stored.ConfirmedAt.IsZero() || !h.claim().Handshake.ConfirmedAt.IsZero() {
+			t.Fatalf("after leftEdits: pending=%+v stored=%+v (%v) handshake=%+v; want a new id with confirmation and handshake cleared",
+				p, stored, ok, h.claim().Handshake)
+		}
+		prompts := h.conn.Prompts()
+		if len(prompts) != 1 || prompts[0].DeliveryID != p.ID || prompts[0].Message != want {
+			t.Fatalf("the agent was sent %+v, want one prompt under %s:\n%q", prompts, p.ID, want)
+		}
+		h.wantEndedTold(false, "", "after leftEdits took the unproven confirmation back")
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "after leftEdits")
+
+		// Busy answer on the foreign turn, then the foreign turn ends and the real prompt runs.
+		h.must(StreamLateRefusal{Claim: testToken, DeliveryID: p.ID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
+		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		prompts = h.conn.Prompts()
+		if len(prompts) != 2 || prompts[1].Message != want {
+			t.Fatalf("after the busy answer the agent was sent %+v, want the task sent again as\n%q", prompts, want)
+		}
+		realID := prompts[1].DeliveryID
+		h.must(StreamTurnStart{Claim: testToken})
+		h.wantEndedTold(true, realID, "once the real turn confirmed the task")
+		h.wantLeftEdits([]string{staleEditsCommit}, realID, "once the real turn confirmed the task")
+		h.must(StreamPromptResult{Claim: testToken, DeliveryID: realID, AgentInvoked: true})
+		h.must(StreamTurnEnd{Claim: testToken})
+		if h.claim().Pending != nil {
+			t.Fatalf("the served task was not retired: %+v", h.claim().Pending)
+		}
+		h.wantEndedTold(true, realID, "after the served task retired")
+		h.wantLeftEdits([]string{staleEditsCommit}, realID, "after the served task retired")
+
+		h.must(RequestDeliver{Claim: testToken, Task: nextTask, Phase: phase.Implementing, Generation: 6})
+		if next := h.wantPrompts(3)[2]; next.Message != nextTask {
+			t.Fatalf("the next task was sent as %q, want bare %q", next.Message, nextTask)
+		}
+	})
+
+	t.Run("a restart after leftEdits' write and before Prompt does not retire the unserved task", func(t *testing.T) {
+		h, gated, want := setup(t)
+		conn := newGatedConn()
+		h.conns.Register(testToken, conn)
+		before := confirmDuringAdoption(t, h, gated)
+		gated.release <- struct{}{}
+		sentID := waitFor(t, "Prompt after leftEdits", conn.entered)
+		if sentID == before {
+			t.Fatalf("Prompt carried old id %s, want a rotated id", sentID)
+		}
+		// Snapshot the store row as leftEdits left it, before draining the old machine whose
+		// refused() write would clear ConfirmedAt on its own.
+		snap := h.store.load(testToken)
+		if snap.Pending == nil || !snap.Pending.ConfirmedAt.IsZero() {
+			t.Fatalf("stored delivery before restart = %+v, want ConfirmedAt zero", snap.Pending)
+		}
+		conn.FailPrompt(errBoom)
+		conn.release <- struct{}{}
+		h.m.Wait()
+		passLaterAdoptions(h, gated)
+		h.conns.Register(testToken, h.conn)
+		if err := h.store.PutClaimAndDelivery(h.ctx, snap, *snap.Pending); err != nil {
+			t.Fatal(err)
+		}
+
+		h.restart()
+		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.observe(runtime.Alive) // the sweep's re-send
+		if p := h.claim().Pending; p == nil || p.Task != task {
+			t.Fatalf("after restart and the foreign turn's end, pending = %+v, want the unserved task kept", p)
+		}
+		if got := h.wantPrompts(1)[0]; got.Message != want {
+			t.Fatalf("after restart the agent was sent %q, want\n%q", got.Message, want)
+		}
+	})
+
+	t.Run("an earlier prompt of the task is still outstanding", func(t *testing.T) {
+		h, gated, firstID, secondID := startSecondAdoptionUnderOutstandingPrompt(t)
+		finishAdoption(h, gated)
+
+		p := h.pending()
+		stored, ok := h.store.delivery(testToken)
+		if p.ID == secondID || p.ConfirmedAt.IsZero() || !ok || stored.ConfirmedAt.IsZero() || h.claim().Handshake.ConfirmedAt.IsZero() {
+			t.Fatalf("after leftEdits with an outstanding prompt: pending=%+v stored=%+v (%v) handshake=%+v; want confirmation kept under a new id",
+				p, stored, ok, h.claim().Handshake)
+		}
+		h.wantEndedTold(true, p.ID, "after leftEdits moved ToldBy to the new id")
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "after leftEdits: the earlier prompt never carried it")
+
+		// Prompt 1 finishes cleanly: LeftEdits must stay untold for the next task.
+		h.must(StreamPromptResult{Claim: testToken, DeliveryID: firstID, AgentInvoked: true})
+		h.must(StreamTurnEnd{Claim: testToken})
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "after the earlier prompt's turn ended")
+		h.must(RequestDeliver{Claim: testToken, Task: nextTask, Phase: phase.Implementing, Generation: 6})
+		wantNext := nextTask + "\n\n" + staleEditsSentence([]string{staleEditsCommit})
+		if got := h.wantPrompts(3)[2]; got.Message != wantNext {
+			t.Fatalf("the next task was sent as %q, want %q", got.Message, wantNext)
+		}
+	})
+
+	t.Run("an owed write failure in leftEdits carries the take-back", func(t *testing.T) {
+		h, gated, want := setup(t)
+		confirmDuringAdoption(t, h, gated)
+		storedBefore := h.store.load(testToken)
+		// Fail only PutDelivery so leftEdits' PutClaimAndDelivery fails owed while a plain
+		// PutClaim would succeed if the take-back were not carried.
+		h.store.fail("PutDelivery", errBoom)
+		finishAdoption(h, gated)
+
+		if lines := h.records.of(leftEditsOwedLine); len(lines) != 1 || lines[0].level != slog.LevelWarn {
+			t.Fatalf("%q was written %v, want once, at Warn", leftEditsOwedLine, lines)
+		}
+		// Keep the turn's end from starting a new send while PutDelivery still fails.
+		h.conns.Remove(testToken)
+		if err := h.handleQuiet(StreamTurnEnd{Claim: testToken}); err != nil && !errors.Is(err, errBoom) {
+			t.Fatalf("turn end returned %v, want nil or %v", err, errBoom)
+		}
+		preRepair := h.store.load(testToken)
+		if !reflect.DeepEqual(preRepair, storedBefore) {
+			t.Errorf("claim-alone write while PutDelivery failed: stored state %s and delivery %+v, want unchanged %s and %+v",
+				preRepair.State, preRepair.Pending, storedBefore.State, storedBefore.Pending)
+		}
+
+		// Once PutDelivery recovers, the carried write lands and a restart resends the unserved
+		// task with both sentences.
+		h.store.fail("PutDelivery", nil)
+		h.observe(runtime.Uncertain)
+		h.conns.Register(testToken, h.conn)
+		sent := len(h.conn.Prompts())
+		h.restart()
+		h.observe(runtime.Alive)
+		if p := h.claim().Pending; p == nil || p.Task != task {
+			t.Fatalf("after recovery, restart, and Alive: pending = %+v, want %q kept", p, task)
+		}
+		if got := h.wantPrompts(sent + 1)[sent]; got.Message != want {
+			t.Fatalf("after recovery and restart the agent was sent %q, want\n%q", got.Message, want)
+		}
+		wantNoTakeBackRetirement(h)
+
+		// A crash before recovery (restoring the pre-repair store row) also retires nothing on
+		// Uncertain because the claim never moved idle beside the old confirmed delivery.
+		if preRepair.Pending == nil {
+			t.Fatalf("pre-repair store row holds no pending delivery: %+v", preRepair)
+		}
+		if err := h.store.PutClaimAndDelivery(h.ctx, preRepair, *preRepair.Pending); err != nil {
+			t.Fatal(err)
+		}
+		h.restart()
+		h.observe(runtime.Uncertain)
+		if p := h.claim().Pending; p == nil || p.Task != task {
+			t.Errorf("lost task %q after crash-before-repair and Uncertain: pending = %+v, delivery log = %v",
+				task, p, h.store.deliveryLog())
+		}
+		wantNoTakeBackRetirement(h)
+	})
+
+	t.Run("a clean result of an earlier prompt already proved the confirmation", func(t *testing.T) {
+		reachAfterLeftEdits := func(t *testing.T) (*harness, string) {
+			t.Helper()
+			h, gated, firstID, secondID := startSecondAdoptionUnderOutstandingPrompt(t)
+			// Prompt 1's clean result lands while the second send's adoption is still running and
+			// before StreamTurnEnd: it clears the outstanding prompt and records ranTask under
+			// secondID, ending confirmationInDoubt.
+			if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: testToken, DeliveryID: firstID, AgentInvoked: true}); err != nil {
+				t.Fatal(err)
+			}
+			finishAdoption(h, gated)
+
+			p := h.pending()
+			stored, ok := h.store.delivery(testToken)
+			if p.ID == secondID || p.ConfirmedAt.IsZero() || !ok || stored.ID != p.ID || stored.ConfirmedAt.IsZero() || h.claim().Handshake.ConfirmedAt.IsZero() {
+				t.Fatalf("after leftEdits with a proved confirmation: pending=%+v stored=%+v (%v) handshake=%+v; want confirmation kept under a new id",
+					p, stored, ok, h.claim().Handshake)
+			}
+			h.wantEndedTold(true, p.ID, "after leftEdits moved ToldBy to the new id")
+			h.wantLeftEdits([]string{staleEditsCommit}, "", "after leftEdits: the earlier prompt never carried it")
+			return h, p.ID
+		}
+
+		// When the turn ends normally, the served task retires without being sent again, and the
+		// next task carries only the stale commit sentence.
+		h, thirdID := reachAfterLeftEdits(t)
+		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		if p := h.claim().Pending; p != nil {
+			t.Fatalf("after the proved turn ended, pending = %+v, want the served task retired", p)
+		}
+		if stored, ok := h.store.delivery(testToken); ok {
+			t.Fatalf("after the proved turn ended, store still holds delivery %+v, want none", stored)
+		}
+		h.wantPrompts(2) // prompt 1 and the in-flight send whose adoption ran; nothing sent again at turn end
+		h.wantEndedTold(true, thirdID, "after the served task retired")
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "after the served task retired")
+
+		h.must(RequestDeliver{Claim: testToken, Task: nextTask, Phase: phase.Implementing, Generation: 6})
+		wantNext := nextTask + "\n\n" + staleEditsSentence([]string{staleEditsCommit})
+		if got := h.wantPrompts(3)[2]; got.Message != wantNext {
+			t.Fatalf("the next task was sent as %q, want\n%q", got.Message, wantNext)
+		}
+
+		// When a false death lands before the turn ends, moving ranTask to thirdID keeps the
+		// earlier launch's end told after the running read restores it, so the task sent again
+		// carries sentAgainTask and the stale commit without repeating the earlier relaunch
+		// sentence.
+		h2, thirdID2 := reachAfterLeftEdits(t)
+		landsAFalseDeath(t, h2, thirdID2)
+		h2.wantEndedTold(true, thirdID2, "after the false death's running read restored the earlier end")
+		h2.mustQuiet(StreamTurnEnd{Claim: testToken})
+		wantResend := sentAgainTask + task + "\n\n" + staleEditsSentence([]string{staleEditsCommit})
+		if got := h2.wantPrompts(3)[2]; got.Message != wantResend {
+			t.Fatalf("after the false death and running read the task was sent as %q, want\n%q", got.Message, wantResend)
+		}
+	})
+
+	t.Run("an earlier untold stale commit joins a second stale adoption under a foreign turn", func(t *testing.T) {
+		h, gated, _ := setup(t)
+		// First stale adoption records staleEditsCommit, then its prompt fails to reach the agent
+		// so LeftEdits stays untold holding [staleEditsCommit].
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: []string{staleEditsCommit}})
+		h.conn.FailPrompt(errBoom)
+		if err := h.m.Handle(h.ctx, RequestReady{Claim: testToken, Generation: h.generation(), Session: session}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the first stale adoption", gated.entered)
+		gated.release <- struct{}{}
+		h.m.Wait()
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "after the first stale adoption's prompt was lost")
+		h.wantEndedTold(false, "", "after the first stale adoption's prompt was lost")
+
+		// Second send's adoption names laterEditsCommit. While it runs, a foreign turn starts,
+		// confirms the task, and marks the earlier LeftEdits told by the pending id.
+		h.conn.FailPrompt(nil)
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: []string{laterEditsCommit}})
+		if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the second stale adoption", gated.entered)
+		before := h.pending().ID
+		if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
+			t.Fatal(err)
+		}
+		h.wantLeftEdits([]string{staleEditsCommit}, before, "once the foreign turn during the second adoption confirmed the task")
+		h.wantEndedTold(true, before, "once the foreign turn during the second adoption confirmed the task")
+
+		finishAdoption(h, gated)
+
+		p := h.pending()
+		if p.ID == before || !p.ConfirmedAt.IsZero() {
+			t.Fatalf("after leftEdits: pending=%+v, want a rotated unconfirmed id", p)
+		}
+		wantCommits := []string{staleEditsCommit, laterEditsCommit}
+		h.wantLeftEdits(wantCommits, "", "after leftEdits untells before joining the second commit")
+		h.wantEndedTold(false, "", "after leftEdits took the unproven confirmation back")
+		wantBoth := relaunchSentence(h.claim().EndedWork, true) + "\n\n" + task + "\n\n" + staleEditsSentence(wantCommits)
+		prompts := h.wantPrompts(2)
+		if prompts[1].DeliveryID != p.ID || prompts[1].Message != wantBoth {
+			t.Fatalf("the prompt under %s was sent as %+v, want delivery %s:\n%q", p.ID, prompts[1], p.ID, wantBoth)
+		}
+	})
+
+	// startSecondAdoptionWithUnconfirmedOutstanding sends and acknowledges prompt 1 (which carries
+	// EndedWork and no LeftEdits), lets its turn wait expire so noTurn rotates the task while
+	// prompt 1 stays outstanding and unconfirmed, and runs a second send's stale adoption that
+	// records staleEditsCommit without any turn starting during that adoption.
+	startSecondAdoptionWithUnconfirmedOutstanding := func(t *testing.T) (*harness, string, string) {
+		t.Helper()
+		h, gated, _ := setup(t)
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+		if err := h.m.Handle(h.ctx, RequestReady{Claim: testToken, Generation: h.generation(), Session: session}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the first send's adoption", gated.entered)
+		gated.release <- struct{}{}
+		h.m.Wait()
+		first := h.wantPrompts(1)[0]
+		// Prompt 1's turn wait runs out: noTurn rotates the id while prompt 1 stays outstanding
+		// and unconfirmed.
+		h.advance(testRPC)
+		secondID := h.pending().ID
+		if secondID == first.DeliveryID {
+			t.Fatalf("noTurn did not rotate %s", first.DeliveryID)
+		}
+		// Second send's adoption names staleEditsCommit; no turn starts while it runs.
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: []string{staleEditsCommit}})
+		if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the second send's adoption", gated.entered)
+		finishAdoption(h, gated)
+		p := h.pending()
+		if p.ID == secondID || !p.ConfirmedAt.IsZero() {
+			t.Fatalf("after leftEdits with no turn started: pending=%+v, want a rotated unconfirmed id", p)
+		}
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "after leftEdits with an unconfirmed earlier prompt")
+		return h, first.DeliveryID, p.ID
+	}
+
+	t.Run("an earlier unconfirmed prompt's turn starting after leftEdits does not mark LeftEdits told", func(t *testing.T) {
+		h, firstID, thirdID := startSecondAdoptionWithUnconfirmedOutstanding(t)
+
+		// Prompt 1's turn now starts: it carried EndedWork, never LeftEdits.
+		h.must(StreamTurnStart{Claim: testToken})
+		h.wantEndedTold(true, thirdID, "once the earlier prompt's turn confirmed the task")
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "once the earlier prompt's turn confirmed the task: it never carried LeftEdits")
+
+		// Prompt 1 finishes cleanly and its turn ends; LeftEdits stays untold and the next task
+		// carries the stale-edits sentence.
+		h.must(StreamPromptResult{Claim: testToken, DeliveryID: firstID, AgentInvoked: true})
+		h.must(StreamTurnEnd{Claim: testToken})
+		if p := h.claim().Pending; p != nil {
+			t.Fatalf("after the earlier prompt's turn ended, pending = %+v, want retired", p)
+		}
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "after the earlier prompt's turn ended")
+
+		h.must(RequestDeliver{Claim: testToken, Task: nextTask, Phase: phase.Implementing, Generation: 6})
+		wantNext := nextTask + "\n\n" + staleEditsSentence([]string{staleEditsCommit})
+		if got := h.wantPrompts(3)[2]; got.Message != wantNext {
+			t.Fatalf("the next task was sent as %q, want\n%q", got.Message, wantNext)
+		}
+	})
+
+	t.Run("an earlier unconfirmed prompt's clean result with no matched turn start does not mark LeftEdits told", func(t *testing.T) {
+		h, firstID, thirdID := startSecondAdoptionWithUnconfirmedOutstanding(t)
+
+		// Prompt 1 finishes cleanly with no matched StreamTurnStart: promptResulted confirms the
+		// task from prompt 1's own carried sentences (EndedWork only, never LeftEdits), and settles
+		// the idle claim.
+		h.must(StreamPromptResult{Claim: testToken, DeliveryID: firstID, AgentInvoked: true})
+		if p := h.claim().Pending; p != nil {
+			t.Fatalf("after the earlier prompt's clean result settled the task, pending = %+v, want retired", p)
+		}
+		h.wantEndedTold(true, thirdID, "once promptResulted confirmed the task from prompt 1")
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "once promptResulted confirmed the task from prompt 1: it never carried LeftEdits")
+
+		h.must(RequestDeliver{Claim: testToken, Task: nextTask, Phase: phase.Implementing, Generation: 6})
+		wantNext := nextTask + "\n\n" + staleEditsSentence([]string{staleEditsCommit})
+		if got := h.wantPrompts(3)[2]; got.Message != wantNext {
+			t.Fatalf("the next task was sent as %q, want\n%q", got.Message, wantNext)
+		}
+	})
+
+	// The join's state table, a row per reachable cell or group of cells (the doc comment above
+	// says which and why). Each row reaches its cell, makes the join with the claim write
+	// landing, failing for a cause the rule owes or refused by the rule, and reads what told
+	// twice, never not at all asks of it: the record the join leaves and the telling of the
+	// let-go's record, in memory and in the store, the pending task's stored confirmation, and
+	// the commits the next prompt that runs names, which that prompt's turn then tells.
+	t.Run("the join never drops commits whose telling a confirmation in doubt holds", func(t *testing.T) {
+		type write int
+		const (
+			lands write = iota
+			owed
+			refused
+		)
+		// endedBy is the confirmation that tells the let-go's record after the join: none, the
+		// pending task's under the id it holds then, or the past task's (cell.past).
+		type endedBy int
+		const (
+			endedUntold endedBy = iota
+			endedByPending
+			endedByPast
+		)
+		// cell is a cell of the table reached: join makes the join, letting a paused adoption
+		// through or answering an older send's adoption; first is the earlier prompt of the task
+		// still outstanding and past the prompt of a past task whose turn told the record, "" for
+		// none; goesOn is whether the send whose adoption the join lets through is the past task's,
+		// retired while it adopted, and goes on to prompt the text it was composed with.
+		type cell struct {
+			join        func(t *testing.T, w write)
+			first, past string
+			goesOn      bool
+		}
+		handle := func(t *testing.T, h *harness, ev Event) {
+			t.Helper()
+			if err := h.m.Handle(h.ctx, ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		adopts := func(h *harness, commits ...string) {
+			h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: commits})
+		}
+		ready := func(t *testing.T, h *harness) {
+			t.Helper()
+			handle(t, h, RequestReady{Claim: testToken, Generation: h.generation(), Session: session})
+		}
+		sweep := func(t *testing.T, h *harness) {
+			t.Helper()
+			handle(t, h, RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}})
+		}
+		letThrough := func(t *testing.T, h *harness, gated *gatedAdoption, what string) {
+			t.Helper()
+			waitFor(t, what, gated.entered)
+			gated.release <- struct{}{}
+			h.m.Wait()
+		}
+		paused := func(h *harness, gated *gatedAdoption) func(*testing.T, write) {
+			return func(*testing.T, write) { finishAdoption(h, gated) }
+		}
+		// older is the adoption of an older send answering commit after the task moved on, as the
+		// older-send rows of TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets make it.
+		older := func(h *harness, commit string) func(*testing.T, write) {
+			return func(t *testing.T, w write) {
+				t.Helper()
+				h.m.mu.Lock()
+				send := &sending{id: "outbox:40", generation: h.m.claim.Generation}
+				h.m.mu.Unlock()
+				want := leftEditsUnchanged
+				if w == refused {
+					want = leftEditsEnded
+				}
+				if _, _, outcome := h.m.leftEdits(h.ctx, send, []string{commit}, nil); outcome != want {
+					t.Fatalf("the older send's leftEdits answered outcome %d, want %d", outcome, want)
+				}
+			}
+		}
+		// lostFirstPrompt: the first send's adoption records staleEditsCommit and its prompt is
+		// lost on the way, so the record stays untold and no prompt of the task is outstanding;
+		// the sweep's send then adopts, held by the gate, and its adoption names laterEditsCommit.
+		lostFirstPrompt := func(t *testing.T, h *harness, gated *gatedAdoption) {
+			t.Helper()
+			adopts(h, staleEditsCommit)
+			h.conn.FailPrompt(errBoom)
+			ready(t, h)
+			letThrough(t, h, gated, "the first send's adoption")
+			h.conn.FailPrompt(nil)
+			h.wantLeftEdits([]string{staleEditsCommit}, "", "once the first send's prompt was lost")
+			adopts(h, laterEditsCommit)
+			sweep(t, h)
+			waitFor(t, "the second send's adoption", gated.entered)
+		}
+		// earlierPromptOutstanding: the first send's prompt, naming staleEditsCommit, is
+		// acknowledged and its wait for a turn runs out (noTurn), so it stays outstanding under
+		// the id the task left; the sweep's send adopts, held by the gate, and a turn starts,
+		// taken for the earlier prompt's, which tells the record by the pending id.
+		earlierPromptOutstanding := func(t *testing.T, h *harness, gated *gatedAdoption) string {
+			t.Helper()
+			adopts(h, staleEditsCommit)
+			ready(t, h)
+			letThrough(t, h, gated, "the first send's adoption")
+			first := h.wantPrompts(1)[0].DeliveryID
+			h.advance(testRPC)
+			if h.pending().ID == first {
+				t.Fatalf("noTurn did not rotate %s", first)
+			}
+			adopts(h, laterEditsCommit)
+			sweep(t, h)
+			waitFor(t, "the second send's adoption", gated.entered)
+			handle(t, h, StreamTurnStart{Claim: testToken})
+			h.wantLeftEdits([]string{staleEditsCommit}, h.pending().ID, "once the earlier prompt's turn confirmed the task")
+			return first
+		}
+		// promptConfirmed: the first send's adoption names commits, its prompt is acknowledged,
+		// and a turn starts for it; later adoptions are let through.
+		promptConfirmed := func(t *testing.T, h *harness, gated *gatedAdoption, commits ...string) string {
+			t.Helper()
+			adopts(h, commits...)
+			ready(t, h)
+			waitFor(t, "the first send's adoption", gated.entered)
+			finishAdoption(h, gated)
+			first := h.wantPrompts(1)[0].DeliveryID
+			h.must(StreamTurnStart{Claim: testToken})
+			return first
+		}
+		// pastTask: a task whose prompt named staleEditsCommit ran a turn that told the record,
+		// and retired once that turn ended; later adoptions are still held by the gate.
+		pastTask := func(t *testing.T, h *harness, gated *gatedAdoption) string {
+			t.Helper()
+			adopts(h, staleEditsCommit)
+			ready(t, h)
+			letThrough(t, h, gated, "the past task's adoption")
+			past := h.wantPrompts(1)[0].DeliveryID
+			h.must(StreamTurnStart{Claim: testToken})
+			h.must(StreamTurnEnd{Claim: testToken})
+			if p := h.claim().Pending; p != nil {
+				t.Fatalf("once the past task's turn ended, pending = %+v, want it retired", p)
+			}
+			h.wantLeftEdits([]string{staleEditsCommit}, past, "once the past task retired")
+			return past
+		}
+		deliverNext := RequestDeliver{Claim: testToken, Task: nextTask, Phase: phase.Implementing, Generation: 6}
+		// sentByTheJoin is the prompt the join composed under the task's new id.
+		sentByTheJoin := func(t *testing.T, h *harness, _ cell) fake.Prompt {
+			prompts := h.prompts()
+			return prompts[len(prompts)-1]
+		}
+		// busyThenSentAgain: the agent answers the pending prompt busy, the earlier prompt still
+		// outstanding first where there is one; the turn the agent is in ends; the task is sent
+		// again.
+		busyThenSentAgain := func(t *testing.T, h *harness, c cell) fake.Prompt {
+			t.Helper()
+			if c.first != "" && c.first != h.pending().ID {
+				h.must(StreamLateRefusal{Claim: testToken, DeliveryID: c.first, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
+			}
+			sent := len(h.prompts())
+			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: h.pending().ID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
+			h.mustQuiet(StreamTurnEnd{Claim: testToken})
+			return h.wantPrompts(sent + 1)[sent]
+		}
+		// turnEndsThenNextTask: the turn ends, the task a clean result proved retires, and the
+		// next task is sent.
+		turnEndsThenNextTask := func(t *testing.T, h *harness, _ cell) fake.Prompt {
+			t.Helper()
+			h.mustQuiet(StreamTurnEnd{Claim: testToken})
+			if p := h.claim().Pending; p != nil {
+				t.Fatalf("once the turn ended, pending = %+v, want the task the clean result proved retired", p)
+			}
+			sent := len(h.prompts())
+			h.must(deliverNext)
+			return h.wantPrompts(sent + 1)[sent]
+		}
+		// refusedTurnEnds: the turn ends over the machine built again after a refused write.
+		// Whether it still holds the task then is the refusal's, not the join's (5), so this takes
+		// the next prompt either way: the task's sent again where the claim still holds it, the
+		// next task's where it is gone.
+		refusedTurnEnds := func(t *testing.T, h *harness, _ cell) fake.Prompt {
+			t.Helper()
+			sent := len(h.prompts())
+			h.mustQuiet(StreamTurnEnd{Claim: testToken})
+			switch {
+			case h.claim().Pending == nil:
+				h.must(deliverNext)
+			case len(h.prompts()) == sent:
+				h.observe(runtime.Alive) // the sweep's send
+			}
+			return h.wantPrompts(sent + 1)[sent]
+		}
+		// pastBusyThenTurnEnds: the agent answers busy the prompt the past task's send went on to
+		// make, the turn the agent is in ends, and the task the claim holds is sent.
+		pastBusyThenTurnEnds := func(t *testing.T, h *harness, c cell) fake.Prompt {
+			t.Helper()
+			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: c.past, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
+			sent := len(h.prompts())
+			h.mustQuiet(StreamTurnEnd{Claim: testToken})
+			return h.wantPrompts(sent + 1)[sent]
+		}
+
+		movesInDoubtToldByPending := func(t *testing.T, h *harness, gated *gatedAdoption) cell {
+			t.Helper()
+			lostFirstPrompt(t, h, gated)
+			handle(t, h, StreamTurnStart{Claim: testToken})
+			h.wantLeftEdits([]string{staleEditsCommit}, h.pending().ID, "once the foreign turn confirmed the task")
+			return cell{join: paused(h, gated)}
+		}
+		movesOutstandingToldByPending := func(t *testing.T, h *harness, gated *gatedAdoption) cell {
+			t.Helper()
+			return cell{join: paused(h, gated), first: earlierPromptOutstanding(t, h, gated)}
+		}
+		staysInDoubtToldByPending := func(t *testing.T, h *harness, gated *gatedAdoption) cell {
+			t.Helper()
+			first := promptConfirmed(t, h, gated, staleEditsCommit)
+			h.wantLeftEdits([]string{staleEditsCommit}, first, "once the prompt's turn confirmed the task")
+			return cell{join: older(h, laterEditsCommit), first: first}
+		}
+		rows := []struct {
+			name  string
+			moves bool
+			write write
+			reach func(t *testing.T, h *harness, gated *gatedAdoption) cell
+			// joined is the record after the join, untold; ended is who tells the let-go's
+			// record then; confirmed is whether the store holds the pending task confirmed.
+			joined    []string
+			ended     endedBy
+			confirmed bool
+			// next reaches the next prompt that runs, which names the commits named.
+			next  func(t *testing.T, h *harness, c cell) fake.Prompt
+			named []string
+		}{
+			{
+				name: "moves, turn during the adoption; the write lands", moves: true, write: lands,
+				reach:  movesInDoubtToldByPending,
+				joined: []string{staleEditsCommit, laterEditsCommit}, ended: endedUntold, confirmed: false,
+				next: busyThenSentAgain, named: []string{staleEditsCommit, laterEditsCommit},
+			},
+			{
+				name: "moves, turn during the adoption; the write is owed", moves: true, write: owed,
+				reach:  movesInDoubtToldByPending,
+				joined: []string{staleEditsCommit, laterEditsCommit}, ended: endedUntold, confirmed: false,
+				next: busyThenSentAgain, named: []string{staleEditsCommit, laterEditsCommit},
+			},
+			{
+				name: "moves, turn during the adoption; the write is refused", moves: true, write: refused,
+				reach:  movesInDoubtToldByPending,
+				joined: []string{staleEditsCommit, laterEditsCommit}, ended: endedByPending, confirmed: true,
+				next: refusedTurnEnds, named: []string{staleEditsCommit, laterEditsCommit},
+			},
+			{
+				name: "moves, earlier prompt's turn; the write lands", moves: true, write: lands,
+				reach:  movesOutstandingToldByPending,
+				joined: []string{staleEditsCommit, laterEditsCommit}, ended: endedByPending, confirmed: true,
+				next: busyThenSentAgain, named: []string{staleEditsCommit, laterEditsCommit},
+			},
+			{
+				name: "moves, earlier prompt's turn; the write is owed", moves: true, write: owed,
+				reach:  movesOutstandingToldByPending,
+				joined: []string{staleEditsCommit, laterEditsCommit}, ended: endedByPending, confirmed: true,
+				next: busyThenSentAgain, named: []string{staleEditsCommit, laterEditsCommit},
+			},
+			{
+				name: "moves, earlier prompt's turn; the write is refused", moves: true, write: refused,
+				reach:  movesOutstandingToldByPending,
+				joined: []string{staleEditsCommit, laterEditsCommit}, ended: endedByPending, confirmed: true,
+				next: refusedTurnEnds, named: []string{staleEditsCommit, laterEditsCommit},
+			},
+			{
+				name: "moves, clean result", moves: true, write: lands,
+				reach: func(t *testing.T, h *harness, gated *gatedAdoption) cell {
+					t.Helper()
+					c := movesOutstandingToldByPending(t, h, gated)
+					handle(t, h, StreamPromptResult{Claim: testToken, DeliveryID: c.first, AgentInvoked: true})
+					return c
+				},
+				joined: []string{laterEditsCommit}, ended: endedByPending, confirmed: true,
+				next: turnEndsThenNextTask, named: []string{laterEditsCommit},
+			},
+			{
+				name: "moves, untold", moves: true, write: lands,
+				reach: func(t *testing.T, h *harness, gated *gatedAdoption) cell {
+					t.Helper()
+					lostFirstPrompt(t, h, gated)
+					return cell{join: paused(h, gated)}
+				},
+				joined: []string{staleEditsCommit, laterEditsCommit}, ended: endedUntold, confirmed: false,
+				next: sentByTheJoin, named: []string{staleEditsCommit, laterEditsCommit},
+			},
+			{
+				name: "moves, untold by the workflow's stop", moves: true, write: lands,
+				reach: func(t *testing.T, h *harness, gated *gatedAdoption) cell {
+					t.Helper()
+					adopts(h, staleEditsCommit)
+					ready(t, h)
+					letThrough(t, h, gated, "the stopped task's adoption")
+					stopped := h.wantPrompts(1)[0].DeliveryID
+					h.must(StreamTurnStart{Claim: testToken})
+					h.wantLeftEdits([]string{staleEditsCommit}, stopped, "once a turn confirmed the task while its prompt awaited its result")
+					h.m.mu.Lock()
+					sending := h.m.send != nil
+					h.m.mu.Unlock()
+					if outstanding := h.outstanding(); sending || !slices.Equal(outstanding, []string{stopped}) {
+						t.Fatalf("before the stop, a send in flight %v and prompts outstanding %v; want none in flight and %s outstanding", sending, outstanding, stopped)
+					}
+					if retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, h.pending().Generation, 0); err != nil || !retired {
+						t.Fatalf("the retirement of the stopped phase's task = %t, %v; want it retired", retired, err)
+					}
+					h.must(deliverNext)
+					adopts(h, laterEditsCommit)
+					handle(t, h, StreamTurnEnd{Claim: testToken})
+					waitFor(t, "the next task's adoption", gated.entered)
+					return cell{join: paused(h, gated), past: stopped}
+				},
+				joined: []string{staleEditsCommit, laterEditsCommit}, ended: endedUntold, confirmed: false,
+				next: sentByTheJoin, named: []string{staleEditsCommit, laterEditsCommit},
+			},
+			{
+				name: "moves, past task", moves: true, write: lands,
+				reach: func(t *testing.T, h *harness, gated *gatedAdoption) cell {
+					t.Helper()
+					past := pastTask(t, h, gated)
+					adopts(h, laterEditsCommit)
+					handle(t, h, deliverNext)
+					waitFor(t, "the next task's adoption", gated.entered)
+					handle(t, h, StreamTurnStart{Claim: testToken})
+					h.wantLeftEdits([]string{staleEditsCommit}, past, "once a turn confirmed the next task")
+					return cell{join: paused(h, gated), past: past}
+				},
+				joined: []string{laterEditsCommit}, ended: endedByPast, confirmed: false,
+				next: busyThenSentAgain, named: []string{laterEditsCommit},
+			},
+			{
+				name: "moves, earlier prompt's turn, past task", moves: true, write: lands,
+				reach: func(t *testing.T, h *harness, gated *gatedAdoption) cell {
+					t.Helper()
+					past := pastTask(t, h, gated)
+					adopts(h)
+					handle(t, h, deliverNext)
+					letThrough(t, h, gated, "the next task's first adoption")
+					first := h.wantPrompts(2)[1].DeliveryID
+					h.advance(testRPC)
+					if h.pending().ID == first {
+						t.Fatalf("noTurn did not rotate %s", first)
+					}
+					adopts(h, laterEditsCommit)
+					sweep(t, h)
+					waitFor(t, "the next task's second adoption", gated.entered)
+					handle(t, h, StreamTurnStart{Claim: testToken})
+					if h.pending().ConfirmedAt.IsZero() {
+						t.Fatal("the turn did not confirm the next task")
+					}
+					h.wantLeftEdits([]string{staleEditsCommit}, past, "once the earlier prompt's turn confirmed the next task")
+					return cell{join: paused(h, gated), first: first, past: past}
+				},
+				joined: []string{laterEditsCommit}, ended: endedByPast, confirmed: true,
+				next: busyThenSentAgain, named: []string{laterEditsCommit},
+			},
+			{
+				name: "moves, past task retired by a newer task after its clean result", moves: true, write: lands,
+				reach: func(t *testing.T, h *harness, gated *gatedAdoption) cell {
+					t.Helper()
+					adopts(h, staleEditsCommit)
+					ready(t, h)
+					letThrough(t, h, gated, "the past task's adoption")
+					past := h.wantPrompts(1)[0].DeliveryID
+					h.must(StreamTurnStart{Claim: testToken})
+					h.wantLeftEdits([]string{staleEditsCommit}, past, "once the past task's turn confirmed it")
+					h.must(StreamPromptResult{Claim: testToken, DeliveryID: past, AgentInvoked: true})
+					if p := h.pending(); p.ID != past {
+						t.Fatalf("once the clean result came while its turn ran, pending = %+v, want %s still pending", p, past)
+					}
+					h.must(deliverNext)
+					if p := h.pending(); p.Task != nextTask {
+						t.Fatalf("once the next task was delivered, pending = %+v, want it in the place of %s", p, past)
+					}
+					adopts(h, laterEditsCommit)
+					handle(t, h, StreamTurnEnd{Claim: testToken})
+					waitFor(t, "the next task's adoption", gated.entered)
+					return cell{join: paused(h, gated), past: past}
+				},
+				joined: []string{laterEditsCommit}, ended: endedByPast, confirmed: false,
+				next: sentByTheJoin, named: []string{laterEditsCommit},
+			},
+			{
+				name: "stays, in doubt; the write lands", write: lands,
+				reach:  staysInDoubtToldByPending,
+				joined: []string{staleEditsCommit, laterEditsCommit}, ended: endedByPending, confirmed: true,
+				next: busyThenSentAgain, named: []string{staleEditsCommit, laterEditsCommit},
+			},
+			{
+				name: "stays, in doubt; the write is owed", write: owed,
+				reach:  staysInDoubtToldByPending,
+				joined: []string{staleEditsCommit, laterEditsCommit}, ended: endedByPending, confirmed: true,
+				next: busyThenSentAgain, named: []string{staleEditsCommit, laterEditsCommit},
+			},
+			{
+				name: "stays, in doubt; the write is refused", write: refused,
+				reach:  staysInDoubtToldByPending,
+				joined: []string{staleEditsCommit, laterEditsCommit}, ended: endedByPending, confirmed: true,
+				next: busyThenSentAgain, named: []string{staleEditsCommit, laterEditsCommit},
+			},
+			{
+				name: "stays, clean result", write: lands,
+				reach: func(t *testing.T, h *harness, gated *gatedAdoption) cell {
+					t.Helper()
+					c := staysInDoubtToldByPending(t, h, gated)
+					h.must(StreamPromptResult{Claim: testToken, DeliveryID: c.first, AgentInvoked: true})
+					return c
+				},
+				joined: []string{laterEditsCommit}, ended: endedByPending, confirmed: true,
+				next: turnEndsThenNextTask, named: []string{laterEditsCommit},
+			},
+			{
+				name: "stays, untold", write: lands,
+				reach: func(t *testing.T, h *harness, gated *gatedAdoption) cell {
+					t.Helper()
+					first := promptConfirmed(t, h, gated)
+					older(h, staleEditsCommit)(t, lands)
+					h.wantLeftEdits([]string{staleEditsCommit}, "", "once an older send's adoption named the first commit")
+					return cell{join: older(h, laterEditsCommit), first: first}
+				},
+				joined: []string{staleEditsCommit, laterEditsCommit}, ended: endedByPending, confirmed: true,
+				next: busyThenSentAgain, named: []string{staleEditsCommit, laterEditsCommit},
+			},
+			{
+				name: "stays, untold by a newer task's retirement", write: lands,
+				reach: func(t *testing.T, h *harness, gated *gatedAdoption) cell {
+					t.Helper()
+					lostFirstPrompt(t, h, gated)
+					taken := h.pending().ID
+					handle(t, h, StreamTurnStart{Claim: testToken})
+					h.wantLeftEdits([]string{staleEditsCommit}, taken, "once the foreign turn confirmed the task")
+					handle(t, h, deliverNext)
+					if p := h.pending(); p.Task != nextTask {
+						t.Fatalf("once the next task was delivered, pending = %+v, want it in the place of %s", p, taken)
+					}
+					return cell{join: paused(h, gated), past: taken, goesOn: true}
+				},
+				joined: []string{staleEditsCommit, laterEditsCommit}, ended: endedUntold, confirmed: false,
+				next: pastBusyThenTurnEnds, named: []string{staleEditsCommit, laterEditsCommit},
+			},
+			{
+				name: "stays, past task", write: lands,
+				reach: func(t *testing.T, h *harness, gated *gatedAdoption) cell {
+					t.Helper()
+					past := pastTask(t, h, gated)
+					adopts(h)
+					handle(t, h, deliverNext)
+					waitFor(t, "the next task's adoption", gated.entered)
+					finishAdoption(h, gated)
+					h.must(StreamTurnStart{Claim: testToken})
+					h.wantLeftEdits([]string{staleEditsCommit}, past, "once a turn confirmed the next task")
+					return cell{join: older(h, laterEditsCommit), first: h.pending().ID, past: past}
+				},
+				joined: []string{laterEditsCommit}, ended: endedByPast, confirmed: true,
+				next: busyThenSentAgain, named: []string{laterEditsCommit},
+			},
+		}
+		for _, row := range rows {
+			t.Run(row.name, func(t *testing.T) {
+				h, gated, _ := setup(t)
+				c := row.reach(t, h, gated)
+				s := &refusingStore{memStore: h.store, now: h.clock.Now}
+				switch row.write {
+				case owed:
+					s.err = brokenConnection()
+					failed := false
+					s.refuseWhere(func(_ string, cl Claim) bool {
+						if failed || !slices.Contains(cl.LeftEdits.Commits, laterEditsCommit) {
+							return false
+						}
+						failed = true
+						return true
+					})
+				case refused:
+					s.err = checkRefusal()
+					s.refuseWhere(func(_ string, cl Claim) bool { return slices.Contains(cl.LeftEdits.Commits, laterEditsCommit) })
+				}
+				h.m.mu.Lock()
+				h.m.deps.Store = s
+				h.m.mu.Unlock()
+				sent, mark := len(h.prompts()), s.mark()
+				c.join(t, row.write)
+				if row.write != lands {
+					if asked := s.since(mark); !slices.ContainsFunc(asked, func(call string) bool { return strings.HasSuffix(call, refusedCall) }) {
+						t.Fatalf("control: the join asked for %v, no write of it failed, or this row proves nothing", asked)
+					}
+				}
+				switch row.write {
+				case owed:
+					// Any decision makes the owed write first (repair).
+					h.must(StreamToolStep{Claim: testToken, Tool: "read"})
+				case refused:
+					s.refuseWhere(nil)
+					h.advance(testProbe) // the window after the refusal ends, and the carried write lands
+				}
+
+				mem := h.claim()
+				if mem.Pending == nil {
+					t.Fatal("after the join the claim holds no pending task")
+				}
+				h.wantLeftEdits(row.joined, "", "after the join")
+				by := map[endedBy]string{endedUntold: "", endedByPending: mem.Pending.ID, endedByPast: c.past}[row.ended]
+				h.wantEndedTold(by != "", by, "after the join")
+				if stored, ok := h.store.delivery(testToken); !ok || stored.ID != mem.Pending.ID || stored.ConfirmedAt.IsZero() == row.confirmed {
+					t.Fatalf("after the join the store holds %+v (%v), want %s confirmed=%v", stored, ok, mem.Pending.ID, row.confirmed)
+				}
+				prompts := h.prompts()
+				switch {
+				case row.moves && row.write != refused:
+					if len(prompts) != sent+1 || prompts[sent].DeliveryID != mem.Pending.ID || !strings.HasSuffix(prompts[sent].Message, staleEditsSentence(row.joined)) {
+						t.Fatalf("after the join the agent was sent %+v, want one more prompt under %s naming %v", prompts[sent:], mem.Pending.ID, row.joined)
+					}
+				case c.goesOn:
+					if len(prompts) != sent+1 || prompts[sent].DeliveryID != c.past {
+						t.Fatalf("after the join the agent was sent %+v, want one more prompt, the past task's send going on under %s", prompts[sent:], c.past)
+					}
+				case len(prompts) != sent:
+					t.Fatalf("after the join the agent was sent %+v, want no prompt", prompts[sent:])
+				}
+
+				got := row.next(t, h, c)
+				if !strings.HasSuffix(got.Message, staleEditsSentence(row.named)) || strings.Count(got.Message, "the working copy was stale") != 1 {
+					t.Fatalf("the next prompt that runs was sent as %q, want it naming %v", got.Message, row.named)
+				}
+				h.must(StreamTurnStart{Claim: testToken})
+				h.wantLeftEdits(row.named, got.DeliveryID, "once the turn of the next prompt that runs confirmed it")
+			})
+		}
+	})
+}

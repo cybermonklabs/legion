@@ -910,22 +910,25 @@ func (r *Runtime) verifiedConn(ctx context.Context, loc runtime.Locator, pane st
 }
 
 // AdoptWorkingCopy has the agent's shim set the author of the working copy of the task whose branch
-// is branch, "" for the issue's own — the shared `jj metaedit --update-author` run in that working
-// copy — over the claim's connection, bounded by the adoption timeout. The recorded process must
-// still verify: the connection is its.
-func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
+// is branch, "" for the issue's own (`jj --ignore-working-copy metaedit --update-author`, or `jj
+// --ignore-working-copy new` over a described `@`, run in that working copy, after `jj workspace
+// update-stale` where it is stale) over the claim's connection, bounded by the adoption timeout,
+// and answers the shim's account of it beside the error (runtime.Adoption). The recorded process
+// must still verify: the connection is its.
+func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) (runtime.Adoption, error) {
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {
-		return err
+		return runtime.Adoption{}, err
 	}
 	conn, err := r.verifiedConn(ctx, loc, pane, inc)
 	if err != nil {
-		return fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
+		return runtime.Adoption{}, fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
 	}
-	if err := conn.AdoptWorkingCopy(ctx, id, branch, r.adoptTimeout); err != nil {
-		return fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
+	adoption, err := conn.AdoptWorkingCopy(ctx, id, branch, r.adoptTimeout)
+	if err != nil {
+		return adoption, fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
 	}
-	return nil
+	return adoption, nil
 }
 
 // StartAtBranch has the agent's shim start the working copy of the pane's own workspace at the

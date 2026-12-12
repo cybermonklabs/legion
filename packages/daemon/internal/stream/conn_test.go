@@ -136,8 +136,8 @@ func TestPromptHonoursItsContextAndTheRPCTimeout(t *testing.T) {
 	}
 }
 
-// The supervisor charges a prompt the agent refused and an adoption the shim refused, and
-// re-sends at no charge what the transport lost, telling them apart by runtime.ErrPromptRefused
+// The supervisor reads a prompt the agent refused and an adoption the shim refused as answers,
+// and a failure the transport lost as no answer, telling them apart by runtime.ErrPromptRefused
 // and runtime.ErrAdoptRefused alone (LEGION-60, INFRA-1480). So a refusal is the sentinel of the
 // command it refused and of no other: OMP's `{success:false}` for the prompt itself is
 // ErrPromptRefused, the shim's `ok:false` for the adoption — and the refusal an older shim's
@@ -184,7 +184,8 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 			drive: func(h *harness, p *peer) error {
 				conn := h.conn()
 				result := async(func() error {
-					return conn.AdoptWorkingCopy(context.Background(), identity, "", time.Second)
+					_, err := conn.AdoptWorkingCopy(context.Background(), identity, "", time.Second)
+					return err
 				})
 				request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 				p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: staleLock})
@@ -199,7 +200,8 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 			drive: func(h *harness, p *peer) error {
 				conn := h.conn()
 				result := async(func() error {
-					return conn.AdoptWorkingCopy(context.Background(), identity, "", time.Second)
+					_, err := conn.AdoptWorkingCopy(context.Background(), identity, "", time.Second)
+					return err
 				})
 				request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 				p.send(shimwire.Response{ID: request.ID, Command: shimwire.TypeAdoptWorkingCopy,
@@ -222,7 +224,8 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 			drive: func(h *harness, p *peer) error {
 				conn := h.conn()
 				result := async(func() error {
-					return conn.AdoptWorkingCopy(context.Background(), identity, "", time.Second)
+					_, err := conn.AdoptWorkingCopy(context.Background(), identity, "", time.Second)
+					return err
 				})
 				p.expect(shimwire.TypeAdoptWorkingCopy)
 				p.conn.Close()
@@ -913,29 +916,45 @@ func TestAdoptWorkingCopyAsksTheShimAndReadsItsResult(t *testing.T) {
 	conn := h.conn()
 	identity := runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}
 
-	result := async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, "", 3*time.Second) })
+	// The shim names the commits in which its update of a stale working copy left the edits no jj
+	// command had recorded, on a refusal as on a success, and the adoption answers them beside the
+	// error either way.
+	var adoption runtime.Adoption
+	adopt := func() error {
+		var err error
+		adoption, err = conn.AdoptWorkingCopy(context.Background(), identity, "", 3*time.Second)
+		return err
+	}
+	okCommits, refusedCommits := []string{strings.Repeat("c", 40)}, []string{strings.Repeat("d", 40), strings.Repeat("e", 40)}
+	result := async(adopt)
 	request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 	if request.JJUser != "legion-bot" || request.JJEmail != "bot@legion.dev" || request.TimeoutMs != 3000 || request.ID == "" {
 		t.Fatalf("adopt-working-copy frame = %#v", request)
 	}
-	p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: true})
+	p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: true, EditsCommits: okCommits})
 	if err := awaitResult(t, result); err != nil {
 		t.Fatalf("AdoptWorkingCopy: %v", err)
 	}
+	if !slices.Equal(adoption.EditsCommits, okCommits) {
+		t.Fatalf("the adoption the shim answered OK names the commits %q, want the shim's %q", adoption.EditsCommits, okCommits)
+	}
 
-	result = async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, "", 3*time.Second) })
+	result = async(adopt)
 	request = p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
-	p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: "jj metaedit exited 1"})
+	p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: "jj metaedit exited 1", EditsCommits: refusedCommits})
 	err := awaitResult(t, result)
 	var refused *RefusedError
 	if !errors.As(err, &refused) || refused.Reason != "jj metaedit exited 1" {
 		t.Fatalf("AdoptWorkingCopy = %v, want a RefusedError carrying the shim's error", err)
 	}
+	if !slices.Equal(adoption.EditsCommits, refusedCommits) {
+		t.Fatalf("the adoption the shim refused names the commits %q, want the shim's %q", adoption.EditsCommits, refusedCommits)
+	}
 
-	if err := conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{}, "", time.Second); err == nil {
+	if _, err := conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{}, "", time.Second); err == nil {
 		t.Fatal("AdoptWorkingCopy sent a frame with no identity")
 	}
-	if err := conn.AdoptWorkingCopy(context.Background(), identity, "main", time.Second); !errors.Is(err, shimwire.ErrMalformedFrame) {
+	if _, err := conn.AdoptWorkingCopy(context.Background(), identity, "main", time.Second); !errors.Is(err, shimwire.ErrMalformedFrame) {
 		t.Fatalf("AdoptWorkingCopy of the branch main = %v, want the frame refused before it is sent", err)
 	}
 }
@@ -949,7 +968,10 @@ func TestAnAdoptionFrameCarriesItsBranch(t *testing.T) {
 	conn := h.conn()
 	identity := runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}
 	for _, branch := range []string{"legion/INFRA-1.d", ""} {
-		result := async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, branch, 3*time.Second) })
+		result := async(func() error {
+			_, err := conn.AdoptWorkingCopy(context.Background(), identity, branch, 3*time.Second)
+			return err
+		})
 		request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 		p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: true})
 		if err := awaitResult(t, result); err != nil {
@@ -1184,8 +1206,8 @@ func answerRead(t *testing.T, p *peer) runtime.WorkspaceWork {
 // A shim built before the workspace read sends the frame on to Oh My Pi, which refuses it in a
 // `response` frame. That frame says the shim cannot read: the error is
 // runtime.ErrShimCannotReadWorkspace, and also a *RefusedError that carries Oh My Pi's words. It is
-// never a workspace with no work, and never a refused prompt, which the supervisor would charge to
-// the claim's prompt budget. The connection keeps the answer: a second read returns the same error
+// never a workspace with no work, and never a refused prompt, which the supervisor would read as
+// the agent's answer to a prompt. The connection keeps the answer: a second read returns the same error
 // at once and writes no frame, so the shim is asked once on this connection.
 func TestAnOlderShimsRefusalOfTheReadIsKnownByItsFrameAndAskedOnce(t *testing.T) {
 	h := startListener(t, harnessOptions{})

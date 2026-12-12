@@ -97,12 +97,13 @@ type Runtime interface {
 	ReconcileOrphans(ctx context.Context, known []Known, grace time.Duration) error
 	// AdoptWorkingCopy hands the working copy of the task whose branch is branch ("" for the
 	// issue's own) the git identity its commits are authored with, in the place the working copy
-	// actually lives (which under a sandbox is not a directory the daemon can see). The daemon
-	// sends the branch of the delivery's task (supervise.Delivery.Branch), and the shim adopts the
-	// issue's own working copy for "" and the issue's branch, makes or brings up to date the
-	// working copy of a task's own branch beside it and adopts there, and refuses a branch of
-	// another issue (internal/shim's adoptionDir, shimwire.AdoptWorkingCopy).
-	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity, branch string) error
+	// actually lives (which under a sandbox is not a directory the daemon can see), and answers
+	// what the agent's side said of the adoption beside the error (Adoption), on a refusal too.
+	// The daemon sends the branch of the delivery's task (supervise.Delivery.Branch), and the shim
+	// adopts the issue's own working copy for "" and the issue's branch, makes or brings up to
+	// date the working copy of a task's own branch beside it and adopts there, and refuses a
+	// branch of another issue (internal/shim's adoptionDir, shimwire.AdoptWorkingCopy).
+	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity, branch string) (Adoption, error)
 	// StartAtBranch has the shim of loc's process start the working copy every role of its issue
 	// shares at the issue's branch, for the issue's next change, and answers what the shim did. A
 	// refusal of the shim's own is ErrStartAtRefused.
@@ -1545,6 +1546,16 @@ func PodEnd(reason, message string) string {
 		end += ": " + message
 	}
 	return redact.Runes(end, PodEndRunes)
+}
+
+// Adoption is what the agent's side answers of one adoption of its working copy, beside the
+// adoption's error (Runtime.AdoptWorkingCopy, Conn.AdoptWorkingCopy). EditsCommits names each
+// commit in which bringing a stale working copy up to date (`jj workspace update-stale`) left the
+// edits that no jj command had recorded, which are no longer on disk; an adoption the shim refused
+// after that update names them too. A shim of an earlier release names none, and neither does a
+// runtime whose processes work no jj workspace.
+type Adoption struct {
+	EditsCommits []string
 }
 
 // GitIdentity is the author a worker's commits carry.

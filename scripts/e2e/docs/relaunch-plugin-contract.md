@@ -1,0 +1,123 @@
+# relaunch-plugin-contract.sh
+
+- `relaunch-plugin-contract.sh`
+
+  a relaunch of a claim registers on this daemon's plugin contract, and a relaunch into a pod whose plugins already speak that contract installs nothing, driven through the daemon package's idle rig with real processes under the real Sandbox runtime:
+  eight rows, each on a claim of its own issue, read what the runtime's install decision did by what really ran, the start wrapper, the files bun installed, the plugins Oh My Pi loaded and the contract its pi-legion registered on.
+  Needs an Oh My Pi (`LEGION_OMP_PATH`), `bun` with the checkout's `node_modules`, `node`, `flock`, `jj`, and Docker or a nats-server named in both `LEGION_TEST_NATS_*` variables; no cluster and no tmux
+
+```sh
+LEGION_OMP_PATH=/opt/omp/bin/omp \
+  LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  bash scripts/e2e/relaunch-plugin-contract.sh     # → "relaunch plugin contract e2e: PASS in <n>s", exit 0
+```
+
+On a GitHub-hosted runner, at a pushed branch:
+
+```sh
+gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=relaunch-plugin-contract
+```
+
+Let D be `api.DaemonAPIVersion()`.
+A claim whose process registered on D carries no plugin pair of its own in its relaunch's spec (`internal/daemon/specs.go`, `stalePluginInstall`).
+When such a claim is relaunched into the pod it already runs in, the Sandbox runtime keeps that pod and decides whether the start installs the pair the daemon pins (`sandbox.Options.Plugins`), in `relaunch` (`internal/runtime/sandbox/relaunch.go`).
+It decides by the contract the pod's template records of the daemon that made it (`anotherContract`), and by the pod's image where the template records none (`podImageDrift`).
+A Resume into a kept pod on another image than the configured one whose template records no contract, or one below the task-branch adoption contract (`api.DaemonAPITaskBranchAdoption()`), never reaches that decision: that pod's Oh My Pi may not take `--resume-in-cwd`, so the runtime refuses the Resume (`resumeDirectoryUnknown`, wrapping `runtime.ErrResumeDirectoryUnknown`).
+The claim then starts a fresh agent in the same pod in its place (`internal/supervise/machine.go`, `startFresh`), a Spawn whose spec carries `InPlaceOfResume` and the pair the daemon's configuration names (`stalePluginInstall`), which that Spawn installs.
+This proof holds both to what each process does.
+
+## The backend
+
+The daemon package's idle rig (`internal/daemon/idle_rig_test.go`) runs the real daemon `run` over an isolated PostgreSQL and NATS, and the real Sandbox runtime over the rig's Kubernetes API stand-in (`issueSandboxAPI`).
+The stand-in starts one real single-role `launcher.Run` per role of each pod it reports Ready.
+Each launcher starts the launch adapter (`internal/daemon/testdata/launch-adapter`) as the role's `legion`.
+The adapter puts the pod root of that role, a directory of the run's own, in front of each path of the start command under `/legion/`, `/opt/legion/` or `/var/run/legion/` and in front of `/usr/local/bin/bun`, refuses any other change, writes a redacted diff of the launch, and execs the real `legion worker-shim` built from this checkout.
+So the shim runs the real start wrapper with its install block and plugin check (`internal/runtime/sandbox/plugins.go`: `startScript`, `installBlock`, `pluginCheckScript`), the run's own bun and node, and the real Oh My Pi `LEGION_TEST_OMP` names.
+That Oh My Pi loads the plugins its `--extension` roots name and registers through the daemon's API.
+Container isolation, uid 1000, gVisor and the worker image's own file layout are not proven here: the kind proofs and the Sandbox runtime's live lifecycle test (`internal/runtime/sandbox/live_lifecycle_test.go`, `checkStalePluginInstall`) cover them.
+
+The driver packs three builds once with [`lib/pack-plugin.sh`](./lib/pack-plugin.md): pi-envoy, a pi-legion that declares D, and a pi-legion that declares D-1 (`--daemon-contract`).
+It refuses a D-1 below `api.DaemonAPIFloor()`, since a pod below the floor gets a floor round and the row would turn into a replacement.
+It also refuses a D-1 below `api.DaemonAPITaskBranchAdoption()`, since the runtime refuses a Resume into a pod on another image that records a contract below it, so `older-contract` and `operator-resume` would start a fresh agent in place of their Resume.
+Each image the stand-in serves has a directory of its own holding its two plugin roots, each tarball unpacked as `packages/daemon/docker/worker.Dockerfile` unpacks the image's.
+The configured image and another image carry the pi-legion that declares D, and the older image carries the one that declares D-1, each beside pi-envoy.
+A pod root's `/opt/legion/pi-envoy` and `/opt/legion/pi-legion` follow the image the stand-in records for the issue's pod, which the driver moves whenever it moves that image.
+The pair the daemon pins is the D pi-legion and the pi-envoy tarballs as the pack wrote them.
+The pair the daemon's configuration names (`runtime.kubernetes.plugins`), which a stale claim's own launch spec carries and so does the Spawn of a fresh agent in place of a refused Resume, is a copy of the same two tarballs at paths of their own, so the start wrapper's install line says which pair a start installed.
+
+Every role runs Oh My Pi in an Oh My Pi home and profile of the run's own, with one model stand-in that answers every turn.
+Every role's memory overlay turns Hindsight on at a stand-in of the driver's own, which a row has hold the next recall past the daemon's wait for the turn.
+Every role's Dispatch URL names a front of the driver's own over the rig's Dispatch board stand-in (`dispatch_board_test.go`): it answers the reads the real plugins make beside the rig's work, `whoami`, open asks, delivered answers and an issue's references, graph and coverage, as Dispatch answers them for a board that holds no ask, answer, document or reference, and hands every other request to the board, which fails the test on a route it does not serve.
+With `prompt_failure_limit` at 1, that one acknowledged prompt that starts no turn retires the process, and the retirement keeps the claim's session, so its relaunch asks the runtime a Resume of that session.
+The rig's NATS comes from `internal/testnats`, which holds the server to nats-server 2.15.3 or later: on a host with Docker it starts `testnats.Image`, and elsewhere both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` name a server of 2.15.3 or later.
+The driver prints the version of the server it connected to.
+The nats-server [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md) starts for its own broker check is not the rig's.
+
+## What each row reads
+
+| Read | Where it comes from |
+| :--- | :--- |
+| the relaunch's spec | every Spawn and Resume the daemon asks of the runtime, with its plugin pair, the session it continues, whether it is a fresh agent's in place of a refused Resume (`InPlaceOfResume`), and the runtime's answer, kept by a recorder around the runtime (the rig's `wrapRuntime`) |
+| the refusal | on `no-record/other-image`, the runtime's answer to the Resume, which must wrap `runtime.ErrResumeDirectoryUnknown`, and the daemon's own line `supervise: the pod cannot show that its Oh My Pi takes --resume-in-cwd, …` for the claim, written once before the fresh agent's Spawn; a Resume the runtime answered any other way fails the row at `refused`, before any read of what ran |
+| the start command | the launch adapter's diff of the relaunched generation: its original argv holds the start wrapper and the pair its install line names, or no wrapper, and its rewritten argv names the `--extension` roots |
+| the install | `legion/scratch/state/<slot>/legion-plugins/g<generation>/node_modules/@sjawhar/pi-{envoy,legion}` under the pod root, present with each `package.json` on a row that installs, with the earlier generation's directory the row planted removed by the install block, and absent on every other row |
+| the loaded plugins | the `package.json` each `--extension` root holds, and on a row that installs nothing, the image directory that root resolves to |
+| the registration | every `POST /legion/v1/claims/register`, kept with the daemon's answer by a recorder in front of the daemon's API that every role's `LEGION_DAEMON_URL` names, and `GET /legion/v1/operator/claims?token=` for the claim's `pluginContract`, `generation` and `session`; the first registration of the relaunched generation must be on D, and a later generation on D after a refusal is no pass |
+| the pod | its uid on the stand-in and its launcher starts |
+
+## The rows
+
+Each row prints `== <row>`, what it read and `ok <row> (<s>s)` only after its spec, pod, session, install, load and registration observations hold, and on `no-record/other-image` its refusal too, or `FAIL <row> at <assertion> (<s>s)`.
+Each runs as a subtest of its own, so a row that fails does not keep the next from running.
+
+| Row | The claim and its pod | Held to |
+| :--- | :--- | :--- |
+| `older-contract` | registered on D, idle; its pod's template records D-1, at or above the task-branch adoption contract, and the pod runs the older image, whose own pair speaks D-1; one silent prompt failure retires it | a Resume of the same session into the same pod (same uid, one launcher start) whose spec carries no pair; the pinned pair installed and loaded; the first registration on D |
+| `no-record/other-image` | as `older-contract`, but the template records no contract (the stand-in deletes the key) | first a Resume of the same session whose spec carries no pair, which the runtime refuses with `runtime.ErrResumeDirectoryUnknown`, and the daemon's line of it (`refused`); then, in the same try and at the same generation, a Spawn of the claim carrying `InPlaceOfResume` and the configured pair; the same pod (same uid, one launcher start); a new session; the configured pair installed, with the earlier generation's planted directory removed, and loaded; the first registration on D |
+| `daemons-contract/other-image` | the template records D and the pod runs another image, whose pair speaks D | a Resume of the same session into the same pod; no start wrapper and no install directory; the image's own roots loaded; the first registration on D |
+| `no-record/configured-image` | no recorded contract, the configured image | a Resume of the same session into the same pod; nothing installed; the configured image's pair loaded, which registers D |
+| `stale-claim/explicit-pair` | its pod runs the older image while its template records D, so the Resume after its silent failure installs nothing and its process registers on D-1, which the daemon refuses: the claim is stale, and its next launch spec carries the configured pair | that next relaunch a Resume of the same session into the same pod, its spec carrying the configured pair; that pair installed and loaded; its first registration on D |
+| `replaced-pod` | such a stale claim; the runtime holds the Resume that carries the pair while the stand-in reports the pod ended (phase `Failed`) | the launch replaces the pod onto the configured image: a new pod uid and a second launcher start; no install directory, since a replacement clears the pair; the image's pair registers D |
+| `Spawn` | the root architect's new claim, with no session, started in the implementer's kept pod on the configured image, whose template records D-1 | a Spawn whose spec carries no pair; a new session; nothing installed; the configured image's pair registers D |
+| `operator-resume` | as `older-contract`, but relaunched by the operator's `POST /legion/v1/operator/claims/<token>/suspend` and then `/resume`, which end only the role's process and keep the pod | the pinned pair installed and loaded; the first registration on D |
+
+## Prerequisites
+
+It runs on a Linux host with `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, `python3`, `bun` (after `bun install --frozen-lockfile` at the checkout's root), `node` and `/usr/bin/flock`: a role's `PATH` is the one its pod is told, the launcher's directory and then the image's, so where `node` or `jj` is in none of the image's directories, `/opt/legion/bin`, `/opt/omp/bin`, `/opt/codegraph/bin`, `/usr/local/bin`, `/usr/bin` and `/bin` (a `builds` Job keeps its `node` under `/opt/node/bin`, and a GitHub-hosted runner its `jj` outside them), the driver links the run's own into the adapter's own directory, which leads that `PATH`; the start wrapper names `flock` by its path.
+`LEGION_OMP_PATH` is required and names the Oh My Pi every role runs, an absolute executable; the script exports it as `LEGION_TEST_OMP`, the name the driver reads.
+`LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on, on a loopback host.
+The run's work directory, the driver's `TMPDIR`, must be outside `/legion`, `/opt/legion` and `/var/run/legion`: the adapter moves every path under those, and the driver refuses to start where its own files would be one, so a Legion issue pod, whose `TMPDIR` is under `/legion`, does not run it.
+A GitHub-hosted runner and a `builds` Job run it.
+
+## Evidence
+
+`RELAUNCH_PLUGIN_CONTRACT_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps:
+
+- `transcript.log` and `proof.log`, the run's and the driver's output;
+
+- `daemon.log`, the daemon's own log;
+
+- `launch-adapter/`, the adapter's redacted diff of every launch, one file per issue, role and generation;
+
+- `registrations.json`, every registration with its boot token and its secret redacted;
+
+- `install-<row>.txt`, each row's install-directory listing.
+
+## Measured duration
+
+The whole job took 7 min 57 s measured on a GitHub-hosted runner, the proof 163 s of it.
+Its row in `.github/e2e-scripts.json` gives it 50 minutes, and the driver runs under a 40-minute deadline.
+
+## Negative controls
+
+Each control reverts one part of the decision in a disposable copy of the pushed head and runs the same script; the targeted row fails at its named observation:
+
+| Control | Row that fails |
+| :--- | :--- |
+| reverse only the install of the pinned pair for a Resume into a kept pod on another contract | `older-contract` and `operator-resume`: the first registration after the relaunch is a refusal on D-1, with the claim registered on D and no pair in the spec read back before it |
+| remove only `stalePluginInstall`'s clause for a fresh agent in place of a refused Resume (`SessionLossResumeDirectoryUnknown`, `internal/daemon/specs.go`) | `no-record/other-image` at `spec`, `registration`, `install` and `load`: the in-place Spawn carries no pair, nothing is installed, and the fresh agent loads the older image's pair, whose registration on D-1 is refused |
+| decide the install from `podImageDrift` alone | `daemons-contract/other-image`: an install directory |
+| drop the explicitly supplied pair before the start | `stale-claim/explicit-pair`: the supplied pair neither installed nor loaded |
+| keep the pair on a replaced pod | `replaced-pod`: an install directory in the new pod |
+| drop the guard that installs for a Resume alone | `Spawn`: an install directory |
+| install wherever the template records no contract | `no-record/configured-image`: an install directory |

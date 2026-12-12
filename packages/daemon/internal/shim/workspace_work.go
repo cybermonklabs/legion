@@ -40,17 +40,31 @@ func (s *shim) workspaceWork(request shimwire.WorkspaceWork) {
 // (shimwire.WorkspaceWork.MergedHeads), the commits of the issue's merged pull requests that a
 // squash merge left on no branch of origin. It answers the working copy's commit, whether that
 // commit holds a change, and every work commit (workspace.WorkRevset less those heads), newest
-// first; the one thing it writes is jj's snapshot of each working copy.
+// first; the one thing it writes is jj's snapshot of each working copy. That snapshot is why it
+// holds the workspace lock from before its first jj command until its last one has ended
+// (lockWorkspace), as the adoption and the start at the branch do: a snapshot that ran beside the
+// adoption's change, with no lock of jj's between them, would commit an operation beside the
+// change's and leave @'s change divergent (runAdoption). A read the lock's wait outlasts its budget
+// for is refused, naming the lock and the wait. The snapshot of a task's working copy takes that
+// working copy's own lock as a try (workspace.SnapshotTaskWorkingCopies), never a wait, since the
+// read holds the workspace lock meanwhile (workspace_lock.go): an adoption in that working copy
+// holds its lock for its whole run, and a read that meets one refuses, naming the working copy and
+// its lock, rather than snapshot it beside the adoption's change.
 func (s *shim) readWorkspaceWork(request shimwire.WorkspaceWork) (head string, changed bool, work []string, err error) {
 	opened, done, err := s.openWorkspace("read", s.cfg.Env, time.Duration(request.TimeoutMs)*time.Millisecond)
 	if err != nil {
 		return "", false, nil, err
 	}
 	defer done()
-	runIn := func(dir string, args ...string) (string, error) { return opened.runIn(dir, nil, args...) }
+	unlock, err := s.lockWorkspace(opened, "workspace read")
+	if err != nil {
+		return "", false, nil, err
+	}
+	defer unlock()
+	runIn := func(dir string, args ...string) (string, error) { return opened.in(dir).run(nil, args...) }
 	if err := workspace.SnapshotTaskWorkingCopies(runIn, opened.jj, opened.dir, request.Issue, nil); err != nil {
 		return "", false, nil, err
 	}
-	run := func(args ...string) (string, error) { return runIn(opened.dir, args...) }
+	run := func(args ...string) (string, error) { return opened.run(nil, args...) }
 	return workspace.ReadWork(run, opened.jj, opened.dir, request.MergedHeads)
 }

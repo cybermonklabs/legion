@@ -482,59 +482,75 @@ func taskLocation(issue Workspace, branch string) (Workspace, error) {
 	return located, nil
 }
 
-// ProvisionTask makes the working copy of the task whose branch is branch, beside its issue's own
-// working copy issueWorkspace (TaskDir), and returns it: a jj workspace of the clone the issue's is
-// a workspace of, on the task's branch as origin has it. The branch is on GitHub from the task's
-// start, made by the daemon before any step of the task starts, so ProvisionTask needs no default
+// ProvisionLockedTask makes the working copy of the task whose branch is branch, beside its issue's
+// own working copy issueWorkspace (TaskDir), and returns it: a jj workspace of the clone the issue's
+// is a workspace of, on the task's branch as origin has it. The branch is on GitHub from the task's
+// start, made by the daemon before any step of the task starts, so the provision needs no default
 // branch, and a branch that neither the clone nor origin has is refused by name (createWorkspace)
-// rather than started anywhere else. A pane's or a pod's shim calls it, holding no credential of
-// provisioning's: the fetch goes through the clone's own origin and its credential helper, which
-// the issue's provisioning wrote, and brings that one branch.
+// rather than started anywhere else. A pane's or a pod's shim provisions it at every adoption in it
+// (internal/shim's adoptionDir), holding no credential of provisioning's: the fetch goes through the
+// clone's own origin and its credential helper, which the issue's provisioning wrote, and brings
+// that one branch.
 //
 // It runs the steps of Provision that make a workspace of a clone that is there, and none that
-// make or configure the clone. A working copy that is there already is brought up to date as
-// Provision brings an issue's (update-stale, its git worktree entry, and a checkout that never
-// finished, which CheckedOut reads), so a caller calls it for every use of the working copy, and a
+// make or configure the clone. A working copy that is there already has its git worktree entry
+// restored where a prune deleted it (restoreGitWorktree), and a checkout that never finished, which
+// CheckedOut reads, finished, so a caller calls it for every use of the working copy, and a
 // checkout that a stop or a bound cut short is finished by the next. The issue's own branch is
 // refused: its working copy is Provision's.
 //
-// Two provisions of one working copy take turns on its own lock (lockTaskCopy), which a provision
-// takes first, before any jj or git command on the working copy and before the clone's lock, and
-// holds to its return, through the checkout. A checkout holds jj's lock of the working copy for as
-// long as CheckoutTimeout, and every jj command that may snapshot a working copy takes jj's git
-// import and export lock, one lock of the whole clone, before it waits for that working copy's lock
+// Its caller holds the working copy's own lock (LockTaskCopy), which it takes before any jj or git
+// command on the working copy and before the clone's lock, and holds from before this call until
+// its own last command on the working copy has ended, through the checkout; this takes that lock
+// no second time. A checkout holds jj's lock of the working copy for as long as CheckoutTimeout,
+// and every jj command that may snapshot a working copy takes jj's git import and export lock, one
+// lock of the whole clone, before it waits for that working copy's lock
 // (workspace_helper_with_stats and recover_stale_working_copy in cli/src/cli_util.rs of the jj the
-// worker image pins). A second provision whose update-stale ran during another's checkout would
-// hold that lock of the clone for as long as the checkout ran, and every jj command of the clone
-// that writes a working copy would wait behind it: another provision's workspace add, which holds
-// the clone's lock while it waits, and each role's commands in the issue's working copy. So a second
-// provision waits on the working copy's own lock, holding no other lock and running no command.
+// worker image pins). A second provision whose jj command waited for that lock during another's
+// checkout would hold that lock of the clone for as long as the checkout ran, and every jj command
+// of the clone that writes a working copy would wait behind it: another provision's workspace add,
+// which holds the clone's lock while it waits, and each role's commands in the issue's working
+// copy. So a second provision waits on the working copy's own lock in its caller, holding no other
+// lock and running no command.
 //
 // Under that lock, any stale removal-in-progress directory left by an earlier interrupted reset is
-// cleared (clearStaleAside), and a working copy that is there is brought up to date (update-stale)
-// before the clone's lock is taken: update-stale still waits for jj's lock of the working copy
-// while a jj command of the task's own role holds it, and a provision that waited so with the
-// clone's lock held would keep every other provision and removal of the clone waiting as long.
-// Then, under the clone's lock across processes (CloneLock), which the daemon's store lock takes
-// too, it runs what belongs to the shared clone: prepareCheckoutMarker first checks an existing
-// working copy with CheckedOut (--ignore-working-copy), removing any leftover checkout marker on a
-// whole copy and resetting a marked unfinished copy (resetUnfinishedWorkspace, renaming it aside)
-// so it is provisioned again from nothing; then for an existing copy that was not reset,
-// restoreGitWorktree restores its git worktree entry where a prune deleted it, and for a new or
-// reset copy, the fetch and createWorkspace register it with no files and write the checkout
-// marker; and for both, lockGitWorktree locks its git worktree entry. As in Provision, the restore
-// runs after update-stale and restores git's HEAD where jj left it, so the next jj command does not
-// interpret it as a checkout made in git. Once the clone's lock is let go, any directory renamed
-// aside by a reset is deleted (deleteResetAside), and when a checkout is needed finishCheckout runs
-// `jj sparse reset` and removes the checkout marker.
+// cleared (clearStaleAside). Then, under the clone's lock across processes (CloneLock), which the
+// daemon's store lock takes too, it runs what belongs to the shared clone: prepareCheckoutMarker
+// first checks an existing working copy with CheckedOut (--ignore-working-copy), removing any
+// leftover checkout marker on a whole copy and resetting a marked unfinished copy
+// (resetUnfinishedWorkspace, renaming it aside) so it is provisioned again from nothing; then for
+// an existing copy that was not reset, restoreGitWorktree restores its git worktree entry where a
+// prune deleted it, and for a new or reset copy, the fetch and createWorkspace register it with no
+// files and write the checkout marker; and for both, lockGitWorktree locks its git worktree entry.
+// Once the clone's lock is let go, any directory renamed aside by a reset is deleted
+// (deleteResetAside), and when a checkout is needed finishCheckout runs `jj sparse reset` and
+// removes the checkout marker.
 //
-// ctx bounds the wait for the working copy's lock and the wait for the clone's lock
-// (CloneLocker.LockContext), each of which ends with ctx and is then refused with ctx's reason, and
-// every command up to the checkout, update-stale among them. The checkout runs under checkout
-// instead, for CheckoutTimeout: a whole checkout of a large repository outlives the bound of the
-// steps before it (CheckoutTimeout says how long one took), so the caller names a context that ends
-// with its own life, not with that bound.
-func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, branch string, log func(string)) (Workspace, error) {
+// On a whole working copy that is there it runs no `jj workspace update-stale`: on a stale working
+// copy that update would leave the edits no jj command had recorded in a commit its caller could
+// not name, and on a fresh one it would snapshot the working copy. Its caller, the adoption, reads
+// the working copy's freshness with no snapshot after this returns, updates it only where it reads
+// it stale, and names each commit that update leaves such edits in. With no update before it, the
+// restore of a pruned git worktree entry writes git's HEAD where jj's view records it for the
+// working copy (restoredHead), which is where jj left it before another workspace's rewrite made
+// the working copy stale, so the caller's update after it reads no checkout made in git.
+//
+// The one exception to "no update-stale without the freshness check" is a working copy that is
+// there, whose checkout did not finish, and that carries no checkout marker, so it was not reset:
+// this runs `jj workspace update-stale` on it before its checkout, with no check. That is safe: such
+// a working copy holds no sparse pattern, so no file of its tree is on disk, a snapshot of it takes
+// in nothing, and no edit can be lost to the update. And it is needed: `jj sparse reset` refuses a
+// stale working copy, as every ordinary jj command does. The update runs once the clone's lock is
+// let go: it waits for jj's lock of the working copy while a jj command of the task's own role
+// holds it, and a provision that waited so with the clone's lock held would keep every other
+// provision and removal of the clone waiting as long.
+//
+// ctx bounds the wait for the clone's lock (CloneLocker.LockContext), which ends with ctx and is
+// then refused with ctx's reason, and every command up to the checkout, update-stale among them.
+// The checkout runs under checkout instead, for CheckoutTimeout: a whole checkout of a large
+// repository outlives the bound of the steps before it (CheckoutTimeout says how long one took), so
+// the caller names a context that ends with its own life, not with that bound.
+func ProvisionLockedTask(ctx, checkout context.Context, run Runner, issueWorkspace, branch string, log func(string)) (Workspace, error) {
 	issue, err := locationOf(issueWorkspace)
 	if err != nil {
 		return Workspace{}, err
@@ -558,11 +574,6 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 		return Workspace{}, fmt.Errorf("the shared clone %s is not there; the working copy of branch %s is a workspace of it, which the issue's provisioning makes", task.Clone, branch)
 	}
 
-	unlockCopy, err := lockTaskCopy(ctx, task.Dir, log)
-	if err != nil {
-		return Workspace{}, err
-	}
-	defer unlockCopy()
 	if err := clearStaleAside(task.Dir, nil); err != nil {
 		return Workspace{}, err
 	}
@@ -570,15 +581,6 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	if err != nil {
 		return Workspace{}, err
 	}
-	// update-stale can wait for jj's lock of the working copy, held by a jj command of the task's
-	// role, so it runs before the clone's lock is taken, and before the restore of the git worktree
-	// entry, as Provision runs it.
-	if exists {
-		if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
-			return Workspace{}, err
-		}
-	}
-
 	// A wait for the lock is told before it begins, so the log says why a provision stands still.
 	lock := CloneLock(task.Clone)
 	if !lock.TryLock() {
@@ -614,10 +616,20 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 		return Workspace{}, err
 	}
 	// The checkout writes the working copy alone, and holds jj's lock of it for as long as
-	// CheckoutTimeout, so it runs with the clone's lock let go and the working copy's own held.
+	// CheckoutTimeout, so it runs with the clone's lock let go and the working copy's own still held
+	// by the caller.
 	store.unlock()
 	if marked {
 		if err := deleteResetAside(task.Dir, nil); err != nil {
+			return Workspace{}, err
+		}
+	}
+	// A working copy that is there and whose checkout did not finish holds no sparse pattern, so
+	// the update can take no edit off the disk: it brings the working copy up to date before its
+	// checkout, which a stale working copy refuses. It is the one update-stale with no freshness
+	// check before it; a whole working copy is left to the caller.
+	if exists && unfinished {
+		if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
 			return Workspace{}, err
 		}
 	}

@@ -783,6 +783,7 @@ filegroup(
         "//packages/daemon/internal/testfifo:all_files",
         "//packages/daemon/internal/testgolden:all_files",
         "//packages/daemon/internal/testkernel:all_files",
+        "//packages/daemon/internal/testlaunch:all_files",
         "//packages/daemon/internal/testlog:all_files",
         "//packages/daemon/internal/testnats:all_files",
         "//packages/daemon/internal/testnkeys:all_files",

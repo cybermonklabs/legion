@@ -33,11 +33,12 @@ import (
 // resolve one (ResumeByAgent), is refused before anything is touched: continuing a recorded agent
 // is Resume's, and a fresh agent continues nothing. spec.Plugins travels with a claim that has
 // registered a session (specs.SpawnSpec), which a Spawn's claim never has yet, and is cleared here
-// anyway, so a Spawn installs nothing and a fresh pod always loads the image's copies. The one
-// Spawn that keeps it is a fresh agent in place of a Resume this runtime refused with
-// runtime.ErrResumeDirectoryUnknown (spec.InPlaceOfResume): that Resume's pod is kept, and its
-// image's plugin is older than this daemon's, so the pair is installed there as a stale-plugin
-// Resume installs it, and relaunch drops it where the launch replaces the pod.
+// anyway, and the pair the daemon pins goes to a Resume alone (relaunch), so a Spawn installs
+// nothing and its agent loads the image's copies. The one Spawn that keeps spec.Plugins is a fresh
+// agent in place of a Resume this runtime refused with runtime.ErrResumeDirectoryUnknown
+// (spec.InPlaceOfResume): that Resume's pod is kept, and its image's plugin is older than this
+// daemon's, so the pair the spec carries is installed there as a stale-plugin Resume installs it,
+// and relaunch drops it where the launch replaces the pod.
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	switch {
 	case spec.ResumeSessionFile != "":
@@ -104,12 +105,15 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // it at a launch would end every role's turn in it and delete the issue's disk with everything
 // unpushed on it (INFRA-484). A launch into a drifted pod is therefore an ordinary launch, the
 // install of a stale-plugin pair (spec.Plugins, LEGION-164) included, which brings this launch's
-// agent onto the current plugin without a fresh pod. Its role is started as the kept pod was
-// built and not as the configuration now reads: two of those drift facets, the broker's
-// enrollment and the role's overlays, are named in the role's own start command, and a process
-// started against what its pod cannot carry refuses to run, never registers, and so never answers
-// a round. The enrollment is read from the volumes of that pod's own stored template (keptBy,
-// keptPod), and the role's PI_CONFIG_FILES is the entries the pod's record says it was made with
+// agent onto the current plugin without a fresh pod; so does the pair this daemon pins for a
+// Resume into such a pod whose plugins speak another contract than this daemon's, as the contract
+// its template records of its maker says, or, where it records none, the image it was built on
+// (anotherContract, relaunch). Its role is started as the kept pod was built and not as the
+// configuration now reads: two of those drift facets, the broker's enrollment and the role's
+// overlays, are named in the role's own start command, and a process started against what its pod
+// cannot carry refuses to run, never registers, and so never answers a round. The enrollment is
+// read from the volumes of that pod's own stored template (keptBy, keptPod), and the role's
+// PI_CONFIG_FILES is the entries the pod's record says it was made with
 // (settingsOverlaysAnnotation; the configuration's, for a pod with no record), then its unit's
 // arms' files, each where the pod can be shown to hold it (keptOverlays, overlayHolding). A
 // launch that leaves any entry out says so in one line once its start is sent. A pod whose
@@ -205,13 +209,16 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // since the try's bound may be what ended it.
 // On an error the caller owns stopping its previous process (runtime.Runtime's Spawn and Resume);
 // relaunch stops only the child it may itself have started: a Start the launcher received but did
-// not answer in time (stopIssuedChild). A launch installs its plugin pair (launcherCommand) only
-// when spec.Plugins is set and the pod was kept rather than replaced: a pod replaced for any
-// reason — a suspended Sandbox, a lost launcher binding, a failed init, a pod that never started, a
-// moved address, an update round that is over, a controller pod built on another image — comes up
-// on the configured image, which the boot gate holds to the daemon's contract, so its copies are
-// already right; carrying the install onto a fresh pod would be installing over a pair already
-// current. l.spec.Plugins is cleared in that case before launcherCommand builds its argv.
+// not answer in time (stopIssuedChild). A launch installs a plugin pair (launcherCommand) only into
+// a pod it keeps rather than replaces: the spec's own where spec.Plugins is set, a stale claim's,
+// and otherwise the pair this daemon pins for an Oh My Pi Resume into a kept pod whose plugins
+// speak another contract than this daemon's (anotherContract; the block in relaunch that sets it
+// says why). A pod replaced
+// for any reason — a suspended Sandbox, a lost launcher binding, a failed init, a pod that never
+// started, a moved address, an update round that is over, a controller pod built on another image
+// — comes up on the configured image, which the boot gate holds to the daemon's contract, so its
+// copies are already right; carrying the install onto a fresh pod would be installing over a pair
+// already current. l.spec.Plugins is cleared in that case before launcherCommand builds its argv.
 //
 // An issue Sandbox whose disk shape is not the one this launch renders (supersededDisk) is
 // replaced with the pod. It is one of the release before the pod-owned disk, which owns an
@@ -516,6 +523,30 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		// Replaced, a controller pod built on another image included: the fresh pod comes up on
 		// the configured image, whose plugins are already current, so nothing is installed into it.
 		l.spec.Plugins = nil
+	}
+	// A Resume that carries no pair of its own into a pod it keeps whose plugins speak another
+	// contract than this daemon's installs the pair this daemon pins (Options.Plugins).
+	// Its claim records this daemon's contract, so its spec carries no
+	// pair (specs.stalePluginInstall), but the pod's image carries the plugins of the release that
+	// made it: a process that loaded them would register on that release's contract, be refused,
+	// and be relaunched once more, which ends its agent's background work again. The pod's template
+	// records the contract of the daemon that made it (contractAnnotation), and that daemon's boot
+	// image probe held the pod's image to the same contract, so the record decides
+	// (anotherContract): the pair is installed where the recorded contract is not this daemon's, a
+	// record that does not read as a number included, and nothing is installed into a pod that
+	// records this daemon's contract, whatever image it was built on. A pod whose template records
+	// no contract, which a daemon before the record made, is decided by the image it was built on
+	// (podImageDrift): the configured image carries this daemon's own plugins, which the boot's
+	// image probe holds it to. The install fetches @sjawhar/pi-legion and @sjawhar/pi-envoy from
+	// npm on each Oh My Pi Resume into such a pod, and an issue pod on another image is kept until
+	// its idle release; the record confines that cost to the pods whose recorded contract is
+	// another. A Spawn, which names no session to resume, is pinned nothing: the one Spawn that
+	// installs a pair carries its own (spec.InPlaceOfResume, Spawn). Nor is a Claude Code launch,
+	// whose plugin is the image's own claude-envoy, nor a launch of a daemon that knows no pair. No
+	// pod a round does not cover is kept here on another image: a launch installing nothing
+	// replaces such a pod for any drift of its shape.
+	if !replace && !installing && l.resumesOMP() && r.anotherContract(s, l.shapeKey()) {
+		l.spec.Plugins = r.plugins
 	}
 	taken := r.launchTaken(bounded, l, s, pod, kind, replacement, took, live)
 	if replace {

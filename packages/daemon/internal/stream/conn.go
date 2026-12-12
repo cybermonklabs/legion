@@ -51,7 +51,9 @@ var (
 // whatever its words say (the shim's own answer about a working copy, never a turn's), a refused
 // start at the branch runtime.OutcomeStartAtRefused the same way, and every other refusal carries
 // none. Whether it charges a budget is supervise.Charges's alone, which charges nothing for the
-// start at the branch: it waits for a person's or the architect's act on the branch.
+// start at the branch: a wait for the workspace lock that outlasted the start's budget clears by
+// itself once the lock's holder ends, and each other cause waits for a person's or the architect's
+// act on the branch.
 type RefusedError struct {
 	Claim   claim.Token
 	Command string
@@ -428,31 +430,35 @@ func (c *Conn) Shutdown(ctx context.Context) error {
 
 // AdoptWorkingCopy asks the shim to set the author of the working copy of the task whose branch
 // is branch, "" for the issue's own. The shim runs the command within timeout; the answer is
-// awaited for that plus the RPC timeout, the round trip (worker-rpc.ts:492-505).
-func (c *Conn) AdoptWorkingCopy(ctx context.Context, identity runtime.GitIdentity, branch string, timeout time.Duration) error {
+// awaited for that plus the RPC timeout, the round trip (worker-rpc.ts:492-505). The shim's
+// answer names each commit in which bringing a stale working copy up to date left the edits that
+// no jj command had recorded, on a refusal as on a success, and the adoption answers them beside
+// the error; an answer with no such field, a shim of an earlier release's, names none.
+func (c *Conn) AdoptWorkingCopy(ctx context.Context, identity runtime.GitIdentity, branch string, timeout time.Duration) (runtime.Adoption, error) {
 	id := rand.Text()
 	frame := shimwire.AdoptWorkingCopy{ID: id, JJUser: identity.Name, JJEmail: identity.Email, TimeoutMs: int(timeout.Milliseconds()), Branch: branch}
 	if err := frame.Validate(); err != nil {
-		return fmt.Errorf("worker-stream: %s: %w", c.claim, err)
+		return runtime.Adoption{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 	}
 	answer, err := c.request(ctx, frame, id, "", timeout+c.rpcTimeout)
 	if err != nil {
-		return err
+		return runtime.Adoption{}, err
 	}
 	switch answer := answer.(type) {
 	case shimwire.AdoptWorkingCopyResult:
+		adoption := runtime.Adoption{EditsCommits: answer.EditsCommits}
 		if answer.OK {
-			return nil
+			return adoption, nil
 		}
-		return c.refusal(shimwire.TypeAdoptWorkingCopy, answer.Error, "")
+		return adoption, c.refusal(shimwire.TypeAdoptWorkingCopy, answer.Error, "")
 	case shimwire.Response:
 		// A shim that does not answer the frame itself forwards it, and OMP refuses a command
 		// it does not know.
 		if !answer.Success {
-			return c.refusal(shimwire.TypeAdoptWorkingCopy, answer.Error, answer.Code)
+			return runtime.Adoption{}, c.refusal(shimwire.TypeAdoptWorkingCopy, answer.Error, answer.Code)
 		}
 	}
-	return fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeAdoptWorkingCopy, answer.FrameType())
+	return runtime.Adoption{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeAdoptWorkingCopy, answer.FrameType())
 }
 
 // StartAtBranch asks the shim to start its workspace's working copy at the issue's branch, for the

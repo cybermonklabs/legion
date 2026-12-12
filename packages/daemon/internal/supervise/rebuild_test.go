@@ -334,6 +334,8 @@ var rebuildFields = map[string]string{
 	"helloKey":               "kept: where the row records its process",
 	"podLoad":                "kept: where the row records its process, since a load has a bound once started",
 	"askDelivered":           "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
+	"carriedEdits":           "kept: stale-adoption commits carried from the moment memory takes them (leftEdits), before any write, re-recorded once a read lands until a write holding them lands",
+	"carriedStart":           "kept: a start's answer, carried with each keep of it, the first as soon as the start runs, before the mark, the adoption and any id rotation, until a write of the claim and its task holding it lands, kept again on the rebuilt claim's task once a read lands",
 	"adoptionBackgroundHold": "kept: a refused claim write must not repeat an adoption hold log or notice",
 	"adoptionTurnHold":       "kept: a refused claim write must neither restart the delivery's turn wait nor repeat its notice",
 	"refusal":                "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
@@ -357,7 +359,9 @@ var rebuildFields = map[string]string{
 	"reviewRefused":          built,
 	"refusedEarlierRelease":  built,
 	"outstanding":            built,
-	"answeredBusy":           built,
+	"waitAnswer":             built,
+	"answeredFailures":       built,
+	"answeredTask":           built,
 	"resulted":               built,
 	"ranTask":                built,
 	"restoredDoubt":          built + ": read off the row, a confirmed delivery with no result recorded, named by the build's event",
@@ -370,7 +374,6 @@ var rebuildFields = map[string]string{
 	"busyTurn":               built,
 	"turnsDelivery":          built,
 	"cutTurnOf":              built,
-	"carried":                built,
 	"compacting":             built,
 	"lostCompaction":         built,
 	"heldStopBack":           built,
@@ -382,7 +385,9 @@ var rebuildFields = map[string]string{
 	"wake":                   built,
 	"pluginRelaunch":         built,
 	"heldNames":              built,
+	"issueHold":              built,
 	"unheldDelivery":         built,
+	"staleHeldDelivery":      built,
 	"refusalLogged":          built,
 	"unagedSession":          built,
 	"admitted":               built,
@@ -520,12 +525,33 @@ func (h *harness) wantAskedBeforeSent(conn *orderedConn) {
 	}
 }
 
+// sendMemory is five of the fields in which memory alone holds something of the pending task's
+// sends and that build resets, the five the row of an operator's suspension sets: the agent's
+// answer kept for the wait of a prompt's turn (waitAnswer), the count of the task's answered
+// failures and the task it counts (answeredFailures, answeredTask), the hold of the task behind
+// another claim of its issue (issueHold), and the task the stale-plugin gate last logged holding
+// (staleHeldDelivery).
+type sendMemory struct {
+	waitAnswer        keptAnswer
+	answeredFailures  int
+	answeredTask      time.Time
+	issueHold         issueHold
+	staleHeldDelivery string
+}
+
+// sendMemoryOf is m's sendMemory; the caller holds m.mu.
+func sendMemoryOf(m *Machine) sendMemory {
+	return sendMemory{waitAnswer: m.waitAnswer, answeredFailures: m.answeredFailures, answeredTask: m.answeredTask,
+		issueHold: m.issueHold, staleHeldDelivery: m.staleHeldDelivery}
+}
+
 // A refused write leaves the machine as a daemon start builds it over the row the store holds: one
-// row for each claim state with a table row that makes a claim write, named by that row, and two
-// that a start's machine alone would leave stuck. Every field of Machine is compared, by
-// reflection, with the machine NewMachine builds over the row, but for those the rebuild keeps
-// (rebuildFields), so a field added to Machine fails this test until the build builds it or the
-// list keeps it with its reason.
+// row for each claim state with a table row that makes a claim write, named by that row, one whose
+// memory holds something of the pending task's sends in each field of sendMemory, set before the
+// decision and still held at its refused write, and two that a start's machine alone would leave
+// stuck. Every field of Machine is compared, by reflection, with the machine NewMachine builds
+// over the row, but for those the rebuild keeps (rebuildFields), so a field added to Machine fails
+// this test until the build builds it or the list keeps it with its reason.
 //
 // A process memory records and the row does not — the locator write of a start refused — is
 // stopped and becomes the process the claim last ran, and a row live with no process is left to be
@@ -549,6 +575,9 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 		decide func(h *harness) error
 		// relaunch is a row that names a launch no process carries.
 		relaunch bool
+		// memory sets each field of sendMemory non-zero, under the machine's lock before the
+		// decision, for the rebuild to build again as a daemon start does.
+		memory func(m *Machine)
 	}{
 		{
 			name: "queued: a spawn's launching write", claim: queuedClaim(),
@@ -630,6 +659,18 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			decide: func(h *harness) error { return h.handle(RequestRetry{Claim: h.token}) },
 		},
 		{
+			name: "idle: an operator's suspension, over the memory of a task's sends", claim: queuedClaim(),
+			before: func(h *harness) *orderedConn { h.reach(StateIdle); return nil },
+			memory: func(m *Machine) {
+				m.waitAnswer = keptAnswer{id: "outbox:41", outcome: runtime.OutcomeAgentBusy, why: busyWords}
+				m.answeredFailures, m.answeredTask = 2, epoch
+				m.issueHold = issueHold{task: epoch, since: epoch, told: true}
+				m.staleHeldDelivery = "outbox:41"
+			},
+			refuse: refuseMethod("PutClaim"),
+			decide: func(h *harness) error { return h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}) },
+		},
+		{
 			name: "a refused locator write after a start", claim: queuedClaim(),
 			refuse:   func(method string, c Claim) bool { return method == "PutClaim" && c.Locator != nil },
 			decide:   func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token}) },
@@ -656,12 +697,38 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			}
 			suspends := len(h.rt.CallsOf("Suspend"))
 			process := h.claim().Locator
+			refuse := tc.refuse
+			var set, atRefusal sendMemory
+			if tc.memory != nil {
+				h.m.mu.Lock()
+				tc.memory(h.m)
+				set = sendMemoryOf(h.m)
+				h.m.mu.Unlock()
+				refuse = func(method string, c Claim) bool {
+					if !tc.refuse(method, c) {
+						return false
+					}
+					atRefusal = sendMemoryOf(h.m) // the decision that asks for the write holds h.m.mu
+					return true
+				}
+			}
 			mark := s.mark()
-			s.refuseWhere(tc.refuse)
+			s.refuseWhere(refuse)
 			if err := tc.decide(h); !errors.Is(err, s.err) {
 				t.Fatalf("the decision returned %v, want the store's refusal", err)
 			}
 			s.wantOneRefusalLast(t, mark, "")
+			if tc.memory != nil {
+				if atRefusal != set {
+					t.Fatalf("control: memory held %+v of the task's sends at the refused write, want %+v as the row set it, or this row proves nothing", atRefusal, set)
+				}
+				h.m.mu.Lock()
+				rebuilt := sendMemoryOf(h.m)
+				h.m.mu.Unlock()
+				if rebuilt != (sendMemory{}) {
+					t.Errorf("the rebuild left %+v of the task's sends, want none: build resets each", rebuilt)
+				}
+			}
 			h.wantBuiltAsAtStart(tc.relaunch)
 			h.wantMemoryIsTheRow()
 			if tc.relaunch {

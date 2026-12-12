@@ -59,9 +59,9 @@ const CloneTimeout = 30 * time.Minute
 
 // CheckoutTimeout is the bound of a command that writes a whole working copy — every file of the
 // repository's tree into a workspace that holds none — which is the issue's checkout (`jj sparse
-// reset`, Provision) and a task's (ProvisionTask), so the next such command takes this constant
-// rather than one of its own. One write of the largest repository a project then worked in,
-// a private proofs repository of 282,134 files and 11.56 GiB, took 548.8 s and 554.9 s
+// reset`, Provision) and a task's (ProvisionLockedTask), so the next such command takes this
+// constant rather than one of its own. One write of the largest repository a project then worked
+// in, a private proofs repository of 282,134 files and 11.56 GiB, took 548.8 s and 554.9 s
 // in an issue pod: this is 6.5 times that measured run, and three times it at the worst rate
 // measured over a 60-second window of it (10.0 MiB/s, which writes the 11.56 GiB in 19.7
 // minutes).
@@ -230,8 +230,8 @@ func (l *storeLock) unlock() {
 // of the repository shares, under Kubernetes the issue pod's own on its own volume. Repo is the
 // repository, and DefaultBranch its default branch, which Provision sets from its request (Location
 // leaves it empty: no path depends on it). TaskCopy reports whether this Workspace is a task's own
-// working copy beside its issue's (taskLocation, ProvisionTask), which has no default branch to
-// start at and whose bookmark refusals offer only ways out that keep the task's branch.
+// working copy beside its issue's (taskLocation, ProvisionLockedTask), which has no default branch
+// to start at and whose bookmark refusals offer only ways out that keep the task's branch.
 type Workspace struct {
 	Dir           string
 	Bookmark      string

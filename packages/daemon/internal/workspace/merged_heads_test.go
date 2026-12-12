@@ -251,7 +251,7 @@ func TestARefNamedWithAMergedHeadsIDLeavesOutNoWork(t *testing.T) {
 	}
 }
 
-// Each task of the issue works in a working copy of its own (ProvisionTask), and the read made in
+// Each task of the issue works in a working copy of its own (ProvisionLockedTask), and the read made in
 // the issue's own working copy counts every one (working_copies()). Two tasks whose pull requests
 // GitHub squash-merged, at heads H1 and H2, beside a third whose agent committed work it never
 // pushed: given H1 and H2 the third's commit alone is work, and given H1 alone H2 is work too.
@@ -264,9 +264,9 @@ func TestAReadGivenEachTasksMergedHeadCountsOnlyTheUnmergedTask(t *testing.T) {
 	for _, task := range []string{"a", "b", "c"} {
 		branch := Bookmark("WIDGETS-42") + "." + task
 		heads[task] = pushRemoteBranch(t, run.remote, branch, task+".txt")
-		provisioned, err := ProvisionTask(ctx, ctx, run, f.issue.Dir, branch, func(line string) { t.Logf("provisioning logged: %s", line) })
+		provisioned, err := provisionTaskCopy(ctx, ctx, run, f.issue.Dir, branch, func(line string) { t.Logf("provisioning logged: %s", line) })
 		if err != nil {
-			t.Fatalf("ProvisionTask(%s): %v", branch, err)
+			t.Fatalf("ProvisionLockedTask(%s): %v", branch, err)
 		}
 		if task == "c" {
 			writeFiles(t, provisioned.Dir, map[string]string{"unmerged.txt": "task c's unmerged work\n"})

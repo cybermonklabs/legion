@@ -47,13 +47,25 @@ const ResentInDoubtLine = "supervise: no result came for a task whose confirmati
 // is tried again at the probe interval.
 const rereadFailedLine = "supervise: the claim could not be read again from the store after a refused write"
 
+// refusedEditsLine is the line, at Error, of a refused claim write while the machine carries
+// stale-adoption commits that no claim write holding them has landed for (Machine.carriedEdits),
+// written once per refusal (settleRefusal): the rebuild builds memory's claim again over a row
+// that does not hold them, so only the carry, which is memory alone, still holds them. It names
+// the commits (editsCommits), the delivery the adoption that named them was made for, the refused
+// store call and its error, and, where the refusal ended the send of an adoption that failed
+// after naming them, that adoption's error (adoptionError), which no task counts then.
+const refusedEditsLine = "supervise: the store refused a claim write before the claim's row held the commits the adoption left the edits in; the claim carries them and writes them again once its row is read, and a daemon restart before that loses them"
+
 // claimRefusal is a claim write the rule refused (refusedWrite), as the decision that met it holds
 // it until its end (Machine.refusal): the store call, which the lines of the read after it name
 // (reread), and the store's error, which every later claim write of the decision answers
-// (Machine.write).
+// (Machine.write). adoptionErr is the error of an adoption that failed after naming the commits
+// whose write the refusal met, set where that write was leftEdits' and the refusal ended its send,
+// so no outcome counts it: the line of the commits the refusal drops names it (refusedEditsLine).
 type claimRefusal struct {
-	store string
-	err   error
+	store       string
+	err         error
+	adoptionErr error
 }
 
 // refused is the claim write the store refused in the decision now running, nil for none: the
@@ -177,6 +189,12 @@ func (m *Machine) windowEnded(timer Timer) {
 //
 // It gives back first what the refused decision held (giveBackHeld), then reads the claim and its
 // pending delivery from the store and builds the machine again over the row it read (reread).
+// Where the machine still carries stale-adoption commits after that read (Machine.carriedEdits) —
+// the read failed, or the row it read does not hold them and reread recorded them again — the
+// refusal dropped them from memory's claim, and one Error line names them (refusedEditsLine). It
+// is written here, and not where the refused write was asked for, so that every refusal of every
+// decision writes it, a refusal whose read fails included, and writes it once: the refusal is
+// settled once, and the tries of a read owed after it (awaitRead) go through reread alone.
 func (m *Machine) settleRefusal(ctx context.Context) {
 	refusal := m.refusal
 	if refusal == nil {
@@ -185,6 +203,13 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 	m.refusal = nil
 	m.giveBackHeld()
 	m.reread(ctx, refusal.store)
+	if carry := m.carriedEdits; len(carry.commits) > 0 {
+		attrs := []any{"delivery", carry.delivery, "editsCommits", carry.commits, "store", refusal.store, "error", refusal.err}
+		if refusal.adoptionErr != nil {
+			attrs = append(attrs, "adoptionError", refusal.adoptionErr)
+		}
+		m.log.Error(refusedEditsLine, attrs...)
+	}
 }
 
 // reread reads the claim and its pending delivery from the store (Store.ReadClaim), once, under
@@ -203,6 +228,19 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 // a decision is dropped either: one whose write the window held and left owed keeps its acts and
 // its report on the owed mark, and the window's end makes that write (TimerWindowEnd,
 // armWindowEnd).
+//
+// A read that lands also settles the stale-adoption commits the machine carries
+// (Machine.carriedEdits), which leftEdits set when memory took them and the rebuild kept: where
+// the row holds them all the carry ends, and otherwise they are recorded again on the rebuilt
+// claim and the claim is written through the rule (persist), which the window owes and makes at
+// its end. The carry stays until a claim write holding them lands (settleOwedWrite). It settles
+// the answer of a start of the working copy at the issue's branch the machine carries
+// (Machine.carriedStart) the same way: where the rebuilt claim's task is the task the start was
+// made for and still owes its start, the task keeps the answer again (keepCarriedStart), and the
+// claim and the task are written together through the rule (putClaimAndPending), a write that
+// carries the commits too; where the row's task holds the answer already, or is another task or
+// none, that carry ends. It stays until a write of the claim and the task holding the answer lands
+// (startWritten).
 //
 // A read that fails, or that finds no row, builds nothing: the read is owed (Machine.rereadOwed)
 // and tried again at the probe interval (TimerReread), and the claim decides nothing until one
@@ -234,6 +272,22 @@ func (m *Machine) reread(ctx context.Context, store string) {
 		attrs = append(attrs, "dropped", total, "droppedEvents", dropped)
 	}
 	m.log.Info(RereadLine, attrs...)
+	edits := false
+	if len(m.carriedEdits.commits) > 0 {
+		if m.carriedEdits.heldBy(m.claim.LeftEdits) {
+			m.carriedEdits = carriedEdits{}
+		} else {
+			m.claim.LeftEdits = m.claim.LeftEdits.with(m.carriedEdits.commits, m.carriedEdits.delivery, m.carriedEdits.at)
+			m.unmarkCarried(sentences{leftEdits: true})
+			edits = true
+		}
+	}
+	switch {
+	case m.keepCarriedStart():
+		_ = m.writeClaimAndPending(ctx)
+	case edits:
+		_ = m.persist(ctx)
+	}
 }
 
 // awaitRead is handle while a read of the claim's row is owed after a refused claim write
@@ -337,6 +391,13 @@ func (m *Machine) giveBackHeld() {
 //     there by unlock against the rebuilt claim (giveBackHeld, endLoggedWake).
 //   - askDelivered: a publish of an update round's ask that happened and whose mark the store
 //     refused (PublishUpdateAsk), which the row read again does not hold.
+//   - carriedEdits: the stale-adoption commits memory took (leftEdits), carried from that moment,
+//     before any write, until a claim write holding them lands (settleOwedWrite), which the row
+//     read again does not hold yet: recorded again on the rebuilt claim once a read lands (reread).
+//   - carriedStart: the answer of a start at the branch, carried with each keep of it (keepStarted),
+//     the first as soon as the start runs (startRan), before the mark, the adoption and any id
+//     rotation, until a write of the claim and its task holding it lands (startWritten): kept
+//     again on the rebuilt claim's task once a read lands (reread, keepCarriedStart).
 //
 // Set by the rebuild, the state of the rule itself: refusal, cleared as the rebuild begins
 // (settleRefusal); rereadOwed and rereadDropped, set while no read of the row has landed and

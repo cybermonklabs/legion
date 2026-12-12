@@ -1,31 +1,42 @@
 //go:build e2e
 
-// What the five live proofs that drive real Oh My Pi panes share below the daemon: the constants
+// What the eight live proofs that drive real Oh My Pi panes share below the daemon: the constants
 // each reads off the daemon, the run each one is (liveAgentProof) with its reads of a claim, of a
 // pane and of the daemon's own log, the `legion` binary, the plugins and the pane listener a run
 // builds before the daemon boots, the model stand-in each pane talks to, the
 // provider answers those stand-ins write, the overlay writers that point a pane at one, and the
-// log handler those reads of the daemon's own decisions go through. The five are
+// log handler those reads of the daemon's own decisions go through. The eight are
 // provider_error_retry_live_test.go, the driver of scripts/e2e/provider-error-retry.sh,
 // claim_compaction_live_test.go, the driver of scripts/e2e/claim-compaction.sh,
 // role_prompt_rule_live_test.go, the driver of scripts/e2e/role-prompt-rule.sh,
-// late_completion_live_test.go, the driver of scripts/e2e/late-completion.sh, and
-// busy_relaunch_live_test.go, the driver of scripts/e2e/busy-relaunch-delivery.sh. What belongs
-// to one proof stays in that proof's own file: its issues and their seed, its steps, and the Oh
-// My Pi profile and operator overlay its panes run under.
+// late_completion_live_test.go, the driver of scripts/e2e/late-completion.sh,
+// busy_relaunch_live_test.go, the driver of scripts/e2e/busy-relaunch-delivery.sh,
+// adoption_delivery_live_test.go, the driver of scripts/e2e/adoption-delivery.sh,
+// turn_hold_delivery_live_test.go, the driver of scripts/e2e/turn-hold-delivery.sh, and
+// long_hold_told_live_test.go, the driver of scripts/e2e/long-hold-told.sh. What belongs to one
+// proof stays in that proof's own file: its issues and their seed, its steps, and the Oh My Pi
+// profile and operator overlay its panes run under. The last three share more, since in each the
+// roles of an issue work that issue's one jj workspace, whose phase tasks the pane's own shim
+// adopts (adoptionProof): the seeding, the clones and the workspaces, the profile and the
+// overlays, the stand-in, the steps their checks run as, and, for the turn-hold and long-hold
+// proofs, the reads of a tester's phase task held behind the implementer's turn.
 //
-// A stand-in's handler belongs to the proof that decides an answer with it. Four have one: the
-// retry proof's three stand-ins answer by the provider name each is given in the run's
-// models.yml, the compaction proof's four answer by what the step before them set, a turn's
-// request apart from a compaction's summary request, the late-completion proof's two answer the
-// turn a step armed with a call of the `legion` tool and that tool's result with a WAITING line,
-// and the busy-relaunch proof's five answer what a step scripted in front of the compaction
-// proof's paneStandin (scriptedStandin). The prompt-rule proof decides nothing by an answer and
-// writes no handler of its own: its two stand-ins are paneStandin at its default, which answers
-// every turn alike. What every proof holds in common is here: the HTTP server, the bodies they
-// were sent, and the answers they write — the overloaded status, a refused request, and the
-// Messages stream of one block, the text of a turn that ends or a tool call, which the
-// late-completion and busy-relaunch proofs make (streamAnthropicToolUse).
+// A stand-in's handler belongs to the proof that decides an answer with it. Seven proofs decide
+// answers, through five handlers: the retry proof's three stand-ins answer by the provider name
+// each is given in the run's models.yml, the compaction proof's four answer by what the step
+// before them set, a turn's request apart from a compaction's summary request, the
+// late-completion proof's two answer the turn a step armed with a call of the `legion` tool and
+// that tool's result with a WAITING line, the busy-relaunch proof's five answer what a step
+// scripted in front of the compaction proof's paneStandin (scriptedStandin), and the adoption,
+// turn-hold and long-hold proofs' stand-ins answer a turn with text until a step holds the turns
+// that carry a word, answering them 529 or keeping their stream open until the step ends it
+// (adoptionStandin). The prompt-rule proof decides nothing by an answer and writes no handler of
+// its own: its two stand-ins are paneStandin at its default, which answers every turn alike. What
+// every proof holds in common is here: the HTTP server, the bodies they were sent, and the
+// answers they write — the overloaded status, a refused request, the Messages stream of one
+// block, the text of a turn that ends or a tool call, which the late-completion and busy-relaunch
+// proofs make (streamAnthropicToolUse), and a Messages stream kept open with pings
+// (keepAnthropicStream).
 package daemon
 
 import (
@@ -48,10 +59,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -86,9 +104,11 @@ var ladderDelays = []time.Duration{30 * time.Second, time.Minute, 2 * time.Minut
 // step reads it back, and the `legion` binary this checkout built, which is both the panes' shim
 // and the operator's command line. providerErrorLive, claimCompactionLive
 // (claim_compaction_live_test.go), rolePromptRuleLive (role_prompt_rule_live_test.go),
-// lateCompletionLive (late_completion_live_test.go) and busyRelaunchLive
-// (busy_relaunch_live_test.go) are each one, so the five proofs read a claim, wait for a pane and
-// run `legion claims` the same way.
+// lateCompletionLive (late_completion_live_test.go), busyRelaunchLive
+// (busy_relaunch_live_test.go), and adoptionDeliveryLive (adoption_delivery_live_test.go),
+// turnHoldDeliveryLive (turn_hold_delivery_live_test.go) and longHoldToldLive
+// (long_hold_told_live_test.go) through adoptionProof, are each one, so the eight proofs read a
+// claim, wait for a pane and run `legion claims` the same way.
 type liveAgentProof struct {
 	liveProof
 	rt     *localRuntime
@@ -452,6 +472,19 @@ func (s *modelStandin) requestsHolding(marker string) int {
 	return held
 }
 
+// bodiesHolding is every recorded request body that carries marker, oldest first.
+func (s *modelStandin) bodiesHolding(marker string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var bodies []string
+	for _, body := range s.requests {
+		if strings.Contains(body, marker) {
+			bodies = append(bodies, body)
+		}
+	}
+	return bodies
+}
+
 // ---- the answers both proofs' stand-ins write ------------------------------------------------------
 
 // writeOverloaded answers one model request 529 with `retry-after: 3600`. The header is over the
@@ -459,9 +492,15 @@ func (s *modelStandin) requestsHolding(marker string) int {
 // and surfaces the status untouched (@oh-my-pi/pi-ai src/providers/anthropic-client.ts), so one
 // of the daemon's sends is one request here and the turn ends in a provider error rather than
 // after a round of the host's own retries.
-func writeOverloaded(w http.ResponseWriter) {
+func writeOverloaded(w http.ResponseWriter) { writeOverloadedAfter(w, "3600") }
+
+// writeOverloadedAfter is writeOverloaded with retryAfter, a count of seconds, as the
+// `retry-after` header. One under the Oh My Pi client's cap is a delay the client waits out before
+// it sends the same request again, within the same run and whatever `retry.enabled` says, so the
+// agent's turn goes on (turn_hold_delivery_live_test.go's refused-loop-holds).
+func writeOverloadedAfter(w http.ResponseWriter, retryAfter string) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Retry-After", "3600")
+	w.Header().Set("Retry-After", retryAfter)
 	w.WriteHeader(529)
 	_, _ = io.WriteString(w, `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`)
 }
@@ -539,27 +578,79 @@ func standinResponseID() string {
 // are joined by it. A caller with no such list, streamAnthropicText and streamAnthropicToolUse
 // among them, calls this as a statement and drops the id.
 func streamAnthropicBlocks(w http.ResponseWriter, served, stop string, blocks ...anthropicBlock) string {
+	stream, id := openAnthropicStream(w, served)
+	stream.finish(stop, blocks...)
+	return id
+}
+
+// anthropicStream is one Anthropic Messages answer being written, each event flushed to the pane
+// as it is written.
+type anthropicStream struct {
+	w       http.ResponseWriter
+	flusher http.Flusher
+}
+
+// openAnthropicStream starts one answer: the event stream's status, and a message_start carrying
+// an id of its own (standinResponseID) and served, the model the answer names. It answers the
+// stream and that id.
+func openAnthropicStream(w http.ResponseWriter, served string) (anthropicStream, string) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
-	event := func(name, data string) {
-		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, data)
-		if flusher != nil {
-			flusher.Flush()
-		}
-	}
+	stream := anthropicStream{w: w, flusher: flusher}
 	id := standinResponseID()
-	event("message_start", fmt.Sprintf(`{"type":"message_start","message":{"id":%q,"type":"message","role":"assistant",`+
+	stream.event("message_start", fmt.Sprintf(`{"type":"message_start","message":{"id":%q,"type":"message","role":"assistant",`+
 		`"model":%q,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1000,"output_tokens":1}}}`,
 		id, served))
-	for index, block := range blocks {
-		event("content_block_start", fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":%s}`, index, block.open))
-		event("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":%s}`, index, block.delta))
-		event("content_block_stop", fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, index))
+	return stream, id
+}
+
+// event writes one event of the stream and flushes it.
+func (s anthropicStream) event(name, data string) {
+	fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", name, data)
+	if s.flusher != nil {
+		s.flusher.Flush()
 	}
-	event("message_delta", fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q,"stop_sequence":null},"usage":{"output_tokens":16}}`, stop))
-	event("message_stop", `{"type":"message_stop"}`)
-	return id
+}
+
+// finish writes the rest of the message: each block opened and written whole at its own index,
+// and the message stopped for stop.
+func (s anthropicStream) finish(stop string, blocks ...anthropicBlock) {
+	for index, block := range blocks {
+		s.event("content_block_start", fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":%s}`, index, block.open))
+		s.event("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":%s}`, index, block.delta))
+		s.event("content_block_stop", fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, index))
+	}
+	s.event("message_delta", fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q,"stop_sequence":null},"usage":{"output_tokens":16}}`, stop))
+	s.event("message_stop", `{"type":"message_stop"}`)
+}
+
+// standinPingInterval is how often a stream a stand-in keeps open writes a ping
+// (keepAnthropicStream): far inside the 300 s or so the pinned Oh My Pi waits for a stream's next
+// event before it gives the request up (scripts/e2e/docs/turn-hold-delivery.md records the
+// measurement), so the turn whose request it is runs for as long as the stand-in keeps it.
+const standinPingInterval = 15 * time.Second
+
+// keepAnthropicStream answers one Anthropic Messages request with a stream it keeps open: a
+// message_start, then a ping every standinPingInterval, until end is closed, when it writes the
+// rest of a message of one text block of text, stopped for end_turn, as streamAnthropicText
+// writes it. served is the model the answer names. A request its client gives up first ends the
+// stream with nothing more written.
+func keepAnthropicStream(w http.ResponseWriter, req *http.Request, served, text string, end <-chan struct{}) {
+	stream, _ := openAnthropicStream(w, served)
+	ping := time.NewTicker(standinPingInterval)
+	defer ping.Stop()
+	for {
+		select {
+		case <-ping.C:
+			stream.event("ping", `{"type":"ping"}`)
+		case <-end:
+			stream.finish("end_turn", anthropicText(text))
+			return
+		case <-req.Context().Done():
+			return
+		}
+	}
 }
 
 // streamAnthropicToolUse answers one Anthropic Messages request with a single call of the tool
@@ -702,4 +793,713 @@ func (l *recordingLog) firstAfter(from int, want func(loggedRecord) bool) *logge
 		}
 	}
 	return nil
+}
+
+// ---- the proofs whose issues' roles share a jj workspace -----------------------------------------
+
+// adoptionNextSweep is how soon after its cause is gone a task must reach its send: a few of the
+// local runtime's two-second sweeps (localObserveInterval), an adoption already running when the
+// cause went, and the adoption's own jj commands, on a loaded runner.
+const adoptionNextSweep = 20 * time.Second
+
+// The daemon's own lines the proofs below read (internal/supervise), and the clause of its notice
+// of a long hold (internal/daemon), beside idleRigAdoptedLine, an adoption the shim answered ok.
+const (
+	// adoptionHeldMessage is a phase task held behind another claim of its issue in a turn
+	// (supervise's sendPending), written at each decision that holds it, with `claim` the held
+	// claim's and `inTurn` the claim in the turn (supervise's adoptionHeldByTurn).
+	adoptionHeldMessage = "supervise: a claim of this issue is in a turn; the phase task waits rather than adopt or start the working copy they share"
+	// adoptionTurnEndedMessage is the end of a claim's turn (supervise's turnEndedLine), the pair
+	// of turnStartedLine's. A producer's report of how a turn ended is written under the same
+	// message, with the report's `sequence` and `refused` (supervise's turnOutcome).
+	adoptionTurnEndedMessage = "supervise: a turn ended"
+	// longHoldToldMessage is the Warn line of a hold that has lasted more than ten minutes
+	// (supervise's heldBehindIssue, issueHoldTold), written once for the hold, with `claim` the
+	// held claim's, `delivery` its task's, `issue`, `holder` the claim in the turn and `heldBy`
+	// what holds it.
+	longHoldToldMessage = "supervise: a phase task has waited more than 10 minutes behind another claim of its issue in a turn; the issue's architect is told"
+	// longHoldReason is the clause of the notice of such a hold (the daemon's issueHoldReason) that
+	// tells it from every other `worker-stalled` notice an architect is told.
+	longHoldReason = "behind another claim of its issue in a turn"
+)
+
+// adoptionProof is a liveAgentProof whose issues' roles each share one jj workspace, as a pod's
+// roles do, and whose phase tasks the pane's own shim adopts over its worker stream
+// (localRuntime.adoptWithin): the claims it seeds and each one's stand-in, the Oh My Pi home and
+// profile every pane runs under, each issue's clone and workspace and the driver's own git and jj
+// that make them, the API port held for every boot, the steps its checks run as, and the reads
+// of a phase task held behind another claim's turn. adoptionDeliveryLive
+// (adoption_delivery_live_test.go), turnHoldDeliveryLive (turn_hold_delivery_live_test.go) and
+// longHoldToldLive (long_hold_told_live_test.go) are each one.
+type adoptionProof struct {
+	liveAgentProof
+	// home and profile are the Oh My Pi home and profile every pane runs under. The driver's own
+	// jj and git run under that home too, so they read the repository configuration the panes'
+	// jj reads.
+	home, profile string
+	claims        []adoptionClaim
+	stands        map[claim.Token]*adoptionStandin
+	// fixture runs the driver's own git and jj (fixturegit.Isolated of home); jj and git are the
+	// compiled ones of PATH, which it runs in place of a wrapper of the same name.
+	fixture fixturegit.Runner
+	jj, git string
+	// workspaces is each issue's clone and the pane's workspace in it.
+	workspaces map[string]adoptionWorkspace
+	// root is the top-level test, whose life each daemon's is: a daemon a check boots must outlive
+	// that check, which r.t is while it runs (step).
+	root *testing.T
+	// apiSocket is the daemon's API port, held from before the first boot until the test ends and
+	// handed to each boot (heldSocketListen), so a daemon booted again serves where every pane was
+	// told, and no other process takes the port between two boots.
+	apiSocket *os.File
+	// failedAt is the named assertion the running check failed at (fails), "" for none.
+	failedAt string
+}
+
+// newAdoptionProof is the run over proof whose panes run omp, before it has seeded a claim, made
+// a workspace or booted the daemon. t is the top-level test (root).
+func newAdoptionProof(t *testing.T, proof liveProof, omp string) adoptionProof {
+	return adoptionProof{
+		liveAgentProof: liveAgentProof{liveProof: proof, omp: omp}, root: t,
+		stands: map[claim.Token]*adoptionStandin{}, workspaces: map[string]adoptionWorkspace{},
+	}
+}
+
+// adoptionClaim is one claim the proof seeds: its issue and role, the phase of the task its seed
+// leaves pending on it ("" for a warm-up task of no phase), the stand-in its pane talks to, that
+// task, and the word the task asks for, which tells the task's requests from every other.
+type adoptionClaim struct {
+	issue    string
+	role     claim.Role
+	phase    phase.Phase
+	provider string
+	task     string
+	marker   string
+}
+
+// adoptionWorkspace is one issue's clone, a colocated jj repository whose own workspace the
+// driver works in, and the pane's workspace in it, a git worktree of the clone at the runtime's
+// working directory for the issue, with its jj name.
+type adoptionWorkspace struct {
+	clone, dir, name string
+}
+
+// overrides is the daemon the proof boots: the local runtime's own wiring (daemonOverrides), the
+// API listener on the socket the driver holds for the whole run (apiSocket), and the workflow's
+// App tokens stood in for by leases whose identity carries an email, which the adoption's frame
+// needs (idleRigAppTokens). The clock is the real one.
+func (r *adoptionProof) overrides() overrides {
+	o := r.rt.daemonOverrides(r.rt)
+	o.listen = heldSocketListen(r.apiSocket, r.cfg.Port)
+	o.workflowTokens = idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
+	return o
+}
+
+// token is the claim token of role on issue, as the daemon spells it.
+func (r *adoptionProof) token(issue string, role claim.Role) claim.Token {
+	r.t.Helper()
+	token, err := claim.NewToken(r.project, issue, role)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return token
+}
+
+// seededFor is the seeded claim of role on issue, and fails the run when the proof seeds none.
+func (r *adoptionProof) seededFor(issue string, role claim.Role) adoptionClaim {
+	r.t.Helper()
+	for _, seeded := range r.claims {
+		if seeded.issue == issue && seeded.role == role {
+			return seeded
+		}
+	}
+	r.t.Fatalf("this proof seeds no %s on %s", role, issue)
+	return adoptionClaim{}
+}
+
+// adoptionsOf is how many times the daemon has adopted the working copy for token (an adoption the
+// shim answered ok, idleRigAdoptedLine), across every boot of the run.
+func (r *adoptionProof) adoptionsOf(token claim.Token) int {
+	return len(r.logs(func(record loggedRecord) bool {
+		return record.Message == idleRigAdoptedLine && record.Attrs["claim"] == string(token)
+	}))
+}
+
+// step runs one check as a subtest of its own, between its `== name` and `ok name (<s>s)` lines, as
+// the live-proof rig's steps run (rig_live_test.go), so a check that fails ends that subtest alone
+// and the next check runs: each check drives an issue of its own, and a negative control of one
+// check reads that check's own failure where its mutation fails an earlier check too. A failed
+// subtest fails the test, so the run still ends non-zero and prints no PASS line of the test. The
+// subtest's test is every handle a check reads through (the driver's own, its git and jj runner's,
+// the runtime's and the daemon's), since a FailNow of the top-level test from inside a subtest
+// ends the whole run. A check that fails prints `FAIL name at <assertion> (<s>s)`, naming the
+// assertion it failed at where it names one (fails).
+func (r *adoptionProof) step(name string, body func()) {
+	parent := r.t
+	parent.Run(name, func(t *testing.T) {
+		r.lend(t)
+		r.failedAt = ""
+		started := time.Now()
+		defer func() {
+			r.lend(parent)
+			if t.Failed() {
+				at := r.failedAt
+				if at == "" {
+					at = "none of its named assertions (a wait or a read of its own)"
+				}
+				fmt.Printf("FAIL %s at %s (%ds)\n", name, at, int(time.Since(started).Seconds()))
+			}
+		}()
+		fmt.Printf("== %s\n", name)
+		body()
+		fmt.Printf("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
+	})
+}
+
+// lend makes t the test of every handle a check reads through (step).
+func (r *adoptionProof) lend(t *testing.T) {
+	r.t, r.fixture.TB, r.rt.t, r.d.t = t, t, t, t
+}
+
+// fails ends the running check at its named assertion.
+func (r *adoptionProof) fails(assertion, format string, args ...any) {
+	r.t.Helper()
+	r.failedAt = assertion
+	r.t.Fatalf(assertion+": "+format, args...)
+}
+
+// tool is argv with a leading git or jj replaced by the compiled one of PATH: under
+// fixtureenv.Live a Legion pod's PATH leads with the image's git and jj wrappers.
+func (r *adoptionProof) tool(argv []string) []string {
+	switch argv[0] {
+	case "git":
+		return append([]string{r.git}, argv[1:]...)
+	case "jj":
+		return append([]string{r.jj}, argv[1:]...)
+	}
+	return argv
+}
+
+// run runs one of the driver's git or jj commands in dir and answers its standard output, trimmed,
+// failing the run when it fails.
+func (r *adoptionProof) run(dir string, argv ...string) string {
+	r.t.Helper()
+	return strings.TrimSpace(r.fixture.Out(dir, r.tool(argv)...))
+}
+
+// try runs one of them for a caller that reads its failure: its combined output and its error.
+func (r *adoptionProof) try(dir string, argv ...string) (string, error) {
+	r.t.Helper()
+	return r.fixture.Try(dir, r.tool(argv)...)
+}
+
+// makeWorkspaces makes the run's origin, a bare repository holding one commit on main, and for
+// each of issues a clone of it, made a colocated jj repository, with the pane's workspace added at
+// the runtime's working directory for the issue, as `jj workspace add` adds a pod's: a git
+// worktree of the clone, on main.
+func (r *adoptionProof) makeWorkspaces(work string, issues ...string) {
+	t := r.t
+	t.Helper()
+	r.jj, r.git = fixturegit.CompiledJJ(t), fixturegit.CompiledGit(t)
+	r.fixture = fixturegit.Isolated(t, r.home)
+	origin, seed := filepath.Join(work, "origin.git"), filepath.Join(work, "seed")
+	r.run(work, fixturegit.InitBare(origin, "main")...)
+	r.run(work, fixturegit.InitWorkTree(seed, "main")...)
+	writeProofFile(t, filepath.Join(seed, "README.md"), "smoke\n")
+	// The runtime gives each pane a TMPDIR inside its working directory (paneEnvironment), which
+	// no snapshot of the workspace should take in.
+	writeProofFile(t, filepath.Join(seed, ".gitignore"), "/tmp/\n")
+	r.run(seed, "git", "add", "README.md", ".gitignore")
+	r.run(seed, "git", "commit", "--quiet", "-m", "the default branch")
+	r.run(seed, "git", "push", "--quiet", origin, "main")
+	made := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		w := adoptionWorkspace{clone: filepath.Join(work, "clones", issue), dir: r.rt.workDir(issue), name: strings.ToLower(issue)}
+		r.run(work, "git", "clone", "--quiet", origin, w.clone)
+		r.run(w.clone, fixturegit.JJInit("", true)...)
+		if err := os.MkdirAll(filepath.Dir(w.dir), 0o700); err != nil {
+			t.Fatalf("make the parent of %s: %v", w.dir, err)
+		}
+		r.run(w.clone, "jj", "workspace", "add", w.dir, "--name", w.name, "-r", "main")
+		r.workspaces[issue] = w
+		made = append(made, w.dir+" for "+issue)
+	}
+	r.note("made a clone of the run's origin per issue, each a colocated jj repository, with the pane's workspace added to it as a git worktree "+
+		"(%s); jj %s", strings.Join(made, ", "), r.run(work, "jj", "--version"))
+}
+
+// seedIssues records issues as the daemon would hold them at the moment their workers began: each
+// a root handed to Legion, in the phase it stands in, holding its tree's admission slot with its
+// lifecycle open, each claim the proof seeds (claims) mid-launch, which the boot relaunches, and
+// the task each claim's start left pending on it. The phase task of a phase worker is of the
+// issue's own generation and phase, which is what admission's repair of a slotted worker passes
+// over (workflow.StartFor, the delivery's StillWorked); a warm-up task names no phase and no run,
+// as an operator's task does. No pull request is recorded for any issue.
+func (r *adoptionProof) seedIssues(issues []record.Issue) {
+	t := r.t
+	t.Helper()
+	ctx := context.Background()
+	keys := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		r.board.show(issue.Key, "in_progress")
+		keys = append(keys, issue.Key)
+	}
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		for _, issue := range issues {
+			issue.Repo, issue.DefaultBranch, issue.GitHubRepo, issue.Tree, issue.Project = liveRepo, "main", liveRepo, issue.Key, r.cfg.Project
+			issue.Generation, issue.Status, issue.DispatchStatus, issue.Rank, issue.LastDispatchSeq, issue.HandedOver = 1, "in_progress", "in_progress", "U", 1, true
+			if err := r.records.PutIssue(ctx, tx, issue); err != nil {
+				return err
+			}
+		}
+		return r.admit(ctx, tx, keys...)
+	}); err != nil {
+		t.Fatalf("seed the issues: %v", err)
+	}
+	for _, key := range keys {
+		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, key, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatalf("open the lifecycle of %s: %v", key, err)
+		}
+	}
+	for _, seeded := range r.claims {
+		token := r.token(seeded.issue, seeded.role)
+		if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
+			Token: token, Project: r.project, Tree: seeded.issue, Issue: seeded.issue, Role: seeded.role,
+			Generation: 1, State: supervise.StateLaunching,
+			BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1,
+		}); err != nil {
+			t.Fatalf("record the unfinished launch of %s: %v", token, err)
+		}
+		// Unconfirmed and unread: the launch this seed interrupts never put the task in front of
+		// an agent, so the relaunched pane is sent it once it reports ready.
+		run := uint64(0)
+		if seeded.phase != "" {
+			run = 1
+		}
+		if err := r.st.PutDelivery(ctx, token, supervise.Delivery{
+			ID: "seeded-start-" + randomSuffix(t), Task: seeded.task, Generation: run,
+			Phase: seeded.phase, QueuedAt: time.Now(),
+		}); err != nil {
+			t.Fatalf("record the task %s's start left pending: %v", token, err)
+		}
+		writePrompt(t, r.cfg, token)
+	}
+}
+
+// writeOmpProfile writes the profile every pane shares: one stand-in provider for each seeded
+// claim, one model each, and the settings a pane needs to run unattended.
+func (r *adoptionProof) writeOmpProfile() {
+	t := r.t
+	t.Helper()
+	agent := filepath.Join(r.home, ".omp", "profiles", r.profile, "agent")
+	if err := os.MkdirAll(agent, 0o700); err != nil {
+		t.Fatalf("make the profile's agent directory %s: %v", agent, err)
+	}
+	var models, enabled strings.Builder
+	models.WriteString("# Written by packages/daemon/internal/daemon/live_agent_proof_test.go.\nproviders:\n")
+	for _, seeded := range r.claims {
+		stand := r.stands[r.token(seeded.issue, seeded.role)]
+		fmt.Fprintf(&models, "  %s:\n    baseUrl: %s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n"+
+			"    models:\n      - id: %s\n        name: %s\n        contextWindow: 200000\n        maxTokens: 8192\n",
+			seeded.provider, stand.url, seeded.provider+standinModelID, seeded.provider)
+		fmt.Fprintf(&enabled, "  - %s\n", standinModel(seeded.provider))
+	}
+	writeProofFile(t, filepath.Join(agent, "models.yml"), models.String())
+	writeProofFile(t, filepath.Join(agent, "config.yml"),
+		"# Written by packages/daemon/internal/daemon/live_agent_proof_test.go.\n"+
+			"enabledModels:\n"+enabled.String()+
+			// A fresh profile opens Oh My Pi's setup wizard, and a pane waiting on it never starts.
+			"startup:\n  setupWizard: false\n")
+}
+
+// writeOverlays writes the Oh My Pi overlays each pane is told through PI_CONFIG_FILES: the
+// operator's own, which every pane names first and which turns `retry.enabled` off so the host
+// walks no fallback chain of its own and a failed turn reaches the daemon, and one per claim naming
+// the single model that claim's stand-in serves (writeRoleOverlay).
+func (r *adoptionProof) writeOverlays(work string) map[claim.Token][]string {
+	t := r.t
+	t.Helper()
+	dir := filepath.Join(work, "overlays")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	operator := filepath.Join(dir, "operator.yml")
+	writeProofFile(t, operator, "# The operator's pane overlay (runtime.tmux.pi_config_files).\nretry:\n  enabled: false\n")
+	overlays := map[claim.Token][]string{}
+	for _, seeded := range r.claims {
+		path := filepath.Join(dir, seeded.issue+"-"+string(seeded.role)+".yml")
+		writeRoleOverlay(t, path, standinModel(seeded.provider))
+		overlays[r.token(seeded.issue, seeded.role)] = []string{operator, path}
+	}
+	return overlays
+}
+
+// ---- the reads of a phase task held behind another claim's turn ----------------------------------
+
+// logOf matches the daemon's records of message about token's claim.
+func logOf(message string, token claim.Token) func(loggedRecord) bool {
+	return func(record loggedRecord) bool {
+		return record.Message == message && record.Attrs["claim"] == string(token)
+	}
+}
+
+// holdOf matches the hold record of tester's phase task held behind implementer's turn.
+func holdOf(tester, implementer claim.Token) func(loggedRecord) bool {
+	return func(record loggedRecord) bool {
+		return logOf(adoptionHeldMessage, tester)(record) && record.Attrs["inTurn"] == string(implementer)
+	}
+}
+
+// warmUp waits for the implementer of issue to report ready and answer the warm-up task its seed
+// left pending, and reads that the tester's launch is still held at its start.
+func (r *adoptionProof) warmUp(issue string) {
+	t := r.t
+	t.Helper()
+	implementer, tester := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester)
+	warm := r.seededFor(issue, claim.RoleImplementer)
+	r.awaitReady(implementer)
+	r.await(string(implementer)+" to answer its warm-up task", paneReady, func() bool {
+		held := r.claim(implementer)
+		return held.Pending == nil && held.State != string(supervise.StateWorking)
+	})
+	if got := r.stands[implementer].requestsHolding(warm.marker); got == 0 {
+		t.Fatalf("the %s stand-in answered no request carrying %s's warm-up task", warm.provider, implementer)
+	}
+	if state := r.claim(tester).State; state != string(supervise.StateQueued) && state != string(supervise.StateLaunching) {
+		t.Fatalf("%s is %s while its launch is held at its start, want it %s or %s", tester, state, supervise.StateQueued, supervise.StateLaunching)
+	}
+	r.note("%s answered its warm-up task and holds nothing; %s's launch is held at its start", implementer, tester)
+}
+
+// deliver gives token the operator's task that asks for marker, whose request its stand-in then
+// answers as the check set it to.
+func (r *adoptionProof) deliver(token claim.Token, marker string) {
+	r.t.Helper()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
+		api.DeliverRequest{Task: "Say the word " + marker + " and nothing else."}, true)
+	if status != http.StatusOK {
+		r.t.Fatalf("deliver %s's task = %d %s, want 200", token, status, body)
+	}
+}
+
+// storedTurn is token's last turn as the store holds it: its start, and whether it is open, with
+// no end recorded after that start (supervise.Claim.OpenTurn).
+func (r *adoptionProof) storedTurn(token claim.Token) (time.Time, bool) {
+	r.t.Helper()
+	c, found, err := r.st.ReadClaim(context.Background(), token)
+	if err != nil || !found {
+		r.t.Fatalf("read %s from the store: found %t, %v", token, found, err)
+	}
+	return c.OpenTurn()
+}
+
+// heldBehind lets the launch of issue's tester go (the file the runtime's gate names for it) and
+// waits for the tester's phase task to be held behind the implementer's turn: the hold record. A
+// send of the task first fails the check at assertion, since the implementer's turn still runs.
+// It answers the tester's pending task as the hold leaves it.
+func (r *adoptionProof) heldBehind(assertion, issue string) api.DeliveryView {
+	t := r.t
+	t.Helper()
+	implementer, tester := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester)
+	waiting := r.seededFor(issue, claim.RoleTester)
+	from := r.daemon.count()
+	writeProofFile(t, r.rt.gate(tester), "")
+	var hold *loggedRecord
+	var state string
+	r.await(string(tester)+"'s phase task held behind "+string(implementer)+"'s turn, or sent", paneReady, func() bool {
+		hold = r.daemon.firstAfter(from, holdOf(tester, implementer))
+		state = r.claim(tester).State
+		return hold != nil || r.sentTo(issue, from) != "" || state == string(supervise.StateFailed)
+	})
+	if sent := r.sentTo(issue, from); sent != "" {
+		r.fails(assertion, "%s's phase task was sent while %s's turn ran: %s", tester, implementer, sent)
+	}
+	if hold == nil {
+		t.Fatalf("%s is %s before its phase task was held; its workers' output is under %s", tester, state, r.rt.paneLogs)
+	}
+	held := r.claim(tester)
+	if held.Pending == nil || !strings.Contains(held.Pending.Task, waiting.marker) || held.Pending.DeliveredAt != nil {
+		t.Fatalf("%s holds pending %+v once held, want the phase task its seed left, undelivered", tester, held.Pending)
+	}
+	r.note("%s reported ready (%s, session %s, plugin contract %d), and its phase task %s waits behind %s's turn: %q, %v",
+		tester, held.State, held.Session, held.PluginContract, held.Pending.ID, implementer, hold.Message, hold.Attrs)
+	return *held.Pending
+}
+
+// sentTo names what shows the phase task of issue's tester sent since the mark from: an adoption
+// of the working copy for it, or a request carrying it at its stand-in. It is "" while neither
+// does.
+func (r *adoptionProof) sentTo(issue string, from int) string {
+	tester, waiting := r.token(issue, claim.RoleTester), r.seededFor(issue, claim.RoleTester)
+	var sent []string
+	if adopted := r.daemon.firstAfter(from, logOf(idleRigAdoptedLine, tester)); adopted != nil {
+		sent = append(sent, fmt.Sprintf("the daemon adopted the working copy for it (%v)", adopted.Attrs))
+	}
+	if got := r.stands[tester].requestsHolding(waiting.marker); got > 0 {
+		sent = append(sent, fmt.Sprintf("its stand-in received %d requests carrying it", got))
+	}
+	return strings.Join(sent, ", and ")
+}
+
+// stillPending fails the check at assertion unless issue's tester still holds pending, the task its
+// hold left, undelivered, with no request carrying it at its stand-in and no adoption for it since
+// the mark from.
+func (r *adoptionProof) stillPending(assertion, issue string, pending api.DeliveryView, from int) {
+	r.t.Helper()
+	tester := r.token(issue, claim.RoleTester)
+	if sent := r.sentTo(issue, from); sent != "" {
+		r.fails(assertion, "%s's phase task was sent while the implementer's turn runs: %s", tester, sent)
+	}
+	if held := r.claim(tester).Pending; held == nil || held.ID != pending.ID || held.DeliveredAt != nil {
+		r.fails(assertion, "%s holds pending %+v while the implementer's turn runs, want %s still undelivered", tester, held, pending.ID)
+	}
+}
+
+// streamOpen fails the check at stream-open unless the implementer of issue is still working and
+// the one request of its turn its stand-in keeps open is still open, with no other request of the
+// turn kept or held at the stand-in but the refused ones the check refused before it: what a check
+// reads at each read that relies on the kept stream (at). A request Oh My Pi sent again after the
+// first stalled would be a second one kept.
+func (r *adoptionProof) streamOpen(issue string, refused int, at string) {
+	r.t.Helper()
+	implementer := r.token(issue, claim.RoleImplementer)
+	stand := r.stands[implementer]
+	state := r.claim(implementer).State
+	if open, kept, held := stand.openStreams(), stand.streamedTurns(), stand.heldTurns(); open != 1 || kept != 1 || held != refused || state != string(supervise.StateWorking) {
+		r.fails("stream-open", "at %s, %s's stand-in has %d streams open of the %d it kept and held %d requests, and the claim is %s; "+
+			"want its one kept request still open, %d held, and the claim %s", at, implementer, open, kept, held, state, refused, supervise.StateWorking)
+	}
+	r.note("at %s, %s's stand-in still holds open the one request of its turn it kept (after %d refused), and the claim is %s", at, implementer, refused, state)
+}
+
+// adoptedAfter waits for the working copy to be adopted for the phase task of issue's tester once
+// the implementer's turn has ended: the mark from was taken, and the moment completed read, just
+// before the stand-in completed the turn's request. With no adoption within adoptionNextSweep of
+// completed it fails the check at assertion, saying why the task stayed. It answers the adoption.
+func (r *adoptionProof) adoptedAfter(assertion, issue string, from int, completed time.Time, why string) *loggedRecord {
+	r.t.Helper()
+	tester := r.token(issue, claim.RoleTester)
+	var adopted *loggedRecord
+	deadline := completed.Add(adoptionNextSweep)
+	for adopted == nil && time.Now().Before(deadline) {
+		if adopted = r.daemon.firstAfter(from, logOf(idleRigAdoptedLine, tester)); adopted == nil {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if adopted == nil || adopted.at.Sub(completed) > adoptionNextSweep {
+		r.fails(assertion, "the working copy was not adopted for %s's phase task within %s of the implementer's turn's end, at the next sweep: %s", tester, adoptionNextSweep, why)
+	}
+	return adopted
+}
+
+// prompted waits for the phase task of issue's tester to reach its stand-in within
+// adoptionNextSweep of completed, the moment the implementer's turn was completed, and answers how
+// long after it the task arrived. Too late, it fails the check at assertion, saying why (why).
+func (r *adoptionProof) prompted(assertion, issue string, completed time.Time, why string) time.Duration {
+	r.t.Helper()
+	tester, waiting := r.token(issue, claim.RoleTester), r.seededFor(issue, claim.RoleTester)
+	if !within(time.Until(completed.Add(adoptionNextSweep)), func() bool { return r.stands[tester].requestsHolding(waiting.marker) > 0 }) {
+		r.fails(assertion, "%s's phase task did not reach its stand-in within %s of the implementer's turn's end: %s", tester, adoptionNextSweep, why)
+	}
+	return time.Since(completed)
+}
+
+// sentAfter is adoptedAfter and then prompted: the tester's phase task adopted and at its
+// stand-in, each within adoptionNextSweep of completed. It answers how long after completed each
+// came.
+func (r *adoptionProof) sentAfter(assertion, issue string, from int, completed time.Time, why string) (time.Duration, time.Duration) {
+	r.t.Helper()
+	adopted := r.adoptedAfter(assertion, issue, from, completed, why)
+	return adopted.at.Sub(completed), r.prompted(assertion, issue, completed, why)
+}
+
+// toldLines is every Warn line of a hold past ten minutes (longHoldToldMessage) the daemon has
+// written for issue, oldest first.
+func (r *adoptionProof) toldLines(issue string) []loggedRecord {
+	return r.logs(func(record loggedRecord) bool {
+		return record.Message == longHoldToldMessage && record.Attrs["issue"] == issue
+	})
+}
+
+// holdNotices is every `worker-stalled` notice issue's architect has been told whose reason is a
+// hold's (longHoldReason), each payload replaced by its reason (architectNotices).
+func (r *adoptionProof) holdNotices(issue string) []listenerPublish {
+	var held []listenerPublish
+	for _, told := range r.architectNotices(issue, "worker-stalled") {
+		if strings.Contains(told.Payload, longHoldReason) {
+			held = append(held, told)
+		}
+	}
+	return held
+}
+
+// adoptionStandin is one pane's provider endpoint, over the stand-in every agent proof shares,
+// which records each request: it answers every turn with text, and the plugin's own side question
+// as the plugins' pane harness answers it (isSideQuestion), until a step holds the turns that
+// carry a word. It holds them one of two ways. A held turn (holdTurn, holdTurnAfter) waits,
+// unanswered, until the step releases it (releaseTurn), and is answered 529 with the retry-after
+// the hold named: holdTurn's is over Oh My Pi's own cap (writeOverloaded), so the turn ends in a
+// provider error and no retry of the host's hides it. A streamed turn (streamTurn) is answered with
+// a stream the stand-in keeps open with pings (keepAnthropicStream), so the turn runs past Oh My
+// Pi's wait for a stream's next event, until the step ends it (endStream) with the rest of a
+// message of one text block. A held turn is decided first, so a step that streams a word it also
+// holds has the request released from the hold, and every later one carrying it, streamed.
+type adoptionStandin struct {
+	*modelStandin
+
+	mu sync.Mutex
+	// hold is the word whose requests wait until release is closed, and retryAfter the retry-after
+	// of the 529 they are then answered with.
+	hold, retryAfter string
+	release          chan struct{}
+	held             int
+	// stream is the word whose requests are answered with a stream kept open until end is closed;
+	// streamed is how many requests have been so answered, and open how many of those streams are
+	// open now. Both count turns alone: a token count or a side question carrying the word is
+	// neither held nor streamed.
+	stream         string
+	end            chan struct{}
+	streamed, open int
+}
+
+// newAdoptionStandin starts the stand-in named name, and releases whatever it still holds or
+// streams when the test ends, before its server closes: a server's Close waits for every request
+// it is serving.
+func newAdoptionStandin(t *testing.T, name string) *adoptionStandin {
+	t.Helper()
+	s := &adoptionStandin{modelStandin: &modelStandin{name: name}}
+	s.serve(t, s)
+	t.Cleanup(s.releaseTurn)
+	t.Cleanup(s.endStream)
+	return s
+}
+
+func (s *adoptionStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	body, ok := s.take(w, req)
+	if !ok {
+		return
+	}
+	// Only a Messages request is a turn. Oh My Pi asks the same base for a token count of its
+	// own, which is answered a count.
+	if !strings.HasSuffix(req.URL.Path, "/v1/messages") {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"input_tokens":1000}`)
+		return
+	}
+	if isSideQuestion(body) {
+		streamAnthropicText(w, s.name, "PROCEEDING")
+		return
+	}
+	if release, retryAfter := s.holding(body); release != nil {
+		select {
+		case <-release:
+			writeOverloadedAfter(w, retryAfter)
+		case <-req.Context().Done():
+		}
+		return
+	}
+	if end := s.streaming(body); end != nil {
+		defer s.streamClosed()
+		keepAnthropicStream(w, req, s.name+standinModelID, "ANSWERED", end)
+		return
+	}
+	streamAnthropicText(w, s.name, "ANSWERED")
+}
+
+// holdTurn holds every later request carrying marker until releaseTurn, which answers it 529
+// with a retry-after over Oh My Pi's own cap.
+func (s *adoptionStandin) holdTurn(marker string) { s.holdTurnAfter(marker, "3600") }
+
+// holdTurnAfter is holdTurn whose release answers 529 with retryAfter, a count of seconds, as the
+// retry-after (writeOverloadedAfter).
+func (s *adoptionStandin) holdTurnAfter(marker, retryAfter string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hold, s.retryAfter, s.release = marker, retryAfter, make(chan struct{})
+}
+
+// holding is the channel a request's answer waits on when the request carries the held word, with
+// the retry-after it is then answered with, and nil when it does not.
+func (s *adoptionStandin) holding(body string) (chan struct{}, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.release == nil || !strings.Contains(body, s.hold) {
+		return nil, ""
+	}
+	s.held++
+	return s.release, s.retryAfter
+}
+
+// releaseTurn answers every held request 529, and answers every request after it as though no
+// hold had been.
+func (s *adoptionStandin) releaseTurn() {
+	s.mu.Lock()
+	release := s.release
+	s.hold, s.release = "", nil
+	s.mu.Unlock()
+	if release != nil {
+		close(release)
+	}
+}
+
+// heldTurns is how many requests the stand-in has held so far.
+func (s *adoptionStandin) heldTurns() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.held
+}
+
+// streamTurn answers every later request carrying marker with a stream kept open until
+// endStream.
+func (s *adoptionStandin) streamTurn(marker string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stream, s.end = marker, make(chan struct{})
+}
+
+// streaming is the channel whose close ends a request's kept stream when the request carries the
+// streamed word, counting the stream open, and nil when it does not.
+func (s *adoptionStandin) streaming(body string) chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.end == nil || !strings.Contains(body, s.stream) {
+		return nil
+	}
+	s.streamed++
+	s.open++
+	return s.end
+}
+
+// streamClosed counts one kept stream closed: completed, or given up by its client.
+func (s *adoptionStandin) streamClosed() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.open--
+}
+
+// endStream completes every kept stream with the rest of a message, and answers every request
+// after it with text.
+func (s *adoptionStandin) endStream() {
+	s.mu.Lock()
+	end := s.end
+	s.stream, s.end = "", nil
+	s.mu.Unlock()
+	if end != nil {
+		close(end)
+	}
+}
+
+// openStreams is how many kept streams are open now: a request the stand-in still answers, whose
+// turn has had neither its end nor its client's give-up.
+func (s *adoptionStandin) openStreams() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.open
+}
+
+// streamedTurns is how many requests the stand-in has answered with a kept stream so far.
+func (s *adoptionStandin) streamedTurns() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.streamed
 }

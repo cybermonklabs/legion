@@ -76,6 +76,8 @@ type Conn struct {
 	state        runtime.ConnState
 	unresulted   string
 	failures     map[string]error
+	// adoption is what every AdoptWorkingCopy answers beside its error (AnswerAdoptWorkingCopy).
+	adoption runtime.Adoption
 }
 
 // NewConn is a connection that accepts everything and reports no turn in flight.
@@ -137,11 +139,11 @@ func (c *Conn) Shutdown(_ context.Context) error {
 	return c.failures["Shutdown"]
 }
 
-func (c *Conn) AdoptWorkingCopy(_ context.Context, id runtime.GitIdentity, branch string, timeout time.Duration) error {
+func (c *Conn) AdoptWorkingCopy(_ context.Context, id runtime.GitIdentity, branch string, timeout time.Duration) (runtime.Adoption, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.adoptions = append(c.adoptions, Adoption{Identity: id, Branch: branch, Timeout: timeout})
-	return c.failures["AdoptWorkingCopy"]
+	return runtime.Adoption{EditsCommits: slices.Clone(c.adoption.EditsCommits)}, c.failures["AdoptWorkingCopy"]
 }
 
 // StartAtBranch records the start the daemon asked for and answers what SetStartAtBranch set, or
@@ -403,6 +405,15 @@ func (c *Conn) FailShutdown(err error) { c.fail("Shutdown", err) }
 
 // FailAdoptWorkingCopy makes every later AdoptWorkingCopy return err.
 func (c *Conn) FailAdoptWorkingCopy(err error) { c.fail("AdoptWorkingCopy", err) }
+
+// AnswerAdoptWorkingCopy makes every later AdoptWorkingCopy answer adoption beside its error, as
+// the shim answers the commits a stale working copy's update left its edits in, on a refusal too
+// (FailAdoptWorkingCopy). The zero value answers nothing again.
+func (c *Conn) AnswerAdoptWorkingCopy(adoption runtime.Adoption) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.adoption = adoption
+}
 
 // FailStartAtBranch makes every later StartAtBranch return err; nil clears it.
 func (c *Conn) FailStartAtBranch(err error) { c.fail("StartAtBranch", err) }

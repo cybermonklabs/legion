@@ -572,6 +572,13 @@ func sessionIDFault(id string) string {
 
 func (l launch) runsClaude() bool { return runtime.Of(l.spec.Backend) == runtime.BackendClaude }
 
+// resumesOMP is whether the launch resumes a recorded Oh My Pi session, by its file
+// (spec.ResumeSessionFile) or by its id (spec.ResumeSession). A Claude role's resume is Claude
+// Code's.
+func (l launch) resumesOMP() bool {
+	return !l.runsClaude() && (l.spec.ResumeSessionFile != "" || l.spec.ResumeSession != "")
+}
+
 // Spawn validation admits only claims that have a slot.
 func (l launch) slot() claim.Agent {
 	slot, _ := l.spec.Claim.Slot()
@@ -1499,7 +1506,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	// rather than moving the role onto a session id the daemon never recorded. A resume of a
 	// session named by its id alone resumes a recorded session too, so it is held the same way; a
 	// Claude role's resume is Claude Code's.
-	if !l.runsClaude() && (spec.ResumeSessionFile != "" || spec.ResumeSession != "") {
+	if l.resumesOMP() {
 		add(runtime.SessionExclusiveVariable, runtime.SessionExclusiveValue)
 	}
 	return env

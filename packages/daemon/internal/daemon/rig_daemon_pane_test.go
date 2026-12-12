@@ -164,7 +164,7 @@ func (r *rigRuntime) ReconcileOrphans(ctx context.Context, known []runtime.Known
 	return errors.Join(r.first.ReconcileOrphans(ctx, known, grace), r.second.ReconcileOrphans(ctx, known, grace))
 }
 
-func (r *rigRuntime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
+func (r *rigRuntime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) (runtime.Adoption, error) {
 	return r.holder(loc.Claim).AdoptWorkingCopy(ctx, loc, id, branch)
 }
 

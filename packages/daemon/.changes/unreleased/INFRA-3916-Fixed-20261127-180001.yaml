@@ -1,0 +1,50 @@
+kind: Fixed
+body: |-
+    A stale working copy no longer stops a phase task. Before and after the adoption's change,
+    the shim reads with no snapshot whether the working copy is stale, as jj's own check decides
+    it, and runs `jj workspace update-stale` only on one it reads as stale. Where one of the
+    check's jj commands fails or prints what the shim does not parse, it runs no update and
+    refuses the adoption, naming the check, and the daemon sends the task again at its next
+    sweep. The update leaves the edits that no jj command had recorded in a divergent commit that
+    is not checked out and no longer on disk, except where the operation the working copy
+    recorded no longer loads (after `jj op abandon` and `jj util gc`): jj's own refusal there reads
+    as stale too, and the update checks out jj's recovery commit with the edits kept on disk. The
+    shim's answer names each commit that holds edits off the disk in the new optional
+    field `editsCommits` of `adopt-working-copy-result` (a daemon or a shim of an
+    earlier release reads the frame as before), and the shim's log names it. The daemon records
+    the commit on the role's claim, in the new nullable column `claims.left_edits`, and every
+    prompt it sends that role names the commit in one sentence that says the edits are there,
+    until a turn takes one of those prompts: a task dropped or replaced before any prompt of it
+    reaches the agent leaves the sentence to the next task, across a daemon restart too, except a
+    restart before the store has taken a claim write that holds the commit, as after a refused one
+    (dispatch://INFRA-3916, R1). The daemon's own workspace read no longer overlaps the adoption,
+    and a jj command that snapshots the same workspace and commits while the adoption runs no
+    longer leaves it stale, or with the previous author, behind an answer of success; `@`'s
+    change can stay divergent with a commit of the adoption's own, which the role can abandon.
+    In the issue's own working copy, the adoption, the shim's workspace read and its start at the
+    branch each hold the new workspace lock (`.jj/legion-workspace.lock`) for their whole run. An
+    adoption in the working copy of a task's own branch holds that working copy's lock
+    (`<task's working copy>.lock`, under which its provision runs) instead, from before its
+    provision runs to its last command, and the provision runs no `jj workspace update-stale` on
+    a working copy that is there, except before the checkout of one whose checkout never
+    finished, which holds no file; the workspace read only tries that lock and is refused while
+    an adoption holds it. The adoption waits for jj's working-copy lock before its first command
+    and before its check after the change, and
+    it is done only when that check reads the working copy fresh and `@` undescribed and
+    authored by the requested identity. Otherwise it runs again, at most three times in all, and
+    an update names the divergent commit that already holds the edits too. Where another jj
+    command's operation was merged in beside its change, the adoption ends with
+    `jj metaedit --force-rewrite -r @`, so git's HEAD names `@`'s parent again after `jj new`. A
+    role's own jj command that loaded the repository before the change and commits only after the
+    adoption answered can still leave the working copy stale or `@` divergent;
+    `troubleshooting.md` says what the role then does.
+    The sentence that tells the role where a task's start at the branch moved its working copy
+    comes from the answer the daemon keeps on that task as soon as the start runs. That answer
+    stays with the task across an adoption's id rotation, an early result that ran no turn, and
+    a claim write the store refuses during the send. It also stays when the send ends after its
+    adoption named commits, whether on a refused claim write or while a read of the claim's row
+    is owed. Until the store has written the task with that sentence, the daemon keeps it in
+    memory only, so a daemon restart before that write loses it.
+time: 2026-11-27T18:00:01Z
+custom:
+    Issue: INFRA-3916
