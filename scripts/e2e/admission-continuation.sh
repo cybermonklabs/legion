@@ -7,10 +7,14 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 export LEGION_E2E_REPO_ROOT="$root"
-for input in LEGION_E2E_ADMISSION_DISPATCH_BIN ADMISSION_CONTINUATION_DRIVER \
-  LEGION_E2E_ADMISSION_CURRENT_BIN LEGION_E2E_ADMISSION_OMP_STANDIN LEGION_E2E_NATS_BIN; do
-  if [ -n "${!input:-}" ] && [ ! -x "${!input}" ]; then
-    echo "FAIL prerequisites: $input is not executable" >&2
+for input in \
+  LEGION_E2E_ADMISSION_DISPATCH_BIN:"${LEGION_E2E_ADMISSION_DISPATCH_BIN:-}" \
+  ADMISSION_CONTINUATION_DRIVER:"${ADMISSION_CONTINUATION_DRIVER:-}" \
+  LEGION_E2E_ADMISSION_CURRENT_BIN:"${LEGION_E2E_ADMISSION_CURRENT_BIN:-}" \
+  LEGION_E2E_ADMISSION_OMP_STANDIN:"${LEGION_E2E_ADMISSION_OMP_STANDIN:-}" \
+  LEGION_E2E_NATS_BIN:"${LEGION_E2E_NATS_BIN:-}"; do
+  if [ -n "${input#*:}" ] && [ ! -x "${input#*:}" ]; then
+    echo "FAIL prerequisites: ${input%%:*} is not executable" >&2
     exit 2
   fi
 done
@@ -111,9 +115,9 @@ path, host, store = sys.argv[1:]
 Path(path).write_text(json.dumps({"host": host, "port": -1, "http": f"{host}:-1",
                                 "jetstream": {"store_dir": store}}) + "\n")
 PY
-  printf 'command: %q -c %q\n' "$LEGION_E2E_NATS_BIN" "$proof_work/reference-nats.json" \
+  printf 'command: %q --config %q\n' "$LEGION_E2E_NATS_BIN" "$proof_work/reference-nats.json" \
     >>"$proof_evidence/commands.log"
-  "$LEGION_E2E_NATS_BIN" -c "$proof_work/reference-nats.json" >"$proof_evidence/reference-nats.log" 2>&1 &
+  "$LEGION_E2E_NATS_BIN" --config "$proof_work/reference-nats.json" >"$proof_evidence/reference-nats.log" 2>&1 &
   reference_pid=$!
   for _ in $(seq 1 120); do
     if grep -q 'Server is ready' "$proof_evidence/reference-nats.log" &&

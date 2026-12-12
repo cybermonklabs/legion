@@ -15,6 +15,9 @@
 For a prepared run, build each current program separately as below.
 The script accepts prebuilt Dispatch, driver, current `legion` and RPC stand-in inputs from this checkout.
 It builds each missing input once in its owned source copy before any test; no Go comparison builds a missing program during its deadline.
+Before sourcing helpers, the script requires each nonempty program override to pass `-x`.
+An invalid override prints `FAIL prerequisites: <variable> is not executable` without its value and exits 2.
+Unset or empty overrides use the normal build or pinned-fetch path.
 The compiled controls rebuild only the production producer changed by each patch.
 
 ```sh
@@ -55,6 +58,7 @@ The same compatible executable is passed to the original live helper, rather tha
 
 The original live proof still gets its own helper-owned broker through `LEGION_E2E_NATS_URL`.
 After it ends, the script claims another private loopback address with the existing NATS-host helper and starts a JetStream broker with both client and HTTP-monitor ports assigned by the kernel.
+The script passes its private JSON configuration to NATS through `--config`, with both listeners bound to the claimed address.
 It exports both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` for every reference run and clears the live-only URL from those runs.
 This is required even for the synchronous order and inheritance fixtures, which call `testnats.URL` directly.
 One test-server URL without its monitor is an error, and omitting both would let that pool start Docker.
