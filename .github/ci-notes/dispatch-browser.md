@@ -11,27 +11,22 @@ first sections below.
 
 ## The suite, its two lanes and the budget rule every job follows
 
-Every browser job of the Dispatch suite, in one place. ci.yaml calls it from two jobs, each
-with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request, and
-dispatch-browser with the full lane in the merge queue, on a dispatched run and on a pull request
-labelled `lane:dispatch_browser`; the nightly workflow calls it with
-the full lane, under the job id dispatch-browser. Each caller passes its own id as `job`, which
-GitHub puts before every job name of this file (`dispatch-browser-pr / shard-share (1)`) and which
-starts every artifact name, so two callers of one run share no artifact. Separate jobs build the
-Go binaries and the dashboard. The rows run on the shards, the three `-alone` projects, the
-`chromium-bus` project, and the two-process, fake-embedder, ask-card and visual jobs. The merge
-job combines the reports from the shard and alone legs and publishes the run's flake rate.
+Every browser job of the Dispatch suite is in one place.
+ci.yaml calls it from two jobs, each with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request, and dispatch-browser with the full lane.
+The nightly workflow calls it with the full lane, under the job id dispatch-browser.
+On a pull request the full lane holds only its slow shard job; its reached fast jobs still run.
+Each caller passes its own id as `job`, which GitHub puts before every job name of this file (`dispatch-browser-pr / shard-share (1)`) and which starts every artifact name, so two callers of one run share no artifact.
+Separate jobs build the Go binaries and the dashboard.
+The rows run on the admitted shards, the three `-alone` projects, the `chromium-bus` project, and the two-process, fake-embedder, ask-card and visual jobs.
+The merge job combines the reports from the admitted shard and alone legs and publishes the run's flake rate.
 
 Two lanes, one input.
 `pull-request` runs the projects a pull request is held to (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the fake-embedder job, which holds a check of the pull request it is on, and the ask-card job, which runs the ask card's rows the full real-stack share of the `@pr` rows cannot hold ([its section](#ask-card)); `full` runs every parallel project, the three `-alone` ones, `chromium-bus`, the two-process job, the visual review and that same embedder job, over every row, the ask card's among them.
-If a pull-request run selects `full`, the router does not also select `pull-request`: its rows and embedder already run in `full` on that same head.
-A pull request without that full selection still runs its ordinary `pull-request` lane.
-Scheduled main also runs that caller alongside the full lane for the daily target pairs.
-Its grouped pull-request-or-schedule gate is read by the central ci-ok classifier, so a selected caller that skips, fails, is cancelled or is absent fails the daily verdict too.
-The merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for the rest,
-each of which has the wall time for them. The reference rows are a preview on a pull request that
-gates nothing; the pull-request lane's own legs run them after their rows
-([their section](#the-third-lane-references)).
+The pull-request lane stays admitted when the full lane's fast jobs run on the same pull request: those jobs do not cover the held shard rows.
+Scheduled main also runs that caller alongside the full lane.
+Its grouped pull-request-or-schedule gate is read by the central ci-ok classifier, so a selected caller that skips, fails, is cancelled or is absent fails the scheduled verdict too.
+The merge queue, a workflow_dispatch and the nightly run run the full lane's slow shards too.
+The reference rows are a preview on an ordinary pull request that gates nothing; the pull-request lane's own legs run them after their rows ([their section](#the-third-lane-references)).
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include
@@ -89,7 +84,7 @@ The modelled jobs run rows as Bazel targets; ask-card retains its complete nativ
 For modelled jobs, two steps come before the browser step, "Set up Bazel" (.github/actions/setup-bazel) and "Build the legs' data with Bazel" (`bazel build //packages/dispatch:e2e_data`), and the browser step is a .github/actions/bazel-test step that runs the leg's target.
 "Set up Bazel" restores the shared repository cache and the job's disk cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
 The shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`; a restore under it hashes another path than the bare fill's save and finds no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
-The execution-job ceilings below stay fixed on ordinary runs; the scheduled comparison and dashboard producer guards are derived separately.
+The execution-job ceilings below stay fixed on every event; the dashboard producer's guard is derived separately.
 So the rule above stays true through the browser step's bound and not the job's, where the browser step's own longest run allows it.
 The two Bazel steps carry no budget of their own, and the job counts each at its maximum over a run that restored no Bazel cache, so it built cold.
 A budget on each would cost the rule's two-minute floor twice, where the steps took 2 to 5 s and 43 to 62 s.
@@ -113,7 +108,6 @@ The shard, alone and visual jobs do not fit.
 The shard job's browser step has 34 minutes, the hang guard its own section derives, and not the 33 that historical accounting left: 33 minutes, 1,980 s, are under the 2,000 s that guard reads before it rounds up to whole minutes (a p90 leg on the slowest runner seen, under a table up to a week old), so they would cut such a leg, and 21 minutes (the longest plus 15 per cent) is under both.
 Every other bound in the alone and visual jobs is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
 That historical accounting put the ordinary 56, 18 and 15-minute ceilings 9 s, 175 s and 44 s below their sums.
-The scheduled paired comparison's shard bounds are accounted for below.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The suite script reads the placed binaries under GITHUB_WORKSPACE, writes into a fresh private directory under RUNNER_TEMP, and moves reports and diagnostics into TEST_UNDECLARED_OUTPUTS_DIR.
 The workflow restores that invocation's outputs through its BEP before uploading them.
@@ -126,9 +120,8 @@ The full lane's historical sum was 3,369 s.
 These measurements predate target-owned file-store startup and the separate historical artifact, so they do not measure the current job.
 The wrapper now holds store preparation to 180 s and the final no-growth check to 120 s inside the browser step, rather than in separate workflow steps.
 The full lane's historical-dashboard download adds one 120 s bound outside that step.
-Scheduled-main CI runs each registered target twice through the shared paired-BEP action.
-Its full step has 68 minutes and its full shard job 90 (2 × 34 plus the old 22-minute remainder, before the added download bound); the pull-request and reference steps have 28 and 6 minutes within their unchanged 56-minute job.
-These are hang guards, not new runtime measurements; ordinary runs keep the 34, 14 and 3-minute step bounds and 56-minute job bound.
+Scheduled and ordinary runs keep the 34, 14 and 3-minute browser step bounds and 56-minute shard job bound.
+Scheduled cache-enabled/fresh registration and paired-run bounds await the shared executor's published interface.
 A step cut at its bound fails by its name, which is this file's signal to derive it again; an ordinary run whose sum passes its ceiling is closed by making a step faster.
 The remote cache's drain, the post step "Set up Bazel" adds ([the remote cache](ci-caches.md#the-remote-cache)), is in no step's bound and in no sum above: it runs after the job's last step, under the bound of "Set up Bazel", which sets none, waits only while the job's uploads stay queued, at most 60 s, and then counts the job's remote hits.
 
@@ -156,10 +149,9 @@ project over every row of the eleven spec files the reference framework's Verifi
 names and the nine of the reading list's walk, with main's parse-count walk beside them, so a pull
 request that changes the reference framework gets those rows from CI at its head rather than from
 a run by hand.
-On ordinary changes they run only with the pull-request lane, not beside the full lane, whose `chromium` project already holds every one of them.
-They do not gate ordinary pull requests; scheduled main runs both callers and requires each daily pair:
-.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs
-says why. The selection's spec files are written in one place, the `references)` arm of
+They run only where the pull-request lane runs; the full lane's held shards do not replace them on a pull request.
+They do not gate ordinary pull requests; scheduled main runs both callers and requires reference execution and report restoration, as .github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs explains.
+The selection's spec files are written in one place, the `references)` arm of
 .github/scripts/dispatch-browser-shard-suite.sh, the script the leg's browser steps run.
 
 Where they run. A leg of the shard job runs the pull-request rows (the unit `shard`, the target
@@ -170,7 +162,7 @@ The reference step keeps `continue-on-error` and its ordinary 3-minute bound.
 Its outputs are restored from its own Bazel result before uploading `<job>-references-…` artifacts.
 Its worker buckets keep their existing names, `dispatch-e2e-files-references-worker-<n>`.
 Each target checks its own prepared store after the suite, including failures.
-On scheduled main, the existing pull-request caller also runs so its twelve target labels receive their own daily pairs.
+On scheduled main, the existing pull-request caller also runs its twelve shard and reference target labels.
 Reference execution and restoration failures are not ignored on that scheduled guard; the ordinary pull-request preview stays non-gating.
 
 Its units. The first job lists `dispatch-browser-pr/references` beside `dispatch-browser-pr/shard`,
@@ -995,9 +987,9 @@ Before Bazel runs the shards, `"$RUNNER_TEMP/legion-runtime-inputs/runtime-input
 It requires `CONNECTIONS` and prints the existing `images` and `settings` JSON outputs, which the workflow appends to `GITHUB_OUTPUT`.
 Only `full` requires and hashes `DISPATCH_E2E_LEGACY_WEB_DIST` plus its sibling `COMMIT`.
 The Go runtime library reads the tree/file bytes and executable libraries and uses `tools/bazelci/inputidentity` for every nested identity, supplementing the shared runner tools with the browser image's tools.
-Image/options and the image's PostgreSQL 18 server bytes at `/usr/lib/postgresql/18/bin` remain declared; the harness still owns those servers.
+The collector's outputs include image/options and the image's PostgreSQL 18 server bytes at `/usr/lib/postgresql/18/bin`; the harness still owns those servers.
 `tool_attributes` and `//bazel/tools:with_tools` supply declared Bun, checkout-install and PostgreSQL-client inputs.
-The shared action takes the prepared image/settings JSON.
+The configured action does not consume the prepared image/settings JSON; shared service-identity wiring remains pending.
 The direct native route, `.github/scripts/dispatch-browser-shard-by-name.sh <job> <shard> <lane>`, passes `SERVICE_IMAGES_JSON` and `SERVICE_SETTINGS_JSON` to that same shared service writer, then runs exactly the named target without affected-target selection.
 Its BEP is `$RUNNER_TEMP/bazel-test/<job>-shard-<shard>/bep.json`; only the full lane passes the legacy environment variable.
 
@@ -1022,7 +1014,7 @@ container's `/__w/_temp` - and upload-artifact reported `there will be 1 file up
 for a four-line path whose four files all existed (runs 42407623876 and 42409479235).
 The target caches blob-report/ and rows/ together, and restoration recreates that one upload directory.
 Executed and reused results therefore reach `.github/scripts/dispatch-browser-latest-blobs.sh` and the merge job in the same layout.
-After a daily fresh invocation, restoration reads the shared action's retained first-invocation snapshot rather than the overwritten live testlogs.
+Restoration reads the configured action's retained invocation testlogs when available, or the BEP's materialized output paths.
 Missing required blobs, counts or row lists fail by leg; empty required files fail too.
 
 ## What the shard job collects after a run
@@ -1737,8 +1729,12 @@ multiprocess job's step that builds the same binary.
 
 ## Ask card
 
-It retains the existing full-lane replacement rule and the `inputs.lane == 'pull-request'` condition.
-`bazel/coverage-list.py` lists the native command with Playwright's `--list --reporter=json`.
+The ask card's four spec files run in the pull-request lane's native ask-card job when the configured plan selects `dispatch-browser-pr/ask-card`.
+They carry no `@pr`, so the normal pull-request shards do not duplicate them.
+The full lane's Chromium and iPhone shards cover them with the other untagged rows.
+The references lane covers different spec files.
+The job requires `inputs.lane == 'pull-request'` and its unit's selection; an empty `ci-ok-changes` input runs it directly for that lane.
+`bazel/coverage-list.py` lists the native command with Playwright's `--list --reporter=json`, retaining its files, projects and pull-request-only eligibility.
 
 It is the embedder job's shape: one Chromium install, one stack on the harness's own Postgres, the server built once so the harness finds it current, its own contracts build, and the dashboard job's build, downloaded and placed as every job that runs rows takes it ([that section](#dashboard-downloads)), so the job needs the dashboard job.
 

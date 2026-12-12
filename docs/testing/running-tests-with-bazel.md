@@ -8,12 +8,33 @@ bazel test --config=race //packages/envoy/internal/bus:bus_test    # under the r
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
 bazel test //.github/scripts:check_workflow_files_test             # one shell harness
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
-bazel/affected.sh origin/main HEAD                                 # test targets bazel-diff reaches from base to head (hashes both commits, stores nothing between runs)
+python3 bazel/bazel_patterns.py inventory                           # CI's configured populations and unchanged executor/cache shapes
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target
 ```
 
+CI's target membership and invocation flags live in `.github/ci/configurations.json`.
+`bazel-shards plan` expands those patterns, preserves each source executor's contiguous share, and writes an immutable `configured-plan.json` with digest-bound label files.
+Pull requests apply graph reach and the measured `.github/ci/pull-request-held-back.json` policy.
+Merge groups, schedules and ordinary dispatch trains request the full eligible population; a train stays a `workflow_dispatch` event.
+To inspect a local committed-head plan with an explicit comparison base:
+
+```sh
+work=$(mktemp -d)
+bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- plan \
+  --configurations .github/ci/configurations.json --workflow .github/workflows/ci.yaml \
+  --registry-mode head --base origin/main \
+  --out "$work/configured-plan.json"
+bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- list \
+  --plan "$work/configured-plan.json" --source contracts/contracts
+```
+
+`list` prints the plan digest; execution requires that same digest.
+A missing, malformed, wrong-head, wrong-run or missing-group manifest is an error, not an empty selection.
+Only a complete valid manifest can establish that an entry was not selected.
+Native work keeps its existing commands and services; its graph declaration is not proof of a completed execution port.
+
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
-`ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` on every non-draft run and fails on drift.
+`ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` in a merge group and on the daily run, not on a pull request, and fails on drift.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
@@ -140,8 +161,10 @@ The tool names are `bun`, `bun_checkout`, `checkout_state`, `go`, `go_workspace`
 
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles before it executes the test.
 Tool declaration alone does not install or start a service.
-The CI configuration passes `LEGION_RUNNER_TOOLS`, `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` as test inputs.
-`setup-bazel` and `bazel-test` write them using the versioned canonical encoding described in `.github/ci-notes/ci-caches.md`.
+The CI configuration accepts `LEGION_RUNNER_TOOLS`, `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` as test inputs.
+`setup-bazel` writes the runner identity with the one Go runtime-input writer.
+The configured `bazel-test` action has no named-service identity inputs; forwarding prepared service identities through it remains pending.
+Direct callers can use the same Go writer for service identities.
 Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
 
 `LEGION_RUNNER_TOOLS` also covers native shell utilities (including `env`, `id`, `timeout`, `realpath`, `cat` and `tail`), `jj`, Node, tmux, the `LEGION_TEST_OMP` executable and dedicated install payload, Python and libpq, and stable Docker engine settings including its build commit.
@@ -157,8 +180,8 @@ Missing optional tools or an unreachable Docker daemon are recorded as absent; a
 The optional `setup-bazel` input `require-tools` takes space-separated tool names, including `omp`, `python`, `libpq` and `docker_daemon`, and fails before tests if any is unavailable (`runtime-inputs runner --require <name>` is repeatable).
 For a target-owned container, `runtime-inputs services --docker-images-json '{"judge":"example/judge@sha256:<64 lowercase hex digits>"}'` inspects the pinned platform image and hashes its configuration defaults.
 Combine it with `--settings-json '{"judge":{"cpus":"2","memory":"4g","read_only":true}}'` to include run settings under the same logical name; supply no credentials or connection addresses.
-The shared `bazel-test` action's optional `docker-images` input forwards that pinned-image map in both ordinary and daily setup.
-It retains the same effective image/default/settings identities for the paired invocations.
+The configured action does not accept `docker-images` or service-settings inputs.
+Shared named-service identity wiring and scheduled cache-enabled/fresh comparisons await the shared tool's published interface.
 
 The Go, shell and Bun test macros accept the per-target `cacheable` opt-out of automatic `external` tagging.
 No target currently uses that opt-out.
@@ -251,9 +274,9 @@ A partially configured dedicated pair fails instead of mixing in the core server
 Outside that dedicated mode, native developer runs retain their complete `LEGION_TEST_*` pair or the rig's own service containers.
 The OMP suites keep core-only NATS, including their real JetStream probe and its two intentional skips.
 Main activates `go_workspace`, `postgresql` and `omp_release` before Bun imports; selected-checkout, label and overlay builds remain real Go commands.
-The existing `pi-legion/pi-legion` job preloads the real Docker judge image and records its platform bytes, defaults, effective run settings and engine identity.
+The existing `pi-legion/pi-legion` job preloads the real Docker judge image and prepares image/settings JSON; the configured action does not yet consume those outputs.
 Its preparation script reads `rig.sh judge-inputs`, whose argument templates use the same builder as real judge execution and identify generated paths, prompt/key contents, connection coordinates and row parameters as runtime-input roles.
-It registers main and score for scheduled-main daily comparison without changing their native scripts or worker counts.
+Main and score run once through the configured catalog; scheduled daily comparison registration remains pending.
 Score starts no server and keeps its 1,000,000-ms guard.
 
 Before an owning non-Go target's runner starts, the wrapper sets known unowned job-service variables to empty strings unless the caller explicitly sets those unowned variables in `env`.

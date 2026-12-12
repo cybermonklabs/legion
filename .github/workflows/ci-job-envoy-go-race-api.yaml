@@ -6,12 +6,12 @@ name: CI job envoy-go-race-api
 # own `if:` reads only their unit's presence in `bazel_units`, which lists it whenever the call
 # runs (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
-# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -61,11 +61,8 @@ jobs:
       matrix:
         leg: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race-api']['legs'] }}
     # Each invocation keeps its 70-minute test bound and the 1 GiB Bazel JVM.
-    # Scheduled main runs both invocations at this checkout: 140 minutes of tests,
-    # plus setup, compilation, comparison and artifact retention within 180.
-    # Pull requests and merge groups allow 70 minutes for tests plus 20 for setup,
-    # compilation and the connections report: 90 minutes.
-    timeout-minutes: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && 180 || 90 }}
+    # Allow 20 more minutes for setup, compilation and the connections report.
+    timeout-minutes: 90
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -84,18 +81,13 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && 180 || 90 }} # the job's timeout-minutes, for gh-read.sh
+      JOB_TIMEOUT_MINUTES: 90 # the job's timeout-minutes, for gh-read.sh
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The broker's store, which the package's contract tests open (brokerstoretest.Open in
       # internal/dispatch/api/contract_test.go) and skip without; a skip is a pass, so without this
       # variable they never run under the race detector.
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: envoy-go-race-api/legs[3]
-      BAZEL_TARGETS: >-
-        //packages/envoy/internal/dispatch/api:api_group1_test
-        //packages/envoy/internal/dispatch/api:api_group2_test
-        //packages/envoy/internal/dispatch/api:api_test
-        //.github/ci/jobs:envoy-go-race-api_steps
+      CONFIGURED_GROUP: envoy-go-race-api/legs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,14 +149,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs
           leg: ${{ matrix.leg }}
-          startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=4200 --run_under=//bazel/tools:with_tools
-          daily-compare: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
-          daily-suite: envoy-go-race-api
-          daily-targets: >-
-            //packages/envoy/internal/dispatch/api:api_test
-            //packages/envoy/internal/dispatch/api:api_group1_test
-            //packages/envoy/internal/dispatch/api:api_group2_test
       - name: Report the service's peak connections
         if: always()
         # It only measures, so it may neither fail nor hold the job: each read falls back to

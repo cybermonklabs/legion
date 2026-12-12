@@ -155,9 +155,9 @@ YAML
 # What `changes` gave the reporting job on a merge group: typecheck and envoy-client selected,
 # and worker-image, docs and the pull-request-only dispatch-browser-pr not, the tool reaching none of
 # their targets.
-selects='{"result": "success", "outputs": {"typecheck": "true", "envoy_client": "true", "worker_image": "false", "docs": "false", "dispatch_browser_pr": "false"}}'
+selects='{"result": "success", "outputs": {"planner_failed": "false", "held_back": "{}", "typecheck": "true", "envoy_client": "true", "worker_image": "false", "docs": "false", "dispatch_browser_pr": "false"}}'
 # The same with the tool reaching the worker image's target: the merge group runs it.
-image_selects='{"result": "success", "outputs": {"typecheck": "true", "envoy_client": "true", "worker_image": "true", "docs": "false", "dispatch_browser_pr": "false"}}'
+image_selects='{"result": "success", "outputs": {"planner_failed": "false", "held_back": "{}", "typecheck": "true", "envoy_client": "true", "worker_image": "true", "docs": "false", "dispatch_browser_pr": "false"}}'
 
 # jobs <name>=<status>[/<conclusion>]...: the run's jobs as the jobs route lists them, one JSON
 # object per line, as `gh api --jq '.jobs[] | …'` prints them, and the check run each of them
@@ -474,29 +474,27 @@ check "failing" "$(is "$(field .conclusion)" failure)"
 check "says the cancelled changes decided it" \
   "$(contains "$(field .output.summary)" 'reporting after changes was cancelled, which decides this merge-group run')"
 
-echo "case: a merge_group run whose changes wrote selector_failed=true"
-# changes could not answer which targets the change reaches, so it started every job whole,
-# and no run passes such a changes (ci-ok.sh): the group is decided, as by a failed changes, and
-# the posted verdict names the output.
+echo "case: a merge_group run whose configured planner failed"
+# A failed immutable plan decides the group even when every job already admitted succeeded.
 jobs typecheck=in_progress lint=in_progress envoy-client=queued
-failed_select='{"result": "success", "outputs": {"typecheck": "true", "envoy_client": "true", "worker_image": "true", "docs": "true", "selector_failed": "true"}}'
+failed_select='{"result": "success", "outputs": {"typecheck": "true", "envoy_client": "true", "worker_image": "true", "docs": "true", "planner_failed": "true", "held_back": "{}"}}'
 run_report "$failed_select" merge_group success
 check "posts although this job and changes succeeded" "$(is "$(posted)" 1)"
 check "failing" "$(is "$(field .conclusion)" failure)"
 check "titled with changes, the job whose output decided the run" \
   "$(contains "$(field .output.title)" '^changes decided this merge-group run: ')"
-check "says selector_failed decided it" \
-  "$(contains "$(field .output.summary)" 'reporting after changes wrote selector_failed=true: it could not answer which targets this change reaches')"
-check "and carries ci-ok.sh's error for it" \
-  "$(contains "$(field .output.summary)" 'needs.changes.outputs.selector_failed is true')"
+check "says configured planning decided it" \
+  "$(contains "$(field .output.summary)" 'reporting after configured planning failed')"
+check "carries ci-ok.sh's independent planner failure" \
+  "$(contains "$(field .output.summary)" 'needs.changes.outputs.planner_failed is not false')"
 
-echo "case: the same selector_failed in a group behind the front of the queue"
+echo "case: the same failed plan in a group behind the front of the queue"
 jobs typecheck=in_progress lint=in_progress
 behind
 run_report "$failed_select" merge_group success
 check "posts nothing, and leaves the verdict to the ci-ok job" "$(is "$(posted)" 0)"
 
-echo "case: the same selector_failed on a pull_request run"
+echo "case: the same failed plan on a pull_request run"
 jobs typecheck=in_progress
 run_report "$failed_select" pull_request success
 check "posts nothing" "$(is "$(posted)" 0)"

@@ -8,10 +8,8 @@
 #                      of `changes` for 'true', apart from pull_request, mapped to that output:
 #                      ci-ok.sh holds the job to success when the output is 'true' (ci-ok.jq);
 #   pull_request_only  those of them whose `if:` also holds `needs.changes.outputs.pull_request ==
-#                      'true'`: selected on a run that selects as a pull request, which a
-#                      pull_request run does and a dispatch naming as-pull-request-labels does too
-#                      (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request), or on
-#                      schedule when pull_request_on_schedule names the job;
+#                      'true'`: selected on an actual pull_request event, or on schedule when
+#                      pull_request_on_schedule names the job;
 #   pull_request_on_schedule
 #                      the pull_request_only jobs whose grouped `(pull_request == 'true' ||
 #                      github.event_name == 'schedule')` term also admits a scheduled run;
@@ -19,7 +17,7 @@
 #                      the test rule 13 of check-workflow-files.sh reads a merge-group-only job by
 #                      (`.github/scripts/ci_workflow_rules.py#MERGE_GROUP_ONLY`), which an `if:`
 #                      holding only `github.event_name != 'merge_group'` does not pass: selected
-#                      only on a merge_group run;
+#                      on a merge_group or daily schedule run;
 #   always_run         each job, but those CI_OK_EXEMPT names, whose `if:` tests no output of
 #                      `changes` (`changes` itself among them): it runs on every change, and ci-ok
 #                      holds it to success on every run;
@@ -33,25 +31,23 @@
 # No reader works the classes out a second way: check-workflow-files.sh refuses each job this program
 # leaves unclassified, and ci-ok-report.test.sh holds the program to each shape of `if:`.
 #
-# Read by .github/scripts/ci-ok-classes.sh (the ci-ok job, ci-ok-report.sh) and
-# .github/scripts/ci_ok_classes.py (lane-verdicts.py, ci_router_outputs.py's held-back outputs,
-# check-workflow-files.sh's rule 16, and bazel/bazel-select.sh's answer, whose output for a job is
-# the one selected_by maps it to): one reading, so no reader of the classes disagrees with another.
+# Read by ci-ok-classes.sh (the ci-ok job and ci-ok-report.sh) and by ci_ok_classes.py
+# (ci_workflow_rules.py, bazel/coverage-list.py, ci-bazel-jobs.test.sh and the placement reader).
+# The configured planner projects caller admission through this same classification.
 
 def exempt: (.env.CI_OK_EXEMPT // "[]") | fromjson;
 
-# The term that admits a job only where the run selects as a pull request. It names the changes
-# output pull_request, which says how the run selects and selects no job, so it is no output a job
-# is selected by.
+# The term that admits a job only on a pull-request run. It names the changes output
+# pull_request, which is 'true' only on a pull_request event and selects no job, so it is no output
+# a job is selected by.
 def pull_request_term: "needs\\.changes\\.outputs\\.pull_request\\s*==\\s*'[Tt][Rr][Uu][Ee]'";
 
-# The existing grouped alternative to the pull-request gate, not an independent schedule term
-# elsewhere in the condition. This is an exception within that class, not another selector.
+# The grouped alternative to the pull-request gate, not an independent schedule term elsewhere
+# in the condition. This is an exception within that class, not another selector.
 def pull_request_schedule_term:
   "\\(\\s*" + pull_request_term + "\\s*\\|\\|\\s*github\\.event_name\\s*==\\s*'schedule'\\s*\\)";
 
-# The term that admits a job only on a merge_group run: the event's own name, which a dispatch or
-# an approval's run never carries, whatever it selects as.
+# The term identifying merge-group work, also required on the daily schedule.
 def merge_group_term: "github\\.event_name\\s*==\\s*'merge_group'";
 
 def tested_outputs:

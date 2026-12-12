@@ -27,9 +27,9 @@ description: >-
   runner executables, their loader-resolved libraries, Git helpers and templates,
   compiler/linker support and system headers, OMP payloads, Python modules and libpq,
   and Docker daemon settings;
-  LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS start empty and
-  bazel-test replaces them with the effective services of its caller. Connection
-  addresses never identify a service, and these keys grant no cache eligibility.
+  LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS start empty.
+  The configured bazel-test action does not forward service identities.
+  Connection addresses never identify a service, and these keys grant no cache eligibility.
 
   In a job that builds or tests (neither `restore-cache` nor `restore-disk-cache` is 'false'), it
   reads and writes the remote cache in S3 when its three cache inputs (`cache-bucket`,
@@ -74,7 +74,7 @@ inputs:
     default: ""
   bazel-diff:
     description: >-
-      'true' to install bazel-diff on PATH as well, for bazel/affected.sh.
+      'true' to install bazel-diff on PATH as well, for tools/bazelci/cmd/bazel-shards.
     required: false
     default: "false"
   export-go-env:
@@ -326,7 +326,7 @@ runs:
         echo "use=true" >> "$GITHUB_OUTPUT"
 
     # Cache-enabled build/test jobs build the Go writer once with Bazel's pinned SDK, then
-    # validate required tools and optionally produce checkout state. bazel-test reuses the binary.
+    # validate required tools and optionally produce checkout state.
     # Either restore flag 'false' preserves the query-only/install-check skip: no identities
     # or required-input validation are produced there, even when those inputs are set.
     # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence

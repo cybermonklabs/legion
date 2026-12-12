@@ -1,20 +1,13 @@
-"""Bazel target patterns, read as Bazel's command line reads them, and `bazel query`.
+"""Configured Bazel populations, ordered target patterns, and native graph queries.
 
-A unit's patterns (BAZEL_TARGETS, whitespace-separated, a leading - subtracting:
-.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel) are read left to
-right, as `bazel test <patterns>` reads them, so `//a/... -//a/b/... //a/b:c_test`
-holds //a/b:c_test. Every script that reads them reads them here, so none comes to read a unit
-otherwise than Bazel and the first job do: bazel/bazel-select.sh, bazel/coverage-list.py,
-.github/scripts/go_name_lists.py, .github/scripts/ci-bazel-jobs.test.sh and
-.github/scripts/ci_unit_results.py.
-.github/scripts/check-image-trigger-paths.sh takes only its query and path_of, and
-packages/envoy/scripts/database-skips-targets.py only its query and flag_value.
-
-BAZEL names the Bazel command (default: bazel).
+The catalog is the only target-membership source. Each pattern set is read left to right,
+and subtraction in one set never removes a target supplied by another set.
+Independent readers retain query_lines, query, expression, path_of, flag_value and Graph.
 """
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 
@@ -28,24 +21,177 @@ class QueryFailed(Exception):
         self.reason = reason
 
 
-class UnitsFailed(Exception):
-    """`bazel/bazel-select.sh units` exited non-zero."""
-
-    def __init__(self, returncode, stderr):
-        lines = [line for line in stderr.splitlines() if line.strip()]
-        self.returncode = returncode
-        self.stderr = stderr
-        self.reason = lines[-1] if lines else f"exit {returncode}"
-        super().__init__(f"bazel/bazel-select.sh units failed: {self.reason}")
+CONFIGURATIONS = ".github/ci/configurations.json"
+SOURCE = re.compile(r"([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)")
 
 
-def read_units(cwd=None):
-    """The unit map `bazel/bazel-select.sh units` prints, parsed from JSON."""
-    script = os.path.join(os.path.dirname(os.path.realpath(__file__)), "bazel-select.sh")
-    done = subprocess.run([script, "units"], cwd=cwd, capture_output=True, text=True)
-    if done.returncode != 0:
-        raise UnitsFailed(done.returncode, done.stderr)
-    return json.loads(done.stdout)
+class ConfigurationsFailed(Exception):
+    """The configured population catalog is missing or malformed."""
+
+
+def pattern_sets(root):
+    """(caller, unit, patterns, pattern_set, configuration), in catalog order."""
+    path = os.path.join(root, CONFIGURATIONS)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            document = json.load(handle)
+        configurations = document["configurations"]
+        if not isinstance(configurations, list) or not configurations:
+            raise ValueError("no configurations")
+        found, names = [], set()
+        for configuration in configurations:
+            name = configuration["name"]
+            if name in names:
+                raise ValueError(f"duplicate configuration {name}")
+            names.add(name)
+            if not configuration["pattern_sets"]:
+                raise ValueError(f"{name}: no pattern sets")
+            executor = configuration["executor"]
+            if (not executor["workflow"] or not executor["job"]
+                    or not executor["matrix"] or executor["deadline_minutes"] < 1):
+                raise ValueError(f"{name}: incomplete executor reference")
+            for pattern_set in configuration["pattern_sets"]:
+                source, patterns = pattern_set["from"], pattern_set["patterns"]
+                match = SOURCE.fullmatch(source)
+                if (not match or not isinstance(patterns, list) or not patterns
+                        or any(not isinstance(p, str) or not p or p == "-" for p in patterns)
+                        or patterns[0].startswith("-")):
+                    raise ValueError(f"{name}: invalid pattern set from {source!r}")
+                found.append((match[1], match[2], patterns, pattern_set, configuration))
+        return found
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise ConfigurationsFailed(f"{CONFIGURATIONS}: {error}") from error
+
+
+def configured_units(root):
+    """Inventory projection for evidence, cache-fill and partition readers, not selection.
+
+    Workflow setup steps supply cache shapes; commands, patterns, flags and source legs come
+    only from the catalog. No query or workflow target-membership declaration is read here.
+    """
+    import yaml
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", ".github", "scripts"))
+    from workflow_expressions import Evaluator, Refused, input_enabled, interpolate, text_of, workflow_inputs
+
+    try:
+        with open(os.path.join(root, ".github/workflows/ci.yaml"), encoding="utf-8") as handle:
+            router = yaml.safe_load(handle)
+    except (OSError, yaml.YAMLError) as error:
+        raise ConfigurationsFailed(str(error)) from error
+
+    units, documents = {}, {}
+    for caller, unit, patterns, _, configuration in pattern_sets(root):
+        executor = configuration["executor"]
+        path = executor["workflow"]
+        try:
+            if path not in documents:
+                with open(os.path.join(root, path), encoding="utf-8") as handle:
+                    documents[path] = yaml.safe_load(handle)
+            job = documents[path]["jobs"][executor["job"]]
+            setup = [step for step in job.get("steps", [])
+                     if step.get("uses") == "./.github/actions/setup-bazel"]
+            entry = units.setdefault(caller, {}).setdefault(
+                unit, {"legs": len(executor["matrix"]), "patterns": patterns, "runs": []})
+            if entry["patterns"] != patterns or entry["legs"] != len(executor["matrix"]):
+                raise ValueError(f"{caller}/{unit}: conflicting configured populations")
+            for matrix in executor["matrix"]:
+                given = (router.get("jobs", {}).get(caller) or {}).get("with") or {}
+                inputs = workflow_inputs(documents[path], given, {})
+                evaluator = Evaluator({"inputs": inputs, "matrix": matrix})
+                calls = []
+                for step in setup:
+                    supplied = step.get("with") or {}
+                    calls.append({
+                        "job": text_of(interpolate(supplied.get("job", caller), evaluator)),
+                        "restore_cache": input_enabled(interpolate(supplied.get("restore-cache", "true"), evaluator)),
+                        "restore_disk_cache": input_enabled(interpolate(supplied.get("restore-disk-cache", "true"), evaluator)),
+                    })
+                entry["runs"].append({
+                    "workflow": path, "job": executor["job"], "matrix": matrix,
+                    "runs_on": executor["runner"], "setup_bazel": bool(setup),
+                    "restore_cache": any(call["restore_cache"] for call in calls),
+                    "setup_bazel_calls": calls,
+                    "steps": ([{"command": configuration["command"],
+                               "flags": configuration["flags"]}]
+                              if configuration["execution"] == "bazel" else []),
+                })
+        except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError, Refused) as error:
+            raise ConfigurationsFailed(f"{configuration['name']}: {error}") from error
+    return units
+
+
+def parse_attempt(value):
+    """Parse a canonical positive GitHub run attempt string ('1', '2', ...)."""
+    if not isinstance(value, str) or not value or not value.isascii() or not value.isdigit() or value.startswith("0"):
+        raise ValueError(f"invalid run_attempt {value!r}")
+    return int(value)
+
+
+def normalize_workflow(value):
+    """Validate and normalize a repository-relative workflow path."""
+    from pathlib import PurePosixPath
+
+    if not isinstance(value, str) or not value or "\\" in value:
+        raise ValueError(f"invalid workflow path {value!r}")
+    path = PurePosixPath(value)
+    if path.is_absolute() or ".." in path.parts or not path.parts or path == PurePosixPath("."):
+        raise ValueError(f"invalid workflow path {value!r}")
+    return path.as_posix()
+
+
+def read_configured_plan(path, head, run_id, attempt):
+    """Read digest-bound requested groups, separating plan-producer attempt from current attempt."""
+    import hashlib
+    from pathlib import Path
+
+    path = Path(path)
+    try:
+        raw = path.read_bytes()
+        plan = json.loads(raw.decode("utf-8"))
+        if not isinstance(plan, dict) or "plan_sha256" in plan:
+            raise ValueError("malformed configured plan")
+        plan_attempt = parse_attempt(plan["run_attempt"])
+        current_attempt = parse_attempt(attempt)
+        if (plan["schema"] != 1 or not head or plan["head"] != head
+                or not run_id or plan["run_id"] != run_id
+                or plan_attempt > current_attempt
+                or plan["selection_complete"] is not True
+                or not isinstance(plan["entries"], list)
+                or not isinstance(plan["requested"], dict)):
+            raise ValueError("missing, wrong-head, wrong-run or incomplete configured plan")
+        failed = plan["outputs"]["planner_failed"]
+        if (failed not in ("true", "false") or bool(plan.get("placement_error")) != (failed == "true")
+                or plan["profile"] not in ("full", "pull-request")):
+            raise ValueError("inconsistent planning verdict/profile")
+        seen, selected = set(), {}
+        for entry in plan["entries"]:
+            identity = entry["entry"]
+            workflow = normalize_workflow(entry["workflow"])
+            entry["workflow"] = workflow
+            if identity in seen or type(entry["selected"]) is not bool or not entry["groups"]:
+                raise ValueError(f"duplicate or incomplete group {identity}")
+            seen.add(identity)
+            for group in entry["groups"]:
+                relative = Path(group["labels_file"])
+                if relative.is_absolute() or ".." in relative.parts:
+                    raise ValueError("labels file escapes plan")
+                body = (path.parent / relative).read_bytes()
+                labels = body.decode().split()
+                if (hashlib.sha256(body).hexdigest() != group["labels_sha256"]
+                        or group["count"] != len(labels) or labels != sorted(set(labels))
+                        or any(not label.startswith("//") or ":" not in label for label in labels)
+                        or entry["selected"] and not labels):
+                    raise ValueError(f"invalid requested labels of {identity}")
+                group["labels"] = labels
+            if entry["selected"]:
+                selected.setdefault(entry["caller"], {}).setdefault(entry["unit"], []).append(entry["leg"])
+        if selected != plan["requested"]:
+            raise ValueError("requested inventory and selected groups differ (missing group)")
+        plan["plan_sha256"] = hashlib.sha256(raw).hexdigest()
+        return plan
+    except (OSError, KeyError, TypeError, ValueError, UnicodeError) as error:
+        raise ConfigurationsFailed(f"{path}: {error}") from error
 
 
 def query_lines(text, output="label"):
@@ -183,3 +329,13 @@ class Graph:
                 return None
             held = held - named if negative else held | named
         return held
+
+
+if __name__ == "__main__":
+    import sys
+    if sys.argv[1:] != ["inventory"]:
+        raise SystemExit("usage: python3 bazel/bazel_patterns.py inventory")
+    try:
+        print(json.dumps(configured_units(".")))
+    except ConfigurationsFailed as error:
+        raise SystemExit(str(error))
