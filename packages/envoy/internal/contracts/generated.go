@@ -505,6 +505,7 @@ var DispatchEventTypes = []string{
 var DispatchSignInScopes = []string{
 	"person",
 	"p0",
+	"issue-create",
 }
 
 // BrokerRequestReasonMax is the most characters, counted as Unicode code points, the reason of a

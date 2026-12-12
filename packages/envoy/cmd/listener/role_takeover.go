@@ -672,15 +672,15 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	bounded := lifeOver && !handover
 	var last uint64
 	if bounded {
-		var err error
-		last, err = lastStoredOn(ctx, cfg.client, forms)
+		held, end, err := formsHoldingFrom(ctx, cfg.client, forms, record.Next)
 		if err != nil {
 			return result, fmt.Errorf("read the end of %s: %w", strings.Join(forms, " and "), err)
 		}
-		if last == 0 || last < record.Next {
+		if len(held) == 0 {
 			record.Finished = true
 			return settle(record, true, nil)
 		}
+		forms, last = held, end
 	}
 	holder, err := readRoleClaimHolder(ctx, cfg, record.Role)
 	if err != nil {
@@ -844,16 +844,23 @@ func agentSubjectForms(session string) []string {
 	return contracts.TopicForms(contracts.LegacyAgentSubject(session))
 }
 
-func lastStoredOn(ctx context.Context, client *bus.Client, subjects []string) (uint64, error) {
+// formsHoldingFrom keeps each of forms whose last stored message is at or after next, with the
+// highest of their last sequences, so a bounded pass reads no form that holds nothing it can copy.
+func formsHoldingFrom(ctx context.Context, client *bus.Client, forms []string, next uint64) ([]string, uint64, error) {
+	held := forms[:0]
 	var last uint64
-	for _, subject := range subjects {
+	for _, subject := range forms {
 		seq, err := client.LastStoredSequence(ctx, subject)
 		if err != nil {
-			return 0, err
+			return nil, 0, err
 		}
+		if seq == 0 || seq < next {
+			continue
+		}
+		held = append(held, subject)
 		last = max(last, seq)
 	}
-	return last, nil
+	return held, last, nil
 }
 
 // firstStoredOn treats a subject that holds nothing (nats.ErrMsgNotFound) as left out, and

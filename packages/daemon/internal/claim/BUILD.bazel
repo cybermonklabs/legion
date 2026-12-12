@@ -23,6 +23,7 @@ go_test(
         "claim_test.go",
         "project_key_test.go",
         "sessionwork_test.go",
+        "slot_resolution_test.go",
         "tree_test.go",
     ],
     data = [
