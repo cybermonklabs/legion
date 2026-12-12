@@ -2567,7 +2567,6 @@ func (s *Store) markOverflowed(key string) error {
 		state.Overflowed = true
 		// This head will never publish again. Its dead mark must not consume the room
 		// needed to persist the terminal refusal, even at the record bound.
-		clearPublishing(state)
 		return true, nil
 	})
 	return err
