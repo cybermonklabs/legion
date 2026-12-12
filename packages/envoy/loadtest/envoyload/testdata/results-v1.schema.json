@@ -1228,6 +1228,238 @@
         }
       }
     },
+    "maker_api_answer": {
+      "$comment": "The answer to one JetStream API request of the harness's own user, for side B's makers: when it came, the request's subject, and its error, empty for none.",
+      "type": "object",
+      "required": ["at", "subject", "error"],
+      "properties": {
+        "at": { "$ref": "#/$defs/time" },
+        "subject": { "type": "string" },
+        "error": { "type": "string" }
+      }
+    },
+    "maker_resume_point": {
+      "$comment": "A registration's resume point: the stream's identity and the sequence after which the session's consumer starts.",
+      "type": "object",
+      "required": ["stream_id", "seq"],
+      "properties": {
+        "stream_id": { "type": "string" },
+        "seq": { "$ref": "#/$defs/count" }
+      }
+    },
+    "pause_relays_event": {
+      "$comment": "Side B's pause_relays (COUNTERS.md, \"Side B's event catalogue\"): the share, the sessions it stopped answering and when, and, for a run that tells them to answer again, after how long and when they did.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["share", "sessions", "session_ids", "paused_at", "answer_again_after_s", "answered_again_at"],
+      "properties": {
+        "share": { "type": "number", "minimum": 0, "maximum": 1 },
+        "sessions": { "$ref": "#/$defs/count" },
+        "session_ids": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "paused_at": { "$ref": "#/$defs/nullable_time" },
+        "answer_again_after_s": { "$ref": "#/$defs/nullable_number" },
+        "answered_again_at": { "$ref": "#/$defs/nullable_time" }
+      }
+    },
+    "restart_lost_event": {
+      "$comment": "Side B's restart_lost: each restart's session, a fresh restart target the maker started, its listener, the stream sequence of the message it answered done, and its owed count read before the delete, its consumer's delivered sequence, the delete's answer, the listener's missing-consumer line, the alert's wait, the resume point, the registration's answer (a session transcript, with Go's field names) and the new consumer's CREATED advisory.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["count", "wait_for_alert", "restarts"],
+      "properties": {
+        "count": { "$ref": "#/$defs/count" },
+        "wait_for_alert": { "type": "boolean" },
+        "restarts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["session_id", "listener", "message_stream_seq", "owed", "delivered_stream_seq", "delete", "missing_consumer_line", "alert", "resume", "registration", "consumer_created"],
+            "properties": {
+              "session_id": { "type": "string", "minLength": 1 },
+              "listener": { "type": "string" },
+              "message_stream_seq": { "$ref": "#/$defs/count" },
+              "owed": { "$ref": "#/$defs/count" },
+              "delivered_stream_seq": { "$ref": "#/$defs/count" },
+              "delete": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/maker_api_answer" }] },
+              "missing_consumer_line": { "type": ["object", "null"] },
+              "alert": { "type": ["object", "null"] },
+              "resume": { "$ref": "#/$defs/maker_resume_point" },
+              "registration": { "type": ["object", "null"] },
+              "consumer_created": { "type": ["object", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "repair_at_confirm_event": {
+      "$comment": "Side B's repair_at_confirm: each repair's session, a fresh restart target the maker started, its listener, the stream sequence of the message it answered done, its owed count and resume point, the barrier's hold, its arm, the reach the control reported and when the maker read it, the delete's answer, the release and the hold's length, the registration's answer, the relay's missing-consumer line, which fails the step, and the new consumer's CREATED advisory.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["count", "repairs"],
+      "properties": {
+        "count": { "$ref": "#/$defs/count" },
+        "repairs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["session_id", "listener", "message_stream_seq", "owed", "resume", "hold_id", "armed_at", "reached", "reached_at", "delete", "released_at", "hold_ms", "registration", "missing_consumer_line", "consumer_created"],
+            "properties": {
+              "session_id": { "type": "string", "minLength": 1 },
+              "listener": { "type": "string" },
+              "message_stream_seq": { "$ref": "#/$defs/count" },
+              "owed": { "$ref": "#/$defs/count" },
+              "resume": { "$ref": "#/$defs/maker_resume_point" },
+              "hold_id": { "type": "string" },
+              "armed_at": { "$ref": "#/$defs/nullable_time" },
+              "reached": { "type": ["object", "null"] },
+              "reached_at": { "$ref": "#/$defs/nullable_time" },
+              "delete": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/maker_api_answer" }] },
+              "released_at": { "$ref": "#/$defs/nullable_time" },
+              "hold_ms": { "$ref": "#/$defs/nullable_number" },
+              "registration": { "type": ["object", "null"] },
+              "missing_consumer_line": { "type": ["object", "null"] },
+              "consumer_created": { "type": ["object", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "resume_session_event": {
+      "$comment": "Side B's resume_session: each session registered again, its listener, its resume point and the registration's answer with its gap, and each session the maker refused, and why.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["sessions", "resumed", "refused"],
+      "properties": {
+        "sessions": { "$ref": "#/$defs/count" },
+        "resumed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["session_id", "listener", "resume", "registration"],
+            "properties": {
+              "session_id": { "type": "string", "minLength": 1 },
+              "listener": { "type": "string", "minLength": 1 },
+              "resume": { "$ref": "#/$defs/maker_resume_point" },
+              "registration": { "type": "object" }
+            }
+          }
+        },
+        "refused": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["session_id", "reason"],
+            "properties": {
+              "session_id": { "type": "string", "minLength": 1 },
+              "reason": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    "plant_gap_event": {
+      "$comment": "Side B's plant_gap: its subject, the 20 sequences it stored, the census floor that passed them, each delete's answer, the stream's first sequence after them, the resume point, the session, its registration's answer with its gap and consumer start, each heartbeat's answer, the first message's sequence, its frame's Envoy-Gap, and the gap notices the session's client counts.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["subject", "sequences", "census_floor", "deletes", "first_seq_after", "resume", "session_id", "answer", "heartbeats", "first_message_seq", "first_frame_gap", "gap_notices"],
+      "properties": {
+        "subject": { "type": "string", "minLength": 1 },
+        "sequences": { "type": "array", "items": { "$ref": "#/$defs/count" } },
+        "census_floor": { "$ref": "#/$defs/nullable_count" },
+        "deletes": { "type": "array", "items": { "$ref": "#/$defs/maker_api_answer" } },
+        "first_seq_after": { "$ref": "#/$defs/nullable_count" },
+        "resume": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/maker_resume_point" }] },
+        "session_id": { "type": ["string", "null"] },
+        "answer": { "type": ["object", "null"] },
+        "heartbeats": { "type": "array", "items": { "type": "object" } },
+        "first_message_seq": { "$ref": "#/$defs/nullable_count" },
+        "first_frame_gap": { "type": ["boolean", "null"] },
+        "gap_notices": { "$ref": "#/$defs/count" }
+      }
+    },
+    "forget_then_complete_event": {
+      "$comment": "Side B's forget_then_complete: its replica, its session and messages, the forget record, the relay starts between a message's two frames, the acknowledgements the tap saw, the open-receipts gauge at the next scrape, the relay end's open receipts, and the deregistration.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["machine_id", "listener", "session_id", "messages", "stream_seqs", "forget", "relay_starts_between_frames", "acked", "open_receipts_gauge", "gauge_scraped_at", "relay_end_open_receipts", "deregistered_at"],
+      "properties": {
+        "machine_id": { "type": "string" },
+        "listener": { "type": ["string", "null"] },
+        "session_id": { "type": "string" },
+        "messages": { "$ref": "#/$defs/count" },
+        "stream_seqs": { "type": "array", "items": { "$ref": "#/$defs/count" } },
+        "forget": { "type": ["object", "null"] },
+        "relay_starts_between_frames": { "$ref": "#/$defs/count" },
+        "acked": { "$ref": "#/$defs/count" },
+        "open_receipts_gauge": { "$ref": "#/$defs/nullable_number" },
+        "gauge_scraped_at": { "$ref": "#/$defs/nullable_time" },
+        "relay_end_open_receipts": { "$ref": "#/$defs/nullable_count" },
+        "deregistered_at": { "$ref": "#/$defs/nullable_time" }
+      }
+    },
+    "uncounted_window_event": {
+      "$comment": "Side B's uncounted_window: the census pin, each listener's hold of census-before-fetch, the holder and its reach, the sequences published and the count purged, which the comparator sets against the largest uncounted of the listeners, the purge's answer, the release and the hold's length.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["messages", "subject", "pin_ttl_ms", "arms", "holder", "reached_at", "published", "purge", "purged", "released_at", "hold_ms"],
+      "properties": {
+        "messages": { "$ref": "#/$defs/count" },
+        "subject": { "type": "string", "minLength": 1 },
+        "pin_ttl_ms": { "$ref": "#/$defs/nullable_number" },
+        "arms": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["instance", "hold_id"],
+            "properties": {
+              "instance": { "type": "string", "minLength": 1 },
+              "hold_id": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "holder": { "type": ["string", "null"] },
+        "reached_at": { "$ref": "#/$defs/nullable_time" },
+        "published": { "type": "array", "items": { "$ref": "#/$defs/count" } },
+        "purge": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/maker_api_answer" }] },
+        "purged": { "$ref": "#/$defs/nullable_count" },
+        "released_at": { "$ref": "#/$defs/nullable_time" },
+        "hold_ms": { "$ref": "#/$defs/nullable_number" }
+      }
+    },
+    "plant_unrelayed_at_bind_event": {
+      "$comment": "Side B's plant_unrelayed_at_bind: the setup's readiness alone, never the final absence: the planted ids, each earlier process's acknowledgement of relay-before-first-start, the replacement's start and /v1, each planted registration's answer, the old holder's engaged report, the kill fence, the setup's length, the old holder's SIGTERM and the moved sessions.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["machine_id", "old_instance_id", "new_instance_id", "planted", "arms", "replacement_started_at", "new_ready_at", "registrations", "engaged", "fence_at", "setup_s", "sigterm_at", "moved_sessions", "unanswered_within_bound"],
+      "properties": {
+        "machine_id": { "type": "string" },
+        "old_instance_id": { "type": ["string", "null"] },
+        "new_instance_id": { "type": "string" },
+        "planted": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "arms": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["instance", "process_id", "session_ids", "count"],
+            "properties": {
+              "instance": { "type": "string" },
+              "process_id": { "type": "string" },
+              "session_ids": { "type": ["array", "null"], "items": { "type": "string" } },
+              "count": { "$ref": "#/$defs/count" }
+            }
+          }
+        },
+        "replacement_started_at": { "$ref": "#/$defs/nullable_time" },
+        "new_ready_at": { "$ref": "#/$defs/nullable_time" },
+        "registrations": { "type": "array", "items": { "type": "object" } },
+        "engaged": { "type": ["object", "null"] },
+        "fence_at": { "$ref": "#/$defs/nullable_time" },
+        "setup_s": { "$ref": "#/$defs/nullable_number" },
+        "sigterm_at": { "$ref": "#/$defs/nullable_time" },
+        "moved_sessions": { "$ref": "#/$defs/count" },
+        "unanswered_within_bound": { "$ref": "#/$defs/count" }
+      }
+    },
     "events": {
       "$comment": "One field for each event of the README's catalogue, each a list of the event's instances in the run. A side B maker records under comparison, by side B's schema.",
       "type": "object",
@@ -1245,7 +1477,15 @@
         "revoke_credential": { "type": "array", "items": { "$ref": "#/$defs/revoke_credential_event" } },
         "nojs_requests": { "type": "array", "items": { "$ref": "#/$defs/nojs_requests_event" } },
         "run_end_stop": { "type": "array", "items": { "$ref": "#/$defs/run_end_stop_event" } },
-        "registration_refusal": { "type": "array", "items": { "$ref": "#/$defs/registration_refusal_event" } }
+        "registration_refusal": { "type": "array", "items": { "$ref": "#/$defs/registration_refusal_event" } },
+        "pause_relays": { "type": "array", "items": { "$ref": "#/$defs/pause_relays_event" } },
+        "restart_lost": { "type": "array", "items": { "$ref": "#/$defs/restart_lost_event" } },
+        "repair_at_confirm": { "type": "array", "items": { "$ref": "#/$defs/repair_at_confirm_event" } },
+        "resume_session": { "type": "array", "items": { "$ref": "#/$defs/resume_session_event" } },
+        "plant_gap": { "type": "array", "items": { "$ref": "#/$defs/plant_gap_event" } },
+        "forget_then_complete": { "type": "array", "items": { "$ref": "#/$defs/forget_then_complete_event" } },
+        "uncounted_window": { "type": "array", "items": { "$ref": "#/$defs/uncounted_window_event" } },
+        "plant_unrelayed_at_bind": { "type": "array", "items": { "$ref": "#/$defs/plant_unrelayed_at_bind_event" } }
       }
     },
     "comparison_side": {
