@@ -2952,11 +2952,11 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 // supervisor's own (supervise.WakePace, the rate and the burst the machines are held to), which
 // the outbox reads through that supervisor where it writes the line (wakeRan); the pacer both
 // lanes wait in — the workflow's catch-up through its catchUpPacing, the machines at their gate —
-// was built before either of them (run). The outbox's two reads of one pull
-// request, the merge-queue read and the second read of a conflicting head, read GitHub through
-// this runtime's own read of a pull request, apply its answer as every read of this runtime does,
-// the base's rules read with it on a conflicting answer, and wait this runtime's wait before they
-// read again (readPullRequest, applyMergeability, mergeStateWait); a second read whose last
+// was built before either of them (run). The outbox's merge-queue read uses this runtime's
+// head-bound read and mergeability callback. Its conflict confirm follows an open newer head,
+// prepares the whole answer, records a merged answer, or applies its mergeability
+// (readPullRequest, followHead, readMergeabilityAnswer, applyMergeabilityAnswer). Both rows wait
+// this runtime's wait before another attempt (mergeStateWait); a conflict confirm whose last
 // attempt read no answer hands the head to this runtime's merge-state reader to follow
 // (queueMergeStateFollow). The outbox's branch create runs the private-name rules boot compiled
 // (privateNameRules). All are set before the records' wake can reach the outbox
@@ -2977,6 +2977,8 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.issueLocks = w.issueLocks
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
 	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
+	w.outbox.followHead = w.followHead
+	w.outbox.readMergeabilityAnswer, w.outbox.applyMergeabilityAnswer = w.readMergeabilityAnswer, w.applyMergeabilityAnswer
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
 	w.outbox.readLinkedPullRequest, w.outbox.linkHead = w.readLinkedPullRequest, w.setLinkHead
 	w.outbox.openPullRequestsOn, w.outbox.heardSpelling = w.openPullRequestsOn, w.heardSpelling

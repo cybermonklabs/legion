@@ -338,6 +338,8 @@ func (r *linkedRig) outbox() *outbox {
 	return &outbox{log: slog.New(slog.NewJSONHandler(r.logs, nil)), pool: r.pool, records: r.w.records, dispatchProject: "CAPTURE", tokens: roleTokens{},
 		githubAPI: r.github.url, repositories: r.w.repositories, handlers: r.w.handlers, now: r.clock.Now,
 		readPullRequest: r.w.readPullRequest, applyMergeability: r.w.applyMergeability, mergeStateWait: r.w.mergeStateWait,
+		followHead:             r.w.followHead,
+		readMergeabilityAnswer: r.w.readMergeabilityAnswer, applyMergeabilityAnswer: r.w.applyMergeabilityAnswer,
 		queueMergeStateFollow: r.w.queueMergeStateFollow, readLinkedPullRequest: r.w.readLinkedPullRequest, linkHead: r.w.setLinkHead}
 }
 

@@ -2328,6 +2328,15 @@ These arrive as messages on the Dispatch issue:
   queued for the phase the issue has left, so the daemon drops it unsent and owes the claim
   none.
 
+The per-issue read, merge-state ladder, base's batch and conflict confirm follow a newer open
+head from GitHub before judging its merge state.
+A read older than the recorded clock moves nothing, and a synchronize applies nothing if the
+recorded head or its clock changed after the read's lookup.
+A CI settlement of another head asks for a merge-state read in every workflow phase.
+Any merged answer records GitHub's actual merged head, merge commit, base and merge time and
+ends that reader, including a whole GraphQL answer that replaces an earlier open REST answer.
+The merge-queue read remains bound to its head and applies no synchronize.
+
 An issue that stays in `testing`, `reviewing`, `accepting`, `retro` or `merging` while its head
 conflicts with its base is waiting on a merge forward or on nothing at all. The daemon
 reads the pull request's mergeability twice, at least a minute apart, and acts only on a conflict
@@ -3130,9 +3139,9 @@ tells nothing: that completion decides the issue.
   that repository's events and nothing redelivers them. The repository is worked. The daemon's
   read of an issue's pull request, at the daemon's start and after every handoff
   ([GitHub events wait](#github-events-wait)), still brings in an opened pull request, a new head,
-  the head's mergeability and merge state, and a deciding review. Nothing brings in a merge or a CI
-  settlement, so an issue that waits on one of those does not move. An operator installs
-  Dispatch's GitHub App on the repository ([The GitHub Apps](/legion/legion/running-legion/#the-github-apps));
+  the head's mergeability and merge state, a merge and a deciding review.
+  Those reads do not replace missing CI settlement events, so an issue waiting on one still needs it.
+  An operator installs Dispatch's GitHub App on the repository ([The GitHub Apps](/legion/legion/running-legion/#the-github-apps));
   the daemon asks Dispatch again on its own, 30 s doubling to 10 min, and the line goes at the
   first answer that the App is installed.
   `the webhook App check failed: GITHUB_APP_UNCONFIGURED: …` is a Dispatch that holds no App key
