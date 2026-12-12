@@ -10,7 +10,8 @@
 # It rewrites package.json, so it runs in a copy of the package (the target's). It checks the
 # Claude Code tarball's own dist/ and legion/ for private names, with the same community-skill
 # exclusions as the release action. Both tarballs go to <destination>, by default the target's
-# undeclared outputs, from which the job uploads them as claude-envoy-pr.
+# undeclared outputs, which the leg keeps in its bazel-bep artifact
+# (.github/scripts/leg-evidence.sh).
 #
 # Usage: tests/pack-check.sh [destination]
 set -euo pipefail

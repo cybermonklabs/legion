@@ -192,7 +192,8 @@ bun_test(
 
 # Job test-arm64: the release's two packs, the Claude Code plugin and the Codex plugin
 # (tests/pack-check.sh), after the build they pack (_BUILT): both tarballs go to the target's
-# undeclared outputs, from which the job uploads claude-envoy-pr.
+# undeclared outputs, which the leg keeps in its bazel-bep artifact
+# (.github/scripts/leg-evidence.sh).
 bun_script_test(
     name = "pack",
     before = _BUILT,
