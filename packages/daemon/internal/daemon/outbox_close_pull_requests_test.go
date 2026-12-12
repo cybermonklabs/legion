@@ -167,12 +167,14 @@ func TestTheMergeClosesEachOtherPullRequestOfTheIssue(t *testing.T) {
 	want := record.TaskPullRequestsClose{Generation: taskBranchIssue.Generation, Numbers: []int{1, 3}, Comment: "Merged in #2."}
 	closes := closeRows()
 	if len(closes) != 1 || !reflect.DeepEqual(closes[0], want) {
-		t.Fatalf("the rows that close pull requests after b's merge = %+v, want the one %+v: the open pull request of each other task, and none on a branch no task holds", closes, want)
+		t.Errorf("the rows that close pull requests after b's merge = %+v, want the one %+v: the open pull request of each other task, and none on a branch no task holds", closes, want)
 	}
-	row := mustOutboxRow(t, taskBranchIssue.Key, closes[0], time.Now())
-	for range 2 {
-		if err := rig.runner.execute(context.Background(), row); err != nil {
-			t.Fatalf("execute the row that closes pull requests: %v", err)
+	for _, close := range closes {
+		row := mustOutboxRow(t, taskBranchIssue.Key, close, time.Now())
+		for range 2 {
+			if err := rig.runner.execute(context.Background(), row); err != nil {
+				t.Fatalf("execute the row that closes pull requests: %v", err)
+			}
 		}
 	}
 	calls := []string{
@@ -180,7 +182,7 @@ func TestTheMergeClosesEachOtherPullRequestOfTheIssue(t *testing.T) {
 		`comment "Merged in #2." on #3 with implement-app-token-for-acme`, "close #3 with implement-app-token-for-acme",
 	}
 	if got := closing.calls(); !slices.Equal(got, calls) {
-		t.Fatalf("the comments and closes GitHub received = %q, want %q", got, calls)
+		t.Errorf("the comments and closes GitHub received = %q, want %q", got, calls)
 	}
 	if got, want := rig.pullRequestStates(), map[int]string{1: "closed", 2: "open", 3: "closed", 4: "open", 5: "open"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the pull requests on GitHub stand %v, want %v: #2 and #4 merged, and #5 is no task's", got, want)
