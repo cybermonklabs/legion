@@ -470,3 +470,32 @@ func TestAHoldOverTenMinutesTellsTheArchitectOnce(t *testing.T) {
 		})
 	}
 }
+
+// The view's rule (ClaimView.InTurn) is the one the daemon runs over every claim of an issue
+// (internal/daemon's claimInTurn): an architect's turn holds no other claim's phase task, since an
+// architect supervises the phase while its worker runs, but a prompt of it on its way to a turn
+// does, since the adoption that prompt goes behind may be rewriting the shared working copy; every
+// other role's turn, or prompt on its way to one, holds it.
+func TestTheViewsInTurnIsTheRuleTheDaemonRuns(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		role    claim.Role
+		state   ClaimState
+		sending bool
+		want    bool
+	}{
+		{"a working architect holds nothing", claim.RoleArchitect, StateWorking, false, false},
+		{"an architect's send in flight holds", claim.RoleArchitect, StateIdle, true, true},
+		{"a working implementer holds", claim.RoleImplementer, StateWorking, false, true},
+		{"a working tester holds", claim.RoleTester, StateWorking, false, true},
+		{"an idle implementer holds nothing", claim.RoleImplementer, StateIdle, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := ClaimView{Claim: Claim{Role: tc.role, State: tc.state}, SendInFlight: tc.sending}
+			if got := view.InTurn(); got != tc.want {
+				t.Fatalf("a %s claim in state %s with a send in flight %t: InTurn() = %t, want %t, as internal/daemon's claimInTurn decides",
+					tc.role, tc.state, tc.sending, got, tc.want)
+			}
+		})
+	}
+}
