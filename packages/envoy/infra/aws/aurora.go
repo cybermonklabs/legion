@@ -68,7 +68,7 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 				{Key: "Action", Value: []string{"kms:Decrypt", "kms:DescribeKey"}}, {Key: "Resource", Value: "*"},
 				{Key: "Condition", Value: append(core.Object{{Key: "StringEquals", Value: via}}, arnCondition("ArnLike", readers(id))...)},
 			}}, managedSecretGrants(id)...)
-			return keyPolicy(id, s.base+"-database-master-key-policy", grants, append(readers(id), rotation...), nil, "")
+			return keyPolicy(id, s.base+"-database-master-key-policy", grants, append(readers(id), rotation...), nil, nil, "")
 		}).(pulumi.StringOutput)
 		window := 30
 		if s.disposable {
