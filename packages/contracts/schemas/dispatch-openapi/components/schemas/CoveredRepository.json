@@ -1,0 +1,12 @@
+{
+  "properties": {
+    "repo": {
+      "description": "The repository's owner/name in lower case, under the new name of its rename pair where one renames it away.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo"
+  ],
+  "type": "object"
+}

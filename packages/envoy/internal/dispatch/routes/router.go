@@ -585,9 +585,10 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 		background.WrapWriteMount(http.MethodPost, cspReportsPath.Pattern(), r.takeCSPReports)))
 	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(),
 		r.resolveWriteMountLogin(background.WrapWriteMount(http.MethodPost, rumForwardRoute.Pattern(), r.forwardRUM)))))
-	// The proxy's calls to GitHub are the API's, as every row's of the table are.
+	// The proxy's calls to GitHub count under a kind of their own, apart from the API's rows.
 	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(),
-		r.resolveWriteMountLogin(background.WrapWriteMount("", githubRESTPath.Pattern(), api.TagGitHubCalls(r.apiGithubRest))))))
+		r.resolveWriteMountLogin(background.WrapWriteMount("", githubRESTPath.Pattern(),
+			api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest))))))
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn))
