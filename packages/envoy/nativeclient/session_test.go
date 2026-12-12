@@ -269,7 +269,11 @@ func TestALostConnectionIsDialledAgainAndReadsItsTailAgain(t *testing.T) {
 	if got, want := second.subscribed(), []string{r.live, controlSubject(), r.replyPrefix + ".>"}; !slices.Equal(got, want) {
 		t.Fatalf("the new connection subscribed %q, want %q", got, want)
 	}
-	r.answerTail(old, 2)
+	stale, err := listenerwire.EncodeCatchup(listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(old), Result: &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 2, TailAt: t0}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.inject(&nats.Msg{Subject: old.msg.Reply, Data: stale})
 	r.countOf(nativeclient.CountReplyUnmatched, 1)
 	r.answerTail(tail, 2)
 	r.requestOf(listenerwire.CatchupVerbCatchup, 1)
@@ -341,9 +345,9 @@ func TestSuspendSendsNoRetirementAndClosesTheConnection(t *testing.T) {
 
 // A role receipt goes to the role service's receipt subject of the context, and a lease read to
 // its read subject, each as its native body; the answer is taken only on the request's token, of
-// its type and, for a receipt, naming its receipt_seq. A role read stays off the wire and is
-// reported failed to the machine. Catches: a receipt on another subject or body, an answer of
-// another receipt taken, or a role read put on the wire with no declared form.
+// its type and, for a receipt, naming its receipt_seq. A role read stays off the wire, untold and
+// uncounted, until a contract declares its request. Catches: a receipt or lease read on another
+// subject or body, an answer of another receipt taken, or a role read put on the wire.
 func TestRoleRequestsGoToTheRoleServiceAndTheirAnswersToTheMachine(t *testing.T) {
 	t.Parallel()
 	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
@@ -376,15 +380,90 @@ func TestRoleRequestsGoToTheRoleServiceAndTheirAnswersToTheMachine(t *testing.T)
 		t.Fatalf("the machine's second stale answer is %+v, want the lease read", c)
 	}
 
-	before := len(r.published.all())
+	before, counted := len(r.published.all()), len(r.counts.all())
 	cursor := uint64(10)
 	nativeclient.Apply(r.s, nativeclient.SendRoleCatchup{Context: r.ctx, Project: "INFRA", Role: "triage", Request: listenerwire.CatchupCatchupRequest{RequestID: "00000000000000000000000000000abc", MailboxSeq: &cursor}})
-	r.countOf(nativeclient.CountRoleReadUnsent, 1)
-	if c := r.countOf("stale_answer", 3); c.Detail != string(listenerwire.CatchupVerbCatchup) {
-		t.Fatalf("the machine's third stale answer is %+v, want the failed role read", c)
-	}
 	if after := len(r.published.all()); after != before {
 		t.Fatalf("the role read put %d messages on the wire", after-before)
+	}
+	if after := len(r.counts.all()); after != counted {
+		t.Fatalf("the role read made %d counts: %+v", after-counted, r.counts.all()[counted:])
+	}
+}
+
+// A scope change connects the new context on a connection of its own, and the session's end
+// retires every context it holds at once, each on its own connection as soon as it is up: a
+// context whose connection is lost at the end retires on the connection its reconnect dials, which
+// carries nothing but that retirement, no tail read and no registration. The end reports each
+// answer and closes every connection. Catches: an end that skips a context, retires one after
+// another's answer, recovers a reconnect as a running session does, or leaves a connection open.
+func TestEndSessionRetiresEveryContextAtOnceAndAReconnectCarriesOnlyItsRetirement(t *testing.T) {
+	t.Parallel()
+	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r.requestOf(listenerwire.CatchupVerbTail, 1)
+	token := native.TokenAnswer{Scope: "scope-n", Projects: []string{"INFRA"}}
+	moved, err := r.s.ChangeScope(testwait.Context(t), token, []string{originTopic})
+	if err != nil || moved != contextID(t, "scope-n") || r.s.Context() != moved {
+		t.Fatalf("ChangeScope = %s, %v; the session's context %s; want %s", moved, err, r.s.Context(), contextID(t, "scope-n"))
+	}
+	register, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbRegister), session, moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := r.publishedOn(register, 1); p.link.cid != moved {
+		t.Fatalf("the new context's registration went on context %s's connection", p.link.cid)
+	}
+	links := r.links.all()
+	old := links[0]
+	old.drop()
+	r.clock.AwaitArmedAt(t, "the old context's reconnect", t0.Add(rigReconnect))
+
+	type ended struct {
+		report nativeclient.EndReport
+		err    error
+	}
+	done := make(chan ended, 1)
+	go func() {
+		report, err := r.s.EndSession(testwait.Context(t))
+		done <- ended{report, err}
+	}()
+	newRetire, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbRetire), session, moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := r.publishedOn(newRetire, 1)
+	r.clock.Advance(rigReconnect)
+	oldRetire := r.requestOf(listenerwire.CatchupVerbRetire, 1)
+	if oldRetire.link == old || oldRetire.link.cid != r.ctx {
+		t.Fatal("the old context's retirement did not go on the connection its reconnect dialled")
+	}
+	for _, p := range []published{first, oldRetire} {
+		answerOn(r, p, listenerwire.CatchupRetireAnswer{RequestID: r.retireRequest(p), Result: &listenerwire.CatchupRecordResult{RecordSeq: 9}}, listenerwire.EncodeCatchup[listenerwire.CatchupRetireAnswer])
+	}
+	got := testwait.Receive(t, "the session's end", done)
+	if got.err != nil || len(got.report.Retirements) != 2 {
+		t.Fatalf("EndSession = %+v, %v; want both contexts' answers", got.report, got.err)
+	}
+	for _, p := range r.published.all() {
+		if p.link == oldRetire.link && p.msg.Subject != oldRetire.msg.Subject {
+			t.Fatalf("the reconnect at the end carried %s beside the retirement", p.msg.Subject)
+		}
+	}
+	if n := len(awaitRecorded(t, "the registrations", r.published, func(all []published) ([]published, bool) {
+		var regs []published
+		for _, p := range all {
+			if p.msg.Subject == register {
+				regs = append(regs, p)
+			}
+		}
+		return regs, true
+	})); n != 1 {
+		t.Fatalf("the session sent %d registrations, want the new context's one before the end", n)
+	}
+	for _, l := range r.links.all() {
+		if !l.isClosed() {
+			t.Fatalf("the end left context %s's connection open", l.cid)
+		}
 	}
 }
 

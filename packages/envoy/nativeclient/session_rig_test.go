@@ -155,6 +155,7 @@ func (b *fakeBucket) write(p native.NativePosition, revision uint64) (uint64, er
 // fakeLink is one connection the rig's dial made.
 type fakeLink struct {
 	rig      *sessionRig
+	cid      string
 	lostFunc func()
 	in       chan *nats.Msg
 	closed   chan struct{}
@@ -328,10 +329,7 @@ func startSessionRig(t *testing.T, position *native.NativePosition, configure fu
 		configure(&cfg)
 	}
 	r.s, err = nativeclient.StartWith(testwait.Context(t), cfg, r.clock, func(_ context.Context, cid string, lost func(), _ func(error)) (nativeclient.Link, error) {
-		if cid != r.ctx {
-			t.Errorf("the session dialled context %s, not %s", cid, r.ctx)
-		}
-		l := &fakeLink{rig: r, lostFunc: lost, in: make(chan *nats.Msg, 64), closed: make(chan struct{})}
+		l := &fakeLink{rig: r, cid: cid, lostFunc: lost, in: make(chan *nats.Msg, 64), closed: make(chan struct{})}
 		r.links.add(l)
 		return l, nil
 	})
@@ -426,14 +424,19 @@ func (r *sessionRig) hostCall(nth int) hostCall {
 	})
 }
 
-// answerOn puts body, encoded by encode, on the reply subject of request p.
+// answerOn puts body, encoded by encode, on the reply subject of request p, on the connection p
+// went out on, as the server delivers a reply.
 func answerOn[T any](r *sessionRig, p published, body T, encode func(T) ([]byte, error)) {
 	r.t.Helper()
 	data, err := encode(body)
 	if err != nil {
 		r.t.Fatalf("encode an answer: %v", err)
 	}
-	r.inject(&nats.Msg{Subject: p.msg.Reply, Data: data})
+	select {
+	case p.link.in <- &nats.Msg{Subject: p.msg.Reply, Data: data}:
+	default:
+		r.t.Fatal("the fake connection's buffer is full")
+	}
 }
 
 // tailRequest is the request id of tail request p.

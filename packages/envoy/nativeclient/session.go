@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsdial"
 )
@@ -73,10 +72,6 @@ const (
 	// CountControlRefused: a message on the agent-stream control subject that is no control the
 	// session takes. Detail says why.
 	CountControlRefused = "control_refused"
-	// CountRoleReadUnsent: an ordered role read the session keeps off the wire: no contract
-	// declares the request form that names a role mailbox yet, so the machine's role read is
-	// reported failed and asked again after Periods.Retry.
-	CountRoleReadUnsent = "role_read_unsent"
 	// CountPositionConflict: a position write the bucket refused because the key moved past the
 	// revision the session held; the session reads the key again. Detail names that revision.
 	CountPositionConflict = "position_conflict"
@@ -188,7 +183,13 @@ type SessionConfig struct {
 
 // Session is a running native session (Start). Its methods are safe for concurrent use.
 type Session struct {
+	// sid is the session id, and cid the context Start connected.
 	sid, cid string
+	// mu guards current, the context the session moved to last, which writes the presence and takes
+	// the agent-stream controls, and token, its token answer: Context and Token read them on any
+	// goroutine, and only the loop writes them once Start has returned.
+	mu       sync.Mutex
+	current  string
 	token    native.TokenAnswer
 	host     Host
 	clock    Clock
@@ -338,18 +339,15 @@ func newSession(cfg SessionConfig, clk Clock, dial dialFunc) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("nativeclient: the token answer names no context: %w", err)
 	}
-	live, err := native.SessionLiveSubject(cfg.Session, cid)
+	c, err := newContextLink(cfg.Session, cid)
 	if err != nil {
-		return nil, fmt.Errorf("nativeclient: %w", err)
-	}
-	prefix, err := native.SessionReplyPrefix(cfg.Session, cid)
-	if err != nil {
-		return nil, fmt.Errorf("nativeclient: %w", err)
+		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Session{
 		sid:             cfg.Session,
 		cid:             cid,
+		current:         cid,
 		token:           cfg.Token,
 		host:            cfg.Host,
 		clock:           clk,
@@ -368,8 +366,21 @@ func newSession(cfg SessionConfig, clk Clock, dial dialFunc) (*Session, error) {
 		contexts:        map[string]*contextLink{},
 		timers:          map[Timer]*armedTimer{},
 	}
-	s.contexts[cid] = &contextLink{id: cid, live: live, replyPrefix: prefix, pending: map[string]*pendingRequest{}, slots: map[slot]string{}}
+	s.contexts[cid] = c
 	return s, nil
+}
+
+// newContextLink is context cid of session sid, with no connection yet.
+func newContextLink(sid, cid string) (*contextLink, error) {
+	live, err := native.SessionLiveSubject(sid, cid)
+	if err != nil {
+		return nil, fmt.Errorf("nativeclient: %w", err)
+	}
+	prefix, err := native.SessionReplyPrefix(sid, cid)
+	if err != nil {
+		return nil, fmt.Errorf("nativeclient: %w", err)
+	}
+	return &contextLink{id: cid, live: live, replyPrefix: prefix, pending: map[string]*pendingRequest{}, slots: map[slot]string{}}, nil
 }
 
 func orDefault(d, def time.Duration) time.Duration {
@@ -433,17 +444,124 @@ func (s *Session) linkEvents(c *contextLink, gen uint64) linkEvents {
 	}
 }
 
-// Context is the session's context id, its token answer's ContextID.
-func (s *Session) Context() string { return s.cid }
+// Context is the id of the context the session moved to last (ChangeScope), its token answer's
+// ContextID.
+func (s *Session) Context() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.current
+}
 
-// Token is the session's token answer, whose admission profile the host picks a transport by.
-func (s *Session) Token() native.TokenAnswer { return s.token }
+// Token is the token answer of the context the session moved to last, whose admission profile the
+// host picks a transport by.
+func (s *Session) Token() native.TokenAnswer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.token
+}
 
-// View is a copy of the context's state (Machine.View).
+// Views is a copy of the state of each context the session holds (Machine.View), by context id.
+func (s *Session) Views(ctx context.Context) (map[string]ContextView, error) {
+	got := make(chan map[string]ContextView, 1)
+	if !s.post(func() {
+		views := make(map[string]ContextView, len(s.contexts))
+		for id := range s.contexts {
+			if v, ok := s.m.View(id); ok {
+				views[id] = v
+			}
+		}
+		got <- views
+	}) {
+		return nil, ErrClosed
+	}
+	select {
+	case views := <-got:
+		return views, nil
+	case <-s.done:
+		return nil, ErrClosed
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// ChangeScope moves the session from the context it moved to last to the context token names, in
+// the scope change's order (the ChangeScope input): the new context connects on a connection of its
+// own, registers with the follows topics and reads its merged view up to its registration marker;
+// the old one finishes the copy it holds, retires once the new registration is in force, and its
+// connection closes after the retirement's final answer. It returns the new context's id once the
+// machine holds it and its connection is subscribed, or ctx's error first, when the move goes on.
+func (s *Session) ChangeScope(ctx context.Context, token native.TokenAnswer, topics []string) (string, error) {
+	cid, err := token.ContextID(s.sid)
+	if err != nil {
+		return "", fmt.Errorf("nativeclient: the token answer names no context: %w", err)
+	}
+	c, err := newContextLink(s.sid, cid)
+	if err != nil {
+		return "", err
+	}
+	c.gen = 1
+	l, err := s.dial(ctx, cid, s.linkEvents(c, c.gen))
+	if err != nil {
+		return "", err
+	}
+	if err := s.subscribe(ctx, c, l); err != nil {
+		l.Close()
+		return "", err
+	}
+	moved := make(chan error, 1)
+	s.adopt(l, func() { moved <- s.changeScope(c, l, token, topics) })
+	select {
+	case err := <-moved:
+		if err != nil {
+			return "", err
+		}
+		return cid, nil
+	case <-s.done:
+		return "", ErrClosed
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// changeScope hands the machine the scope change to context c, whose connection l is subscribed,
+// and takes c's connection once the machine holds c.
+func (s *Session) changeScope(c *contextLink, l link, token native.TokenAnswer, topics []string) error {
+	var why string
+	switch {
+	case s.ending:
+		why = "the session is ending"
+	case s.contexts[c.id] != nil:
+		why = "the session holds context " + c.id + " already"
+	}
+	if why == "" {
+		s.step(ChangeScope{Now: s.now(), From: s.current, To: ContextConfig{
+			ID:       c.id,
+			Scope:    token.Scope,
+			ReadOnly: token.ReadOnly,
+			Projects: token.Projects,
+			Topics:   topics,
+		}})
+		if _, ok := s.m.View(c.id); !ok {
+			why = "the machine took no scope change to it (an invalid_scope_change count says why)"
+		}
+	}
+	if why != "" {
+		l.Close()
+		return fmt.Errorf("nativeclient: no scope change to context %s: %s", c.id, why)
+	}
+	s.contexts[c.id] = c
+	s.mu.Lock()
+	s.current, s.token = c.id, token
+	s.mu.Unlock()
+	s.linkUp(c, c.gen, l)
+	return nil
+}
+
+// View is a copy of the state of the context the session moved to last (Machine.View).
 func (s *Session) View(ctx context.Context) (ContextView, error) {
 	got := make(chan ContextView, 1)
 	if !s.post(func() {
-		v, _ := s.m.View(s.cid)
+		v, _ := s.m.View(s.current)
 		got <- v
 	}) {
 		return ContextView{}, ErrClosed
@@ -620,8 +738,8 @@ func (s *Session) apply(e Effect) {
 	case ReadLease:
 		s.requestOn(e.Context, e)
 	case SendRoleCatchup:
-		s.count(e.Context, CountRoleReadUnsent, e.Project+"."+e.Role)
-		s.step(RequestFailed{Now: s.now(), Context: e.Context, Verb: listenerwire.CatchupVerbCatchup, RequestID: e.Request.RequestID})
+		// The ordered role read stays off the wire until a contract declares the request that names
+		// a role mailbox: the machine's own deadline (Periods.CatchupAnswer) asks it again.
 	case Deliver:
 		s.deliver(e)
 	case ReportGap:
@@ -784,7 +902,11 @@ func (s *Session) message(c *contextLink, gen uint64, msg *nats.Msg) {
 	case msg.Subject == c.live:
 		s.step(LiveMessage{Now: s.now(), Context: c.id, Header: msg.Header, Data: msg.Data})
 	case msg.Subject == s.controlSubject:
-		s.control(c, msg)
+		if c.id == s.current {
+			// The context the session moved to last takes the controls; an old context's
+			// connection, which a scope change closes, sees them too until it does.
+			s.control(c, msg)
+		}
 	case strings.HasPrefix(msg.Subject, c.replyPrefix+"."):
 		s.reply(c, msg)
 	}
@@ -907,7 +1029,7 @@ func (s *Session) armPresence() {
 // writePresence writes the session's presence record on the context's connection, unless one is
 // in flight or there is no connection; the next period writes again.
 func (s *Session) writePresence() {
-	c := s.contexts[s.cid]
+	c := s.contexts[s.current]
 	if c == nil || c.link == nil || s.presenceBusy {
 		return
 	}
@@ -920,7 +1042,7 @@ func (s *Session) writePresence() {
 		s.post(func() {
 			s.presenceBusy = false
 			if err != nil {
-				s.count(s.cid, CountPresenceFailed, err.Error())
+				s.count(c.id, CountPresenceFailed, err.Error())
 			}
 		})
 	})

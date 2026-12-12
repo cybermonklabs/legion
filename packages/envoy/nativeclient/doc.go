@@ -13,6 +13,18 @@
 // out the Effects it returns, so a session's NATS connection and a test that replays the
 // delivery-promise model's traces drive the same rules.
 //
+// Start runs a Session, the machine on a real NATS connection for each of the session's contexts,
+// dialled through natsdial with the context's reply prefix as its inbox prefix. Each connection
+// subscribes only the context's live subject, the session's agent-stream control subject and the
+// context's reply prefix. One goroutine owns the machine: every message, answer, timer and host
+// answer becomes an Input stamped on the session's Clock, and the effects run in order, a request
+// going out on a reply token of its own, whose reply the session takes only as the answer that
+// request expects. The session reads each context's position by the exact-key direct get, confirms
+// it at the stream's leader and writes it only by a compare-and-set on the revision it holds
+// (positions.UpdateNative); it writes its presence each period, dials again after a lost
+// connection on its own period, moves to a new context's scope (ChangeScope), and ends the session
+// by retiring every context at once (EndSession) or suspends it with every context registered.
+//
 // The package reads and writes every wire type through listenerwire and listenerwire/native and
 // defines no second copy of them. Like natsdial and publish, it is a public package, so the daemon's
 // module, which Go's internal rule keeps out of this module's internal packages, can import it.

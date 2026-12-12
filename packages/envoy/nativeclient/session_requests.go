@@ -13,11 +13,11 @@ import (
 )
 
 // A Session's requests: the catch-up service's verbs on native.SessionServiceSubject, and the
-// role service's receipt and lease read on roleServiceSubject. Each request goes out on a reply
-// subject of its own under the context's reply prefix, <prefix>.<token>, whose token is 128 random
-// bits drawn for that one send. A reply is taken only on the token of a request in flight, only
-// when it decodes as the answer that request expects, and, for a catch-up answer, only when it
-// names the request's id (a receipt answer, its receipt_seq): anything else under the prefix is
+// role service's receipt and lease read on native.RoleSessionSubject. Each request goes out on a
+// reply subject of its own under the context's reply prefix, <prefix>.<token>, whose token is 128
+// random bits drawn for that one send. A reply is taken only on the token of a request in flight,
+// only when it decodes as the answer that request expects, and, for a catch-up answer, only when
+// it names the request's id (a receipt answer, its receipt_seq): anything else under the prefix is
 // dropped and counted. The machine then takes one answer per attempt, the first that names it.
 //
 // A context has at most one request of each kind in flight, and one receipt and one lease read for
@@ -74,15 +74,6 @@ func newRequestID() string {
 	return hex.EncodeToString(drawn[:])
 }
 
-// roleServicePrefix is the role service's subject family, and roleServiceSubject the subject of a
-// session context's request of op, envoy.roles.v1.<op>.session.<sid>.<ctx>: "receipt" for a role
-// receipt, "read" for a lease read. No contract declares a builder of these subjects yet.
-const roleServicePrefix = "envoy.roles.v1."
-
-func roleServiceSubject(op, sid, cid string) string {
-	return roleServicePrefix + op + ".session." + sid + "." + cid
-}
-
 // request sends the request effect e asks for on context c's connection.
 func (s *Session) request(c *contextLink, e Effect) {
 	var (
@@ -112,7 +103,9 @@ func (s *Session) request(c *contextLink, e Effect) {
 		var mailbox string
 		mailbox, err = e.Request.MailboxSubject()
 		p = &pendingRequest{slot: slot{kind: requestReceipt, mailbox: mailbox}, attempt: e.Attempt, receipt: e.Request}
-		subject = roleServiceSubject("receipt", s.sid, c.id)
+		if err == nil {
+			subject, err = native.RoleSessionSubject(native.RoleSessionVerbReceipt, s.sid, c.id)
+		}
 		if err == nil {
 			body, err = native.EncodeRoleReceiptRequest(e.Request)
 		}
@@ -120,7 +113,9 @@ func (s *Session) request(c *contextLink, e Effect) {
 		var mailbox string
 		mailbox, err = e.Request.MailboxSubject()
 		p = &pendingRequest{slot: slot{kind: requestLease, mailbox: mailbox}, attempt: e.Attempt}
-		subject = roleServiceSubject("read", s.sid, c.id)
+		if err == nil {
+			subject, err = native.RoleSessionSubject(native.RoleSessionVerbRead, s.sid, c.id)
+		}
 		if err == nil {
 			body, err = native.EncodeRoleLeaseReadRequest(e.Request)
 		}
