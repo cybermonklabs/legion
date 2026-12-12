@@ -85,7 +85,8 @@ import (
 // (spellBySegment), and kept where that reads back under inlineMarkdown. Where it does not, or the
 // run holds no space it can be cut at, the first writing is kept. It reports whether the writing
 // kept reads back under inlineMarkdown. With U+000B or U+0085 at a text's edge (asIs), every
-// writing is read back, and one whose run the engine cannot flank (misflankedUnseen) never counts.
+// writing is read back, and one the browser editor's engine reads otherwise (engineRefuses) never
+// counts.
 func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) bool {
 	asIs := context.asIs != asIsNone
 	from := r.b.Len()
@@ -98,7 +99,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	// firstReads is how many of the readBackReaderCount readers, from the first, the first writing
 	// reads back under.
 	firstReads := 0
-	if !asIs || !r.misflankedUnseen(from) {
+	if !asIs || !r.engineRefuses(from, prefix, labels, signature, nodes, context.loss) {
 		firstReads = readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
 	}
 	if firstReads == readBackReaderCount {
@@ -119,14 +120,14 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	// than the first writing, leaving the earliest writing of the greatest depth written.
 	keepsDeeper := func(spellings []runSpelling) bool {
 		// reads is each spelling's depth, or -1 for one that orders marks otherwise and still
-		// fuses a delimiter run (runSpelling.discardsFused), or one whose run cannot flank for
-		// the engine beside a differently classified character (misflankedUnseen).
+		// fuses a delimiter run (runSpelling.discardsFused), or one the engine reads otherwise
+		// (engineRefuses).
 		reads := make([]int, len(spellings))
 		for index, spelling := range spellings {
 			r.b.Truncate(from)
 			r.segments = segments
 			fused := r.writeInlineRun(nodes, prefix, context, spelling) && spelling.discardsFused()
-			unseen := asIs && r.misflankedUnseen(from)
+			unseen := asIs && r.engineRefuses(from, prefix, labels, signature, nodes, context.loss)
 			r.segments = nil
 			// bound is how many readers, from the first, every group of the run's segments reads
 			// back under, which the whole reads back under no more of. A writing thrown away for a
@@ -168,7 +169,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	if keepsDeeper(spellings) || firstReads == 0 && (keepsDeeper(lastResorts(needs, spellings)) || keepsDeeper(finalResorts(needs, nestsMarks(nodes)))) {
 		return true
 	}
-	if firstReads == 0 && segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) && (!asIs || !r.misflankedUnseen(from)) {
+	if firstReads == 0 && segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) && (!asIs || !r.engineRefuses(from, prefix, labels, signature, nodes, context.loss)) {
 		return true
 	}
 	r.b.Truncate(from)
@@ -413,7 +414,7 @@ func lastResorts(needs runNeeds, spellings []runSpelling) []runSpelling {
 // escape the reference's `&`: the two differ only where the first writes `\&`, which reads back
 // as the reference's text, so the first can never be kept where the second is written. The second
 // opens writings no spelling before it reaches. On the as-is path, inlineWithEscapes keeps one
-// only where its runs can flank for the engine too (misflankedUnseen).
+// only where the engine reads it as the tree too (engineRefuses).
 func finalResorts(needs runNeeds, nested bool) []runSpelling {
 	var resorts []runSpelling
 	add := func(spelling runSpelling) {
@@ -697,14 +698,7 @@ func writesAddressSyntax(nodes []*Node) (colons, dots, ats bool) {
 // label's `~` is the source's own: the run writes every label it refers to as `[^label]`, and
 // escapeFootnoteLabel escapes no `~`.
 func readsBackUnder(written []byte, prefix string, labels, signature []string) int {
-	var lines strings.Builder
-	lines.Grow(len(written))
-	for start := 0; start < len(written); {
-		stop, next := blockLine(written, start, prefix)
-		lines.Write(written[start:stop])
-		start = next
-	}
-	source := lines.String()
+	source := runLines(written, prefix)
 	readsBack := func(reader inlineReader) (bool, bool) {
 		if readBackObserver != nil {
 			readBackObserver(source, reader)
@@ -791,27 +785,6 @@ func closesOrOpensDelimiterBeside(beside, text *Node) bool {
 func hasDelimiterMark(marks []Mark) bool {
 	for _, mark := range marks {
 		if markDelimiter(mark) != 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// misflankedUnseen reports whether a delimiter run the marks of the inline run written from from
-// wrote beside a text (markRun) stands right beside a character written as it is that the readers
-// classify apart (classifiedApart), and cannot open or close where it must by the browser
-// editor's engine's classes (engineFlanks). Readback uses goldmark's classes: beside U+0085
-// or an astral symbol, it can accept a fused run the engine cannot turn. This check runs only
-// on the as-is path; ordinary text keeps its existing search and cost.
-func (r *renderer) misflankedUnseen(from int) bool {
-	written := r.b.Bytes()
-	for _, run := range r.markRuns {
-		before, after := run.sides(written, from)
-		if !classifiedApart(before) && !classifiedApart(after) {
-			continue
-		}
-		open, closes := engineFlanks(written[run.start], before, after)
-		if run.opens && !open || run.closes && !closes {
 			return true
 		}
 	}

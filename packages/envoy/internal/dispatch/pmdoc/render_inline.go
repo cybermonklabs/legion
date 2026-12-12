@@ -26,8 +26,12 @@ type inlineContext struct {
 	// paragraph reports whether the run is a paragraph's text, each line of which the browser
 	// editor's reading refuses where it reads as a directive (paragraphDirectiveReason).
 	paragraph bool
-	// asIs selects the ordering for U+000B/U+0085-edged text (textblockInline).
-	asIs asIsOrder
+	// asIs selects the ordering for U+000B/U+0085-edged text (textblockInline), loss the reader
+	// that may lose a mark only beside one (asIsLoss), and otherRuns the marks of each text
+	// written in their other run (asIsTrees.others).
+	asIs      asIsOrder
+	loss      asIsLoss
+	otherRuns map[*Node]uint8
 }
 
 // setextInline writes a setext heading's children, each line of which may open a block.
@@ -488,7 +492,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				common = sharedMarks(active, next)
 				marksFrom := r.b.Len()
 				for i := len(active) - 1; i >= common; i-- {
-					r.closeInlineMark(active[i], escapePipes)
+					r.closeInlineMark(active[i], escapePipes, othersAt(context.otherRuns, nodes, index-1))
 				}
 				closed := r.b.Len()
 				fuses := fusesRuns(active, next, common)
@@ -512,7 +516,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 						joinedAt == index-1 && flanksJoinedRun(first.flankingFused, char, lastRune(nodes[index-1].Text), asIsNear)
 				}
 				for _, mark := range next[common:] {
-					r.openInlineMark(mark, nodes, index, spelling.codeAlone)
+					r.openInlineMark(mark, nodes, index, spelling.codeAlone, context.otherRuns[n])
 				}
 				r.recordMarkRuns(marksFrom, closed)
 				wroteRun := r.b.Len() > marksFrom && (r.endsWith('*') || r.endsWith('~'))
@@ -576,8 +580,8 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				marked:         len(next) > 0,
 				opener:         adjacentDelimiter(next[common:]),
 				closer:         adjacentDelimiter(next[sharedMarks(next, following):]),
-				flankFirst:     flankFirst && !r.asIsBeyondRuns(nodes, index, next, following, first.flankingAll || spelling.flankingAll),
-				flankLast:      flankLast && !r.asIsBeyondRuns(nodes, index, next, following, first.flankingAll || spelling.flankingAll),
+				flankFirst:     flankFirst && !r.asIsBeyondRuns(nodes, index, next, following, first.flankingAll || spelling.flankingAll, context.loss),
+				flankLast:      flankLast && !r.asIsBeyondRuns(nodes, index, next, following, first.flankingAll || spelling.flankingAll, context.loss),
 				tildeLast:      context.asIs != asIsNone && tildeBeforeAsIs(nodes, index, next, following),
 				cuts:           cuts,
 				segment:        textSegment,
@@ -585,7 +589,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			text.spell(first, hasLink, bareURL)
 			r.writeInlineText(n, &position, prefix, text)
 		case "hardbreak":
-			r.closeMarks(active, escapePipes)
+			r.closeMarks(active, escapePipes, context.otherRuns, nodes, index-1)
 			active = nil
 			// A hard break is a backslash or two spaces before the newline. After text that
 			// already ends in a backslash the first form reads as one escaped backslash and a
@@ -618,20 +622,20 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			}
 			position = inlinePosition{atLineStart: true, atTextStart: true, afterLine: true}
 		case "image":
-			r.closeMarks(active, escapePipes)
+			r.closeMarks(active, escapePipes, context.otherRuns, nodes, index-1)
 			active = nil
 			image := attrsOf[ImageAttrs](n.Attrs.Core)
 			src, alt, title := image.Src.Value(), image.Alt.Value(), image.Title.Value()
 			r.writeSyntax("![" + imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes) + titleSuffix(title, escapePipes) + ")")
 			position.atLineStart, position.atTextStart = false, false
 		case "html":
-			r.closeMarks(active, escapePipes)
+			r.closeMarks(active, escapePipes, context.otherRuns, nodes, index-1)
 			active = nil
 			value := attrsOf[HTMLAttrs](n.Attrs.Core).Value.Value()
 			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n])
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
-			r.closeMarks(active, escapePipes)
+			r.closeMarks(active, escapePipes, context.otherRuns, nodes, index-1)
 			active = nil
 			label := attrsOf[FootnoteAttrs](n.Attrs.Core).Label.Value()
 			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]")
@@ -640,7 +644,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			r.err = fmt.Errorf("%w: cannot render inline %q", ErrSchema, n.Type)
 		}
 	}
-	r.closeMarks(active, escapePipes)
+	r.closeMarks(active, escapePipes, context.otherRuns, nodes, len(nodes)-1)
 	r.endLine(false)
 	return fused
 }
@@ -746,20 +750,22 @@ func (r *renderer) refusedByTheBrowserReading(written []byte, lineFrom int, cand
 	return refused
 }
 
-func (r *renderer) closeMarks(marks []Mark, escapePipes bool) {
+// closeMarks closes marks, the marks the text nodes[last] is written under, the strong, emphasis
+// and strikethrough marks of it that otherRuns holds in their other run (runSyntax).
+func (r *renderer) closeMarks(marks []Mark, escapePipes bool, otherRuns map[*Node]uint8, nodes []*Node, last int) {
 	from := r.b.Len()
 	for i := len(marks) - 1; i >= 0; i-- {
-		r.closeInlineMark(marks[i], escapePipes)
+		r.closeInlineMark(marks[i], escapePipes, othersAt(otherRuns, nodes, last))
 	}
 	r.recordMarkRuns(from, r.b.Len())
 }
 
-func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone bool) {
+func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone bool, others uint8) {
 	if mark.Type == "link" {
 		r.labelBrackets = linkLabelBrackets(linkLabel(nodes, index, mark))
 	}
 	if mark.Type != "inlineCode" {
-		r.writeSyntax(openMark(mark))
+		r.writeSyntax(runSyntax(mark, others, false, true))
 		return
 	}
 	if alone {
@@ -772,9 +778,9 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone boo
 	}
 }
 
-func (r *renderer) closeInlineMark(mark Mark, escapePipes bool) {
+func (r *renderer) closeInlineMark(mark Mark, escapePipes bool, others uint8) {
 	if mark.Type != "inlineCode" {
-		r.writeSyntax(closeMark(mark, escapePipes))
+		r.writeSyntax(runSyntax(mark, others, escapePipes, false))
 		return
 	}
 	if r.inlineCodePadded {

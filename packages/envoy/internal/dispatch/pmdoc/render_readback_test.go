@@ -1159,18 +1159,16 @@ func TestRenderTouchingEdges(t *testing.T) {
 // No reference both readers decode stands for U+000B or U+0085, so the writer writes each as it
 // is: goldmark takes both for whitespace, and the browser editor's engine U+000B for whitespace and
 // U+0085 for a letter. A delimiter run opens right before whitespace in neither reader, nor closes
-// right after it, and the engine opens no run between a letter and whitespace or punctuation, nor
-// closes one. So a strong, emphasis or strikethrough mark is written as no mark where (1) its first
-// or (2) its last character is U+000B or U+0085, or where U+0085 stands right (3) before or (4)
-// after it beside whitespace or punctuation inside it (withoutRunsBesideAsIs): written, its
-// delimiters would read as text or pair with another mark's run. Each row's rendering must read
-// back, with Parse and in the engine, as the tree's text with each mark the rule keeps at its type
-// and exact range and no mark the rule drops. The rows are plain `x`, a mark and plain `y` for each
-// condition with each character it holds for; for each condition, one whose mark is kept, with
-// U+000B outside the run or U+0085 outside it beside a letter; and trees the touching-marks probe
-// (packages/proof-editor/scripts/touching-marks-probe) generates, under its names: a mark nested in
-// another at the start, the middle or the end, U+000B or U+0085 at an edge of one of them, and the
-// random run `F 5378`.
+// right after it. So a strong, emphasis or strikethrough mark is written as no mark where (1) its
+// first or (2) its last character is U+000B or U+0085 (withoutRunsBesideAsIs), which Parse then
+// never reads: written, its delimiters would read as text or pair with another mark's run. Each
+// row's rendering must read back, with Parse and in the engine, as the tree's text with each mark
+// the rule keeps at its type and exact range and no mark the rule drops. The rows are plain `x`, a
+// mark and plain `y` for each condition with each character it holds for; marks that are kept
+// with U+000B outside the run, or with U+0085 outside it beside a letter; and trees the
+// touching-marks probe (packages/proof-editor/scripts/touching-marks-probe) generates, under their
+// names: a mark nested in another at the start, the middle or the end, with U+000B or U+0085 at an
+// edge of one of them.
 func TestAMarkWhoseRunCannotOpenOrCloseBesideU000BOrU0085IsWrittenAsNoMark(t *testing.T) {
 	t.Parallel()
 	strongStar, strongUnder := treeMark{Type: "strong", Marker: "*"}, treeMark{Type: "strong", Marker: "_"}
@@ -1186,8 +1184,6 @@ func TestAMarkWhoseRunCannotOpenOrCloseBesideU000BOrU0085IsWrittenAsNoMark(t *te
 		{"(1) an emphasis opening on U+0085", []treeRun{{Text: "x"}, marked("\u0085Zed", emphasisStar), {Text: "y"}}, []string{"emphasis"}},
 		{"(2) a strikethrough closing on U+000B", []treeRun{{Text: "x"}, marked("Zed\v", strike), {Text: "y"}}, []string{"strike_through"}},
 		{"(2) a strong closing on U+0085", []treeRun{{Text: "x"}, marked("Zed\u0085", strongStar), {Text: "y"}}, []string{"strong"}},
-		{"(3) U+0085 before an emphasis opening on `!`", []treeRun{{Text: "x\u0085"}, marked("!Zed", emphasisStar), {Text: "y"}}, []string{"emphasis"}},
-		{"(4) U+0085 after a strikethrough closing on U+00A0", []treeRun{{Text: "x"}, marked("Zed\u00a0", strike), {Text: "\u0085y"}}, []string{"strike_through"}},
 		{"kept (1): U+000B before a strong opening on `!`", []treeRun{{Text: "x\v"}, marked("!Zed", strongStar), {Text: "y"}}, nil},
 		{"kept (2): U+000B after a strikethrough closing on `!`", []treeRun{{Text: "x"}, marked("Zed!", strike), {Text: "\vy"}}, nil},
 		{"kept (3): U+0085 before an emphasis opening on a letter", []treeRun{{Text: "x\u0085"}, marked("Zed", emphasisStar), {Text: "y"}}, nil},
@@ -1205,10 +1201,6 @@ func TestAMarkWhoseRunCannotOpenOrCloseBesideU000BOrU0085IsWrittenAsNoMark(t *te
 		}, []string{"emphasis"}},
 		{"C start S*>E_ ['U+1F600', 'U+0085', 'U+0085', 'U+2003']", []treeRun{
 			{Text: "x"}, marked("\U0001F600Zed\u0085", emphasisUnder, strongStar), marked("\u0085Mid\u2003", strongStar), {Text: "y"},
-		}, []string{"emphasis"}},
-		{"F 5378", []treeRun{
-			{Text: "b"}, marked("`Z", emphasisStar, strike), marked("\t\t", emphasisUnder, strongStar, strike),
-			marked("\u0085", strongStar, strike), marked("Z\\", strongStar, strike),
 		}, []string{"emphasis"}},
 	}
 	names := make([]string, len(rows))
@@ -1237,10 +1229,10 @@ func TestAMarkWhoseRunCannotOpenOrCloseBesideU000BOrU0085IsWrittenAsNoMark(t *te
 // beside it as text. And a final resort that writes every letter beside a run as a reference
 // writes the character of a text that holds one alone, which stands beside a run on each side, as
 // it is where either run has U+0085 beyond it (asIsBeyondRuns): its reference, punctuation to both
-// readers, would cost the browser editor's engine, which takes U+0085 for a letter, that run, and
-// no read-back shows it. The rows are plain `p q`, then a strikethrough over an emphasis over `q`
-// and over U+0085 and `x`, or U+0085, a backslash and `x`, which only a final resort writes so that
-// it reads back, the second only in one that writes the backslash `\\`; plain `p q`, then a
+// readers, would cost the browser editor's engine, which takes U+0085 for a letter, that run. The
+// rows are plain `p q`, then a strikethrough over an emphasis over `q` and over U+0085 and `x`, or
+// U+0085, a backslash and `x`, which only a final resort writes so that it reads back, the second
+// only in one that writes the backslash `\\`; plain `p q`, then a
 // strikethrough over an emphasis over U+1F600 and over U+0085, a backslash and `x`, where a run
 // between U+1F600 and U+0085 closes in both readers, so the rule keeps the emphasis; and trees the
 // touching-marks probe (packages/proof-editor/scripts/touching-marks-probe) generates, under its
@@ -1254,9 +1246,11 @@ func TestAMarkWhoseRunCannotOpenOrCloseBesideU000BOrU0085IsWrittenAsNoMark(t *te
 // mark is always a different kind. Splitting links inside the delimiter marks must keep every
 // mark and the complete link range. A tilde before a closing `*` run and U+0085 is written `\~`
 // rather than as a reference (tildeBeforeAsIs). Last come touching strong and emphasis marks over
-// `d` and U+1F600 before U+0085: only the emoji's edge mark may be dropped, never the other mark,
-// and no delimiter may become text. Each rendering is checked through Render, Parse and the
-// actual engine reader, including the older rows' declared emphasis drops.
+// `d` and U+1F600 before U+0085: Parse must read each as its tree, and the engine may lose only a
+// mark whose run stands right beside U+0085, the emoji's, with its delimiters read as text where
+// its runs stand (losesOnlyBesideAsIs, the readers' check), never the mark over `d`, which no
+// U+0085 stands beside. Each rendering is checked through Render, Parse and the actual engine
+// reader, including the older rows' declared emphasis drops.
 func TestAMarkKeptBesideU000BOrU0085ReadsBackInBothReaders(t *testing.T) {
 	t.Parallel()
 	strongStar, strongUnder := treeMark{Type: "strong", Marker: "*"}, treeMark{Type: "strong", Marker: "_"}
@@ -1322,16 +1316,18 @@ func TestAMarkKeptBesideU000BOrU0085ReadsBackInBothReaders(t *testing.T) {
 			)
 		}
 	}
+	// The rows of touching marks over `d` and U+1F600 before U+0085, which Parse must read as their
+	// trees (rendersBackLosingOnlyBesideAsIs).
+	var lossNames, lossBlocks []string
+	var lossTrees []*Node
 	for _, first := range []treeMark{strongStar, strongUnder, emphasisStar, emphasisUnder} {
 		for _, second := range []treeMark{strongStar, strongUnder, emphasisStar, emphasisUnder} {
 			if first.Type == second.Type {
 				continue
 			}
-			rows = append(rows, keptRow{
-				name:  fmt.Sprintf("%s %s then %s %s over U+1F600 before U+0085", first.Type, first.Marker, second.Type, second.Marker),
-				runs:  []treeRun{{Text: "x"}, marked("d", first), marked("\U0001F600", second), {Text: "\u0085y"}},
-				drops: map[int][]string{2: {second.Type}},
-			})
+			name := fmt.Sprintf("%s %s then %s %s over U+1F600 before U+0085", first.Type, first.Marker, second.Type, second.Marker)
+			lossNames, lossBlocks = append(lossNames, name), append(lossBlocks, "")
+			lossTrees = append(lossTrees, runsParagraph(t, name, []treeRun{{Text: "x"}, marked("d", first), marked("\U0001F600", second), {Text: "\u0085y"}}, ""))
 		}
 	}
 	names := make([]string, len(rows))
@@ -1352,6 +1348,46 @@ func TestAMarkKeptBesideU000BOrU0085ReadsBackInBothReaders(t *testing.T) {
 		trees[index], wants[index] = runsParagraph(t, row.name, row.runs, row.block), runsParagraph(t, row.name, kept, row.block)
 	}
 	rendersBackAsItsReading(t, names, blocks, trees, wants)
+	rendersBackLosingOnlyBesideAsIs(t, lossNames, lossBlocks, lossTrees)
+}
+
+// rendersBackLosingOnlyBesideAsIs renders each tree, whose paragraph stands in the blocks its block
+// names (paragraphBlocks), and holds its rendering to the tree's own reading in Parse, and in the
+// engine (engineReadings) to the tree less only marks whose delimiter run stands right beside
+// U+000B or U+0085, each with its delimiters read as text where its runs stand
+// (losesOnlyBesideAsIs): the readers' check for such text
+// (packages/proof-editor/docs/touching-marks-probe.md, "The check").
+func rendersBackLosingOnlyBesideAsIs(t *testing.T, names, blocks []string, trees []*Node) {
+	t.Helper()
+	writings := renderings(t, names, trees)
+	readings := engineReadings(t, writings)
+	for index, name := range names {
+		want, _ := paragraphReadingOf(trees[index], blocks[index])
+		goRead, err := Parse(writings[index])
+		if err != nil {
+			t.Errorf("%s: Parse(%q): %v", name, writings[index], err)
+			continue
+		}
+		goReading, goHolds := paragraphReadingOf(goRead, blocks[index])
+		engineReading, engineHolds := paragraphReadingOf(readings[index], blocks[index])
+		if !goHolds || !engineHolds || !goReading.equal(want) ||
+			!losesOnlyBesideAsIs(paragraphOf(readings[index], blocks[index]), paragraphOf(trees[index], blocks[index])) {
+			t.Errorf("%s: the rendering %q reads back in Parse otherwise than the tree %s, or in the engine with a change the readers' check does not excuse\nGo reads %s\nthe engine reads %s",
+				name, writings[index], want, goReading, engineReading)
+		}
+	}
+}
+
+// paragraphOf is the inline nodes of doc's one paragraph, standing in the blocks block names
+// (paragraphBlocks), or nil where doc holds anything else.
+func paragraphOf(doc *Node, block string) []*Node {
+	for _, nodeType := range append(slices.Clip(paragraphBlocks[block]), "paragraph") {
+		if doc == nil || len(doc.Children) != 1 || doc.Children[0].Type != nodeType {
+			return nil
+		}
+		doc = doc.Children[0]
+	}
+	return doc.Children
 }
 
 // Goldmark takes a symbol outside the Basic Multilingual Plane, such as U+1F600 or U+1D11E, for

@@ -88,8 +88,12 @@ const (
 // pair under storedRules (no `~` widening, even under editorRules) differs from its pair under
 // flankingRules, so the renderer reads a run back under flankingMarkdown only where that read can
 // differ (parseInlineWithDefinitions).
+//
+// With engine set it judges a run's flanking by the browser editor's engine's classes
+// (engineFlanks, engineNeutral) rather than goldmark's (engineMarkdown).
 type emphasisParser struct {
-	rules delimiterRules
+	rules  delimiterRules
+	engine bool
 }
 
 var flankingDivergenceKey = parser.NewContextKey()
@@ -116,6 +120,11 @@ func (p emphasisParser) Parse(_ ast.Node, block text.Reader, pc parser.Context) 
 	}
 	beforeIsNeutral, afterIsNeutral := flankingNeutral(before), flankingNeutral(after)
 	canOpen, canClose := flanks(before, after)
+	if p.engine {
+		// A `_` names the plain flanking rules, which the widening below then extends.
+		beforeIsNeutral, afterIsNeutral = engineNeutral(before), engineNeutral(after)
+		canOpen, canClose = engineFlanks('_', before, after)
+	}
 	if p.rules != flankingRules {
 		flankingOpen, flankingClose := underscoreRule(char, canOpen, canClose, beforeIsNeutral, afterIsNeutral)
 		canOpen = canOpen || after == '*' || after == '_'
@@ -223,14 +232,15 @@ func apartAsIs(char rune) bool {
 // (beforeEndingRun), or right after the runs written after the text (delimiterRunAfter,
 // firstAfterDelimiters). Such a spelling writes no reference beside a run with U+0085 beyond it,
 // and a text of one character stands beside the run on each side of it: its reference, written
-// for the one run, costs the engine the other where that one has U+0085 beyond it, which no
-// read-back shows, since the readers a run is read back under classify as goldmark does
-// (readsBackUnder). So such a spelling writes that character as it is wherever this holds. Every
-// other spelling writes such a reference only where the flanking rules ask for it on that one side
-// (flanksOutside, flanksJoinedRun), whose run, with no U+0085 beyond it, needs it to open or close:
-// there the reference keeps that run and costs the engine the one beside U+0085.
-func (r *renderer) asIsBeyondRuns(nodes []*Node, index int, next, following []Mark, flankingAll bool) bool {
-	if !flankingAll || utf8.RuneLen(firstRune(nodes[index].Text)) != len(nodes[index].Text) {
+// for the one run, costs the engine the other where that one has U+0085 beyond it. So such a
+// spelling writes that character as it is wherever this holds, except with lossEngine, where the
+// engine may lose the mark of the run beside U+0085 and the reference keeps the other run for
+// both readers (engineRefuses). Every other spelling writes such a reference only where the
+// flanking rules ask for it on that one side (flanksOutside, flanksJoinedRun), whose run, with no
+// U+0085 beyond it, needs it to open or close: there the reference keeps that run and costs the
+// engine the one beside U+0085.
+func (r *renderer) asIsBeyondRuns(nodes []*Node, index int, next, following []Mark, flankingAll bool, loss asIsLoss) bool {
+	if !flankingAll || loss == lossEngine || utf8.RuneLen(firstRune(nodes[index].Text)) != len(nodes[index].Text) {
 		return false
 	}
 	if before, ends := r.beforeEndingRun(); ends && apartAsIs(before) {
@@ -256,31 +266,43 @@ func asIsAround(nodes []*Node, left, right int) bool {
 
 // textblockInline writes one textblock's inline nodes (inlineWithEscapes). A textblock with
 // U+000B or U+0085 at a text's edge (endsAsIs) is written as the first tree that reads back,
-// trying each tree withoutRunsBesideAsIs gives in order: held, the marks such a character edges
-// kept where a link may hold them, then dropped, then beside. Each is written with its marks kept
-// open across such a joint (asIsKeptAcross), then, where a link holds a text, with every link
-// inside the delimiter marks as well (asIsOutsideLinks), so that a link closes and opens again
-// where a delimiter run would otherwise stand beside its text's edge, crossing marks included.
-// A writing reads back only where both readers keep it as the tree, as far as the writer can read
-// the browser editor's engine (inlineWithEscapes); where no writing of any tree does, the last
-// one tried stands. A textblock with neither character at a text's edge is written once, as it is,
+// trying the groups of trees withoutRunsBesideAsIs gives in order: nodes and other, held, kept and
+// other, dropped, beside, each group's trees keeping the same marks. Each tree is written with its
+// marks kept open across such a joint (asIsKeptAcross), then, where a link holds a text, with
+// every link inside the delimiter marks as well (asIsOutsideLinks), so that a link closes and
+// opens again where a delimiter run would otherwise stand beside its text's edge, crossing marks
+// included. A writing reads back where Parse reads it as the tree and the browser editor's engine
+// does too, as far as the writer can read it (engineMarkdown); where no writing of a group's
+// trees does, they are written again where the engine may instead lose marks whose delimiter run
+// stands right beside U+000B or U+0085, with their delimiters read as text where their runs stand,
+// and no other change (losesOnlyBesideAsIs), the readers' one exception for such text, while Parse
+// still reads the tree (lossEngine). So every writing kept reads back in Parse as its tree, a tree
+// written in other runs (asIsTrees.others) among them, and Render of Parse's reading of such a
+// writing writes the same bytes. A tree that drops a mark is written only where no writing of a
+// tree with more marks reads back in either way. Where no writing of any tree does, the last one
+// tried stands. A textblock with neither character at a text's edge is written once, as it is,
 // after that one look at each node.
 func (r *renderer) textblockInline(nodes []*Node, prefix string, context inlineContext) {
 	if !slices.ContainsFunc(nodes, endsAsIs) {
 		r.inlineWithEscapes(nodes, prefix, context)
 		return
 	}
-	held, dropped, beside := withoutRunsBesideAsIs(nodes)
+	trees := withoutRunsBesideAsIs(nodes)
+	context.otherRuns = trees.others
 	from := r.b.Len()
-	for _, tree := range [...][]*Node{held, dropped, beside} {
-		for _, order := range [...]asIsOrder{asIsKeptAcross, asIsOutsideLinks} {
-			if tree == nil || order == asIsOutsideLinks && !slices.ContainsFunc(tree, textHasLink) {
-				continue
-			}
-			r.b.Truncate(from)
-			context.asIs = order
-			if r.inlineWithEscapes(tree, prefix, context) || r.err != nil {
-				return
+	for _, group := range trees.groups {
+		for _, loss := range [...]asIsLoss{lossNone, lossEngine} {
+			for _, tree := range group {
+				for _, order := range [...]asIsOrder{asIsKeptAcross, asIsOutsideLinks} {
+					if tree == nil || order == asIsOutsideLinks && !slices.ContainsFunc(tree, textHasLink) {
+						continue
+					}
+					r.b.Truncate(from)
+					context.asIs, context.loss = order, loss
+					if r.inlineWithEscapes(tree, prefix, context) || r.err != nil {
+						return
+					}
+				}
 			}
 		}
 	}
@@ -300,42 +322,142 @@ const (
 	asIsOutsideLinks
 )
 
+// asIsLoss is what a writing of a textblock with U+000B or U+0085 at a text's edge may lose
+// (textblockInline).
+type asIsLoss uint8
+
+const (
+	// lossNone: both readers read the writing as the tree.
+	lossNone asIsLoss = iota
+	// lossEngine: Parse reads the writing as the tree, and the browser editor's engine may read it
+	// less marks whose delimiter run stands right beside such a character (engineRefuses).
+	lossEngine
+)
+
+// asIsTrees is the trees textblockInline writes a textblock with U+000B or U+0085 at a text's
+// edge as, in groups of trees that keep the same marks (withoutRunsBesideAsIs), and the marks of
+// each text of those trees that the writer writes in their other run (otherRun), a bit for each
+// mark type (asIsBit).
+type asIsTrees struct {
+	groups [5][2][]*Node
+	others map[*Node]uint8
+}
+
 // withoutRunsBesideAsIs is the trees textblockInline writes nodes, a textblock's inline nodes with
-// U+000B or U+0085 at a text's edge, as, each nil where it would repeat the tree before it or
-// none is called for. Each takes strong, emphasis or strikethrough marks off the texts they cover,
-// on copies, so the caller's document keeps them, and joins the texts left under the same marks
-// into one text, as the editor holds them, whose escapes are judged across the joint; texts side
-// by side under marks of one type are one mark, as the writer writes them (spelledMark), and a
-// node that is not text, before which the writer closes every mark, ends one.
+// U+000B or U+0085 at a text's edge, as: nodes itself, then held, kept, dropped and beside, each
+// nil where it takes off no mark beyond the tree before it or none is called for, and the other
+// of nodes and of kept, each grouped with the tree whose marks it keeps. Each takes strong,
+// emphasis or strikethrough marks off the texts they cover, on copies, so the caller's document
+// keeps them, and joins the texts
+// left under the same marks into one text, as the editor holds them, whose escapes are judged
+// across the joint; texts side by side under marks of one type are one mark, as the writer writes
+// them (spelledMark), and a node that is not text, before which the writer closes every mark,
+// ends one.
 //
 // No reference both readers decode stands for either character, so the writer writes each as it
 // is: goldmark takes both for whitespace, and the browser editor's engine takes U+000B for
-// whitespace and U+0085 for a letter. dropped takes off each mark whose run cannot open or close
-// beside one for goldmark (goldmarkHoldsRun), and then each whose run cannot for the engine
-// (engineHoldsRun), which then counts only the runs the writer still writes: written, such a
-// mark's delimiters read as text or pair with another mark's run, which loses or moves other
-// marks and changes the text, and written as no mark its text stays and every other mark with it.
-// held, where a link holds a text of nodes, takes off only the marks goldmark cannot read whose
-// run is at the edge of a text no link holds (linkMayHoldRun): a spelling may write any other run
-// outside the link, between its syntax and the text beside it, where both readers read it, which
-// only reading the writing back decides; it is nil where it is dropped. beside, last, takes off
-// dropped's marks whose run stands right beside either character (clearOfAsIs), the marks the
-// readers' check excuses: a run that both readers read beside it alone can still need a character
-// next to it that one reader takes for punctuation and the other for a letter, as a strong over
-// `d` touching an emphasis over U+1F600 before U+0085 needs, which no writing gives both.
-func withoutRunsBesideAsIs(nodes []*Node) (held, dropped, beside []*Node) {
+// whitespace and U+0085 for a letter. kept takes off each mark whose run cannot open or close
+// beside one for goldmark (goldmarkHoldsRun), which Parse can then never read, and dropped then
+// each whose run cannot for the engine (engineHoldsRun), which then counts only the runs the writer
+// still writes: written, such a mark's delimiters read as text or pair with another mark's run,
+// and written as no mark its text stays and every other mark with it. Each other is its tree with
+// the marks dropped takes off written in their other run instead (otherRuns), on copies of its
+// texts. held, where a
+// link holds a text of nodes, takes off only the marks goldmark cannot read whose run is at the
+// edge of a text no link holds (linkMayHoldRun): a spelling may write any other run outside the
+// link, between its syntax and the text beside it, where both readers read it, which only reading
+// the writing back decides. beside, last, takes off dropped's marks whose run stands right beside
+// either character (clearOfAsIs), the marks the readers' check excuses.
+func withoutRunsBesideAsIs(nodes []*Node) asIsTrees {
 	strict, strictDropped := withoutRunsFailing(nodes, goldmarkHoldsRun)
-	kept, engineDropped := withoutRunsFailing(strict, engineHoldsRun)
-	dropped = joinedAsIsTexts(nodes, kept, strictDropped+engineDropped)
-	if strictDropped+engineDropped > 0 && slices.ContainsFunc(nodes, textHasLink) {
-		if lenient, lenientDropped := withoutRunsFailing(nodes, linkMayHoldRun); lenientDropped < strictDropped+engineDropped {
-			held = joinedAsIsTexts(nodes, lenient, lenientDropped)
+	kept := joinedAsIsTexts(nodes, strict, strictDropped)
+	engine, engineDropped := withoutRunsFailing(kept, engineHoldsRun)
+	trees := asIsTrees{others: map[*Node]uint8{}}
+	trees.groups[0][0] = nodes
+	if strictDropped == 0 {
+		trees.groups[0][1] = trees.otherRuns(kept, engine)
+	} else {
+		if slices.ContainsFunc(nodes, textHasLink) {
+			if lenient, lenientDropped := withoutRunsFailing(nodes, linkMayHoldRun); lenientDropped > 0 && lenientDropped < strictDropped {
+				trees.groups[1][0] = joinedAsIsTexts(nodes, lenient, lenientDropped)
+			}
 		}
+		trees.groups[2] = [2][]*Node{kept, trees.otherRuns(kept, engine)}
+	}
+	dropped := joinedAsIsTexts(kept, engine, engineDropped)
+	if engineDropped > 0 {
+		trees.groups[3][0] = dropped
 	}
 	if cleared, besideDropped := withoutRunsFailing(dropped, clearOfAsIs); besideDropped > 0 {
-		beside = joinedAsIsTexts(dropped, cleared, besideDropped)
+		trees.groups[4][0] = joinedAsIsTexts(dropped, cleared, besideDropped)
 	}
-	return held, dropped, beside
+	return trees
+}
+
+// otherRuns is tree, on copies of its texts, with each mark that without, tree with the marks
+// withoutRunsFailing took off, lacks written in its other run (runSyntax), recorded in others;
+// nil where without lacks none. without holds tree's nodes in their places, before any joining.
+func (trees asIsTrees) otherRuns(tree, without []*Node) []*Node {
+	var other []*Node
+	for index, node := range tree {
+		var others uint8
+		for _, mark := range node.Marks {
+			if !HasMark(without[index], mark.Type) {
+				others |= asIsBit(mark.Type)
+			}
+		}
+		if others != 0 {
+			if other == nil {
+				other = slices.Clone(tree)
+			}
+			text := *node
+			other[index], trees.others[&text] = &text, others
+		}
+	}
+	return other
+}
+
+// asIsBit is markType's bit in asIsTrees.others, by its place in delimitedMarks; 0 for a mark
+// written with no delimiter run.
+func asIsBit(markType string) uint8 {
+	if index := slices.Index(delimitedMarks, markType); index >= 0 {
+		return 1 << index
+	}
+	return 0
+}
+
+// runSyntax is the syntax that opens (opening) or closes mark, any mark but a code span's:
+// openMark's or closeMark's, or, for a strong, emphasis or strikethrough mark others, the text's
+// asIsTrees.others, holds, its other run: a strong or an emphasis as the same mark held with `_`
+// inside one held with `*` (`**__`, `*_`), which both readers read as the one mark, and a
+// strikethrough with a single `~`. A run of `*` can open right before a `_` and close right after
+// one in both readers (emphasisParser's editorRules), whatever stands on its other side, and the
+// `_` run between it and the text stands beside `*`, punctuation to both, so the mark can read
+// back in both where its run of `*` alone stands beside U+0085 and cannot open or close for the
+// engine. A single `~` pairs with no `~~`, so where the engine cannot close it beside U+0085 it
+// reads as text rather than taking another strikethrough's run, and goldmark, which takes U+0085
+// for whitespace, closes it there.
+func runSyntax(mark Mark, others uint8, escapePipes, opening bool) string {
+	run := openMark(mark)
+	switch {
+	case others&asIsBit(mark.Type) == 0 && opening:
+		return run
+	case others&asIsBit(mark.Type) == 0:
+		return closeMark(mark, escapePipes)
+	case mark.Type == "strike_through":
+		return "~"
+	case opening:
+		return run + strings.Repeat("_", len(run))
+	}
+	return strings.Repeat("_", len(run)) + run
+}
+
+// othersAt is the asIsTrees.others bits of nodes[index], none before the first.
+func othersAt(others map[*Node]uint8, nodes []*Node, index int) uint8 {
+	if index < 0 {
+		return 0
+	}
+	return others[nodes[index]]
 }
 
 // joinedAsIsTexts is kept, nodes with dropped marks taken off on copies (withoutRunsFailing), with
@@ -735,7 +857,13 @@ func (emphasisParser) CloseBlock(_ ast.Node, _ text.Reader, pc parser.Context) {
 // Goldmark scans a run after a `~` before it refuses it, so a run of n tildes cost n scans of the
 // rest of it; returning before the scan keeps that result and makes the run linear (LEGION-465). A
 // run after an escaped `~` is scanned once, and the run after it is refused again before its scan.
-type tildeParser struct{ rules delimiterRules }
+//
+// With engine set it judges a run's flanking by the browser editor's engine's classes
+// (engineFlanks), as micromark's strikethrough does, rather than goldmark's (engineMarkdown).
+type tildeParser struct {
+	rules  delimiterRules
+	engine bool
+}
 
 func (tildeParser) Trigger() []byte {
 	return []byte{'~'}
@@ -755,6 +883,13 @@ func (p tildeParser) Parse(parent ast.Node, block text.Reader, pc parser.Context
 	scanWork.Add(uint64(node.OriginalLength))
 	if node.OriginalLength > 2 {
 		return nil
+	}
+	if p.engine {
+		after := ' '
+		if node.OriginalLength < len(line) {
+			after = util.ToRune(line, node.OriginalLength)
+		}
+		node.CanOpen, node.CanClose = engineFlanks('~', before, after)
 	}
 	node.Segment = segment.WithStop(segment.Start + node.OriginalLength)
 	block.Advance(node.OriginalLength)

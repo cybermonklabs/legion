@@ -37,21 +37,23 @@ import (
 // two that differ only in their marker close and open no run between them (spelledMark). It
 // escapes a `*`, `_` or `~` in text right beside a character the two readers class apart, such as
 // U+1F600, a byte-order mark or U+0085 (besideClassifiedApart), and writes a byte-order mark that
-// opens a line of a paragraph or setext heading as its reference. It writes a strong, emphasis or
-// strikethrough mark as no mark only when no spelling keeps its run beside U+000B or U+0085,
-// which it writes as they are. A run whose text edge is one, or which stands beside U+0085 and
-// punctuation, may not flank for both readers. Links can keep such a mark: the writer searches
-// placements with delimiter marks outside links, including crossing marks, before dropping
-// any edge mark (textblockInline). Each writing must read back without moving other marks or
-// adding delimiter text; the as-is path also checks engine flanking beside differently classified
-// characters, including fused runs beside astral symbols (misflankedUnseen). It writes an escaped
-// tilde right before a closing run of `*` with U+0085 right after it as `\~`, never as its
-// reference: the engine closes the run beside `~` but not beside the reference's `;`
-// (tildeBeforeAsIs). It keeps open a strong, emphasis or strikethrough mark that goes on across
-// U+000B or U+0085 at the joint of two texts, rather than closing it and opening it again beside
-// the character (keptAcrossAsIs), and, in a final resort that writes every letter beside a run as
-// its reference, writes the character of a text that holds one alone as it is where either run
-// beside it has U+0085 beyond it (asIsBeyondRuns).
+// opens a line of a paragraph or setext heading as its reference. It writes U+000B and U+0085 as
+// they are, and a textblock with either at a text's edge as the first writing that Parse reads
+// back and the browser editor's engine reads back too, as far as the writer reads it
+// (engineMarkdown); else the first that Parse reads back and the engine reads less only marks
+// whose delimiter run stands right beside either character, their delimiters read as text
+// (losesOnlyBesideAsIs). It searches placements with delimiter marks outside links, crossing marks
+// included (textblockInline), and writes a strong or emphasis mark whose run of `*` the engine
+// cannot open or close beside U+0085 as the same mark held with `_` inside one held with `*`, and
+// such a strikethrough with one `~` (runSyntax). It writes such a mark as no mark only where no
+// writing of a tree that keeps it reads back either way. It writes an escaped tilde right before a
+// closing run of `*` with U+0085 right after it as `\~`, never as its reference: the engine closes
+// the run beside `~` but not beside the reference's `;` (tildeBeforeAsIs). It keeps open a strong,
+// emphasis or strikethrough mark that goes on across U+000B or U+0085 at the joint of two texts,
+// rather than closing it and opening it again beside the character (keptAcrossAsIs), and, in a
+// final resort that writes every letter beside a run as its reference, writes the character of a
+// text that holds one alone as it is where either run beside it has U+0085 beyond it, unless the
+// engine may lose that run's mark (asIsBeyondRuns).
 //
 // Version 9 writes a lone carriage return in code, raw HTML and front matter as a line feed, where
 // every reader of stored text reads it as a line ending.

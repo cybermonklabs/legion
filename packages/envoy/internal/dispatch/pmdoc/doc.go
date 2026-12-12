@@ -74,12 +74,17 @@
 // update_test.go, engine_answers_test.go and gen/engine.ts.
 //
 // At a text edge, U+000B and U+0085 are written literally: their references decode as U+FFFD.
-// Their classes can prevent a delimiter run from opening or closing. The writer first searches
-// link-boundary placements that keep each mark, including when another mark crosses that edge.
-// A link may close and reopen inside delimiter marks without changing its range. Only when no
-// spelling reads back may an affected strong, emphasis or strikethrough edge mark be removed.
-// Readback and the engine's flanking checks reject writings that add delimiter text or move
-// another mark. Textblocks without either character at a text edge keep their existing search.
+// Their classes can prevent a delimiter run from opening or closing, and the browser editor's
+// engine takes U+0085 for a letter where goldmark takes it for whitespace. Such a textblock is
+// also read back under the engine's character classes (engineMarkdown). The writer keeps the
+// first writing both readers read back as the tree; else the first that Parse reads back and the
+// engine reads less only marks whose delimiter run stands right beside either character, with
+// their delimiters as text: the readers' one exception for such text. It searches link-boundary
+// placements that keep each mark, crossing marks included, and writes a strong or emphasis mark
+// whose run of `*` the engine cannot open or close beside U+0085 as the same mark held with `_`
+// inside one held with `*`, and such a strikethrough with one `~`. Only where no writing of a tree
+// that keeps a mark reads back either way is that edge mark removed. Textblocks without either
+// character at a text's edge keep their existing search.
 //
 // # Regenerating fixtures
 //
