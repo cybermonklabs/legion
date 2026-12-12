@@ -69,6 +69,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/pmdoc/gen:package.json",
         "//packages/pi-envoy:package.json",
         "//packages/pi-legion:package.json",
+        "//packages/pi-legion:community_tarballs",
         "//packages/pi-shared:package.json",
         "//packages/proof-editor:package.json",
         "//packages/proof-editor:sdk_tarballs",
