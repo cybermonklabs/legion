@@ -48,6 +48,14 @@
 # attempt's jobs list as skipped. A matrix leg the jobs list does not hold at all is a failed read
 # of the jobs, and the step fails naming it rather than compare a subset of the legs.
 #
+# Where the caller skipped its whole shard job, as the full caller's shard job skips itself on a
+# pull request by its own `if:`, GitHub lists that job once, as skipped, under its unexpanded name
+# `shard-share (${{ matrix.shard }})`, and lists no leg of it. The jobs mode reads that record as
+# leg `shard`. Where the first jobs read holds it, no shard leg is owed: the step prints one notice
+# naming it, reads no artifacts, compares nothing and exits 0. A record of leg `shard` with any
+# other conclusion, or none, changes nothing, so the legs of a matrix that did not expand are
+# absent from the jobs list and fail the step as above.
+#
 # An owed leg has uploaded when the list holds a rows artifact of it, `<job>-rows-shard-<n>-<a>`,
 # that has not expired and is usable: one of this attempt (a = GITHUB_RUN_ATTEMPT), which only
 # this attempt's run of that leg can make, whatever the jobs read said of its job; or one of an
@@ -287,6 +295,16 @@ case "$mode" in
     job=$2
     first_read=$(date +%s)
     "$run_reads" jobs "$scratch/jobs.json" "$job" || exit 1
+    # Where the caller skipped its whole shard job in this attempt, no shard leg is owed and
+    # nothing is compared; the header says which record of the jobs list says so, and why.
+    skipped_shard_job=$(jq -r 'first(.[] | select(.leg == "shard" and .conclusion == "skipped")
+      | .name)' "$scratch/jobs.json")
+    if [ -n "$skipped_shard_job" ]; then
+      echo "::notice::this attempt's jobs list holds $skipped_shard_job skipped, not expanded" \
+        "into legs: $job skipped its whole shard job, so no shard leg is owed and this step" \
+        "compares nothing"
+      exit 0
+    fi
     "$run_reads" artifacts "$scratch/artifacts.json" "$job" || exit 1
 
     workflow="$repo_root/.github/workflows/dispatch-browser.yaml"

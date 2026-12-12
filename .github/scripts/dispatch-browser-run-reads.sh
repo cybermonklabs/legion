@@ -106,14 +106,23 @@ case "$1" in
         "this run's jobs could not be read, so the legs this lane owed are unknown" jobs
       # Match complete caller segments, under at most one outer caller's name, and complete job
       # suffixes. Keep only the latest execution of each leg/job name.
+      # A matrix job GitHub skipped before expanding its matrix, as it skips the full caller's
+      # shard job on a pull request by that job's own `if:`, is listed once under its unexpanded
+      # name, `shard-share (${{ matrix.shard }})` or `alone-share (${{ matrix.project }})`, and no
+      # leg of it is listed. Such a record is kept, whatever its conclusion, with the matrix job's
+      # base name, `shard` or `alone`, as its leg: it stands for every leg of that matrix.
       jq --arg caller "$caller" '
         def after_caller: split(" / ") as $segments | (0, 1) as $at
           | select($segments[$at] == $caller) | $segments[$at + 1:] | join(" / ");
+        def unexpanded: {"shard-share (${{ matrix.shard }})": "shard",
+          "alone-share (${{ matrix.project }})": "alone"};
         [.[].jobs[]
           | first(.name | after_caller
-              | select(test("^(binaries|dashboard|multiprocess|embedder|ask-card|visual|shard-share \\([0-9]+\\)|alone-share \\([^)]*\\))$"))) as $job
+              | select(test("^(binaries|dashboard|multiprocess|embedder|ask-card|visual|shard-share \\([0-9]+\\)|alone-share \\([^)]*\\))$")
+                or unexpanded[.] != null)) as $job
           | {id, name, status, conclusion, started_at, created_at,
-              leg: (($job | capture("^shard-share \\((?<n>[0-9]+)\\)$") | "shard-\(.n)")
+              leg: (unexpanded[$job]
+                // ($job | capture("^shard-share \\((?<n>[0-9]+)\\)$") | "shard-\(.n)")
                 // ($job | capture("^alone-share \\((?<p>[^)]*)\\)$") | "alone-\(.p)")
                 // null)}]
         | to_entries | group_by(.value.name)

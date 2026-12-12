@@ -708,6 +708,54 @@ check "naming shard (6)" \
   "$(contains "$out" "^::error::shard (6) is in dispatch-browser.yaml's shard matrix but absent from this attempt's jobs list (failed read of the jobs)")"
 check "and compares nothing" "$(is "$(fetches)/$(leg_rows_ran)" 0/false)"
 
+# unexpanded_shard_job <caller> <conclusion>: dispatch-browser's six shard legs taken out of this
+# attempt's jobs, and <caller>'s shard job listed once, completed with <conclusion>, under its
+# unexpanded name, as run 48922118415 attempt 1 lists the full caller's shard job that its `if:`
+# skipped on a pull request: `dispatch-browser / shard-share (${{ matrix.shard }})`, completed,
+# skipped, and no `dispatch-browser / shard-share (<n>)`.
+unexpanded_shard_job() {
+  local n
+  for n in 1 2 3 4 5 6; do drop_job "dispatch-browser / shard-share ($n)"; done
+  jq_in "$fx/gh/jobs.json" --arg n "$1 / shard-share (\${{ matrix.shard }})" --arg c "$2" \
+    '.[0].jobs += [{id: 999903, name: $n, status: "completed", conclusion: $c,
+      started_at: "2026-11-28T19:11:08Z", completed_at: "2026-11-28T19:11:08Z",
+      created_at: "2026-11-28T19:11:08Z", run_attempt: 1}]'
+}
+absent_errors() {
+  grep -c "^::error::shard ([1-6]) is in dispatch-browser.yaml's shard matrix but absent from this attempt's jobs list (failed read of the jobs)$" <<<"$out" || true
+}
+
+echo "case: C13 the caller's whole shard job skipped, listed once under its unexpanded name"
+complete_f1a1
+unexpanded_shard_job dispatch-browser skipped
+rows 1
+check "exits 0" "$(is "$status" 0)"
+check "saying in a ::notice:: that the shard job was skipped whole and nothing is compared" \
+  "$(contains "$out" "^::notice::this attempt's jobs list holds "'dispatch-browser / shard-share (\${{ matrix.shard }})'" skipped, not expanded into legs: dispatch-browser skipped its whole shard job, so no shard leg is owed and this step compares nothing$")"
+check "prints no ::error:: line" "$(is "$(errors)" 0)"
+check "reads the jobs once and no artifacts" "$(is "$(jobs_reads)/$(artifact_reads)" 1/0)"
+check "and compares nothing" "$(is "$(fetches)/$(leg_rows_ran)" 0/false)"
+
+echo "case: C14 the unexpanded shard job of this caller ended failure, with no leg listed"
+complete_f1a1
+unexpanded_shard_job dispatch-browser failure
+rows 1
+check "fails" "$(is "$status" 1)"
+check "naming each of the six legs absent from the jobs list" "$(is "$(absent_errors)" 6)"
+check "and no notice that the shard job was skipped" \
+  "$(is "$(contains "$out" 'skipped its whole shard job')" false)"
+check "and compares nothing" "$(is "$(fetches)/$(leg_rows_ran)" 0/false)"
+
+echo "case: C15 another caller's unexpanded shard job skipped, and this caller's legs absent"
+complete_f1a1
+unexpanded_shard_job dispatch-browser-pr skipped
+rows 1
+check "fails" "$(is "$status" 1)"
+check "naming each of the six legs absent from the jobs list" "$(is "$(absent_errors)" 6)"
+check "and no notice that the shard job was skipped" \
+  "$(is "$(contains "$out" 'skipped its whole shard job')" false)"
+check "and compares nothing" "$(is "$(fetches)/$(leg_rows_ran)" 0/false)"
+
 # ---------------------------------------------------------------------------------------------
 echo "case: S1 six shard legs owed, each with a fresh rows artifact"
 complete_f1a1

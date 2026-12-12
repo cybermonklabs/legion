@@ -360,6 +360,7 @@ Each shard leg writes two row lists: every row of the selection it read, and the
 `.github/scripts/dispatch-browser-shard-suite.sh` writes them under `DISPATCH_E2E_LEG_ROWS_DIR`, beside the count in the blob artifact's `rows/` directory.
 The leg also uploads that directory as `<job>-rows-shard-<n>-<attempt>`.
 After its uploads, each shard and alone leg runs `.github/scripts/dispatch-browser-leg-check.sh` in `rows` mode.
+A shard job its caller skipped as a whole, as the full caller does on a pull request, owes no leg, so there the check compares nothing and passes.
 Once every owed shard leg has a usable list, it calls `packages/dispatch/e2e/tools/leg-rows.ts` to name each row no leg ran or two legs ran.
 The exempt report action repeats that comparison in reading one.
 A row count cannot see either fault: a planted reporter that put the selection's last file on no leg ran 1,616 of the 1,617 rows, and the legs' count and the merged report both read 1,616.
@@ -2105,6 +2106,7 @@ A shard leg must also have uploaded `<job>-rows-shard-<n>-<attempt>`; an alone l
 Both jobs then run the same script as `rows <job>`.
 A shard leg runs its row-list upload and both checks only where its caller selected shard work or passed no `ci-ok-changes`: a references-only selection runs none of the lane's own rows, so those steps skip there.
 Once all owed shard lists are usable, the `rows` check compares them through `packages/dispatch/e2e/tools/leg-rows.ts`, failing on absent, unreadable, missing, duplicate or unexpected rows.
+A shard job its caller skipped as a whole, as the full caller does on a pull request, owes no leg: GitHub lists that job once, skipped, under its unexpanded name, and the check names it in a notice and compares nothing.
 A carried completed-success leg with no usable list fails the check rather than disappearing from the comparison.
 An unfinished leg can still upload; the check names it and leaves the comparison to a leg that finds every list.
 An ended failed leg's own result already fails the caller.
