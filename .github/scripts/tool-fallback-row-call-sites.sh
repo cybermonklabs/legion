@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 # Every row of .github/ci-tools.yaml printed beside the two call sites that read its digest: the
-# line of the manifest that holds the literal, and what reads that row in an action or in the rig.
+# line of the manifest that holds the literal, and what reads that row: an action, the rig, or a
+# Bazel repository rule.
 # A row nothing reads fails the job, since its digest is then pinned and read by no install.
+#
+# It reads the manifest; every file under .github/actions and .github/scripts/ci-tools-proof.sh,
+# for the ci_tools_* calls and `row=` lines that name a row; and MODULE.bazel, whose line
+# `    row = "<row>",` names a row to a Bazel repository rule (bazel/ci_tools.bzl's
+# ci_tools_archive) that fetches that row's archive.
 #
 # Who runs it: the step "Print every row beside the two call sites that read its digest" of
 # .github/workflows/ci-job-tool-fallback.yaml's tool-fallback job;
@@ -28,9 +34,15 @@ for row in $rows; do
   # call site names the row through a variable (.github/actions/setup-bun does).
   readers=$(grep -rn -- "$row" .github/actions .github/scripts/ci-tools-proof.sh \
     | grep -E 'ci_tools_|row=' || true)
+  # The line of MODULE.bazel that names the row to a Bazel repository rule, matched whole, so a
+  # row never matches the line of another whose name it begins (nats-server, nats-server-aarch64).
+  bazel_reader=$(grep -Hnx -F -- "    row = \"$row\"," MODULE.bazel || true)
+  if [ -n "$bazel_reader" ]; then
+    readers=${readers:+$readers$'\n'}$bazel_reader
+  fi
   echo "  the manifest's own line:"
   printf '%s\n' "$pinned" | sed 's|^|    .github/ci-tools.yaml:|'
-  echo "  what reads that row, in the action or the rig:"
+  echo "  what reads that row, in an action, the rig or a Bazel repository rule:"
   printf '%s\n' "$readers" | sed 's|^|    |'
   { [ -n "$pinned" ] && [ -n "$readers" ]; } || unread="$unread $row"
 done

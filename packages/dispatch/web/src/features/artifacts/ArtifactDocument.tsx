@@ -175,10 +175,12 @@ export function ArtifactDocument({
         artifact={artifact}
         highlight={highlight}
         highlightTerm={highlightTerm}
+        insertMenus
         isClosed={isClosed}
         onToolbarChange={onToolbarChange}
         owner={owner}
         showDiff={showDiff}
+        undo="shared"
         key={artifact.id}
         onVersionChange={onVersionChange}
         requirementCoverage={requirementCoverage}

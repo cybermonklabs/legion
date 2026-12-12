@@ -118,7 +118,7 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 		t.Fatalf("the records of LEGION-1 and LEGION-3 as every reader reads them = %q, want %q: the tester's raised by its standing credit, the reviewer's at 4, and LEGION-3's own raised by the architect's", got, want)
 	}
 
-	claims, err := st.Claims(ctx)
+	claims, err := everyStoredClaim(ctx, st)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}

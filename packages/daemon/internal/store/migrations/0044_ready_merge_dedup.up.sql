@@ -12,6 +12,8 @@
 -- locked rows to claim them (FOR UPDATE, then its lease write): a lock that let the dedup start
 -- between the two would leave the lease write waiting on this migration while it waits on the
 -- worker's row. Plain reads go on.
+--
+-- It carries no way back.
 lock table outbox in exclusive mode;
 
 with ranked as (

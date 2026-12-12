@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Accepting or rejecting a suggestion no longer moves existing table cells into the wrong column.
+  Rows that lose cells keep the browser editor's padding placement, and so does the empty header
+  row a table gets back when the change removes its header row. Rows that were already short, or
+  were inserted whole, receive missing cells at their end. The change keeps an empty row the
+  document already held, and repair reaches every table inside a changed block, rather than
+  stopping after the first table.
+time: 2026-12-07T19:37:29Z
+custom:
+  Issue: pr7795

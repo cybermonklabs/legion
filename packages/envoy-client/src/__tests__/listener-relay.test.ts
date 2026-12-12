@@ -47,7 +47,6 @@ describe("a relay socket", () => {
         deliver: (handed) => handed.done(),
         gap: () => undefined,
         log: () => undefined,
-        onTaskValue: () => undefined,
       },
       publish: (reply, body) => relay.publish(reply, encoder.encode(body)),
       ledger: { delivered: () => false, liveFailed: async () => true },

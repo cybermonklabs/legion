@@ -1,6 +1,7 @@
 package kubernetes_test
 
 import (
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,13 +33,14 @@ func withExchange() map[string]string {
 }
 
 // TestLoadReadsTheExchangeAccounts pins BROKER_EXCHANGE_ACCOUNTS: whitespace-separated
-// <account>=<project>=<person>[=<session>] entries in order, none when unset, a session that may
-// itself carry "=", an empty project (the shared public-session account's entry, whose named
-// tokens name no project), an empty project and person (an account whose tokens act as
-// the account itself), and refusals naming the entry for one that is not of that form, has a
-// blank account, names a project and no person, names a namespace's default account or lists an
-// account twice. It needs the cluster issuer and the exchange audience, whose tokens its pods
-// present.
+// <account>=<project>=<person>[=<session>] entries in order, each taking the list's one issuer,
+// none when unset, a session that may itself carry "=" (directly beside a bare issuer URL, or
+// followed by the issuer field beside named issuers), an empty project (the shared public-session
+// account's entry, whose named tokens name no project), an empty project and person (an account
+// whose tokens act as the account itself), and refusals naming the entry for one that is not of
+// that form, has a blank account, names a project and no person, names a namespace's default
+// account or lists an account twice. It needs the cluster issuer and the exchange audience, whose
+// tokens its pods present.
 func TestLoadReadsTheExchangeAccounts(t *testing.T) {
 	c, err := kubernetes.LoadConfig(getenv(nil))
 	if err != nil {
@@ -56,14 +58,29 @@ func TestLoadReadsTheExchangeAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Each entry takes the list's one issuer, which, written as a bare URL, has the empty name.
 	want := []kubernetes.AccountEntry{
-		{Account: "system:serviceaccount:example-ns:example-worker", Project: "EXAMPLE", Person: "ada@example.com"},
-		{Account: "system:serviceaccount:example-ns:example-daemon", Project: "EXAMPLE", Person: "ada@example.com", Session: "legion-daemon:EXAMPLE=1"},
-		{Account: "system:serviceaccount:example-ns:example-public", Project: "", Person: "ada@example.com"},
-		{Account: "system:serviceaccount:example-ns:example-job"},
-		{Account: "system:serviceaccount:example-ns:example-probe", Session: "example-probe-session"},
+		{Account: "system:serviceaccount:example-ns:example-worker", Project: "EXAMPLE", Person: "ada@example.com", Issuers: []string{""}},
+		{Account: "system:serviceaccount:example-ns:example-daemon", Project: "EXAMPLE", Person: "ada@example.com", Session: "legion-daemon:EXAMPLE=1", Issuers: []string{""}},
+		{Account: "system:serviceaccount:example-ns:example-public", Project: "", Person: "ada@example.com", Issuers: []string{""}},
+		{Account: "system:serviceaccount:example-ns:example-job", Issuers: []string{""}},
+		{Account: "system:serviceaccount:example-ns:example-probe", Session: "example-probe-session", Issuers: []string{""}},
 	}
-	if !slices.Equal(c.Accounts, want) {
+	if !reflect.DeepEqual(c.Accounts, want) {
+		t.Fatalf("Accounts = %v, want %v", c.Accounts, want)
+	}
+	// A session that holds "=" is fixed by an entry whose issuer field follows it, here naming the
+	// list's one issuer by its name.
+	e = withExchange()
+	e["BROKER_K8S_OIDC_ISSUER"] = "first=https://oidc.first.example"
+	e["BROKER_EXCHANGE_ACCOUNTS"] = "system:serviceaccount:example-ns:example-daemon=EXAMPLE=ada@example.com=legion-daemon:EXAMPLE=1=first"
+	if c, err = kubernetes.LoadConfig(getenv(e)); err != nil {
+		t.Fatal(err)
+	}
+	want = []kubernetes.AccountEntry{
+		{Account: "system:serviceaccount:example-ns:example-daemon", Project: "EXAMPLE", Person: "ada@example.com", Session: "legion-daemon:EXAMPLE=1", Issuers: []string{"first"}},
+	}
+	if !reflect.DeepEqual(c.Accounts, want) {
 		t.Fatalf("Accounts = %v, want %v", c.Accounts, want)
 	}
 	for _, bad := range []string{
@@ -100,12 +117,14 @@ func TestLoadReadsTheExchangeAccounts(t *testing.T) {
 }
 
 // TestLoadReadsTheExchangeReadAccounts pins BROKER_EXCHANGE_READ_ACCOUNTS: whitespace-separated
-// <account>=<service>=<session> entries in order, none when unset, a session that may itself
-// carry "=", and refusals naming the setting and the entry for one with fewer than three fields
-// or a blank one, an account that is not a service account's subject, a namespace's default
-// account, a service that is not a service's name or is the shared owner, and an account listed
-// twice. An account BROKER_EXCHANGE_ACCOUNTS lists too is refused naming both settings, and the
-// setting needs the cluster issuer and the exchange audience, whose tokens its pods present.
+// <account>=<service>=<session> entries in order, each taking the list's one issuer, none when
+// unset, a session that may itself carry "=" (directly beside a bare issuer URL, or followed by
+// the issuer field beside named issuers), and refusals naming the setting and the entry for one
+// with fewer than three fields or a blank one, an account that is not a service account's subject,
+// a namespace's default account, a service that is not a service's name or is the shared owner,
+// and an account listed twice. An account BROKER_EXCHANGE_ACCOUNTS lists too is refused naming
+// both settings, and the setting needs the cluster issuer and the exchange audience, whose tokens
+// its pods present.
 func TestLoadReadsTheExchangeReadAccounts(t *testing.T) {
 	c, err := kubernetes.LoadConfig(getenv(nil))
 	if err != nil {
@@ -121,12 +140,27 @@ func TestLoadReadsTheExchangeReadAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Each entry takes the list's one issuer, which, written as a bare URL, has the empty name.
 	want := []kubernetes.ReadEntry{
-		{Account: "system:serviceaccount:example-ns:example-reader", Service: "example-reader", Session: "example-reader-session"},
-		{Account: "system:serviceaccount:example-ns:example-viewer", Service: "example-viewer", Session: "example-viewer=1"},
+		{Account: "system:serviceaccount:example-ns:example-reader", Service: "example-reader", Session: "example-reader-session", Issuers: []string{""}},
+		{Account: "system:serviceaccount:example-ns:example-viewer", Service: "example-viewer", Session: "example-viewer=1", Issuers: []string{""}},
 	}
-	if !slices.Equal(c.Reads, want) {
-		t.Fatalf("Reads = %v, want %v", c.Reads, want)
+	if !reflect.DeepEqual(c.Reads, want) {
+		t.Fatalf("Reads = %#v, want %#v", c.Reads, want)
+	}
+	// A session that holds "=" is fixed by an entry whose issuer field follows it, here naming the
+	// list's one issuer by its name.
+	e = withExchange()
+	e["BROKER_K8S_OIDC_ISSUER"] = "first=https://oidc.first.example"
+	e["BROKER_EXCHANGE_READ_ACCOUNTS"] = "system:serviceaccount:example-ns:example-viewer=example-viewer=example-viewer=1=first"
+	if c, err = kubernetes.LoadConfig(getenv(e)); err != nil {
+		t.Fatal(err)
+	}
+	want = []kubernetes.ReadEntry{
+		{Account: "system:serviceaccount:example-ns:example-viewer", Service: "example-viewer", Session: "example-viewer=1", Issuers: []string{"first"}},
+	}
+	if !reflect.DeepEqual(c.Reads, want) {
+		t.Fatalf("Reads = %#v, want %#v", c.Reads, want)
 	}
 	for _, bad := range []string{
 		"system:serviceaccount:example-ns:example-reader",
@@ -181,9 +215,9 @@ func jobList(t *testing.T, text string) exchange.JobProjects {
 
 // TestLoadAppendsTheJobAccountsAfterTheAccounts pins where BROKER_EXCHANGE_JOB_ACCOUNTS lands:
 // each entry, in order, joins Accounts after every BROKER_EXCHANGE_ACCOUNTS entry, holding its
-// account, its projects as Job and the session it fixes, and no person and no project, so New
-// numbers a job entry after the others. The setting needs the exchange audience, whose tokens its
-// pods present.
+// account, its projects as Job, the session it fixes and the list's one issuer, and no person and
+// no project, so New numbers a job entry after the others. The setting needs the exchange
+// audience, whose tokens its pods present.
 func TestLoadAppendsTheJobAccountsAfterTheAccounts(t *testing.T) {
 	const sweeper = "system:serviceaccount:example-ns:example-sweeper"
 	e := withExchange()
@@ -194,11 +228,11 @@ func TestLoadAppendsTheJobAccountsAfterTheAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []kubernetes.AccountEntry{
-		{Account: "system:serviceaccount:example-ns:example-worker", Project: "EXAMPLE", Person: "ada@example.com"},
-		{Account: jobAccount, Job: jobList(t, "EXAMPLE"), Session: "example-job:EXAMPLE=1"},
-		{Account: sweeper, Job: jobList(t, "public,PRIVA,PRIVB")},
+		{Account: "system:serviceaccount:example-ns:example-worker", Project: "EXAMPLE", Person: "ada@example.com", Issuers: []string{""}},
+		{Account: jobAccount, Job: jobList(t, "EXAMPLE"), Session: "example-job:EXAMPLE=1", Issuers: []string{""}},
+		{Account: sweeper, Job: jobList(t, "public,PRIVA,PRIVB"), Issuers: []string{""}},
 	}
-	if !slices.Equal(c.Accounts, want) {
+	if !reflect.DeepEqual(c.Accounts, want) {
 		t.Fatalf("Accounts = %+v, want %+v: the job entries after the account entries", c.Accounts, want)
 	}
 	e = withK8sIssuer()

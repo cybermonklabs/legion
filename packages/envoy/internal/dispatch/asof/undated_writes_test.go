@@ -61,14 +61,14 @@ func TestAnAskWhoseWordingNoRecordDatesHasItsWordingUnknownAtTheCut(t *testing.T
 			Options: withIDs, Multiple: wording.Multiple, Urgency: wording.Urgency, State: state, CreatedAt: made}
 	}
 	opened := func(id string, wording model.AskEditPrevious, at string) {
-		w.event(issueOwned(key), "ask.opened", alice, model.NewAskEventPayload(worded(id, "open", wording), model.ReferenceChanges{}), when(t, at))
+		w.event(issueOwned(key), "ask.opened", alice, model.NewAskEventPayload(worded(id, "open", wording), model.ReferenceChanges{}, ""), when(t, at))
 	}
 	answered := func(id string, wording model.AskEditPrevious, at string) {
-		w.event(issueOwned(key), "ask.answered", alice, model.NewAskEventPayload(worded(id, "answered", wording), model.ReferenceChanges{}), when(t, at))
+		w.event(issueOwned(key), "ask.answered", alice, model.NewAskEventPayload(worded(id, "answered", wording), model.ReferenceChanges{}, ""), when(t, at))
 	}
 	edit := func(id, state string, wording, previous model.AskEditPrevious, at string) {
 		w.event(issueOwned(key), "ask.edited", alice,
-			model.NewAskEditEventPayload(worded(id, state, wording), previous, alice, model.ReferenceChanges{}), when(t, at))
+			model.NewAskEditEventPayload(worded(id, state, wording), previous, alice, model.ReferenceChanges{}, ""), when(t, at))
 	}
 
 	// A decided ask an earlier release reworded after its decision, then restored with no event.
@@ -99,7 +99,7 @@ func TestAnAskWhoseWordingNoRecordDatesHasItsWordingUnknownAtTheCut(t *testing.T
 	questionOnly := ask("a5", reworded)
 	opened(questionOnly, decided, "2026-11-10T09:00:00Z")
 	var payload map[string]any
-	if err := json.Unmarshal(w.encode(model.NewAskEditEventPayload(worded(questionOnly, "open", reworded), decided, alice, model.ReferenceChanges{})), &payload); err != nil {
+	if err := json.Unmarshal(w.encode(model.NewAskEditEventPayload(worded(questionOnly, "open", reworded), decided, alice, model.ReferenceChanges{}, "")), &payload); err != nil {
 		t.Fatalf("decode the edit's payload: %v", err)
 	}
 	payload["previous"] = map[string]any{"question": decided.Question}
@@ -270,11 +270,11 @@ func TestAnAnchorBlockABackfillPinnedIsUnknownAtTheCut(t *testing.T) {
 			id, key, w.encode(alice), w.encode(anchor(row)), made)
 		opened := model.Ask{ID: id, IssueKey: &key, Author: alice, Kind: "question", Question: "Ship it?",
 			Options: []model.AskOption{}, Urgency: "med", State: "open", CreatedAt: made, Anchor: anchor(created)}
-		w.event(issueOwned(key), "ask.opened", alice, model.NewAskEventPayload(opened, model.ReferenceChanges{}), made)
+		w.event(issueOwned(key), "ask.opened", alice, model.NewAskEventPayload(opened, model.ReferenceChanges{}, ""), made)
 		for _, event := range events {
 			resolved := opened
 			resolved.State, resolved.Anchor = "resolved", anchor(event.blockID)
-			w.event(issueOwned(key), "ask.resolved", alice, model.NewAskEventPayload(resolved, model.ReferenceChanges{}), when(t, event.at))
+			w.event(issueOwned(key), "ask.resolved", alice, model.NewAskEventPayload(resolved, model.ReferenceChanges{}, ""), when(t, event.at))
 		}
 	}
 	const before, after = "2026-11-10T09:30:00Z", "2026-11-10T10:30:00Z"

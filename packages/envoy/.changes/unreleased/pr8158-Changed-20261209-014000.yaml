@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  CI store read and verification requests use the store's clock for their four-second RecordWait bounds.
+  Tests can keep IO timeouts on the test's wall-clock deadline without changing record timestamps, summary-loop timers or retry backoffs.
+time: 2026-12-09T01:40:00Z
+custom:
+    Issue: pr8158

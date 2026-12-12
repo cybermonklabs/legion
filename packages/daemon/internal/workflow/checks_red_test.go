@@ -502,7 +502,7 @@ func pushedFromTo(from, to, pusher string) intake.Fact {
 // toldBody is the whole message a role is sent for one settlement of pull request 42 (workflow's
 // tellChecks): what the settlement says, and that nothing moved on it.
 func toldBody(settled string) string {
-	return "Pull request #42: " + settled + ". Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code."
+	return "Pull request sjawhar/legion#42: " + settled + ". Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code."
 }
 
 // roleToken is the Envoy role token of LEGION-208's role, the address a role message carries.
@@ -515,8 +515,8 @@ func roleToken(t *testing.T, role claim.Role) string {
 	return string(token)
 }
 
-// assertRoleMessages holds the role messages the outbox has queued for issue, in order, to want.
-func assertRoleMessages(t *testing.T, pool *pgxpool.Pool, issue string, want []record.RoleMessage) {
+// roleMessagesOf is every role message the outbox has queued for issue, in order.
+func roleMessagesOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.RoleMessage {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select payload->>'role', payload->>'body' from outbox where kind = 'role_message' and issue = $1 order by id", issue)
 	if err != nil {
@@ -534,6 +534,13 @@ func assertRoleMessages(t *testing.T, pool *pgxpool.Pool, issue string, want []r
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate the role messages: %v", err)
 	}
+	return got
+}
+
+// assertRoleMessages holds the role messages the outbox has queued for issue, in order, to want.
+func assertRoleMessages(t *testing.T, pool *pgxpool.Pool, issue string, want []record.RoleMessage) {
+	t.Helper()
+	got := roleMessagesOf(t, pool, issue)
 	if len(got) != len(want) {
 		t.Fatalf("%d role messages %+v, want %d %+v", len(got), got, len(want), want)
 	}
@@ -639,22 +646,28 @@ func recordedPR(t *testing.T, pool *pgxpool.Pool, issue string) record.PullReque
 }
 
 // A hold keeps the phase's work where it stood, so its worker still needs the CI result.
-// In merging that worker is the merger, and the implementer is not a substitute for it.
+// In merging that worker is the merger, and the implementer is not a substitute for it. A parent
+// held for its children stands at its retro (record.StandsAt), whether its hold is from merging or
+// from retro, so the implementer, whose code the checks ran on, is told, and no merger.
 func TestASettlementOfAHeldIssueTellsTheWorkerOfItsHeldPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		from  phase.Phase
+		name  string
+		hold  record.Hold
 		roles []claim.Role
 	}{
-		{phase.Testing, []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer}},
-		{phase.Reviewing, []claim.Role{claim.RoleArchitect, claim.RoleReviewer, claim.RoleImplementer}},
-		{phase.Merging, []claim.Role{claim.RoleArchitect, claim.RoleMerger}},
+		{"testing", record.Hold{From: phase.Testing}, []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer}},
+		{"reviewing", record.Hold{From: phase.Reviewing}, []claim.Role{claim.RoleArchitect, claim.RoleReviewer, claim.RoleImplementer}},
+		{"merging", record.Hold{From: phase.Merging}, []claim.Role{claim.RoleArchitect, claim.RoleMerger}},
+		{"merging, escalated", record.Hold{From: phase.Merging, Reason: record.HoldEscalated}, []claim.Role{claim.RoleArchitect, claim.RoleMerger}},
+		{"retro, for its children", record.Hold{From: phase.Retro, Reason: record.HoldForChildren}, []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
+		{"merging, for its children", record.Hold{From: phase.Merging, Reason: record.HoldForChildren}, []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
 	} {
-		t.Run(string(tc.from), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: tc.from},
-				Generation: 1, Status: PhaseStatus(tc.from), Rank: "U"})
+				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &tc.hold,
+				Generation: 1, Status: PhaseStatus(tc.hold.From), Rank: "U"})
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 				Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
 			applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
@@ -664,7 +677,7 @@ func TestASettlementOfAHeldIssueTellsTheWorkerOfItsHeldPhase(t *testing.T) {
 				want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
 			}
 			assertRoleMessages(t, pool, "LEGION-208", want)
-			if issue := storedIssue(t, pool, "LEGION-208"); issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != tc.from {
+			if issue := storedIssue(t, pool, "LEGION-208"); issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != tc.hold {
 				t.Fatalf("the settlement changed the held issue to %+v", issue)
 			}
 			assertOutboxCount(t, pool, "supervise", 0)

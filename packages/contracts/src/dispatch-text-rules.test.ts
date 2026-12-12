@@ -2,8 +2,11 @@ import { describe, expect, test } from "bun:test";
 
 import {
   comparableLines,
+  isPendingPictureAddress,
   isSessionId,
   MAX_REFERENCE_TARGET_BYTES,
+  PENDING_PICTURE_PREFIX,
+  pendingPictureAddress,
   pictureCaption,
   pictureSyntax,
   referenceTargetFits,
@@ -96,6 +99,27 @@ describe("pictureCaption", () => {
   });
 });
 
+describe("pending picture addresses", () => {
+  test("builds and recognizes a pending address with a lowercase UUID", () => {
+    const id = "01234567-89ab-4cde-8fab-0123456789ab";
+    const address = pendingPictureAddress(id);
+    expect(PENDING_PICTURE_PREFIX).toBe("pending-upload:");
+    expect(address).toBe(`pending-upload:${id}`);
+    expect(isPendingPictureAddress(address)).toBe(true);
+  });
+
+  test.each([
+    "pending-upload:01234567-89Ab-4cde-8fab-0123456789ab",
+    "pending-upload:01234567-89ab-4cde-0123456789ab",
+    "pending-upload:01234567-89ab-4cde-8fab-0123456789ab@v1",
+    "pending-upload:01234567-89ab-4cde-8fab-0123456789ab\n",
+    "dispatch://LEGION-1/artifact/shot-png@v1",
+    "https://example.test/shot.png",
+  ])("refuses %p as a pending picture address", (address) => {
+    expect(isPendingPictureAddress(address)).toBe(false);
+  });
+});
+
 // The caption and title bounds, which keep a reader from rescanning a body of many `![` from
 // every one of them: a picture written the ordinary way still reads, and one whose caption or
 // title runs past its bound is no picture at all.
@@ -108,6 +132,11 @@ describe("pictureSyntax", () => {
       address,
       address,
     ]);
+  });
+
+  test("reads the pinned picture beside a pending picture but not the pending picture", () => {
+    const text = `![a.png](pending-upload:01234567-89ab-4cde-8fab-0123456789ab) ![shot.png](${address})`;
+    expect([...text.matchAll(pictureSyntax())].map((match) => match[1])).toEqual([address]);
   });
 
   test("reads a caption and a title that fill their bound", () => {

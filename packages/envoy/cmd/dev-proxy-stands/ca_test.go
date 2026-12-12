@@ -22,6 +22,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // postCSR sends the ca stand one certificate request for a new key, and answers the status and
@@ -40,14 +42,20 @@ func postCSR(t *testing.T, url string) (int, *x509.Certificate) {
 		"pemCsr":   string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr})),
 		"lifetime": "604800s",
 	})
-	resp, err := http.Post(url+"/v1/projects/example-project/locations/us-west1/caPools/proxy/certificates?certificateId=proxy-1", "application/json", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost,
+		url+"/v1/projects/example-project/locations/us-west1/caPools/proxy/certificates?certificateId=proxy-1", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("POST certificate request: %v", err)
 	}
 	defer resp.Body.Close()
 	answer, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read the ca stand's certificate answer: %v", err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return resp.StatusCode, nil
@@ -67,6 +75,7 @@ func postCSR(t *testing.T, url string) (int, *x509.Certificate) {
 }
 
 func TestTheCAStandIssuesUnderItsNamesAndTheMovedClock(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	clock := filepath.Join(dir, "clock-offset")
 	if err := os.WriteFile(clock, []byte("48h\n"), 0o600); err != nil {
@@ -88,17 +97,28 @@ func TestTheCAStandIssuesUnderItsNamesAndTheMovedClock(t *testing.T) {
 	}
 	post := func(path, body string) {
 		t.Helper()
-		resp, err := http.Post(ca.URL+path, "application/json", strings.NewReader(body))
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, ca.URL+path, strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp.Body.Close()
+		request.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		answer, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("read the ca stand's answer to POST %s: %v", path, err)
+		}
 		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("POST %s = %d; want 200", path, resp.StatusCode)
+			t.Fatalf("POST %s = %d %s; want 200", path, resp.StatusCode, answer)
 		}
 	}
 	post("/policy", `{"names": ["s.airlock.test", "t.airlock.test"]}`)
+	before := time.Now()
 	status, cert := postCSR(t, ca.URL)
+	after := time.Now()
 	if status != http.StatusOK {
 		t.Fatalf("the certificate request = %d; want 200", status)
 	}
@@ -108,8 +128,12 @@ func TestTheCAStandIssuesUnderItsNamesAndTheMovedClock(t *testing.T) {
 	if !slices.Equal(cert.PermittedDNSDomains, []string{"s.airlock.test", "t.airlock.test"}) {
 		t.Errorf("the certificate permits %v; want the two names of the policy", cert.PermittedDNSDomains)
 	}
-	if ahead := time.Until(cert.NotBefore); ahead < 47*time.Hour || ahead > 49*time.Hour {
-		t.Errorf("the certificate starts %v from now; want the 48 hours the clock file moves it", ahead)
+	// The CA stand dates NotBefore to its moved clock (wall + 48h) less proxyrulestest's caBackdate
+	// (5 min), encoded to whole seconds in X.509.
+	const shift = 48*time.Hour - 5*time.Minute
+	earliest, latest := before.Truncate(time.Second).Add(shift), after.Add(shift)
+	if cert.NotBefore.Before(earliest) || cert.NotBefore.After(latest) {
+		t.Errorf("the certificate starts at %v; want between %v and %v (48h moved clock less 5m backdate)", cert.NotBefore, earliest, latest)
 	}
 
 	post("/fail", "")

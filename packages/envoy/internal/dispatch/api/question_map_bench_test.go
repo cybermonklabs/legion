@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -40,19 +41,17 @@ var productionQuestionBlocks = []struct{ id, text string }{
 // (DISPATCH_TEST_DATABASE_URL): the map of the spec with no question block, the map of the spec
 // with three settled question blocks, and the map of a comment on that spec, read in turn for each
 // of the 152 comments, as a page reads one for each text it draws. Beside ns/op it reports
-// statements/op, the statements each read sends to Postgres, counted on a traced pool with the
-// caller's identity resolved on an untraced one. The access log writes to io.Discard, so its line
-// is not the time measured.
-//
-// The file holds everything it needs beyond the package's test server, so it runs as a copy in a
-// tree of an earlier commit, which is how the base of a change is measured.
+// statements/op, result_bytes/op (from storetest.SentStatements) and parses/op (from refs' parse
+// counter), counted on a traced pool over SentStore with the caller's identity resolved on an
+// untraced one. The access log writes to io.Discard, so its line is not the time measured.
 func BenchmarkQuestionMapRead(b *testing.B) {
 	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
 	database := storetest.Open(b)
+	sent := &storetest.SentStatements{}
+	recorded := storetest.SentStore(b, database, sent)
 	counter := &roundTrips{}
-	traced := &store.Store{Pool: storetest.Traced(b, database.Pool, counter, nil)}
+	traced := &store.Store{Pool: storetest.Traced(b, recorded.Pool, counter, nil)}
 	handler, _, _ := newTestServer(b, testServerOptions{store: traced, identity: headerIdentity(database)})
-
 	if response := dispatchRequest(b, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "SHAPE", "name": "The production shape",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -117,16 +116,36 @@ func BenchmarkQuestionMapRead(b *testing.B) {
 				b.Fatalf("the question map of %s %s holds the blocks %v, want %v", read.kind, read.ids[0], blocks, read.blocks)
 			}
 			counter.take()
+			beforeSent := len(sent.Statements())
+			beforeParses := refs.DefaultQuestionBlocksCache().BlockParses()
 			reads := 0
 			for b.Loop() {
 				questionMap(b, read.kind, read.ids[reads%len(read.ids)])
 				reads++
 			}
-			statements := len(counter.take())
+			tracedSQL := counter.take()
+			if blind := sent.Blind(); len(blind) != 0 {
+				b.Fatalf("the recorder could not read %q", blind)
+			}
+			statements := len(tracedSQL)
 			if statements == 0 {
 				b.Fatalf("UNKNOWN: %d reads of the question map of %s counted no statement, so the count read nothing", reads, read.kind)
 			}
+			bySQL := map[string][]int{}
+			for _, stmt := range sent.Statements()[beforeSent:] {
+				bySQL[stmt.SQL] = append(bySQL[stmt.SQL], stmt.ResultBytes)
+			}
+			totalResultBytes := 0
+			for _, sql := range tracedSQL {
+				if sizes := bySQL[sql]; len(sizes) > 0 {
+					totalResultBytes += sizes[0]
+					bySQL[sql] = sizes[1:]
+				}
+			}
+			parses := refs.DefaultQuestionBlocksCache().BlockParses() - beforeParses
 			b.ReportMetric(float64(statements)/float64(b.N), "statements/op")
+			b.ReportMetric(float64(totalResultBytes)/float64(b.N), "result_bytes/op")
+			b.ReportMetric(float64(parses)/float64(b.N), "parses/op")
 		})
 	}
 }

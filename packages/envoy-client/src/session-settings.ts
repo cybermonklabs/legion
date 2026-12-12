@@ -66,8 +66,8 @@ export interface SessionSettings {
  * `DISPATCH_URL` a shell lost, whether the file is missing or names no server; a missing file's
  * link and OpenCode-era user file are then said once, in that notice. Otherwise a file that turns
  * a section off, or holds no section for it, says nothing. What a checkout's files hold that the
- * session does not read is said too: an `envoy` section, a file that cannot be used while
- * `DISPATCH_URL` replaces it, and an OpenCode-era `.opencode/envoy.json` (`warnings`). Last, for a
+ * session does not read is said too: an `envoy` section, session switches, a file that cannot be
+ * used while `DISPATCH_URL` replaces it, and an OpenCode-era `.opencode/envoy.json` (`warnings`). Last, for a
  * session that opens a NATS connection (`nats` not false), an Envoy that is on and takes no inbound
  * messages is said to, naming why (`inbound.off`: no NATS server, or the seed's refusal), one that
  * takes them through the listener's relay socket is said to carry no live view, and a
@@ -105,6 +105,9 @@ function startNotice(
   if (checkout?.kind === "valid" && checkout.envoyError !== null) parts.push(checkout.envoyError);
   if (checkout?.kind === "valid" && checkout.askgateError !== null) {
     parts.push(checkout.askgateError);
+  }
+  if (checkout?.kind === "valid" && checkout.askNudgeError !== null) {
+    parts.push(checkout.askNudgeError);
   }
   if (checkout?.kind === "invalid" && (dispatch.enabled || dispatch.error !== checkout.error)) {
     parts.push(`${checkout.error}; not read while DISPATCH_URL is set`);

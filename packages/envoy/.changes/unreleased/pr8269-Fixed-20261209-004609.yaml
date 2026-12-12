@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Connection-bound request forms wait before sending and retry a reconnect refusal only when no request was sent. The request is sent once after the connection returns. Delivery durable lookups end no later than their hold's loss deadline, including while waiting for NATS to reconnect. Take-over reads under the consumer lease retain their pre-send connection watch but do not wait for admission or retry a refused or lost read under that lease.
+time: 2026-12-09T00:46:09Z
+custom:
+    Issue: pr8269

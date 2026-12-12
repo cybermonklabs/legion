@@ -61,9 +61,16 @@ func (s sessions) Holder(_ context.Context, sessionID string) (session.SessionEn
 
 func (s sessions) LastSeen(sessionID string) int64 { return s.remembered[sessionID] }
 
-// registered is a record last written age ago.
+// judgedMoment is the moment every record of these tests is registered against and judged at
+// (Windows.Now), so a record's state follows its age alone and no reading of the wall clock.
+var judgedMoment = time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+
+// judgedAt is judgedMoment as Windows.Now takes it.
+func judgedAt() time.Time { return judgedMoment }
+
+// registered is a record last written age before judgedMoment.
 func registered(age time.Duration) session.SessionEntry {
-	return session.SessionEntry{Title: "holder", UpdatedAt: time.Now().Add(-age).UnixMilli()}
+	return session.SessionEntry{Title: "holder", UpdatedAt: judgedMoment.Add(-age).UnixMilli()}
 }
 
 // A resolution says what it found and takes nothing: a holder past the live window and one past
@@ -76,6 +83,7 @@ func TestResolveHolderReadsEachStateAndTakesNothing(t *testing.T) {
 	stalled := registered(session.LiveWindow + time.Minute)
 	dead := registered(session.GoneHorizon + time.Minute)
 	held := sessions{
+		Windows:    roles.Windows{Now: judgedAt},
 		entries:    map[string]session.SessionEntry{"ses_live": live, "ses_stalled": stalled, "ses_dead": dead},
 		remembered: map[string]int64{"ses_departed": 1_700_000_000_000},
 	}
@@ -125,8 +133,8 @@ func TestResolveHolderJudgesTheHolderOnTheWindowsItIsGiven(t *testing.T) {
 		windows roles.Windows
 		want    roles.State
 	}{
-		{"a live window the holder is inside", roles.Windows{Live: time.Hour, Horizon: 2 * time.Hour}, roles.Live},
-		{"a live window the holder is past", roles.Windows{Live: time.Minute, Horizon: time.Hour}, roles.Lapsed},
+		{"a live window the holder is inside", roles.Windows{Live: time.Hour, Horizon: 2 * time.Hour, Now: judgedAt}, roles.Live},
+		{"a live window the holder is past", roles.Windows{Live: time.Minute, Horizon: time.Hour, Now: judgedAt}, roles.Lapsed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			held := sessions{Windows: tc.windows, entries: map[string]session.SessionEntry{"ses_holder": entry}}
@@ -177,7 +185,7 @@ func TestResolveHolderNamesTheStepThatFailed(t *testing.T) {
 // back.
 func TestResolveHolderReportsTheRevisionOfTheClaimItRead(t *testing.T) {
 	held := sessions{
-		Windows:    roles.Windows{Live: time.Minute, Horizon: time.Hour},
+		Windows:    roles.Windows{Live: time.Minute, Horizon: time.Hour, Now: judgedAt},
 		entries:    map[string]session.SessionEntry{"ses_live": registered(time.Second), "ses_stalled": registered(30 * time.Minute)},
 		remembered: map[string]int64{},
 	}
@@ -212,7 +220,7 @@ func TestResolveHolderReportsTheRevisionOfTheClaimItRead(t *testing.T) {
 func TestResolveHolderReportsTheProcessTheClaimNames(t *testing.T) {
 	const instance = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
 	held := sessions{
-		Windows: roles.Windows{Live: time.Minute, Horizon: time.Hour},
+		Windows: roles.Windows{Live: time.Minute, Horizon: time.Hour, Now: judgedAt},
 		entries: map[string]session.SessionEntry{"ses_live": registered(time.Second), "ses_stalled": registered(30 * time.Minute)},
 	}
 	for _, tc := range []struct {
@@ -245,7 +253,7 @@ func TestResolveHolderReportsTheProcessTheClaimNames(t *testing.T) {
 func TestResolveHolderReportsTheHandBackMarkTheClaimCarries(t *testing.T) {
 	const instance = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
 	held := sessions{
-		Windows: roles.Windows{Live: time.Minute, Horizon: time.Hour},
+		Windows: roles.Windows{Live: time.Minute, Horizon: time.Hour, Now: judgedAt},
 		entries: map[string]session.SessionEntry{"ses_live": registered(time.Second), "ses_stalled": registered(30 * time.Minute)},
 	}
 	for _, tc := range []struct {

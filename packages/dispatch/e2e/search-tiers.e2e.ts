@@ -3,6 +3,7 @@
 import { createIssue, createProject, search as searchByApi } from "./api";
 import { embeddedQueries, forgetEmbedCalls, setEmbedMarkers } from "./fake-embedder-helpers";
 import { modKey } from "./keyboard-palette";
+import { searchable } from "./search";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -34,6 +35,10 @@ async function seedTiersFixture(): Promise<TiersFixture> {
   const sightings = await createIssue({ project: "CORE", title: "Quasar sightings log" });
   const brightness = await createIssue({ project: "CORE", title: "Quasar brightness notes" });
   const octant = await createIssue({ project: "CORE", title: "Octant calibration" });
+  // The two issues the words find are the keystroke tier's whole list, so each is searchable
+  // before a row types them.
+  await searchable(query, "issue", sightings.key);
+  await searchable(query, "issue", brightness.key);
   return { brightness: brightness.key, octant: octant.key, sightings: sightings.key };
 }
 
@@ -118,11 +123,16 @@ test("a query typed faster than the pause embeds once however many letters it ha
 
     // Sixteen keystrokes, each inside the pause: every one of them cancels the search by
     // meaning the keystroke before it was heading for, and only the last query is ever
-    // embedded. Two words, so the words themselves find one issue of the three.
+    // embedded. Two words: any word of a query may match, so the words find the two issues
+    // that hold `quasar`, the one that holds both words first, and not the third.
     const typed = `${query} sightings`;
     await box.pressSequentially(typed, { delay: 25 });
     expect(await embeddedQueries()).toEqual([]);
-    await expect(dialog.getByRole("option")).toHaveCount(1);
+    await expect(dialog.getByRole("option")).toHaveCount(2);
+    await expect(dialog.getByRole("option").first()).toHaveAttribute(
+      "id",
+      `search-option-issue-${fixture.sightings}`
+    );
 
     // Waiting for that one embedding is what makes the count exact: every keystroke before it
     // had its chance to embed and took none, so this stretch of typing cost one embedding and

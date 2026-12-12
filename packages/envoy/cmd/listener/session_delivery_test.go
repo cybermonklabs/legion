@@ -34,11 +34,12 @@ type sessionConsumerRig struct {
 }
 
 // newSessionConsumerRig is the rig on a server of its own, its session registry opened with
-// sessionOptions beside the harness's own (newListenerDeliveryHarnessOn).
+// sessionOptions beside the harness's own (newListenerDeliveryHarnessOn), and its listener's client
+// waiting to the shared give-up for its JetStream requests (answeredRequests).
 func newSessionConsumerRig(t *testing.T, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -51,20 +52,31 @@ func newSessionConsumerRigOn(t *testing.T, client *bus.Client, url string, sessi
 	return newSessionConsumerRigWithConnections(t, client, url, url, nil, nil, sessionOptions...)
 }
 
+// newSessionConsumerRigWithConnections is newSessionConsumerRigOn with the session-consumer
+// connection on deliveryURL and the test's view of the session consumers on observerURL, each with
+// its options. Both connections' JetStream requests wait to the shared give-up and their own bounds
+// are held (heldClient), unless their options set their own.
 func newSessionConsumerRigWithConnections(t *testing.T, client *bus.Client, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
-	harness := newListenerDeliveryHarnessOn(t, client, sessionOptions...)
+	return newSessionConsumerRigOnHarness(t, newListenerDeliveryHarnessOn(t, client, sessionOptions...), observerURL, deliveryURL, observerOptions, deliveryOptions)
+}
+
+// newSessionConsumerRigOnHarness is newSessionConsumerRigWithConnections over harness, a delivery
+// harness its caller opened (newListenerDeliveryHarnessWith), and that harness's client.
+func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarness, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption) *sessionConsumerRig {
+	t.Helper()
+	client := harness.client
 	// The connection is opened with the threshold this listener's own windows derive, as main
 	// opens it (inactiveThresholdFor), so every consumer the rig creates carries what a
 	// deployment with these windows would give it.
 	delivery, err := connectSessionDelivery([]string{deliveryURL},
 		inactiveThresholdFor(harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, harness.config.logger, deliveryOptions...)
+		client, harness.config.logger, append(heldClient(t), deliveryOptions...)...)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
 	t.Cleanup(delivery.close)
-	observer, err := bus.ConnectSessionConsumers([]string{observerURL}, 0, nil, observerOptions...)
+	observer, err := bus.ConnectSessionConsumers([]string{observerURL}, 0, nil, append(heldClient(t), observerOptions...)...)
 	if err != nil {
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}
@@ -170,7 +182,7 @@ func (rig *sessionConsumerRig) streamID(t *testing.T) string {
 // filters is the filter set of sessionID's consumer, sorted.
 func (rig *sessionConsumerRig) filters(t *testing.T, sessionID string) []string {
 	t.Helper()
-	info, err := rig.consumers.Info(context.Background(), sessionID)
+	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
 	if err != nil {
 		t.Fatalf("read the consumer of %s: %v", sessionID, err)
 	}

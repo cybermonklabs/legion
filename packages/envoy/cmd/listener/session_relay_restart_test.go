@@ -72,6 +72,16 @@ func requireNoConsumer(t *testing.T, consumers *bus.SessionConsumers, sessionID 
 func sessionWithAHeldFrame(t *testing.T, prefix string) (*relayRig, *clocktest.Fake, string, *sessionStandIn, contracts.Envelope, uint64) {
 	t.Helper()
 	rig, fake := newRelayRigOnFakeClock(t)
+	sessionID, standIn, held, floor := sessionWithAHeldFrameOn(t, rig, prefix)
+	return rig, fake, sessionID, standIn, held, floor
+}
+
+// sessionWithAHeldFrameOn is sessionWithAHeldFrame on rig, a relay rig the caller built and has
+// already given its machine's durable binding (sessionRelays.setOwned), so its relays run, for a
+// row whose rig needs options of its own. It returns the session, its stand-in, the held frame and
+// the ack floor.
+func sessionWithAHeldFrameOn(t *testing.T, rig *relayRig, prefix string) (string, *sessionStandIn, contracts.Envelope, uint64) {
+	t.Helper()
 	sessionID := prefix + id.New()
 	agent := contracts.LegacyAgentSubject(sessionID)
 	var holdNext atomic.Bool
@@ -92,7 +102,7 @@ func sessionWithAHeldFrame(t *testing.T, prefix string) (*relayRig, *clocktest.F
 	// Every caller's next step restarts the relay at the ack floor, which deletes the consumer
 	// holding that message and creates it again.
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-	return rig, fake, sessionID, standIn, held, floor
+	return sessionID, standIn, held, floor
 }
 
 // A restart whose create fails after its delete succeeded loses nothing: the relay, retrying while

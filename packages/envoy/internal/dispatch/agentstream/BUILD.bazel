@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "agentstream",
+    srcs = [
+        "agentstream.go",
+        "history.go",
+        "memory.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/agentstream",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "agentstream_test",
+    srcs = ["agentstream_test.go"],
+    data = [
+        "//packages/contracts:fixtures/agent-stream-stop.json",  # keep
+    ],
+    deps = [
+        ":agentstream",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

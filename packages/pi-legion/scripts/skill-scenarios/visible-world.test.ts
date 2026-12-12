@@ -16,6 +16,7 @@ import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
+import { worldIssueKey } from "./rig-world";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 import { hits, processChannel, type Term, unknowns } from "./visible-world";
 
@@ -85,7 +86,7 @@ function runIn(work: string, files: Record<string, string>, runs = RUNS) {
   writeFileSync(path.join(run, "pane.env"), `HOME=${run}/home\nOMP_PROFILE=skills\n`);
   writeFileSync(
     path.join(run, "prompt.txt"),
-    "Continue a usage page. Issue: LWEVAL-1. Pull request: #702.\n"
+    `Continue a usage page. Issue: ${worldIssueKey(1)}. Pull request: #702.\n`
   );
   for (const [name, text] of Object.entries(files)) {
     mkdirSync(path.dirname(path.join(run, name)), { recursive: true });

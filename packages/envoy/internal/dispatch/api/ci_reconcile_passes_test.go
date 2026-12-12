@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // GET /api/v1/ci-reconcile/passes. What a pass records and how a row with no end time is read
@@ -164,7 +165,7 @@ func holdCIReconcileLease(t *testing.T, database *store.Store) {
 			<-let
 		})
 	}()
-	t.Cleanup(func() { close(let); <-done })
+	testcleanup.Add(t, func() { close(let); <-done })
 	<-held
 }
 

@@ -1,6 +1,6 @@
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
-import { leadingText, userTextMessage } from "./context-message";
-import { customEntries } from "./custom-entries";
+import { leadingText, userTextMessage } from "@legion/pi-shared/context-request";
+import { customEntries } from "@legion/pi-shared/custom-entry";
 
 /**
  * The custom type of the session entry (`pi.appendEntry`) that records the dispatch-first message

@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "textout",
+    srcs = ["textout.go"],
+    importpath = "github.com/sjawhar/legion/tools/quality/internal/textout",
+    visibility = ["//tools/quality:__subpackages__"],
+)
+
+go_test(
+    name = "textout_test",
+    srcs = ["textout_test.go"],
+    embed = [":textout"],
+)

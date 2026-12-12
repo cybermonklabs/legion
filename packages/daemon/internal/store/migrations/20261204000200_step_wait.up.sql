@@ -22,12 +22,13 @@
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only — so the way
 -- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
--- with every daemon of the database stopped and before the earlier image is pinned, through psql
--- '<postgres_dsn>' -X -v ON_ERROR_STOP=1: plan_tasks holds the rows of every project that shares the
--- database. It drops the three columns, and with them the two checks this migration adds, and
--- deletes this migration's row. Each statement runs again with no error, where the columns are gone
--- and where plan_tasks itself is gone (the way back of 20261117034837 drops it), so it runs in each
--- project's session of a rollback past that migration too.
+-- with every daemon of the database stopped and before the earlier image is pinned, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1: plan_tasks holds the rows
+-- of every project that shares the database. It drops the three columns, and with them the two
+-- checks this migration adds, and deletes this migration's row. Each statement runs again with no
+-- error, where the columns are gone and where plan_tasks itself is gone (the way back of
+-- 20261117034837 drops it), so it runs in each project's session of a rollback past that migration
+-- too.
 --
 -- The release before this one names each column of plan_tasks in every statement it runs (its
 -- record's PutPlan, CarryPlan and planTaskColumns) and names none of the three, so it boots and

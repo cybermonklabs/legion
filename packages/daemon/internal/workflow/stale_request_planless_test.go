@@ -102,7 +102,7 @@ func TestAnArchitectsRequestOnARunWithNoPlanRowsIsJudgedOnTheRecordItsFactReads(
 				before, standingEntry := standingOf(t, pool, engine, read.Key, planned), openStepOf(t, pool, engine, read.Key)
 				result := applyFacts(t, pool, engine)("request", fact)
 				if window.between == nil {
-					if after := issueOf(t, pool, engine, read.Key); result.Refusal != nil || !request.moved(after) {
+					if after := issueOf(t, pool, engine, read.Key); result.Refusal != nil || !request.moved(after, readOnlyWalk(t, pool, engine, read.Key)) {
 						t.Fatalf("the %s = %+v, and %s stands in %s; want it taken", request.name, result.Refusal, read.Key, after.Phase)
 					}
 					return

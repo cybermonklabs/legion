@@ -67,10 +67,11 @@ export interface FakeMachineLogin {
 export type FakeSignIn = PersonSignInResp & { readonly person: string };
 
 /** A live grant as `GET /v1/grants?approver=<login>` lists it, beside the login whose list holds
- *  it. That login is not the grant's own `approver`: the broker lists a grant to the person who
- *  approved it and to the operator of the session holding it, and a judged grant of a shared
- *  secret to every signed-in person. The row is the SPA's own type, so a change to the contract
- *  fails the typecheck here too. */
+ *  it. That login need not be the grant's own `approver`: the broker lists a grant to the person
+ *  its `approver` names, to each member of a group its `approver` names, and to the person the
+ *  session holding it acts for now. A judged grant of a shared secret, whose `approver` is
+ *  `anyone`, is listed only through that last relationship. The row is the SPA's own type, so a
+ *  change to the contract fails the typecheck here too. */
 export type FakeGrant = ApproverGrantResp & { readonly listedFor: string };
 
 /** A live machine login as `GET /v1/launcher-credentials?approver=<login>` lists it, beside the

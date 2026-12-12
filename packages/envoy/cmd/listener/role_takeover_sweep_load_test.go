@@ -4,8 +4,8 @@ package main
 // read off the wire, and how long a record's passes keep running.
 
 import (
-	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -77,57 +77,54 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 	if err := publishMark(); err != nil {
 		w.t.Fatalf("publish the wire mark: %v", err)
 	}
+	what := "the wire mark " + w.mark + ", published after the requests the count is of"
 	reads := takeoverReads{heads: map[string]int{}}
 	for {
-		select {
-		case msg := <-w.messages:
-			if msg.Subject == w.mark {
-				return reads
-			}
-			reads.all++
-			if strings.HasPrefix(msg.Subject, "$JS.API.CONSUMER.INFO."+bus.Stream+".") {
-				reads.consumers++
-				continue
-			}
-			switch msg.Subject {
-			case "$JS.API.CONSUMER.LIST." + bus.Stream:
-				reads.consumerLists++
-				continue
-			case "$JS.API.STREAM.MSG.GET.KV_" + bus.RoleClaimBucket:
-				reads.claims++
-				continue
-			}
-			if msg.Subject != "$JS.API.STREAM.MSG.GET."+bus.Stream {
-				continue
-			}
-			var read struct {
-				Seq  uint64 `json:"seq"`
-				Next string `json:"next_by_subj"`
-				Last string `json:"last_by_subj"`
-			}
-			if err := json.Unmarshal(msg.Data, &read); err != nil {
-				w.t.Fatalf("decode a stored-message read %q: %v", msg.Data, err)
-			}
-			switch {
-			case read.Seq > 0 && strings.HasPrefix(read.Next, "notifications.agent."):
-				reads.previous++
-			case strings.HasPrefix(read.Last, bus.TakeoverSubjectPrefix):
-				reads.records++
-			case read.Next == bus.KeptRoleSubject(">"):
-				reads.walks++
-			case read.Last == bus.KeptRoleSubject(">"):
-				reads.walkBounds++
-			case read.Next == bus.KeptTopicPrefix+">":
-				reads.readBacks++
-			default:
-				for _, prefix := range []string{bus.KeptRoleSubjectPrefix, bus.KeptRoleCursorSubject("")} {
-					if role, found := strings.CutPrefix(read.Last, prefix); found {
-						reads.heads[role]++
-					}
+		msg := testwait.Receive(w.t, what, w.messages)
+		if msg.Subject == w.mark {
+			return reads
+		}
+		reads.all++
+		if strings.HasPrefix(msg.Subject, "$JS.API.CONSUMER.INFO."+bus.Stream+".") {
+			reads.consumers++
+			continue
+		}
+		switch msg.Subject {
+		case "$JS.API.CONSUMER.LIST." + bus.Stream:
+			reads.consumerLists++
+			continue
+		case "$JS.API.STREAM.MSG.GET.KV_" + bus.RoleClaimBucket:
+			reads.claims++
+			continue
+		}
+		if msg.Subject != "$JS.API.STREAM.MSG.GET."+bus.Stream {
+			continue
+		}
+		var read struct {
+			Seq  uint64 `json:"seq"`
+			Next string `json:"next_by_subj"`
+			Last string `json:"last_by_subj"`
+		}
+		if err := json.Unmarshal(msg.Data, &read); err != nil {
+			w.t.Fatalf("decode a stored-message read %q: %v", msg.Data, err)
+		}
+		switch {
+		case read.Seq > 0 && strings.HasPrefix(read.Next, "notifications.agent."):
+			reads.previous++
+		case strings.HasPrefix(read.Last, bus.TakeoverSubjectPrefix):
+			reads.records++
+		case read.Next == bus.KeptRoleSubject(">"):
+			reads.walks++
+		case read.Last == bus.KeptRoleSubject(">"):
+			reads.walkBounds++
+		case read.Next == bus.KeptTopicPrefix+">":
+			reads.readBacks++
+		default:
+			for _, prefix := range []string{bus.KeptRoleSubjectPrefix, bus.KeptRoleCursorSubject("")} {
+				if role, found := strings.CutPrefix(read.Last, prefix); found {
+					reads.heads[role]++
 				}
 			}
-		case <-time.After(30 * time.Second):
-			w.t.Fatal("the wire mark did not come back within 30 s")
 		}
 	}
 }
@@ -138,48 +135,116 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 // pass that read to the subject's end leaves it. With pastNext, each previous holder's subject also
 // holds a forward of a role message of the record's role at Next, which a pass copies. It returns
 // the roles.
+//
+// The writes are pipelined (natsgo.JetStreamContext.PublishAsync) on one connection, the rig's lane,
+// so the stream stores them in the order they are written: first each previous holder's message
+// and, with pastNext, the forward after it, then, once the stream has acknowledged those, each
+// record, whose Next is one past its message's sequence. Each write stores what the bus.Client call
+// that writes the same thing one acknowledgement at a time stores - the subject, the body and the
+// Nats-Msg-Id header, or none: the forward as lateForward's PublishStoredAs stores it
+// (lateForwardOf), and the record as WriteTakeoverRecord stores a record of a takeover subject, its
+// body the record's JSON.
 func (rig *crashRig) burstRecords(prefix string, n, roles int, age time.Duration, pastNext bool) []string {
 	rig.t.Helper()
 	js, err := rig.lane.JetStream()
 	if err != nil {
 		rig.t.Fatalf("open JetStream: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
 	names := make([]string, roles)
 	for i := range names {
 		names[i] = prefix + "-" + strconv.Itoa(i)
 	}
+	previous := make([]string, n)
+	messages := make([]natsgo.PubAckFuture, 0, n)
+	var forwards []natsgo.PubAckFuture
 	for i := range n {
-		role, previous := names[i%roles], "ses_"+prefix+"_"+strconv.Itoa(i)
-		subject := contracts.LegacyAgentSubject(previous)
+		previous[i] = "ses_" + prefix + "_" + strconv.Itoa(i)
+		subject := contracts.LegacyAgentSubject(previous[i])
 		data, err := json.Marshal(newEnvelope("agent", subject, "to the session itself"))
 		if err != nil {
 			rig.t.Fatal(err)
 		}
-		ack, err := js.Publish(subject, data)
+		message, err := js.PublishAsync(subject, data)
 		if err != nil {
-			rig.t.Fatalf("store a message to %s: %v", previous, err)
+			rig.t.Fatalf("store a message to %s: %v", previous[i], err)
 		}
+		messages = append(messages, message)
 		if pastNext {
-			rig.lateForward(previous, role, "a role message past the record's Next")
-		}
-		record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: rig.clock.Now().Add(-age).UnixMilli(), Next: ack.Sequence + 1}
-		if err := rig.harness.client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(role, previous, id.New()), record); err != nil {
-			rig.t.Fatalf("write the takeover record of %s from %s: %v", role, previous, err)
+			forward, msgID := lateForwardOf(subject, newEnvelope("agent", contracts.RoleTopicPrefix+names[i%roles], "a role message past the record's Next"))
+			data, err := json.Marshal(forward)
+			if err != nil {
+				rig.t.Fatal(err)
+			}
+			future, err := js.PublishAsync(subject, data, natsgo.MsgId(msgID))
+			if err != nil {
+				rig.t.Fatalf("store the late forward on %s: %v", subject, err)
+			}
+			forwards = append(forwards, future)
 		}
 	}
+	acks := burstAcks(rig.t, js, fmt.Sprintf("the stream's acknowledgement of the %d messages and %d forwards stored to the previous holders", len(messages), len(forwards)), append(messages, forwards...))
+	claimedAt := rig.clock.Now().Add(-age).UnixMilli()
+	records := make([]natsgo.PubAckFuture, 0, n)
+	for i := range n {
+		role := names[i%roles]
+		subject := bus.TakeoverSubject(role, previous[i], id.New())
+		data, err := json.Marshal(bus.TakeoverRecord{Role: role, Previous: previous[i], ClaimedAt: claimedAt, Next: acks[i].Sequence + 1})
+		if err != nil {
+			rig.t.Fatal(err)
+		}
+		record, err := js.PublishAsync(subject, data)
+		if err != nil {
+			rig.t.Fatalf("write the takeover record of %s from %s: %v", role, previous[i], err)
+		}
+		records = append(records, record)
+	}
+	burstAcks(rig.t, js, fmt.Sprintf("the stream's acknowledgement of the %d takeover records", n), records)
 	return names
 }
 
+// lateForwardOf is what lateForward stores on subject, a previous holder's own subject, for the role
+// message item: item under the forward mark, and the forward's message id.
+func lateForwardOf(subject string, item contracts.Envelope) (contracts.Envelope, string) {
+	forward := item
+	forward.DedupeKey = roleForwardDedupePrefix + item.DedupeKey
+	return forward, bus.ForwardMsgID(item.EventID, subject)
+}
+
+// burstAcks waits until the stream has answered every publish js made, with the test binary's
+// deadline as its only bound (testwait.Receive), and returns the acknowledgement of each of
+// futures, in order, failing the row on a publish the stream refused. js closes the channel it
+// waits on only once every future has its answer, so each one has its acknowledgement or its error
+// by then.
+func burstAcks(t *testing.T, js natsgo.JetStreamContext, what string, futures []natsgo.PubAckFuture) []*natsgo.PubAck {
+	t.Helper()
+	testwait.Receive(t, what, js.PublishAsyncComplete())
+	acks := make([]*natsgo.PubAck, len(futures))
+	for i, future := range futures {
+		select {
+		case ack := <-future.Ok():
+			acks[i] = ack
+		case err := <-future.Err():
+			t.Fatalf("%s: the stream refused the write on %s: %v", what, future.Msg().Subject, err)
+		default:
+			t.Fatalf("%s: the write on %s has no answer once every write was answered", what, future.Msg().Subject)
+		}
+	}
+	return acks
+}
+
+// takeoverAPIErrors is the count of JetStream API errors server has answered, read from its
+// monitor's /jsz with the test binary's deadline as the read's only bound (testwait.Context).
 func takeoverAPIErrors(t *testing.T, server *testnats.Server) uint64 {
 	t.Helper()
 	monitor := server.MonitorURL()
 	if monitor == "" {
 		t.Fatal("isolated NATS server did not expose a monitoring URL")
 	}
-	client := http.Client{Timeout: 5 * time.Second}
-	response, err := client.Get(monitor + "/jsz")
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, monitor+"/jsz", nil)
+	if err != nil {
+		t.Fatalf("build the /jsz request: %v", err)
+	}
+	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatalf("read /jsz: %v", err)
 	}
@@ -201,18 +266,30 @@ func takeoverAPIErrors(t *testing.T, server *testnats.Server) uint64 {
 	return *status.API.Errors
 }
 
-// The first sweep of expired records already past their last message must add no JetStream
-// API errors. The next sweep reads their finished state once and the third reads none.
-// The young records are a control: the sweep still scans and copies within the copy window.
+// The sweep's burst: each pass of each shared listener read every takeover record's previous holder
+// past Next, for the record's whole life, and each such read of a subject holding nothing new is a
+// 404 the stream's leader answers and counts as an API error. 600 records whose copy window ended,
+// as most of production's had, are ended by the first sweep with no read of a previous holder's
+// subject past Next and no JetStream API error the server counts (takeoverAPIErrors); the sweep
+// after it reads each finished record once, and the third reads none: a pass reads no previous
+// holder of a finished record, and the client reads a finished record again only when its
+// subject's message count moves, which no age-limit removal does within the row
+// (bus.Client.TakeoverRecords). A control read of an absent subject first shows that the server
+// counts such a 404.
+//
+// The control is 600 records inside their copy window, each previous holder's subject holding a role
+// message past Next: the pass reads each subject - the forward, then the end - and copies every
+// message to its role's kept lane, so the wire reading sees a pass's reads when it makes them.
 func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 	t.Parallel()
 	const records, roles = 600, 60
 	t.Run("600 expired records finish without adding JetStream API errors", func(t *testing.T) {
+		t.Parallel()
 		server, url := testnats.Start(t)
 		rig := newCrashRigOn(t, url)
 		beforeControl := takeoverAPIErrors(t, server)
-		answer, err := rig.lane.Request("$JS.API.STREAM.MSG.GET."+bus.Stream,
-			[]byte(`{"seq":1,"next_by_subj":"notifications.agent.burst-control-absent"}`), 5*time.Second)
+		answer, err := rig.lane.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.MSG.GET."+bus.Stream,
+			[]byte(`{"seq":1,"next_by_subj":"notifications.agent.burst-control-absent"}`))
 		if err != nil {
 			t.Fatalf("read an absent subject for the control: %v", err)
 		}
@@ -230,9 +307,7 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 		cfg := rig.cfg()
 		pass := func() takeoverReads {
 			t.Helper()
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			sweepOnce(ctx, cfg)
+			sweepOnce(rig.ctx, cfg)
 			return wire.count(cfg.client)
 		}
 		before := takeoverAPIErrors(t, server)
@@ -251,7 +326,7 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 		if third.records != 0 {
 			t.Fatalf("the third pass read %d takeover records, want none: each finished record was read once, by the second", third.records)
 		}
-		listed, err := cfg.client.TakeoverRecords(t.Context(), "")
+		listed, err := cfg.client.TakeoverRecords(testwait.Context(t), "")
 		if err != nil || len(listed) != records {
 			t.Fatalf("read %d finished records: got %d records, error %v", records, len(listed), err)
 		}
@@ -262,13 +337,12 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 		}
 	})
 	t.Run("control: 600 records inside their copy window, each with a role message past Next: the pass reads every previous holder and copies each message", func(t *testing.T) {
+		t.Parallel()
 		rig := newCrashRig(t)
 		names := rig.burstRecords("young", records, roles, 10*time.Minute, true)
 		wire := watchTakeoverWire(t, rig.url)
 		cfg := rig.cfg()
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		sweepOnce(ctx, cfg)
+		sweepOnce(rig.ctx, cfg)
 		reads := wire.count(cfg.client)
 		t.Logf("API requests of the pass at %d young records: %+v", records, reads)
 		if reads.previous < 2*records {
@@ -291,8 +365,7 @@ func TestAnExpiredTakeoverOfAnEmptySubjectFinishesWithoutAPIErrors(t *testing.T)
 	const role, previous = "empty-takeover", "ses_empty_takeover"
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: rig.clock.Now().Add(-2 * time.Hour).UnixMilli()}
 	cfg := rig.cfg()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if err := cfg.client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(role, previous, id.New()), record); err != nil {
 		t.Fatal(err)
 	}
@@ -333,8 +406,7 @@ func TestAFirstExpiredSweepCopiesTheLastForwardWithoutReadingPastIt(t *testing.T
 				}
 			}})
 			wire := watchTakeoverWire(t, url)
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-			defer cancel()
+			ctx := testwait.Context(t)
 			sweepOnce(ctx, cfg)
 			if reads := wire.count(cfg.client); reads.previous != 1 {
 				t.Errorf("the expired sweep read the agent subject from Next %d times, want one for the forward and no read past it", reads.previous)

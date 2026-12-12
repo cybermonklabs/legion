@@ -1,6 +1,7 @@
 import { inboundTimestamp } from "@legion/envoy-client/delivery";
+import { customEntries } from "@legion/pi-shared/custom-entry";
+import type { HostModel } from "@legion/pi-shared/pi-types";
 import { encode } from "@toon-format/toon";
-import { customEntries } from "./custom-entries";
 import { REPLAY_DELIVERED_ENTRY, writtenCardIdentity } from "./missed-messages";
 
 /**
@@ -28,10 +29,9 @@ export const CARD_DELIVERED_ENTRY = "envoy-card-delivered";
 /**
  * The delivery a session first gave a card, as the session records it (`CARD_DELIVERED_ENTRY`'s
  * data): `event_id`, the event the card shows; `at`, the time it reached the session by this
- * machine's clock, in epoch milliseconds; and `clock_offset`, when one was measured by the time a
- * request first showed the card, how many milliseconds that clock ran ahead of the Envoy
- * listener's (negative: behind). A delivery recorded with no `clock_offset` is shown with none,
- * whatever is measured later.
+ * machine's clock, in epoch milliseconds; and `clock_offset`, when measured, how many milliseconds
+ * that clock ran ahead of the Envoy listener's (negative: behind). Once shown, a card keeps the
+ * offset it was shown with.
  */
 export interface CardDelivered {
   readonly event_id: string;
@@ -51,10 +51,9 @@ export interface CardAgesDeps {
   /**
    * Writes `entry` into the file of session `sessionID` (`CARD_DELIVERED_ENTRY`), called while
    * `written` or `annotate` runs: when the session first fixes a card's delivery, and again with
-   * the same time when a delivery this process fixed with no clock difference takes one at the
-   * first request that shows the card. Never called for a delivery read from the session's own
-   * entries as it was recorded. Absent, nothing is recorded, and a process that resumes the
-   * session takes each card's time from its ledger record or its place in the session.
+   * the same time when a nonappend model first shows a card whose clock difference became known
+   * after its delivery was fixed. A recorded delivery is treated as already shown after a resume,
+   * since an earlier process may have sent it.
    */
   readonly record?: (sessionID: string, entry: CardDelivered) => void;
 }
@@ -63,16 +62,13 @@ export interface CardAgesDeps {
 interface Delivery {
   readonly at: number;
   /**
-   * `CardAgesDeps.clockOffset` when the time was fixed or when a request first showed the card,
-   * or as the session recorded it; undefined until one was measured.
+   * The difference known when delivery was fixed or first shown, or read from the session.
    */
   readonly clockOffset: number | undefined;
-  /**
-   * Whether a request may have shown the card with this delivery: one of this process did, or
-   * the delivery was read from the session's record, which a request of an earlier process may
-   * have shown. The card's text then stays as it is (`CardAges.#show`).
-   */
+  /** A request of this or an earlier process may have shown this delivery already. */
   readonly shown: boolean;
+  /** The offset was measured after the time was fixed. Append-only requests ignore it. */
+  readonly lateOffset?: boolean;
 }
 
 /** A card in a request's messages: its event id, and the text that holds its `envoy:` block. */
@@ -107,10 +103,10 @@ interface CardText {
  * clocks are not measured). A smaller difference is not shown and stays in the stated wait.
  *
  * The delivery a session first gives a card is recorded in the session (`CARD_DELIVERED_ENTRY`,
- * through `CardAgesDeps.record`) and read back from it, so a card's text is the same in every
- * request of the session, in this process and in one that resumed it. The card's write
- * (`written`) and a request that shows a card this process holds no delivery for (`annotate`)
- * read it in one order (`#fromSession`): the delivery the session records for the card's event;
+ * through `CardAgesDeps.record`) and read back from it in this process and after a resume.
+ * The card's write (`written`) and a request that shows a card this process holds no delivery
+ * for (`annotate`) use the same order (`#fromSession`): the delivery the session records for
+ * the card's event;
  * else the time its replay ledger record was written (`REPLAY_DELIVERED_ENTRY`, its `at`), when
  * the session's entries hold one; else, when they hold an entry of the card's event (written, its
  * record lost to a process that ended in between), the newest time of a `message` or
@@ -135,20 +131,13 @@ interface CardText {
  * A request's bytes up to the newest message repeat on the next request, so the provider's prompt
  * cache can read them again: each card's delivery is fixed the first time the session uses it and
  * reused after, from memory for the `CARD_AGES_LIMIT` newest session-and-event pairs, and from the
- * session's record, which has no limit, for any other and after a resume. The clock difference is
- * fixed with the time, except that a card whose time this process fixed before any listener reply
- * carried the listener's time, and which no request has shown yet, takes the one measured when the
- * first request shows it; the session records it again then, with the same time, so a process
- * that resumes the session reads the same difference. Once a request has shown a card, the card
- * reads as that request sent it: a card shown with no difference measured shows none when one is
- * measured later, and so does a delivery read from the session's record, since a request of an
- * earlier process may have shown it. A card the session holds no readable record for (written by
- * an older release, or one whose record `CardAgesDeps.record` did not write) takes, after a resume,
- * its ledger record's time or its branch position, also when the resumed process writes it again
- * before its first request. That can differ from the time the process before showed by seconds:
- * when the ledger stamped the card late, and when the card has no ledger record and the host
- * stamped its entry with the time it was handed the card, seconds before the earlier release's
- * `message_end` when the card arrived while that process was still starting.
+ * session's record, which has no limit, for any other and after a resume. Once a request shows a
+ * card, later clock measurements never change its text. A nonappend model may take a measurement
+ * available before its first showing. An append-only model uses only the difference fixed with
+ * delivery, even after switching to and from another model. Recorded corrections retain their
+ * late-offset mark so a resumed append-only model ignores them too. A card with no readable
+ * record takes its ledger time or branch position, which can differ by seconds from the time
+ * an earlier process showed.
  */
 export class CardAges {
   readonly #deps: CardAgesDeps;
@@ -185,16 +174,17 @@ export class CardAges {
    * delivery for takes one in the order every caller reads (`#fromSession`), whose last source
    * here is the time of this request when the host handed the card to this process after this
    * instance started. With `newCards` false, such a card takes only the delivery the session
-   * records, and a card the session records none for is left as it is. The first request that
-   * shows a card fixes its text (`#show`). `branch` is that session's entries, read at most once
-   * per request and only when a card's delivery in it is not known yet.
+   * records, and a card with none is unchanged. The first showing fixes its text (`#show`).
+   * `branch` is read at most once per request; `model` is the host context's current model.
    */
   annotate(
     messages: readonly unknown[],
     branch: () => readonly unknown[],
     sessionID: string,
+    model?: HostModel,
     options: { readonly newCards?: boolean } = {}
   ): unknown[] | undefined {
+    const appendOnly = isAppendOnlyModel(model);
     const newCards = options.newCards ?? true;
     const reads = sessionReads(branch);
     let changed = false;
@@ -208,8 +198,12 @@ export class CardAges {
           ? this.#fromSession(key, sessionID, card.eventID, reads, () => this.#handedHere(message))
           : this.#recorded(key, card.eventID, reads));
       if (known === undefined) return message;
-      const delivered = known.shown ? known : this.#show(key, sessionID, card.eventID, known);
-      const text = withDelivery(card.text, delivered.at, delivered.clockOffset);
+      const delivered = known.shown
+        ? known
+        : this.#show(key, sessionID, card.eventID, known, appendOnly);
+      const clockOffset =
+        appendOnly && delivered.lateOffset === true ? undefined : delivered.clockOffset;
+      const text = withDelivery(card.text, delivered.at, clockOffset);
       if (text === undefined) return message;
       changed = true;
       return card.withText(text);
@@ -273,15 +267,22 @@ export class CardAges {
   }
 
   /**
-   * `delivery`, which this process fixed and no request has shown yet, as the first request that
-   * shows the card naming `eventID` uses it, held under `key` from then on. A delivery fixed with
-   * no clock difference takes the one measured now, which session `sessionID` records again with
-   * the same time; with none measured now, it keeps none for good. Every later request shows the
-   * card with the text this one does.
+   * A late measurement may enter a nonappend card only before its first showing. Its late mark
+   * keeps a subsequent append-only model from changing the prefix it first sent.
    */
-  #show(key: string, sessionID: string, eventID: string, delivery: Delivery): Delivery {
-    const clockOffset = delivery.clockOffset ?? this.#deps.clockOffset?.();
-    const shown = this.#remember(key, { at: delivery.at, clockOffset, shown: true });
+  #show(
+    key: string,
+    sessionID: string,
+    eventID: string,
+    delivery: Delivery,
+    appendOnly: boolean
+  ): Delivery {
+    const clockOffset =
+      delivery.clockOffset ?? (appendOnly ? undefined : this.#deps.clockOffset?.());
+    const lateOffset =
+      delivery.lateOffset === true ||
+      (delivery.clockOffset === undefined && clockOffset !== undefined);
+    const shown = this.#remember(key, { at: delivery.at, clockOffset, shown: true, lateOffset });
     if (delivery.clockOffset === undefined && clockOffset !== undefined) {
       this.#record(sessionID, eventID, shown);
     }
@@ -304,6 +305,22 @@ export class CardAges {
     }
     return delivery;
   }
+}
+
+/**
+ * Whether the model binds reasoning to append-only Responses input with a developer system role.
+ * Matches Oh My Pi's `isAppendOnlyModel` (`packages/ai/src/providers/openai-shared.ts:1020-1024`
+ * at v18.18.6-sami.20261204-164134).
+ */
+function isAppendOnlyModel(model: HostModel | undefined): boolean {
+  if (
+    model?.api !== "openai-responses" ||
+    model.thinking?.prefixBinding !== true ||
+    !model.reasoning
+  ) {
+    return false;
+  }
+  return model.compat?.supportsDeveloperRole === true;
 }
 
 /**
@@ -344,15 +361,25 @@ function sessionReads(branch: () => readonly unknown[]): SessionReads {
 
 /**
  * The delivery each card's event has in the session's entries (`CARD_DELIVERED_ENTRY`), by event
- * id: the newest record of it, which carries the clock difference once one was measured. A
- * request of an earlier process may have shown each, so each keeps its text (`Delivery.shown`).
- * Data that does not read as a recorded delivery (`isCardDelivered`) is passed over.
+ * id. A correction keeps the same time and adds an offset to an entry that had none. Keep
+ * that distinction for append-only requests even though the newest record holds the offset.
+ * An earlier process may have shown each record, so none takes another clock measurement.
  */
 function recordedDeliveries(entries: readonly unknown[]): Map<string, Delivery> {
   const recorded = new Map<string, Delivery>();
   for (const data of customEntries(entries, CARD_DELIVERED_ENTRY)) {
     if (!isCardDelivered(data)) continue;
-    recorded.set(data.event_id, { at: data.at, clockOffset: data.clock_offset, shown: true });
+    const previous = recorded.get(data.event_id);
+    const lateOffset =
+      data.clock_offset !== undefined &&
+      previous?.at === data.at &&
+      (previous.clockOffset === undefined || previous.lateOffset === true);
+    recorded.set(data.event_id, {
+      at: data.at,
+      clockOffset: data.clock_offset,
+      shown: true,
+      lateOffset,
+    });
   }
   return recorded;
 }
@@ -463,7 +490,7 @@ const DELIVERED_LINE = /^ {2}delivered: /;
  * A card's text with `delivered:`, and `waited:` and `clocks:` when material, after the line that
  * dates its send; undefined for a text with no such line, or one that already says when it was
  * delivered. `clockOffset` is how far this machine's clock ran ahead of the Envoy listener's
- * (negative: behind) when the card's time was first used, when known.
+ * (negative: behind), when known and allowed on the request's model.
  */
 export function withDelivery(
   text: string,

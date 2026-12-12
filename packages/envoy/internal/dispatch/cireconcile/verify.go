@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 const (
@@ -49,20 +50,28 @@ const (
 	verifyRetry = time.Minute
 
 	// verifyRetryMax is the longest the verify loop leaves a head it fails to read: the wait after
-	// each failed answer of one episode doubles from verifyRetry up to it (verifyRetryAfter), and
-	// the listener's rewrites of the request do not cut it short, so a GitHub or NATS outage costs
+	// each failed answer of one episode doubles from verifyRetry up to it (verifyBackoff), and a
+	// request of the episode written again does not cut it short, so a GitHub or NATS outage costs
 	// a waiting head reads at 1, 3, 7 and 15 minutes after the first and every 8 minutes from then,
 	// and the head is read at most 8 minutes after the outage ends, or at once in the listener's
-	// next episode. The loop never gives an episode up for such a failure: the listener's own
-	// episode, ten minutes, bounds how long a request is there to read.
+	// next episode. The loop never gives an episode up for such a failure: the listener holds its
+	// claim and its one request until an answer, a change of the head's record, or the head's last
+	// observation turning the bucket's TTL old ends the episode.
 	verifyRetryMax = 8 * time.Minute
 
 	// verifyForget is how long the verify loop remembers a head it failed on after its last
-	// failure: an hour, past the ten minutes a listener asks for one episode, so a request of an
-	// episode the loop gave up (permanentVerifyFailure) that the listener writes again is
-	// deleted unread rather than read anew.
+	// failure: an hour, past the ten minutes a listener of an earlier release asked for one
+	// episode, writing its request again every two minutes, so a request of an episode the loop
+	// gave up (permanentVerifyFailure) that such a listener writes again is deleted unread rather
+	// than read anew. A listener of this release writes no request again, and gives the episode up
+	// once the request is gone.
 	verifyForget = time.Hour
 )
+
+// verifyBackoff is the schedule of the verify loop's reads again of a head it fails to read, read
+// by the failed answers in a row of one episode (Ceiling): verifyRetry doubling up to
+// verifyRetryMax.
+var verifyBackoff = retry.Backoff{Base: verifyRetry, Cap: verifyRetryMax}
 
 // verifyFailure is what the verify loop remembers of a head it could not answer: the settlement
 // episode and the request revision it failed at, how many answers of that episode failed in a row,
@@ -110,14 +119,18 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // has finished then reaches the record and the head settles; one GitHub still runs leaves the
 // record as it was, and the listener asks again later.
 //
+// The GitHub calls of a read request count under the CI reconcile's caller kind, ci_reconcile,
+// as the pass's own do, in the rate reading (githubrate). Each answer logs them on its own INFO
+// line, "ci verify read a held head from GitHub", with requests. The verify loop's answers to
+// verify requests count as other.
+//
 // A limit in force on the App's budget ends the pass with the requests it has not reached left in
 // place; a limit on one installation's budget costs that installation's heads alone. A head the
 // loop cannot answer is read again after verifyRetryAfter, a wait that doubles at each failed
-// answer up to verifyRetryMax, whether or not the listener writes the request again meanwhile; a
-// new settlement episode of the head is read at once. The loop gives a request up only for a
-// failure no later read mends (permanentVerifyFailure), at once: it logs one ERROR naming the head
-// and why, deletes the request at the revision it read, and deletes every later request of that
-// episode, or every later read request of the head within verifyForget, unread.
+// answer up to verifyRetryMax; a new settlement episode of the head is read at once. The loop gives
+// a request up only for a failure no later read mends (permanentVerifyFailure), at once: it logs one
+// ERROR naming the head and why, deletes the request at the revision it read, and deletes every
+// later request of that episode, or every later read request of the head within verifyForget, unread.
 //
 // Verify touches nothing a reconcile pass takes up: it reads GitHub with the Reconciler's
 // collaborators alone, so it runs beside a pass. Only its own record of failed requests is kept
@@ -202,7 +215,7 @@ func verifyHeadKey(head contracts.CIHead) string {
 // that installation's heads alone, and a limit on the App's ends the pass.
 func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, c *counts) (answer headAnswer, what string, err error, stopped, goOn bool) {
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, head.Owner, head.Repo)
-	if at := stopAt(err, githubapp.AppScope); at != nil {
+	if at := r.stopAt(err, githubapp.AppScope); at != nil {
 		return headAnswer{}, "", nil, true, at.scope != githubapp.AppScope
 	}
 	if err != nil {
@@ -217,7 +230,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	// unpaced count leaves no gap between requests (pace).
 	answer, err = r.readWhole(ctx, pull, c)
 	if err != nil {
-		if at := stopAt(err, scope); at != nil {
+		if at := r.stopAt(err, scope); at != nil {
 			return headAnswer{}, "", nil, true, at.scope != githubapp.AppScope
 		}
 		if ctx.Err() != nil {
@@ -436,13 +449,10 @@ func (r *Reconciler) doneReading(ctx context.Context, writer Writer, request con
 }
 
 // verifyRetryAfter is how long the verify loop leaves a head after the failures-th failed answer in
-// a row of one episode: verifyRetry, doubled at each failure after the first, up to verifyRetryMax.
+// a row of one episode: verifyRetry, doubled at each failure after the first, up to verifyRetryMax
+// (verifyBackoff).
 func verifyRetryAfter(failures int) time.Duration {
-	retry := verifyRetry
-	for i := 1; i < failures && retry < verifyRetryMax; i++ {
-		retry *= 2
-	}
-	return min(retry, verifyRetryMax)
+	return verifyBackoff.Ceiling(failures)
 }
 
 // permanentVerifyFailure reports whether err is a failure every later read of the head would

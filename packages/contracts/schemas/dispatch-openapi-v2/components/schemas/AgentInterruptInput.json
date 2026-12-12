@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "turn_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "turn_id"
+  ],
+  "type": "object"
+}

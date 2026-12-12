@@ -134,27 +134,81 @@ const (
 func TestTheLegionFoldsAnswerTheBaseHeadsReports(t *testing.T) {
 	windows := readGoldenReports(t)
 	spec := windows[0].Spec
-	database := storetest.Open(t)
-	fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{Project: spec.Project, Trees: spec.Trees, Now: spec.Now})
-	population, err := ReadProject(t.Context(), database.Pool, fixture.Project, spec.Now)
-	if err != nil {
-		t.Fatalf("read %s: %v", fixture.Project, err)
-	}
-	built := windowOf(population, ScopeAll)
+	fixture, built := seedGoldenHistory(t, windows, 0)
 
 	check := compareGoldenWindows(built, windows, nil)
-	for _, differ := range check.differ {
-		t.Error(differ)
-	}
-	if len(check.finished) < 200 {
-		t.Errorf("the windows compared %d distinct finished issues, want the at least 200 the check is stated over", len(check.finished))
-	}
+	failGoldenDifferences(t, check)
 	t.Logf("history %s, %d trees, as of %s (recorded at %s): %d issues closed with facts, %d filings",
 		fixture.Project, spec.Trees, spec.Now.Format(time.RFC3339), windows[0].Head, len(built.facts), len(built.filed))
 	t.Logf("%d windows x %d cuts: %d numbers of the folds and %d of the issue tables compared, %d distinct finished issues, %d differ",
 		len(windows), len(windows[0].Scopes), check.folded, check.listed, len(check.finished), len(check.differ))
 
-	// The negative control: one day's parts gone, the same comparison must see numbers move.
+	goldenControl(t, built, windows)
+}
+
+// TestTheFoldsOfAHistoryCoalescedPerPublisherBatchAnswerTheBaseHeadsReports answers whether a
+// daemon publisher that publishes only the last value of each issue's field per batch of
+// observations moves Dispatch's Legion metrics. It runs
+// TestTheLegionFoldsAnswerTheBaseHeadsReports's comparison over the same history with its
+// observations coalesced per batch of 1, 10 and 100 (legiontest.Spec.Coalesce), each on a
+// database of its own, and each logs how many of the sampler's observations the coalesced history
+// kept.
+//
+// A batch of one runs the same cut as the larger ones and keeps every observation, so there the
+// history is the oracle's own and the test fails as the oracle does: on every number that
+// differs, on fewer than 200 finished issues, and on a negative control that, with the parts of
+// 2026-09-28 removed, finds no number that moved. A cut that dropped the last value of a field in
+// its batch would change that history and fail it, and a control that removed no day would find
+// nothing to move and fail it too. At 10 and 100 a number that differs is the answer rather than
+// a fault, so the test logs each one, or that the batch is equal, and fails on none of them.
+func TestTheFoldsOfAHistoryCoalescedPerPublisherBatchAnswerTheBaseHeadsReports(t *testing.T) {
+	windows := readGoldenReports(t)
+	for _, batch := range []int{1, 10, 100} {
+		t.Run(fmt.Sprintf("batch %d", batch), func(t *testing.T) {
+			fixture, built := seedGoldenHistory(t, windows, batch)
+			t.Logf("batch %d: the coalesced history kept %d of the %d observations the sampler recorded",
+				batch, fixture.Observations, fixture.Sampled)
+			check := compareGoldenWindows(built, windows, nil)
+			t.Logf("batch %d: %d numbers of the folds and %d of the issue tables compared, %d distinct finished issues, %d differ",
+				batch, check.folded, check.listed, len(check.finished), len(check.differ))
+			if len(check.differ) == 0 {
+				t.Logf("batch %d: equal", batch)
+			}
+			if batch > 1 {
+				for _, differ := range check.differ {
+					t.Logf("batch %d: %s", batch, differ)
+				}
+				return
+			}
+			failGoldenDifferences(t, check)
+			if fixture.Observations != fixture.Sampled {
+				t.Errorf("a batch of one kept %d of the %d observations the sampler recorded, want every one", fixture.Observations, fixture.Sampled)
+			}
+			goldenControl(t, built, windows)
+		})
+	}
+}
+
+// seedGoldenHistory seeds the history the golden reports were recorded over (legiontest.Seed of
+// the files' spec) on a database of its own, its observations coalesced per batch of coalesce
+// (legiontest.Spec.Coalesce, off at zero), and builds the parts of every day from ReadProject at
+// the files' now (windowOf).
+func seedGoldenHistory(t *testing.T, windows []goldenReports, coalesce int) (legiontest.Fixture, window) {
+	t.Helper()
+	spec := windows[0].Spec
+	database := storetest.Open(t)
+	fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{Project: spec.Project, Trees: spec.Trees, Now: spec.Now, Coalesce: coalesce})
+	population, err := ReadProject(t.Context(), database.Pool, fixture.Project, spec.Now)
+	if err != nil {
+		t.Fatalf("read %s: %v", fixture.Project, err)
+	}
+	return fixture, windowOf(population, ScopeAll)
+}
+
+// goldenControl is the negative control of a comparison that found no number to differ: with the
+// parts of one day gone, the same comparison must see numbers move, or it could not have failed.
+func goldenControl(t *testing.T, built window, windows []goldenReports) {
+	t.Helper()
 	control := time.Date(2026, time.September, 28, 0, 0, 0, 0, time.UTC)
 	moved := compareGoldenWindows(built, windows, &control)
 	if len(moved.differ) == 0 {
@@ -162,6 +216,18 @@ func TestTheLegionFoldsAnswerTheBaseHeadsReports(t *testing.T) {
 	}
 	t.Logf("negative control: the parts of %s removed, %d of %d numbers differ, the first: %s", control.Format(time.DateOnly),
 		len(moved.differ), moved.folded+moved.listed, goldenFirstOf(moved.differ))
+}
+
+// failGoldenDifferences fails t on each number the comparison check found to differ, and on a
+// comparison of fewer than the 200 distinct finished issues the check is stated over.
+func failGoldenDifferences(t *testing.T, check *goldenCheck) {
+	t.Helper()
+	for _, differ := range check.differ {
+		t.Error(differ)
+	}
+	if len(check.finished) < 200 {
+		t.Errorf("the windows compared %d distinct finished issues, want the at least 200 the check is stated over", len(check.finished))
+	}
 }
 
 // readGoldenReports reads every golden file, which must all be of one history.

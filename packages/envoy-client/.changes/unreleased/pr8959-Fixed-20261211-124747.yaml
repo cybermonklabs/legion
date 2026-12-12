@@ -1,0 +1,5 @@
+kind: Fixed
+body: Role claims can retry missing answers with a holder condition and preserve legacy listener behavior.
+time: 2026-12-11T12:47:47.48184332Z
+custom:
+    Issue: pr8959

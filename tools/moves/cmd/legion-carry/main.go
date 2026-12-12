@@ -1,10 +1,14 @@
 // Command legion-carry takes an open pull request's branch across the structural moves main made,
-// in the branch owner's own git checkout or jj workspace, and makes a move's moved files from its
-// map. Exit codes: 0 clean, 1 refused or failed before anything was written (a usage error
-// included), 2 conflicts left for the author, 3 failed after writing began.
+// in the branch owner's own git checkout or jj workspace, makes a move's moved files from its
+// map, and prints what the specifier pass reads and resolves in a tree. Exit codes: 0 clean, 1
+// refused or failed before anything was written (a usage error included, and for specifiers a
+// file the specifier pass refuses), 2 conflicts left for the author, 3 failed after writing began.
+// A SIGINT or SIGTERM ends a run's context, so the run stops through its deferred calls, which
+// remove what it made for itself, and exits non-zero.
 //
 //	legion-carry [-C <dir>] [--base <sha>] [--no-commit] [<target>]
 //	legion-carry apply [-C <dir>] <id> [<onto>]
+//	legion-carry specifiers [-C <dir>] [<revision>] [-- <path>...]
 package main
 
 import (
@@ -12,6 +16,8 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -35,9 +41,13 @@ type exited struct{ code int }
 func (exited) Error() string { return "exited" }
 
 func execute(args []string, stdout, stderr io.Writer) int {
+	// Go's own action on SIGINT and SIGTERM ends the process without running a deferred call, which
+	// would leave the bridge's temporary directory and a first install's staging directory behind.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	root := newRoot(stdout, stderr)
 	root.SetArgs(args)
-	err := root.ExecuteContext(context.Background())
+	err := root.ExecuteContext(ctx)
 	var usage usageError
 	var done exited
 	switch {
@@ -105,7 +115,7 @@ Exit codes: 0 clean, 1 refused or failed before anything was written, 2 conflict
 	root.PersistentFlags().StringVarP(&dir, "directory", "C", "", "the checkout to run in (default: the working directory)")
 	root.Flags().StringVar(&base, "base", "", "the merge base to carry over, for a stacked branch whose parent squash-merged: the parent's last head this branch holds")
 	root.Flags().BoolVar(&noCommit, "no-commit", false, "leave a clean merge for you to commit (staged under git; the working-copy commit under jj)")
-	root.AddCommand(newApply(&dir, stdout, stderr))
+	root.AddCommand(newApply(&dir, stdout, stderr), newSpecifiers(&dir, stdout, stderr))
 	return root
 }
 
