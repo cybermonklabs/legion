@@ -12010,7 +12010,11 @@ A generation started with the shared token keeps it until the generation ends, w
 **The controller's settings and P0 writes.**
 The daemon publishes its registered controller's session to Dispatch (`PUT /api/v1/projects/<KEY>/controller`) at each registration, capability mint and boot, or `null` where no controller is registered (`publishProjectController`, `packages/daemon/internal/daemon/outbox.go`).
 Dispatch then takes, from a broker credential that proves that session, a write of the project's own settings with no `settings` scope and a write that makes work of the project P0 with no `p0` scope: the controller does both itself, with no person's token, in its own project alone.
-A daemon on `dispatch_token_file` publishes nothing, so its controller proves no session and its token needs `settings` and `p0` ticked to make those writes.
+A daemon on `dispatch_token_file` publishes nothing, so its controller proves no session, and Dispatch takes its settings and P0 writes only for the scopes its token holds.
+That token is shared with every role: the daemon puts its own token in every launch, so each role of every issue of the project presents the same bytes as the daemon-launched controller ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)).
+Ticking `settings` and `p0` on it lets every worker write the deployment's settings (each project's Legion daemon address, and the new-issue and delivery settings, among them) and make work P0, and where the file holds a shared agent token there is no box to tick.
+So give the controller those writes another way: move the deployment to `dispatch_token_broker: true`, under which Dispatch admits the controller's own session for its own project with no scope ticked;
+or tick the two scopes only on a token that the controller alone holds, the `dispatch_token_file` of an operator-launched controller's own file ([Operator-launched controller](#operator-launched-controller)), never the daemon's.
 The key `controller_p0`, which once turned the publication on, is obsolete: a file that still sets it loads with a warning naming it obsolete, and it changes nothing.
 
 #### The daemon's own Envoy credential: no `envoy_token_file`
