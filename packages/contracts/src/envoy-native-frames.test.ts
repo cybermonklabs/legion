@@ -71,6 +71,7 @@ type BuildVector = {
     read_stream_id: string;
     request_id?: string;
     last_sequence?: string;
+    retention_gap?: boolean;
     holder?: string;
     holder_generation?: string;
     holder_epoch?: string;
@@ -214,6 +215,7 @@ function serviceFrameInput(vector: BuildVector): ServiceFrameInput {
       readStreamId: input.read_stream_id,
       requestId: input.request_id as string,
       lastSequence: BigInt(input.last_sequence as string),
+      retentionGap: input.retention_gap === true,
     };
   }
   return {
@@ -283,8 +285,8 @@ function base64Bytes(text: string): Uint8Array {
 // Each section held at least this many rows when this was written: a read that finds a handful,
 // or none, passes while covering nothing.
 const least = {
-  builds: 18,
-  decodes: 80,
+  builds: 23,
+  decodes: 90,
   gap_digests: 5,
   range_digests: 8,
   current_history: 9,
@@ -342,10 +344,21 @@ describe("buildServiceFrame", () => {
     const built = frames.builds.flatMap((vector) =>
       vector.headers === undefined ? [] : [vector.headers]
     );
-    // The largest frame of a role copy carries no contexts; the largest of a session copy at a cap
-    // of 64 is the base and the contexts line of 64 ids, over the role frame's maximum.
+    // The largest frame of a role copy carries no contexts; the largest of a session copy with no
+    // contexts carries the read's retention gap and is exactly the base, which counts both of its
+    // headers; the largest of a session copy at a cap of 64 is the base and the contexts line of
+    // 64 ids, over the role frame's maximum.
     const role = built.filter((headers) => contextIdsOf(headers) === 0);
     expect(Math.max(...role.map(headerBlockBytes))).toBe(ROLE_SERVICE_FRAME_HEADER_MAX_BYTES);
+    const sessionBase = role.filter((headers) =>
+      headers.some(
+        ([name, value]) =>
+          name === "Nats-Subject" && value.startsWith("notifications.envoy.mailbox.session.")
+      )
+    );
+    expect(Math.max(...sessionBase.map(headerBlockBytes))).toBe(
+      SESSION_SERVICE_FRAME_HEADER_BASE_BYTES
+    );
     const session = built.filter((headers) => contextIdsOf(headers) === 64);
     expect(session.length).toBeGreaterThanOrEqual(1);
     for (const headers of session) {
@@ -373,6 +386,8 @@ describe("decodeFrame", () => {
       expect(result.ok).toBe(true);
       if (!result.ok) return;
       expect(asVector(result.value)).toEqual(vector.frame);
+      // In the vector's field order too: a frame gives the read's retention gap before its copy.
+      expect(JSON.stringify(asVector(result.value))).toBe(JSON.stringify(vector.frame));
       // A gap carries nothing a reader could take for a handled message.
       if (result.value.item.type === "gap") {
         expect(result.value.item).not.toHaveProperty("copy");
@@ -380,6 +395,30 @@ describe("decodeFrame", () => {
       }
     });
   }
+});
+
+describe("a session catch-up frame's retention gap", () => {
+  test("is built after the copy's headers and decoded before the copy, first_seq its own sequence", () => {
+    const vector = frames.builds.find(
+      (candidate) =>
+        candidate.input.retention_gap === true &&
+        candidate.headers !== undefined &&
+        contextIdsOf(candidate.headers) === 0 &&
+        candidate.input.stored.sequence === "42"
+    );
+    if (vector?.headers === undefined) throw new Error("no build vector of a retention gap frame");
+    const sequence = vector.input.stored.sequence;
+    expect(vector.headers.slice(-2)).toEqual([
+      ["Envoy-Gap-Kind", "retention"],
+      ["Envoy-Gap-First-Seq", sequence],
+    ]);
+    const decoded = decodeFrame(vector.headers);
+    if (!decoded.ok) throw new Error(`refused: ${JSON.stringify(decoded.refusal)}`);
+    expect(decoded.value.gap_before).toEqual({ kind: "retention", first_seq: BigInt(sequence) });
+    expect(decoded.value.item.type).toBe("copy");
+    const fields = Object.keys(decoded.value);
+    expect(fields.indexOf("gap_before")).toBe(fields.indexOf("item") - 1);
+  });
 });
 
 // The fan-out marker vectors, which the Go twin runs in TestFanoutMarkerHeaderVectors
