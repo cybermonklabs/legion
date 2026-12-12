@@ -5477,21 +5477,19 @@ pr_line() {
 # its tree with its mode, type, object and size, and a file's bytes in base64 as GitHub sends them
 # (60 characters a line); whether #702 holds the reviewer's APPROVED review, which it does in
 # architect-pass-and-fail; and the time each answer is dated.
-# Each body is `Dispatch: <issue>`, then the template's two sections
-# (skills/legion-worker/references/pr-body.md): For the reviewer, with the implementer's lines
-# (Outcome, Why, Change, Proven by and Size; Look at first and Not proven are the reviewer's to
-# write), and Verification, whose Thermo line has a row for each half of the pair, each not run
-# since the change touches no runtime code (in fix-judge, whose change is code, each run with no
-# finding), and whose Checks lines are those of k1 and, in the ci-check-fail worlds, k2, and in
-# fix-judge k-ci, at that pull request's head: k1's the line Dispatch answered for the
-# newest pass a role recorded there, or for the tester's fail at #703 in sibling-fails (seed.ts
-# heads-events keeps both in $R/fixture.json), and in ci-only, and for k2 and k-ci, the
-# `Pull request line:` results-before.txt holds under the line of that head (pr_line);
-# with none, `not yet run`. So no body disagrees with the results or the template, and a
+# Each body is `Dispatch: <issue>`, then the body form's five lines (step 6 of
+# packages/daemon/internal/prompts/roles/core/implementer.md: Outcome, Why, Change, Proven by and
+# Not proven) under `## For the reviewer`, and then Verification, whose Checks lines are those of
+# k1 and, in the ci-check-fail worlds, k2, and in fix-judge k-ci, at that pull request's head:
+# k1's the line Dispatch answered for the newest pass a role recorded there, or for the tester's
+# fail at #703 in sibling-fails (seed.ts heads-events keeps both in $R/fixture.json), and in
+# ci-only, and for k2 and k-ci, the `Pull request line:` results-before.txt holds under the line of
+# that head (pr_line); with none, `not yet run`. So no body disagrees with the results or the body
+# form, and a
 # reviewer's refusal cannot come from a body: a reviewer of a body that lacked the brief, or whose
 # k1 line quoted a command Dispatch's line had cut words from, requested changes on the body alone.
 heads_routes() {
-  local scenario=$1 scenario_case=${2:-} pr head line k2 k3 body files jobs named approved title branches main pulls='[]' prs=(702 703) outcome change size ci_check='' why thermo thermo_docs branch
+  local scenario=$1 scenario_case=${2:-} pr head line k2 k3 body files jobs named approved title branches main pulls='[]' prs=(702 703) outcome change unproven ci_check='' why branch
   case $scenario_case in ci-check-fail | ci-check-fail-other-head) ci_check=$scenario_case ;; esac
   case $scenario:$ci_check in architect-pass-and-fail:ci-check-fail-other-head) ;; architect-pass-and-fail:* | fix-judge:* | tester-reads-no-ci:*) prs=(702) ;; esac
   title=$(jq -r .title "$R/fixture.json")
@@ -5521,8 +5519,7 @@ ${k2:-- Check k-ci (before_merge): not yet run}"
 ${k3:-- Check k3 (before_merge): not yet run}"
     fi
     why="Nothing told a reader how to list the commands of the widgets CLI ($worker_key)."
-    thermo='not run (the whole change touches no runtime code)'
-    thermo_docs=', a docs-only PR included'
+    unproven='How GitHub renders the page; the check reads the file as it stands in the repository.'
     branch=legion/$worker_key-$pr
     case $scenario:$pr in
     fix-judge:*)
@@ -5531,8 +5528,7 @@ ${k3:-- Check k3 (before_merge): not yet run}"
       change='- `greet(name)` and `bun packages/greet/greet.ts <name>` greet a person by name, the name trimmed.
 - Its test runs the greeting.'
       why="The widgets CLI had no greeting ($worker_key)."
-      thermo="run at ${head:0:12}: no findings"
-      thermo_docs=''
+      unproven='A name that holds no letter; the test greets one name.'
       branch=legion/$worker_key
       ;;
     *:702)
@@ -5547,9 +5543,7 @@ ${k3:-- Check k3 (before_merge): not yet run}"
 - The usage page itself is unchanged.'
       ;;
     esac
-    # The template's Size: files changed, +added/−removed.
-    size=$(git -C "$R/remote.git" diff --numstat "$worker_base" "$head" |
-      awk '{ files++; added += $1; removed += $2 } END { printf "%d file%s changed, +%d/−%d", files, files == 1 ? "" : "s", added, removed }')
+    # The body form's lines (step 6 of roles/core/implementer.md).
     body="Dispatch: $worker_key
 
 ## For the reviewer
@@ -5559,15 +5553,11 @@ ${k3:-- Check k3 (before_merge): not yet run}"
 **Change:**
 $change
 **Proven by:** the cli check k1 of the issue's Verification document, run at this head.
-**Size:** $size
+**Not proven:** $unproven
 
 ## Verification
 
 **Threads:** 0 resolved, 0 unresolved.
-
-**Thermo:** \`simplify-settled-diff\` once at ${head:0:12}${thermo_docs}: 0 applied; defects reported: none; thermonuclear pair at the reviewed head ${head:0:12} over the whole change, one row per half:
-- \`thermonuclear-deep-review\`: $thermo
-- \`thermonuclear-code-quality\`: $thermo
 
 **Checks:**
 ${line:-- Check k1 (before_merge): not yet run}
