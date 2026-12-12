@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The comments Dispatch leaves for a status change and for the parent status fix are built as
+  documents and written by the editor's Markdown serializer. The list of changes on the issue a
+  status change names now starts each line with `* ` instead of `- `. A caller name holding
+  Markdown syntax is now escaped, so `jane_doe` is written `jane\_doe` and reads back as that name.
+time: 2026-12-12T15:00:00Z
+custom:
+  Issue: LINUX-3461

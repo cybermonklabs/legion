@@ -1265,11 +1265,12 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 
 // issueComment is a comment that a write in this process leaves on an issue, in the write's own
 // transaction (issueWriteCall.comment): its author, and its words from the issue as the write
-// reads it under its owner lock. It mentions nobody, replies to nothing and has no anchor, so it
-// asks the Envoy listener nothing and its write needs no lookup before its transaction.
+// reads it under its owner lock, written by pmdoc's writer (writtenComment), whose error fails the
+// write. It mentions nobody, replies to nothing and has no anchor, so it asks the Envoy listener
+// nothing and its write needs no lookup before its transaction.
 type issueComment struct {
 	author model.Actor
-	words  func(before model.Issue) string
+	words  func(before model.Issue) (string, error)
 }
 
 // queueIssueComment queues a comment by author with body on the issue key in the transaction and

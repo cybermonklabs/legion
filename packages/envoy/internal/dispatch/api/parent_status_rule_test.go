@@ -727,7 +727,7 @@ func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 		fields:      updateIssueInput{Status: new("done")},
 		outliving:   ctx,
 		adviceRoute: "PATCH /api/v1/issues/{key}",
-		comment:     &issueComment{author: parentStatusRuleActor, words: func(model.Issue) string { return body }},
+		comment:     &issueComment{author: parentStatusRuleActor, words: func(model.Issue) (string, error) { return body, nil }},
 	}
 	served := directServer(rig.deps)
 

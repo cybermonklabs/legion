@@ -589,10 +589,15 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 	// The call's comment is worded from the issue as the write reads it under its owner lock, and
-	// so is what a step of an option changes.
+	// so is what a step of an option changes. A comment the writer cannot write fails the write,
+	// which then leaves no comment without its words.
 	var commentBody string
 	if call.comment != nil {
-		commentBody = call.comment.words(before)
+		body, err := call.comment.words(before)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		commentBody = body
 	}
 	var moved *statusChangeMove
 	if step != nil && step.moved != nil {

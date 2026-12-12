@@ -245,12 +245,12 @@ func namedComment(named, caller, options string, lines ...string) string {
 
 // movedLine is the line of namedComment for key, which option moved from status from to to.
 func movedLine(key, from, to, option string) string {
-	return fmt.Sprintf("- %s moved from `%s` to `%s` (`%s`)", key, from, to, option)
+	return fmt.Sprintf("* %s moved from `%s` to `%s` (`%s`)", key, from, to, option)
 }
 
 // removedLine is the line of namedComment for key, which unlink_children removed from named.
 func removedLine(key, named string) string {
-	return fmt.Sprintf("- %s removed from %s (`unlink_children`)", key, named)
+	return fmt.Sprintf("* %s removed from %s (`unlink_children`)", key, named)
 }
 
 // requireComments fails t unless the comments on keys are want, in their order.
@@ -2357,7 +2357,10 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 	earlier := moved(2, 3000)[:3000]
 	run := &statusChangeRun{key: named, callerName: "alice", resumed: &statusChangeRecovery{Moved: earlier}, moved: moved(3002, 2000)}
 	all := append(slices.Clone(run.resumed.Moved), run.moved...)
-	body := run.namedComment()
+	body, err := run.namedComment()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := itemblocks.Check("body", body); err != nil {
 		t.Fatalf("the comment for %d moves is refused: %v", len(all), err)
 	}
@@ -2379,7 +2382,7 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 			t.Fatalf("line %d of the list is %q, want the move of %s", index+1, line, move.Key)
 		}
 	}
-	if count := fmt.Sprintf("- and %d more, each with a comment of its own", len(all)-listed); lines[listed] != count {
+	if count := fmt.Sprintf("* and %d more, each with a comment of its own", len(all)-listed); lines[listed] != count {
 		t.Errorf("the last line of the list is %q, want %q", lines[listed], count)
 	}
 	if units := itemblocks.Units16(blocks[1].Text); units < contracts.DispatchBlockUnits-200 {
@@ -2389,7 +2392,11 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 	// A list that holds every move counts none. namedComment is the comment as storedComments
 	// lists it, after its issue and its author.
 	few := &statusChangeRun{key: named, callerName: "alice", moved: moved(2, 2)}
-	got := named + " " + parentStatusRuleActor.Kind + ":" + parentStatusRuleActor.ID + ": " + few.namedComment()
+	body, err = few.namedComment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := named + " " + parentStatusRuleActor.Kind + ":" + parentStatusRuleActor.ID + ": " + body
 	if want := namedComment(named, "alice", "`include_children` and `include_parent`",
 		movedLine("ACME-2", "in_progress", "done", optionIncludeChildren), movedLine("ACME-3", "in_progress", "done", optionIncludeChildren),
 		movedLine("ACME-99999", "backlog", "in_progress", optionIncludeParent)); got != want {

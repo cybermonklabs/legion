@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -728,28 +729,36 @@ type statusChangeMove struct {
 	To     string `json:"to,omitempty"`
 }
 
-// line is the move as the comment on named, the issue the call names, lists it.
-func (move statusChangeMove) line(named string) string {
+// words is the move as the comment on named, the issue the call names, lists it: the words of its
+// list item.
+func (move statusChangeMove) words(named string) commentWords {
 	if move.Option == optionUnlinkChildren {
-		return fmt.Sprintf("- %s removed from %s (`%s`)", move.Key, named, move.Option)
+		return commentWords{}.text(move.Key + " removed from " + named + " (").code(move.Option).text(")")
 	}
-	return fmt.Sprintf("- %s moved from `%s` to `%s` (`%s`)", move.Key, move.From, move.To, move.Option)
+	return commentWords{}.text(move.Key + " moved from ").code(move.From).text(" to ").code(move.To).text(" (").code(move.Option).text(")")
 }
 
-// movesLeftOutLine is the last line of the list of the comment on the named issue where the list
+// movesLeftOut is the last item of the list of the comment on the named issue where the list
 // leaves out count moves (statusChangeRun.namedComment): each of those issues has the comment of
 // its own step.
-func movesLeftOutLine(count int) string {
-	return fmt.Sprintf("- and %d more, each with a comment of its own", count)
+func movesLeftOut(count int) commentWords {
+	return commentWords{}.text(fmt.Sprintf("and %d more, each with a comment of its own", count))
 }
 
 // because is the reason that each comment of a status change gives for its change: the caller, the
 // issue the call names, each of options in a code span of its own, and the rule sentence. The
 // comment of each step of an option gives its one option, and the comment on the named issue gives
-// each option that changed an issue (namedComment).
-func (run *statusChangeRun) because(options ...string) string {
-	return fmt.Sprintf("because %s's status change of %s passed `%s`. %s",
-		run.callerName, run.key, strings.Join(options, "` and `"), statusChangeRuleSentence)
+// each option that changed an issue (namedComment). A caller appends the words it returns to
+// words of its own, so they are never changed in place.
+func (run *statusChangeRun) because(options ...string) commentWords {
+	words := commentWords{}.text(fmt.Sprintf("because %s's status change of %s passed ", run.callerName, run.key))
+	for index, option := range options {
+		if index > 0 {
+			words = words.text(" and ")
+		}
+		words = words.code(option)
+	}
+	return words.text(". " + statusChangeRuleSentence)
 }
 
 // namedComment is the body of the comment on the issue the call names: a paragraph that names the
@@ -757,24 +766,26 @@ func (run *statusChangeRun) because(options ...string) string {
 // an issue, and a list of each change of the options, the moves of the point this attempt resumed
 // first and then this attempt's own, in the order their steps committed. It is "" when the options
 // changed no issue. The named issue's own step is no change of an option, so a call with no option,
-// and one whose options found nothing to change, owe no such comment.
+// and one whose options found nothing to change, owe no such comment. pmdoc's writer writes it; an
+// error is the Markdown engine's.
 //
 // The list is one block, which queueIssueComment holds to contracts.DispatchBlockUnits, in the
-// UTF-16 units that itemblocks.Check counts. So the list writes the line of each move, counted with
-// the line feed before it, while the lines fit in that bound with room left for one more line.
-// When a line does not fit, the list stops there and its last line counts the moves it leaves out
-// (movesLeftOutLine). The room is the units of that line for a count of every move, so the line
-// always fits. The paragraph names the options of every move, those the list leaves out included.
-// The paragraph holds no text of the call's but the caller's name, which the comment of each step
-// holds too (because).
-func (run *statusChangeRun) namedComment() string {
+// UTF-16 units that itemblocks.Check counts. So the list holds the item of each move, its line
+// counted with the line feed before it, while the lines fit in that bound with room left for one
+// more line. When a line does not fit, the list stops there and its last item counts the moves it
+// leaves out (movesLeftOut). The room is the line of that item for a count of every move, so the
+// line always fits. Each line is the one the writer writes for its item (writtenMoveLines). The
+// paragraph names the options of every move, those the list leaves out included. The paragraph
+// holds no text of the call's but the caller's name, which the comment of each step holds too
+// (because).
+func (run *statusChangeRun) namedComment() (string, error) {
 	var moves []statusChangeMove
 	if run.resumed != nil {
 		moves = append(moves, run.resumed.Moved...)
 	}
 	moves = append(moves, run.moved...)
 	if len(moves) == 0 {
-		return ""
+		return "", nil
 	}
 	var options []string
 	for _, move := range moves {
@@ -782,25 +793,77 @@ func (run *statusChangeRun) namedComment() string {
 			options = append(options, move.Option)
 		}
 	}
-	room := itemblocks.Units16("\n" + movesLeftOutLine(len(moves)))
-	var lines strings.Builder
-	units, left := 0, 0
-	for index, move := range moves {
-		line := "\n" + move.line(run.key)
+	lines, room, err := writtenMoveLines(run.key, moves)
+	if err != nil {
+		return "", err
+	}
+	roomUnits := itemblocks.Units16("\n" + room)
+	listed, units := len(lines), 0
+	for index, line := range lines {
 		bound := contracts.DispatchBlockUnits
 		if index < len(moves)-1 {
-			bound -= room
+			bound -= roomUnits
 		}
-		if units += itemblocks.Units16(line); units > bound {
-			left = len(moves) - index
+		if units += itemblocks.Units16("\n" + line); units > bound {
+			listed = index
 			break
 		}
-		lines.WriteString(line)
 	}
-	if left > 0 {
-		lines.WriteString("\n" + movesLeftOutLine(left))
+	items := make([]commentWords, 0, listed+1)
+	for _, move := range moves[:listed] {
+		items = append(items, move.words(run.key))
 	}
-	return "Dispatch changed the issues below, " + run.because(options...) + "\n" + lines.String()
+	if left := len(moves) - listed; left > 0 {
+		items = append(items, movesLeftOut(left))
+	}
+	paragraph := append(commentWords{}.text("Dispatch changed the issues below, "), run.because(options...)...)
+	return writtenComment(paragraph.paragraph(), bulletList(items))
+}
+
+// writtenMoveLines is the line pmdoc's writer writes for the item of each move that a list of one
+// block can hold, in order, and the line of the item that counts every move (movesLeftOut). Those
+// moves are the longest run from the first whose items' characters, each with the line feed before
+// it, fit in contracts.DispatchBlockUnits: the writer writes every character of an item, so no
+// later move's line fits, and the list written to measure the lines is about one block long however
+// many moves the call made. The list is written once and read back by the parser
+// (pmdoc.ReadSyntax), and each line is the source of one of its list items. An error is the
+// Markdown engine's, or a list that does not read back as one list item for each item written.
+func writtenMoveLines(named string, moves []statusChangeMove) (lines []string, room string, err error) {
+	items := make([]commentWords, 0, len(moves)+1)
+	units := 0
+	for _, move := range moves {
+		words := move.words(named)
+		if units += 1 + words.units(); units > contracts.DispatchBlockUnits {
+			break
+		}
+		items = append(items, words)
+	}
+	items = append(items, movesLeftOut(len(moves)))
+	written, err := writtenComment(bulletList(items))
+	if err != nil {
+		return nil, "", err
+	}
+	syntax, err := pmdoc.ReadSyntax(written)
+	if err != nil {
+		return nil, "", err
+	}
+	var placed []string
+	for index := range syntax.Children {
+		block := &syntax.Children[index]
+		if block.Type != "list" {
+			continue
+		}
+		for at := range block.Children {
+			item := &block.Children[at]
+			if item.Type == "listItem" && 0 <= item.From && item.From <= item.To && item.To <= len(written) {
+				placed = append(placed, written[item.From:item.To])
+			}
+		}
+	}
+	if len(placed) != len(items) {
+		return nil, "", fmt.Errorf("the list of %d moves pmdoc's writer wrote reads back as %d list items, want %d", len(moves), len(placed), len(items))
+	}
+	return placed[:len(items)-1], placed[len(items)-1], nil
 }
 
 // finish ends a call whose last step has run, with issue, the answer's issue, in one transaction of
@@ -815,7 +878,10 @@ func (run *statusChangeRun) namedComment() string {
 // events of every step, so no fence of a step reads it. A call that owes neither writes nothing.
 func (run *statusChangeRun) finish(issue model.Issue) error {
 	s, ctx := run.server, run.outliving
-	body := run.namedComment()
+	body, err := run.namedComment()
+	if err != nil {
+		return err
+	}
 	if body == "" && !run.pointed {
 		return nil
 	}
@@ -891,17 +957,20 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 		call.step.leaves = func(before model.Issue) bool {
 			return statusGroup(before.Status) == groupDone || statusGroup(before.Status) == statusGroup(status)
 		}
-		call.comment.words = func(before model.Issue) string {
-			return fmt.Sprintf("Dispatch moved this issue from `%s` to `%s` with %s, %s", before.Status, status, named, because)
+		call.comment.words = func(before model.Issue) (string, error) {
+			words := commentWords{}.text("Dispatch moved this issue from ").code(before.Status).text(" to ").code(status).text(" with " + named + ", ")
+			return writtenComment(append(words, because...).paragraph())
 		}
 	case optionIncludeParent:
 		call.step.leaves = func(before model.Issue) bool { return statusGroup(before.Status) == groupInWork }
-		call.comment.words = func(before model.Issue) string {
-			return fmt.Sprintf("Dispatch moved this issue from `%s` to `%s`, %s", before.Status, *step.statusAfter, because)
+		call.comment.words = func(before model.Issue) (string, error) {
+			words := commentWords{}.text("Dispatch moved this issue from ").code(before.Status).text(" to ").code(*step.statusAfter).text(", ")
+			return writtenComment(append(words, because...).paragraph())
 		}
 	case optionUnlinkChildren:
-		call.comment.words = func(model.Issue) string {
-			return fmt.Sprintf("Dispatch removed this issue from %s, %s", named, because)
+		call.comment.words = func(model.Issue) (string, error) {
+			words := commentWords{}.text("Dispatch removed this issue from " + named + ", ")
+			return writtenComment(append(words, because...).paragraph())
 		}
 	}
 	return call

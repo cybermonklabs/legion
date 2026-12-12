@@ -359,17 +359,17 @@ func (step parentStatusFixStep) call(ctx context.Context) issueWriteCall {
 	names := step.names
 	if step.reparent {
 		call.unlinkFrom(names)
-		call.comment.words = func(model.Issue) string {
-			return fmt.Sprintf("Dispatch's parent status rule (R24): %s is done and this issue is not, so Dispatch removed the link. "+
-				"This issue keeps its status, its labels and the issues under it.", names)
+		call.comment.words = func(model.Issue) (string, error) {
+			return writtenComment(commentWords{}.text(fmt.Sprintf("Dispatch's parent status rule (R24): %s is done and this issue is not, so Dispatch removed the link. "+
+				"This issue keeps its status, its labels and the issues under it.", names)).paragraph())
 		}
 		return call
 	}
 	call.fields.Status = step.statusAfter
 	call.step.leaves = func(before model.Issue) bool { return statusGroup(before.Status) != groupNotStarted }
-	call.comment.words = func(before model.Issue) string {
-		return fmt.Sprintf("Dispatch's parent status rule (R24): %s, in work, is under this issue, so Dispatch moved it from `%s` to `in_progress`.",
-			names, before.Status)
+	call.comment.words = func(before model.Issue) (string, error) {
+		words := commentWords{}.text(fmt.Sprintf("Dispatch's parent status rule (R24): %s, in work, is under this issue, so Dispatch moved it from ", names))
+		return writtenComment(words.code(before.Status).text(" to ").code("in_progress").text(".").paragraph())
 	}
 	return call
 }
