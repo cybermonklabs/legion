@@ -93,14 +93,18 @@ func TestTheWritesOfEachPathToTheSessionInterestAndKnownBuckets(t *testing.T) {
 // function literal of kvchunk.Write's head type that its own function calls with a handle of its
 // choosing. The walk may read a head's handle parameter as the Write call's own handle only where
 // kvchunk.Write is the caller that hands the head that handle; a head called anywhere else writes
-// through whatever handle its caller chose.
+// through whatever handle its caller chose. That holds for a head that is also handed to
+// kvchunk.Write: where its own function calls it with the session registry's handle as well, the
+// write of that call must be judged, as the bucket it writes or as a handle the walk cannot trace,
+// beside the known-session write of the Write call.
 //
 // check reports through t, so each plant runs in a process of its own, the test binary again
 // running only this test with writerPlantChildEnv naming the plant, as
 // TestHoldsSeedAllocatesAtMostOneCopyPerDecoding measures in internal/bus. The child type-checks
 // the plant into internal/session as loaded and runs check over it; the parent requires the
-// child to fail naming the plant's function. The direct plant is the control that a planted write
-// the walk can trace fails the check.
+// child to fail naming the plant's function, on a line that also names the write the plant hides
+// where the plant says which words show it judged. The direct plant is the control that a planted
+// write the walk can trace fails the check.
 func TestTheWriterInventoryRefusesAWriteThroughAHeadNoChunkWriteIsHanded(t *testing.T) {
 	t.Parallel()
 	if plant := os.Getenv(writerPlantChildEnv); plant != "" {
@@ -112,15 +116,15 @@ func TestTheWriterInventoryRefusesAWriteThroughAHeadNoChunkWriteIsHanded(t *test
 		program.check(t, bucketWriterTerms)
 		return
 	}
-	for _, name := range []string{"direct", "head"} {
+	for _, name := range []string{"direct", "head", "dual"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			plant := writerPlants[name]
 			child := exec.Command(os.Args[0], "-test.run", "^TestTheWriterInventoryRefusesAWriteThroughAHeadNoChunkWriteIsHanded$", "-test.count=1", "-test.v")
 			child.Env = append(os.Environ(), writerPlantChildEnv+"="+name)
 			output, err := child.CombinedOutput()
-			if err == nil || !strings.Contains(string(output), plant.function) {
-				t.Fatalf("with %s planted in internal/session, the inventory's check must fail naming %s; the child exited %v:\n%s", plant.file, plant.function, err, output)
+			if err == nil || !writerPlantJudged(string(output), plant) {
+				t.Fatalf("with %s planted in internal/session, the inventory's check must fail naming %s on a line holding one of %q; the child exited %v:\n%s", plant.file, plant.function, plant.judged, err, output)
 			}
 		})
 	}
@@ -130,10 +134,12 @@ func TestTheWriterInventoryRefusesAWriteThroughAHeadNoChunkWriteIsHanded(t *test
 // TestTheWriterInventoryRefusesAWriteThroughAHeadNoChunkWriteIsHanded and names its plant.
 const writerPlantChildEnv = "ENVOY_LISTENER_WRITER_PLANT_CHILD"
 
-// writerPlant is a file planted in internal/session and the function of it that writes the
-// known-session bucket outside every member of the inventory.
+// writerPlant is a file planted in internal/session and the function of it that writes a checked
+// bucket outside every member of the inventory. judged, where it is set, holds the words one of
+// which a line naming function must also hold for the write the plant hides to count as judged.
 type writerPlant struct {
 	file, function, source string
+	judged                 []string
 }
 
 var writerPlants = map[string]writerPlant{
@@ -172,6 +178,53 @@ func plantHeadCalledDirectly(ctx context.Context, s *KnownSessions, key string) 
 }
 `,
 	},
+	"dual": {
+		file:     "zz_writer_plant_dual.go",
+		function: "plantHeadAlsoCalledDirectly",
+		judged:   []string{"envoy_sessions", "a parameter of a function literal"},
+		source: `package session
+
+import (
+	"context"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvchunk"
+)
+
+func plantHeadAlsoCalledDirectly(ctx context.Context, s *KnownSessions, r *SessionRegistry, key string) error {
+	known, _ := s.watcher.Handle()
+	sessions, _ := r.watcher.Handle()
+	head := func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
+		return kv.PutWithin(ctx, key, value)
+	}
+	if _, err := kvchunk.Write(ctx, known, key, nil, nil, kvchunk.Layout{}, head, time.Now, nil, "plant", nil); err != nil {
+		return err
+	}
+	_, err := head(ctx, sessions, nil)
+	return err
+}
+`,
+	},
+}
+
+// writerPlantJudged is whether output, a child's run of the inventory's check, has a line that
+// names plant's function and, where plant.judged is set, one of its words.
+func writerPlantJudged(output string, plant writerPlant) bool {
+	for line := range strings.SplitSeq(output, "\n") {
+		if !strings.Contains(line, plant.function) {
+			continue
+		}
+		if len(plant.judged) == 0 {
+			return true
+		}
+		for _, word := range plant.judged {
+			if strings.Contains(line, word) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // plantSessionFile type-checks plant into internal/session as loaded, adds it to the package's
