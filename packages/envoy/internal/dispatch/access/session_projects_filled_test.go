@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -277,13 +276,14 @@ func planLoops(t *testing.T, q store.Queryer, relation, sql string, args ...any)
 // deployment that holds a private project and has filled session_projects, the clause calls it
 // once a session, and each call reads route_roster_session_projects through its primary key,
 // keyed on id, in no node more than once. With no private project an open viewer's read calls it
-// not at all (R9). The function sets nothing for its calls (no SET clause, so no call saves and
-// restores a search_path): it names each table by its schema.
+// not at all (R9). Each count and each call's checks hold under custom plans and under generic
+// plans (planModes), and every failure names the mode. The function sets nothing for its calls
+// (no SET clause, so no call saves and restores a search_path): it names each table by its schema.
 //
 // Controls: drop route_roster_session_projects_pkey on the connection the read runs on, and each
 // call reads the projection by a sequential scan, which the test names as a search of no
 // route_roster_session_projects_pkey; take the open viewer's arm out of SessionClause's own SQL,
-// and the read with no private project makes fifty calls, which the test names.
+// and the read with no private project makes fifty calls under each mode, which the test names.
 func TestTheListenerRecordUsesItsPrimaryKey(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -320,16 +320,18 @@ func TestTheListenerRecordUsesItsPrimaryKey(t *testing.T) {
 		if !viewer.AnyPrivate {
 			t.Fatalf("%s resolves as %+v, want a deployment that holds a private project", person, viewer)
 		}
-		calls := functionCalls(t, database, "route_roster_session_projects", read, viewerArg(t, viewer))
-		if len(calls) != 50 {
-			t.Errorf("%s's read over fifty sessions made %d calls of session_clause_visible, want one a session", person, len(calls))
-		}
-		for index, call := range calls {
-			subject := fmt.Sprintf("call %d of session_clause_visible for %s", index+1, person)
-			keys.RequireIndexKeyed(t, call, projection+"_pkey", subject, explaintest.CondRequired)
-			for _, scan := range explaintest.Scans(t, call) {
-				if scan.Relation == projection && scan.Loops > 1 {
-					t.Errorf("%s reads %s %v times in one node, want once:\n%s", subject, projection, scan.Loops, call)
+		for _, mode := range planModes {
+			calls := functionCalls(t, database, mode, read, viewerArg(t, viewer))
+			if len(calls) != 50 {
+				t.Errorf("under %s, %s's read over fifty sessions made %d calls of session_clause_visible, want one a session", mode, person, len(calls))
+			}
+			for index, call := range calls {
+				subject := fmt.Sprintf("under %s, call %d of session_clause_visible for %s", mode, index+1, person)
+				keys.RequireIndexKeyed(t, call, projection+"_pkey", subject, explaintest.CondRequired)
+				for _, scan := range explaintest.Scans(t, call) {
+					if scan.Relation == projection && scan.Loops > 1 {
+						t.Errorf("%s reads %s %v times in one node, want once:\n%s", subject, projection, scan.Loops, call)
+					}
 				}
 			}
 		}
@@ -337,29 +339,38 @@ func TestTheListenerRecordUsesItsPrimaryKey(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'public'`); err != nil {
 		t.Fatalf("make every project public: %v", err)
 	}
-	if viewer := resolve(alice); viewer.AnyPrivate || !viewer.Open {
+	viewer := resolve(alice)
+	if viewer.AnyPrivate || !viewer.Open {
 		t.Fatalf("alice resolves as %+v with every project public, want an open viewer of no private project", viewer)
-	} else if calls := functionCalls(t, database, "route_roster_session_projects", read, viewerArg(t, viewer)); len(calls) != 0 {
-		t.Errorf("with no private project, alice's read over fifty sessions made %d calls of session_clause_visible, want none (R9)", len(calls))
+	}
+	for _, mode := range planModes {
+		if calls := functionCalls(t, database, mode, read, viewerArg(t, viewer)); len(calls) != 0 {
+			t.Errorf("under %s, with no private project, alice's read over fifty sessions made %d calls of session_clause_visible, want none (R9)", mode, len(calls))
+		}
 	}
 }
 
-// functionCalls runs sql with args on a connection of its own, with sequential scans off, on which
-// auto_explain sends the client, as a notice, the analyzed plan of every statement the connection
-// runs, those a function runs included, and answers the plan of each statement other than sql
-// whose plan reads the relation reads anywhere in its tree, subplans and init plans included. A
-// function with a stored (SQL-standard) body gives auto_explain no query text for its statement,
-// since the executor hands it the function's prosrc, which is empty for such a body, so a call is
-// known by the relation its plan reads. Both rule functions read route_roster_session_projects,
-// and only session_clause_visible runs in the reads that pass it; session_content_visible alone
-// reads session_owners. The connection plans every statement generically (plan_cache_mode =
-// force_generic_plan), so each call is planned without its argument values, as PostgreSQL 16,
-// which production runs, plans these statements: PostgreSQL 18 would otherwise plan a call with
-// them substituted, and for an open viewer of a deployment with no private project
-// session_clause_visible's CASE would fold to a bare Result that scans no table, so a call would
-// read no relation the test can know it by. A connection that sent no plan of sql itself fails the
-// test, since its silence about the calls would then say nothing.
-func functionCalls(t *testing.T, database *store.Store, reads, sql string, args ...any) []json.RawMessage {
+// planModes are the plan_cache_mode values each caller of functionCalls runs its read under.
+// PostgreSQL 18 plans a function's statement with its argument values substituted (a custom plan)
+// and can move it to a plan made without them (a generic plan): a custom plan folds what the
+// arguments decide, so a call's plan can read no table at all, and a generic plan keeps every arm
+// of the body. A count of calls must hold under both, so each caller asserts it under each.
+var planModes = []string{"force_custom_plan", "force_generic_plan"}
+
+// functionCalls runs sql with args on a connection of its own, with sequential scans off and
+// plan_cache_mode set to mode, on which auto_explain sends the client, as a notice, the analyzed
+// plan of every statement the connection runs, those a function runs included, and answers the
+// plan of each statement other than sql: each call of the rule function the read's clause asks,
+// session_clause_visible for SessionClause and session_content_visible for SessionContentClause.
+// Nothing else in these reads runs a statement of its own: besides the rule function, which
+// Postgres never inlines, since its body holds subqueries, the clauses' SQL and both functions'
+// bodies call only built-in functions and operators. So a call is known by being a statement of
+// its own, and not by its text or by what its plan reads: a stored (SQL-standard) body gives
+// auto_explain no query text, since the executor hands it the function's prosrc, which is empty
+// for such a body, and under a custom plan the arguments can fold session_clause_visible's CASE to
+// a Result that reads no table. A connection that sent no plan of sql itself fails the test, since
+// its silence about the calls would then say nothing.
+func functionCalls(t *testing.T, database *store.Store, mode, sql string, args ...any) []json.RawMessage {
 	t.Helper()
 	ctx := context.Background()
 	config := database.Pool.Config().ConnConfig.Copy()
@@ -380,7 +391,7 @@ func functionCalls(t *testing.T, database *store.Store, reads, sql string, args 
 		`set auto_explain.log_level = notice`,
 		`set client_min_messages = notice`,
 		`set enable_seqscan = off`,
-		`set plan_cache_mode = force_generic_plan`,
+		`set plan_cache_mode = ` + mode,
 	} {
 		if _, err := connection.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
@@ -407,9 +418,7 @@ func functionCalls(t *testing.T, database *store.Store, reads, sql string, args 
 			ranItself = true
 			continue
 		}
-		if slices.ContainsFunc(explaintest.Scans(t, entry.Plan), func(scan explaintest.Scan) bool { return scan.Relation == reads }) {
-			calls = append(calls, entry.Plan)
-		}
+		calls = append(calls, entry.Plan)
 	}
 	if !ranItself {
 		t.Fatalf("auto_explain sent no plan of the read itself, so the calls it names mean nothing: %q", logged)

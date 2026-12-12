@@ -3,12 +3,12 @@
 -- session_clause_visible and session_content_visible held their bodies as text (`as $$ … $$`).
 -- PostgreSQL parses a text body each time it plans a statement that calls the function, to see
 -- whether it can inline it (it cannot: the body holds subqueries), and its executor parses the body
--- again at the first call in each statement that calls the function (PostgreSQL 16, which
--- production runs, and 17), or whenever its cached plan of the function is invalidated
--- (PostgreSQL 18, which CI runs). Parsing a table's name opens the table by that name, and opening
--- a table by name first processes the backend's pending cache invalidations, whatever locks the
--- backend holds, so a statement that calls either function can have the backend's catalog caches
--- reset in the middle of its run and read the catalog again. An SQL-standard body
+-- again whenever its cached plan of the function is invalidated (PostgreSQL 18), and at the first
+-- call in each statement that calls the function on PostgreSQL 17, the oldest release the
+-- deployment accepts. Parsing a table's name opens the table by that name, and opening a table by
+-- name first processes the backend's pending cache invalidations, whatever locks the backend
+-- holds, so a statement that calls either function can have the backend's catalog caches reset in
+-- the middle of its run and read the catalog again. An SQL-standard body
 -- (`begin atomic … end`) is parsed once, when the function is created, each name bound then, and
 -- stored parsed (pg_proc.prosqlbody, with prosrc empty), so neither the planner nor the executor
 -- parses it by name again.
