@@ -24,9 +24,9 @@ import {
   ENVOY_SESSION_LIVE_PREFIX,
   ENVOY_SESSION_MAILBOX_PREFIX,
   envoyLegacyPositionKey,
-  envoyNativePositionKey,
   type FanoutMarkerInput,
   type NativeHeaders,
+  nativePositionDirectGetSubject,
   nativePositionKeySubject,
   ROLE_SERVICE_PREFIX,
   ROLE_TOPIC_PREFIX,
@@ -311,7 +311,7 @@ const POSITION_READS = kvDirectGetSubject(ENVOY_POSITIONS_BUCKET, ">");
  */
 function positionReads(user: NativeSessionUser): string[] {
   return [
-    kvDirectGetSubject(ENVOY_POSITIONS_BUCKET, envoyNativePositionKey(user.sid, user.ctx)),
+    nativePositionDirectGetSubject(user.sid, user.ctx),
     kvDirectGetSubject(ENVOY_POSITIONS_BUCKET, envoyLegacyPositionKey(user.sid)),
   ];
 }

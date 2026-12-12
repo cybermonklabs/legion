@@ -20,6 +20,7 @@ import {
 } from "@legion/contracts";
 import { isActivationPoint, type RegistrationInForce, type StreamRestore } from "./activation";
 import { zeroCounts } from "./counts";
+import type { RegistrationPair } from "./positions";
 import { checkSequence } from "./sequence";
 
 /**
@@ -312,14 +313,21 @@ export class FrameAcceptance {
   }
 
   /**
-   * The registration in force is the record at `seq`, whose answer named `mailboxStreamId`. A new
-   * registration in force, the first one or one again after `retired` or `unknown`, starts the
-   * context's merged view again from `read_seq` 0 up to its own marker: the copies of the
-   * session's other mailboxes are released again from their first. The answer to a retry of the
-   * same registration changes nothing.
+   * The registration in force is `registration`, the pair its commit answer names, whose register
+   * answer named `mailboxStreamId`. A new registration in force, the first one or one again after
+   * `retired` or `unknown`, starts the context's merged view again from `read_seq` 0 up to its own
+   * marker: the copies of the session's other mailboxes are released again from their first. The
+   * answer to a retry of the same registration, the same `registration_seq` and
+   * `registration_stream`, changes nothing.
    */
-  registered(seq: number, mailboxStreamId: string): void {
-    if (this.registration?.seq === seq) return;
+  registered(registration: RegistrationPair, mailboxStreamId: string): void {
+    const { registration_seq, registration_stream } = registration;
+    if (
+      this.registration?.registration_seq === registration_seq &&
+      this.registration.registration_stream === registration_stream
+    ) {
+      return;
+    }
     if (this.registration !== undefined) {
       for (const mailbox of [...this.released.keys()]) {
         if (mailbox !== this.ownMailbox) this.released.delete(mailbox);
@@ -328,7 +336,7 @@ export class FrameAcceptance {
     }
     this.merged = true;
     this.restore = undefined;
-    this.registration = { seq, mailboxStreamId };
+    this.registration = { registration_seq, registration_stream, mailboxStreamId };
   }
 
   /** The catch-up attempt whose frames the machine takes, if any: from `catchupSent` until its

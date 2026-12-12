@@ -20,7 +20,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled, until } from "@legion/test-fixtures/wait";
 import { jetstreamManager } from "@nats-io/jetstream";
 import type { Msg, NatsConnection } from "@nats-io/nats-core";
-import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
+import { type CatchupStandIn, catchupStandIn, changeOf } from "../../test/native/catchup-stand-in";
 import {
   msgHeaders,
   type NativeSessionUser,
@@ -779,7 +779,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     expect(session.counters().envelopeRefused).toBe(1);
   });
 
-  test("a tail check answering retired or unknown registers the context again with the host's follows and reports one gap of each kind", async () => {
+  test("a tail check answering retired or unknown registers the context again with the host's follows, a new change under a change id of its own, and reports one gap of each kind", async () => {
     const retired = await begin(RETIRED);
     const unknown = await begin(UNKNOWN);
     for (const user of [RETIRED, UNKNOWN]) {
@@ -800,7 +800,12 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
         "the context registered again",
         () => catchup.requestsOf("register", user).length === 2
       );
-      expect(catchup.requestsOf("register", user)[1]?.request).toMatchObject({ topics: follows });
+      const [first, again] = catchup.requestsOf("register", user);
+      expect(again?.request).toMatchObject({ topics: follows });
+      // The registration again is a new change: its change id is a new draw.
+      expect(changeOf(first)).toMatch(/^[0-9a-f]{32}$/);
+      expect(changeOf(again)).toMatch(/^[0-9a-f]{32}$/);
+      expect(changeOf(again)).not.toBe(changeOf(first));
       await until("the context gap shown", () => gapsShown(host, user.sid).length === 1);
       expect(gapsShown(host, user.sid)).toEqual([gap]);
     }
@@ -840,12 +845,12 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     clock.advance(retryAfterMs);
     await until("the copy delivered", () => shown(host, PENDING.sid).length === 1);
     expect(shown(host, PENDING.sid)).toEqual([copy.digest]);
-    const registrations = catchup
-      .requestsOf("register", PENDING)
-      .map((record) => record.request?.request_id);
+    const registrations = catchup.requestsOf("register", PENDING);
     expect(registrations).toHaveLength(3);
-    // One registration, sent again as itself.
-    expect(new Set(registrations).size).toBe(1);
+    // One registration, sent again as itself: the same request id and the same change id.
+    expect(new Set(registrations.map((record) => record.request?.request_id)).size).toBe(1);
+    expect(changeOf(registrations[0])).toMatch(/^[0-9a-f]{32}$/);
+    expect(new Set(registrations.map(changeOf)).size).toBe(1);
     expect(gapsShown(host, PENDING.sid)).toEqual([]);
     // Nothing reached the host before the admitted registration.
     expect(host.events().every((event) => event.at >= START_MS + 2 * retryAfterMs)).toBe(true);

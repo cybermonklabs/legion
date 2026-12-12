@@ -93,6 +93,12 @@ export class CatchupClient {
     return randomId128(this.random);
   }
 
+  /** A new change id: 128 random bits, one change's (a registration or a retirement), which every
+   *  retry of that change sends again, a retry after a lost answer included. */
+  newChangeId(): RandomId128 {
+    return randomId128(this.random);
+  }
+
   /**
    * Sends `body` as request `requestId` of `verb` and resolves with what became of it once its
    * answer comes or `waitMs` of the injected clock pass, R unless given. The publish is made

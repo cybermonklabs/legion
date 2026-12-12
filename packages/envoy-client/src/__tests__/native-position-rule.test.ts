@@ -1,19 +1,29 @@
 import { describe, expect, test } from "bun:test";
 import {
   contextId,
+  decodeEnvoyContextCommitAnswer,
   decodeEnvoyNativePosition,
+  ENVOY_POSITION_PROTOCOL,
+  type EnvoyContextCommitAnswer,
   type EnvoyNativePosition,
+  encodeEnvoyContextCommitAnswer,
   encodeEnvoyNativePosition,
   formatNatsTimeStamp,
+  nativePositionDirectGetSubject,
+  nativePositionKeySubject,
   sessionMailboxSubject,
 } from "@legion/contracts";
 import { settled, until } from "@legion/test-fixtures/wait";
+import contextRecords from "../../../contracts/fixtures/envoy-native/context-records.json";
+import positionVectors from "../../../contracts/fixtures/envoy-native/position.json";
 import { drivenClock } from "../../test/native/driven-clock";
 import { nativePeriods } from "../native/clock";
+import type { ContextInbox } from "../native/inbox";
 import {
   applyPositionEvent,
   EMPTY_POSITION,
   eventOutcome,
+  natsPositionStore,
   PositionConflict,
   type PositionDraft,
   type PositionEvent,
@@ -24,15 +34,18 @@ import {
 } from "../native/positions";
 
 // The native position's rule and its keeper with no NATS: the outcome each event writes, by the
-// rule a write that handles nothing follows (outcome `accounted`), and the keeper's writes of it
-// on a store in memory and a driven clock: the confirmation of the position read at the start,
-// and a write whose acknowledgement is lost. The watermark cases the rule alone decides are here;
-// the rows that read them through a session on real NATS are in native-merged-view-scope.test.ts,
-// native-session-positions.test.ts and native-session-clocks.test.ts. Run it alone:
+// rule a write that handles nothing follows (outcome `accounted`), a registration taken from its
+// commit answer, decoded from the contracts' vectors (fixtures/envoy-native/context-records.json),
+// and the keeper's writes of it on a store in memory and a driven clock: the confirmation of the
+// position read at the start, and a write whose acknowledgement is lost. The watermark cases the
+// rule alone decides are here; the rows that read them through a session on real NATS are in
+// native-merged-view-scope.test.ts, native-session-positions.test.ts and
+// native-session-clocks.test.ts. Run it alone:
 // `bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-position-rule.test.ts`.
 
 const SID = "sess-position-rule";
-const SUBJECT = sessionMailboxSubject(SID, contextId(SID, "session", false, []));
+const CTX = contextId(SID, "session", false, []);
+const SUBJECT = sessionMailboxSubject(SID, CTX);
 const MAILBOX = "mailbox-a";
 const REPLACED = "mailbox-b";
 const SOURCE = "source-a";
@@ -40,13 +53,49 @@ const START_MS = 1_800_000_000_000;
 /** The catch-up service's clock, which neither the keeper nor its host reads. */
 const at = (ms: number) => formatNatsTimeStamp(BigInt(ms) * 1_000_000n);
 
+/** The commit answer of the contracts' vector named `name`, as its decoder reads it. */
+function commitVector(name: string): EnvoyContextCommitAnswer {
+  const vector = contextRecords.commit_answers.find((row) => row.name === name);
+  if (vector === undefined) throw new Error(`no commit answer vector named ${name}`);
+  return decodeEnvoyContextCommitAnswer(vector.value);
+}
+
+/** A registration's commit answer: registration_seq 1042 under one registration_stream, with its
+ *  watermark pair at 77. */
+const COMMIT = commitVector("a registration's commit answer, its cut its registration_seq");
+/** Another identity of ENVOY_NOTIFICATIONS's `registration_stream`, from the contracts' native
+ *  position vectors. */
+const OTHER_STREAM = positionVectors.native[0]?.record.registration_stream ?? "";
+
+/** `COMMIT` with `changes`, written and read back by the contracts' codec. */
+function commitWith(changes: Partial<EnvoyContextCommitAnswer>): EnvoyContextCommitAnswer {
+  return decodeEnvoyContextCommitAnswer(encodeEnvoyContextCommitAnswer({ ...COMMIT, ...changes }));
+}
+
+/** The registration event of a register answer whose commit answer is `commit`, under MAILBOX,
+ *  with the first watermark (`accountedSeq`, `accountedAt`). */
+function registrationOf(
+  commit: EnvoyContextCommitAnswer,
+  accountedSeq = 2,
+  accountedAt = at(START_MS - 1_000)
+): PositionEvent {
+  return {
+    type: "registration",
+    answer: {
+      commit,
+      mailbox_stream_id: MAILBOX,
+      accounted_seq: accountedSeq,
+      accounted_at: accountedAt,
+    },
+  };
+}
+
 const identity: PositionEvent = { type: "identity", mailboxStreamId: MAILBOX };
-const registration: PositionEvent = {
-  type: "registration",
-  mailboxStreamId: MAILBOX,
-  registrationSeq: 3,
-  accountedSeq: 2,
-  accountedAt: at(START_MS - 1_000),
+const registration = registrationOf(COMMIT);
+/** The registration pair `COMMIT` names. */
+const PAIR = {
+  registration_seq: COMMIT.registration_seq,
+  registration_stream: COMMIT.registration_stream,
 };
 /** A copy of another mailbox of the session the merged view holds, handled at 5. */
 const sibling: PositionEvent = {
@@ -187,18 +236,20 @@ describe("a write that handles nothing", () => {
     const read: Extract<PositionEvent, { readonly type: "read" }> = {
       type: "read",
       mailboxStreamId: MAILBOX,
-      registrationSeq: 3,
+      registration: PAIR,
       readSeq: 12,
     };
     expect(eventOutcome(handled, read)).toBe("accounted");
     const moved = applyPositionEvent(handled, read);
     expect(moved).toEqual({ ...handled, read_seq: 12, outcome: "accounted" });
     expect(moved).toMatchObject({ mailbox_seq: 0, source: { streamId: SOURCE, seq: 40 } });
-    // `read_seq` is the cursor of the view of the registration in force: a read of an earlier
-    // registration's view, or of another identity's stream, moves nothing, and nor does one that
+    // `read_seq` is the cursor of the view of the registration in force: a read of another
+    // registration's view, of an earlier registration_seq or of the same one under another
+    // registration_stream, or of another identity's stream, moves nothing, and nor does one that
     // ends at or before `read_seq`.
     for (const still of [
-      { ...read, registrationSeq: 2 },
+      { ...read, registration: { ...PAIR, registration_seq: PAIR.registration_seq - 1 } },
+      { ...read, registration: { ...PAIR, registration_stream: OTHER_STREAM } },
       { ...read, mailboxStreamId: REPLACED },
       { ...read, readSeq: 5 },
     ]) {
@@ -237,6 +288,120 @@ describe("a write that handles nothing", () => {
     expect(voided).toMatchObject({ mailbox_seq: 0, read_seq: 0, accounted_seq: 0 });
     expect(voided.accounted_at).toBeUndefined();
     expect(eventOutcome(moved, { type: "identity", mailboxStreamId: REPLACED })).toBeUndefined();
+  });
+});
+
+/** A context inbox for a `natsPositionStore` with no NATS: it answers a direct get (a request with
+ *  no body) with an absent key and a write with the bucket's acknowledgement at the next revision,
+ *  and keeps the subject and body of each request. */
+function recordingInbox() {
+  const requests: { readonly subject: string; readonly body: string }[] = [];
+  const inbox = {
+    async request(subject: string, body: string) {
+      requests.push({ subject, body });
+      return body === ""
+        ? { type: "answer", value: { type: "absent" } }
+        : {
+            type: "answer",
+            value: { stream: "KV_envoy_session_positions", seq: requests.length, duplicate: false },
+          };
+    },
+  } as unknown as ContextInbox;
+  return { inbox, requests };
+}
+
+// A registration in force writes outcome `registered` with the pair its commit answer names and
+// the first watermark its register answer returns, and `read_seq` 0; `read_seq` and the watermark
+// are bound to the mailbox identity and to that pair.
+describe("a registration taken from its commit answer", () => {
+  test("a registration from a decoded commit answer writes `registered` with its registration_seq and registration_stream, the first watermark its register answer returns, read_seq 0 and no source, on the key nativePositionKeySubject(sid, ctx) read by nativePositionDirectGetSubject(sid, ctx)", async () => {
+    const { inbox, requests } = recordingInbox();
+    const periods = nativePeriods();
+    const keeper = new PositionKeeper({
+      store: natsPositionStore(inbox, SID, CTX, periods),
+      mailboxSubject: SUBJECT,
+      clock: drivenClock(START_MS),
+      periods,
+    });
+    await settled("the start's read", keeper.load());
+    keeper.apply(identity);
+    await settled("the registration's write", keeper.commit(registration));
+    expect(nativePositionKeySubject(SID, CTX)).toMatch(
+      /^\$KV\.envoy_session_positions\.n\.[0-9a-f]{64}$/
+    );
+    expect(requests.map((request) => request.subject)).toEqual([
+      nativePositionDirectGetSubject(SID, CTX),
+      nativePositionKeySubject(SID, CTX),
+    ]);
+    expect(decodeEnvoyNativePosition(requests[1]?.body ?? "")).toEqual({
+      protocol: ENVOY_POSITION_PROTOCOL,
+      mailbox_stream_id: MAILBOX,
+      mailbox_subject: SUBJECT,
+      mailbox_seq: 0,
+      registration_seq: COMMIT.registration_seq,
+      registration_stream: COMMIT.registration_stream,
+      read_seq: 0,
+      source_stream_id: "",
+      source_seq: 0,
+      accounted_seq: 2,
+      accounted_at: at(START_MS - 1_000),
+      outcome: "registered",
+      repeats: 0,
+    });
+    // The first watermark is the register answer's, not the commit answer's own pair, which the
+    // service computed it from.
+    expect(COMMIT.watermark.seq).not.toBe(2);
+    keeper.close();
+  });
+
+  test("a second registration of the same registration_seq under another registration_stream, with the first's watermark in the record, takes its own watermark and starts read_seq at 0, keeping mailbox_seq and the source", () => {
+    const first = applyPositionEvent(after(identity, registration, own), watermark(30, START_MS));
+    expect(first).toMatchObject({ read_seq: 6, accounted_seq: 30, accounted_at: at(START_MS) });
+    const other = commitWith({ registration_stream: OTHER_STREAM });
+    expect(other.registration_seq).toBe(COMMIT.registration_seq);
+    const second = applyPositionEvent(first, registrationOf(other, 12, at(START_MS + 5_000)));
+    expect(second).toEqual({
+      ...first,
+      registration_stream: OTHER_STREAM,
+      read_seq: 0,
+      accounted_seq: 12,
+      accounted_at: at(START_MS + 5_000),
+      outcome: "registered",
+    });
+  });
+
+  test("a retry of the same registration, its registration_seq and registration_stream again, keeps read_seq and takes no watermark behind the one the record holds", () => {
+    const handled = applyPositionEvent(after(identity, registration, own), watermark(30, START_MS));
+    expect(applyPositionEvent(handled, registration)).toEqual({
+      ...handled,
+      outcome: "registered",
+    });
+  });
+
+  test("a position that names no registration_stream writes no record: a copy or a gap before the first registration owes no write, and the registration's write carries them", async () => {
+    const unregistered = after(identity, own);
+    expect(unregistered).toMatchObject({ mailbox_stream_id: MAILBOX, outcome: "handled" });
+    expect(unregistered.registration_stream).toBeUndefined();
+    expect(positionRecord(unregistered, SUBJECT)).toBeUndefined();
+    const store = memoryStore();
+    const keeper = new PositionKeeper({
+      store,
+      mailboxSubject: SUBJECT,
+      clock: drivenClock(START_MS),
+      periods: nativePeriods(),
+    });
+    await settled("the start's read", keeper.load());
+    keeper.apply(identity);
+    await settled("the copy, which owes no write", keeper.commit(own));
+    await settled(
+      "the gap, which owes no write",
+      keeper.commit({ type: "gap", mailboxStreamId: MAILBOX })
+    );
+    expect(store.sent).toEqual([]);
+    await settled("the registration's write", keeper.commit(registration));
+    expect(store.writes).toEqual([recordAfter(identity, own, registration)]);
+    expect(store.writes[0]).toMatchObject({ outcome: "registered", read_seq: 0, mailbox_seq: 6 });
+    keeper.close();
   });
 });
 
@@ -292,7 +457,7 @@ describe("the position keeper", () => {
 
   test("writes nothing for a read, a marker or a watermark that moves no field", async () => {
     const { store, keeper } = await registered();
-    keeper.apply({ type: "read", mailboxStreamId: MAILBOX, registrationSeq: 3, readSeq: 6 });
+    keeper.apply({ type: "read", mailboxStreamId: MAILBOX, registration: PAIR, readSeq: 6 });
     keeper.apply({ type: "marker", mailboxStreamId: MAILBOX, seq: 6, activated: true });
     expect(keeper.offerWatermark(MAILBOX, 2, at(START_MS - 1_000))).toBe(false);
     await settled("no write owed", keeper.whenDurable());
@@ -343,7 +508,8 @@ describe("the position keeper", () => {
   test("acts on no position before the leader confirms it: after a lagging replica's older record the confirming compare-and-set is refused, the keeper reads again and starts from the record the leader confirmed", async () => {
     const store = memoryStore();
     const older = recordAfter(identity, registration, own);
-    const newer = recordAfter(identity, registration, own, { ...registration, registrationSeq: 4 });
+    const again = registrationOf(commitWith({ seq: 1043, registration_seq: 1043 }));
+    const newer = recordAfter(identity, registration, own, again);
     expect(newer.read_seq).toBeLessThan(older.read_seq);
     store.put(older);
     store.put(newer);

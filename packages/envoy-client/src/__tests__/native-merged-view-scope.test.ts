@@ -13,7 +13,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled, until } from "@legion/test-fixtures/wait";
 import { jetstream, jetstreamManager } from "@nats-io/jetstream";
 import type { NatsConnection } from "@nats-io/nats-core";
-import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
+import { type CatchupStandIn, catchupStandIn, changeOf } from "../../test/native/catchup-stand-in";
 import {
   mailboxesState,
   msgHeaders,
@@ -563,7 +563,7 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
     }
   });
 
-  test("a change of scope takes the first watermark its registration answer returns, and the registration sent again after a lost answer gets and keeps the same one", async () => {
+  test("a change of scope takes the first watermark its registration answer returns, and the registration sent again after a lost answer, the same change under the same change id, gets and keeps the same one", async () => {
     const o = run();
     const old = await begin(O7, o);
     await until("O's first read", () => catchup.requestsOf("catchup", O7.user).length > 0);
@@ -589,11 +589,11 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
       );
       n.clock.advance(periods.catchupAnswerWaitMs);
       await settled("the change of scope", changing);
-      const sent = catchup
-        .requestsOf("register", N7.user)
-        .map((record) => record.request?.request_id);
+      const sent = catchup.requestsOf("register", N7.user);
       expect(sent).toHaveLength(2);
-      expect(sent[0]).toBe(sent[1] as string);
+      expect(sent[0]?.request?.request_id).toBe(sent[1]?.request?.request_id as string);
+      expect(changeOf(sent[0])).toMatch(/^[0-9a-f]{32}$/);
+      expect(changeOf(sent[1])).toBe(changeOf(sent[0]));
       expect(catchup.registered(FIRST, N7.user.ctx)).toHaveLength(1);
       const position = await until("N's registration", () =>
         watch.writes.find((write) => write.outcome === "registered")

@@ -10,7 +10,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { connect as natsConnect } from "@nats-io/transport-node";
-import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
+import { type CatchupStandIn, catchupStandIn, changeOf } from "../../test/native/catchup-stand-in";
 import {
   type NativeSessionUser,
   nativeCluster,
@@ -18,6 +18,7 @@ import {
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
+import { REGISTRATION_STREAM } from "../../test/native/frame-builders";
 import { hostStandIn } from "../../test/native/host-stand-in";
 import { clusterHooks, START_MS, startSession, TOKEN } from "../../test/native/session-harness";
 import { startStallProxy } from "../../test/stall-proxy";
@@ -247,7 +248,15 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
             requestId: catchup.requestsOf("retire", user)[0]?.request?.request_id,
             sentAt: START_MS,
             answeredAt: START_MS + 500,
-            reply: { result: { record_seq: expect.any(Number) } },
+            // The commit answer of the retirement's own change, naming the registration in force.
+            reply: {
+              result: expect.objectContaining({
+                change: changeOf(catchup.requestsOf("retire", user)[0]),
+                registration_seq: catchup.registered(user.sid, user.ctx)[0]?.commit
+                  .registration_seq,
+                registration_stream: REGISTRATION_STREAM,
+              }),
+            },
           },
         ],
         retired: true,
@@ -259,7 +268,7 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
     }
   });
 
-  test("ending a session while catch-up answers one retirement unavailable and the retry success reports the unavailable answer and the retry's success, the same request sent again after the answer's interval", async () => {
+  test("ending a session while catch-up answers one retirement unavailable and the retry success reports the unavailable answer and the retry's success, the same request under the same change id sent again after the answer's interval", async () => {
     const clock = drivenClock(START_MS);
     const { sessions: contexts } = await begin(RETRIED, clock);
     catchup.refuse("retire", { code: "unavailable", retry_after_ms: 1_000 });
@@ -290,7 +299,7 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
           requestId,
           sentAt: START_MS + 1_000,
           answeredAt: START_MS + 1_000,
-          reply: { result: { record_seq: expect.any(Number) } },
+          reply: { result: expect.objectContaining({ change: expect.any(String) }) },
         },
       ],
       retired: true,
@@ -300,10 +309,19 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
       RETRIED.find((context) => context.user.ctx === retried?.context)?.user,
       "the retried context"
     );
-    expect(catchup.requestsOf("retire", user).map((record) => record.request?.request_id)).toEqual([
-      requestId,
-      requestId,
-    ]);
+    const sent = catchup.requestsOf("retire", user);
+    expect(sent.map((record) => record.request?.request_id)).toEqual([requestId, requestId]);
+    // One retirement, one change: its retry keeps the change id, which the answer names, and the
+    // other context's retirement is a change of its own.
+    const change = changeOf(sent[0]);
+    expect(change).toMatch(/^[0-9a-f]{32}$/);
+    expect(sent.map(changeOf)).toEqual([change, change]);
+    expect(retried?.attempts[1]).toMatchObject({ reply: { result: { change } } });
+    const other = present(
+      RETRIED.find((context) => context.user.ctx === once?.context)?.user,
+      "the context retired at once"
+    );
+    expect(changeOf(catchup.requestsOf("retire", other)[0])).not.toBe(change);
   });
 
   test("ending a session while one retirement fails reports the failure, and the failed context still answers its tail check as registered", async () => {

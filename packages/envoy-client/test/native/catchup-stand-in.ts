@@ -18,6 +18,7 @@ import {
   ENVOY_MAILBOXES_STREAM,
   ENVOY_POSITIONS_BUCKET,
   ENVOY_SESSION_MAILBOX_PREFIX,
+  type EnvoyContextCommitAnswer,
   encodeCatchup,
   envoyNativePositionKey,
   formatNatsTimeStamp,
@@ -48,6 +49,7 @@ import {
   readStream,
   storeFanoutMarker,
 } from "./cluster";
+import { REGISTRATION_STREAM, REGISTRATION_STREAM_ID } from "./frame-builders";
 
 /**
  * A stand-in of the catch-up service, in the store account: it serves
@@ -75,12 +77,16 @@ import {
  *   place is that copy's frame and the contracts' frame decoder refuses gap headers on a copy;
  * - it holds one outstanding read per context: a second gets `unavailable` with a one-second
  *   retry until the first is answered, its answer is dropped or its answer is delayed;
- * - a retry of a registration (its request id again) gets the answer the first got; it stores
- *   each new registration's marker in the context's mailbox before it answers, as fan-out applies
- *   the registration, unless made with `markRegistrations: false` or told `leaveUnmarked` for the
- *   context's next one, where a test stores it with `storeRegistrationMarker` where its case puts
- *   it;
+ * - it answers a registration and a retirement, each a change, through the contracts' codec with
+ *   the contracts' commit answer, whose `registration_stream` is the fixture digest of the identity
+ *   its registration markers name (`REGISTRATION_STREAM_ID`), and a registration's watermark
+ *   the pair it captured; a retry of a change (its change id again) gets the answer the first got.
+ *   It stores each new registration's marker in the context's mailbox before it answers, as
+ *   fan-out applies the registration, unless made with `markRegistrations: false` or told
+ *   `leaveUnmarked` for the context's next one, where a test stores it with
+ *   `storeRegistrationMarker` where its case puts it;
  * - after a retirement it answers the context's tail check `retired`, until it registers again;
+ *   a retirement of a context it holds no registration of is refused `unknown`;
  * - it keeps each request it serves under the id the service stores a queued request under, the
  *   authenticated session and context of its subject with its request id, so two contexts'
  *   requests that carry one request id are both kept and both served. Made with
@@ -148,6 +154,13 @@ export interface CatchupRequestRecord {
   readonly unanswered?: string;
   /** The request whose stored id it duplicated: it was answered `unavailable` and not served. */
   readonly duplicateOf?: StoredRequest;
+}
+
+/** The change id a request of a change (a registration or a retirement) named, if it decoded as
+ *  one. */
+export function changeOf(record: CatchupRequestRecord | undefined): string | undefined {
+  const request = record?.request;
+  return request !== undefined && "change" in request ? request.change : undefined;
 }
 
 /** What a request is kept under: its authenticated session and context with its request id, as
@@ -231,10 +244,6 @@ export interface CatchupStandInOptions {
   readonly random?: RandomBytes;
 }
 
-/** The identity of the stream a registration marker names its record in: ENVOY_NOTIFICATIONS,
- *  which here holds no record of the stand-in's, so the stand-in gives it one of its own. */
-const REGISTRATION_RECORD_STREAM = "r".repeat(32);
-
 export interface CatchupStandIn {
   /** Every request, in the order it arrived. */
   readonly requests: readonly CatchupRequestRecord[];
@@ -273,8 +282,8 @@ export interface CatchupStandIn {
   /** The first watermark the context's registrations return from now on, in place of the
    *  captured tail and time. */
   watermark(sid: string, ctx: string, watermark: Watermark): void;
-  /** The results of the context's registrations, in the order they were made: a retry of one
-   *  gets the first's result again and adds none. */
+  /** The results of the context's registrations, in the order they were made: a retry of one,
+   *  its change id again, gets the first's result again and adds none. */
   registered(sid: string, ctx: string): readonly CatchupRegisterResult[];
   /** Stores the marker of the context's registration in force in its mailbox now, as fan-out
    *  stores it when it applies the registration, and returns its sequence. */
@@ -375,6 +384,8 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   const tailStates = new Map<string, TailState>();
   const watermarks = new Map<string, Watermark>();
   const registrations = new Map<string, CatchupRegisterResult>();
+  /** Each retirement's answer, by its context and change id. */
+  const retirements = new Map<string, EnvoyContextCommitAnswer>();
   const storeKey = options.storeKey ?? "authenticated";
   /** Each kept request, by the key `storeKey` names, in the order it was kept. */
   const store = new Map<string, StoredRequest>();
@@ -591,8 +602,8 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     return storeFanoutMarker(connection, {
       kind: "registration",
       mailboxSubject: sessionMailboxSubject(sid, ctx),
-      sourceStreamId: REGISTRATION_RECORD_STREAM,
-      sourceSeq: BigInt(registration.result.registration_seq),
+      sourceStreamId: REGISTRATION_STREAM_ID,
+      sourceSeq: BigInt(registration.result.commit.registration_seq),
     });
   }
 
@@ -622,18 +633,23 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         return { request_id, result: await catchup(sid, ctx, read) };
       }
       case "register": {
-        const key = `${context}.${request_id}`;
+        const { change } = request as CatchupRegisterRequest;
+        const key = `${context}.${change}`;
         let result = registrations.get(key);
         if (result === undefined) {
           const { at, identity, tail } = await capture();
           const notifications = await jsm.streams.info(NOTIFICATIONS_STREAM);
           recordSeq += 1;
           result = {
+            commit: {
+              change,
+              seq: recordSeq,
+              registration_seq: recordSeq,
+              registration_stream: REGISTRATION_STREAM,
+              watermark: { seq: tail, at },
+            },
             mailbox_stream_id: identity,
-            tail_seq: tail,
-            tail_at: at,
             ...(watermarks.get(context) ?? { accounted_seq: tail, accounted_at: at }),
-            registration_seq: recordSeq,
           };
           registrations.set(key, result);
           inForce.set(context, {
@@ -650,10 +666,21 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         tailStates.set(context, { state: "registered" });
         return { request_id, result };
       }
-      case "retire":
-        recordSeq += 1;
-        tailStates.set(context, { state: "retired", retirementSeq: recordSeq });
-        return { request_id, result: { record_seq: recordSeq } };
+      case "retire": {
+        const { change } = request as CatchupWireTypes["CatchupRetireRequest"];
+        const key = `${context}.${change}`;
+        let result = retirements.get(key);
+        if (result === undefined) {
+          const registration = inForce.get(context);
+          if (registration === undefined) return { request_id, refusal: { code: "unknown" } };
+          const { commit } = registration.result;
+          recordSeq += 1;
+          result = { ...commit, change, seq: recordSeq };
+          retirements.set(key, result);
+          tailStates.set(context, { state: "retired", retirementSeq: recordSeq });
+        }
+        return { request_id, result };
+      }
       case "deadletter":
         recordSeq += 1;
         return { request_id, result: { record_seq: recordSeq } };

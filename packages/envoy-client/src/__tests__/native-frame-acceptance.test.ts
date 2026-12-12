@@ -24,6 +24,7 @@ import {
   OTHER_MAILBOX,
   OTHER_SID,
   OWN_MAILBOX,
+  REGISTRATION_STREAM,
   REQUEST_A,
   REQUEST_B,
   ROLE_MAILBOX,
@@ -341,6 +342,29 @@ describe("the mailbox stream's identity", () => {
     expect(said(m.catchupAnswered(REQUEST_A, answer(12)))).toEqual([]);
     expect(m.activated()).toBe(true);
     expect(counted(m)).toEqual({ before_activation: 2 });
+  });
+
+  // The activation marker is the one whose `Envoy-Source-Seq` equals the registration in force's
+  // `registration_seq`. Its `Envoy-Source-Stream-Id` must also hash to `registration_stream`; the
+  // contracts declare no digest for that yet, so no row here can hold the library to it.
+  test("only the marker of the registration in force activates the context: a registration marker of another registration_seq is an item of the merged view that activates nothing", () => {
+    const m = machine();
+    m.connected();
+    m.tailSent(TAIL_0);
+    m.tailAnswered(TAIL_0, tail(IDENTITY_I));
+    m.registered({ registration_seq: 2, registration_stream: REGISTRATION_STREAM }, IDENTITY_I);
+    m.catchupSent(REQUEST_A, 10n);
+    const catchup = (headers: NativeHeaders, seq: bigint, last: bigint) =>
+      live(catchupFrame(headers, seq, last, { requestId: REQUEST_A }));
+    expect(said(m.receive(catchup(registrationMarkerHeaders(1n), 11n, 10n)))).toEqual([
+      "deliver catchup 11",
+    ]);
+    expect(m.activated()).toBe(false);
+    expect(said(m.receive(catchup(registrationMarkerHeaders(2n), 12n, 11n)))).toEqual([
+      "deliver catchup 12",
+    ]);
+    expect(said(m.catchupAnswered(REQUEST_A, answer(12)))).toEqual([]);
+    expect(m.activated()).toBe(true);
   });
 
   test("case 3 on first connect: a position recorded under another identity is replaced before its sequence is used", () => {

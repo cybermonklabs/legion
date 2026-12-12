@@ -10,6 +10,7 @@ import {
   type Envelope,
   type EnvoyNativePosition,
   envoyNativePositionKey,
+  formatNatsTimeStamp,
   msgIdPublicationId,
   NATS_MSG_ID_HEADER,
   type NativeHeaders,
@@ -26,6 +27,7 @@ import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { type NativePeriods, nativePeriods } from "../../src/native/clock";
 import type { NativeHost } from "../../src/native/host";
 import { cryptoRandomBytes, type RandomBytes, randomId128 } from "../../src/native/ids";
+import type { PositionEvent } from "../../src/native/positions";
 import type { NativePresenceMetadata } from "../../src/native/presence";
 import type { SenderBudget } from "../../src/native/publish";
 import type { NativeRoleReads } from "../../src/native/roles";
@@ -46,6 +48,7 @@ import {
   type StoreUser,
 } from "./cluster";
 import type { DrivenClock } from "./driven-clock";
+import { REGISTRATION_STREAM } from "./frame-builders";
 
 /** The room a cluster file's teardown keeps for its stand-ins' drains and its connections'
  *  closes, before the cluster's stop. */
@@ -289,6 +292,35 @@ export async function watchPosition(
     }
   })();
   return { writes, stop: () => watch.stop() };
+}
+
+/**
+ * The registration event a keeper takes from a register answer of the registration record at
+ * `registrationSeq`, under mailbox identity `mailboxStreamId` and the rig's identity of
+ * ENVOY_NOTIFICATIONS (`REGISTRATION_STREAM`), with first watermark `accounted_seq` 0 and no time
+ * unless `accounted` gives one, for a row that drives a keeper itself.
+ */
+export function registrationEvent(
+  mailboxStreamId: string,
+  registrationSeq: number,
+  accounted: { readonly accounted_seq: number; readonly accounted_at?: string } = {
+    accounted_seq: 0,
+  }
+): Extract<PositionEvent, { readonly type: "registration" }> {
+  return {
+    type: "registration",
+    answer: {
+      commit: {
+        change: randomId128(),
+        seq: registrationSeq,
+        registration_seq: registrationSeq,
+        registration_stream: REGISTRATION_STREAM,
+        watermark: { seq: 0, at: formatNatsTimeStamp(BigInt(START_MS) * 1_000_000n) },
+      },
+      mailbox_stream_id: mailboxStreamId,
+      ...accounted,
+    },
+  };
 }
 
 /** A send's body: the JSON of an envelope on `topic`, an agent's that names `sender` unless

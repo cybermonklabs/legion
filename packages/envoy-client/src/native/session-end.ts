@@ -15,9 +15,10 @@ import type { NativeSession } from "./session";
  *    its answers. An answer to a request sent before the end, a tail check's `retired` or
  *    `unknown` among them, then changes nothing, and a reconnect recovers nothing.
  * 2. It sends the retirement of every context at once, through catch-up's context operation
- *    (`envoy.catchup.v1.retire.session.<sid>.<ctx>`), each sent before any answer is awaited. A
- *    retirement answered with a retry refusal (`unavailable`) is sent again, under the same
- *    request id, after the interval the refusal names, on the context's injected clock.
+ *    (`envoy.catchup.v1.retire.session.<sid>.<ctx>`), each sent before any answer is awaited. Each
+ *    retirement is one change under a change id of its own. A retirement answered with a retry
+ *    refusal (`unavailable`) is sent again, under the same request id and change id, after the
+ *    interval the refusal names, on the context's injected clock.
  * 3. It reports each context's answers to the caller, every retried one included, each with the
  *    time its request was sent and the time its answer came. A retirement that fails (a refusal
  *    that is no retry, no answer within R, no responder) is reported so, and the context stays
@@ -74,8 +75,10 @@ export interface NativeContextEnding {
   readonly context: string;
   readonly clock: NativeClock;
   newRequestId(): RandomId128;
-  /** Sends retirement `requestId` and resolves with what became of it. */
-  retire(requestId: RandomId128): Promise<CatchupOutcome<"retire">>;
+  /** A new change id, one retirement's. */
+  newChangeId(): RandomId128;
+  /** Sends retirement `requestId` of change `change` and resolves with what became of it. */
+  retire(requestId: RandomId128, change: RandomId128): Promise<CatchupOutcome<"retire">>;
   /** Closes the inbox and the connection, and resolves the context's `ended` as `ended`. */
   close(): Promise<void>;
   /** Closes the inbox and the connection with no retirement, and resolves the context's `ended`
@@ -133,15 +136,16 @@ export function notRetired(context: string): ContextRetirement {
   return { context, attempts: [], retired: false };
 }
 
-/** Retires one held context on its own connection, sending the same request again after each
- *  retry refusal's interval on the context's clock, and reports every answer. */
+/** Retires one held context on its own connection, one change, sending the same request again
+ *  after each retry refusal's interval on the context's clock, and reports every answer. */
 export async function retireContext(ending: NativeContextEnding): Promise<ContextRetirement> {
   const { clock } = ending;
   const requestId = ending.newRequestId();
+  const change = ending.newChangeId();
   const attempts: RetirementAttempt[] = [];
   for (;;) {
     const sentAt = clock.now();
-    const outcome = await ending.retire(requestId);
+    const outcome = await ending.retire(requestId, change);
     if (outcome.type !== "answer") {
       attempts.push({ type: outcome.type, requestId, sentAt, endedAt: clock.now() });
       return { context: ending.context, attempts, retired: false };

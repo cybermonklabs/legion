@@ -1,10 +1,12 @@
 import {
+  type CatchupRegisterResult,
   decodeEnvoyNativePosition,
   ENVOY_POSITION_PROTOCOL,
-  ENVOY_POSITIONS_BUCKET,
+  type EnvoyContextCommitAnswer,
   type EnvoyNativePosition,
   type EnvoyPositionOutcome,
   encodeEnvoyNativePosition,
+  nativePositionDirectGetSubject,
   nativePositionKeySubject,
   sessionMailboxSubject,
 } from "@legion/contracts";
@@ -15,8 +17,9 @@ import { wireText } from "./wire-text";
 
 /**
  * A native context's position record in `envoy_session_positions`, under
- * `envoyNativePositionKey(sid, ctx)`, read and written through the session account's import and
- * the contracts' codec. `applyPositionEvent` is the record's rule, with no I/O; a
+ * `envoyNativePositionKey(sid, ctx)` (`n.<pkey>`), written on `nativePositionKeySubject` and read by
+ * `nativePositionDirectGetSubject` through the session account's import and the contracts' codec.
+ * `applyPositionEvent` is the record's rule, with no I/O; a
  * `PositionKeeper` holds the context's position, applies each event as handling completes and
  * writes the result durably, one write at a time.
  *
@@ -29,8 +32,14 @@ import { wireText } from "./wire-text";
  *   position and its outcome, and `repeat` raises it too;
  * - a gap the host recorded is the write's outcome `gap` and moves no sequence;
  * - a registration in force, a first one and one again after `retired` or `unknown` alike, is the
- *   write's outcome `registered`: it sets `registration_seq` and the first watermark its answer
- *   returns, starts `read_seq` at 0 (a retry of the same registration keeps it) and keeps
+ *   write's outcome `registered`: it sets `registration_seq` and `registration_stream`, the pair its
+ *   commit answer names, and the first watermark its register answer returns (`accounted_seq`,
+ *   `accounted_at`; the commit answer's own watermark is the pair the service computed that one
+ *   from), and starts `read_seq` at 0. `read_seq` and the watermark are bound to the mailbox
+ *   identity and that pair: a retry of the same registration, the same `registration_seq` and
+ *   `registration_stream`, keeps `read_seq` and takes no watermark behind the one the position
+ *   holds, and a registration of another pair, the same `registration_seq` under another
+ *   `registration_stream` among them, takes its own and never the earlier one's. It keeps
  *   `mailbox_seq` and the source, so a context registered again keeps its floor; a change of scope
  *   is a new context, a key of its own from 0;
  * - a new `mailbox_stream_id` voids `mailbox_seq`, `read_seq` and the watermark, so the context
@@ -66,7 +75,9 @@ import { wireText } from "./wire-text";
  *
  * A context that has handled no session copy has no source yet: its record names the source as
  * `source_stream_id` "" with `source_seq` 0, the two together. The record is written from the
- * context's registration on, so an absent key means a context that never registered.
+ * context's registration on, so an absent key means a context that never registered, and a draft
+ * that names no `registration_stream` writes no record: the contracts' codec refuses a position
+ * without one.
  */
 
 /** A position as the keeper holds it: the record's fields, those it cannot know yet absent. */
@@ -74,6 +85,9 @@ export interface PositionDraft {
   readonly mailbox_stream_id?: string;
   readonly mailbox_seq: number;
   readonly registration_seq: number;
+  /** The registration in force's `registration_stream`; none before the context's first
+   *  registration. */
+  readonly registration_stream?: string;
   readonly read_seq: number;
   /** The highest source the context handled; none before its first handled copy. */
   readonly source?: PositionSource;
@@ -81,6 +95,27 @@ export interface PositionDraft {
   readonly accounted_at?: string;
   readonly outcome?: EnvoyPositionOutcome;
   readonly repeats: number;
+}
+
+/** A registration as its commit answer names it: the sequence its record landed at in
+ *  ENVOY_NOTIFICATIONS and the SHA-256 of the identity of ENVOY_NOTIFICATIONS it landed under. */
+export type RegistrationPair = Pick<
+  EnvoyContextCommitAnswer,
+  "registration_seq" | "registration_stream"
+>;
+
+/** The registration pair `position` holds, or undefined before its first registration. */
+export function positionRegistration(position: PositionDraft): RegistrationPair | undefined {
+  const { registration_seq, registration_stream } = position;
+  return registration_stream === undefined ? undefined : { registration_seq, registration_stream };
+}
+
+/** Whether `position` holds the registration `pair`. */
+function holdsRegistration(position: PositionDraft, pair: RegistrationPair): boolean {
+  return (
+    position.registration_seq === pair.registration_seq &&
+    position.registration_stream === pair.registration_stream
+  );
 }
 
 /** A context's position before anything is known of it: a new context, all at 0. */
@@ -113,13 +148,14 @@ export interface PositionSource {
 export type PositionEvent =
   /** The mailbox stream identity the context holds now. */
   | { readonly type: "identity"; readonly mailboxStreamId: string }
-  /** A registration's answer: its record and the first watermark it returns. */
+  /** A registration in force: its register answer, whose commit answer names the registration's
+   *  pair, with the mailbox identity and the first watermark it returns. */
   | {
       readonly type: "registration";
-      readonly mailboxStreamId: string;
-      readonly registrationSeq: number;
-      readonly accountedSeq: number;
-      readonly accountedAt?: string;
+      readonly answer: Pick<
+        CatchupRegisterResult,
+        "commit" | "mailbox_stream_id" | "accounted_seq" | "accounted_at"
+      >;
     }
   | {
       readonly type: "copy";
@@ -140,13 +176,13 @@ export type PositionEvent =
       readonly accountedSeq: number;
       readonly accountedAt: string;
     }
-  /** A merged read, sent under the registration at `registrationSeq`, that ended before the
-   *  activation point and accounted for every copy of the view through its tail `readSeq`: each
-   *  was handed to the host and handled, or the view excludes it. */
+  /** A merged read, sent under the registration `registration`, that ended before the activation
+   *  point and accounted for every copy of the view through its tail `readSeq`: each was handed to
+   *  the host and handled, or the view excludes it. */
   | {
       readonly type: "read";
       readonly mailboxStreamId: string;
-      readonly registrationSeq: number;
+      readonly registration: RegistrationPair;
       readonly readSeq: number;
     }
   /** A marker of the context's own mailbox at `seq`, which carries nothing for the host, once
@@ -242,13 +278,18 @@ function movedBy(position: PositionDraft, event: PositionEvent): PositionDraft {
     case "identity":
       return under(position, event.mailboxStreamId);
     case "registration": {
-      const current = under(position, event.mailboxStreamId);
+      const { commit, mailbox_stream_id, accounted_seq, accounted_at } = event.answer;
+      const current = under(position, mailbox_stream_id);
+      const retry = holdsRegistration(current, commit);
+      // The watermark the position holds for this same pair may have moved past the first one
+      // since, and a watermark never moves back.
+      const keepsWatermark = retry && current.accounted_seq > accounted_seq;
       return {
         ...current,
-        registration_seq: event.registrationSeq,
-        read_seq: current.registration_seq === event.registrationSeq ? current.read_seq : 0,
-        accounted_seq: event.accountedSeq,
-        accounted_at: event.accountedAt,
+        registration_seq: commit.registration_seq,
+        registration_stream: commit.registration_stream,
+        read_seq: retry ? current.read_seq : 0,
+        ...(keepsWatermark ? {} : { accounted_seq, accounted_at }),
       };
     }
     case "copy": {
@@ -285,10 +326,10 @@ function movedBy(position: PositionDraft, event: PositionEvent): PositionDraft {
       return { ...position, accounted_seq: event.accountedSeq, accounted_at: event.accountedAt };
     case "read":
       // `read_seq` is the cursor of the view of the registration in force alone: a read of
-      // another identity's stream, or of an earlier registration's view, moves nothing.
+      // another identity's stream, or of another registration's view, moves nothing.
       if (
         event.mailboxStreamId !== position.mailbox_stream_id ||
-        event.registrationSeq !== position.registration_seq ||
+        !holdsRegistration(position, event.registration) ||
         event.readSeq <= position.read_seq
       ) {
         return position;
@@ -309,19 +350,26 @@ function movedBy(position: PositionDraft, event: PositionEvent): PositionDraft {
   }
 }
 
-/** The record a draft writes, or undefined while it names no identity or outcome. */
+/** The record a draft writes, or undefined while it names no identity, registration or outcome. */
 export function positionRecord(
   position: PositionDraft,
   mailboxSubject: string
 ): EnvoyNativePosition | undefined {
-  const { mailbox_stream_id, source, outcome } = position;
-  if (mailbox_stream_id === undefined || outcome === undefined) return undefined;
+  const { mailbox_stream_id, registration_stream, source, outcome } = position;
+  if (
+    mailbox_stream_id === undefined ||
+    registration_stream === undefined ||
+    outcome === undefined
+  ) {
+    return undefined;
+  }
   return {
     protocol: ENVOY_POSITION_PROTOCOL,
     mailbox_stream_id,
     mailbox_subject: mailboxSubject,
     mailbox_seq: position.mailbox_seq,
     registration_seq: position.registration_seq,
+    registration_stream,
     read_seq: position.read_seq,
     ...(source === undefined
       ? NO_SOURCE
@@ -339,6 +387,7 @@ export function positionDraft(record: EnvoyNativePosition): PositionDraft {
     mailbox_stream_id: record.mailbox_stream_id,
     mailbox_seq: record.mailbox_seq,
     registration_seq: record.registration_seq,
+    registration_stream: record.registration_stream,
     read_seq: record.read_seq,
     ...(record.source_stream_id === NO_SOURCE.source_stream_id
       ? {}
@@ -408,21 +457,15 @@ export interface NativePositionStore {
 }
 
 /**
- * The direct get of a context's position key: the key in the subject, so the session's grant
- * names its own keys alone. A follower may answer it with an older record than the leader holds,
- * and an older record is not always a lower position (a registration again sets `read_seq` to 0,
- * a replaced stream lowers `mailbox_seq`), so the keeper acts on what it returns only once the
- * leader confirmed it (`PositionKeeper.load`), and a write that rests on it is refused there.
- */
-function positionReadSubject(sid: string, ctx: string): string {
-  return `$JS.API.DIRECT.GET.KV_${ENVOY_POSITIONS_BUCKET}.${nativePositionKeySubject(sid, ctx)}`;
-}
-
-/**
  * The position record of session `sid`'s context `ctx` on `inbox`, the context inbox of a
  * session-account connection whose grant reaches that one key: each write a request on the key's
- * subject conditioned on the revision it rests on, each read the key's direct get. Each waits
- * `requestTimeoutMs` of the inbox's clock for its answer.
+ * subject (`nativePositionKeySubject`) conditioned on the revision it rests on, each read the
+ * key's direct get (`nativePositionDirectGetSubject`), the key in the subject, so the session's
+ * grant names its own keys alone. Each waits `requestTimeoutMs` of the inbox's clock for its
+ * answer. A follower may answer a direct get with an older record than the leader holds, and an
+ * older record is not always a lower position (a registration again sets `read_seq` to 0, a
+ * replaced stream lowers `mailbox_seq`), so the keeper acts on what a read returns only once the
+ * leader confirmed it (`PositionKeeper.load`), and a write that rests on it is refused there.
  */
 export function natsPositionStore(
   inbox: ContextInbox,
@@ -431,7 +474,7 @@ export function natsPositionStore(
   periods: NativePeriods
 ): NativePositionStore {
   const subject = nativePositionKeySubject(sid, ctx);
-  const readSubject = positionReadSubject(sid, ctx);
+  const readSubject = nativePositionDirectGetSubject(sid, ctx);
   const mailboxSubject = sessionMailboxSubject(sid, ctx);
   return {
     async read() {
@@ -632,7 +675,8 @@ export class PositionKeeper {
   private endsOn(): string | undefined {
     for (let at = this.pending.length - 1; at >= 0; at -= 1) {
       const event = this.pending[at];
-      if (event.type === "identity" || event.type === "registration") return event.mailboxStreamId;
+      if (event.type === "identity") return event.mailboxStreamId;
+      if (event.type === "registration") return event.answer.mailbox_stream_id;
     }
     return this.durable.mailbox_stream_id;
   }

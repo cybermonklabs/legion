@@ -11,6 +11,7 @@ import {
   envoyLegacyPositionKey,
   envoyNativePositionKey,
   formatNatsTimeStamp,
+  nativePositionDirectGetSubject,
   nativePositionKeySubject,
   sessionLiveSubject,
   sessionMailboxSubject,
@@ -30,7 +31,7 @@ import {
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { drivenClock } from "../../test/native/driven-clock";
-import { republished } from "../../test/native/frame-builders";
+import { REGISTRATION_STREAM, republished } from "../../test/native/frame-builders";
 import { type HostStandIn, hostStandIn, shown } from "../../test/native/host-stand-in";
 import {
   clusterHooks,
@@ -38,6 +39,7 @@ import {
   PROJECT,
   positionWhen,
   readPosition,
+  registrationEvent,
   requestsAnswered,
   SOURCE_STREAM,
   START_MS,
@@ -181,6 +183,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       mailbox_subject: sessionMailboxSubject(user.sid, user.ctx),
       mailbox_seq: 9,
       registration_seq: 2,
+      registration_stream: REGISTRATION_STREAM,
       read_seq: 9,
       source_stream_id: SOURCE_STREAM,
       source_seq: 3,
@@ -242,12 +245,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       keeper.apply({ type: "identity", mailboxStreamId: record.mailbox_stream_id });
       await settled(
         "the registration's write",
-        keeper.commit({
-          type: "registration",
-          mailboxStreamId: record.mailbox_stream_id,
-          registrationSeq: 5,
-          accountedSeq: 0,
-        })
+        keeper.commit(registrationEvent(record.mailbox_stream_id, 5))
       );
       expect(await readPosition(harness, PAIRS)).toEqual({
         position: expect.objectContaining({
@@ -279,6 +277,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       mailbox_subject: sessionMailboxSubject(OTHER.sid, OTHER.ctx),
       mailbox_seq: 1,
       registration_seq: 1,
+      registration_stream: REGISTRATION_STREAM,
       read_seq: 1,
       source_stream_id: SOURCE_STREAM,
       source_seq: 1,
@@ -301,8 +300,8 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     const { connection, refusals } = await sessionConnection(GRANT);
     const otherContext = contextId(GRANT.sid, "session", true, []);
     const refusedSubjects = [
-      kvDirectGetSubject(ENVOY_POSITIONS_BUCKET, envoyNativePositionKey(GRANT.sid, otherContext)),
-      kvDirectGetSubject(ENVOY_POSITIONS_BUCKET, envoyNativePositionKey(OTHER.sid, OTHER.ctx)),
+      nativePositionDirectGetSubject(GRANT.sid, otherContext),
+      nativePositionDirectGetSubject(OTHER.sid, OTHER.ctx),
     ];
     for (const subject of refusedSubjects)
       connection.publish(subject, "", {
@@ -313,13 +312,13 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
         refusals.some((refusal) => refusal.operation === "publish" && refusal.subject === subject)
       )
     );
-    for (const key of [
-      envoyNativePositionKey(GRANT.sid, GRANT.ctx),
-      envoyLegacyPositionKey(GRANT.sid),
+    for (const subject of [
+      nativePositionDirectGetSubject(GRANT.sid, GRANT.ctx),
+      kvDirectGetSubject(ENVOY_POSITIONS_BUCKET, envoyLegacyPositionKey(GRANT.sid)),
     ]) {
       const answer = await settled(
-        `the direct get of ${key}`,
-        connection.request(kvDirectGetSubject(ENVOY_POSITIONS_BUCKET, key), "", { timeout: 10_000 })
+        `the direct get ${subject}`,
+        connection.request(subject, "", { timeout: 10_000 })
       );
       // No entry is held under the key: the stream answers that it found none.
       expect(answer.headers?.code).toBe(404);
@@ -345,15 +344,19 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       periods,
       onWriteError: (error) => errors.push(error),
     });
-    // The keeper reads the key empty; another write then stores a record on it.
+    // The keeper reads the key empty and writes its registration, as every keeper's first write
+    // is; another write then stores a record on it.
     await keeper.load();
     const identity = await cluster.mailboxStreamId();
+    keeper.apply({ type: "identity", mailboxStreamId: identity });
+    await settled("the registration's write", keeper.commit(registrationEvent(identity, 2)));
     const stored: EnvoyNativePosition = {
       protocol: ENVOY_POSITION_PROTOCOL,
       mailbox_stream_id: identity,
       mailbox_subject: sessionMailboxSubject(KEEPER.sid, KEEPER.ctx),
       mailbox_seq: 9,
       registration_seq: 2,
+      registration_stream: REGISTRATION_STREAM,
       read_seq: 9,
       source_stream_id: SOURCE_STREAM,
       source_seq: 3,
@@ -366,7 +369,6 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       envoyNativePositionKey(KEEPER.sid, KEEPER.ctx),
       encodeEnvoyNativePosition(stored)
     );
-    keeper.apply({ type: "identity", mailboxStreamId: identity });
     keeper.apply({ type: "duplicate" });
     await settled(
       "the keeper's write",
@@ -450,15 +452,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     await keeper.load();
     const identity = await cluster.mailboxStreamId();
     keeper.apply({ type: "identity", mailboxStreamId: identity });
-    await settled(
-      "the registration's write",
-      keeper.commit({
-        type: "registration",
-        mailboxStreamId: identity,
-        registrationSeq: 1,
-        accountedSeq: 0,
-      })
-    );
+    await settled("the registration's write", keeper.commit(registrationEvent(identity, 1)));
     await settled(
       "the copy's write",
       keeper.commit({
@@ -530,7 +524,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     }
   });
 
-  test("a registration in force writes `registered` with the register answer's registration_seq and watermark, read_seq 0 and no source, before any copy", async () => {
+  test("a registration in force writes `registered` with its commit answer's registration_seq and registration_stream, the register answer's first watermark, read_seq 0 and no source, before any copy", async () => {
     // The context's first read waits, so no write moves the watermark after the registration's;
     // its marker's frame still comes before the read's answer and moves read_seq, so the row reads
     // the registration's own write.
@@ -550,7 +544,8 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
         mailbox_stream_id: answer?.mailbox_stream_id,
         mailbox_subject: sessionMailboxSubject(FRESH.sid, FRESH.ctx),
         mailbox_seq: 0,
-        registration_seq: answer?.registration_seq,
+        registration_seq: answer?.commit.registration_seq,
+        registration_stream: answer?.commit.registration_stream,
         read_seq: 0,
         source_stream_id: "",
         source_seq: 0,
@@ -587,12 +582,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     });
     await keeper.load();
     const identity = await cluster.mailboxStreamId();
-    const registration = {
-      type: "registration",
-      mailboxStreamId: identity,
-      registrationSeq: 4,
-      accountedSeq: 0,
-    } as const;
+    const registration = registrationEvent(identity, 4);
     await settled("the registration's write", keeper.commit(registration));
     await settled(
       "the copy's write",
@@ -616,10 +606,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       source_stream_id: SOURCE_STREAM,
       source_seq: 2,
     });
-    await settled(
-      "the new registration's write",
-      keeper.commit({ ...registration, registrationSeq: 5 })
-    );
+    await settled("the new registration's write", keeper.commit(registrationEvent(identity, 5)));
     const renewed = await positionWhen(
       harness,
       RETRY,
@@ -650,7 +637,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       expect(handled).toMatchObject({
         outcome: "handled",
         read_seq: first.seq,
-        registration_seq: registration?.registration_seq,
+        registration_seq: registration?.commit.registration_seq,
         source_stream_id: SOURCE_STREAM,
         source_seq: 1,
       });
@@ -687,7 +674,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       // have raised `repeats` meanwhile.
       expect(again).toEqual({
         ...before,
-        registration_seq: answer?.registration_seq,
+        registration_seq: answer?.commit.registration_seq,
         read_seq: 0,
         accounted_seq: answer?.accounted_seq,
         accounted_at: answer?.accounted_at,

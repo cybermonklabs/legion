@@ -140,11 +140,19 @@ describe("a wait an answer names past the longest timer", () => {
 
   test("a retirement is sent again after the longest timer", async () => {
     const clock = drivenClock();
-    const replies: CatchupReply<"retire">[] = [retry, { result: { record_seq: 7 } }];
+    const retired = {
+      change: "a".repeat(32),
+      seq: 7,
+      registration_seq: 5,
+      registration_stream: "f".repeat(64),
+      watermark: { seq: 0, at: "2026-12-12T00:00:00Z" },
+    };
+    const replies: CatchupReply<"retire">[] = [retry, { result: retired }];
     const retiring = retireContext({
       context: "ctx",
       clock,
       newRequestId: () => randomId128(),
+      newChangeId: () => randomId128(),
       retire: async () => ({ type: "answer", value: replies.shift() ?? retry }),
       close: async () => {},
       suspend: async () => {},

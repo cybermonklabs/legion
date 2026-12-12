@@ -68,6 +68,8 @@ import {
   PositionKeeper,
   PositionReadFailed,
   PositionUnconfirmed,
+  positionRegistration,
+  type RegistrationPair,
 } from "./positions";
 import {
   type NativePresenceMetadata,
@@ -114,8 +116,11 @@ import { wireText } from "./wire-text";
  *    `unavailableRetryMs` of the injected clock until it is confirmed or the connection closes.
  * 3. Subscribe the context's live subject, the session's agent-stream control subject and the
  *    context inbox, and nothing else, and confirm the three with a flush.
- * 4. Register the context with the topics its host follows; a `transfer_pending` (or another
- *    retry refusal) is sent again after its interval, with no gap and no delivery.
+ * 4. Register the context with the topics its host follows, one change under a change id that
+ *    every retry of it keeps; a `transfer_pending` (or another retry refusal) is sent again after
+ *    its interval, with no gap and no delivery, and a lost answer at once. The answer's commit
+ *    answer names the registration in force (`registration_seq`, `registration_stream`), which the
+ *    position and the activation point are bound to.
  * 5. Tell the frame-acceptance machine the subscription is confirmed and send the tail check it
  *    asks for; only that answer, or a later one, lets a live frame's sequence be used.
  * 6. Read through catch-up from the durable cursor: from each new registration in force, and
@@ -297,14 +302,14 @@ type Work =
   | { readonly kind: "role_copy"; readonly accepted: AcceptedCopy; readonly hold: RoleHold }
   | { readonly kind: "gap"; readonly report: NativeGapReport }
   /** A read accounted for every copy of the mailbox through its tail, once every frame before
-   *  this item is handled; `registrationSeq` for a merged read sent under that registration that
+   *  this item is handled; `registration` for a merged read sent under that registration that
    *  ended before the activation point, whose tail `read_seq` then moves to. */
   | {
       readonly kind: "accounted";
       readonly mailboxStreamId: string;
       readonly tailSeq: number;
       readonly tailAt: string;
-      readonly registrationSeq?: number;
+      readonly registration?: RegistrationPair;
     };
 
 interface Attempt {
@@ -312,7 +317,7 @@ interface Attempt {
   /** Its place in the order the session sends its tail and catch-up requests. */
   readonly sentAt: number;
   /** A merged read's registration in force when it was sent; none for an own-mailbox read. */
-  readonly registrationSeq?: number;
+  readonly registration?: RegistrationPair;
   answer?: CatchupFramesResult;
 }
 
@@ -473,7 +478,8 @@ class Session implements NativeSession {
       context: this.context,
       clock: this.clock,
       newRequestId: () => client.newRequestId(),
-      retire: (requestId) => client.send("retire", requestId, {}),
+      newChangeId: () => client.newChangeId(),
+      retire: (requestId, change) => client.send("retire", requestId, { change }),
       close: () => this.release({ reason: "ended" }),
       suspend: () => this.release({ reason: "closed" }),
     };
@@ -723,18 +729,21 @@ class Session implements NativeSession {
   }
 
   /**
-   * Registers the context with the topics its host follows, sending the same request again after
-   * each retry refusal's interval and after a lost answer, so a retry is the same registration.
-   * False when the session stopped first.
+   * Registers the context with the topics its host follows: one change, whose change id every
+   * retry sends again, sending the same request again after each retry refusal's interval and
+   * after a lost answer, so a retry is the same registration. False when the session stopped
+   * first.
    */
   private async register(): Promise<boolean> {
     const client = this.client as CatchupClient;
     const { scope, read_only, projects } = this.options.tokenAnswer;
     const topics = [...(await this.host.follows())];
     const requestId = client.newRequestId();
+    const change = client.newChangeId();
     for (;;) {
       if (this.stopped) return false;
       const outcome = await client.send("register", requestId, {
+        change,
         scope,
         read_only,
         projects,
@@ -755,15 +764,9 @@ class Session implements NativeSession {
           const { result } = reply;
           const keeper = this.keeper as PositionKeeper;
           keeper.apply({ type: "identity", mailboxStreamId: result.mailbox_stream_id });
-          keeper.apply({
-            type: "registration",
-            mailboxStreamId: result.mailbox_stream_id,
-            registrationSeq: result.registration_seq,
-            accountedSeq: result.accounted_seq,
-            ...(result.accounted_at === undefined ? {} : { accountedAt: result.accounted_at }),
-          });
+          keeper.apply({ type: "registration", answer: result });
           const acceptance = this.acceptance as FrameAcceptance;
-          acceptance.registered(result.registration_seq, result.mailbox_stream_id);
+          acceptance.registered(result.commit, result.mailbox_stream_id);
           // The merged view starts again from `read_seq` 0: the next tail answer reads it, however
           // far the context accounted for the stream before.
           if (!acceptance.activated()) this.accountedThrough = undefined;
@@ -1081,11 +1084,13 @@ class Session implements NativeSession {
     const requestId = client.newRequestId();
     const merged = !acceptance.activated();
     const cursor = merged ? position.read_seq : position.mailbox_seq;
+    // A registered context's position always names its registration in force.
+    const registration = merged ? positionRegistration(position) : undefined;
     acceptance.catchupSent(requestId, BigInt(cursor));
     const attempt: Attempt = {
       id: requestId,
       sentAt: ++this.requestsSent,
-      ...(merged ? { registrationSeq: position.registration_seq } : {}),
+      ...(registration === undefined ? {} : { registration }),
     };
     this.attempt = attempt;
     this.catchupAgain = false;
@@ -1186,13 +1191,14 @@ class Session implements NativeSession {
     if (answer.bound_ended) {
       this.catchupAgain = true;
     } else {
-      const merged = attempt.registrationSeq !== undefined && !this.acceptance?.activated();
+      const { registration } = attempt;
+      const merged = registration !== undefined && !this.acceptance?.activated();
       this.queue.push({
         kind: "accounted",
         mailboxStreamId: answer.mailbox_stream_id,
         tailSeq: answer.tail_seq,
         tailAt: answer.tail_at,
-        ...(merged ? { registrationSeq: attempt.registrationSeq } : {}),
+        ...(merged ? { registration } : {}),
       });
     }
     if (this.catchupAgain) this.requestCatchup();
@@ -1238,11 +1244,11 @@ class Session implements NativeSession {
       case "accounted":
         if (keeper.current().mailbox_stream_id === work.mailboxStreamId) {
           this.accountedThrough = Math.max(this.accountedThrough ?? 0, work.tailSeq);
-          if (work.registrationSeq !== undefined) {
+          if (work.registration !== undefined) {
             keeper.apply({
               type: "read",
               mailboxStreamId: work.mailboxStreamId,
-              registrationSeq: work.registrationSeq,
+              registration: work.registration,
               readSeq: work.tailSeq,
             });
           }

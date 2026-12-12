@@ -43,6 +43,7 @@ import {
   publishFanout,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
+import { REGISTRATION_STREAM } from "../../test/native/frame-builders";
 import { hostStandIn } from "../../test/native/host-stand-in";
 import { type RoleStandIn, roleStandIn } from "../../test/native/role-stand-in";
 import { clusterHooks } from "../../test/native/session-harness";
@@ -328,6 +329,7 @@ describe.skipIf(!nativeClusterEnabled)("the native cluster and its stand-ins", (
       mailbox_subject: MAILBOX,
       mailbox_seq: 3,
       registration_seq: 1,
+      registration_stream: REGISTRATION_STREAM,
       read_seq: 2,
       source_stream_id: randomId128(),
       source_seq: 7,

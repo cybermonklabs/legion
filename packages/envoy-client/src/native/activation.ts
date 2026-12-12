@@ -1,4 +1,5 @@
 import type { CatchupTailResult, NativeFrame } from "@legion/contracts";
+import type { RegistrationPair } from "./positions";
 
 /**
  * A context's activation point: the item of its own mailbox up to which it reads its merged view
@@ -8,9 +9,10 @@ import type { CatchupTailResult, NativeFrame } from "@legion/contracts";
  * the rule, which `isActivationPoint` decides with no I/O:
  *
  * - The activation point is the registration marker of the registration in force: the marker
- *   fan-out stores in the context's mailbox when it applies the registration, which names the
- *   registration record's sequence (`marker_source.seq`, the register answer's
- *   `registration_seq`).
+ *   fan-out stores in the context's mailbox when it applies the registration, whose
+ *   `Envoy-Source-Seq` (`marker_source.seq`) equals the commit answer's `registration_seq` and whose
+ *   `Envoy-Source-Stream-Id` (`marker_source.stream_id`) hashes to its `registration_stream`
+ *   (`markerStreamIsRegistrations`).
  * - On the `stream_replaced` path of a restore whose `restored_through` the tail answer names,
  *   for a registration answered under an earlier mailbox identity, it is that marker when the
  *   marker is stored above `restored_through`, and otherwise the first `rebuild_complete` above
@@ -22,10 +24,24 @@ import type { CatchupTailResult, NativeFrame } from "@legion/contracts";
  *   restore, so its marker is stored above the boundary and activates the context.
  */
 
-/** The registration in force: its record's sequence and the mailbox identity its answer named. */
-export interface RegistrationInForce {
-  readonly seq: number;
+/** The registration in force: the pair its commit answer names and the mailbox identity its
+ *  register answer named. */
+export interface RegistrationInForce extends RegistrationPair {
   readonly mailboxStreamId: string;
+}
+
+/**
+ * Whether `markerStreamId`, a registration marker's `Envoy-Source-Stream-Id`, hashes to
+ * `registrationStream`, the commit answer's `registration_stream`. The contracts declare no digest
+ * that turns a stream identity into the `registration_stream` form, and the library defines no
+ * wire form of its own, so this half of the match waits on that declaration and holds for every
+ * pair until then: the marker is matched by its sequence alone.
+ */
+export function markerStreamIsRegistrations(
+  _markerStreamId: string,
+  _registrationStream: string
+): boolean {
+  return true;
 }
 
 /** A restore the context's `stream_replaced` path crossed: the identity the stream was replaced
@@ -45,7 +61,11 @@ export function isActivationPoint(
   const { item } = frame;
   if (item.type !== "marker") return false;
   if (item.marker === "registration") {
-    if (registration === undefined || item.marker_source.seq !== BigInt(registration.seq)) {
+    if (
+      registration === undefined ||
+      item.marker_source.seq !== BigInt(registration.registration_seq) ||
+      !markerStreamIsRegistrations(item.marker_source.stream_id, registration.registration_stream)
+    ) {
       return false;
     }
     if (restore === undefined || registration.mailboxStreamId === restore.mailboxStreamId) {
