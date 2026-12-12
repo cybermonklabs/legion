@@ -28,6 +28,7 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
     tools = [
         "checkout_state",

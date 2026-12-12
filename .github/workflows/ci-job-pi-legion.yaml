@@ -139,7 +139,7 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-          # Retain the derived Go build cache; with_tools replaces the SDK and module authority.
+          # Retain the derived Go build cache; the declared tool executor replaces SDK and module authority.
           export-go-env: 'true'
           require-tools: >-
             omp python3 python libpq docker docker_daemon jj git jq flock tmux node
