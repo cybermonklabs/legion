@@ -3,12 +3,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { homedir } from "node:os";
 import path from "node:path";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
-import {
-  baseWithout,
-  cleanAncestor,
-  packageCache,
-  UNQUOTED_WORD_REFUSES,
-} from "@legion/pi-shared/test/test-paths";
+import { baseWithout, UNQUOTED_WORD_REFUSES } from "@legion/pi-shared/test/test-paths";
+import { cleanAncestor, packageCache } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { type ForwardWorld, readForwardWorld } from "./forward-world";
