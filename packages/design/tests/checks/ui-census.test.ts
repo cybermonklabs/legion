@@ -1607,6 +1607,107 @@ test.each([
   expect(census({ "feature.css": `.box { padding: ${value}; }` }).items).toEqual([]);
 });
 
+test("standalone stylesheet cascade resets accept whole normalized declarations", () => {
+  const result = census({
+    "feature.css": [
+      ".resets {",
+      "  padding: revert;",
+      "  margin: revert-layer;",
+      "  color: ReVeRt;",
+      "  background: REVERT-LAYER !IMPORTANT;",
+      "  border-radius: /* before */ revert /* after */;",
+      "  font-size: revert-layer/**/!important;",
+      "  line-height:   ReVeRt-LaYeR /* reset */ !ImPoRtAnT   ;",
+      "}",
+    ].join("\n"),
+    "nested.css": [
+      "@layer nested {",
+      "  @media (min-width: 600px) {",
+      "    .resets {",
+      "      padding: /* before */ REVERT /* after */!important;",
+      "      margin: revert-layer",
+      "        !important;",
+      "    }",
+      "  }",
+      "}",
+    ].join("\n"),
+  });
+  expect(result.items).toEqual([]);
+});
+
+test("stylesheet cascade reset boundaries reject compounds expressions and literals", () => {
+  const declarations = [
+    ["padding", "revert-layer revert-layer"],
+    ["padding", "revert-layer 3px"],
+    ["padding", "revert revert"],
+    ["padding", "revert-layer, revert-layer"],
+    ["padding", "revert-layer var(--space)"],
+    ["padding", "var(--space, revert)"],
+    ["padding", "var(--space, revert-layer)"],
+    ["padding", "var(--space, var(--other, ReVeRt-LaYeR))"],
+    ["padding", "calc(var(--space, revert-layer) + var(--other))"],
+    ["padding", "calc(var(--space) + revert)"],
+    ["padding", "calc(var(--space) + revert-layer)"],
+    ["padding", "reverted"],
+    ["padding", "revert-layers"],
+    ["padding", "revert-rule"],
+    ["padding", "default"],
+    ["padding", '"revert"'],
+    ["padding", "revert\\-layer"],
+    ["padding", "revert-layer !important junk"],
+    ["padding", "revert !important !important"],
+    ["padding", "3px"],
+    ["color", "#fff"],
+    ["border-radius", "7px"],
+    ["z-index", "300"],
+  ] as const;
+  const result = census({
+    "reset-boundaries.css": [
+      ".box {",
+      ...declarations.map(([property, value]) => `  ${property}: ${value};`),
+      "}",
+    ].join("\n"),
+  });
+  expect(result.items).toEqual(
+    declarations.map(([property, value], index) => ({
+      rule: "value",
+      file: "reset-boundaries.css",
+      line: index + 2,
+      what: `literal CSS ${property}: ${value}`,
+    }))
+  );
+});
+
+test("stylesheet cascade reset boundaries do not change inline styles", () => {
+  const values = [
+    "revert",
+    "revert-layer",
+    "ReVeRt",
+    "REVERT-LAYER !important",
+    "var(--space, revert)",
+    "var(--space, revert-layer)",
+    "var(--space, var(--other, revert-layer))",
+    "calc(var(--space) + revert-layer)",
+  ];
+  const result = census({
+    "inline.tsx": [
+      ...values.map(
+        (value, index) =>
+          `export const Box${index} = () => <div style={{ padding: ${JSON.stringify(value)} }} />;`
+      ),
+      'export const Safe = () => <div style={{ padding: "var(--space, 0)" }} />;',
+    ].join("\n"),
+  });
+  expect(result.items).toEqual(
+    values.map((_, index) => ({
+      rule: "value",
+      file: "inline.tsx",
+      line: index + 1,
+      what: "literal inline style padding",
+    }))
+  );
+});
+
 test("CSS var fallbacks must themselves name no literal", () => {
   const result = census({
     "fallbacks.css": [

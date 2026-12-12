@@ -1808,6 +1808,9 @@ function featureTheme(css: string): FeatureTheme | undefined {
   return bodies.length === 0 ? undefined : { colors, bodies };
 }
 
+/** Whole stylesheet resets are not fallback parts or inline style values. */
+const CSS_DECLARATION_RESET = /^revert(?:-layer)?(?:\s*!important)?$/i;
+
 const CSS_KEYWORD = /^(?:0(?:px)?|auto|inherit|initial|unset|none|transparent|currentColor)$/i;
 
 /** Whether a CSS value names no literal: each part, split at white space and commas outside
@@ -1937,6 +1940,7 @@ export function runUiCensus(options: UiCensusOptions): UiCensusResult {
       for (const declaration of declarationsWithTrailingComment(css)) {
         if (
           UI_STYLE_PROPERTIES.css.has(declaration.property) &&
+          !CSS_DECLARATION_RESET.test(declaration.value) &&
           !allowedCssValue(declaration.value)
         )
           items.push({
