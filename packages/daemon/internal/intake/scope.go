@@ -1,10 +1,12 @@
 package intake
 
 import (
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -26,7 +28,8 @@ import (
 //   - A listener's report of a role message takes the tree of the claim it names, or no tree where
 //     no claim of that token is recorded.
 //   - A fact that names its issue (IssueOf) takes that issue's tree; an unrecorded issue raises
-//     LGT03 and the fact runs exclusive.
+//     LGT03 and the fact runs exclusive. A Dispatch update that shows its issue leaving (ShowsLeave)
+//     runs exclusive, and so does a review that approves.
 //   - Every other fact runs exclusive: the admission passes and the facts whose own transaction
 //     runs one (the end of a root's boot catch-up, CatchUpApplied, among them, though it names its
 //     root), the rank read and its expiry, a base push, an adoption, the boot and the daemon's own
@@ -47,6 +50,12 @@ func ScopeOf(fact Fact) treelock.Scope {
 	case PullRequestSynchronized:
 		return pullRequestScope(f.Repo, f.Number)
 	case PullRequestReview:
+		if strings.EqualFold(f.State, "approved") {
+			// The review App's approval moves its issue out of reviewing, and that move reads
+			// across trees: the admission load cell's smoke at 27e85b77 saw every such approval
+			// refused under its tree ("needs exclusive") and run again.
+			return treelock.Exclusive()
+		}
 		return pullRequestScope(f.Repo, f.Number)
 	case PullRequestChecks:
 		return pullRequestScope(f.Repo, f.Number)
@@ -82,6 +91,13 @@ func ScopeOf(fact Fact) treelock.Scope {
 		// Its handler reads every step of another root that rests on the document (workflow's
 		// basisArtifact), across the project.
 		return treelock.Exclusive()
+	case DispatchIssue:
+		if f.ShowsLeave() {
+			// A cue: its handler reads every step of another root that rests on the issue
+			// (workflow's readBasisOnCue), across the project.
+			return treelock.Exclusive()
+		}
+		return treelock.ForIssues(f.Key)
 	}
 	if issue, ok := IssueOf(fact); ok {
 		return treelock.ForIssues(issue)
@@ -91,6 +107,15 @@ func ScopeOf(fact Fact) treelock.Scope {
 
 func pullRequestScope(repo string, number int) treelock.Scope {
 	return treelock.ForPullRequests(treelock.PullRequestRef{Repo: repo, Number: number})
+}
+
+// ShowsLeave says whether the update shows its issue leaving R1's first condition, the condition
+// a step resting on the issue as an ancestor waits on: Dispatch shows it accepted (done or retro,
+// record.AcceptedStatus) or it does not carry the legion label. Such an update is a cue for every
+// step of another root resting on the issue (workflow's readBasisOnCue), so its scope is exclusive
+// (ScopeOf).
+func (f DispatchIssue) ShowsLeave() bool {
+	return record.AcceptedStatus(f.Status) || !f.HandedOver
 }
 
 // scopeOverride is the test seam UseScopeOverride sets; nil in production.
