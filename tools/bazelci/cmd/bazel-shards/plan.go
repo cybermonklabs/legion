@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -231,6 +232,15 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 			err = p.applyPlacement()
 		}
 	}
+	// Scratch-only proof: retain native provenance, then admit in memory before
+	// the normal writer freezes any labels that consumers may list or execute.
+	if err == nil && os.Getenv("GITHUB_EVENT_NAME") == "workflow_dispatch" && os.Getenv("GITHUB_REF") == pilotRef {
+		if placementErr != nil {
+			err = fmt.Errorf("ownership pilot requires successful native placement: %w", placementErr)
+		} else {
+			err = prepareOwnershipPilot(p, file, fromWorkingDirectory(*out), *eventPath)
+		}
+	}
 	if err == nil {
 		err = writePlan(fromWorkingDirectory(*out), p)
 	}
@@ -401,6 +411,152 @@ func callerOutput(caller string) string {
 	default:
 		return strings.ReplaceAll(caller, "-", "_")
 	}
+}
+
+const pilotRef = "refs/heads/scratch/infra-8856-baseline-pi-envoy-1bc4efa8"
+
+var pilotProofFlags = []string{"--nocache_test_results", "--noremote_accept_cached", "--noremote_upload_local_results", "--remote_download_outputs=all"}
+
+var pilotLabels = map[string][]string{
+	"pi-envoy": {"//packages/pi-envoy:bun_test"},
+	"text-checks": {
+		"//tools/bazelci/cmd/runtime-inputs:runtime-inputs_test",
+		"//tools/bazelci/inputidentity:inputidentity_test",
+		"//tools/bazelci/runtimeinputs:runtimeinputs_test",
+	},
+}
+
+func prepareOwnershipPilot(p *shardPlan, file *configurations.File, path, eventPath string) error {
+	raw, err := os.ReadFile(eventPath)
+	if err != nil {
+		return err
+	}
+	var event struct {
+		Inputs map[string]any `json:"inputs"`
+	}
+	if err := json.Unmarshal(raw, &event); err != nil {
+		return err
+	}
+	for _, name := range []string{"every-job", "formal-models-deep"} {
+		if value := fmt.Sprint(event.Inputs[name]); value != "<nil>" && value != "" && value != "false" {
+			return fmt.Errorf("ownership pilot refuses %s", name)
+		}
+	}
+	for _, name := range []string{"as-pull-request-labels", "migration-base", "formal-models-models", "two-builds-previous"} {
+		if value := fmt.Sprint(event.Inputs[name]); value != "<nil>" && value != "" {
+			return fmt.Errorf("ownership pilot refuses %s", name)
+		}
+	}
+	if value := fmt.Sprint(event.Inputs["round-trips"]); value != "<nil>" && value != "" && value != "default" {
+		return fmt.Errorf("ownership pilot refuses round-trips")
+	}
+	if !p.SelectionComplete || p.PlacementError != "" || p.Outputs["planner_failed"] != "false" ||
+		p.Event != "workflow_dispatch" || p.Profile != "full" || p.Scope != "" ||
+		p.Head != os.Getenv("GITHUB_SHA") || p.RunID == "" || p.RunID != os.Getenv("GITHUB_RUN_ID") ||
+		p.Attempt != os.Getenv("GITHUB_RUN_ATTEMPT") {
+		return fmt.Errorf("ownership pilot requires complete same-run native planning")
+	}
+	if _, ok := parseAttempt(p.Attempt); !ok {
+		return fmt.Errorf("ownership pilot requires a valid producer attempt")
+	}
+	// This is unpublished provenance, never a source of admitted label bytes.
+	rawPath := filepath.Join(filepath.Dir(filepath.Dir(path)), "configured-plan-unmasked", "configured-plan.json")
+	if filepath.Clean(rawPath) == filepath.Clean(path) {
+		return fmt.Errorf("ownership pilot provenance overlaps admission")
+	}
+	if err := writePlan(rawPath, p); err != nil {
+		return err
+	}
+	var outputs strings.Builder
+	for _, key := range slices.Sorted(maps.Keys(p.Outputs)) {
+		fmt.Fprintf(&outputs, "%s=%s\n", key, p.Outputs[key])
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(rawPath), "planner.outputs"), []byte(outputs.String()), 0o444); err != nil {
+		return err
+	}
+	return p.admitOwnershipPilot(file)
+}
+
+func (p *shardPlan) admitOwnershipPilot(file *configurations.File) error {
+	found := map[string]bool{}
+	for _, e := range p.Entries {
+		want, selected := pilotLabels[e.Caller]
+		if !selected || e.Unit != e.Caller || e.Leg != 1 {
+			continue
+		}
+		architecture, runner := "x86-64", "ubuntu-24.04"
+		flags := []string{}
+		if e.Caller == "text-checks" {
+			architecture, runner = "arm64", "ubuntu-24.04-arm"
+			flags = []string{"--test_timeout=900"}
+		}
+		if found[e.Caller] || !e.Selected || e.Entry != e.Caller+"-1" ||
+			e.Architecture != architecture || e.Workflow != ".github/workflows/ci-job-"+e.Caller+".yaml" ||
+			e.Job != e.Caller || e.Matrix == nil || len(e.Matrix) != 0 || e.DeadlineMinutes != 15 || len(e.Groups) != 1 {
+			return fmt.Errorf("ownership pilot source executor changed: %s", e.Entry)
+		}
+		g := e.Groups[0]
+		configurationsFound := 0
+		for _, c := range file.Configurations {
+			if c.Name == g.Configuration {
+				configurationsFound++
+				if c.Name != e.Caller || c.Architecture != architecture || c.Executor.Runner != runner ||
+					c.Executor.Workflow != e.Workflow || c.Executor.Job != e.Job || c.Executor.DeadlineMinutes != 15 ||
+					len(c.Executor.Matrix) != 1 || c.Executor.Matrix[0] == nil || len(c.Executor.Matrix[0]) != 0 ||
+					len(c.PatternSets) != 1 || c.PatternSets[0].From != e.Caller+"/"+e.Unit ||
+					c.Tag != "" || c.Execution != "bazel" || c.Command != "test" ||
+					!slices.Equal(c.Flags, flags) || !slices.Equal(g.Flags, c.Flags) ||
+					!slices.Equal(g.StartupFlags, c.StartupFlags) || g.RunUnder != c.RunUnder {
+					return fmt.Errorf("ownership pilot native invocation changed: %s", e.Entry)
+				}
+			}
+		}
+		if configurationsFound != 1 || g.Execution != "bazel" || g.Command != "test" ||
+			!slices.IsSorted(g.Labels) {
+			return fmt.Errorf("ownership pilot invalid native group: %s", e.Entry)
+		}
+		for i := 1; i < len(g.Labels); i++ {
+			if g.Labels[i] == g.Labels[i-1] {
+				return fmt.Errorf("ownership pilot duplicate native label: %s", g.Labels[i])
+			}
+		}
+		for _, label := range want {
+			if !slices.Contains(g.Labels, label) {
+				return fmt.Errorf("ownership pilot source leg lacks %s", label)
+			}
+		}
+		found[e.Caller] = true
+	}
+	if len(found) != len(pilotLabels) {
+		return fmt.Errorf("ownership pilot requires both original source legs")
+	}
+	for i := range p.Entries {
+		e := &p.Entries[i]
+		e.Selected = found[e.Caller] && e.Unit == e.Caller && e.Leg == 1
+		p.Outputs[callerOutput(e.Caller)] = "false"
+		if e.Unit == "go-notices" || e.Unit == "dispatch-two-builds-go" {
+			p.Outputs[strings.ReplaceAll(e.Unit, "-", "_")] = "false"
+		}
+		for j := range e.Groups {
+			g := &e.Groups[j]
+			g.Labels = slices.DeleteFunc(g.Labels, func(label string) bool {
+				return !e.Selected || !slices.Contains(pilotLabels[e.Caller], label)
+			})
+			if e.Selected {
+				g.Flags = append(g.Flags, pilotProofFlags...)
+			}
+		}
+	}
+	// Reset first, then OR selected callers, including callers sharing an output.
+	for _, e := range p.Entries {
+		if e.Selected {
+			p.Outputs[callerOutput(e.Caller)] = "true"
+			if e.Unit == "go-notices" || e.Unit == "dispatch-two-builds-go" {
+				p.Outputs[strings.ReplaceAll(e.Unit, "-", "_")] = "true"
+			}
+		}
+	}
+	return p.applyPlacement()
 }
 
 func baseDiffCompatible(root, base, head string) bool {

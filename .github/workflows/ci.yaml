@@ -89,7 +89,7 @@ jobs:
     outputs:
       typecheck: ${{ steps.select.outputs.typecheck }}
       # Native fallbacks retain their complete commands, independently of graph admission.
-      test: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
+      test: ${{ steps.scope.outputs.pi_envoy_pilot != 'true' && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
       tooling_checks: ${{ steps.select.outputs.tooling_checks }}
       daemon_go_tests: ${{ steps.select.outputs.daemon_go_tests }}
       plugin_pack: ${{ steps.select.outputs.plugin_pack }}
@@ -114,7 +114,7 @@ jobs:
       dispatch_browser: ${{ steps.select.outputs.dispatch_browser }}
       dispatch_browser_pr: ${{ steps.select.outputs.dispatch_browser_pr }}
       claude_envoy: ${{ steps.select.outputs.claude_envoy }}
-      envoy_go: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
+      envoy_go: ${{ steps.scope.outputs.pi_envoy_pilot != 'true' && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
       envoy_go_build: ${{ steps.select.outputs.envoy_go_build }}
       envoy_go_checks: ${{ steps.select.outputs.envoy_go_checks }}
       envoy_infra_go: ${{ steps.select.outputs.envoy_infra_go }}
@@ -123,7 +123,7 @@ jobs:
       envoy_go_race: ${{ steps.select.outputs.envoy_go_race }}
       envoy_go_race_api: ${{ steps.select.outputs.envoy_go_race_api }}
       envoy_go_claim_model: ${{ steps.select.outputs.envoy_go_claim_model }}
-      envoy_go_race_docs: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
+      envoy_go_race_docs: ${{ steps.scope.outputs.pi_envoy_pilot != 'true' && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
       dispatch_memory: ${{ steps.select.outputs.dispatch_memory }}
       dispatch_multiprocess: ${{ steps.select.outputs.dispatch_multiprocess }}
       dispatch_two_builds: ${{ steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds }}
@@ -145,6 +145,8 @@ jobs:
       held_back: ${{ steps.select.outputs.held_back }}
       pull_request_legs: ${{ steps.select.outputs.pull_request_legs }}
       ref_is_main: ${{ steps.ref.outputs.is_main }}
+      # Proof steps read this recorded scope; no job predicate selects with it.
+      pi_envoy_pilot: ${{ steps.scope.outputs.pi_envoy_pilot }}
       pull_request: ${{ github.event_name == 'pull_request' && 'true' || '' }}
       base: ${{ steps.base.outputs.sha }}
     steps:
@@ -165,6 +167,10 @@ jobs:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
+          # Record exact scratch scope even when input validation below fails.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/scratch/infra-8856-baseline-pi-envoy-1bc4efa8 ]; then
+            echo "pi_envoy_pilot=true" >> "$GITHUB_OUTPUT"
+          fi
           if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
             echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2
             exit 1
@@ -223,16 +229,20 @@ jobs:
           BASE: ${{ steps.base.outputs.sha }}
         run: |
           set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           mode='head'
           if [ "$GITHUB_EVENT_NAME" = merge_group ] || { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ]; }; then
             mode='merged-range'
           fi
-          mkdir -p "$RUNNER_TEMP/configured-plan"
+          # The scratch native hook saves unmasked provenance before filtering
+          # the live plan. Only writePlan publishes the admitted plan and labels.
+          directory="$RUNNER_TEMP/configured-plan"
+          mkdir -p "$directory"
           bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- plan \
             --configurations .github/ci/configurations.json --workflow .github/workflows/ci.yaml \
             --registry-mode "$mode" --base "$BASE" \
             --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \
-            --out "$RUNNER_TEMP/configured-plan/configured-plan.json" >> "$GITHUB_OUTPUT"
+            --out "$directory/configured-plan.json" >> "$GITHUB_OUTPUT"
       - name: Keep the immutable configured plan and requested label files
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -242,6 +252,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           overwrite: true
+      - name: Keep unpublished native enumeration provenance
+        if: always() && steps.scope.outputs.pi_envoy_pilot == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: configured-plan-unmasked-provenance
+          path: ${{ runner.temp }}/configured-plan-unmasked
+          if-no-files-found: error
+          retention-days: 7
       - name: Keep the event identity
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

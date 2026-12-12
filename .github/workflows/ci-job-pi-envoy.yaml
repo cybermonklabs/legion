@@ -77,6 +77,14 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+      - name: Preload the source-owned proof canary image
+        id: proof-canary
+        if: fromJSON(inputs.ci-ok-changes || '{}').outputs.pi_envoy_pilot == 'true'
+        timeout-minutes: 4
+        shell: bash
+        env:
+          SKILL_SCENARIOS_DOCKER_TIMEOUT: "240"
+        run: bash .github/scripts/pi-legion-runtime-inputs.sh
       # The contracts build, the typecheck, the tests (LEGION_E2E, the target's own env, runs the
       # reply-grant row on its own authenticated JetStream natsd, separate from the target's
       # core-only NATS for OMP delivery) and the release's pack (release.yaml's pi_envoy_build
@@ -88,6 +96,25 @@ jobs:
           job: pi-envoy
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-envoy
+          pilot-job-services: ${{ toJSON(job.services) }}
+          pilot-docker-images: ${{ steps.proof-canary.outputs.images }}
+      - name: Exercise delayed native stop in an isolated auxiliary session
+        if: always() && !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').outputs.pi_envoy_pilot == 'true'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          python3 .github/scripts/pi-ownership-delayed-stop.py \
+            --proof "$RUNNER_TEMP/bazel-test/pi-envoy-pi-envoy-1/ownership" \
+            --out "$RUNNER_TEMP/pi-envoy-delayed-stop-control"
+      - name: Keep the auxiliary lifecycle control separately
+        if: always() && !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').outputs.pi_envoy_pilot == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pi-envoy-delayed-stop-control
+          path: ${{ runner.temp }}/pi-envoy-delayed-stop-control
+          if-no-files-found: error
+          retention-days: 7
       # The pack target's tarball, from its undeclared outputs, which the step above keeps beside
       # its BEP file; a pass Bazel reused keeps its tarball there too. A run that does not reach the
       # pack target has no tarball, and uploads none. Nothing in CI reads it.
