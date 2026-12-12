@@ -5,6 +5,8 @@
       "addKeyPaths": [
         "consumers.*.coverageGap",
         "consumers.*.coverageGap.from",
+        "consumers.*.coverageGap.held",
+        "consumers.*.coverageGap.lastError",
         "consumers.*.coverageGap.reason",
         "consumers.*.coverageGap.to",
         "consumers.*.givenUpGap",

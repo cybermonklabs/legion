@@ -7,19 +7,24 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
 // IntakeGap is a range no longer available to the durable's new incarnation. Note records how the
 // gap closed: what its repair found, or why it gave up. GivenUp says the gap closed without its
 // lost messages read again: a GitHub repair given up at its bound, a Dispatch repair that gave up
 // an event (each with its own failure record), or a listener-wake range, which cannot be re-read.
+// While it is open, RepairError is its repair's last failure, and Held which of the cases that keep
+// a Dispatch gap with no bound it is in, empty in none.
 type IntakeGap struct {
-	From, To   uint64
-	Reason     IntakeGapReason
-	ResolvedAt time.Time
-	Filters    []string
-	Note       string
-	GivenUp    bool
+	From, To    uint64
+	Reason      IntakeGapReason
+	ResolvedAt  time.Time
+	Filters     []string
+	Note        string
+	GivenUp     bool
+	Held        IntakeGapHeld
+	RepairError string
 }
 
 type IntakeGapReason string
@@ -27,6 +32,18 @@ type IntakeGapReason string
 const (
 	IntakeGapRetention      IntakeGapReason = "retention"
 	IntakeGapStreamRestored IntakeGapReason = "stream restored"
+)
+
+// IntakeGapHeld is why a Dispatch gap's repair keeps the gap, with no bound, until Dispatch's log
+// answers otherwise: the log down, no read of it answering past the events it cannot read; a run of
+// events longer than a page that only an empty page ends, past the first Dispatch event the stream
+// holds after the gap; or such a run when the stream holds no Dispatch event past the gap.
+type IntakeGapHeld string
+
+const (
+	IntakeGapHeldLogDown    IntakeGapHeld = "log down"
+	IntakeGapHeldPastGapEnd IntakeGapHeld = "run past the gap's end"
+	IntakeGapHeldNoGapEnd   IntakeGapHeld = "no Dispatch event past the gap"
 )
 
 // IntakeEpoch is one incarnation of a durable and its completed checkpoint. CheckpointDispatchID is
@@ -50,19 +67,19 @@ type IntakeEpoch struct {
 
 const intakeEpochColumns = `consumer, epoch, stream_created, filter_generation, filters, start_seq,
 	checkpoint_seq, checkpoint_time, checkpoint_dispatch_id, chain_started_at, opened_at,
-	gap_from, gap_to, gap_reason, gap_resolved_at, gap_filters, gap_note, gap_given_up`
+	gap_from, gap_to, gap_reason, gap_resolved_at, gap_filters, gap_note, gap_given_up, gap_held, gap_repair_error`
 
 func scanIntakeEpoch(row pg.Row) (IntakeEpoch, error) {
 	var epoch IntakeEpoch
 	var created, chain, opened, resolved *time.Time
 	var start, checkpoint int64
 	var dispatchID, from, to *int64
-	var reason, note *string
+	var reason, note, held, repairError *string
 	var filters []string
 	var givenUp bool
 	err := row.Scan(&epoch.Consumer, &epoch.Epoch, &created, &epoch.FilterGeneration, &epoch.Filters,
 		&start, &checkpoint, &epoch.CheckpointTime, &dispatchID, &chain, &opened,
-		&from, &to, &reason, &resolved, &filters, &note, &givenUp)
+		&from, &to, &reason, &resolved, &filters, &note, &givenUp, &held, &repairError)
 	if err != nil {
 		return IntakeEpoch{}, err
 	}
@@ -76,6 +93,12 @@ func scanIntakeEpoch(row pg.Row) (IntakeEpoch, error) {
 			Filters: filters, GivenUp: givenUp}
 		if note != nil {
 			epoch.Gap.Note = *note
+		}
+		if held != nil {
+			epoch.Gap.Held = IntakeGapHeld(*held)
+		}
+		if repairError != nil {
+			epoch.Gap.RepairError = *repairError
 		}
 	}
 	return epoch, nil
@@ -205,6 +228,16 @@ func ResolveIntakeGap(ctx context.Context, tx pg.Tx, consumer string, epoch int6
 	_, err := tx.Exec(ctx, pg.Write(`update intake_epochs set gap_resolved_at = coalesce(gap_resolved_at, now()),
 		gap_note = coalesce(gap_note, nullif($3, '')), gap_given_up = gap_given_up or $4
 		where consumer = $1 and epoch = $2 and gap_reason is not null`, consumer, epoch, note, givenUp))
+	return err
+}
+
+// NoteIntakeGapRepairError keeps text, the last failure of the repair of consumer's open gap at
+// epoch, on the gap, as the store keeps a far side's error (storetext.FarSideError), with held, the
+// case that keeps a Dispatch gap with no bound the failure is in, empty for none.
+func NoteIntakeGapRepairError(ctx context.Context, tx pg.Tx, consumer string, epoch int64, held IntakeGapHeld, text string) error {
+	_, err := tx.Exec(ctx, pg.Write(`update intake_epochs set gap_held = nullif($3, ''), gap_repair_error = $4
+		where consumer = $1 and epoch = $2 and gap_reason is not null and gap_resolved_at is null`,
+		consumer, epoch, string(held), storetext.FarSideError(text)))
 	return err
 }
 

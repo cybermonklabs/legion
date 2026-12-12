@@ -188,11 +188,15 @@ type ConsumerLagView struct {
 	GivenUpGap       *ConsumerGivenUpGap  `json:"givenUpGap,omitempty"`
 }
 
-// ConsumerCoverageGap is an unresolved range of stream messages.
+// ConsumerCoverageGap is an unresolved range of stream messages, with, while its repair fails,
+// that repair's last error (LastError) and which of the cases that keep a Dispatch gap with no
+// bound it is in (Held: record.IntakeGapHeld), each absent in none.
 type ConsumerCoverageGap struct {
-	From   uint64 `json:"from"`
-	To     uint64 `json:"to"`
-	Reason string `json:"reason"`
+	From      uint64 `json:"from"`
+	To        uint64 `json:"to"`
+	Reason    string `json:"reason"`
+	Held      string `json:"held,omitempty"`
+	LastError string `json:"lastError,omitempty"`
 }
 
 // ConsumerGivenUpGap is a range of stream messages whose coverage gap closed as given up: when it
@@ -212,7 +216,8 @@ func ConsumerLagViewsOf(lags []intake.ConsumerLag) []ConsumerLagView {
 	for i, lag := range lags {
 		view := ConsumerLagView{Name: lag.Name, Waiting: lag.Waiting, Stalled: lag.Stalled, Unavailable: lag.Unavailable}
 		if lag.Gap != nil {
-			view.CoverageGap = &ConsumerCoverageGap{From: lag.Gap.From, To: lag.Gap.To, Reason: string(lag.Gap.Reason)}
+			view.CoverageGap = &ConsumerCoverageGap{From: lag.Gap.From, To: lag.Gap.To, Reason: string(lag.Gap.Reason), Held: string(lag.Gap.Held),
+				LastError: lag.Gap.RepairError}
 		}
 		if gap := lag.GivenUpGap; gap != nil {
 			view.GivenUpGap = &ConsumerGivenUpGap{From: gap.From, To: gap.To, Reason: string(gap.Reason), ResolvedAt: gap.ResolvedAt, Note: gap.Note}

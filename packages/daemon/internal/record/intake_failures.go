@@ -536,16 +536,17 @@ func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, c
 }
 
 // ClearOpenIntakeRuns deletes project's open repair records of runs of Dispatch's global log that
-// consumer could not read, ending at or below through: those stored at runAt, the creation time a
-// run's record carries (intake's unreadAt), whose events have been read again since. A record
-// given up stays, since a replay of it is what reads its events again. It answers how many it
-// deleted.
-func (s *Postgres) ClearOpenIntakeRuns(ctx context.Context, tx pgx.Tx, project, consumer string, through uint64, runAt time.Time) (int64, error) {
+// consumer could not read, ending after from and at or below through: those stored at runAt, the
+// creation time a run's record carries (intake's unreadAt), whose last event a read of that range
+// read again. A record given up stays, since a replay of it is what reads its events again. It
+// answers how many it deleted.
+func (s *Postgres) ClearOpenIntakeRuns(ctx context.Context, tx pgx.Tx, project, consumer string, from, through uint64, runAt time.Time) (int64, error) {
 	tag, err := tx.Exec(ctx, `delete from intake_failures
-		where project = $1 and consumer = $2 and origin = 'repair' and stored_at = $3 and stream_seq <= $4 and given_up_at is null`,
-		project, consumer, runAt.Truncate(time.Microsecond), int64(through))
+		where project = $1 and consumer = $2 and origin = 'repair' and stored_at = $3 and stream_seq > $4 and stream_seq <= $5
+		and given_up_at is null`,
+		project, consumer, runAt.Truncate(time.Microsecond), int64(from), int64(through))
 	if err != nil {
-		return 0, fmt.Errorf("clear the open records of %s's unreadable runs through %d: %w", consumer, through, err)
+		return 0, fmt.Errorf("clear the open records of %s's unreadable runs after %d through %d: %w", consumer, from, through, err)
 	}
 	return tag.RowsAffected(), nil
 }

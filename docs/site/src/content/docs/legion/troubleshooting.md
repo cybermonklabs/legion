@@ -3150,7 +3150,11 @@ tells nothing: that completion decides the issue.
   holds stream sequences `from` to `to` after its checkpoint: `retention`, the stream's 72 hours
   deleted them, or `stream restored`, the stream was made again or reset below the checkpoint
   (its range then names only the old checkpoint's next sequence). `legion state` shows the gap as
-  `coverage lost: stream <from>–<to> (<reason>), re-read pending` until it is repaired. The repair
+  `coverage lost: stream <from>–<to> (<reason>), re-read pending` until it is repaired; while its
+  repair fails it adds the first line of the repair's last error, as `, held (<case>): <error>` in
+  one of the cases below that keep a Dispatch gap with no bound (`consumers[].coverageGap.held`
+  and the whole error as `.lastError` in `--json`), and as `, last repair error: <error>` in any
+  other; a character that does not print is shown as its escape. The repair
   depends on the consumer:
   - **Dispatch.** Its fetch stops, with `intake: the durable consumer's fetch waits for its
     coverage repair` (an info line with `consumer`), and the repair reads Dispatch's global log
@@ -3171,24 +3175,37 @@ tells nothing: that completion decides the issue.
     Dispatch held back more than an hour: the repair does not apply it, counts it in the gap's note
     as created before the window, and closes the gap as given up, so `legion state` shows it; read
     that issue's state in Dispatch. A page of the log Dispatch answers with an error is read again
-    in smaller pages, down to the run of events whose reads fail. The repair then reads further up
-    the log, one event each time and twice as far each time, until a read answers: that read marks
-    where the run ends. The run is tried again as a failing message is, each try counted on its
-    record, and then given up, with `intake: coverage repair gave up a run of Dispatch's global log
-    that cannot be read; the repair goes on past it` (an error line with `consumer`, `epoch`,
-    `after`, `through`, `attempts` and `error`). Its record's subject names the run's events
+    in smaller pages, down to the run of events whose reads fail. The repair first reads the log
+    past every event it could hold (after id 2^62), which a log that is up answers with an empty
+    page; then it reads further up from the failing event, one event each time and twice as far
+    each time, until a read answers: that read marks where the run ends. The run is noted and
+    passed, and the pass goes on to the events after it, so several runs of one pass count their
+    tries together; each later pass tries each run again, as a failing message is, each try
+    counted on its record, until it reads or is given up, with `intake: coverage repair gave up a
+    run of Dispatch's global log that cannot be read; the repair goes on past it` (an error line
+    with `consumer`, `epoch`, `after`, `through`, `attempts` and `error`). A later pass of the same
+    gap reads on from where the last stopped, after those runs, not from the start; a restart
+    starts it again from the start. Its record's subject names the run's events
     (`dispatch-log:<first>-<last>`, or `dispatch-log:<id>` for one), and `legion intake replay`
     reads the run again and applies each of its events, skipping an issue event the daemon has
     passed and giving up at once one of this project that does not decode. A run longer than a
     thousand ids, the most one read of the log serves, is given up in parts of that size, one
-    record each, so the repair goes on instead of waiting. Two cases keep the gap instead, with no
-    record, and repeat the warning below until they end: no read past the run answers, however far
-    up and whatever the log's first events do, so the log counts as down; or a run longer than a
-    thousand ids starts past the first Dispatch event the stream holds after the gap, where the
-    repair reads only for an event Dispatch published late, so no part is given up there. A run
-    read again before its bound leaves its record with the tries of a run that is no longer there,
-    so the repair closes it, with `intake: the records of coverage-repair runs read again are
-    closed` (an info line with `consumer`, `through` and `records`). The
+    record each, so the repair goes on instead of waiting. Three cases keep the gap instead, with no
+    record, the case named in `legion state`, and repeat the warning below until they end: `log
+    down`, no read past the failing event answers, the read past every event among them, however
+    the log's first events read; `run past the gap's end`, a run longer than a thousand ids that
+    only an empty page marks (a read past the log's end, so its last ids may be ones the log never
+    held) starts past the first Dispatch event the stream holds after the gap, where the repair
+    reads only for an event Dispatch published late; and `no Dispatch event past the gap`, such a
+    run when the stream holds no Dispatch event after the gap. A run a read past it answers with an
+    event is given up in parts wherever it starts. A run read again before its bound leaves its
+    record with the tries of a run that is no longer there, so the page that reads its last event
+    closes it, with `intake: the records of coverage-repair runs read again are closed` (an info
+    line with `consumer`, `through` and `records`). An outage in which Dispatch answers every read
+    past its log's end with an empty page and fails every read that would return an event reads as
+    a run that ends at the log's end: a run of up to a thousand ids is given up at the bound (an
+    hour), and the gap closes as given up with its record, which `legion intake replay` takes once
+    Dispatch answers. The
     fetch starts again when the gap resolves. A consumer whose epoch knows no
     Dispatch event (one carried from the release before epochs were kept, or the first epoch of
     one created on a stream with no Dispatch message) cannot be repaired from the log: intake
@@ -3213,18 +3230,24 @@ tells nothing: that completion decides the issue.
   Dispatch's global log, the GitHub start read, NATS or the database. It is tried again after
   `retry_in`, which doubles from the nak delay to 5 minutes. A Dispatch gap is never given up for
   this: while no read of Dispatch's log answers, its fetch waits, and the lines repeat until
-  Dispatch answers. When the reads answer but a run of events' do not, the `error` names the run,
-  and after the bound it is given up alone (above). Two `error` endings keep a Dispatch gap with
-  no record:
-  - `…; no read of the log past that event answers, so the log is taken as down`: every read of
-    Dispatch's log after the event the `error` names fails, reads past the log's end among them,
-    however its first events read. Check Dispatch's `GET /api/v1/events/log?after=<id>&limit=1`
-    for an id above the one named; the gap repairs once such a read answers.
-  - `…; the events whose reads fail run through event <n>, more than a page, and no part of them
-    that starts past the gap's end is given up: event <m> is the first event the stream holds past
-    the gap` (or `the stream holds no Dispatch event past the gap`): the run of unreadable events
-    left starts past event `<m>` and is longer than a thousand ids. Read Dispatch's log around
-    those ids; the gap repairs once they read, or once the stream holds a Dispatch event past them.
+  Dispatch answers. When the reads answer but runs of events' do not, the `error` names the run,
+  or the count of runs and the first, and after the bound each is given up alone (above). Three
+  `error` endings keep a Dispatch gap with no record, and `legion state` names their case:
+  - `…; no read of the log past that event answers, so the log is taken as down` (`log down`):
+    every read of Dispatch's log after the event the `error` names fails, the read past every event
+    (after id 2^62) among them, however its first events read. A pass then makes about a dozen
+    reads. Check Dispatch's `GET /api/v1/events/log?after=<id>&limit=1` for an id above the one
+    named; the gap repairs once such a read answers.
+  - `…; the events whose reads fail run through event <n>, more than a page, which only an empty
+    page past the log's end marks, and no part of them that starts past the gap's end is given up:
+    event <m> is the first event the stream holds past the gap` (`run past the gap's end`): the
+    run of unreadable events left starts past event `<m>`, is longer than a thousand ids, and runs
+    to the log's end. Read Dispatch's log around those ids; the gap repairs once they read, or once
+    a read past them returns an event (Dispatch writes a readable event after them). A Dispatch event
+    that reaches the stream later does not move `<m>`.
+  - The same ending with `the stream holds no Dispatch event past the gap` (`no Dispatch event
+    past the gap`): as above, and the gap also repairs once a Dispatch event reaches the stream
+    past the gap, which becomes the gap's end.
 
   Check that the daemon reaches Dispatch's `GET /api/v1/events/log`.
 - **`intake: coverage repair gave up; the gap is closed with what it lost`** (an error line with
@@ -3247,11 +3270,13 @@ tells nothing: that completion decides the issue.
   (`consumers[].givenUpGap` in `--json`); a Dispatch event it gave up is also an open give-up
   ([A message the intake gave up](#a-message-the-intake-gave-up)).
 - **`intake: a consumer checkpoint could not be recorded`**, **`intake: unresolved coverage gaps
-  could not be read`** and **`intake: the gap could not be resolved`** (warnings with `consumer`
-  and `error`). A database write or read of `intake_epochs` failed. Each is tried again: the
-  checkpoint at its next period, the other two after the nak delay. While a checkpoint cannot be
-  written, a durable created again starts further back and delivers more duplicates; while a
-  gap cannot be read or resolved, the Dispatch fetch keeps waiting.
+  could not be read`**, **`intake: the gap could not be resolved`** and **`intake: the coverage
+  repair's error could not be kept on its gap`** (warnings with `consumer` and `error`). A database
+  write or read of `intake_epochs` failed. Each is tried again: the checkpoint at its next period,
+  the next two after the nak delay, the repair's error at the repair's next failure. While a
+  checkpoint cannot be written, a durable created again starts further back and delivers more
+  duplicates; while a gap cannot be read or resolved, the Dispatch fetch keeps waiting; while a
+  repair's error cannot be kept, `legion state` shows the last one kept, or none.
 - **`agent-secrets: the token login failed; retrying`** (an error line with the cause, the class
   it was sorted into and the retry schedule that class takes).
   With `runtime.kubernetes.agent_secrets` set, the daemon logs in to the

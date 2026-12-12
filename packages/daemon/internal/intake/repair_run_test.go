@@ -434,12 +434,13 @@ func TestEveryRunRecordHoldsARunOneReadServes(t *testing.T) {
 	}
 }
 
-// No part of a run starts past the first event the stream holds past the gap: beyond it the repair
-// reads only for an event Dispatch published late, and a search fooled by reads far past the log's
-// end would give up part after part of ids the log does not hold. Dispatch fails every read
-// reaching past event 4 that starts below id 1<<20, and answers those above it, as a log may answer
-// reads far past its end apart from the rest: the repair gives up the part 5-1004, which starts
-// below event 9, and then keeps the gap, saying why, rather than give up a part past it.
+// No part of a run whose end only an empty page marks starts past the first event the stream holds
+// past the gap: an empty page is a read past the log's end, so the run may run on through ids the
+// log never held, and beyond the gap's end the repair reads only for an event Dispatch published
+// late. Dispatch fails every read reaching past event 4 that starts below id 1<<20, and answers
+// those above it, empty, as a log may answer reads far past its end apart from the rest: the repair
+// gives up the part 5-1004, which starts below event 9, and then keeps the gap, saying why, rather
+// than give up a part past it.
 func TestNoPartOfARunStartsPastTheGapsEnd(t *testing.T) {
 	t.Parallel()
 	r := newLossRig(t)
@@ -466,6 +467,53 @@ func TestNoPartOfARunStartsPastTheGapsEnd(t *testing.T) {
 		t.Fatalf("open gaps = %d, want the gap kept", open)
 	}
 	requireLogLine(t, r.logs, "intake: coverage repair failed; the gap remains open and the repair is tried again", kept)
+}
+
+// A run a read past it answers with an event is real, so it is given up in parts wherever they
+// start, the gap's end no bound to them: in a log of 2,500 events whose stream holds event 9 first
+// past the gap, a run of events 10 to 1510, all past the gap's end, is given up as 10-1009 and
+// 1010-1510, and a run of events 5 to 2100, across it, as 5-1004, 1005-2004 and 2005-2100. The gap
+// closes, and event 9, which the stream holds, and event 2500, published live once the repair
+// began, apply.
+func TestARunAReadPastItAnswersIsGivenUpInPartsPastTheGapsEnd(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		from, to int64
+		want     []string
+	}{
+		{name: "past the gap's end", from: 10, to: 1510, want: []string{"dispatch-log:10-1009", "dispatch-log:1010-1510"}},
+		{name: "across the gap's end", from: 5, to: 2100, want: []string{"dispatch-log:5-1004", "dispatch-log:1005-2004", "dispatch-log:2005-2100"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLossRig(t)
+			r.spec.NakDelay, r.spec.NakDelayCap = 20*time.Millisecond, 50*time.Millisecond
+			r.spec.GiveUpDeliveries, r.spec.GiveUpAfter = 1, time.Nanosecond
+			losePastThree(t, r, seqWrites())
+			for id := int64(10); id < 2500; id++ {
+				r.h.put(id, "CAPTURE-3", r.h.issueEvent(id, "CAPTURE-3", time.Now()))
+			}
+			broken := &brokenLog{h: r.h, from: row.from, to: row.to}
+			r.spec.ReadDispatchLog = broken.read
+			defer runConsumers(t, r.open(t), seqWrites())()
+			r.h.publish(r.js, 2500, "CAPTURE-3")
+			closed := testwait.Holds(testwait.Bounded(t, 60*time.Second, 10*time.Second), 50*time.Millisecond, func() bool {
+				return openGaps(t, r.pool, r.name) == 0
+			})
+			want := map[string]bool{}
+			for _, subject := range row.want {
+				want[subject] = true
+			}
+			if got := runRecords(t, r); !closed || !equalRecords(got, want) {
+				t.Fatalf("gap closed %t, run records %v; want it closed with %v: a read past the run answered an event, so the run is real", closed, got, want)
+			}
+			testwait.WithinPolling(t, testwait.Bounded(t, 20*time.Second, 5*time.Second), 50*time.Millisecond, "events 9 and 2500 applied", func() bool {
+				applied := writeHandlers(t, r.pool)
+				return slices.Contains(applied, "9") && slices.Contains(applied, "2500")
+			})
+		})
+	}
 }
 
 // A repair gives up at once an event of this project that does not decode, rather than holding the

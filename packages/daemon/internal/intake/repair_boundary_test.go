@@ -36,7 +36,7 @@ func TestRestoredStreamRepublishedOldEventStillRepairsTheLog(t *testing.T) {
 		_, err := tx.Exec(ctx, `insert into intake_test_writes (handler) values ('repaired')`)
 		return Result{}, err
 	})
-	if _, err := consumers.repairDispatch(ctx, gap, []Handler{handler}); err != nil {
+	if _, err := consumers.repairDispatch(ctx, gap, &repairProgress{}, []Handler{handler}); err != nil {
 		t.Fatalf("repair after restored stream: %v", err)
 	}
 	if got := writeCount(t, r.pool); got != 1 {
@@ -68,7 +68,7 @@ func TestRepairBoundaryUsesNewFiltersButRoutesByLostFilters(t *testing.T) {
 		_, err := tx.Exec(ctx, `insert into intake_test_writes (handler) values ($1)`, mark)
 		return Result{}, err
 	})
-	if _, err := consumers.repairDispatch(ctx, gap, []Handler{handler}); err != nil {
+	if _, err := consumers.repairDispatch(ctx, gap, &repairProgress{}, []Handler{handler}); err != nil {
 		t.Fatalf("repair with changed filters: %v", err)
 	}
 	if got := writeHandlers(t, r.pool); !slices.Contains(got, "project") {
@@ -124,7 +124,7 @@ func TestRepairGiveUpKeepsAttemptsAcrossRestart(t *testing.T) {
 	// answers the context's error instead of hanging the package to its timeout.
 	repairCtx, cancel := context.WithTimeout(ctx, testwait.Bounded(t, 30*time.Second, 30*time.Second))
 	defer cancel()
-	outcome, err := consumers.repairDispatchEvent(repairCtx, message.Consumer, consumers.repairItemOf(event, raw), []Handler{handler})
+	outcome, err := consumers.repairDispatchEvent(repairCtx, message.Consumer, repairItemOf(spec, event, raw), []Handler{handler})
 	if err != nil || outcome != repairGivenUp {
 		t.Fatalf("repair = %v, %v after %d handler runs; want the event given up", outcome, err, calls)
 	}

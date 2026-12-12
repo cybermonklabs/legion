@@ -1871,7 +1871,9 @@ const legionRepositories = z.object({
  * them, and `oldestAgeSeconds` its age at the read, both null when nothing waits or that message
  * could not be read; `lastHandledAt`, when the daemon last acknowledged one of its messages or
  * terminated one it gave up, null before the first; `stalled`, messages waiting and none handled for
- * 60 seconds; `coverageGap`, its oldest unresolved coverage gap; `givenUpGap`, its gap that closed
+ * 60 seconds; `coverageGap`, its oldest unresolved coverage gap, with, while its repair fails, the
+ * case that keeps it with no bound (`held`) and that repair's last error (`lastError`), each absent
+ * in none; `givenUpGap`, its gap that closed
  * as given up most recently, for a day after it closed, with the note that says what was not
  * applied; and `unavailable`, what NATS did not answer or refused, absent when every read
  * answered. */
@@ -1882,13 +1884,16 @@ const legionConsumerLag = z.object({
   oldestAgeSeconds: z.number().int().nullable().optional(),
   lastHandledAt: timestamp.nullable().optional(),
   stalled: z.boolean().optional(),
-  // A gap's `reason` (`retention`, `stream restored`) is read as text, not an enumeration: no
-  // plugin decides on it, so a reason a later daemon adds is no state this reader refuses.
+  // A gap's `reason` (`retention`, `stream restored`) and `held` (`log down`, `run past the gap's
+  // end`, `no Dispatch event past the gap`) are read as text, not enumerations: no plugin decides
+  // on them, so a value a later daemon adds is no state this reader refuses.
   coverageGap: z
     .object({
       from: z.number().int().nonnegative(),
       to: z.number().int().nonnegative(),
       reason: nonEmptyString,
+      held: nonEmptyString.optional(),
+      lastError: nonEmptyString.optional(),
     })
     .optional(),
   givenUpGap: z

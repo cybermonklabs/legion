@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -179,7 +178,7 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 			return g.failed(ctx, replayed, err)
 		}
 		var fact bool
-		decoded, fact, err = repairFactOf(g.spec, g.repairItemOf(event, given.Payload))
+		decoded, fact, err = repairFactOf(g.spec, repairItemOf(g.spec, event, given.Payload))
 		if err == nil && !fact {
 			return g.noFact(ctx, replayed, caller)
 		}
@@ -247,9 +246,9 @@ func (g *GiveUps) replayUnreadableRun(ctx context.Context, given record.IntakeFa
 		if event.ID > run.through {
 			break
 		}
-		items = append(items, g.repairItemOf(event, page[i]))
+		items = append(items, repairItemOf(g.spec, event, page[i]))
 	}
-	applied, err := g.appliedIssueSeqs(ctx, items)
+	applied, err := appliedIssueSeqs(ctx, g.pool, issueKeysOf(items))
 	if err != nil {
 		return g.failed(ctx, replayed, err)
 	}
@@ -283,23 +282,6 @@ func (g *GiveUps) replayUnreadableRun(ctx context.Context, given record.IntakeFa
 		}
 	}
 	return g.noFact(ctx, replayed, caller)
-}
-
-// repairItemOf and appliedIssueSeqs read the same way a repair reads them (Consumers.repairItemOf,
-// Consumers.appliedIssueSeqs), for the events of a run a replay reads again.
-func (g *GiveUps) repairItemOf(event repairEvent, raw json.RawMessage) repairItem {
-	kind, key := event.kind(g.spec.Project)
-	return repairItem{event: event, raw: raw, kind: kind, key: key, mark: dispatchMark(g.spec, kind, event.ID)}
-}
-
-func (g *GiveUps) appliedIssueSeqs(ctx context.Context, items []repairItem) (map[string]int64, error) {
-	var keys []string
-	for _, item := range items {
-		if item.kind == issueKind && isIssueEvent(item.event.Type) && !slices.Contains(keys, item.key) {
-			keys = append(keys, item.key)
-		}
-	}
-	return appliedIssueSeqs(ctx, g.pool, keys)
 }
 
 // applyRepairEvent applies item, an event of a run a replay read again, as a repair applies it

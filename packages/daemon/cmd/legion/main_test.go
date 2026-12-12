@@ -3912,6 +3912,31 @@ func TestPlainStateGivesEachDurableConsumersLag(t *testing.T) {
 			},
 		},
 		{
+			name: "coverage gap held, and one whose repair is failing",
+			consumers: `[{"name":"legion-go-LEGION-dispatch","waiting":0,"coverageGap":{"from":4,"to":8,"reason":"retention","held":"log down",` +
+				`"lastError":"read Dispatch's global log after event 4: Dispatch answered 503; no read of the log past that event answers, so the log is taken as down"}},` +
+				`{"name":"legion-go-LEGION-github","waiting":0,"coverageGap":{"from":10,"to":12,"reason":"retention","lastError":"GitHub answered 502"}}]`,
+			want: []string{
+				"consumer legion-go-LEGION-dispatch: 0 waiting; coverage lost: stream 4–8 (retention), re-read pending, held (log down): " +
+					"read Dispatch's global log after event 4: Dispatch answered 503; no read of the log past that event answers, so the log is taken as down",
+				"consumer legion-go-LEGION-github: 0 waiting; coverage lost: stream 10–12 (retention), re-read pending, last repair error: GitHub answered 502",
+			},
+		},
+		{
+			// A repair's error and a gap's note can quote a far side's text (Dispatch's or GitHub's
+			// answer, a payload that did not decode), and NATS's refusal is its own: each is
+			// terminalText, the error's first line alone, as a give-up's is.
+			name: "far-side text that does not print",
+			consumers: `[{"name":"legion-go-LEGION-dispatch","waiting":0,"unavailable":"nats: \u202eviolation",` +
+				`"coverageGap":{"from":4,"to":8,"reason":"retention","held":"log down","lastError":"Dispatch answered 503: \u001b]0;x\u0007 down\ngoroutine 7 [running]"},` +
+				`"givenUpGap":{"from":2,"to":3,"reason":"retention","resolvedAt":"2026-10-28T09:05:00Z","note":"gave up: \u001b[2J GitHub answered 502"}}]`,
+			want: []string{
+				`consumer legion-go-LEGION-dispatch: unavailable: nats: \u202eviolation; coverage lost: stream 4–8 (retention), re-read pending, ` +
+					`held (log down): Dispatch answered 503: \x1b]0;x\a down; coverage given up at 2026-10-28T09:05:00Z: stream 2–3 (retention): ` +
+					`gave up: \x1b[2J GitHub answered 502`,
+			},
+		},
+		{
 			name: "coverage given up",
 			consumers: `[{"name":"legion-go-LEGION-github","waiting":0,"givenUpGap":{"from":2,"to":3,"reason":"retention","resolvedAt":"2026-10-28T09:05:00Z",` +
 				`"note":"gave up after 21 attempts since 2026-10-28T08:00:00Z: GitHub answered 502; the 2 stream messages of the gap were not read again"}}]`,

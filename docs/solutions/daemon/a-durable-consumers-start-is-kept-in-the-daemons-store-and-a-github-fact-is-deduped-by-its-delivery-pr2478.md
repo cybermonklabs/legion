@@ -34,11 +34,16 @@ module: packages/daemon
   covered. Never give a Dispatch gap up while no read of its log past the failing events answers:
   its events would be lost with no record; back off and keep the gate shut. Judge that by a read
   past the run, never by the log's first event, which answers through a partial outage and fails
-  for one bad event. Give up only a failing event, or the run of events a failing page narrows to,
-  each with its own record that counts its tries: a run longer than a page in parts of a page, since
-  a replay reads its run in one read, and no part starting past the first Dispatch event the stream
-  holds after the gap. Give up at once a stored event that does not decode: every try reads the
-  same bytes.
+  for one bad event; read past every event first, so a log that answers nothing costs one read, not
+  a doubling through ids no event has. Give up only a failing event, or the run of events a failing
+  page narrows to, each with its own record that counts its tries: note each run and go on past it
+  in the same pass, so the bounds of a pass's runs run at once; keep how far the passes got and read
+  on from there; give up a run longer than a page in parts of a page, since a replay reads its run
+  in one read. A run a read past it answers with an event is real wherever it starts; one only an
+  empty page past the log's end marks may end at ids the log never held, so give up no part of it
+  that starts past the first Dispatch event the stream holds after the gap. Keep the repair's last
+  error and that held case on the gap, so the state says why it is open. Give up at once a stored
+  event that does not decode: every try reads the same bytes.
   A GitHub repair that keeps failing is given up, and the state shows the given-up gap for a day.
   A Dispatch gap with no event cursor stops intake; the restart's boot listing and catch-up cover it.
 - Start a durable's fetch and register its stop under the mutex that closes its gate: a gap closed

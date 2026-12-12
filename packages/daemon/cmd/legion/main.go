@@ -1697,9 +1697,12 @@ func webhookAppLines(gaps []api.WebhookAppGapView) []string {
 // how old the oldest is (unknown when NATS did not give it), and, when it is stalled, how long it
 // has handled none as of now, since its last handled message or, before the first, since the daemon
 // started at startedAt; then what NATS did not answer, alone on the line when the consumer's info
-// itself could not be read, since nothing else is known then; then its open coverage gap, and its
-// gap given up in the last day with when and the note that says what was not applied. With no
-// consumers (a daemon with no workflow) the one line says so.
+// itself could not be read, since nothing else is known then; then its open coverage gap, with the
+// case that keeps it with no bound and the first line of the repair's last error, or that line
+// alone while the repair fails in no such case, and its gap given up in the last day with when and
+// the note that says what was not applied. What NATS answered, the error and the note can quote a
+// far side's text, so each is terminalText. With no consumers (a daemon with no workflow) the one
+// line says so.
 func consumerLines(consumers []api.ConsumerLagView, startedAt, now time.Time) []string {
 	if len(consumers) == 0 {
 		return []string{"durable consumers: none"}
@@ -1708,15 +1711,23 @@ func consumerLines(consumers []api.ConsumerLagView, startedAt, now time.Time) []
 	for i, consumer := range consumers {
 		line := "consumer " + consumer.Name + ": "
 		gap := ""
-		if consumer.CoverageGap != nil {
-			gap = fmt.Sprintf("; coverage lost: stream %d–%d (%s), re-read pending", consumer.CoverageGap.From, consumer.CoverageGap.To, consumer.CoverageGap.Reason)
+		if open := consumer.CoverageGap; open != nil {
+			gap = fmt.Sprintf("; coverage lost: stream %d–%d (%s), re-read pending", open.From, open.To, open.Reason)
+			firstLine, _, _ := strings.Cut(open.LastError, "\n")
+			switch {
+			case open.Held != "":
+				gap += fmt.Sprintf(", held (%s): %s", open.Held, terminalText(firstLine))
+			case open.LastError != "":
+				gap += ", last repair error: " + terminalText(firstLine)
+			}
 		}
 		if given := consumer.GivenUpGap; given != nil {
 			gap += fmt.Sprintf("; coverage given up at %s: stream %d–%d (%s): %s",
-				given.ResolvedAt.UTC().Format(time.RFC3339), given.From, given.To, given.Reason, given.Note)
+				given.ResolvedAt.UTC().Format(time.RFC3339), given.From, given.To, given.Reason, terminalText(given.Note))
 		}
-		if consumer.Unavailable != "" && consumer.Waiting == 0 {
-			lines[i] = line + "unavailable: " + consumer.Unavailable + gap
+		unavailable := terminalText(consumer.Unavailable)
+		if unavailable != "" && consumer.Waiting == 0 {
+			lines[i] = line + "unavailable: " + unavailable + gap
 			continue
 		}
 		switch {
@@ -1736,8 +1747,8 @@ func consumerLines(consumers []api.ConsumerLagView, startedAt, now time.Time) []
 					now.Sub(startedAt).Truncate(time.Second), startedAt.UTC().Format(time.RFC3339))
 			}
 		}
-		if consumer.Unavailable != "" {
-			line += "; unavailable: " + consumer.Unavailable
+		if unavailable != "" {
+			line += "; unavailable: " + unavailable
 		}
 		lines[i] = line + gap
 	}

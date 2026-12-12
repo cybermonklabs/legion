@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +14,8 @@ import (
 // count of repair give-ups (the three keys of intakeCoverageGapContract).
 func withCoverageGap(state State) State {
 	state.Consumers = []ConsumerLagView{
-		{Name: "dispatch", CoverageGap: &ConsumerCoverageGap{From: 4, To: 8, Reason: "retention"}},
+		{Name: "dispatch", CoverageGap: &ConsumerCoverageGap{From: 4, To: 8, Reason: "retention", Held: "log down",
+			LastError: "read Dispatch's global log after event 4: Dispatch answered 503; no read of the log past that event answers, so the log is taken as down"}},
 		{Name: "github", GivenUpGap: &ConsumerGivenUpGap{From: 2, To: 3, Reason: "retention",
 			ResolvedAt: time.Date(2026, 12, 12, 13, 0, 0, 0, time.UTC), Note: "gave up after 21 attempts; the 2 stream messages of the gap were not read again"}},
 	}
@@ -31,12 +33,13 @@ func init() {
 
 func TestCoverageGapIsShownAndRemovedForOlderClients(t *testing.T) {
 	t.Parallel()
-	open := &record.IntakeGap{From: 4, To: 8, Reason: record.IntakeGapRetention}
+	open := &record.IntakeGap{From: 4, To: 8, Reason: record.IntakeGapRetention, Held: record.IntakeGapHeldLogDown, RepairError: "the log answers nothing"}
 	resolved := time.Date(2026, 12, 12, 13, 0, 0, 0, time.UTC)
 	givenUp := &record.IntakeGap{From: 2, To: 3, Reason: record.IntakeGapStreamRestored, ResolvedAt: resolved, Note: "1 given up", GivenUp: true}
 	state := State{Consumers: ConsumerLagViewsOf([]intake.ConsumerLag{{Name: "dispatch", Gap: open}, {Name: "github", GivenUpGap: givenUp}, {Name: "wake"}})}
-	if got := state.Consumers[0].CoverageGap; got == nil || got.From != 4 || got.To != 8 || got.Reason != "retention" || state.Consumers[0].GivenUpGap != nil {
-		t.Fatalf("dispatch's gaps = %+v and %+v, want retention 4–8 open and none given up", got, state.Consumers[0].GivenUpGap)
+	if got := state.Consumers[0].CoverageGap; got == nil || got.From != 4 || got.To != 8 || got.Reason != "retention" || got.Held != "log down" ||
+		got.LastError != "the log answers nothing" || state.Consumers[0].GivenUpGap != nil {
+		t.Fatalf("dispatch's gaps = %+v and %+v, want retention 4–8 open, held as the log down with its repair's last error, and none given up", got, state.Consumers[0].GivenUpGap)
 	}
 	if got := state.Consumers[1].GivenUpGap; got == nil || got.From != 2 || got.To != 3 || got.Reason != "stream restored" ||
 		!got.ResolvedAt.Equal(resolved) || got.Note != "1 given up" || state.Consumers[1].CoverageGap != nil {
@@ -75,8 +78,16 @@ func TestCoverageGapRespectsTheCallerContract(t *testing.T) {
 			if len(served.Consumers) != 2 {
 				t.Fatalf("consumers = %+v, want two", served.Consumers)
 			}
-			if _, got := served.Consumers[0]["coverageGap"]; got != tc.want {
+			gap, got := served.Consumers[0]["coverageGap"]
+			if got != tc.want {
 				t.Fatalf("coverageGap present = %t, want %t", got, tc.want)
+			}
+			var held struct {
+				Held      string `json:"held"`
+				LastError string `json:"lastError"`
+			}
+			if tc.want && (json.Unmarshal(gap, &held) != nil || held.Held != "log down" || !strings.Contains(held.LastError, "taken as down")) {
+				t.Fatalf("coverageGap = %s, want it to name the held case and the repair's last error", gap)
 			}
 			if _, got := served.Consumers[1]["givenUpGap"]; got != tc.want {
 				t.Fatalf("givenUpGap present = %t, want %t", got, tc.want)
