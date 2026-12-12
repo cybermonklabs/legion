@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+_SOURCE_WALK = ["TestTheVocabularyNamesEveryFactType"]
 
 go_library(
     name = "intake",
@@ -124,6 +126,10 @@ go_test(
         "withdrawn_decode_test.go",
         "write_id_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_SOURCE_WALK),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
         "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
@@ -179,6 +185,25 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@org_golang_x_sync//errgroup",
         "@org_golang_x_tools//go/packages",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "intake_source_walk_test",
+    of = "intake_test",
+    args = [
+        "-test.run",
+        anchored(_SOURCE_WALK),
+    ],
+    data = [
+        "//:go_work",
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 

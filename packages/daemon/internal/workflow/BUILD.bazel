@@ -1,5 +1,10 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+_SOURCE_WALK = [
+    "TestEveryHandlerThatLeavesAFactUnspentRetriesIt",
+    "TestUnspentPolicyWalkResolvesAliasedFactTypes",
+]
 
 go_library(
     name = "workflow",
@@ -442,6 +447,10 @@ go_test(
         "working_copy_name_test.go",
         "workspace_after_release_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_SOURCE_WALK),
+    ],  # keep
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/daemon/cmd/legion:main.go",  # keep
@@ -502,6 +511,25 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
         "@org_golang_x_tools//go/packages",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "workflow_source_walk_test",
+    of = "workflow_test",
+    args = [
+        "-test.run",
+        anchored(_SOURCE_WALK),
+    ],
+    data = [
+        "//:go_work",
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
