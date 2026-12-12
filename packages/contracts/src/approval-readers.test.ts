@@ -847,6 +847,8 @@ describe("the contract parsers replayed over what Dispatch's routes answered", (
       "mime",
       "sha256",
       "token",
+      // A new version is a write, so its answer names who the write reached.
+      "write_recipients",
     ] as const satisfies readonly (keyof contract.Version)[];
     for (const [document, name, list] of [
       [V1, "ArtifactReview", REVIEW_ANSWER_MEMBERS],
