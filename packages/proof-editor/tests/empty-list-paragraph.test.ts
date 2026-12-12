@@ -6,7 +6,8 @@ import { Transform } from "@milkdown/kit/prose/transform";
 import type { DocumentJSON } from "../src/document-json";
 import { BLOCK_ID_ATTR, createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
 import { serverBlockSchema } from "./block-schema-fixture";
-import { withMarksEditor } from "./marks-editor";
+import { type MarksEditor, press, typeText, withMarksEditor } from "./marks-editor";
+import { placeCaret } from "./paste";
 
 type Json = { readonly attrs?: Readonly<Record<string, unknown>>; readonly content?: Json[] };
 // The editor's Enter and Tab make tight lists.
@@ -272,40 +273,39 @@ for (const [markdown, written, emptied] of emptySubItemRows) {
   });
 }
 
-// An emptied task followed by a code block, a quote or a footnote definition is written as the
-// preset writes it, though no Markdown reads the emptied task back as a task:
-// `nonInterruptingSublistJoin` and `withSpreadSubItemsOnMarkerLine` (src/empty-list-paragraph.ts)
-// both leave a task as the preset writes it, so each writer gives the preset's exact bytes. The
-// first six rows are tight documents: three tasks as a task list's second item and three as the
-// first sub-item under words. The last three rows leave the nested task spread, so they also
-// fail if a writer drops the task's empty paragraph. In them the preset puts a blank line after
-// that paragraph, then inserts the task box after the marker's newline: the box's line ends in a
-// space, and the block starts on the following line.
+// An emptied task followed by a code block, a quote or a footnote definition is written as a plain
+// item (`isEmptiedTaskBeforeBlock` in src/empty-list-paragraph.ts), as the Go renderer writes every
+// task whose first paragraph is empty: remark's task writer would put the task's box at the start
+// of the line after the bare marker, and both readers would read the box and the block outside the
+// item. No Markdown reads an empty task back as a task, so the engine must read each writing back
+// as a plain item that holds the task's empty paragraph and then its block, the code with its text.
+// The first six rows are tight documents: three tasks as a task list's second item, written as a
+// bare marker with the block on the line after it, and three as the first sub-item under words,
+// written so after a blank line, since a bare marker interrupts no paragraph. The last three rows
+// leave the nested task spread: each writer writes its block on the sub-item's marker line, as it
+// writes a plain spread first sub-item under words (`withSpreadSubItemsOnMarkerLine`). Each writer
+// gives the exact bytes `written`.
 const emptiedTaskBlockRows: readonly (readonly [
   markdown: string,
   written: string,
   spread?: boolean,
 ])[] = [
-  ["- [ ] A\n- [ ] X\n  ```\n  x\n  ```\n", "* [ ] A\n*\n[ ]   ```\n  x\n  ```\n"],
-  ["- [ ] B\n- [ ] X\n  > q\n", "* [ ] B\n*\n[ ]   > q\n"],
-  ["- [ ] C[^n]\n- [ ] X\n  [^n]: note\n", "* [ ] C[^n]\n*\n[ ]   [^n]: note\n"],
-  ["- P\n  - [ ] X\n    ```\n    x\n    ```\n", "* P\n  *\n  [ ]   ```\n    x\n    ```\n"],
-  ["- P\n  - [ ] X\n    > q\n", "* P\n  *\n  [ ]   > q\n"],
-  ["- P[^m]\n  - [ ] X\n    [^m]: note\n", "* P[^m]\n  *\n  [ ]   [^m]: note\n"],
-  [
-    "- P\n  - [ ] X\n\n    ```\n    x\n    ```\n",
-    "* P\n  *\n  [ ] \n    ```\n    x\n    ```\n",
-    true,
-  ],
-  ["- P\n  - [ ] X\n\n    > q\n", "* P\n  *\n  [ ] \n    > q\n", true],
-  ["- P[^m]\n  - [ ] X\n\n    [^m]: note\n", "* P[^m]\n  *\n  [ ] \n    [^m]: note\n", true],
+  ["- [ ] A\n- [ ] X\n  ```\n  x\n  ```\n", "* [ ] A\n*\n  ```\n  x\n  ```\n"],
+  ["- [ ] B\n- [ ] X\n  > q\n", "* [ ] B\n*\n  > q\n"],
+  ["- [ ] C[^n]\n- [ ] X\n  [^n]: note\n", "* [ ] C[^n]\n*\n  [^n]: note\n"],
+  ["- P\n  - [ ] X\n    ```\n    x\n    ```\n", "* P\n\n  *\n    ```\n    x\n    ```\n"],
+  ["- P\n  - [ ] X\n    > q\n", "* P\n\n  *\n    > q\n"],
+  ["- P[^m]\n  - [ ] X\n    [^m]: note\n", "* P[^m]\n\n  *\n    [^m]: note\n"],
+  ["- P\n  - [ ] X\n\n    ```\n    x\n    ```\n", "* P\n  * ```\n    x\n    ```\n", true],
+  ["- P\n  - [ ] X\n\n    > q\n", "* P\n  * > q\n", true],
+  ["- P[^m]\n  - [ ] X\n\n    [^m]: note\n", "* P[^m]\n  * [^m]: note\n", true],
 ];
 for (const [markdown, written, spread = false] of emptiedTaskBlockRows) {
-  test(`an emptied ${spread ? "spread " : "tight "}task before a block keeps its writing: ${JSON.stringify(markdown)}`, async () => {
+  test(`an emptied ${spread ? "spread " : "tight "}task before a block is written as a plain item: ${JSON.stringify(markdown)}`, async () => {
     const engine = await createHeadlessProof();
     const parsed = engine.parseMarkdown(markdown).toJSON() as Json;
     const read = engine.schema.nodeFromJSON(spread ? parsed : tight(parsed));
-    const [doc] = emptyTask(read, "X");
+    const [doc, items] = emptyTask(read, "X");
     const item = doc.firstChild?.lastChild;
     const sublist = item?.lastChild;
     const task = sublist?.type.name === "bullet_list" ? sublist.firstChild : item;
@@ -321,6 +321,9 @@ for (const [markdown, written, spread = false] of emptiedTaskBlockRows) {
       },
       { proofMarks: false }
     );
+    const reopened = engine.parseMarkdown(written);
+    expect(shape(reopened)).toEqual(shape(doc));
+    expect(itemTree(reopened)).toEqual(items);
   });
 }
 
@@ -571,3 +574,643 @@ test("authored HTML inside a list is not stripped", async () => {
     expect(handle.getMarkdown()).toContain("Authored <br /> text");
   });
 });
+
+// The exact-tree rows: states of packages/envoy/internal/dispatch/pmdoc/gen/editor-states.ts,
+// each a seed and one edit a person makes in the live editor, which compare-writers.ts beside it
+// writes with three writers (Go's renderer, the headless engine and the live editor), where a
+// bare marker line, the line after a block or a paragraph's end decides how Markdown reads back.
+// Each row writes the state with the live editor's writer and with the headless engine's, and
+// each writing must read back as the tree the editor shows, as Markdown can
+// hold it (`heldByMarkdown`), with no rule or code block that a misread line would make. Spread is
+// left out but in two kinds of row, where each writing must read back with the spread both readers
+// read Go's writing of the state with: an item that holds `y` after a quote or a sublist reads
+// back spread (but for one quoted row, below), since the blank line before `y` keeps it out of the
+// paragraph before it; an item that holds a table or a code block reads back spread where the
+// state's item is spread, and tight where it is tight, but where a blank line keeps the block after
+// a table out of its rows, which spreads it. The rows of Enter at the end of Zed, which would end
+// the new item at its bare marker, and the rows of a table or a code block, which would put a bare
+// marker or a row's text on the line right after a table's last row or end the item at its marker,
+// give the exact Markdown both writers write.
+
+/** A node as the exact-tree rows compare it: its type, an ordered list's `order`, a list item's
+ *  `checked` and a code block's `language` where set, a text's text, and its children in order. */
+interface ExactShape {
+  readonly type: string;
+  readonly order?: unknown;
+  readonly checked?: unknown;
+  readonly language?: unknown;
+  readonly text?: string;
+  readonly content?: readonly ExactShape[];
+}
+
+function shapeOf(node: ProseMirrorNode): ExactShape {
+  const type = node.type.name;
+  const { attrs } = node;
+  return {
+    type,
+    ...(type === "ordered_list" ? { order: attrs.order } : {}),
+    ...(type === "list_item" && attrs.checked != null ? { checked: attrs.checked } : {}),
+    ...(type === "code_block" && attrs.language ? { language: attrs.language } : {}),
+    ...(node.text === undefined ? {} : { text: node.text }),
+    ...(node.childCount === 0 ? {} : { content: node.content.content.map(shapeOf) }),
+  };
+}
+
+/** `shape` as Markdown holds it: the tree any writing of it reads back as. A paragraph loses its
+ *  final run of hard breaks, since no Markdown holds one at a paragraph's end, and then the
+ *  whitespace at its last text's end (a line feed typed as text), which CommonMark takes off. A
+ *  paragraph left empty is written as nothing, so it reads back only as a list item's first
+ *  child, which both readers fill in. */
+function heldByMarkdown(shape: ExactShape): ExactShape {
+  const { content, ...rest } = shape;
+  if (content === undefined) return shape;
+  let held = content.map(heldByMarkdown);
+  if (shape.type === "paragraph") {
+    while (held.at(-1)?.type === "hardbreak") held = held.slice(0, -1);
+    const last = held.at(-1);
+    if (last?.text !== undefined) {
+      const text = last.text.replace(/\s+$/u, "");
+      held = text === "" ? held.slice(0, -1) : [...held.slice(0, -1), { ...last, text }];
+    }
+  }
+  held = held.filter(
+    (child, index) =>
+      child.type !== "paragraph" ||
+      child.content !== undefined ||
+      (shape.type === "list_item" && index === 0)
+  );
+  return held.length === 0 ? rest : { ...rest, content: held };
+}
+
+/** How many nodes of type `type` `doc` holds. */
+function countOf(doc: ProseMirrorNode, type: string): number {
+  let count = 0;
+  doc.descendants((node) => {
+    if (node.type.name === type) count++;
+  });
+  return count;
+}
+
+/** The `spread` of each list item of `doc` that holds a block `holds` takes, in document order. */
+function spreadsOfItemsHolding(
+  doc: ProseMirrorNode,
+  holds: (block: ProseMirrorNode) => boolean
+): unknown[] {
+  const spreads: unknown[] = [];
+  doc.descendants((node) => {
+    if (node.type.name === "list_item" && node.content.content.some(holds))
+      spreads.push(node.attrs.spread);
+  });
+  return spreads;
+}
+
+/** Where `word` starts in the first text of `doc` that holds it. */
+function wordAt(doc: ProseMirrorNode, word: string): number {
+  let at = -1;
+  doc.descendants((node, pos) => {
+    if (at < 0 && node.text?.includes(word)) at = pos + node.text.indexOf(word);
+    return at < 0;
+  });
+  if (at < 0) throw new Error(`no ${JSON.stringify(word)} in the document`);
+  return at;
+}
+
+/** Every list and list item made tight, in one transaction. */
+function tightenEveryList(view: MarksEditor["view"]): void {
+  const { tr } = view.state;
+  view.state.doc.descendants((node, pos) => {
+    if ("spread" in node.attrs && node.attrs.spread !== false)
+      tr.setNodeMarkup(pos, undefined, { ...node.attrs, spread: false });
+  });
+  view.dispatch(tr);
+}
+
+/** Enter with the caret at the start of `word`, or at its end where `atEnd`. */
+const enterAt =
+  (word: string, atEnd: boolean) =>
+  ({ view }: MarksEditor) => {
+    placeCaret(view, wordAt(view.state.doc, word) + (atEnd ? word.length : 0));
+    view.dom.focus();
+    press(view, "Enter", { keyCode: 13 });
+  };
+
+/** Shift+Enter `times` times at the end of `word`, or in its place once it is deleted (`empty`),
+ *  once the `deleteAfter` characters after the caret are deleted. */
+const shiftEnterAt =
+  (word: string, times: number, { empty = false, deleteAfter = 0 } = {}) =>
+  ({ view }: MarksEditor) => {
+    let at = wordAt(view.state.doc, word);
+    if (empty) view.dispatch(view.state.tr.delete(at, at + word.length));
+    else at += word.length;
+    if (deleteAfter > 0) view.dispatch(view.state.tr.delete(at, at + deleteAfter));
+    placeCaret(view, at);
+    view.dom.focus();
+    for (let n = 0; n < times; n++) press(view, "Enter", { keyCode: 13, shiftKey: true });
+  };
+
+/** `text` typed as one text at the end of `word`. */
+const typeAfter =
+  (word: string, text: string) =>
+  ({ view }: MarksEditor) => {
+    placeCaret(view, wordAt(view.state.doc, word) + word.length);
+    typeText(view, text);
+  };
+
+/** `text` typed as one text in the empty first paragraph of the list item `levels` items out from
+ *  `word`'s paragraph, then Shift+Enter where `lineBreak`. */
+const typeInOuterItem =
+  (word: string, levels: number, text: string, lineBreak = false) =>
+  ({ view }: MarksEditor) => {
+    const $word = view.state.doc.resolve(wordAt(view.state.doc, word));
+    let depth = $word.depth;
+    for (let items = 0; depth > 0; depth--)
+      if ($word.node(depth).type.name === "list_item" && ++items === levels) break;
+    placeCaret(view, $word.start(depth) + 1);
+    view.dom.focus();
+    typeText(view, text);
+    if (lineBreak) press(view, "Enter", { keyCode: 13, shiftKey: true });
+  };
+
+/** `word` deleted in one transaction, then, where `tighten`, every list made tight in another. */
+const deleteWord =
+  (word: string, tighten: boolean) =>
+  ({ view }: MarksEditor) => {
+    const at = wordAt(view.state.doc, word);
+    view.dispatch(view.state.tr.delete(at, at + word.length));
+    if (tighten) tightenEveryList(view);
+  };
+
+/** Each of `words` deleted in turn, each in one transaction, the lists' spread left as it is. */
+const deleteWords =
+  (...words: string[]) =>
+  (editor: MarksEditor) => {
+    for (const word of words) deleteWord(word, false)(editor);
+  };
+
+/** The seed as it reads, with every list made tight where `tighten`. */
+const asSeeded =
+  (tighten: boolean) =>
+  ({ view }: MarksEditor) => {
+    if (tighten) tightenEveryList(view);
+  };
+
+/** `markdown` inside a quote: `> ` before each line, and `>` for an empty one. */
+const quoted = (markdown: string): string =>
+  markdown
+    .split("\n")
+    .map((line, index, lines) =>
+      index === lines.length - 1 && line === "" ? "" : line === "" ? ">" : `> ${line}`
+    )
+    .join("\n");
+
+interface ExactTreeRow {
+  /** The state the row makes. */
+  readonly state: string;
+  readonly seed: string;
+  readonly make: (editor: MarksEditor) => void;
+  /** The exact Markdown both writers write, where the row holds it. */
+  readonly written?: string;
+  /** The `spread` the one list item holding a block `holds` takes reads back with. */
+  readonly spread?: {
+    readonly holds: (block: ProseMirrorNode) => boolean;
+    readonly value: boolean;
+  };
+}
+
+const exactTreeRows: ExactTreeRow[] = [];
+/** Adds the row of `seed`, and the row of `seed` inside a quote. */
+function addWithQuote(row: ExactTreeRow): void {
+  exactTreeRows.push(row, {
+    ...row,
+    seed: quoted(row.seed),
+    written: row.written === undefined ? undefined : quoted(row.written),
+  });
+}
+
+for (const seed of [
+  "- Alpha\n- - Bravo\n",
+  "- Alpha\n- - - Bravo\n",
+  "- Alpha\n- - - - Bravo\n",
+  "- One\n\n* Alpha\n* - - Bravo\n",
+  "- One\n\n* Alpha\n* - - - Bravo\n",
+  "1. Alpha\n2. - - - Bravo\n",
+  "- [ ] Alpha\n- - - Bravo\n",
+])
+  addWithQuote({ state: "Enter before Bravo", seed, make: enterAt("Bravo", false) });
+addWithQuote({
+  state: "Zed and a line break at the start of the outer item of the Bravo line",
+  seed: "- Alpha\n- - Bravo\n",
+  make: typeInOuterItem("Bravo", 2, "Zed", true),
+});
+
+const holdsTableOrCode = (block: ProseMirrorNode) =>
+  block.type.name === "table" || block.type.name === "code_block";
+// The seeds X is deleted from; a seed whose item holds a table gives the bytes of its spread row
+// and of its tight one.
+const deletedXRows: readonly (readonly [seed: string, written?: string, tightWritten?: string])[] =
+  [
+    ["- P\n  - - X\n"],
+    ["- P\n  - - - X\n"],
+    ["- P\n\n  - 2. X\n"],
+    ["- 2. X\n"],
+    ["- P\n\n  - 2. BX\n"],
+    [
+      "- | a |\n  | - |\n  | b |\n\n  * - X\n",
+      "*\n  | a |\n  | - |\n  | b |\n\n  *\n    *\n",
+      "*\n  | a |\n  | - |\n  | b |\n  * *\n",
+    ],
+    [
+      "- | a |\n  | - |\n  | b |\n\n  1. - X\n",
+      "*\n  | a |\n  | - |\n  | b |\n\n  1.\n     *\n",
+      "*\n  | a |\n  | - |\n  | b |\n  1. *\n",
+    ],
+  ];
+for (const [seed, written, tightWritten] of deletedXRows) {
+  const spread = (value: boolean) =>
+    written === undefined ? undefined : { holds: holdsTableOrCode, value };
+  addWithQuote({
+    state: "X deleted",
+    seed,
+    make: deleteWord("X", false),
+    written,
+    spread: spread(true),
+  });
+  if (seed.includes("\n\n"))
+    exactTreeRows.push({
+      state: "X deleted, every list made tight",
+      seed,
+      make: deleteWord("X", true),
+      written: tightWritten,
+      spread: spread(false),
+    });
+}
+
+for (const [state, seed, written, tightWritten] of [
+  [
+    "an item whose empty first paragraph is followed by a table and then a list",
+    "- | a |\n  | - |\n  | b |\n\n  - c\n",
+    "*\n  | a |\n  | - |\n  | b |\n\n  * c\n",
+    "*\n  | a |\n  | - |\n  | b |\n  * c\n",
+  ],
+  [
+    "an item whose empty first paragraph is followed by a fenced code block and then a list",
+    "- ```\n  x\n  ```\n\n  - c\n",
+    "*\n  ```\n  x\n  ```\n\n  * c\n",
+    "*\n  ```\n  x\n  ```\n  * c\n",
+  ],
+] as const) {
+  addWithQuote({
+    state: `${state}, spread`,
+    seed,
+    make: asSeeded(false),
+    written,
+    spread: { holds: holdsTableOrCode, value: true },
+  });
+  addWithQuote({
+    state: `${state}, tight`,
+    seed,
+    make: asSeeded(true),
+    written: tightWritten,
+    spread: { holds: holdsTableOrCode, value: false },
+  });
+}
+
+// A tight item holding words, a table and then a block whose first line, on the line right after
+// the table's last row, would read back as one more row of it, or which Go's reader refuses there:
+// a paragraph, a table, an ordered sublist starting past 1, and a sublist whose only item is
+// empty, bullet and ordered. Each writer puts a blank line between the table and that block, and
+// the item then reads back spread, as both readers read Go's writing of it. In the last row the
+// sublist's first item holds an empty paragraph and then a code block: its fence opens on the
+// item's marker line, right after the table, which interrupts the table, and the item stays tight.
+for (const [state, seed, make, written, spread] of [
+  [
+    "a table and then a paragraph in a tight item",
+    "- P\n  | a |\n  | - |\n  | b |\n\n  y\n",
+    asSeeded(true),
+    "* P\n  | a |\n  | - |\n  | b |\n\n  y\n",
+    true,
+  ],
+  [
+    "a table and then a table in a tight item",
+    "- P\n  | a |\n  | - |\n  | b |\n\n  | t |\n  | - |\n  | u |\n",
+    asSeeded(true),
+    "* P\n  | a |\n  | - |\n  | b |\n\n  | t |\n  | - |\n  | u |\n",
+    true,
+  ],
+  [
+    "a table and then an ordered sublist starting at 2 in a tight item",
+    "- P\n  | a |\n  | - |\n  | b |\n\n  2. w\n",
+    asSeeded(true),
+    "* P\n  | a |\n  | - |\n  | b |\n\n  2. w\n",
+    true,
+  ],
+  [
+    "Z deleted from a tight item's bullet sublist right after a table, its only item",
+    "- P\n  | a |\n  | - |\n  | b |\n\n  - Z\n",
+    deleteWord("Z", true),
+    "* P\n  | a |\n  | - |\n  | b |\n\n  *\n",
+    true,
+  ],
+  [
+    "Z deleted from a tight item's ordered sublist right after a table, its only item",
+    "- P\n  | a |\n  | - |\n  | b |\n\n  1. Z\n",
+    deleteWord("Z", true),
+    "* P\n  | a |\n  | - |\n  | b |\n\n  1.\n",
+    true,
+  ],
+  [
+    "Z deleted before a code block in a sub-item right after a table in a tight item",
+    "- P\n  | a |\n  | - |\n  | b |\n\n  - Z\n    ```\n    d\n    ```\n",
+    deleteWord("Z", true),
+    "* P\n  | a |\n  | - |\n  | b |\n  * ```\n    d\n    ```\n",
+    false,
+  ],
+] as const)
+  addWithQuote({
+    state,
+    seed,
+    make,
+    written,
+    spread: { holds: (block) => block.type.name === "table", value: spread },
+  });
+
+/** `seed`, read with every list tight, with Z replaced by hard break nodes, each soft where
+ *  `inline` says so. Both writers must write `written`, which must read back as that tree as
+ *  Markdown holds it, and writing must leave the live editor's document as it was. */
+async function expectBreaksInPlaceOfZ(
+  seed: string,
+  inline: readonly boolean[],
+  written: string
+): Promise<void> {
+  const engine = await createHeadlessProof();
+  const read = tightRead(engine, seed);
+  const at = wordAt(read, "Z");
+  const doc = new Transform(read).replaceWith(
+    at,
+    at + 1,
+    inline.map((isInline) => engine.schema.nodes.hardbreak.create({ isInline }))
+  ).doc;
+  const expected = heldByMarkdown(shapeOf(doc));
+  const check = (saved: string) => {
+    expect(saved).toBe(written);
+    const reopened = engine.parseMarkdown(saved);
+    expect(shapeOf(reopened)).toEqual(expected);
+  };
+  check(engine.serializeMarkdown(doc));
+  await withMarksEditor(
+    "",
+    ({ handle, view }) => {
+      handle.setDocumentJSON(doc.toJSON());
+      check(handle.getMarkdown());
+      expect(shapeOf(view.state.doc)).toEqual(shapeOf(doc));
+    },
+    { proofMarks: false }
+  );
+}
+
+// An item whose first paragraph holds hard breaks alone, soft (`isInline`) or not, in any order,
+// over a sublist that opens with an empty item. Both writers write that paragraph as nothing, as
+// Go does: the item writer empties it, since Milkdown writes a soft break before a paragraph's
+// last break as a line ending. Right after a table, only the table-adjacent marker-line rule can
+// keep the item's bare marker off the line after the table's last row. Under words, the bare
+// marker cannot interrupt them, so a blank line stands before it.
+for (const [name, inline] of [
+  ["a soft break", [true]],
+  ["hard breaks ending in a soft break", [false, false, true]],
+  ["a soft break then a hard break", [true, false]],
+] as const) {
+  const seed = "- P\n  | a |\n  | - |\n  | b |\n\n  - Z\n\n    -\n    - Kid\n";
+  const written = "* P\n  | a |\n  | - |\n  | b |\n  * *\n    * Kid\n";
+  for (const inQuote of [false, true]) {
+    test(`a table then an item opening with ${name} and a sublist ${inQuote ? "in a quote" : "at the top level"}`, async () => {
+      await expectBreaksInPlaceOfZ(
+        inQuote ? quoted(seed) : seed,
+        inline,
+        inQuote ? quoted(written) : written
+      );
+    });
+  }
+}
+
+test("words then an item opening with a soft break then a hard break and a sublist", async () => {
+  await expectBreaksInPlaceOfZ(
+    "- P\n  - Z\n\n    -\n    - Kid\n",
+    [true, false],
+    "* P\n\n  *\n    *\n    * Kid\n"
+  );
+});
+
+// A heading's final breaks must not make the default join spread a tight item: the root handler's
+// pass takes them off before any block is written, so the heading is written ATX and opens right
+// after the paragraph. A spread item keeps its blank line.
+for (const level of [1, 2]) {
+  for (const spread of [false, true]) {
+    test(`a paragraph then a level-${level} heading ending in two breaks keeps its item ${spread ? "spread" : "tight"}`, async () => {
+      const engine = await createHeadlessProof();
+      const written = `* P\n${spread ? "\n" : ""}  ${"#".repeat(level)} Zed\n`;
+      const read = engine.parseMarkdown(written);
+      const hardbreak = engine.schema.nodes.hardbreak;
+      const doc = new Transform(read).insert(wordAt(read, "Zed") + 3, [
+        hardbreak.create({ isInline: false }),
+        hardbreak.create({ isInline: false }),
+      ]).doc;
+      const check = (markdown: string) => {
+        expect(markdown).toBe(written);
+        const reopened = engine.parseMarkdown(markdown);
+        expect(reopened.firstChild?.firstChild?.attrs.spread).toBe(spread);
+      };
+      check(engine.serializeMarkdown(doc));
+      await withMarksEditor(
+        "",
+        ({ handle }) => {
+          handle.setDocumentJSON(doc.toJSON());
+          check(handle.getMarkdown());
+        },
+        { proofMarks: false }
+      );
+    });
+  }
+}
+
+// The join rule reads a heading after the root handler's pass takes its final hard breaks off:
+// an empty heading has no children in Milkdown's mdast, and a heading with no remaining line
+// ending is written ATX. Neither needs a blank line after a table or a quote in a tight item.
+for (const [container, block, writtenBlock] of [
+  ["table", "  | a |\n  | :- |\n  | b |", "  | a  |\n  | :- |\n  | b  |"],
+  ["quote", "  > q", "  > q"],
+] as const) {
+  for (const empty of [true, false]) {
+    const heading = empty ? "an empty heading" : "a heading ending in two hard breaks";
+    for (const writer of ["headless", "live"]) {
+      test(`a ${container} then ${heading} in a tight item: ${writer}`, async () => {
+        const engine = await createHeadlessProof();
+        const read = tightRead(engine, `- P\n${block}\n  #${empty ? "" : " Zed"}\n`);
+        const hardbreak = engine.schema.nodes.hardbreak;
+        const doc = empty
+          ? read
+          : new Transform(read).insert(wordAt(read, "Zed") + "Zed".length, [
+              hardbreak.create({ isInline: false }),
+              hardbreak.create({ isInline: false }),
+            ]).doc;
+        const expectWriting = (saved: string) => {
+          expect(saved).toBe(`* P\n${writtenBlock}\n  #${empty ? "" : " Zed"}\n`);
+          expect(shape(engine.parseMarkdown(saved))).toEqual(shape(read));
+        };
+        if (writer === "headless") {
+          expectWriting(engine.serializeMarkdown(doc));
+        } else {
+          await withMarksEditor(
+            "",
+            ({ handle, view }) => {
+              handle.setDocumentJSON(doc.toJSON());
+              expectWriting(handle.getMarkdown());
+              expect(shape(view.state.doc)).toEqual(shape(doc));
+            },
+            { proofMarks: false }
+          );
+        }
+      });
+    }
+  }
+}
+
+// In a quote, both readers read the item that holds x, the sublist and y tight, from Go's writing
+// as from this writer's, though a blank line stands between the sublist and y: that row takes the
+// reading Go's writing gets (`quotedSpread`).
+const holdsY = (block: ProseMirrorNode) =>
+  block.type.name === "paragraph" && block.textContent === "y";
+const yRows: readonly (readonly [state: string, seed: string, quotedSpread?: boolean])[] = [
+  [
+    "a quote and then y in a tight sub-item whose first paragraph is empty",
+    "- P\n  - > q\n\n    y\n  - b\n- Q\n",
+  ],
+  [
+    "a quote and then y in a tight ordered sub-item whose first paragraph is empty",
+    "- P\n  1. > q\n\n     y\n  2. b\n- Q\n",
+  ],
+  [
+    "a quote and then y in a tight sub-item of an ordered item, whose first paragraph is empty",
+    "1. P\n   - > q\n\n     y\n   - b\n2. Q\n",
+  ],
+  [
+    "a quote and then y in a tight ordered sub-item of an ordered item, whose first paragraph is empty",
+    "1. P\n   1. > q\n\n      y\n   2. b\n2. Q\n",
+  ],
+  ["a quote and then y in a tight item whose first paragraph holds words", "- x\n  > q\n\n  y\n"],
+  [
+    "a sublist whose last item holds a, then y, in a tight item that holds x",
+    "- x\n  - a\n\n  y\n",
+    false,
+  ],
+];
+for (const [state, seed, quotedSpread = true] of yRows)
+  exactTreeRows.push(
+    { state, seed, make: asSeeded(true), spread: { holds: holdsY, value: true } },
+    {
+      state,
+      seed: quoted(seed),
+      make: asSeeded(true),
+      spread: { holds: holdsY, value: quotedSpread },
+    }
+  );
+
+// A spread item holding a sublist and then `y` or a code block: the sublist's only word deleted,
+// and then, but in the last row, the word of the item that holds the sublist (`P`, or `Q` a level
+// down). The sublist ends in an empty item, which both writers write as its marker alone, with the
+// item's next block on the line right after it: a blank line there would end the item for
+// goldmark, whose block parser Go's reader keeps, and Go's reader refuses it. On the next line the
+// block reads back after the sublist, in the item.
+for (const [seed, words, written] of [
+  ["- P\n\n  - k\n\n  y\n", ["k", "P"], "*\n  *\n  y\n"],
+  ["- P\n\n  - k\n\n  ```\n  c\n  ```\n", ["k", "P"], "*\n  *\n  ```\n  c\n  ```\n"],
+  ["- P\n\n  - Q\n\n    - k\n\n    y\n", ["k", "Q"], "* P\n\n  *\n    *\n    y\n"],
+  ["- w\n\n  - k\n\n  y\n", ["k"], "* w\n\n  *\n  y\n"],
+] as const)
+  addWithQuote({
+    state: `${words.join(", then ")} deleted, leaving a sublist that ends in an empty item before the item's next block`,
+    seed,
+    make: deleteWords(...words),
+    written,
+  });
+
+for (const times of [1, 2, 3])
+  exactTreeRows.push({
+    state: `Shift+Enter ×${times} at the end of Zed`,
+    seed: "Zed\n",
+    make: shiftEnterAt("Zed", times),
+  });
+for (const seed of ["- Alpha\n- Zed\n", "> Zed\n"])
+  exactTreeRows.push({
+    state: "Shift+Enter at the end of Zed",
+    seed,
+    make: shiftEnterAt("Zed", 1),
+  });
+for (const times of [1, 2])
+  exactTreeRows.push({
+    state: `X deleted, then Shift+Enter ×${times} in its empty paragraph`,
+    seed: "A\n\nX\n\nB\n",
+    make: shiftEnterAt("X", times, { empty: true }),
+  });
+exactTreeRows.push({
+  state: "the space deleted, then Shift+Enter between Zed and More",
+  seed: "Zed More\n",
+  make: shiftEnterAt("Zed", 1, { deleteAfter: 1 }),
+});
+
+for (const seed of [
+  "> Zed\n>\n> More\n",
+  "> Zed\n\nOutside\n",
+  "> - Alpha\n> - Zed\n\nOutside\n",
+  "> - Zed\n> - Bravo\n",
+  "- Zed\n- Bravo\n",
+])
+  exactTreeRows.push({
+    state: "a line feed typed at the end of Zed",
+    seed,
+    make: typeAfter("Zed", "\n"),
+  });
+for (const [seed, levels] of [
+  ["> - Alpha\n> - - Bravo\n> - Charlie\n", 2],
+  ["- Alpha\n- - Bravo\n- Charlie\n", 2],
+  ["> - Alpha\n> - - - Bravo\n", 3],
+] as const)
+  exactTreeRows.push({
+    state: '"Zed\\n" typed as one text at the start of the outer item of the Bravo line',
+    seed,
+    make: typeInOuterItem("Bravo", levels, "Zed\n"),
+  });
+
+for (const [seed, written] of [
+  ["- Zed\n\n  -\n", "* Zed\n*\n  *\n"],
+  ["- Zed\n\n  2. Kid\n", "* Zed\n*\n  2. Kid\n"],
+  ["- One\n\n* Zed\n\n  -\n", "* One\n\n- Zed\n-\n  *\n"],
+])
+  addWithQuote({ state: "Enter at the end of Zed", seed, make: enterAt("Zed", true), written });
+
+for (const { state, seed, make, written, spread } of exactTreeRows) {
+  test(`what the editor shows reads back: ${state}: ${JSON.stringify(seed)}`, async () => {
+    const engine = await createHeadlessProof();
+    await withMarksEditor(
+      seed,
+      (editor) => {
+        make(editor);
+        const shown = editor.view.state.doc;
+        const want = heldByMarkdown(shapeOf(shown));
+        // The live editor's writer, then the headless engine's.
+        for (const saved of [
+          editor.handle.getMarkdown(),
+          engine.serializeMarkdown(engine.schema.nodeFromJSON(shown.toJSON())),
+        ]) {
+          const reopened = engine.parseMarkdown(saved);
+          for (const type of ["hr", "code_block"])
+            expect(countOf(reopened, type)).toBeLessThanOrEqual(countOf(shown, type));
+          expect(shapeOf(reopened)).toEqual(want);
+          if (spread !== undefined)
+            expect(spreadsOfItemsHolding(reopened, spread.holds)).toEqual([spread.value]);
+          if (written !== undefined) expect(saved).toBe(written);
+        }
+      },
+      { proofMarks: false }
+    );
+  });
+}
