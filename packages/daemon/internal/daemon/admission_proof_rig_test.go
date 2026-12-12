@@ -107,7 +107,7 @@ func (s *proofSignals) read(at time.Time) (signals.Snapshot, bool, error) {
 // admissionProject uses the real-daemon handover setup and the step-records rig's agents. Unlike
 // its seeded walks, every issue here enters through Dispatch's own todo/release producers. facts
 // is the booted daemon's own pool and the board's owedPasses its owed-pass timer, which each boot
-// hands the rig (hearPasses) and owedPassesPaid reads.
+// hands the rig (hearPasses) and passesSettled reads.
 type admissionProject struct {
 	*stepRecordsRig
 	board   *personHandoverRig
@@ -309,63 +309,92 @@ func (r *admissionProject) keepsPermit(key string, want record.RunPermit) {
 	}
 }
 
-// owedPassesPaid waits until the daemon has paid every admission pass owed for the facts it
-// committed before the call, so a check made next reads the state that pass judged. A fact whose
-// transaction wrote a record admission reads, such as the copy of a Dispatch issue an edit
-// changes, runs no pass of its own: it owes one, which the owed-pass timer applies after its rest
-// (wakeForOwedPasses). A read made once the fact's processed mark shows would see the state from
-// before any pass judged that write.
+// passesSettled waits until the daemon has judged every fact it committed before the call on a
+// current delivery-rank decision, so a check made next reads the state those passes left. Two
+// passes can stand between such a fact and a start: the owed pass and the pass of a rank read.
 //
-// The read of the timer is ordered after the facts' own reports. A fact tells the timer its owe,
-// and a pass its payment, from a commit hook that runs after the COMMIT that makes the processed
-// mark visible and before the fact hands the pool's fact turn on (intake.OnCommitBeforeNextFact),
-// so counts read right after the mark can lack the owe. Each such fact took the turn before its
-// transaction and holds it through those hooks, so taking the turn here (store.Pool.FactTurn) and
-// handing it straight back waits them out.
+// A fact whose transaction wrote a record admission reads, such as the copy of a Dispatch issue an
+// edit changes, runs no pass of its own: it owes one, which the owed-pass timer applies after its
+// rest (wakeForOwedPasses). A fact tells the timer its owe, and a pass its payment, from a commit
+// hook that runs after the COMMIT that makes the fact's processed mark visible and before the fact
+// hands the pool's fact turn on (intake.OnCommitBeforeNextFact), so counts read right after the
+// mark can lack the owe. Each such fact took the turn before its transaction and holds it through
+// those hooks, so taking the turn here (store.Pool.FactTurn) and handing it straight back waits
+// them out, and the owed count read then counts every pass those facts owe. A pass reports as its
+// payment the owed count it read when it began, and reports only after its own COMMIT, so a
+// payment of at least that count is a pass that began after every one of those owes and whose
+// admissions and queued starts are committed. A fact that wrote no record admission reads owes
+// nothing, since it left every input of the last pass as that pass read it, and a fact that ran
+// its own pass committed it with its own writes.
 //
-// The owed count read then counts every pass those facts owe. A pass reports as its payment the
-// owed count it read when it began, and reports only after its own COMMIT, so a payment of at
-// least that count is a pass that began after every one of those owes and whose admissions and
-// queued starts are committed. Where that count is paid already, the wait ends at once: each fact
-// that owed a pass has had one, a fact that ran its own pass committed it with its own writes, and
-// a fact that wrote no record admission reads owes none, since it left every input of the last
-// pass as that pass read it. A commit whose outcome the store could not say runs its hooks after
-// the turn is handed on, which this does not order.
-func (r *admissionProject) owedPassesPaid() {
+// A new run starts only where a current Dispatch delivery-rank decision orders the line (admit's
+// promote). A fact that changes the line, or an issue the decision was read for, leaves no current
+// decision, so the pass that judges it starts no new run and asks for a read. The answer is a fact
+// whose own pass (intake.RankDecisionRead) starts what the new decision lets start and owes
+// nothing, and only such an answer stores a decision, in its pass's transaction. So the wait also
+// needs the state's admission.rank.unread empty. The state route judges the line as a pass does
+// (blockers.JudgeLine) and names a reason where the stored decision is unread or no longer covers
+// the line, its holders or the issues that wait for a slot; the stored unread column alone stays
+// empty after a pass that gave a row and asked again (admit's finalRank). An answer's pass can
+// change the line and ask again, so each round takes the turn and reads the owed count again, and
+// the wait ends at the first round that finds that count paid and no reason named. Under a Dispatch
+// that serves no delivery-rank route (record.RankReasonNoRoute) no decision is ever read and no new
+// run starts, so that reason ends the wait as a current decision does.
+//
+// A commit whose outcome the store could not say runs its hooks after the turn is handed on, which
+// this does not order.
+func (r *admissionProject) passesSettled() {
 	r.t.Helper()
 	passes, facts := r.board.owedPasses, r.facts
 	if passes == nil || facts == nil {
 		r.t.Fatal("the rig holds no owed-pass timer or pool of the booted daemon (hearPasses)")
 	}
 	bound := 30 * time.Second
-	turn, cancel := context.WithTimeout(r.t.Context(), bound)
+	settling, cancel := context.WithTimeout(r.t.Context(), bound)
 	defer cancel()
-	release, err := facts.FactTurn(turn)
-	if err != nil {
-		r.t.Fatalf("take the daemon's fact turn after the facts it committed: %v", err)
-	}
-	release()
-	passes.mu.Lock()
-	owed := passes.owed
-	passes.mu.Unlock()
-	var paid, owing uint64
-	deadline, _ := turn.Deadline()
-	if !testwait.Holds(time.Until(deadline), testwait.Poll, func() bool {
+	deadline, _ := settling.Deadline()
+	var owed, paid uint64
+	unread := "not read"
+	for {
+		release, err := facts.FactTurn(settling)
+		if err != nil {
+			r.t.Fatalf("within %s the daemon did not settle the admission passes before the check: its fact turn: %v; %d owed, %d paid, rank unread: %s",
+				bound, err, owed, paid, unread)
+		}
+		release()
 		passes.mu.Lock()
-		defer passes.mu.Unlock()
-		paid, owing = passes.paid, passes.owed
-		return owed <= paid
-	}) {
-		r.t.Fatalf("the daemon left unpaid within %s the admission passes owed before the check: %d owed then, %d paid, %d owed now", bound, owed, paid, owing)
+		owed = passes.owed
+		passes.mu.Unlock()
+		if testwait.Holds(time.Until(deadline), testwait.Poll, func() bool {
+			passes.mu.Lock()
+			defer passes.mu.Unlock()
+			paid = passes.paid
+			return owed <= paid
+		}) {
+			rank := r.d.state().Admission.Rank
+			if rank == nil {
+				r.t.Fatal("the daemon's state serves no admission rank to read the delivery-rank decision from")
+			}
+			if rank.Unread == nil || rank.Unread.Reason == record.RankReasonNoRoute {
+				return
+			}
+			unread = rank.Unread.Reason
+		}
+		if !time.Now().Before(deadline) {
+			r.t.Fatalf("within %s the daemon did not settle the admission passes before the check: %d owed, %d paid, rank unread: %s",
+				bound, owed, paid, unread)
+		}
+		time.Sleep(testwait.Poll)
 	}
 }
 
 // forbidden fails where any of keys started a new run: a live permit, a row, a runtime start or a
 // queued start. It reads once every admission pass owed for the facts applied before it is paid
-// (owedPassesPaid), so a start that pass made fails it.
+// and a current delivery-rank decision covers the line (passesSettled), so a start that the owed
+// pass or the rank read's pass made fails it.
 func (r *admissionProject) forbidden(keys ...string) {
 	r.t.Helper()
-	r.owedPassesPaid()
+	r.passesSettled()
 	state := r.d.state()
 	for _, key := range keys {
 		issue := recordOf(r.t, r.st.Pool(), r.records, key)
