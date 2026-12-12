@@ -115,7 +115,7 @@ func (s *server) admitController(r *http.Request, route apiRoute, caller model.A
 		return r, false, err
 	}
 	admission := controllerAdmission{project: project, session: caller.ID}
-	ctx := store.WithBeforeCommit(context.WithValue(r.Context(), controllerAdmissionKey{}, admission), recheckAdmittedController(admission))
+	ctx := store.WithBeforeRequestWriteCommit(context.WithValue(r.Context(), controllerAdmissionKey{}, admission), recheckAdmittedController(admission))
 	if s.afterControllerAdmitted != nil {
 		s.afterControllerAdmitted(ctx)
 	}
@@ -163,10 +163,10 @@ func (s *server) gateControllerRule(route apiRoute, handler http.HandlerFunc) ht
 	}
 }
 
-// recheckAdmittedController is the commit step (store.WithBeforeCommit) of a request the controller
-// rule admitted. Before each transaction commits, it reads the binding again under a share lock
-// (lockControllerRole): a controller replaced or cleared since admission is refused with
-// OAUTH_SCOPE_REQUIRED naming settings, and nothing commits; a match holds the binding until commit.
+// recheckAdmittedController is the request-write commit step installed for an admitted controller.
+// It reads the binding again under a share lock (lockControllerRole): a controller replaced or
+// cleared since admission is refused with OAUTH_SCOPE_REQUIRED; a match holds the binding until
+// commit. An independent rate-limit record omits this check but keeps idempotency bookkeeping.
 // The step runs after the write's own statements, so a write that takes the project's owner lock
 // has taken it first, in the order the publication takes the two.
 func recheckAdmittedController(admitted controllerAdmission) store.BeforeCommit {

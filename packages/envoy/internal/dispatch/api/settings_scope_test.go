@@ -2,13 +2,17 @@ package api
 
 import (
 	"context"
+	"github.com/jackc/pgx/v5"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // settingsScopeChallenge is the WWW-Authenticate header of a refusal for the settings scope.
@@ -331,6 +335,36 @@ func TestASettingsWriteRefusesAControllerReplacedAfterAdmission(t *testing.T) {
 				t.Fatalf("the refused write appended %d events", after-before)
 			}
 		})
+	}
+}
+
+func TestControllerReplacementDoesNotDiscardRateLimit(t *testing.T) {
+	t.Parallel()
+	rig := newSettingsScopeRig(t)
+	rig.saySession("controller", brokerTestProject, brokerTestSession)
+	rig.publishRevision(t, brokerTestProject, new(brokerTestSession), 1)
+	limits := ratelimit.New(rig.database.Pool)
+	var recordErr error
+	marked := false
+	rig.served.afterControllerAdmitted = func(ctx context.Context) {
+		rig.publishRevision(t, brokerTestProject, new("replacement-controller-session"), 2)
+		ctx = store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error {
+			marked = true
+			return nil
+		})
+		recordErr = limits.Record(ctx, "controller-replacement-test", time.Minute)
+	}
+	refused := rig.send(t, "controller", http.MethodPut, "/api/v1/projects/"+brokerTestProject+"/default-assignee", map[string]any{"assignee": "bob"})
+	rig.served.afterControllerAdmitted = nil
+	requireSettingsRefusal(t, "replaced controller's setting", refused)
+	if recordErr != nil {
+		t.Fatalf("recording the rate limit failed: %v", recordErr)
+	}
+	if !marked {
+		t.Fatal("the rate-limit record did not run the ordinary before-commit step")
+	}
+	if _, found, err := limits.Get(context.Background(), "controller-replacement-test"); err != nil || !found {
+		t.Fatalf("rate limit found=%t error=%v; want the recorded limit", found, err)
 	}
 }
 

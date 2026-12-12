@@ -1375,6 +1375,18 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	}
 	release := hold(ctx)
 	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+	if writeStep, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit); writeStep != nil {
+		later := beforeCommit
+		beforeCommit = func(ctx context.Context, tx pgx.Tx) error {
+			if err := writeStep(ctx, tx); err != nil {
+				return err
+			}
+			if later != nil {
+				return later(ctx, tx)
+			}
+			return nil
+		}
+	}
 	if release != nil || beforeCommit != nil {
 		tx = &trackedTx{Tx: tx, release: release, beforeCommit: beforeCommit}
 	}
@@ -1390,11 +1402,22 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 type beforeCommitKey struct{}
+type beforeRequestWriteCommitKey struct{}
+
+// WithBeforeRequestWriteCommit installs a check on the request's write transaction. A
+// separately committed side effect can remove it without removing idempotency bookkeeping.
+func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
+	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, step)
+}
+
+// WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
+func WithoutRequestWriteCommit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
+}
 
 // WithBeforeCommit returns ctx carrying step, which every transaction this pool opens under ctx,
 // or a context derived from it, takes before it commits (BeforeCommit). A keyed write marks its
-// Idempotency-Key committed this way, in the transaction of the write itself (api/request_keys.go),
-// and a settings write the controller rule admitted reads its binding again (api/controller_rule.go).
+// Idempotency-Key committed this way, in the transaction of the write itself (api/request_keys.go).
 // A step already on ctx stays: it runs first, then step, and the first error ends the commit, so
 // a layer that installs its step inside another's keeps both. A transaction already failed when
 // its caller commits it skips the steps: pgx answers that commit with its own rollback error, as
@@ -1421,7 +1444,7 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // of the request's write and no part of that write, so its transaction must not take the step
 // that marks the request's key committed.
 func WithoutBeforeCommit(ctx context.Context) context.Context {
-	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
+	return context.WithValue(WithoutRequestWriteCommit(ctx), beforeCommitKey{}, BeforeCommit(nil))
 }
 
 // trackedTx clears the caller's mark however the transaction ends, and takes the caller's
