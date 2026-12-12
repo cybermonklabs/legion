@@ -1,18 +1,23 @@
 package envoyload
 
 // stream_reader.go is H10's bracket (COUNTERS.md, "The bracket check"). The stream reader reads
-// the notification stream's last sequence with $JS.API.STREAM.INFO.<stream>, as the harness's
-// admin user (HarnessAdminUser) on one of the harness's own connections to the observer server,
-// outside every measured program and connection, once a second, and once just before and once
-// just after each event the harness causes, and records each reading with its start and end on
-// the Job's one clock. Side B's makers read around their own events (Around); every event RunEvent
-// makes, side A's among them, is read around by the event bracket hook this file registers with
-// events.go (RegisterEventBracketHook), in a run of the counters observer whose stream reader
-// reads (RunFor). A relay_start or consumer_recreated record's reading must lie from the later of
-// the last reading that started at least 2 s before the record's time and, for an event the
-// harness caused, its reading just before that event, to the first reading that started after the
+// the notification stream's state with $JS.API.STREAM.INFO.<stream>, as the harness's admin user
+// (HarnessAdminUser) on one of the harness's own connections to the observer server, outside every
+// measured program and connection, once a second, and once just before and once just after each
+// event the harness causes, and records each reading with its start and end on the Job's one
+// clock. Side B's makers read around their own events (Around); every event RunEvent makes, side
+// A's among them, is read around by the event bracket hook this file registers with events.go
+// (RegisterEventBracketHook), in a run of the counters observer whose stream reader reads
+// (RunFor). A relay_start or consumer_recreated record's reading must lie from the later of the
+// last reading that started at least 2 s before the record's time and, for an event the harness
+// caused, its reading just before that event, to the first reading that started after the
 // record's time. A failed read records its error and no sequence: it leaves a gap, and a record
 // whose bracket spans it is incomplete, never judged on the readings further out.
+//
+// Each reading also keeps the stream's identity, its first sequence and the sequences deleted
+// between its first and last, which the read asks for (deleted_details), so the readings name each
+// removal of a stored message the oldest owed age reads (Removals; COUNTERS.md, "The oldest owed
+// age"), and the deleted count the presence backlog's bound reads.
 
 import (
 	"context"
@@ -24,6 +29,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // The purposes of a stream reading (comparison-v1's receipts.stream_readings[].purpose).
@@ -50,9 +57,11 @@ const (
 	bracketJustBeforeEvent  = "just_before_event"
 )
 
-// StreamReading is one read of the stream's last sequence: when it started and ended, the
-// sequence, why it was read, the event it was read around and the error of a failed read, which
-// has no end and no sequence.
+// StreamReading is one read of the stream's state: when it started and ended, the last sequence,
+// why it was read, the event it was read around and the error of a failed read, which has no end
+// and no sequence. A successful read also keeps the stream's identity, its first sequence, the
+// count of messages deleted between its first and last, and, outside the record, the deleted
+// sequences the answer listed.
 type StreamReading struct {
 	StartedAt   time.Time  `json:"started_at"`
 	CompletedAt *time.Time `json:"completed_at"`
@@ -60,13 +69,28 @@ type StreamReading struct {
 	Purpose     string     `json:"purpose"`
 	Event       *string    `json:"event"`
 	Error       *string    `json:"error"`
+	StreamID    *string    `json:"stream_id,omitempty"`
+	FirstSeq    *uint64    `json:"first_seq,omitempty"`
+	NumDeleted  *uint64    `json:"num_deleted,omitempty"`
+	deleted     []uint64
 }
 
 func (r StreamReading) ok() bool { return r.Error == nil && r.LastSeq != nil }
 
-// StreamReader reads the stream's last sequence with read, on the clock now and sleep.
+// StreamInfo is what one STREAM.INFO answer gives the reader: the stream's identity (its
+// metadata key bus.StreamIDMetadataKey, "" where it has none), its first and last sequences, the
+// count of messages deleted between them, and the deleted sequences the answer listed.
+type StreamInfo struct {
+	StreamID   string
+	FirstSeq   uint64
+	LastSeq    uint64
+	NumDeleted uint64
+	Deleted    []uint64
+}
+
+// StreamReader reads the stream's state with read, on the clock now and sleep.
 type StreamReader struct {
-	read  func(context.Context) (uint64, error)
+	read  func(context.Context) (StreamInfo, error)
 	now   func() time.Time
 	sleep func(context.Context, time.Duration) error
 
@@ -77,7 +101,7 @@ type StreamReader struct {
 }
 
 // NewStreamReader is a reader whose reads are read, timed on now, which waits with sleep.
-func NewStreamReader(read func(context.Context) (uint64, error), now func() time.Time, sleep func(context.Context, time.Duration) error) *StreamReader {
+func NewStreamReader(read func(context.Context) (StreamInfo, error), now func() time.Time, sleep func(context.Context, time.Duration) error) *StreamReader {
 	return &StreamReader{read: read, now: now, sleep: sleep, events: map[string]bool{}}
 }
 
@@ -87,11 +111,15 @@ func (r *StreamReader) readOnce(ctx context.Context, purpose, event string) Stre
 	if event != "" {
 		reading.Event = new(event)
 	}
-	seq, err := r.read(ctx)
+	info, err := r.read(ctx)
 	if err != nil {
 		reading.Error = new(err.Error())
 	} else {
-		reading.CompletedAt, reading.LastSeq = new(r.now()), new(seq)
+		reading.CompletedAt, reading.LastSeq, reading.FirstSeq, reading.NumDeleted = new(r.now()), new(info.LastSeq), new(info.FirstSeq), new(info.NumDeleted)
+		if info.StreamID != "" {
+			reading.StreamID = new(info.StreamID)
+		}
+		reading.deleted = info.Deleted
 	}
 	r.mu.Lock()
 	r.readings = append(r.readings, reading)
@@ -355,45 +383,105 @@ func (rs StreamReadings) Bracket(rec BracketRecord) StreamBracket {
 	return b
 }
 
-// StreamInfoLastSequence is a read of stream's last sequence by one $JS.API.STREAM.INFO request
-// on nc, one of the harness's own connections, which connects as the harness's admin user
-// (HarnessAdminUser) and belongs to no measured program.
-func StreamInfoLastSequence(nc *nats.Conn, stream string) func(context.Context) (uint64, error) {
+// Removals are the removals of stored messages the readings observed, each at the start of the
+// reading before it, the earliest it can have gone: between two successful readings of one stream
+// identity, each sequence below the later reading's first sequence and each it lists deleted that
+// the earlier reading neither lists deleted nor had already passed. Where the readings cannot name
+// every removal between two readings, that span is a gap of the frame tap's evidence: the later
+// reading lists fewer deleted sequences than it counts, the last sequence moved back, or the
+// stream's identity changed, after which every message the earlier reading held is gone and one
+// stored and removed between the two is unknown.
+func (rs StreamReadings) Removals() ([]OwedRemoval, []OwedGap) {
+	readings := slices.DeleteFunc(slices.Clone(rs), func(r StreamReading) bool { return !r.ok() || r.FirstSeq == nil })
+	slices.SortStableFunc(readings, func(a, b StreamReading) int { return a.StartedAt.Compare(b.StartedAt) })
+	var removals []OwedRemoval
+	var gaps []OwedGap
+	for i := 1; i < len(readings); i++ {
+		before, after := readings[i-1], readings[i]
+		id, deleted := deref(before.StreamID), map[uint64]bool{}
+		for _, s := range before.deleted {
+			deleted[s] = true
+		}
+		gap := func(format string, args ...any) {
+			gaps = append(gaps, OwedGap{From: before.StartedAt, To: *after.CompletedAt, Cause: fmt.Sprintf(format, args...)})
+		}
+		if next := deref(after.StreamID); next != id {
+			for s := *before.FirstSeq; s <= *before.LastSeq && s > 0; s++ {
+				if !deleted[s] {
+					removals = append(removals, OwedRemoval{StreamID: id, StreamSeq: s, At: before.StartedAt})
+				}
+			}
+			gap("the stream's identity changed from %q to %q between the readings at %s and %s", id, next, before.StartedAt.Format(time.RFC3339Nano), after.StartedAt.Format(time.RFC3339Nano))
+			continue
+		}
+		if *after.LastSeq < *before.LastSeq {
+			gap("the stream's last sequence moved back from %d to %d between the readings at %s and %s", *before.LastSeq, *after.LastSeq, before.StartedAt.Format(time.RFC3339Nano), after.StartedAt.Format(time.RFC3339Nano))
+		}
+		if n := after.NumDeleted; n != nil && uint64(len(after.deleted)) < *n {
+			gap("the reading at %s counts %d deleted messages and lists %d", after.StartedAt.Format(time.RFC3339Nano), *n, len(after.deleted))
+		}
+		for s := *before.FirstSeq; s < *after.FirstSeq; s++ {
+			if !deleted[s] {
+				removals = append(removals, OwedRemoval{StreamID: id, StreamSeq: s, At: before.StartedAt})
+			}
+		}
+		for _, s := range after.deleted {
+			if !deleted[s] && s >= *before.FirstSeq {
+				removals = append(removals, OwedRemoval{StreamID: id, StreamSeq: s, At: before.StartedAt})
+			}
+		}
+	}
+	return removals, gaps
+}
+
+// StreamInfoOf is a read of stream's state by one $JS.API.STREAM.INFO request on nc, one of the
+// harness's own connections, which connects as the harness's admin user (HarnessAdminUser) and
+// belongs to no measured program. The request asks for the deleted sequences (deleted_details).
+func StreamInfoOf(nc *nats.Conn, stream string) func(context.Context) (StreamInfo, error) {
 	subject := apiSubjectPrefix + "STREAM.INFO." + stream
-	return func(ctx context.Context) (uint64, error) {
-		answer, err := nc.RequestWithContext(ctx, subject, nil)
+	request := []byte(`{"deleted_details":true}`)
+	return func(ctx context.Context) (StreamInfo, error) {
+		answer, err := nc.RequestWithContext(ctx, subject, request)
 		if err != nil {
-			return 0, fmt.Errorf("%s: %w", subject, err)
+			return StreamInfo{}, fmt.Errorf("%s: %w", subject, err)
 		}
-		seq, err := ParseStreamInfoLastSequence(answer.Data)
+		info, err := ParseStreamInfo(answer.Data)
 		if err != nil {
-			return 0, fmt.Errorf("%s: %w", subject, err)
+			return StreamInfo{}, fmt.Errorf("%s: %w", subject, err)
 		}
-		return seq, nil
+		return info, nil
 	}
 }
 
-// ParseStreamInfoLastSequence is state.last_seq of a STREAM.INFO answer. An answer with a JSON
-// error, or with no state.last_seq, is an error.
-func ParseStreamInfoLastSequence(payload []byte) (uint64, error) {
+// ParseStreamInfo is the stream's state a STREAM.INFO answer gives: its config's metadata
+// identity, and state.first_seq, state.last_seq, state.num_deleted and state.deleted. An answer
+// with a JSON error, or with no state.last_seq, is an error.
+func ParseStreamInfo(payload []byte) (StreamInfo, error) {
 	var answer struct {
 		Error *struct {
 			Code        int    `json:"code"`
 			ErrCode     int    `json:"err_code"`
 			Description string `json:"description"`
 		} `json:"error"`
+		Config struct {
+			Metadata map[string]string `json:"metadata"`
+		} `json:"config"`
 		State *struct {
-			LastSeq *uint64 `json:"last_seq"`
+			FirstSeq   uint64   `json:"first_seq"`
+			LastSeq    *uint64  `json:"last_seq"`
+			NumDeleted uint64   `json:"num_deleted"`
+			Deleted    []uint64 `json:"deleted"`
 		} `json:"state"`
 	}
 	if err := json.Unmarshal(payload, &answer); err != nil {
-		return 0, fmt.Errorf("the stream info answer does not parse: %w", err)
+		return StreamInfo{}, fmt.Errorf("the stream info answer does not parse: %w", err)
 	}
 	if answer.Error != nil {
-		return 0, fmt.Errorf("the stream info answer is the error %d (%d): %s", answer.Error.Code, answer.Error.ErrCode, answer.Error.Description)
+		return StreamInfo{}, fmt.Errorf("the stream info answer is the error %d (%d): %s", answer.Error.Code, answer.Error.ErrCode, answer.Error.Description)
 	}
 	if answer.State == nil || answer.State.LastSeq == nil {
-		return 0, errors.New("the stream info answer has no state.last_seq")
+		return StreamInfo{}, errors.New("the stream info answer has no state.last_seq")
 	}
-	return *answer.State.LastSeq, nil
+	s := answer.State
+	return StreamInfo{StreamID: answer.Config.Metadata[bus.StreamIDMetadataKey], FirstSeq: s.FirstSeq, LastSeq: *s.LastSeq, NumDeleted: s.NumDeleted, Deleted: s.Deleted}, nil
 }

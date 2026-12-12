@@ -660,8 +660,8 @@ func headStepReadings(t *testing.T) (StreamReadings, func(RelayRecord) RecordCau
 		var seq *uint64
 		for _, f := range frames {
 			if f.Op == WireMsg {
-				if v, err := ParseStreamInfoLastSequence(f.Payload); err == nil {
-					seq = new(v)
+				if info, err := ParseStreamInfo(f.Payload); err == nil {
+					seq = new(info.LastSeq)
 				}
 			}
 		}

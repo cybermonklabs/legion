@@ -1,12 +1,14 @@
 package envoyload
 
 // counters_observer.go is side B's observer, counters (COUNTERS.md, "Interfaces side B adds
-// through"; "The comparison record"). It starts the taps, the stream reader and the binding reads
-// before any compared program starts; it scrapes each program once the programs run and as each
-// phase starts; it runs the census case, the binding freshness case or the probe stops a knob
-// names at the time "Run rules of side B" gives; it settles the run before the end stop; and its
-// finalizers, in order, admit the never-relayed population (a run of the variant unrelayed_plant),
-// compare every shutdown relay end (ShutdownRelayEndFinalizer) and write the comparison object.
+// through"; "The comparison record"). It starts the taps, the frame tap, the stream reader and the
+// binding reads before any compared program starts; it scrapes each program once the programs run,
+// as each phase starts and every 10 seconds between the programs' start and the end stop, each
+// scrape after a sample of the request tap; it runs the census case, the binding freshness case or
+// the probe stops a knob names at the time "Run rules of side B" gives, the stops on the run's
+// probe control; it settles the run before the end stop; and its finalizers, in order, admit the
+// never-relayed population (a run of the variant unrelayed_plant), compare every shutdown relay end
+// (ShutdownRelayEndFinalizer) and write the comparison object, every section its run makes.
 //
 // ObserverContext gives the run, the recorder and the working directory, and nothing of the run's
 // cluster, moments or records. What the observer needs of side A's driver beyond it is
@@ -23,6 +25,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -30,9 +34,12 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/alertrules"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 // The checks that hold the reader cases: the census cases are h-v-recipients', the binding
@@ -53,8 +60,8 @@ const (
 var ErrNoCountersDriver = errors.New("side A gives the counters observer no CountersDriver: ObserverContext holds the run, " +
 	"the recorder and the working directory, and no hook before the first program starts, once the programs run, at each phase's " +
 	"start, once the producers stop or before the end stop; no cluster connection or monitor reads; no scrape of a program's /metrics; " +
-	"no settle reads; no session driver's records; no census or binding freshness case parts; no start of the program probe; and no " +
-	"way to write results.json's comparison")
+	"no settle reads; no session driver's records; no census or binding freshness case parts; no probe control; no server logs; no " +
+	"reader of the results folder; and no way to write results.json's comparison")
 
 // CountersDriver is what the counters observer needs of side A's load driver that ObserverContext
 // does not give at this head. Each hook registers act, which the driver calls at that moment of
@@ -97,17 +104,35 @@ type CountersDriver interface {
 	// h-v-traffic, and the observer asks for them in no other.
 	CensusCase(name string) (*CensusCaseRun, error)
 	GaugeCase(name string) (*GaugeCaseRun, error)
-	// Probe starts each generation of the program probe, and reads the lastScrape times the
-	// evaluator's Prometheus reported for each generation's target (ProbeStops.Scrapes).
-	Probe() (ProbeStarter, func(generation int) []time.Time)
+	// Probe is the run's probe control (ProbeControl, as EventContext.Probe gives it), nil where
+	// the run names no probe, and the lastScrape times the evaluator's Prometheus reported for each
+	// generation's target (ProbeStops.Scrapes).
+	Probe() (ProbeControl, func(generation int) []time.Time)
+	// ServerLogs is each NATS server's log as the collector read it, in parts (ServerLogPart),
+	// read whole by the finalization: each server's last part reaches the file's end after the
+	// server's process exited.
+	ServerLogs(ctx context.Context) ([]ServerLogPart, error)
+	// Results is a read-only reader of the run's results folder, nil where there is none.
+	Results() CountersResults
 	// SetComparison sets results.json's comparison object.
 	SetComparison(ext ExtensionObject)
+}
+
+// CountersResults is a read-only reader of the results folder a run writes into: each run it
+// holds, and a run's newest attempt as APIProofRun gives it (its end record, the results.json
+// object with its generation, size and SHA-256, and a reader of the attempt's folder, whose
+// artifacts it holds). The comparison writer reads the same-head h-v-api-accounting proof through
+// it.
+type CountersResults interface {
+	Runs(ctx context.Context) ([]string, error)
+	NewestAttempt(ctx context.Context, run string) (APIProofRun, error)
 }
 
 // CountersCluster is the run's cluster as the observer reads it: a connection of the observer
 // user to the run's observer_server, a user of its own that side A's auth.go adds only in a run
 // with an observer other than core, with an inbox prefix of its own, which may subscribe $JS.API.>,
-// $JS.ACK.>, the consumer advisories and every generation's inbox prefix, and send JetStream API
+// $JS.ACK.>, the consumer advisories, every generation's inbox prefix and every session's relay
+// subject (bus.DeliverSubjectPrefix), publish the taps' markers there, and send JetStream API
 // requests; that user's identity, whose requests the lifetime map keeps apart from every measured
 // program's, so none counts as load; the servers' names; and each server's
 // /connz?subs=1&auth=true, every page, and /varz now. Every tap and reader connects as that user.
@@ -135,20 +160,52 @@ type ProgramMetrics struct {
 // fault and drive record; the moves its events made; the relay log records its events must cause;
 // the servers' consumer info of each moved session's consumer; each phase's live sessions and the
 // values its script offered of each label kept whole; forget_then_complete's session; the series
-// the baseline build of each program serves, by program; and the run's evaluator's intervals
-// (EvaluatorRecord.Intervals), nil where the run starts no evaluator.
+// the baseline build of each program serves, by program; and the run's evaluator's record, nil
+// where the run starts no evaluator, whose rendered rules file (RulesRendered) the finalization can
+// still read. Beside them, the record of the harness's own ledgers:
+//   - States: each session's state in the listener's registry over the run, as the session driver
+//     knows it (registrations, silences, reaps);
+//   - Owed: the messages the harness owes each session, sent or not, which the full owed-age rule
+//     reads;
+//   - ListenerBuild: the listener build's commit, its served-series list at that commit and what
+//     its docs give of the full owed-age gauge, which only the driver's build step reads;
+//   - Stored: every message the independent ordered stream consumer read, with its family;
+//   - RoleSends: each role send the harness made, by path, caller class and caller;
+//   - Ledger: the registration and role ledger's count of each label set of the live-session and
+//     role gauges, by listener generation, as it changed;
+//   - Stopping: when the driver sent each listener generation it stopped its SIGTERM;
+//   - Operations: the evidence of each event that settles an API operation.
 type CountersRecords struct {
-	Frames             []ReceiptFrame
-	Replies            []ReceiptReply
-	Processes          []RelayProcess
-	Events             []EventRecord
-	Moves              []HarnessMove
-	Expected           []ExpectedRecord
-	Consumers          []BindingConsumerRead
-	Phases             []CountersPhase
-	ForgetCaseSession  string
-	BaselineServed     map[string][]string
-	EvaluatorIntervals *EvaluatorIntervals
+	Frames            []ReceiptFrame
+	Replies           []ReceiptReply
+	Processes         []RelayProcess
+	Events            []EventRecord
+	Moves             []HarnessMove
+	Expected          []ExpectedRecord
+	Consumers         []BindingConsumerRead
+	Phases            []CountersPhase
+	ForgetCaseSession string
+	BaselineServed    map[string][]string
+	Evaluator         *EvaluatorRecord
+	States            []OwedStateSpan
+	Owed              []OwedInterval
+	ListenerBuild     *OwedAgeBuild
+	Stored            []StoredMessage
+	RoleSends         []RoleSend
+	Ledger            []CountersLedgerCount
+	Stopping          map[string]time.Time
+	Operations        []APIOperationEvidence
+}
+
+// CountersLedgerCount is the harness's ledger count, from At on, of one label set of
+// envoy_live_sessions (its sessions registered with the listener generation, by plugin and plugin
+// version) or envoy_roles_held (its roles), for one listener generation.
+type CountersLedgerCount struct {
+	InstanceID string
+	At         time.Time
+	Series     string
+	Labels     map[string]string
+	Count      float64
 }
 
 // CountersPhase is one phase as its script offered it: its live sessions and each value of a
@@ -159,50 +216,18 @@ type CountersPhase struct {
 	Offered      []CardinalityOffered
 }
 
-// CountersValueSource is a reader of side B the comparison writer feeds: from the run's evidence,
-// the harness values it gives CompareSeries, and the section of the record it owns, which it
-// fills. The census, binding freshness and owed-age readers register one each
-// (RegisterCountersValueSource).
-type CountersValueSource interface {
-	Read(ev *CountersEvidence, rec *ComparisonRecord) ([]HarnessValue, error)
-}
-
-var countersValueSources = struct {
-	sync.RWMutex
-	m map[string]CountersValueSource
-}{m: map[string]CountersValueSource{}}
-
-// RegisterCountersValueSource registers a source the comparison writer reads, by name, as its
-// file does at init. It panics on an empty name, a nil source or a name already taken.
-func RegisterCountersValueSource(name string, s CountersValueSource) {
-	if name == "" || s == nil {
-		panic("envoyload: RegisterCountersValueSource needs a name and a source")
-	}
-	countersValueSources.Lock()
-	defer countersValueSources.Unlock()
-	if _, ok := countersValueSources.m[name]; ok {
-		panic("envoyload: counters value source " + name + " is registered twice")
-	}
-	countersValueSources.m[name] = s
-}
-
-// registeredValueSources is every registered value source, by name.
-func registeredValueSources() map[string]CountersValueSource {
-	countersValueSources.RLock()
-	defer countersValueSources.RUnlock()
-	return maps.Clone(countersValueSources.m)
-}
-
-// CountersEvidence is what the comparison writer read of one run, which each registered reader
-// takes: the run; the settle; the baseline scrape, each phase's start scrape and the settled cut's
-// scrape; the served samples of that cut; the driver's records; every listener's relay log
+// CountersEvidence is what the comparison writer read of one run: the run; the settle; the
+// baseline scrape, each phase's start scrape, the observer's own 10-second rounds and the settled
+// cut's scrape; the served samples of that cut; the driver's records; every listener's relay log
 // records; the stream readings; the binding reads; the acknowledgement tap's observation, nil
-// where it is incomplete (AckErr); and the census and binding freshness cases' records.
+// where it is incomplete (AckErr); the census and binding freshness cases' records; and each
+// listener output stream read whole, with whether every one of them read.
 type CountersEvidence struct {
 	Run      *EffectiveRun
 	Settle   *SettleResult
 	Baseline []ProgramMetrics
 	Phases   []CountersPhaseScrape
+	Rounds   []CountersRound
 	Final    []ProgramMetrics
 	Served   []ServedSample
 	Records  CountersRecords
@@ -213,6 +238,9 @@ type CountersEvidence struct {
 	AckErr   error
 	Census   *CensusCaseRecord
 	Gauge    *GaugeCaseRecord
+
+	outputs      []listenerOutput
+	outputsWhole bool
 }
 
 // CountersPhaseScrape is the scrape the observer took as a phase started, or its error.
@@ -222,6 +250,18 @@ type CountersPhaseScrape struct {
 	Metrics []ProgramMetrics
 	Error   string
 }
+
+// CountersRound is one of the observer's own scrape rounds: when it began, and each program's
+// /metrics answer, or the error of a scrape that failed.
+type CountersRound struct {
+	At      time.Time
+	Metrics []ProgramMetrics
+	Error   string
+}
+
+// countersRoundInterval is the pace of the observer's own scrape rounds, the driver's 10-second
+// scrapes of COUNTERS.md ("Exercised", "The oldest owed age").
+const countersRoundInterval = 10 * time.Second
 
 func init() {
 	RegisterObserverImpl(&countersObserver{driver: noCountersDriver, clock: clock.Real()})
@@ -245,9 +285,9 @@ type countersKey struct{ run, pod string }
 func (o *countersObserver) Name() string { return countersObserverName }
 
 // Prepare takes the attempt's driver and registers the observer's acts at their moments: the taps
-// and readers before the programs, the baseline scrape and the probe once they run, a scrape and
-// any probe stop at each phase's start, the census or binding freshness case once the producers
-// stop, and the settle before the end stop.
+// and readers before the programs, the baseline scrape, the scrape rounds and the probe once they
+// run, a scrape and any probe stop at each phase's start, the census or binding freshness case
+// once the producers stop, and the end of the rounds and the settle before the end stop.
 func (o *countersObserver) Prepare(_ context.Context, oc *ObserverContext) error {
 	if oc == nil || oc.Run == nil || oc.Recorder == nil {
 		return errors.New("counters: the observer needs the run and its recorder")
@@ -260,7 +300,7 @@ func (o *countersObserver) Prepare(_ context.Context, oc *ObserverContext) error
 	if err != nil {
 		return err
 	}
-	a.store = oc.Recorder.Store
+	a.store, a.harnessCommit = oc.Recorder.Store, oc.Recorder.Harness.Commit
 	key := countersKey{oc.Recorder.RunID, oc.Recorder.PodUID}
 	o.mu.Lock()
 	if o.attempts == nil {
@@ -347,43 +387,65 @@ type countersAttempt struct {
 	clock        clock.Clock
 	settleCensus *SettleCensus
 	// store is the attempt's object store, where a census or binding freshness case keeps each raw
-	// read its record names.
+	// read its record names, and the API section each cut's answer; read back, it holds the
+	// probe's spooled output.
 	store ObjectStore
+	// harnessCommit is the run's harness commit, whose h-v-api-accounting proof the API section
+	// needs.
+	harnessCommit string
 
 	censusCase, gaugeCase string
 	stopsByPhase          map[string]string
 
-	mu             sync.Mutex
-	lifetimes      *ProgramLifetimes
-	requests       *RequestTap
-	replies        *ReplyTap
-	acks           *AckTap
-	stream         *StreamReader
-	binding        *BindingReader
-	stopReaders    context.CancelFunc
-	readers        sync.WaitGroup
-	readerErrs     []string
-	baseline       []ProgramMetrics
-	baselineErr    string
-	phases         []CountersPhaseScrape
-	census         *CensusCaseRecord
-	gauge          *GaugeCaseRecord
-	probeStops     ProbeStops
-	paced          *PacedProbe
-	probeProcesses map[int]*ProbeProcess
-	probeErr       string
-	stops          []ProbeStopRecord
-	stopsRunning   sync.WaitGroup
-	settle         *SettleResult
-	lastScrape     []ProgramMetrics
-	cut            time.Time
-	neverRelayed   *NeverRelayed
+	// scrapeMu orders the scrapes, so each one's request tap sample comes just before it.
+	scrapeMu sync.Mutex
+
+	mu            sync.Mutex
+	lifetimes     *ProgramLifetimes
+	observer      HarnessObserverIdentity
+	servers       []string
+	requests      *RequestTap
+	subscribedAt  time.Time
+	replies       *ReplyTap
+	acks          *AckTap
+	frames        *FrameTap
+	frameHealth   []tapHealthAt
+	stream        *StreamReader
+	binding       *BindingReader
+	stopReaders   context.CancelFunc
+	readers       sync.WaitGroup
+	readerErrs    []string
+	baseline      []ProgramMetrics
+	baselineErr   string
+	phases        []CountersPhaseScrape
+	rounds        []CountersRound
+	apiScrapes    []APIScrape
+	stopRounds    context.CancelFunc
+	roundsRunning sync.WaitGroup
+	census        *CensusCaseRecord
+	gauge         *GaugeCaseRecord
+	probe         ProbeControl
+	probeStops    ProbeStops
+	paced         *PacedProbe
+	probeErr      string
+	stops         []countersStop
+	stopsRunning  sync.WaitGroup
+	settle        *SettleResult
+	lastScrape    []ProgramMetrics
+	cut           time.Time
+	neverRelayed  *NeverRelayed
+}
+
+// tapHealthAt is what a tap had lost by a moment (TapHealth), read at it.
+type tapHealthAt struct {
+	At     time.Time
+	Health TapHealth
 }
 
 // newCountersAttempt reads the knobs of side B's run rules: census_case, gauge_case and
 // probe_stops, which the run rules have already checked.
 func newCountersAttempt(run *EffectiveRun, d CountersDriver, clk clock.Clock) (*countersAttempt, error) {
-	a := &countersAttempt{run: run, driver: d, clock: clk, stopsByPhase: map[string]string{}, probeProcesses: map[int]*ProbeProcess{}}
+	a := &countersAttempt{run: run, driver: d, clock: clk, stopsByPhase: map[string]string{}}
 	rf := &run.Run
 	var errs []error
 	// The case actions exist only in a run of the check that holds the reader cases.
@@ -414,10 +476,10 @@ func newCountersAttempt(run *EffectiveRun, d CountersDriver, clk clock.Clock) (*
 	return a, nil
 }
 
-// start starts the taps, the stream reader and the binding reads, in that order, each with one
-// reading taken before it returns, so every compared program's first request, delivery and bind
-// fall inside them. The readers run on a lifetime of their own, past the work deadline, through
-// the finalizers.
+// start starts the taps, the frame tap, the stream reader and the binding reads, in that order,
+// each with one reading taken before it returns, so every compared program's first request,
+// delivery, frame and bind fall inside them. The readers run on a lifetime of their own, past the
+// work deadline, through the finalizers.
 func (a *countersAttempt) start(ctx context.Context) (err error) {
 	c := a.driver.Cluster()
 	switch {
@@ -426,13 +488,13 @@ func (a *countersAttempt) start(ctx context.Context) (err error) {
 	case c.Connz == nil || c.Varz == nil || len(c.Servers) == 0:
 		return errors.New("counters: the cluster gives no server, /connz or /varz read for the binding reads")
 	}
-	lifetimes, err := runLifetimes(a.run, c.Observer)
+	lifetimes, err := runLifetimes(a.run, c.Observer, nil)
 	if err != nil {
 		return fmt.Errorf("counters: %w", err)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.lifetimes = lifetimes
+	a.lifetimes, a.observer, a.servers = lifetimes, c.Observer, slices.Clone(c.Servers)
 	defer func() {
 		if err != nil {
 			a.closeTaps()
@@ -441,13 +503,18 @@ func (a *countersAttempt) start(ctx context.Context) (err error) {
 	if a.requests, err = StartRequestTap(c.Conn, lifetimes); err != nil {
 		return fmt.Errorf("counters: the request tap: %w", err)
 	}
+	a.subscribedAt = a.clock.Now()
 	if a.replies, err = StartReplyTap(c.Conn, lifetimes); err != nil {
 		return fmt.Errorf("counters: the reply tap: %w", err)
 	}
 	if a.acks, err = StartAckTap(c.Conn); err != nil {
 		return fmt.Errorf("counters: the acknowledgement tap: %w", err)
 	}
-	a.stream = NewStreamReader(StreamInfoLastSequence(c.Conn, bus.Stream), a.clock.Now, a.clock.Sleep)
+	if a.frames, err = StartFrameTap(c.Conn); err != nil {
+		return fmt.Errorf("counters: the frame tap: %w", err)
+	}
+	a.frameHealth = []tapHealthAt{{At: a.clock.Now(), Health: a.frames.Health()}}
+	a.stream = NewStreamReader(StreamInfoOf(c.Conn, bus.Stream), a.clock.Now, a.clock.Sleep)
 	a.binding = &BindingReader{Machines: listenerMachines(a.run), Servers: slices.Clone(c.Servers), Durable: NATSBindingDurable(c.Conn),
 		Connz: c.Connz, Varz: c.Varz, Now: a.clock.Now, Sleep: a.clock.Sleep}
 	a.stream.readOnce(ctx, StreamReadPeriodic, "")
@@ -480,11 +547,15 @@ func (a *countersAttempt) closeTaps() {
 	if a.acks != nil {
 		_ = a.acks.Close()
 	}
-	a.requests, a.replies, a.acks = nil, nil, nil
+	if a.frames != nil {
+		_ = a.frames.Close()
+	}
+	a.requests, a.replies, a.acks, a.frames = nil, nil, nil, nil
 }
 
-// stop ends the readers and the taps, once the comparison is written.
+// stop ends the scrape rounds, the readers and the taps, once the comparison is written.
 func (a *countersAttempt) stop() {
+	a.endRounds()
 	a.mu.Lock()
 	cancel := a.stopReaders
 	a.stopReaders = nil
@@ -498,39 +569,118 @@ func (a *countersAttempt) stop() {
 	a.mu.Unlock()
 }
 
-// afterPrograms takes the baseline scrape, after the programs start and before any load, and
-// starts the probe where the run makes the probe stops. A failed scrape is kept as missing
-// evidence; a probe that does not start fails the run, whose stops it was for.
-func (a *countersAttempt) afterPrograms(ctx context.Context) error {
+// scrape reads every program generation's /metrics through the driver, just after the request
+// tap's sample of the requests it recorded so far, and keeps both as one round of the API
+// section's cuts. Scrapes run one at a time.
+func (a *countersAttempt) scrape(ctx context.Context) ([]ProgramMetrics, error) {
+	a.scrapeMu.Lock()
+	defer a.scrapeMu.Unlock()
+	before := a.requestSample(ctx)
 	metrics, err := a.driver.Scrape(ctx)
+	a.mu.Lock()
+	a.apiScrapes = append(a.apiScrapes, APIScrape{Before: before, Metrics: metrics})
+	a.mu.Unlock()
+	return metrics, err
+}
+
+// requestSample is the request tap's count of the requests it recorded under each prefix once a
+// flush returned, with why it may have lost requests by then; nil where the tap did not start.
+func (a *countersAttempt) requestSample(ctx context.Context) *APIRecorderSample {
+	a.mu.Lock()
+	requests := a.requests
+	a.mu.Unlock()
+	if requests == nil {
+		return nil
+	}
+	s := &APIRecorderSample{StartedAt: a.clock.Now()}
+	if err := requests.Flush(ctx); err != nil {
+		s.Lost = fmt.Errorf("the request tap's flush: %w", err)
+	}
+	s.Counts, s.EndedAt = requests.Counts(), a.clock.Now()
+	if err := requests.Health().Check("request tap"); err != nil && s.Lost == nil {
+		s.Lost = err
+	}
+	return s
+}
+
+// startRounds takes a scrape round before it returns, so the first is the programs' start's, and
+// then one every countersRoundInterval, each with the frame tap's health once it ended, until
+// endRounds; a scrape endRounds cut short is no round.
+func (a *countersAttempt) startRounds(ctx context.Context) {
+	life, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	a.mu.Lock()
+	a.stopRounds = cancel
+	a.mu.Unlock()
+	at := a.clock.Now()
+	a.takeRound(life, at)
+	a.roundsRunning.Go(func() {
+		for a.clock.Sleep(life, at.Add(countersRoundInterval).Sub(a.clock.Now())) == nil {
+			at = a.clock.Now()
+			a.takeRound(life, at)
+		}
+	})
+}
+
+// takeRound takes the scrape round that began at at, unless life ended during its scrape.
+func (a *countersAttempt) takeRound(life context.Context, at time.Time) {
+	metrics, err := a.scrape(life)
+	if life.Err() != nil {
+		return
+	}
+	round := CountersRound{At: at, Metrics: metrics}
+	if err != nil {
+		round.Error = err.Error()
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.rounds = append(a.rounds, round)
+	if a.frames != nil {
+		a.frameHealth = append(a.frameHealth, tapHealthAt{At: a.clock.Now(), Health: a.frames.Health()})
+	}
+}
+
+// endRounds ends the scrape rounds and waits for the one in flight.
+func (a *countersAttempt) endRounds() {
+	a.mu.Lock()
+	cancel := a.stopRounds
+	a.stopRounds = nil
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	a.roundsRunning.Wait()
+}
+
+// afterPrograms takes the baseline scrape, after the programs start and before any load, starts
+// the scrape rounds, and starts the stops' paced probe on the run's probe control where the run
+// makes the probe stops: its first process is the generation the run started (ProbeStarterOf). A
+// failed scrape is kept as missing evidence; a probe that does not start fails the run, whose stops
+// it was for.
+func (a *countersAttempt) afterPrograms(ctx context.Context) error {
+	metrics, err := a.scrape(ctx)
 	a.mu.Lock()
 	a.baseline = metrics
 	if err != nil {
 		a.baselineErr = err.Error()
 	}
 	a.mu.Unlock()
+	a.startRounds(ctx)
 	if len(a.stopsByPhase) == 0 {
 		return nil
 	}
-	start, scrapes := a.driver.Probe()
-	if start == nil || scrapes == nil {
-		return errors.New("counters: the run makes probe stops, and the driver starts no probe")
+	control, scrapes := a.driver.Probe()
+	if control == nil || scrapes == nil {
+		return errors.New("counters: the run makes probe stops, and the driver gives no probe control")
 	}
-	// Each generation's process is kept for its lines, which the paced probe holds only while it runs.
-	starter := func(ctx context.Context, generation int) (*ProbeProcess, error) {
-		process, err := start(ctx, generation)
-		if process != nil {
-			a.mu.Lock()
-			a.probeProcesses[generation] = process
-			a.mu.Unlock()
-		}
-		return process, err
+	reader, ok := a.store.(ObjectReader)
+	if !ok {
+		return errors.New("counters: the attempt's store cannot be read back, so no probe generation's spooled output can be followed")
 	}
 	stops := ProbeStops{Clock: a.clock, Scrapes: scrapes}
-	paced, _, err := stops.StartProbe(context.WithoutCancel(ctx), starter)
+	paced, _, err := stops.StartProbe(context.WithoutCancel(ctx), ProbeStarterOf(control, a.clock, reader))
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.probeStops, a.paced = stops, paced
+	a.probe, a.probeStops, a.paced = control, stops, paced
 	if err != nil {
 		a.probeErr = err.Error()
 		return fmt.Errorf("counters: the probe: %w", err)
@@ -538,11 +688,17 @@ func (a *countersAttempt) afterPrograms(ctx context.Context) error {
 	return nil
 }
 
+// countersStop is one probe stop's record and the phase that made it.
+type countersStop struct {
+	Phase  string
+	Record ProbeStopRecord
+}
+
 // atPhase scrapes every program as phase starts, and starts the probe stop the phase makes, from
 // the probe's line mark now; the stop runs through the phase on its own.
 func (a *countersAttempt) atPhase(ctx context.Context, phase string) error {
 	at := a.clock.Now()
-	metrics, err := a.driver.Scrape(ctx)
+	metrics, err := a.scrape(ctx)
 	mark := CountersPhaseScrape{Phase: phase, At: at, Metrics: metrics}
 	if err != nil {
 		mark.Error = err.Error()
@@ -562,7 +718,7 @@ func (a *countersAttempt) atPhase(ctx context.Context, phase string) error {
 	a.stopsRunning.Go(func() {
 		record := a.runStop(life, stop, from)
 		a.mu.Lock()
-		a.stops = append(a.stops, record)
+		a.stops = append(a.stops, countersStop{Phase: phase, Record: record})
 		a.mu.Unlock()
 	})
 	return nil
@@ -643,9 +799,11 @@ func (a *countersAttempt) storeObject(ctx context.Context, name string, data []b
 	return a.store.InsertOnce(ctx, name, "application/json", data)
 }
 
-// beforeEndStop waits for the probe stops, settles the run within its settle bound and takes the
-// workload cut. A settle that fails is kept with its reason: the comparison is then incomplete.
+// beforeEndStop ends the scrape rounds, waits for the probe stops, settles the run within its
+// settle bound and takes the workload cut. A settle that fails is kept with its reason: the
+// comparison is then incomplete.
 func (a *countersAttempt) beforeEndStop(ctx context.Context) error {
+	a.endRounds()
 	waited := make(chan struct{})
 	go func() {
 		a.stopsRunning.Wait()
@@ -712,12 +870,13 @@ func (s countersSettleSource) TapSnapshot(ctx context.Context) (TapSnapshot, err
 	return snap, nil
 }
 
-// Scrape is the driver's scrape, with each listener's census observation in a run that compares
-// the census; the metrics of the last scrape are the settled cut's once the settle compares.
+// Scrape is the observer's scrape (countersAttempt.scrape), with each listener's census
+// observation in a run that compares the census; the metrics of the last scrape are the settled
+// cut's once the settle compares.
 func (s countersSettleSource) Scrape(ctx context.Context) (SettleScrape, error) {
 	a := s.a
 	started := a.clock.Now()
-	metrics, err := a.driver.Scrape(ctx)
+	metrics, err := a.scrape(ctx)
 	completed := a.clock.Now()
 	if err != nil {
 		return SettleScrape{}, err
@@ -746,15 +905,16 @@ func (s countersSettleSource) Scrape(ctx context.Context) (SettleScrape, error) 
 }
 
 // runLifetimes is the program lifetime map of run: each generation of each program, with the
-// identities the run file gives it, and the harness's observer identity.
-func runLifetimes(run *EffectiveRun, observer HarnessObserverIdentity) (*ProgramLifetimes, error) {
+// identities the run file gives it and, from started, the host's reading before its exec, and the
+// harness's observer identity.
+func runLifetimes(run *EffectiveRun, observer HarnessObserverIdentity, started map[string]time.Time) (*ProgramLifetimes, error) {
 	var generations []ProgramLifetime
 	for _, p := range run.Run.Programs {
 		for i, g := range p.Generations {
 			generations = append(generations, ProgramLifetime{
 				ProgramGeneration: ProgramGeneration{Program: p.Program, Generation: i + 1},
 				MachineID:         p.MachineID, InstanceID: g.InstanceID, NATSUser: g.NATSUser,
-				InboxPrefixes: []string{g.InboxPrefix}, ConnectionNames: []string{programConnectionName(p, g)},
+				InboxPrefixes: []string{g.InboxPrefix}, ConnectionNames: []string{programConnectionName(p, g)}, Started: started[g.InstanceID],
 			})
 		}
 	}
@@ -871,7 +1031,7 @@ func listenerGenerations(run *EffectiveRun, outputs []ProcessOutput, armedAt tim
 // missing or invalid input is named in the returned list.
 func (a *countersAttempt) evidence(ctx context.Context, fin *FinalizationInput) (*CountersEvidence, []string) {
 	a.mu.Lock()
-	ev := &CountersEvidence{Run: a.run, Settle: a.settle, Baseline: a.baseline, Phases: slices.Clone(a.phases), Census: a.census, Gauge: a.gauge}
+	ev := &CountersEvidence{Run: a.run, Settle: a.settle, Baseline: a.baseline, Phases: slices.Clone(a.phases), Rounds: slices.Clone(a.rounds), Census: a.census, Gauge: a.gauge}
 	requests, acks, stream, binding := a.requests, a.acks, a.stream, a.binding
 	var missing []string
 	if a.settle != nil && a.settle.State == SettleCompared {
@@ -915,14 +1075,18 @@ func (a *countersAttempt) evidence(ctx context.Context, fin *FinalizationInput) 
 		ev.Served = served
 	}
 	if fin != nil {
-		relay, problems := relayRecords(ctx, fin)
-		ev.Relay = relay
+		var problems []string
+		ev.outputs, problems = listenerOutputs(ctx, fin)
+		ev.outputsWhole = len(problems) == 0
+		missing = append(missing, problems...)
+		ev.Relay, problems = relayRecords(ev.outputs)
 		missing = append(missing, problems...)
 	}
 	return ev, missing
 }
 
-// allScrapes is every scrape the observer took: the baseline, each phase's and the last.
+// allScrapes is every scrape the observer took: the baseline, each phase's, each round's and the
+// last.
 func (a *countersAttempt) allScrapes() [][]ProgramMetrics {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -930,16 +1094,27 @@ func (a *countersAttempt) allScrapes() [][]ProgramMetrics {
 	for _, p := range a.phases {
 		all = append(all, p.Metrics)
 	}
+	for _, r := range a.rounds {
+		all = append(all, r.Metrics)
+	}
 	return append(all, a.lastScrape)
 }
 
-// relayRecords reads every relay log record of each listener's finalized output, with its line.
-func relayRecords(ctx context.Context, fin *FinalizationInput) ([]LocatedRecord, []string) {
+// listenerOutput is one output stream of a listener generation, read whole from its finalized
+// spool.
+type listenerOutput struct {
+	Instance, Stream string
+	Data             []byte
+}
+
+// listenerOutputs reads every stream of each listener's finalized output, naming each that does
+// not read.
+func listenerOutputs(ctx context.Context, fin *FinalizationInput) ([]listenerOutput, []string) {
 	reader, ok := fin.Store.(ObjectReader)
 	if !ok {
 		return nil, []string{"the listeners' output: the attempt's store cannot be read back"}
 	}
-	var located []LocatedRecord
+	var out []listenerOutput
 	var problems []string
 	for _, o := range fin.Outputs {
 		if o.Program != programListener {
@@ -951,13 +1126,23 @@ func relayRecords(ctx context.Context, fin *FinalizationInput) ([]LocatedRecord,
 				problems = append(problems, fmt.Sprintf("the %s of %s: %v", s.Stream, o.InstanceID, err))
 				continue
 			}
-			_, records, err := ReadRelayLog(o.InstanceID, s.Stream, data)
-			if err != nil {
-				problems = append(problems, err.Error())
-				continue
-			}
-			located = append(located, records...)
+			out = append(out, listenerOutput{Instance: o.InstanceID, Stream: s.Stream, Data: data})
 		}
+	}
+	return out, problems
+}
+
+// relayRecords reads every relay log record of each listener output, with its line.
+func relayRecords(outputs []listenerOutput) ([]LocatedRecord, []string) {
+	var located []LocatedRecord
+	var problems []string
+	for _, o := range outputs {
+		_, records, err := ReadRelayLog(o.Instance, o.Stream, o.Data)
+		if err != nil {
+			problems = append(problems, err.Error())
+			continue
+		}
+		located = append(located, records...)
 	}
 	return located, problems
 }
@@ -1193,8 +1378,9 @@ func valuesAgree(a, b HarnessValue) bool {
 }
 
 // writeComparison writes comparison: the receipts, the binding, the never-relayed population, the
-// restart reasons and their windows, the lifecycle makers' feeds, the probe, each registered
-// reader's values and section, the series counts at two session cardinalities and every series of
+// restart reasons and their windows, the lifecycle makers' feeds, the oldest owed age, the probe,
+// the alert rows, the per-minute readings, the role-send log, the binding gauges' harness values,
+// the census, the series counts at two session cardinalities, the API section and every series of
 // the settled scrape. It sets results.json's comparison object once the record validates against
 // comparison-v1, and stops the taps and readers. It passes where the record validates and the
 // settle compared; otherwise it is incomplete with each missing input and each refusal.
@@ -1206,6 +1392,7 @@ func (a *countersAttempt) writeComparison(ctx context.Context, fin *Finalization
 	rec := NewComparisonRecord(checks, a.run.Observers, beforeCounters(a.run))
 	var harness countersHarnessValues
 	record := map[string]any{}
+	listeners := owedListeners(a.run, fin)
 
 	in, receiptsMissing := a.receiptsInput(ev)
 	missing = append(missing, receiptsMissing...)
@@ -1242,23 +1429,61 @@ func (a *countersAttempt) writeComparison(ctx context.Context, fin *Finalization
 	harness.add("compare.go (restart reasons)", restarts...)
 	harness.add("events_lifecycle.go (feeds)", lifecycleFeedValues(ev.Records.Events)...)
 
+	owedIn, frames, owedMissing := a.owedAgeInput(ctx, ev, in, listeners)
+	missing = append(missing, owedMissing...)
+	owedAge := BuildOwedAge(owedIn)
+	if rec.OwedAge, err = owedAge.Section(); err != nil {
+		return FinalizerResult{}, err
+	}
+	harness.add("owed_age.go", owedAge.Harness...)
+
 	if len(a.stopsByPhase) > 0 {
-		if rec.Probe, err = a.probeRecord(ev.Records.EvaluatorIntervals); err != nil {
+		var problems []string
+		if rec.Probe, problems, err = a.probeRecord(ctx, ev.Records.Evaluator); err != nil {
 			return FinalizerResult{}, err
 		}
+		missing = append(missing, problems...)
 	}
-	sources := registeredValueSources()
-	for _, name := range slices.Sorted(maps.Keys(sources)) {
-		values, err := sources[name].Read(ev, rec)
-		if err != nil {
-			missing = append(missing, name+": "+err.Error())
+	alerts, problems := a.alertRows(ev)
+	rec.Alerts = nonNilSlice(alerts)
+	missing = append(missing, problems...)
+	if !rec.BeforeCounters && slices.Contains(run.Checks, countersValuesCheck) {
+		var firsts []FirstReceipt
+		if receipts.Record != nil {
+			firsts = receipts.Record.Receipts
 		}
-		harness.add(name, values...)
+		rec.Minutes = nonNilSlice(minuteReadingsOf(ev, firsts, frames, owedIn.Gaps, listeners))
 	}
+	if !rec.BeforeCounters && slices.Contains(run.Checks, trafficCheck) {
+		rec.RoleSends, problems = roleSendLogOf(ev)
+		missing = append(missing, problems...)
+		values, err := RoleSendValues(ev.Records.RoleSends)
+		if err != nil {
+			missing = append(missing, "the role ledger's role sends: "+err.Error())
+		}
+		harness.add("the role ledger (role sends)", values...)
+	}
+	if !rec.BeforeCounters && ev.Final != nil {
+		harness.add("binding_gauges.go (contributions)", bindingGaugeValues(a.run, ev, listeners)...)
+	}
+	values, problems := censusSection(ev, rec)
+	missing = append(missing, problems...)
+	harness.add("census_compare.go", values...)
 	rec.Cardinality = cardinalityOf(run, ev)
 	if ev.Gauge != nil {
 		if err := NewBindingGaugeComparison(*ev.Gauge).Write(rec); err != nil {
 			return FinalizerResult{}, err
+		}
+	}
+	if apiSectionNeeded(checks) {
+		apiIn, problems := a.apiInput(ctx, ev, fin)
+		missing = append(missing, problems...)
+		api, reasons := AssembleAPIEvidence(ctx, apiIn)
+		if rec.API, err = json.Marshal(api); err != nil {
+			return FinalizerResult{}, err
+		}
+		for _, r := range reasons {
+			missing = append(missing, "the api section: "+r)
 		}
 	}
 
@@ -1305,25 +1530,1006 @@ func (a *countersAttempt) bindingEvidence(ev *CountersEvidence, in ReceiptsInput
 
 // probeRecord is comparison.probe (ProbeSection): the pacer's record, each stop's in the order of
 // their phases, the evaluator's intervals (ProbeIntervalsOf), nil where the run has none, and the
-// sends, receipts and overdue counts of each probe generation's lines (AddLines).
-func (a *countersAttempt) probeRecord(intervals *EvaluatorIntervals) (json.RawMessage, error) {
+// sends, receipts and overdue counts of the lines of each generation the run's probe control
+// started (AddLines), read from the generation's spooled standard output. It names each
+// generation whose output does not read.
+func (a *countersAttempt) probeRecord(ctx context.Context, evaluator *EvaluatorRecord) (json.RawMessage, []string, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.paced == nil {
-		return jsonNull, nil
+	paced, control, stops := a.paced, a.probe, slices.Clone(a.stops)
+	a.mu.Unlock()
+	if paced == nil || control == nil {
+		return jsonNull, nil, nil
 	}
-	stops := slices.Clone(a.stops)
-	slices.SortStableFunc(stops, func(x, y ProbeStopRecord) int { return x.PhaseStartedAt.Compare(y.PhaseStartedAt) })
-	section := ProbeSection{Pacer: a.paced.Record(), Stops: nonNilSlice(stops), Paths: []ProbePath{}}
-	if intervals != nil {
-		section.Intervals = ProbeIntervalsOf(*intervals)
+	slices.SortStableFunc(stops, func(x, y countersStop) int { return x.Record.PhaseStartedAt.Compare(y.Record.PhaseStartedAt) })
+	section := ProbeSection{Pacer: paced.Record(), Stops: []ProbeStopRecord{}, Paths: []ProbePath{}}
+	for _, s := range stops {
+		section.Stops = append(section.Stops, s.Record)
 	}
-	for _, generation := range slices.Sorted(maps.Keys(a.probeProcesses)) {
-		if lines := a.probeProcesses[generation].Lines; lines != nil {
-			section.AddLines(generation, lines.All())
+	if evaluator != nil {
+		section.Intervals = ProbeIntervalsOf(evaluator.Intervals)
+	}
+	var problems []string
+	reader, readable := a.store.(ObjectReader)
+	for i, g := range control.Generations() {
+		var data []byte
+		err := errors.New("the attempt's store cannot be read back")
+		switch {
+		case g.Spool == nil:
+			err = errors.New("the probe control gives no spool of it")
+		case readable:
+			data, err = g.Spool.StreamSince(ctx, reader, "stdout", 0)
+		}
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("the probe's generation %d (%s): its standard output: %v", i+1, g.InstanceID, err))
+			continue
+		}
+		lines := NewProbeLines(a.clock)
+		_, _ = lines.Write(data)
+		section.AddLines(i+1, lines.All())
+	}
+	data, err := json.Marshal(section)
+	return data, problems, err
+}
+
+// FrameTap is the harness's own subscription on every session's relay subject
+// (bus.DeliverSubject): each relay frame a listener sends, with its session, reply subject, stream
+// identity, stored sequence and stored time (OwedFrame), its delivery count, and when the tap took
+// it on the host clock. A connection probe of a relay subject is no frame and is not kept. Start it
+// before any listener starts. Flush and Close are its liveTap's.
+type FrameTap struct {
+	*liveTap
+	frames []TappedFrame
+}
+
+// TappedFrame is one frame the frame tap took, with its Envoy-Delivered count, 1 the first.
+type TappedFrame struct {
+	OwedFrame
+	Delivered int
+}
+
+// StartFrameTap subscribes conn, a harness connection allowed to subscribe to every relay subject
+// and to publish the tap's markers there, before it returns. The caller owns conn and closes it
+// after Close.
+func StartFrameTap(conn *nats.Conn) (*FrameTap, error) {
+	t := &FrameTap{}
+	root := strings.TrimSuffix(bus.DeliverSubjectPrefix, ".")
+	core, err := startLiveTap("frame tap", conn, "_FTAP", []string{root}, func(_ string, msg *nats.Msg, marker bool) {
+		if marker || listenerclient.IsConnectionProbe(msg) {
+			return
+		}
+		f := listenerclient.ReadRelayFrame(msg)
+		t.frames = append(t.frames, TappedFrame{OwedFrame: OwedFrame{SessionID: strings.TrimPrefix(msg.Subject, bus.DeliverSubjectPrefix), ReplySubject: f.Reply,
+			StreamID: f.StreamID, StreamSeq: f.StreamSeq, StoredAt: f.StoredAt, At: time.Now()}, Delivered: f.Delivered})
+	})
+	if err != nil {
+		return nil, err
+	}
+	t.liveTap = core
+	return t, nil
+}
+
+// Frames is a copy of every frame taken so far, in the order taken, whether or not the tap lost
+// one: Health says what it may have lost.
+func (t *FrameTap) Frames() []TappedFrame {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.Clone(t.frames)
+}
+
+// Health is what the tap had lost by now, or by its Close.
+func (t *FrameTap) Health() TapHealth {
+	t.mu.Lock()
+	frozen := t.frozen
+	t.mu.Unlock()
+	if frozen != nil {
+		return *frozen
+	}
+	return t.health()
+}
+
+// owedListeners is each listener generation of the finalized outputs: its instance, whether it is
+// the edge listener, when the host started it, and when its process ended.
+func owedListeners(run *EffectiveRun, fin *FinalizationInput) []OwedListener {
+	if fin == nil {
+		return nil
+	}
+	edge := map[string]bool{}
+	for _, p := range run.Run.Programs {
+		for _, g := range p.Generations {
+			edge[g.InstanceID] = p.Program == programListener && p.Edge
 		}
 	}
-	return json.Marshal(section)
+	var out []OwedListener
+	for _, o := range fin.Outputs {
+		if o.Program != programListener {
+			continue
+		}
+		l := OwedListener{InstanceID: o.InstanceID, Edge: edge[o.InstanceID], StartedAt: o.StartedAt}
+		if o.WaitResult != nil {
+			l.EndedAt = new(o.WaitResult.At)
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// owedAgeInput is the oldest owed age's input (OwedAgeInput) and the frame tap's frames: the
+// receipt comparison's input; the listener build of the driver's record, or why it has none; each
+// listener generation of the finalized outputs; the observer's own rounds, each with every
+// listener's answered scrape; the frame tap's frames, and as gaps its losses between two readings
+// of its health, each listener connection's reconnects and the spans the stream readings cannot
+// name every removal of; the stream readings' removals; and the driver's registry states and owed
+// messages. It names each input that is missing.
+func (a *countersAttempt) owedAgeInput(ctx context.Context, ev *CountersEvidence, in ReceiptsInput, listeners []OwedListener) (OwedAgeInput, []TappedFrame, []string) {
+	owed := OwedAgeInput{Receipts: in, Listeners: listeners, States: ev.Records.States, Owed: ev.Records.Owed}
+	if b := ev.Records.ListenerBuild; b != nil {
+		owed.Build = *b
+	} else {
+		owed.Build = OwedAgeBuild{Commit: a.listenerCommit(), ServedSeriesError: "the driver's record gives no served-series list of the listener's build"}
+	}
+	for _, r := range ev.Rounds {
+		round := OwedRound{At: r.At}
+		for _, m := range r.Metrics {
+			if m.Program == programListener && m.Error == "" {
+				round.Scrapes = append(round.Scrapes, ListenerScrape{Instance: m.InstanceID, At: m.StartedAt, Status: http.StatusOK, Body: string(m.Body)})
+			}
+		}
+		owed.Rounds = append(owed.Rounds, round)
+	}
+	removals, gaps := ev.Readings.Removals()
+	owed.Removals = removals
+	owed.Gaps = append(gaps, listenerReconnects(ev.Binding, listeners, generationUsers(a.run))...)
+	a.mu.Lock()
+	tap, health := a.frames, slices.Clone(a.frameHealth)
+	a.mu.Unlock()
+	if tap == nil {
+		return owed, nil, []string{"the frame tap: it did not start, so the oldest owed age has no frame of any session"}
+	}
+	var missing []string
+	if err := tap.Flush(ctx); err != nil {
+		missing = append(missing, "the frame tap's last flush: "+err.Error())
+		if n := len(health); n > 0 {
+			owed.Gaps = append(owed.Gaps, OwedGap{From: health[n-1].At, To: a.clock.Now(), Cause: "the frame tap's last flush: " + err.Error()})
+		}
+	}
+	frames := tap.Frames()
+	for _, f := range frames {
+		owed.Frames = append(owed.Frames, f.OwedFrame)
+	}
+	owed.Gaps = append(owed.Gaps, frameTapGaps(append(health, tapHealthAt{At: a.clock.Now(), Health: tap.Health()}))...)
+	return owed, frames, missing
+}
+
+// listenerCommit is the commit the run builds its listener from, the harness commit for head.
+func (a *countersAttempt) listenerCommit() string {
+	for _, b := range a.run.Run.Builds {
+		if b.Program == programListener {
+			if b.Commit == headCommit {
+				return a.harnessCommit
+			}
+			return b.Commit
+		}
+	}
+	return ""
+}
+
+// frameTapGaps is a gap of the frame tap between each two readings of its health between which it
+// may have lost a frame: a subscription that dropped more messages or whose count does not read, a
+// reconnect of its connection, or its close.
+func frameTapGaps(health []tapHealthAt) []OwedGap {
+	var gaps []OwedGap
+	for i := 1; i < len(health); i++ {
+		before, after := health[i-1].Health, health[i].Health
+		lost := after.Reconnects != before.Reconnects || after.Closed && !before.Closed
+		for subject, n := range after.Dropped {
+			lost = lost || n < 0 || n != before.Dropped[subject]
+		}
+		if !lost {
+			continue
+		}
+		cause := "the frame tap may have lost a frame"
+		if err := after.Check("frame tap"); err != nil {
+			cause = err.Error()
+		}
+		gaps = append(gaps, OwedGap{From: health[i-1].At, To: health[i].At, Cause: cause})
+	}
+	return gaps
+}
+
+// generationUsers is each program generation's NATS user, by instance.
+func generationUsers(run *EffectiveRun) map[string]string {
+	users := map[string]string{}
+	for _, p := range run.Run.Programs {
+		for _, g := range p.Generations {
+			users[g.InstanceID] = g.NATSUser
+		}
+	}
+	return users
+}
+
+// listenerReconnects is a gap of a listener generation's connections for each reconnect the
+// binding reads' /connz saw: a connection of the generation's NATS user that one complete read
+// listed and the next did not, while the generation ran, from the read that last listed it to the
+// first read that lists a connection of the generation none before listed, or to the last read.
+func listenerReconnects(reads BindingReads, listeners []OwedListener, users map[string]string) []OwedGap {
+	type conn struct {
+		server string
+		cid    uint64
+	}
+	var gaps []OwedGap
+	for _, l := range listeners {
+		user := users[l.InstanceID]
+		if user == "" {
+			continue
+		}
+		seen := map[conn]bool{}
+		var prev map[conn]bool
+		var prevAt time.Time
+		var open *OwedGap
+		for _, r := range reads {
+			if !r.Complete() {
+				continue
+			}
+			cur := map[conn]bool{}
+			for _, c := range r.Connz {
+				for _, page := range c.Pages {
+					for _, x := range page.Connections {
+						if x.AuthorizedUser == user {
+							cur[conn{page.ServerID, x.CID}] = true
+						}
+					}
+				}
+			}
+			if open == nil && l.runsAt(r.StartedAt) {
+				for k := range prev {
+					if !cur[k] {
+						open = &OwedGap{Instance: l.InstanceID, From: prevAt, Cause: fmt.Sprintf("the connection cid %d of %s on server %s, listed at %s, is gone at %s",
+							k.cid, l.InstanceID, k.server, prevAt.Format(time.RFC3339Nano), r.StartedAt.Format(time.RFC3339Nano))}
+						break
+					}
+				}
+			}
+			if open != nil {
+				for k := range cur {
+					if !seen[k] {
+						open.To = r.StartedAt
+						gaps, open = append(gaps, *open), nil
+						break
+					}
+				}
+			}
+			for k := range cur {
+				seen[k] = true
+			}
+			prev, prevAt = cur, r.StartedAt
+		}
+		if open != nil {
+			open.To = prevAt
+			gaps = append(gaps, *open)
+		}
+	}
+	return gaps
+}
+
+// minuteReadingsOf is comparison.minutes: the observer's own rounds in minute windows, from the
+// first round to the first a minute or more after it, and on from that one; in each window each
+// per-minute reading (minuteReadings), the served increase summed over the listeners against the
+// harness's own count of its events in the window: the stream consumer's stored messages by family;
+// the ordinary first receipts; the refusals registration_refusal made; the sessions' naks and the
+// frames the frame tap took with a delivery count above 1; and the dead letters its makers stored.
+// A count the evidence cannot place in the window has no value: a dead letter maker's record that
+// spans the window's end, or a frame tap gap inside it.
+func minuteReadingsOf(ev *CountersEvidence, firsts []FirstReceipt, frames []TappedFrame, gaps []OwedGap, listeners []OwedListener) []MinuteReading {
+	rounds := slices.Clone(ev.Rounds)
+	slices.SortStableFunc(rounds, func(x, y CountersRound) int { return x.At.Compare(y.At) })
+	var out []MinuteReading
+	for i := 0; i < len(rounds); {
+		j := slices.IndexFunc(rounds[i+1:], func(r CountersRound) bool { return r.At.Sub(rounds[i].At) >= time.Minute })
+		if j < 0 {
+			break
+		}
+		j += i + 1
+		out = append(out, minuteWindow(ev, rounds[i], rounds[j], firsts, frames, gaps, listeners)...)
+		i = j
+	}
+	return out
+}
+
+// minuteWindow is each per-minute reading of the window from round from to round to.
+func minuteWindow(ev *CountersEvidence, from, to CountersRound, firsts []FirstReceipt, frames []TappedFrame, gaps []OwedGap, listeners []OwedListener) []MinuteReading {
+	in := func(t time.Time) bool { return !t.Before(from.At) && t.Before(to.At) }
+	count := func(n int) *float64 { return new(float64(n)) }
+	var out []MinuteReading
+
+	stored := minuteIncrease(from, to, listeners, censusStoredSeries, func(l map[string]string) (string, bool) { return l["family"], true })
+	counted := map[string]int{}
+	for _, m := range ev.Records.Stored {
+		if in(m.StoredAt) {
+			counted[m.Family]++
+		}
+	}
+	families := slices.Collect(maps.Keys(counted))
+	for family := range stored {
+		if family != minuteUnknown && !slices.Contains(families, family) {
+			families = append(families, family)
+		}
+	}
+	slices.Sort(families)
+	for _, family := range families {
+		out = append(out, NewMinuteReading("stored", from.At, to.At, map[string]string{"family": family}, stored.of(family), count(counted[family])))
+	}
+
+	outcome := func(outcomes ...string) *float64 {
+		return minuteIncrease(from, to, listeners, deliveryOutcomesSeries, func(l map[string]string) (string, bool) {
+			return "", slices.Contains(outcomes, l["outcome"])
+		}).of("")
+	}
+	delivered := 0
+	for _, f := range firsts {
+		if f.Class == receiptOrdinary && in(f.At) {
+			delivered++
+		}
+	}
+	out = append(out, NewMinuteReading("delivered", from.At, to.At, nil, outcome(bus.RelayReplyReceived), count(delivered)))
+
+	refused := 0
+	for _, r := range ev.Records.Events {
+		if r.Name != registrationRefusalEvent {
+			continue
+		}
+		var answers []RefusalAnswer
+		decodeField(r.Fields, "answers", &answers)
+		for _, x := range answers {
+			if in(x.At) {
+				refused++
+			}
+		}
+	}
+	out = append(out, NewMinuteReading("refused", from.At, to.At, nil, outcome("refused"), count(refused)))
+
+	var again *float64
+	if !slices.ContainsFunc(gaps, func(g OwedGap) bool { return g.Instance == "" && g.From.Before(to.At) && !g.To.Before(from.At) }) {
+		n := 0
+		for _, r := range ev.Records.Replies {
+			if r.Word == bus.RelayReplyNak && !r.Withheld && in(r.At) {
+				n++
+			}
+		}
+		for _, f := range frames {
+			if f.Delivered > 1 && in(f.At) {
+				n++
+			}
+		}
+		again = count(n)
+	}
+	out = append(out, NewMinuteReading("again", from.At, to.At, nil, outcome("nak", "redelivered"), again))
+
+	letters := new(0.0)
+	for _, r := range ev.Records.Events {
+		var feeds []LifecycleFeed
+		decodeField(r.Fields, "feeds", &feeds)
+		for _, f := range feeds {
+			if f.Series != deliveryOutcomesSeries || f.Labels["outcome"] != "dead_letter" || f.Value == nil || *f.Value == 0 {
+				continue
+			}
+			end := r.StartedAt
+			if r.EndedAt != nil {
+				end = *r.EndedAt
+			}
+			switch {
+			case in(r.StartedAt) && in(end):
+				if letters != nil {
+					*letters += *f.Value
+				}
+			case !end.Before(from.At) && r.StartedAt.Before(to.At):
+				letters = nil
+			}
+		}
+	}
+	return append(out, NewMinuteReading("deadletter", from.At, to.At, nil, outcome("dead_letter"), letters))
+}
+
+// minuteGroups is a served increase by group, nil for a group whose increase is unknown.
+type minuteGroups map[string]*float64
+
+// of is group's increase: 0 where no listener served the group at either end, nil where the
+// increase is unknown.
+func (g minuteGroups) of(group string) *float64 {
+	if _, unknown := g[minuteUnknown]; unknown {
+		return nil
+	}
+	if v, ok := g[group]; ok {
+		return v
+	}
+	return new(0.0)
+}
+
+// minuteUnknown is the group under which minuteIncrease marks every increase unknown.
+const minuteUnknown = "\x00unknown"
+
+// minuteIncrease is the increase of series from round from to round to, summed over the listener
+// generations, by the group keep gives each sample, which a sample it refuses adds nothing to. A
+// generation absent at from that started inside the window starts at 0; any other absence, a failed
+// scrape or an answer that does not read leaves every increase unknown.
+func minuteIncrease(from, to CountersRound, listeners []OwedListener, series string, keep func(map[string]string) (string, bool)) minuteGroups {
+	unknown := minuteGroups{minuteUnknown: nil}
+	read := func(r CountersRound) (map[string]map[string]float64, bool) {
+		if r.Error != "" {
+			return nil, false
+		}
+		values := map[string]map[string]float64{}
+		for _, m := range r.Metrics {
+			if m.Program != programListener {
+				continue
+			}
+			if m.Error != "" {
+				return nil, false
+			}
+			exp, err := parseExposition(m.Body)
+			if err != nil {
+				return nil, false
+			}
+			groups := map[string]float64{}
+			for _, s := range exp.samples {
+				if group, ok := keep(s.labels); ok && s.name == series {
+					groups[group] += s.value
+				}
+			}
+			values[m.InstanceID] = groups
+		}
+		return values, true
+	}
+	before, ok := read(from)
+	after, ok2 := read(to)
+	if !ok || !ok2 {
+		return unknown
+	}
+	out := minuteGroups{}
+	for instance, groups := range after {
+		start, held := before[instance]
+		if !held {
+			if !slices.ContainsFunc(listeners, func(l OwedListener) bool { return l.InstanceID == instance && l.StartedAt.After(from.At) }) {
+				return unknown
+			}
+			start = map[string]float64{}
+		}
+		for group, v := range groups {
+			if out[group] == nil {
+				out[group] = new(0.0)
+			}
+			*out[group] += v - start[group]
+		}
+	}
+	for instance := range before {
+		if _, held := after[instance]; !held {
+			return unknown
+		}
+	}
+	return out
+}
+
+// roleSendLogOf is comparison.role_sends: each role send of the driver's role ledger matched to
+// the role-send lines of every listener output (RoleSendLogRecord), the log complete where every
+// listener output read whole and every role-send line of it read. A line that names no instance is
+// the generation's whose output holds it. It names each output whose lines do not read.
+func roleSendLogOf(ev *CountersEvidence) (*RoleSendLog, []string) {
+	whole := ev.outputsWhole
+	var lines []RoleSendLine
+	var problems []string
+	for _, o := range ev.outputs {
+		read, err := ParseRoleSendLog(o.Data)
+		if err != nil {
+			whole = false
+			problems = append(problems, fmt.Sprintf("the role-send lines of the %s of %s: %v", o.Stream, o.Instance, err))
+			continue
+		}
+		for _, l := range read {
+			l.Instance = cmp.Or(l.Instance, o.Instance)
+			lines = append(lines, l)
+		}
+	}
+	log := RoleSendLogRecord(ev.Records.RoleSends, lines, whole)
+	return &log, problems
+}
+
+// bindingGaugeValues are the harness values of the live-session and role gauges at the settled
+// scrape (BindingGaugeHarnessValue), one for each label set the ledger counts or a listener serves
+// then. Each listener generation running at the scrape is a contributor: it owns delivery where the
+// last complete binding read before the scrape saw its connection subscribe its machine's bound
+// durable; it is stopping once the driver sent it SIGTERM; its evidence is fresh where a binding
+// freshness case's record shows a positive read of its current binding under 90 seconds old at the
+// scrape (bindingFreshAt); and it counts the ledger's sessions or roles of the label set then. The
+// freshness of an owning, running generation no case recorded has no source: only the listener's
+// own binding reads give it, which the observation build alone reports, so its rows have no value
+// and name it.
+func bindingGaugeValues(run *EffectiveRun, ev *CountersEvidence, listeners []OwedListener) []HarnessValue {
+	at := ev.Settle.Cut.Scrape.StartedAt
+	machines := map[string]string{}
+	for _, p := range run.Run.Programs {
+		for _, g := range p.Generations {
+			machines[g.InstanceID] = p.MachineID
+		}
+	}
+	var read *BindingRead
+	for i := range ev.Binding {
+		if r := &ev.Binding[i]; r.Complete() && !r.StartedAt.After(at) {
+			read = r
+		}
+	}
+	owns := func(instance string) bool {
+		if read == nil {
+			return false
+		}
+		return slices.ContainsFunc(read.Durables, func(d BindingDurableRead) bool {
+			return d.MachineID == machines[instance] && d.Found && d.PushBound &&
+				slices.ContainsFunc(read.Holders(d.DeliverSubject), func(h BindingHolder) bool { return h.Instance == instance })
+		})
+	}
+	var processes []BindingGaugeProcess
+	if ev.Gauge != nil {
+		processes = ev.Gauge.Processes
+	}
+	labelSets := map[string][]map[string]string{rolesHeldSeries: {{}}}
+	addLabels := func(series string, labels map[string]string) {
+		if series == liveSessionsSeries && !slices.ContainsFunc(labelSets[series], func(l map[string]string) bool { return maps.Equal(l, labels) }) {
+			labelSets[series] = append(labelSets[series], nonNilMap(maps.Clone(labels)))
+		}
+	}
+	for _, c := range ev.Records.Ledger {
+		addLabels(c.Series, c.Labels)
+	}
+	for _, s := range ev.Served {
+		if s.Program == cmdListener {
+			addLabels(s.Series, s.Labels)
+		}
+	}
+	var out []HarnessValue
+	for _, series := range []string{liveSessionsSeries, rolesHeldSeries} {
+		for _, labels := range labelSets[series] {
+			var contributors []BindingContributor
+			var unknown []string
+			for _, l := range listeners {
+				if !l.runsAt(at) {
+					continue
+				}
+				c := BindingContributor{InstanceID: l.InstanceID, Owned: owns(l.InstanceID), Count: ledgerCount(ev.Records.Ledger, l.InstanceID, series, labels, at)}
+				if stopped, ok := ev.Records.Stopping[l.InstanceID]; ok && !stopped.After(at) {
+					c.Stopping = true
+				}
+				if i := slices.IndexFunc(processes, func(p BindingGaugeProcess) bool { return p.InstanceID == l.InstanceID }); i >= 0 {
+					c.Fresh = bindingFreshAt(processes[i], at).fresh
+				} else if c.Owned && !c.Stopping {
+					unknown = append(unknown, l.InstanceID)
+				}
+				contributors = append(contributors, c)
+			}
+			if len(unknown) > 0 {
+				out = append(out, HarnessValue{Program: cmdListener, Series: series, Labels: labels,
+					Reason: "no source gives the freshness of the binding evidence of " + strings.Join(unknown, ", ") + ", which owns delivery and is not stopping: " +
+						"only the listener's own positive binding reads give it, which the observation build alone reports, and no binding freshness case recorded them"})
+				continue
+			}
+			out = append(out, BindingGaugeHarnessValue(series, labels, contributors))
+		}
+	}
+	return out
+}
+
+// ledgerCount is the ledger's latest count at or before at of series with labels for instance, 0
+// where it holds none.
+func ledgerCount(ledger []CountersLedgerCount, instance, series string, labels map[string]string, at time.Time) float64 {
+	var latest *CountersLedgerCount
+	for i, c := range ledger {
+		if c.InstanceID == instance && c.Series == series && maps.Equal(nonNilMap(c.Labels), labels) && !c.At.After(at) && (latest == nil || c.At.After(latest.At)) {
+			latest = &ledger[i]
+		}
+	}
+	if latest == nil {
+		return 0
+	}
+	return latest.Count
+}
+
+// The bounds within which an alert of the probe fires after its stop's act (Verification,
+// h-v-probe; alerts/README.md): 2 minutes for a delivery stop on one path or both, 2 minutes 30
+// seconds for a stop of the probe's sends, with its process running or ended.
+const (
+	probeOverdueAlertBound = 2 * time.Minute
+	probeStoppedAlertBound = 150 * time.Second
+)
+
+// The listener's alerts h-v-counters makes fire, and that check.
+const (
+	alertRegistrationRefused = "envoy_registration_refused"
+	alertWithoutConsumer     = "envoy_session_without_consumer"
+	alertConsumerRestart     = "envoy_session_consumer_restart"
+	countersValuesCheck      = "h-v-counters"
+)
+
+// probeStopAlerts is each stop's alert and the clause its row serves; P5 makes none.
+var probeStopAlerts = map[string]struct{ alert, clause string }{
+	stopRolePath:  {alertProbeOverdue, "probe.role-stop-alert"},
+	stopBothPaths: {alertProbeOverdue, "probe.both-stop-alert"},
+	stopSends:     {alertProbeStopped, "probe.send-stop-alert"},
+	stopProcess:   {alertProbeStopped, "probe.process-stop-alert"},
+	stopLate:      {"", "probe.late-no-alert"},
+}
+
+// alertRows is comparison.alerts: each alert the run's phases expect, against the evaluator's
+// record of its rule. A run of probe stops expects each stop's alert to fire within its bound of
+// the stop's act (P1 to P4), no probe alert in P5's phase, and none in a phase with no stop. A run
+// of h-v-counters expects the refusal alert after the registration_refusal of the most refusals,
+// the missing-consumer alert after the restart_lost that waits for it, and the restart alert after
+// the restart_lost of the most restarts, each within its rule's for, one scrape of the listener and
+// one evaluation of its event: of its end, or of its start for the missing consumer, which the
+// event deletes at its start. It names each input a row lacks.
+func (a *countersAttempt) alertRows(ev *CountersEvidence) ([]AlertRow, []string) {
+	evaluator := ev.Records.Evaluator
+	var rows []AlertRow
+	var missing []string
+	if (len(a.stopsByPhase) > 0 || slices.Contains(a.run.Run.Checks, countersValuesCheck)) && evaluator == nil {
+		missing = append(missing, "the alert rows: the driver's record holds no rule evaluator's record")
+	}
+	window := a.phaseWindows(ev)
+	if len(a.stopsByPhase) > 0 {
+		a.mu.Lock()
+		stops := slices.Clone(a.stops)
+		a.mu.Unlock()
+		for _, phase := range a.run.Run.Phases {
+			from, to := window(phase.Name)
+			stop, ok := a.stopsByPhase[phase.Name]
+			if !ok || stop == stopLate {
+				clause := "probe.normal-no-alert"
+				if ok {
+					clause = probeStopAlerts[stop].clause
+				}
+				for _, alert := range []string{alertProbeOverdue, alertProbeStopped} {
+					rows = append(rows, alertRow(evaluator, alert, phase.Name, "does_not_fire", clause, from, to, time.Time{}))
+				}
+				continue
+			}
+			s := probeStopAlerts[stop]
+			var actedAt time.Time
+			if i := slices.IndexFunc(stops, func(x countersStop) bool { return x.Phase == phase.Name }); i >= 0 && stops[i].Record.ActionAt != nil {
+				actedAt = *stops[i].Record.ActionAt
+			}
+			bound := probeOverdueAlertBound
+			if s.alert == alertProbeStopped {
+				bound = probeStoppedAlertBound
+			}
+			rows = append(rows, alertRow(evaluator, s.alert, phase.Name, "fires", s.clause, actedAt, time.Time{}, actedAt.Add(bound)))
+		}
+	}
+	if !slices.Contains(a.run.Run.Checks, countersValuesCheck) {
+		return rows, missing
+	}
+	fors, err := alertFors(evaluator)
+	if err != nil {
+		missing = append(missing, "the listener's alert rows: "+err.Error())
+	}
+	waits := func(e PhaseEvent) float64 {
+		if wait, _ := e.Params["wait_for_alert"].(bool); wait {
+			return 1
+		}
+		return 0
+	}
+	for _, x := range []struct {
+		alert, clause, event string
+		weigh                func(PhaseEvent) float64
+		fromStart            bool
+	}{
+		{alertRegistrationRefused, "counters.alert-refusal", registrationRefusalEvent, phaseEventCount, false},
+		{alertWithoutConsumer, "counters.alert-missing", restartLostEvent, waits, true},
+		{alertConsumerRestart, "counters.alert-restart", restartLostEvent, phaseEventCount, false},
+	} {
+		phase, record, ok := expectedAlertEvent(a.run.Run.Phases, ev.Records.Events, x.event, x.weigh)
+		if !ok {
+			continue
+		}
+		var anchor time.Time
+		switch {
+		case record == nil:
+		case x.fromStart:
+			anchor = record.StartedAt
+		case record.EndedAt != nil:
+			anchor = *record.EndedAt
+		}
+		f, known := fors[x.alert]
+		if !known || evaluator == nil {
+			anchor = time.Time{}
+		}
+		var deadline time.Time
+		if !anchor.IsZero() {
+			deadline = anchor.Add(f + time.Duration((evaluator.Intervals.ListenerScrapeS+evaluator.Intervals.EvaluationS)*float64(time.Second)))
+		}
+		rows = append(rows, alertRow(evaluator, x.alert, phase, "fires", x.clause, anchor, time.Time{}, deadline))
+	}
+	return rows, missing
+}
+
+// phaseWindows answers each phase's window: from the scrape the observer took as it started to
+// the next phase's, or to the settled cut's scrape, or the workload cut, for the last; a zero end
+// where neither is known.
+func (a *countersAttempt) phaseWindows(ev *CountersEvidence) func(string) (time.Time, time.Time) {
+	a.mu.Lock()
+	cut := a.cut
+	a.mu.Unlock()
+	if ev.Settle != nil && ev.Settle.Cut != nil {
+		cut = ev.Settle.Cut.Scrape.StartedAt
+	}
+	return func(phase string) (time.Time, time.Time) {
+		i := slices.IndexFunc(ev.Phases, func(p CountersPhaseScrape) bool { return p.Phase == phase })
+		if i < 0 {
+			return time.Time{}, time.Time{}
+		}
+		if i+1 < len(ev.Phases) {
+			return ev.Phases[i].At, ev.Phases[i+1].At
+		}
+		return ev.Phases[i].At, cut
+	}
+}
+
+// phaseEventCount is an event's count parameter, 1 where it names none.
+func phaseEventCount(e PhaseEvent) float64 {
+	n, err := eventCount(e.Params, "count", 1)
+	if err != nil {
+		return 0
+	}
+	return float64(n)
+}
+
+// expectedAlertEvent is the event named event of the run's phases that weigh weighs most, above 0,
+// the first of those that tie: its phase, and its record, the record of that name in that phase at
+// the same place among them, nil where the run holds none; false where no such event weighs above 0.
+func expectedAlertEvent(phases []RunPhase, records []EventRecord, event string, weigh func(PhaseEvent) float64) (string, *EventRecord, bool) {
+	best, phase, place := 0.0, "", 0
+	for _, p := range phases {
+		k := 0
+		for _, e := range p.Events {
+			if e.Event != event {
+				continue
+			}
+			if w := weigh(e); w > best {
+				best, phase, place = w, p.Name, k
+			}
+			k++
+		}
+	}
+	if best == 0 {
+		return "", nil, false
+	}
+	k := 0
+	for i, r := range records {
+		if r.Name != event || r.Phase == nil || *r.Phase != phase {
+			continue
+		}
+		if k == place {
+			return phase, &records[i], true
+		}
+		k++
+	}
+	return phase, nil, true
+}
+
+// alertRow is the row of rule in phase, expected to fire or not: each state the evaluator read the
+// rule in from from to to (no end where to is zero), with the first pending and the first firing
+// among them. An alert expected to fire passes where it fired by deadline, and one expected not to
+// where it did not fire. The row is incomplete where the run has no evaluator's record, the record
+// evaluates no rule of that name, the rule is not_run, or the row has no start; a rule whose series
+// the build does not serve is not_served.
+func alertRow(evaluator *EvaluatorRecord, rule, phase, expected, clause string, from, to, deadline time.Time) AlertRow {
+	row := AlertRow{Rule: rule, Phase: new(phase), Expected: expected, States: []AlertState{}, Clause: clause, Verdict: RowIncomplete}
+	if evaluator == nil || from.IsZero() {
+		return row
+	}
+	i := slices.IndexFunc(evaluator.Rules, func(r EvaluatorRule) bool { return r.Alert == rule })
+	switch {
+	case i < 0 || evaluator.Rules[i].Status == ruleNotRun:
+		return row
+	case evaluator.Rules[i].Status == ruleNotServed:
+		row.Verdict = RowNotServed
+		return row
+	}
+	for _, t := range evaluator.Rules[i].Transitions {
+		at := t.ReadAt
+		if t.At != nil {
+			at = *t.At
+		}
+		if t.State == ruleUnknown || at.Before(from) || !to.IsZero() && at.After(to) {
+			continue
+		}
+		row.States = append(row.States, AlertState{State: t.State, At: at})
+		switch {
+		case t.State == rulePending && row.PendingAt == nil:
+			row.PendingAt = new(at)
+		case t.State == ruleFiring && row.FiringAt == nil:
+			row.FiringAt = new(at)
+		}
+	}
+	row.Verdict = RowFail
+	if expected == "fires" && row.FiringAt != nil && !row.FiringAt.After(deadline) || expected == "does_not_fire" && row.FiringAt == nil {
+		row.Verdict = RowPass
+	}
+	return row
+}
+
+// alertFors is each rule's for in the rules the run's evaluator rendered (its RulesRendered file),
+// by alert.
+func alertFors(evaluator *EvaluatorRecord) (map[string]time.Duration, error) {
+	if evaluator == nil {
+		return nil, errors.New("the run has no rule evaluator, so no rule's for is known")
+	}
+	data, err := os.ReadFile(evaluator.RulesRendered)
+	if err != nil {
+		return nil, fmt.Errorf("the evaluator's rendered rules: %w", err)
+	}
+	var rendered struct {
+		Groups []alertrules.Group `yaml:"groups"`
+	}
+	if err := yaml.Unmarshal(data, &rendered); err != nil {
+		return nil, fmt.Errorf("the evaluator's rendered rules %s: %w", evaluator.RulesRendered, err)
+	}
+	fors := map[string]time.Duration{}
+	for _, g := range rendered.Groups {
+		for _, r := range g.Rules {
+			d := time.Duration(0)
+			if r.For != "" {
+				if d, err = time.ParseDuration(r.For); err != nil {
+					return fors, fmt.Errorf("rule %s's for %q: %w", r.Alert, r.For, err)
+				}
+			}
+			fors[r.Alert] = d
+		}
+	}
+	return fors, nil
+}
+
+// censusSection writes comparison.census of a run of a census reader case: the comparison
+// CensusComparisonOf builds from the case's record and the independent stream consumer's read of
+// each stored message, with the harness values of the census rows (CensusHarnessValues). A run of
+// no case writes none. It names each part the evidence cannot give, and then writes no section.
+func censusSection(ev *CountersEvidence, rec *ComparisonRecord) ([]HarnessValue, []string) {
+	if ev.Census == nil {
+		return nil, nil
+	}
+	census, err := CensusComparisonOf(ev.Census, ev.Records.Stored)
+	if err == nil {
+		err = census.Write(rec)
+	}
+	if err != nil {
+		return nil, []string{"the census: " + err.Error()}
+	}
+	values, err := CensusHarnessValues(census)
+	if err != nil {
+		return values, []string{"the census rows: " + err.Error()}
+	}
+	return values, nil
+}
+
+// apiSectionNeeded is whether a record of checks needs comparison.api: a check of them holds a
+// clause of the same-head API proof.
+func apiSectionNeeded(checks []string) bool {
+	return slices.ContainsFunc(checks, func(check string) bool {
+		clauses, _ := CountersCheckClauses(check)
+		return slices.ContainsFunc(clauses, func(c string) bool { return strings.HasSuffix(c, ".api-source-proof") })
+	})
+}
+
+// apiInput is comparison.api's evidence of the run (APIAssemblyInput): the harness commit; the
+// run's programs; the lifetime map with each generation's host reading before its exec, its
+// finalized output's start; the modes of the source inventory the run does not start; every
+// scrape with the request tap's sample before it; the request tap's subscription time; the taps'
+// records, read once both taps were flushed after the settle; the terminal fence: the settle's
+// fence and its compared end, the read of every server's log to its end, and the taps' flush; the
+// servers' log parts and the binding reads' clock margin; the driver's operation evidence; and the
+// newest h-v-api-accounting run of the harness commit the results folder holds. It names each input
+// that is missing.
+func (a *countersAttempt) apiInput(ctx context.Context, ev *CountersEvidence, fin *FinalizationInput) (APIAssemblyInput, []string) {
+	a.mu.Lock()
+	in := APIAssemblyInput{HarnessCommit: a.harnessCommit, Programs: a.run.Run.Programs, ModesNotRun: apiModesNotRun(a.run), Scrapes: slices.Clone(a.apiScrapes),
+		RecorderSubscribedAt: a.subscribedAt, Servers: slices.Clone(a.servers), Store: a.store}
+	requests, replies, observer := a.requests, a.replies, a.observer
+	a.mu.Unlock()
+	var missing []string
+	started := map[string]time.Time{}
+	if fin != nil {
+		for _, o := range fin.Outputs {
+			started[o.InstanceID] = o.StartedAt
+		}
+	}
+	lifetimes, err := runLifetimes(a.run, observer, started)
+	if err != nil {
+		missing = append(missing, "the api section's lifetime map: "+err.Error())
+	}
+	in.Lifetimes = lifetimes
+	in.Connz, in.Operations = connzPages(ev.Binding), ev.Records.Operations
+	in.ClockMargin = time.Duration(ev.Binding.Clock().MarginS * float64(time.Second))
+	if s := ev.Settle; s != nil {
+		if !s.Fence.At.IsZero() {
+			in.Fence.ProducerStopAt = new(s.Fence.At)
+		}
+		if s.State == SettleCompared {
+			in.Fence.NativeCompletionAt = new(s.EndedAt)
+		}
+	}
+	parts, err := a.driver.ServerLogs(ctx)
+	if err != nil {
+		missing = append(missing, "the servers' logs: "+err.Error())
+	}
+	in.LogParts = parts
+	if err == nil && len(in.Servers) > 0 && !slices.ContainsFunc(in.Servers, func(server string) bool {
+		return !slices.ContainsFunc(parts, func(p ServerLogPart) bool { return p.Server == server && p.EOF })
+	}) {
+		in.Fence.LogEOFAt = new(a.clock.Now())
+	}
+	if requests == nil || replies == nil {
+		return in, append(missing, "the api section's taps: they did not start")
+	}
+	if err := errors.Join(requests.Flush(ctx), replies.Flush(ctx)); err != nil {
+		missing = append(missing, "the api section's taps' last flush: "+err.Error())
+	} else {
+		drained := a.clock.Now()
+		in.Fence.TransportDrainAt, in.Fence.CallbackFenceAt = new(drained), new(drained)
+	}
+	in.Requests, in.RequestsLost = requests.Requests(), requests.Health().Check("request tap")
+	in.Replies, in.RepliesLost = replies.Replies()
+	in.RecordsReadAt = a.clock.Now()
+	proof, problems := a.proofRun(ctx)
+	in.Proof = proof
+	return in, append(missing, problems...)
+}
+
+// apiModesNotRun are the modes of the API source inventory (COUNTERS.md, "Sources and lifetimes")
+// the run starts no generation of: the listener's main and edge connections, Dispatch's server and
+// redeliver-webhooks modes, and envoy-mcp and natstail, which no run file names a program of.
+func apiModesNotRun(run *EffectiveRun) []APIModeNotRun {
+	started := map[[2]string]bool{}
+	for _, p := range run.Run.Programs {
+		switch p.Program {
+		case programListener:
+			started[[2]string{cmdListener, map[bool]string{false: "main", true: "edge"}[p.Edge]}] = true
+		case programDispatch:
+			started[[2]string{cmdDispatch, cmp.Or(p.Mode, dispatchModeServer)}] = true
+		}
+	}
+	var out []APIModeNotRun
+	for _, m := range [][2]string{{cmdListener, "main"}, {cmdListener, "edge"}, {cmdDispatch, dispatchModeServer}, {cmdDispatch, "redeliver-webhooks"}} {
+		if !started[m] {
+			out = append(out, APIModeNotRun{Program: m[0], Mode: new(m[1]), Reason: fmt.Sprintf("the run starts no %s in the mode %s", m[0], m[1])})
+		}
+	}
+	return append(out, APIModeNotRun{Program: cmdMCP, Reason: "a run file names no program envoy-mcp"},
+		APIModeNotRun{Program: cmdNatstail, Reason: "a run file names no program natstail"})
+}
+
+// proofRun is the newest h-v-api-accounting run of the harness commit the results folder holds,
+// by its attempt's start, nil where it holds none. It names the folder where it cannot be read,
+// and each run whose newest attempt cannot be read, which may be that proof.
+func (a *countersAttempt) proofRun(ctx context.Context) (*APIProofRun, []string) {
+	results := a.driver.Results()
+	if results == nil {
+		return nil, []string{"the results folder: the driver gives no reader of it, so no h-v-api-accounting proof of the harness commit is read"}
+	}
+	runs, err := results.Runs(ctx)
+	if err != nil {
+		return nil, []string{"the results folder: " + err.Error()}
+	}
+	var best *APIProofRun
+	var problems []string
+	for _, id := range runs {
+		r, err := results.NewestAttempt(ctx, id)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("the results folder's run %s: %v", id, err))
+			continue
+		}
+		if r.End == nil || !slices.Contains(r.End.Run.Checks, apiProofCheck) || r.End.Harness.Commit != a.harnessCommit {
+			continue
+		}
+		if best == nil || r.End.Attempt.StartedAt.After(best.End.Attempt.StartedAt) {
+			best = &r
+		}
+	}
+	return best, problems
 }
 
 // restartEvidence is ConsumerRestartValues' input: the advisories the acknowledgement tap took,

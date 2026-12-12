@@ -26,7 +26,7 @@ func TestTheStreamReaderBracketsEachEvent(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
 
-	t.Run("it reads the last sequence of a real STREAM.INFO answer and a JSON error as a failed read", func(t *testing.T) {
+	t.Run("it reads the state of a real STREAM.INFO answer and a JSON error as a failed read", func(t *testing.T) {
 		t.Parallel()
 		success := capturedMessages(t, "server-1", "api-success.wire")
 		jsonError := capturedMessages(t, "server-1", "api-json-error.wire")
@@ -58,7 +58,7 @@ func TestTheStreamReaderBracketsEachEvent(t *testing.T) {
 		}
 		t.Cleanup(harness.Close)
 		clock := &eventTestClock{at: t0}
-		reader := NewStreamReader(StreamInfoLastSequence(harness, bus.Stream), clock.Now, clock.Sleep)
+		reader := NewStreamReader(StreamInfoOf(harness, bus.Stream), clock.Now, clock.Sleep)
 		if err := reader.Around(testwait.Context(t), "register#1", func(context.Context) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
@@ -68,8 +68,9 @@ func TestTheStreamReaderBracketsEachEvent(t *testing.T) {
 		}
 		before, after := readings[0], readings[1]
 		if before.Purpose != StreamReadBeforeEvent || before.Event == nil || *before.Event != "register#1" ||
-			before.Error != nil || before.LastSeq == nil || *before.LastSeq != 2 || before.CompletedAt == nil {
-			t.Fatalf("the reading of the captured answer is %+v, want last_seq 2 before register#1", before)
+			before.Error != nil || before.LastSeq == nil || *before.LastSeq != 2 || before.CompletedAt == nil ||
+			before.FirstSeq == nil || *before.FirstSeq != 1 || before.NumDeleted == nil || *before.NumDeleted != 0 {
+			t.Fatalf("the reading of the captured answer is %+v, want last_seq 2, first_seq 1 and none deleted before register#1", before)
 		}
 		if after.Purpose != StreamReadAfterEvent || after.Error == nil || after.LastSeq != nil {
 			t.Fatalf("the reading of the captured JSON error is %+v, want a failed read after the event with no last_seq", after)
@@ -82,14 +83,14 @@ func TestTheStreamReaderBracketsEachEvent(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		var seq uint64
-		reader := NewStreamReader(func(context.Context) (uint64, error) {
+		reader := NewStreamReader(func(context.Context) (StreamInfo, error) {
 			// Each read takes 200 ms on the reader's clock.
 			_ = clock.Sleep(ctx, 200*time.Millisecond)
 			seq += 3
 			if seq >= 12 {
 				cancel()
 			}
-			return seq, nil
+			return StreamInfo{FirstSeq: 1, LastSeq: seq}, nil
 		}, clock.Now, clock.Sleep)
 		if err := reader.Run(ctx); err != nil {
 			t.Fatal(err)
@@ -110,7 +111,7 @@ func TestTheStreamReaderBracketsEachEvent(t *testing.T) {
 	t.Run("it reads just before and just after each event the harness causes", func(t *testing.T) {
 		t.Parallel()
 		clock := &eventTestClock{at: t0}
-		reader := NewStreamReader(func(context.Context) (uint64, error) { return 7, nil }, clock.Now, clock.Sleep)
+		reader := NewStreamReader(func(context.Context) (StreamInfo, error) { return StreamInfo{LastSeq: 7}, nil }, clock.Now, clock.Sleep)
 		var madeFrom, madeTo time.Time
 		if err := reader.Around(context.Background(), "rolling_restart#1", func(ctx context.Context) error {
 			madeFrom = clock.Now()
@@ -252,7 +253,7 @@ func TestTheStreamReadersBracketHookReadsOnlyInItsCountersRun(t *testing.T) {
 		e.Sessions = runNamedSessions{Sessions: s, run: run}
 		var seq atomic.Uint64
 		seq.Store(9)
-		reader := NewStreamReader(func(context.Context) (uint64, error) { return seq.Add(1), nil }, e.Now, func(ctx context.Context, _ time.Duration) error {
+		reader := NewStreamReader(func(context.Context) (StreamInfo, error) { return StreamInfo{LastSeq: seq.Add(1)}, nil }, e.Now, func(ctx context.Context, _ time.Duration) error {
 			<-ctx.Done()
 			return ctx.Err()
 		})
@@ -326,5 +327,55 @@ func TestTheStreamReadersBracketHookReadsOnlyInItsCountersRun(t *testing.T) {
 				t.Fatalf("readings %+v, want none around the kill", readings)
 			}
 		})
+	}
+}
+
+// The readings name each removal of a stored message the oldest owed age reads: between two
+// readings of one stream identity, each sequence below the later first sequence and each newly
+// deleted one the earlier reading had not passed, at the earlier reading's start; a sequence the
+// earlier reading already listed deleted is no new removal. What they cannot name is a gap: a
+// reading that lists fewer deleted sequences than it counts, and a new stream identity, after
+// which every message the old stream held is removed.
+func TestTheStreamReadingsNameEachRemovalOfAStoredMessage(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	reading := func(s time.Duration, id string, first, last uint64, deleted ...uint64) StreamReading {
+		return StreamReading{StartedAt: t0.Add(s * time.Second), CompletedAt: new(t0.Add(s*time.Second + 100*time.Millisecond)), Purpose: StreamReadPeriodic,
+			StreamID: new(id), FirstSeq: new(first), LastSeq: new(last), NumDeleted: new(uint64(len(deleted))), deleted: deleted}
+	}
+	type key struct {
+		id  string
+		seq uint64
+		at  time.Duration
+	}
+	keys := func(removals []OwedRemoval) []key {
+		var out []key
+		for _, r := range removals {
+			out = append(out, key{r.StreamID, r.StreamSeq, r.At.Sub(t0) / time.Second})
+		}
+		return out
+	}
+
+	failed := StreamReading{StartedAt: t0.Add(2 * time.Second), Error: new("nats: timeout"), Purpose: StreamReadPeriodic}
+	removals, gaps := StreamReadings{
+		reading(0, "s-1", 1, 10, 4),
+		reading(1, "s-1", 3, 12, 4, 7),
+		failed,
+		reading(3, "s-1", 5, 14, 7, 9),
+	}.Removals()
+	if want := []key{{"s-1", 1, 0}, {"s-1", 2, 0}, {"s-1", 7, 0}, {"s-1", 3, 1}, {"s-1", 9, 1}}; !slices.Equal(keys(removals), want) || len(gaps) != 0 {
+		t.Errorf("removals %v and gaps %+v, want %v and no gap", keys(removals), gaps, want)
+	}
+
+	short := reading(1, "s-1", 1, 12, 4)
+	short.NumDeleted = new(uint64(2))
+	if _, gaps := (StreamReadings{reading(0, "s-1", 1, 10, 4), short}).Removals(); len(gaps) != 1 || !strings.Contains(gaps[0].Cause, "counts 2 deleted messages and lists 1") {
+		t.Errorf("a reading that lists fewer deleted sequences than it counts leaves the gaps %+v", gaps)
+	}
+
+	removals, gaps = StreamReadings{reading(0, "s-1", 3, 5, 4), reading(1, "s-2", 1, 2)}.Removals()
+	if want := []key{{"s-1", 3, 0}, {"s-1", 5, 0}}; !slices.Equal(keys(removals), want) || len(gaps) != 1 || !strings.Contains(gaps[0].Cause, `from "s-1" to "s-2"`) ||
+		!gaps[0].From.Equal(t0) || !gaps[0].To.Equal(t0.Add(1100*time.Millisecond)) {
+		t.Errorf("a new stream identity: removals %v and gaps %+v, want %v and one gap across the change", keys(removals), gaps, want)
 	}
 }

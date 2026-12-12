@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,13 +19,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 // countersTestDriver is a fake of side A's driver as the counters observer needs it
 // (CountersDriver): it keeps each act the observer registers, by its moment, and the test runs
-// them in the run's order; its reads answer what the test gives it.
+// them in the run's order; its reads answer what the test gives it: the run's probe control and the
+// evaluator's lastScrape times of each probe generation, the servers' logs, and a reader of the
+// results folder.
 type countersTestDriver struct {
 	mu           sync.Mutex
 	acts         map[string][]func(context.Context) error
@@ -37,6 +43,10 @@ type countersTestDriver struct {
 	settleCensus *SettleCensus
 	asked        []string
 	comparison   ExtensionObject
+	probe        ProbeControl
+	probeScrapes func(int) []time.Time
+	logs         []ServerLogPart
+	results      CountersResults
 }
 
 func (d *countersTestDriver) register(moment string, act func(context.Context) error) {
@@ -110,7 +120,33 @@ func (d *countersTestDriver) GaugeCase(name string) (*GaugeCaseRun, error) {
 	return d.gauge(name)
 }
 
-func (d *countersTestDriver) Probe() (ProbeStarter, func(int) []time.Time) { return nil, nil }
+func (d *countersTestDriver) Probe() (ProbeControl, func(int) []time.Time) {
+	return d.probe, d.probeScrapes
+}
+
+func (d *countersTestDriver) ServerLogs(context.Context) ([]ServerLogPart, error) {
+	if d.logs == nil {
+		return nil, errors.New("the test driver reads no server's log")
+	}
+	return d.logs, nil
+}
+
+func (d *countersTestDriver) Results() CountersResults { return d.results }
+
+// countersTestResults is a fake results folder: the newest attempt of each run it holds.
+type countersTestResults map[string]APIProofRun
+
+func (r countersTestResults) Runs(context.Context) ([]string, error) {
+	return slices.Sorted(maps.Keys(r)), nil
+}
+
+func (r countersTestResults) NewestAttempt(_ context.Context, run string) (APIProofRun, error) {
+	attempt, ok := r[run]
+	if !ok {
+		return APIProofRun{}, fmt.Errorf("the results folder holds no run %s", run)
+	}
+	return attempt, nil
+}
 
 func (d *countersTestDriver) SetComparison(ext ExtensionObject) {
 	d.mu.Lock()
@@ -147,8 +183,9 @@ func countersTestRun(checks []string, knobs map[string]any) *EffectiveRun {
 }
 
 // countersTestCluster is a NATS server of the test's own with JetStream and the notification
-// stream, and the cluster the observer reads it as: a connection of the harness's observer
-// identity and fakes of the servers' /connz and /varz reads.
+// stream, which carries the subjects the stream carries and so no relay subject, and the cluster
+// the observer reads it as: a connection of the harness's observer identity and fakes of the
+// servers' /connz and /varz reads.
 func countersTestCluster(t *testing.T) (string, CountersCluster) {
 	t.Helper()
 	_, url := testnats.Start(t)
@@ -161,7 +198,7 @@ func countersTestCluster(t *testing.T) (string, CountersCluster) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}}); err != nil {
+	if _, err := js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects()}); err != nil {
 		t.Fatal(err)
 	}
 	return url, CountersCluster{Conn: conn, Observer: HarnessObserverIdentity{Name: "harness", NATSUser: "harness", InboxPrefixes: []string{"_INBOX.harness"}},
@@ -362,13 +399,19 @@ while :; do sleep 0.05; done`
 // listener wrote none after the workload cut; and the comparison writer, which writes a record
 // comparison-v1 takes, with the captured listener's relays and its served series, and lacks no
 // input: the acknowledgement tap keeps the time it took each acknowledgement, and side A's event
-// bracket hook reads around each event.
+// bracket hook reads around each event. Its oldest owed age is held to the rule the listener
+// build's served-series list chooses, at the observer's own scrape round.
 func TestTheCountersFinalizersRunInOrderOnAFakeRun(t *testing.T) {
 	t.Parallel()
+	served, err := os.ReadFile("../../cmd/listener/testdata/served-series.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
 	d := &countersTestDriver{records: CountersRecords{BaselineServed: baselineListenerServed(t),
-		Processes: []RelayProcess{{InstanceID: "m0a", MachineID: "machine-0", ProcessID: "25d38f012c935dbaa2bd1fa704218a4b"}}}}
+		Processes:     []RelayProcess{{InstanceID: "m0a", MachineID: "machine-0", ProcessID: "25d38f012c935dbaa2bd1fa704218a4b"}},
+		ListenerBuild: &OwedAgeBuild{Commit: testHarnessCommit, ServedSeries: served}}}
 	d.scrape = capturedListenerMetrics(t)
-	end, _ := countersFakeRun(t, countersTestRun([]string{"h-v-events"}, nil), d)
+	end, o := countersFakeRun(t, countersTestRun([]string{"h-v-events"}, nil), d)
 
 	var names []string
 	for _, f := range end.Finalizers {
@@ -410,6 +453,21 @@ func TestTheCountersFinalizersRunInOrderOnAFakeRun(t *testing.T) {
 	}
 	if !slices.ContainsFunc(c.Series, func(r SeriesRow) bool { return r.Series == receivedSeries && r.ProgramValue != nil }) {
 		t.Errorf("the series hold no served row of %s from the settled scrape: %d rows", receivedSeries, len(c.Series))
+	}
+	owed, why := owedAgeOf(c)
+	if owed == nil {
+		t.Fatalf("the record holds no oldest owed age: %s", why)
+	}
+	a, err := o.attempt(end.RunID, end.Attempt.PodUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.rounds) == 0 {
+		t.Fatal("the observer took no scrape round of its own")
+	}
+	if owed.Build.Rule != OwedRuleFramed || owed.Build.Commit != testHarnessCommit || len(owed.Samples) != 2*len(a.rounds) || !owed.Samples[0].At.Equal(a.rounds[0].At) {
+		t.Errorf("the oldest owed age: rule %s of %s with %d samples, want the framed rule of %s with two samples at each of the %d rounds from %s",
+			owed.Build.Rule, owed.Build.Commit, len(owed.Samples), testHarnessCommit, len(a.rounds), a.rounds[0].At)
 	}
 }
 
@@ -661,7 +719,8 @@ func TestTheCountersObserverRunsTheCaseItsKnobNamesOnceTheProducersStop(t *testi
 		t.Parallel()
 		d := &countersTestDriver{scrape: func(context.Context) ([]ProgramMetrics, error) { return nil, nil }}
 		a := prepare(t, d, map[string]any{probeStopsKnob: map[string]any{"two": stopRolePath}})
-		if err := a.afterPrograms(context.Background()); err == nil || !strings.Contains(err.Error(), "starts no probe") {
+		t.Cleanup(a.stop)
+		if err := a.afterPrograms(context.Background()); err == nil || !strings.Contains(err.Error(), "gives no probe control") {
 			t.Errorf("probe stops with no probe: %v", err)
 		}
 		if err := a.atPhase(context.Background(), "two"); err == nil || !strings.Contains(err.Error(), stopRolePath) {
@@ -670,13 +729,70 @@ func TestTheCountersObserverRunsTheCaseItsKnobNamesOnceTheProducersStop(t *testi
 	})
 }
 
+// countersTestProbeControl is the run's probe control (ProbeControl) over generations the test
+// gives, which it neither kills nor starts; it counts the reads of the current generation.
+type countersTestProbeControl struct {
+	mu       sync.Mutex
+	gens     []ProbeGeneration
+	currents int
+}
+
+func (c *countersTestProbeControl) Current() (ProbeGeneration, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.currents++
+	if n := len(c.gens); n > 0 && c.gens[n-1].EndedAt == nil {
+		return c.gens[n-1], true
+	}
+	return ProbeGeneration{}, false
+}
+
+func (c *countersTestProbeControl) Generations() []ProbeGeneration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.gens)
+}
+
+func (c *countersTestProbeControl) Kill(context.Context) (ProbeGeneration, error) {
+	return ProbeGeneration{}, errors.New("the test's probe control kills no generation")
+}
+
+func (c *countersTestProbeControl) StartNext(context.Context) (ProbeGeneration, error) {
+	return ProbeGeneration{}, errors.New("the test's probe control starts no generation")
+}
+
+// spooledProbeGeneration is a probe generation whose spooled standard output, kept in store, is
+// stdout: the output of a process of its own, cat, which has ended.
+func spooledProbeGeneration(t *testing.T, store ObjectStore, instance string, stdout []byte) ProbeGeneration {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "stdout")
+	if err := os.WriteFile(file, stdout, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spool := &ProcessSpool{Store: store, Program: programProbe, InstanceID: instance, PartSize: spoolPartSize}
+	if err := spool.Start(testwait.Context(t), exec.Command("cat", file)); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the end of "+instance+"'s spool", func() (bool, bool) {
+		select {
+		case <-spool.Done():
+			return true, true
+		default:
+			return false, false
+		}
+	})
+	return ProbeGeneration{InstanceID: instance, Spool: spool, StartedAt: time.Now(), EndedAt: new(time.Now())}
+}
+
 // comparison.probe is a ProbeSection: the pacer's record, the stops in the order of their phases,
-// the evaluator's intervals (ProbeIntervalsOf) and each probe generation's sends, receipts and
-// overdue counts from its lines (AddLines), which comparison-v1 takes.
+// the evaluator's intervals (ProbeIntervalsOf), and the sends, receipts and overdue counts of each
+// generation the run's probe control started (AddLines), read from its spooled standard output,
+// which comparison-v1 takes; a generation with no output to read is named.
 func TestTheProbeSectionHoldsEachGenerationsLinesAndTheIntervals(t *testing.T) {
 	t.Parallel()
+	stdout := capturedFixture(t, "head-cc8799f4/probe-control/processes/probe-obs/stdout")
 	lines := NewProbeLines(clock.Real())
-	if _, err := lines.Write(capturedFixture(t, "head-cc8799f4/probe-control/processes/probe-obs/stdout")); err != nil {
+	if _, err := lines.Write(stdout); err != nil {
 		t.Fatal(err)
 	}
 	captured := lines.All()
@@ -684,11 +800,13 @@ func TestTheProbeSectionHoldsEachGenerationsLinesAndTheIntervals(t *testing.T) {
 		t.Fatal("the captured probe wrote no line")
 	}
 	at := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
-	a := &countersAttempt{paced: &PacedProbe{},
-		probeProcesses: map[int]*ProbeProcess{1: {Lines: lines}, 2: {Lines: NewProbeLines(clock.Real())}},
-		stops:          []ProbeStopRecord{newStopRecord(stopSends, alertProbeStopped, LineMark{At: at.Add(time.Hour)}), newStopRecord(stopRolePath, alertProbeOverdue, LineMark{At: at})}}
-	intervals := &EvaluatorIntervals{ProbeScrapeS: 15, ListenerScrapeS: 15, EvaluationS: 15}
-	raw, err := a.probeRecord(intervals)
+	store := newMemoryStore()
+	control := &countersTestProbeControl{gens: []ProbeGeneration{spooledProbeGeneration(t, store, "probe-a", stdout), spooledProbeGeneration(t, store, "probe-b", nil),
+		{InstanceID: "probe-c", StartedAt: at}}}
+	a := &countersAttempt{clock: clock.Real(), store: store, paced: &PacedProbe{}, probe: control,
+		stops: []countersStop{{Phase: "late", Record: newStopRecord(stopSends, alertProbeStopped, LineMark{At: at.Add(time.Hour)})},
+			{Phase: "early", Record: newStopRecord(stopRolePath, alertProbeOverdue, LineMark{At: at})}}}
+	raw, problems, err := a.probeRecord(testwait.Context(t), &EvaluatorRecord{Intervals: EvaluatorIntervals{ProbeScrapeS: 15, ListenerScrapeS: 15, EvaluationS: 15}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -701,26 +819,72 @@ func TestTheProbeSectionHoldsEachGenerationsLinesAndTheIntervals(t *testing.T) {
 	}
 	var want ProbeSection
 	want.AddLines(1, captured)
-	events := func(s ProbeSection) (n int) {
+	events := func(s ProbeSection, generation int) (n int) {
 		for _, p := range s.Paths {
-			n += len(p.Sends) + len(p.Receipts) + len(p.Overdue)
+			for _, e := range slices.Concat(p.Sends, p.Receipts, p.Overdue) {
+				if e.Generation == generation {
+					n++
+				}
+			}
 		}
 		return n
 	}
 	switch {
 	case got.Intervals == nil || *got.Intervals.ProbeScrapeS != 15 || *got.Intervals.EvaluationS != 15:
 		t.Errorf("the section's intervals: %+v", got.Intervals)
-	case events(got) == 0 || events(got) != events(want):
-		t.Errorf("the section's paths hold %d events of the captured generation's lines, want %d", events(got), events(want))
+	case events(got, 1) == 0 || events(got, 1) != events(want, 1) || events(got, 2) != 0:
+		t.Errorf("the section's paths hold %d events of the first generation's lines and %d of the second's, want %d and none", events(got, 1), events(got, 2), events(want, 1))
 	case len(got.Stops) != 2 || got.Stops[0].Stop != stopRolePath || got.Stops[1].Stop != stopSends:
 		t.Errorf("the stops in the order of their phases: %+v", got.Stops)
+	case len(problems) != 1 || !strings.Contains(problems[0], "generation 3 (probe-c)"):
+		t.Errorf("the generations whose output does not read: %v", problems)
 	}
-	none, err := a.probeRecord(nil)
+	none, _, err := a.probeRecord(testwait.Context(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal(none, &got); err != nil || got.Intervals != nil {
 		t.Errorf("a run with no evaluator's intervals: %s (%v)", none, err)
+	}
+}
+
+// The stops' probe is the run's own: the observer starts no probe, and the paced probe's first
+// process is the generation the run's probe control runs (ProbeStarterOf), whose control address
+// the stops drive, so a generation of a build that serves no control is refused, by its name.
+func TestTheCountersObserverStartsTheStopsOnTheRunsProbeControl(t *testing.T) {
+	t.Parallel()
+	// The lastScrape whose grid lets the probe start soonest, so the start does not wait out a
+	// scrape interval.
+	now := time.Now()
+	var scrape, soonest time.Time
+	for s := range 10 {
+		candidate := now.Truncate(time.Second).Add(-time.Duration(s) * time.Second)
+		at, err := ProbeGridStart([]time.Time{candidate}, now, lateFirstPhases)
+		if err == nil && (scrape.IsZero() || at.Before(soonest)) {
+			scrape, soonest = candidate, at
+		}
+	}
+	control := &countersTestProbeControl{gens: []ProbeGeneration{{InstanceID: "probe-a", StartedAt: now}}}
+	d := &countersTestDriver{scrape: func(context.Context) ([]ProgramMetrics, error) { return nil, nil }, probe: control,
+		probeScrapes: func(int) []time.Time { return []time.Time{scrape} }}
+	o := countersTestObserver(d)
+	rec := startedRecorder(t, newMemoryStore(), "counters-probe-control", "pod-1", time.Now().UTC(), ExecutorLoad)
+	if err := o.Prepare(context.Background(), &ObserverContext{Run: countersTestRun([]string{"h-v-probe"}, map[string]any{probeStopsKnob: map[string]any{"two": stopRolePath}}),
+		Recorder: rec, WorkDir: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := o.attempt(rec.RunID, rec.PodUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.stop)
+	if err := a.afterPrograms(testwait.Context(t)); err == nil || !strings.Contains(err.Error(), "probe generation probe-a serves no control") {
+		t.Errorf("the stops started on a generation with no control address: %v", err)
+	}
+	control.mu.Lock()
+	defer control.mu.Unlock()
+	if control.currents != 1 {
+		t.Errorf("the stops read the run's current probe generation %d times, want once", control.currents)
 	}
 }
 
@@ -772,5 +936,636 @@ func TestTwoSourcesOfOneRowAreComparedNotKept(t *testing.T) {
 	}
 	if shared := differ.sharedRows(); len(shared) != 1 || shared[0].Agree {
 		t.Errorf("the record's shared rows: %+v", shared)
+	}
+}
+
+// The frame tap takes each relay frame a listener sends on a session's relay subject, with its
+// session, reply subject, stream identity, stored sequence, stored time and delivery count, and the
+// time it took it; a connection probe of the relay subject is no frame, and the tap's own markers
+// are none either.
+func TestTheFrameTapKeepsEachRelayFrameAndItsHeaders(t *testing.T) {
+	t.Parallel()
+	url, cluster := countersTestCluster(t)
+	tap, err := StartFrameTap(cluster.Conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tap.Close() })
+	listener, err := nats.Connect(url, nats.Name("envoy-listener m0a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(listener.Close)
+	storedAt := time.Date(2026, 12, 12, 9, 0, 0, 123456789, time.UTC)
+	frame := &nats.Msg{Subject: bus.DeliverSubject("ses_owed"), Reply: "_INBOX.m0a.frame", Header: nats.Header{}}
+	frame.Header.Set(listenerclient.HeaderStreamID, "stream-1")
+	frame.Header.Set(listenerclient.HeaderStreamSeq, "42")
+	frame.Header.Set(listenerclient.HeaderStoredAt, storedAt.Format(time.RFC3339Nano))
+	frame.Header.Set(listenerclient.HeaderDelivered, "2")
+	probe := &nats.Msg{Subject: bus.DeliverSubject("ses_owed"), Reply: "_INBOX.m0a.probe", Header: nats.Header{bus.ConnectionProbeHeader: []string{"1"}}}
+	sent := time.Now()
+	for _, m := range []*nats.Msg{probe, frame} {
+		if err := listener.PublishMsg(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := listener.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tap.Flush(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	frames := tap.Frames()
+	want := OwedFrame{SessionID: "ses_owed", ReplySubject: "_INBOX.m0a.frame", StreamID: "stream-1", StreamSeq: 42, StoredAt: storedAt}
+	if len(frames) != 1 || frames[0].Delivered != 2 || frames[0].At.Before(sent) {
+		t.Fatalf("the tap took %+v, want the one frame, delivered twice, taken after %s", frames, sent)
+	}
+	got := frames[0].OwedFrame
+	got.At = time.Time{}
+	if got != want {
+		t.Errorf("the frame is %+v, want %+v", got, want)
+	}
+	if err := tap.Health().Check("frame tap"); err != nil {
+		t.Errorf("a tap that lost nothing: %v", err)
+	}
+}
+
+// The observer takes its own scrape round as the programs start and every 10 seconds on its clock
+// until the act before the end stop, and none after it: each round, as each other scrape, reads
+// every program after the request tap's sample of the requests it recorded under each prefix.
+func TestTheCountersObserverScrapesInRoundsUntilTheEndStop(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	clk := clocktest.New(t0)
+	_, cluster := countersTestCluster(t)
+	d := &countersTestDriver{cluster: cluster, scrape: func(context.Context) ([]ProgramMetrics, error) {
+		now := clk.Now()
+		return []ProgramMetrics{{Program: programListener, InstanceID: "m0a", StartedAt: now, CompletedAt: now, Body: []byte("# TYPE envoy_roles_held gauge\nenvoy_roles_held 1\n")}}, nil
+	}}
+	o := &countersObserver{driver: func(*ObserverContext) (CountersDriver, error) { return d, nil }, clock: clk}
+	rec := startedRecorder(t, newMemoryStore(), "counters-rounds", "pod-1", time.Now().UTC(), ExecutorLoad)
+	ctx := testwait.Context(t)
+	if err := o.Prepare(ctx, &ObserverContext{Run: countersTestRun([]string{"h-v-events"}, nil), Recorder: rec, WorkDir: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := o.attempt(rec.RunID, rec.PodUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.stop)
+	d.run(t, ctx, "before")
+	d.run(t, ctx, "after")
+	clk.AwaitArmedAt(t, "the wait for the second round", t0.Add(countersRoundInterval))
+	clk.Advance(countersRoundInterval)
+	clk.AwaitArmedAt(t, "the wait for the third round", t0.Add(2*countersRoundInterval))
+	d.run(t, ctx, "end")
+	clk.Advance(countersRoundInterval)
+
+	a.mu.Lock()
+	rounds, scrapes := slices.Clone(a.rounds), slices.Clone(a.apiScrapes)
+	a.mu.Unlock()
+	if len(rounds) != 2 || !rounds[0].At.Equal(t0) || !rounds[1].At.Equal(t0.Add(countersRoundInterval)) || len(rounds[1].Metrics) != 1 || rounds[1].Error != "" {
+		t.Fatalf("the rounds %+v, want one as the programs started and one 10 seconds later, and none after the end stop's act", rounds)
+	}
+	// The baseline, the two rounds and the settle's scrape.
+	if len(scrapes) != 4 {
+		t.Fatalf("%d scrapes with their samples, want 4", len(scrapes))
+	}
+	for i, s := range scrapes {
+		if s.Before == nil || s.Before.Lost != nil || s.Before.EndedAt.Before(s.Before.StartedAt) || len(s.Metrics) != 1 {
+			t.Fatalf("scrape %d has the sample %+v before it, want the request tap's", i, s.Before)
+		}
+		if n, ok := s.Before.Counts["_INBOX.m0a"]; !ok || n != 0 {
+			t.Errorf("scrape %d's sample counts %v, want m0a's prefix with no request", i, s.Before.Counts)
+		}
+	}
+}
+
+// connzReadOf is a complete binding read at at whose /connz lists one connection of user, cid.
+func connzReadOf(at time.Time, user string, cid uint64) BindingRead {
+	return BindingRead{StartedAt: at, Connz: []BindingConnzRead{{Server: "nats-0", Pages: []ConnzRead{{ServerID: "NSERVER0", Now: at,
+		Connections: []ConnzConnection{{CID: cid, Name: "envoy-listener m0a", AuthorizedUser: user}}}}}}}
+}
+
+// The oldest owed age's input is the run's own: each round's answered listener scrapes; the frame
+// tap's frames; as gaps, the frame tap's losses between two readings of its health, a reconnect of
+// a listener's connection that the binding reads' /connz saw, and the spans the stream readings
+// cannot name each removal of; the stream readings' removals; the driver's registry states; and,
+// with no served-series list in the driver's record, the listener build's commit and why it has
+// none.
+func TestTheOwedAgeInputIsTheRunsOwnRoundsFramesGapsAndRemovals(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	_, cluster := countersTestCluster(t)
+	tap, err := StartFrameTap(cluster.Conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tap.Close() })
+	frame := &nats.Msg{Subject: bus.DeliverSubject("ses_owed"), Reply: "_INBOX.m0a.frame", Header: nats.Header{}}
+	frame.Header.Set(listenerclient.HeaderStreamSeq, "4")
+	if err := cluster.Conn.PublishMsg(frame); err != nil {
+		t.Fatal(err)
+	}
+	a := &countersAttempt{run: countersTestRun([]string{"h-v-events"}, nil), clock: clock.Real(), harnessCommit: testHarnessCommit, frames: tap,
+		frameHealth: []tapHealthAt{{At: t0, Health: TapHealth{Dropped: map[string]int{"x": 0}}}, {At: t0.Add(10 * time.Second), Health: TapHealth{Dropped: map[string]int{"x": 2}}}}}
+	reading := func(at time.Duration, id string, first, last uint64) StreamReading {
+		return StreamReading{StartedAt: t0.Add(at), CompletedAt: new(t0.Add(at + 100*time.Millisecond)), Purpose: StreamReadPeriodic,
+			StreamID: new(id), FirstSeq: new(first), LastSeq: new(last), NumDeleted: new(uint64(0))}
+	}
+	states := []OwedStateSpan{{SessionID: "ses_owed", State: registryLive, From: t0}}
+	ev := &CountersEvidence{
+		Rounds: []CountersRound{{At: t0, Metrics: []ProgramMetrics{
+			{Program: programListener, InstanceID: "m0a", StartedAt: t0.Add(time.Millisecond), Body: []byte("envoy_x 1\n")},
+			{Program: programDispatch, InstanceID: "dispatch-a", StartedAt: t0, Body: []byte("envoy_x 1\n")},
+			{Program: programListener, InstanceID: "m1a", StartedAt: t0, Error: "connection refused"},
+		}}},
+		Readings: StreamReadings{reading(0, "s-1", 3, 5), reading(time.Second, "s-2", 1, 1)},
+		Binding:  BindingReads{connzReadOf(t0, "listener-m0a", 1), connzReadOf(t0.Add(time.Second), "listener-m0a", 2)},
+		Records:  CountersRecords{States: states},
+	}
+	listeners := []OwedListener{{InstanceID: "m0a", StartedAt: t0.Add(-time.Hour)}}
+	in, frames, missing := a.owedAgeInput(testwait.Context(t), ev, ReceiptsInput{Checks: []string{"h-v-events"}}, listeners)
+	if len(missing) != 0 {
+		t.Errorf("missing %v", missing)
+	}
+	if len(in.Rounds) != 1 || !in.Rounds[0].At.Equal(t0) || len(in.Rounds[0].Scrapes) != 1 || in.Rounds[0].Scrapes[0].Instance != "m0a" ||
+		in.Rounds[0].Scrapes[0].Status != 200 || !in.Rounds[0].Scrapes[0].At.Equal(t0.Add(time.Millisecond)) {
+		t.Errorf("the rounds %+v, want the one round with m0a's answered scrape alone", in.Rounds)
+	}
+	if len(in.Frames) != 1 || in.Frames[0].SessionID != "ses_owed" || in.Frames[0].StreamSeq != 4 || len(frames) != 1 {
+		t.Errorf("the frames %+v, want the frame the tap took", in.Frames)
+	}
+	if len(in.Removals) != 3 || in.Removals[0] != (OwedRemoval{StreamID: "s-1", StreamSeq: 3, At: t0}) {
+		t.Errorf("the removals %+v, want s-1's 3 to 5 once the stream's identity changed", in.Removals)
+	}
+	gap := func(instance string, from, to time.Time, cause string) bool {
+		return slices.ContainsFunc(in.Gaps, func(g OwedGap) bool {
+			return g.Instance == instance && g.From.Equal(from) && g.To.Equal(to) && strings.Contains(g.Cause, cause)
+		})
+	}
+	if len(in.Gaps) != 3 || !gap("", t0, t0.Add(1100*time.Millisecond), "identity changed") || !gap("m0a", t0, t0.Add(time.Second), "cid 1 of m0a") ||
+		!gap("", t0, t0.Add(10*time.Second), "dropped 2 messages") {
+		t.Errorf("the gaps %+v, want the stream's new identity, m0a's reconnect and the frame tap's drop", in.Gaps)
+	}
+	if !slices.Equal(in.States, states) || in.Listeners[0].InstanceID != "m0a" {
+		t.Errorf("the states %+v and listeners %+v, want the driver's and the run's", in.States, in.Listeners)
+	}
+	if in.Build.Commit != testHarnessCommit || in.Build.ServedSeries != nil || !strings.Contains(in.Build.ServedSeriesError, "no served-series list") {
+		t.Errorf("the build %+v, want the listener's commit and why it has no served-series list", in.Build)
+	}
+}
+
+// minuteTestBody is a listener's /metrics answer serving stored by family and the delivery
+// outcomes received, refused, nak, redelivered and dead_letter.
+func minuteTestBody(stored map[string]float64, received, refused, nak, redelivered, letters float64) []byte {
+	var b strings.Builder
+	b.WriteString("# TYPE envoy_stream_messages_stored_total counter\n")
+	for _, family := range slices.Sorted(maps.Keys(stored)) {
+		fmt.Fprintf(&b, "envoy_stream_messages_stored_total{family=%q} %v\n", family, stored[family])
+	}
+	b.WriteString("# TYPE envoy_session_delivery_outcomes_total counter\n")
+	for _, o := range []struct {
+		outcome string
+		v       float64
+	}{{"received", received}, {"refused", refused}, {"nak", nak}, {"redelivered", redelivered}, {"dead_letter", letters}} {
+		fmt.Fprintf(&b, "envoy_session_delivery_outcomes_total{outcome=%q} %v\n", o.outcome, o.v)
+	}
+	return []byte(b.String())
+}
+
+// The per-minute readings are the observer's rounds in minute windows, each reading's served
+// increase summed over the listeners, a generation that started inside the window from 0, against
+// the harness's own count of its events in the window: the stream consumer's stored messages by
+// family, the ordinary first receipts, the refusals registration_refusal made, the sessions' naks
+// and the frames the frame tap took delivered again, and the dead letters a maker stored. A dead
+// letter maker's record across the window's end, or a gap of the frame tap inside it, leaves that
+// reading with no harness value.
+func TestTheMinuteReadingsCompareEachMinuteOfTheRounds(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	m0a := func(s int, stored map[string]float64, received, refused, nak, redelivered, letters float64) ProgramMetrics {
+		return ProgramMetrics{Program: programListener, InstanceID: "m0a", StartedAt: at(s), Body: minuteTestBody(stored, received, refused, nak, redelivered, letters)}
+	}
+	first := m0a(0, map[string]float64{"agent": 0}, 10, 0, 1, 0, 0)
+	minute := m0a(60, map[string]float64{"agent": 5}, 40, 2, 3, 1, 1)
+	m1a := ProgramMetrics{Program: programListener, InstanceID: "m1a", StartedAt: at(120), Body: minuteTestBody(map[string]float64{"agent": 4}, 0, 0, 0, 0, 0)}
+	rounds := []CountersRound{
+		{At: at(0), Metrics: []ProgramMetrics{first}}, {At: at(30), Metrics: []ProgramMetrics{first}}, {At: at(60), Metrics: []ProgramMetrics{minute}},
+		{At: at(90), Metrics: []ProgramMetrics{minute}},
+		{At: at(120), Metrics: []ProgramMetrics{m0a(120, map[string]float64{"agent": 6}, 40, 2, 3, 1, 1), m1a}},
+	}
+	ev := &CountersEvidence{Rounds: rounds, Records: CountersRecords{
+		Replies: []ReceiptReply{{Word: "nak", At: at(10)}, {Word: "nak", At: at(20)}, {Word: "nak", At: at(30), Withheld: true}},
+		Events: []EventRecord{
+			{Name: registrationRefusalEvent, StartedAt: at(5), Fields: map[string]any{"answers": []RefusalAnswer{{At: at(6), Status: 400}, {At: at(7), Status: 400}}}},
+			{Name: "dead_letters", StartedAt: at(40), EndedAt: new(at(45)), Fields: map[string]any{"feeds": []LifecycleFeed{countFeed(deliveryOutcomesSeries, 1, "outcome", "dead_letter")}}},
+			{Name: "dead_letters", StartedAt: at(110), EndedAt: new(at(130)), Fields: map[string]any{"feeds": []LifecycleFeed{countFeed(deliveryOutcomesSeries, 1, "outcome", "dead_letter")}}},
+		}}}
+	for s := range 5 {
+		ev.Records.Stored = append(ev.Records.Stored, StoredMessage{StreamSeq: uint64(s + 1), Family: "agent", StoredAt: at(10 + s)})
+	}
+	for s := range 5 {
+		ev.Records.Stored = append(ev.Records.Stored, StoredMessage{StreamSeq: uint64(s + 6), Family: "agent", StoredAt: at(70 + s)})
+	}
+	var firsts []FirstReceipt
+	for s := range 30 {
+		firsts = append(firsts, FirstReceipt{Class: receiptOrdinary, At: at(1 + s)})
+	}
+	firsts = append(firsts, FirstReceipt{Class: receiptHandover, At: at(31)}, FirstReceipt{Class: receiptOrdinary, At: at(61)})
+	frames := []TappedFrame{{OwedFrame: OwedFrame{At: at(15)}, Delivered: 2}, {OwedFrame: OwedFrame{At: at(16)}, Delivered: 1}}
+	gaps := []OwedGap{{From: at(100), To: at(101), Cause: "a frame tap loss"}}
+	listeners := []OwedListener{{InstanceID: "m0a", StartedAt: at(-60)}, {InstanceID: "m1a", StartedAt: at(70)}}
+
+	readings := minuteReadingsOf(ev, firsts, frames, gaps, listeners)
+	if err := comparisonSchemaError(t, "#/$defs/minute_reading", readings[0]); err != nil {
+		t.Fatalf("a minute window violates comparison-v1: %v", err)
+	}
+	type window struct {
+		reading string
+		from    int
+	}
+	byWindow := map[window]MinuteReading{}
+	for _, r := range readings {
+		byWindow[window{r.Reading, int(r.From.Sub(t0) / time.Second)}] = r
+	}
+	if len(readings) != 10 || len(byWindow) != 10 {
+		t.Fatalf("%d readings in %d windows, want the five readings in each of two minutes: %+v", len(readings), len(byWindow), readings)
+	}
+	for _, row := range []struct {
+		reading          string
+		from             int
+		program, harness *float64
+		verdict          RowVerdict
+	}{
+		{"stored", 0, new(5.0), new(5.0), RowPass},
+		{"delivered", 0, new(30.0), new(30.0), RowPass},
+		{"refused", 0, new(2.0), new(2.0), RowPass},
+		{"again", 0, new(3.0), new(3.0), RowPass},
+		{"deadletter", 0, new(1.0), new(1.0), RowPass},
+		// m1a started inside the second minute, and counts from 0.
+		{"stored", 60, new(5.0), new(5.0), RowPass},
+		{"delivered", 60, new(0.0), new(1.0), RowFail},
+		{"again", 60, new(0.0), nil, RowIncomplete},
+		{"deadletter", 60, new(0.0), nil, RowIncomplete},
+	} {
+		got := byWindow[window{row.reading, row.from}]
+		if !got.To.Equal(at(row.from+60)) || deref64(got.ProgramValue) != deref64(row.program) || deref64(got.HarnessValue) != deref64(row.harness) || got.Verdict != row.verdict {
+			t.Errorf("%s from %ds: %v against %v, %s to %s, want %v against %v, %s", row.reading, row.from, deref64(got.ProgramValue), deref64(got.HarnessValue),
+				got.Verdict, got.To, deref64(row.program), deref64(row.harness), row.verdict)
+		}
+	}
+	if got := byWindow[window{"stored", 0}]; got.Labels["family"] != "agent" {
+		t.Errorf("the stored reading's labels %v, want its family", got.Labels)
+	}
+
+	// A listener the window's end does not read leaves its increase unknown.
+	ended := slices.Clone(rounds)
+	ended[2] = CountersRound{At: at(60)}
+	for _, r := range minuteReadingsOf(&CountersEvidence{Rounds: ended[:3]}, nil, nil, nil, listeners) {
+		if r.ProgramValue != nil {
+			t.Errorf("%s with m0a unread at the window's end serves %v, want no value", r.Reading, *r.ProgramValue)
+		}
+	}
+}
+
+// The role-send log holds each role send of the driver's ledger to the role-send lines of every
+// listener output: a send matched to its line passes, a send with no line and a line with no send
+// fail, a line that names no instance is its output's generation's, and an output that did not
+// read whole leaves the log incomplete.
+func TestTheRoleSendLogMatchesEachSendOfTheLedgerToItsLine(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	line := func(path, class, caller string) string {
+		return fmt.Sprintf(`{"time":%q,"level":"INFO","msg":"listener role send caller","machine_id":"machine-0","path":%q,"caller_class":%q,"caller":%q}`,
+			t0.Format(time.RFC3339Nano), path, class, caller)
+	}
+	output := strings.Join([]string{`{"time":"2026-12-12T10:00:00Z","level":"INFO","msg":"listener ready"}`, line("publish", "session", "ses_a"),
+		line("send_mark", "shared_token", "other")}, "\n") + "\n"
+	sends := []RoleSend{{At: t0, Instance: "m0a", Path: "publish", CallerClass: "session", Caller: "ses_a"},
+		{At: t0, Instance: "m0a", Path: "core_lane", CallerClass: "session", Caller: "ses_b"}}
+	ev := &CountersEvidence{Records: CountersRecords{RoleSends: sends}, outputs: []listenerOutput{{Instance: "m0a", Stream: "stderr", Data: []byte(output)}}, outputsWhole: true}
+	log, problems := roleSendLogOf(ev)
+	if len(problems) != 0 {
+		t.Fatalf("problems %v", problems)
+	}
+	if err := comparisonSchemaError(t, "#/$defs/role_sends", log); err != nil {
+		t.Fatalf("the role-send log violates comparison-v1: %v", err)
+	}
+	switch {
+	case !log.LogComplete || log.Verdict != RowFail:
+		t.Errorf("the log is complete %v with the verdict %s, want complete and failed", log.LogComplete, log.Verdict)
+	case len(log.Sends) != 2 || log.Sends[0].Line == nil || log.Sends[0].Line.Instance != "m0a" || log.Sends[0].Verdict != RowPass:
+		t.Errorf("the first send %+v, want it matched to m0a's line", log.Sends)
+	case log.Sends[1].Line != nil || log.Sends[1].Verdict != RowFail:
+		t.Errorf("the send with no line %+v, want it failed", log.Sends[1])
+	case len(log.UnmatchedLines) != 1 || log.UnmatchedLines[0].Path != "send_mark":
+		t.Errorf("the lines no send is matched to %+v, want the send_mark line", log.UnmatchedLines)
+	}
+	ev.outputsWhole = false
+	if log, _ := roleSendLogOf(ev); log.LogComplete || log.Verdict != RowIncomplete {
+		t.Errorf("with an output that did not read whole the log is complete %v and %s, want incomplete", log.LogComplete, log.Verdict)
+	}
+}
+
+// alertTestRule is a served rule of alert, read in each state at each of the moments.
+func alertTestRule(alert string, states ...any) EvaluatorRule {
+	r := EvaluatorRule{Alert: alert, Status: ruleServed}
+	for i := 0; i+1 < len(states); i += 2 {
+		r.Transitions = append(r.Transitions, RuleTransition{State: states[i].(string), At: new(states[i+1].(time.Time)), ReadAt: states[i+1].(time.Time)})
+	}
+	return r
+}
+
+// The alert rows hold each rule to what its phase expects. In a run of probe stops, each stop's
+// alert fires within its bound of the stop's act, P5's phase and each phase with no stop fire no
+// probe alert. In h-v-counters the refusal alert fires after the registration_refusal of the most
+// refusals, the missing-consumer alert after the restart_lost that waits for it, and the restart
+// alert after the restart_lost of the most restarts, each within its rule's for, one listener
+// scrape and one evaluation; a rule the evaluator evaluates late fails, and a run with no
+// evaluator's record leaves each row incomplete.
+func TestTheAlertRowsHoldEachRuleToWhatItsPhaseExpects(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	phases := []CountersPhaseScrape{{Phase: "normal", At: at(0)}, {Phase: "role", At: at(60)}, {Phase: "late", At: at(300)}}
+	key := func(r AlertRow) string { return deref(r.Phase) + " " + r.Rule + " " + r.Clause }
+	rows := func(a *countersAttempt, ev *CountersEvidence) map[string]AlertRow {
+		t.Helper()
+		got, missing := a.alertRows(ev)
+		if len(missing) != 0 && ev.Records.Evaluator != nil {
+			t.Errorf("missing %v", missing)
+		}
+		out := map[string]AlertRow{}
+		for _, r := range got {
+			if err := comparisonSchemaError(t, "#/$defs/alert_row", r); err != nil {
+				t.Errorf("%s violates comparison-v1: %v", key(r), err)
+			}
+			out[key(r)] = r
+		}
+		return out
+	}
+
+	t.Run("probe stops", func(t *testing.T) {
+		t.Parallel()
+		run := countersTestRun([]string{"h-v-probe"}, nil)
+		run.Run.Phases = []RunPhase{{Name: "normal"}, {Name: "role"}, {Name: "late"}}
+		a := &countersAttempt{run: run, stopsByPhase: map[string]string{"role": stopRolePath, "late": stopLate}, cut: at(600),
+			stops: []countersStop{{Phase: "role", Record: ProbeStopRecord{Stop: stopRolePath, ActionAt: new(at(70))}}}}
+		evaluator := &EvaluatorRecord{Rules: []EvaluatorRule{
+			alertTestRule(alertProbeOverdue, ruleInactive, at(1), rulePending, at(150), ruleFiring, at(180), ruleInactive, at(290)),
+			alertTestRule(alertProbeStopped, ruleInactive, at(1), ruleFiring, at(30), ruleInactive, at(50)),
+		}}
+		got := rows(a, &CountersEvidence{Phases: phases, Records: CountersRecords{Evaluator: evaluator}})
+		for k, want := range map[string]RowVerdict{
+			"normal " + alertProbeOverdue + " probe.normal-no-alert": RowPass,
+			"normal " + alertProbeStopped + " probe.normal-no-alert": RowFail,
+			"role " + alertProbeOverdue + " probe.role-stop-alert":   RowPass,
+			"late " + alertProbeOverdue + " probe.late-no-alert":     RowPass,
+			"late " + alertProbeStopped + " probe.late-no-alert":     RowPass,
+		} {
+			if r, ok := got[k]; !ok || r.Verdict != want {
+				t.Errorf("%s: %+v, want %s", k, r, want)
+			}
+		}
+		if r := got["role "+alertProbeOverdue+" probe.role-stop-alert"]; len(got) != 5 || r.FiringAt == nil || !r.FiringAt.Equal(at(180)) || r.PendingAt == nil || len(r.States) != 3 {
+			t.Errorf("%d rows; the role stop's row %+v, want pending at 150 s and firing at 180 s", len(got), r)
+		}
+		noEvaluator, _ := a.alertRows(&CountersEvidence{Phases: phases})
+		for _, r := range noEvaluator {
+			if r.Verdict != RowIncomplete {
+				t.Errorf("with no evaluator's record %s reads %s, want incomplete", key(r), r.Verdict)
+			}
+		}
+	})
+
+	t.Run("h-v-counters", func(t *testing.T) {
+		t.Parallel()
+		rendered := filepath.Join(t.TempDir(), "rules.yaml")
+		if err := os.WriteFile(rendered, []byte("groups:\n  - name: envoy_delivery\n    rules:\n"+
+			"      - alert: envoy_registration_refused\n        expr: a > 100\n        for: 0s\n"+
+			"      - alert: envoy_session_without_consumer\n        expr: b > 0\n        for: 10m\n"+
+			"      - alert: envoy_session_consumer_restart\n        expr: c > 5\n        for: 0s\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run := countersTestRun([]string{countersValuesCheck}, nil)
+		run.Run.Phases = []RunPhase{
+			{Name: "lost", Events: []PhaseEvent{{Event: restartLostEvent, Params: map[string]any{"count": 1, "wait_for_alert": true}}, {Event: restartLostEvent, Params: map[string]any{"count": 8}},
+				{Event: registrationRefusalEvent, Params: map[string]any{"count": 101}}}},
+			{Name: "after", Events: []PhaseEvent{{Event: registrationRefusalEvent, Params: map[string]any{"count": 1}}}},
+		}
+		records := []EventRecord{
+			{Name: restartLostEvent, Phase: new("lost"), StartedAt: at(20), EndedAt: new(at(700))},
+			{Name: restartLostEvent, Phase: new("lost"), StartedAt: at(60), EndedAt: new(at(100))},
+			{Name: registrationRefusalEvent, Phase: new("lost"), StartedAt: at(120), EndedAt: new(at(130))},
+			{Name: registrationRefusalEvent, Phase: new("after"), StartedAt: at(400), EndedAt: new(at(401))},
+		}
+		evaluator := &EvaluatorRecord{RulesRendered: rendered, Intervals: EvaluatorIntervals{ListenerScrapeS: 60, EvaluationS: 30}, Rules: []EvaluatorRule{
+			alertTestRule(alertRegistrationRefused, ruleInactive, at(1), ruleFiring, at(210)),
+			alertTestRule(alertWithoutConsumer, ruleInactive, at(1), rulePending, at(100), ruleFiring, at(680)),
+			alertTestRule(alertConsumerRestart, ruleInactive, at(1), ruleFiring, at(200)),
+		}}
+		a := &countersAttempt{run: run, stopsByPhase: map[string]string{}}
+		got := rows(a, &CountersEvidence{Records: CountersRecords{Events: records, Evaluator: evaluator}})
+		for k, want := range map[string]RowVerdict{
+			// 80 s after the refusals' end, within one scrape and one evaluation.
+			"lost " + alertRegistrationRefused + " counters.alert-refusal": RowPass,
+			// 11 minutes after the delete, within the rule's 10 minutes, a scrape and an evaluation.
+			"lost " + alertWithoutConsumer + " counters.alert-missing": RowPass,
+			// 100 s after the restarts, beyond one scrape and one evaluation.
+			"lost " + alertConsumerRestart + " counters.alert-restart": RowFail,
+		} {
+			if r, ok := got[k]; !ok || r.Verdict != want || r.FiringAt == nil {
+				t.Errorf("%s: %+v, want %s", k, r, want)
+			}
+		}
+		if len(got) != 3 {
+			t.Errorf("%d rows, want the three listener alerts: %v", len(got), slices.Collect(maps.Keys(got)))
+		}
+	})
+}
+
+// The live-session and role gauges' harness values count only the fresh contributing processes
+// at the settled scrape: a generation that owns its machine's bound durable, is not stopping and
+// whose binding freshness case recorded a positive read under 90 seconds old, by the ledger's
+// latest count of the label set then; another process of the machine, a stopping one, and a
+// generation of a machine no binding read saw bound contribute nothing. Where no case recorded
+// the owning generation's evidence, no source gives its freshness, and the row has no value.
+func TestTheGaugeHarnessValuesCountOnlyFreshContributingProcesses(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 12, 10, 10, 0, 0, time.UTC)
+	run := countersTestRun([]string{trafficCheck}, nil)
+	run.Run.Programs = []RunProgram{
+		{Program: programListener, MachineID: "machine-0", Generations: []RunGeneration{{InstanceID: "m0a", NATSUser: "listener-m0a"}, {InstanceID: "m0b", NATSUser: "listener-m0b"}}},
+		{Program: programListener, MachineID: "machine-1", Generations: []RunGeneration{{InstanceID: "m1a", NATSUser: "listener-m1a"}}},
+	}
+	read := BindingRead{StartedAt: at.Add(-time.Second),
+		Durables: []BindingDurableRead{{MachineID: "machine-0", Found: true, PushBound: true, DeliverSubject: "_INBOX.m0a.deliver"}},
+		Connz: []BindingConnzRead{{Server: "nats-0", Pages: []ConnzRead{{ServerID: "NSERVER0", Connections: []ConnzConnection{
+			{CID: 1, Name: "envoy-listener m0a", AuthorizedUser: "listener-m0a", Subscriptions: []string{"_INBOX.m0a.deliver"}},
+			{CID: 2, Name: "envoy-listener m0b", AuthorizedUser: "listener-m0b"},
+		}}}}}}
+	labels := map[string]string{"plugin": "pi", "plugin_version": "1"}
+	ev := &CountersEvidence{
+		Settle:  &SettleResult{State: SettleCompared, Cut: &SettleCut{Scrape: SettleScrape{StartedAt: at}}},
+		Binding: BindingReads{read},
+		Served:  []ServedSample{{Program: cmdListener, InstanceID: "m1a", Series: liveSessionsSeries, Labels: map[string]string{"plugin": "other", "plugin_version": "2"}}},
+		Records: CountersRecords{Stopping: map[string]time.Time{"m0b": at.Add(-time.Second)}, Ledger: []CountersLedgerCount{
+			{InstanceID: "m0a", At: at.Add(-time.Hour), Series: liveSessionsSeries, Labels: labels, Count: 3},
+			{InstanceID: "m0a", At: at.Add(-time.Minute), Series: liveSessionsSeries, Labels: labels, Count: 4},
+			{InstanceID: "m0a", At: at.Add(time.Minute), Series: liveSessionsSeries, Labels: labels, Count: 9},
+			{InstanceID: "m0b", At: at.Add(-time.Hour), Series: liveSessionsSeries, Labels: labels, Count: 2},
+			{InstanceID: "m1a", At: at.Add(-time.Hour), Series: liveSessionsSeries, Labels: labels, Count: 5},
+			{InstanceID: "m0a", At: at.Add(-time.Hour), Series: rolesHeldSeries, Count: 1},
+		}},
+		Gauge: &GaugeCaseRecord{Processes: []BindingGaugeProcess{{InstanceID: "m0a", MachineID: "machine-0", SubscriptionSubject: "_INBOX.m0a.deliver",
+			PositiveEvidence: []BindingGaugeEvidence{{Kind: "bind", ReadStartedAt: at.Add(-10 * time.Second), Generation: "g1", Subject: "_INBOX.m0a.deliver"}},
+			MetricClock:      []BindingGaugeClockMove{{HostAt: at.Add(-time.Second), MetricClockAt: at.Add(-time.Second)}}}}},
+	}
+	listeners := []OwedListener{{InstanceID: "m0a", StartedAt: at.Add(-time.Hour)}, {InstanceID: "m0b", StartedAt: at.Add(-time.Hour)}, {InstanceID: "m1a", StartedAt: at.Add(-time.Hour)}}
+	value := func(values []HarnessValue, series string, labels map[string]string) HarnessValue {
+		i := slices.IndexFunc(values, func(v HarnessValue) bool { return v.Series == series && maps.Equal(v.Labels, labels) })
+		if i < 0 {
+			t.Fatalf("no harness value of %s%v among %+v", series, labels, values)
+		}
+		return values[i]
+	}
+	values := bindingGaugeValues(run, ev, listeners)
+	if len(values) != 3 {
+		t.Errorf("%d values, want the two live-session label sets and the roles", len(values))
+	}
+	live := value(values, liveSessionsSeries, labels)
+	if row, ok := live.Extension.(BindingGaugeRowEvidence); live.Value == nil || *live.Value != 4 || !ok || !slices.Equal(row.Contributors, []string{"m0a"}) {
+		t.Errorf("the live sessions of %v: %+v, want m0a's 4 alone", labels, live)
+	}
+	if roles := value(values, rolesHeldSeries, map[string]string{}); roles.Value == nil || *roles.Value != 1 {
+		t.Errorf("the roles: %+v, want m0a's 1", roles)
+	}
+	if other := value(values, liveSessionsSeries, map[string]string{"plugin": "other", "plugin_version": "2"}); other.Value == nil || *other.Value != 0 {
+		t.Errorf("a label set only a non-contributor serves: %+v, want 0", other)
+	}
+	ev.Gauge = nil
+	for _, v := range bindingGaugeValues(run, ev, listeners) {
+		if v.Value != nil || !strings.Contains(v.Reason, "no source gives the freshness of the binding evidence of m0a") {
+			t.Errorf("with no case's evidence %s%v: %+v, want no value and the missing freshness named", v.Series, v.Labels, v)
+		}
+	}
+}
+
+// comparison.census of a reader case's run is CensusComparisonOf of the case's record and the
+// stream consumer's read, with the census rows' harness values; evidence it cannot divide is
+// named, and then the record holds no census section.
+func TestTheCensusSectionIsBuiltFromTheCaseRecord(t *testing.T) {
+	t.Parallel()
+	rec, stored := caseRecordOf(t, CensusCaseStableProfile, nil)
+	cr := NewComparisonRecord([]string{censusCheck}, []string{ObserverCore, countersObserverName}, false)
+	values, problems := censusSection(&CountersEvidence{Census: rec, Records: CountersRecords{Stored: stored}}, cr)
+	if len(problems) != 0 {
+		t.Fatalf("problems %v", problems)
+	}
+	c, err := ParseCensusComparison(cr.Census)
+	if err != nil || c == nil || len(c.Segments) != 1 {
+		t.Fatalf("the census section %s (%v), want the case's one segment", cr.Census, err)
+	}
+	if len(values) == 0 || !slices.ContainsFunc(values, func(v HarnessValue) bool { return v.Value != nil && v.Extension != nil }) {
+		t.Errorf("the census rows' harness values %+v", values)
+	}
+
+	lost, stored := caseRecordOf(t, CensusCaseRecordOnlyLoss, nil)
+	stored = slices.DeleteFunc(stored, func(m StoredMessage) bool { return m.StreamSeq == lost.Identities["second_batch"][0] })
+	cr = NewComparisonRecord([]string{censusCheck}, []string{ObserverCore, countersObserverName}, false)
+	if values, problems := censusSection(&CountersEvidence{Census: lost, Records: CountersRecords{Stored: stored}}, cr); len(values) != 0 || len(problems) != 1 ||
+		!strings.Contains(problems[0], "read no message") || presentJSON(cr.Census) {
+		t.Errorf("a scripted identity the consumer did not read: %v, section %s", problems, cr.Census)
+	}
+}
+
+// comparison.api is assembled from the run: the harness commit; each generation's lifetime from
+// its finalized output's start; every scrape with the request tap's sample before it; the taps'
+// records read after the terminal fence, whose every step is known; the servers' logs; and the
+// newest h-v-api-accounting run of the harness commit in the results folder, never another head's
+// or an older one. With no reader of the results folder the section has no proof and is incomplete.
+func TestTheAPISectionIsAssembledFromTheRunAndItsSameHeadProof(t *testing.T) {
+	t.Parallel()
+	_, cluster := countersTestCluster(t)
+	log := capturedBytes(t, apiContract+"/servers/nats-0.log")
+	parts := logParts("nats-0", "servers/nats-0.log", log, len(log)/2)
+	for i := range parts {
+		parts[i].ObjectGeneration = "1"
+	}
+	lines := apiProofLines(t)
+	native := apiProofRun(t, lines, apiProofOutput(t, nil), 0)
+	proofEnd, attempt := apiProofEnd(t, apiProofRecordOfRun(native, testHarnessCommit), testHarnessCommit, lines, nil)
+	data, err := json.Marshal(proofEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	proof := func(id string, started time.Time, commit string) APIProofRun {
+		end := *proofEnd
+		end.RunID, end.Attempt.StartedAt, end.Harness.Commit = id, started, commit
+		return APIProofRun{End: &end, Record: ObjectRef{Object: resultsObject, Bytes: uint64(len(data)), SHA256: sha256Hex(data), ObjectGeneration: "1"}, Attempt: attempt}
+	}
+	results := countersTestResults{
+		"api-old":   proof("api-old", now.Add(-2*time.Hour), testHarnessCommit),
+		"api-new":   proof("api-new", now.Add(-time.Hour), testHarnessCommit),
+		"api-other": proof("api-other", now, strings.Repeat("c", 40)),
+		"load":      {End: &EndRecord{RunID: "load", Run: RunMeta{Checks: []string{trafficCheck}}, Harness: HarnessMeta{Commit: testHarnessCommit}}},
+		"running":   {},
+	}
+	d := &countersTestDriver{scrape: capturedListenerMetrics(t), logs: parts, results: results, cluster: cluster}
+	o := countersTestObserver(d)
+	store := newMemoryStore()
+	rec := startedRecorder(t, store, "counters-api", "pod-1", time.Now().UTC(), ExecutorLoad)
+	ctx := testwait.Context(t)
+	if err := o.Prepare(ctx, &ObserverContext{Run: countersTestRun([]string{countersValuesCheck}, nil), Recorder: rec, WorkDir: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := o.attempt(rec.RunID, rec.PodUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.stop)
+	for _, moment := range []string{"before", "after", "phase one", "phase two", "end"} {
+		d.run(t, ctx, moment)
+	}
+	started := time.Now().Add(-time.Minute)
+	fin := &FinalizationInput{RunID: rec.RunID, PodUID: rec.PodUID, Store: store, Outputs: []ProcessOutput{{Program: programListener, InstanceID: "m0a", StartedAt: started}}}
+	ev, _ := a.evidence(ctx, fin)
+	in, missing := a.apiInput(ctx, ev, fin)
+	if len(missing) != 0 {
+		t.Errorf("missing %v", missing)
+	}
+	switch {
+	case in.HarnessCommit != testHarnessCommit || in.Proof == nil || in.Proof.End.RunID != "api-new":
+		t.Errorf("the proof of %s is %+v, want the newest run of the harness commit, api-new", in.HarnessCommit, in.Proof)
+	case in.Lifetimes == nil || len(in.Lifetimes.Generations()) != 1 || !in.Lifetimes.Generations()[0].Started.Equal(started):
+		t.Errorf("the lifetimes %+v, want m0a's from its output's start", in.Lifetimes)
+	case len(in.Scrapes) < 4 || slices.ContainsFunc(in.Scrapes, func(s APIScrape) bool { return s.Before == nil }):
+		t.Errorf("the scrapes %+v, want the baseline's, the phases', the round's and the settle's, each after a sample", in.Scrapes)
+	case !slices.Equal(in.Servers, []string{"nats-0"}) || len(in.LogParts) != 2 || in.RecorderSubscribedAt.IsZero():
+		t.Errorf("the servers %v, log parts %d and subscription time %s", in.Servers, len(in.LogParts), in.RecorderSubscribedAt)
+	case !slices.ContainsFunc(in.ModesNotRun, func(m APIModeNotRun) bool { return m.Program == cmdNatstail }) ||
+		!slices.ContainsFunc(in.ModesNotRun, func(m APIModeNotRun) bool { return m.Program == cmdListener && deref(m.Mode) == "edge" }):
+		t.Errorf("the modes not run %+v, want natstail and the edge listener among them", in.ModesNotRun)
+	}
+	for _, step := range in.Fence.times() {
+		if step == nil || in.RecordsReadAt.Before(*step) {
+			t.Errorf("the fence %+v, records read at %s: want every step, each before the read", in.Fence, in.RecordsReadAt)
+			break
+		}
+	}
+	section, reasons := AssembleAPIEvidence(ctx, in)
+	if section.Proof.SourceCommit != testHarnessCommit || section.Proof.RunID != "api-new" ||
+		slices.ContainsFunc(reasons, func(r string) bool { return strings.Contains(r, "h-v-api-accounting") }) {
+		t.Errorf("the section's proof is of %s, run %s, with %v", section.Proof.SourceCommit, section.Proof.RunID, reasons)
+	}
+
+	d.results = nil
+	in, missing = a.apiInput(ctx, ev, fin)
+	if _, reasons := AssembleAPIEvidence(ctx, in); in.Proof != nil || !slices.ContainsFunc(missing, func(m string) bool { return strings.Contains(m, "the results folder") }) ||
+		!slices.ContainsFunc(reasons, func(r string) bool { return strings.Contains(r, "no h-v-api-accounting end record") }) {
+		t.Errorf("with no results folder: missing %v and reasons %v, want the proof named missing", missing, reasons)
 	}
 }

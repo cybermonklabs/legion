@@ -86,10 +86,13 @@ func (o RequestTapObservation) Q() map[string]int {
 	return q
 }
 
-// RequestTap is the one jsapitap core of a run, started with every prefix of its lifetime map.
+// RequestTap is the one jsapitap core of a run, started with every prefix of its lifetime map, on
+// conn, whose reconnects when the tap started it keeps.
 type RequestTap struct {
-	core      *jsapitap.Recorder
-	lifetimes *ProgramLifetimes
+	core       *jsapitap.Recorder
+	lifetimes  *ProgramLifetimes
+	conn       *nats.Conn
+	reconnects uint64
 }
 
 // StartRequestTap starts the jsapitap core on conn, a harness connection allowed to subscribe to
@@ -97,11 +100,12 @@ type RequestTap struct {
 // prefix. Call it before any measured process starts (the order this file's comment gives). The
 // caller owns conn and closes it after Close.
 func StartRequestTap(conn *nats.Conn, lifetimes *ProgramLifetimes) (*RequestTap, error) {
+	reconnects := conn.Stats().Reconnects
 	core, err := jsapitap.New(conn, lifetimes.Prefixes()...)
 	if err != nil {
 		return nil, fmt.Errorf("envoyload: start the request tap: %w", err)
 	}
-	return &RequestTap{core: core, lifetimes: lifetimes}, nil
+	return &RequestTap{core: core, lifetimes: lifetimes, conn: conn, reconnects: reconnects}, nil
 }
 
 // Flush is the core's Flush: on the tap's server, every request that server received before it
@@ -114,6 +118,19 @@ func (t *RequestTap) Close() error { return t.core.Close() }
 // Observe reads the core's record, with reads for the requests no prefix names.
 func (t *RequestTap) Observe(reads []ConnzRead) (RequestTapObservation, error) {
 	return ObserveRequests(t.lifetimes, t.core.Requests(), reads)
+}
+
+// Counts is the core's count of the requests recorded under each prefix so far, 0 for a prefix
+// with none (jsapitap.Recorder.Counts): a sample's Q_lo, read once a Flush returned.
+func (t *RequestTap) Counts() map[string]int { return t.core.Counts() }
+
+// Requests is the core's record so far (jsapitap.Recorder.Requests).
+func (t *RequestTap) Requests() map[string][]jsapitap.Request { return t.core.Requests() }
+
+// Health is what the tap may have lost by now: its connection's reconnects since it started and
+// whether it closed. The core's subscription has no pending limit, so it drops no request.
+func (t *RequestTap) Health() TapHealth {
+	return TapHealth{Dropped: map[string]int{}, StartReconnects: t.reconnects, Reconnects: t.conn.Stats().Reconnects, Closed: t.conn.IsClosed()}
 }
 
 // ObserveRequests reads recorded, the record of a jsapitap core started with lifetimes'
