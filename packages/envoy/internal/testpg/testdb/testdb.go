@@ -36,7 +36,7 @@ func Endpoint(adminURL string) string {
 	if err != nil || config.Host == "" {
 		return ""
 	}
-	return net.JoinHostPort(config.Host, strconv.FormatUint(uint64(config.Port), 10))
+	return url.UserPassword(config.User, config.Password).String() + "@" + net.JoinHostPort(config.Host, strconv.FormatUint(uint64(config.Port), 10))
 }
 
 // DatabaseOn creates a database of this test's own on the server adminURL names, drops it when the
