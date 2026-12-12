@@ -666,12 +666,6 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 
 	observation, ok := fact.(intake.DispatchIssue)
 	if !ok {
-		if _, confirmed := fact.(intake.TaskConfirmed); confirmed {
-			// The supervisor stored the confirmation before this transaction, so it owes a
-			// pass even when this fact writes no record.
-			a.fact.owes = true
-			return nil, nil, nil
-		}
 		// A signal's deadline (intake.SignalDeadline) is the timer fact whose pass admits below P0
 		// once a signal crosses back under its limit: it runs its pass whatever it wrote, as a
 		// deadline's pass (signals.PassDeadline), which the pass rule's promote would run as an
@@ -683,6 +677,12 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		if passFact(fact) {
 			_, returned, err := a.promote(ctx, tx)
 			return returned, nil, err
+		}
+		if _, confirmed := fact.(intake.TaskConfirmed); confirmed {
+			// The supervisor stored the confirmation before this transaction, so it owes a
+			// pass even when this fact writes no record.
+			a.fact.owes = true
+			return nil, nil, nil
 		}
 		a.oweWritten(ctx)
 		return nil, nil, nil
