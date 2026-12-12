@@ -149,8 +149,10 @@ The event-store command reads `NATS_URLS`, `CLICKHOUSE_URL`, `CLICKHOUSE_USER` a
 For a service account, set `NATS_SERVICE_TOKEN_FILE` to its projected token file and
 `ENVOY_ALLOW_REMOTE_NATS=1` when NATS is remote.
 The database schema must exist before the command starts.
-The `stream` column combines the stream name and its creation time in Unix nanoseconds, so a
-recreated stream's sequence numbers remain distinct.
+The `stream` column combines the stream name, its persistent identity and an epoch. The epoch
+advances when a restore moves the stream's last sequence behind the writer's checkpoint or a
+delivered message differs from the stored bytes at the same sequence. Identical replays keep the
+same epoch and stored row.
 Gap rows are potential losses: expired messages may have belonged to subjects the writer excludes.
 Run `bash cmd/event-store/testdata/run-live.sh` for its two-replica acceptance scenario.
 

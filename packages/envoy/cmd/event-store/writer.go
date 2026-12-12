@@ -3,12 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -84,9 +88,82 @@ type acknowledgementError struct{ cause error }
 func (e *acknowledgementError) Error() string { return "acknowledge: " + e.cause.Error() }
 func (e *acknowledgementError) Unwrap() error { return e.cause }
 
+func (w *writer) batchHasConflict(ctx context.Context, messages []*nats.Msg, metadata []*nats.MsgMetadata) (bool, error) {
+	first, last := metadata[0].Sequence.Stream, metadata[0].Sequence.Stream
+	hashes := make(map[uint64][sha256.Size]byte, len(messages))
+	var sequenceStorage [256 * 21]byte
+	sequences := sequenceStorage[:0]
+	for i, msg := range messages {
+		seq := metadata[i].Sequence.Stream
+		if i != 0 {
+			sequences = append(sequences, ',')
+		}
+		sequences = strconv.AppendUint(sequences, seq, 10)
+		if seq < first {
+			first = seq
+		}
+		if seq > last {
+			last = seq
+		}
+		hashes[seq] = sha256.Sum256(msg.Data)
+	}
+	sql := fmt.Sprintf("SELECT toString(stream_seq) AS sequence,hex(SHA256(raw)) AS raw_hash FROM events.bus FINAL WHERE stream=unhex('%s') AND stream_seq BETWEEN %d AND %d AND stream_seq IN (%s) FORMAT JSONEachRow", hex.EncodeToString([]byte(w.incarnation)), first, last, sequences)
+	body, err := w.clickhouse.query(ctx, sql)
+	if err != nil {
+		return false, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	for {
+		var row struct {
+			Sequence uint64 `json:"sequence,string"`
+			Hash     string `json:"raw_hash"`
+		}
+		if err := decoder.Decode(&row); errors.Is(err, io.EOF) {
+			return false, nil
+		} else if err != nil {
+			return false, fmt.Errorf("decode event hashes: %w", err)
+		}
+		if expected, ok := hashes[row.Sequence]; ok && !strings.EqualFold(row.Hash, hex.EncodeToString(expected[:])) {
+			return true, nil
+		}
+	}
+}
+
 func (w *writer) insertAndAck(ctx context.Context, messages []*nats.Msg) error {
 	if len(messages) == 0 {
 		return nil
+	}
+	var metadataStorage [256]*nats.MsgMetadata
+	metadata := metadataStorage[:0]
+	for _, msg := range messages {
+		meta, err := msg.Metadata()
+		if err != nil {
+			return err
+		}
+		if meta.Stream != streamName {
+			return fmt.Errorf("unexpected stream %q", meta.Stream)
+		}
+		metadata = append(metadata, meta)
+	}
+	conflict, err := w.batchHasConflict(ctx, messages, metadata)
+	if err != nil {
+		return err
+	}
+	if conflict {
+		info, err := w.js.StreamInfo(streamName, nats.Context(ctx))
+		if err != nil {
+			return err
+		}
+		id, _, err := parseIncarnation(w.incarnation)
+		if err != nil {
+			return err
+		}
+		if info.Config.Metadata[bus.StreamIDMetadataKey] != id {
+			return errStreamRecreated
+		}
+		if err := w.advanceEpoch(ctx, info.State.LastSeq); err != nil {
+			return err
+		}
 	}
 	var body []byte
 	var first, last uint64
@@ -100,13 +177,7 @@ func (w *writer) insertAndAck(ctx context.Context, messages []*nats.Msg) error {
 	seen := w.lastSeen
 	now := time.Now().UTC().Format("2006-01-02 15:04:05.000")
 	for i, msg := range messages {
-		meta, err := msg.Metadata()
-		if err != nil {
-			return err
-		}
-		if meta.Stream != streamName {
-			return fmt.Errorf("unexpected stream %q", meta.Stream)
-		}
+		meta := metadata[i]
 		// The endpoint token identifies the contents only for a contiguous run.
 		if i == 0 {
 			first = meta.Sequence.Stream

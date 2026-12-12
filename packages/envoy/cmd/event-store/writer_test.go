@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -47,6 +48,9 @@ func TestInsertFailureLeavesBatchUnacknowledged(t *testing.T) {
 	}
 	fail := true
 	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("query") == "" {
+			return
+		}
 		if r.URL.Query().Get("query") == "INSERT INTO events.writer_checkpoint FORMAT JSONEachRow" {
 			return
 		}
@@ -88,7 +92,7 @@ func TestExistingConsumerWithoutCheckpointDoesNotAssumeNoLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = js.AddStream(&nats.StreamConfig{Name: streamName, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
+	_, err = js.AddStream(&nats.StreamConfig{Name: streamName, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage, Metadata: map[string]string{bus.StreamIDMetadataKey: "existing"}})
 	if err != nil {
 		t.Fatal(err)
 	}

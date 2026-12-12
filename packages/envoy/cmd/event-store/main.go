@@ -69,14 +69,18 @@ func run(ctx context.Context) error {
 
 func (w *writer) streamChanged(ctx context.Context) bool {
 	info, err := w.js.StreamInfo(streamName, nats.Context(ctx))
-	return err == nil && streamIncarnation(info) != w.incarnation
+	if err != nil {
+		return false
+	}
+	changed, err := streamReset(info, w.incarnation, w.lastSeen)
+	return err != nil || changed
 }
 
 func (w *writer) consume(ctx context.Context, sub *nats.Subscription) {
 	nextCheck := time.Now()
 	for ctx.Err() == nil {
 		if !time.Now().Before(nextCheck) {
-			if err := w.checkCoverage(ctx); errors.Is(err, errStreamRecreated) {
+			if err := w.checkCoverage(ctx); errors.Is(err, errStreamRecreated) || errors.Is(err, bus.ErrNoStreamID) {
 				return
 			} else if err != nil {
 				slog.Error("check stream coverage", "error", err)
@@ -99,13 +103,18 @@ func (w *writer) consume(ctx context.Context, sub *nats.Subscription) {
 			if err == nil {
 				break
 			}
+			if errors.Is(err, errStreamRecreated) {
+				return
+			}
 			var ackErr *acknowledgementError
 			if errors.As(err, &ackErr) && w.streamChanged(ctx) {
 				return
 			}
 			slog.Error("insert batch", "error", err)
 			if !time.Now().Before(nextCheck) {
-				if checkErr := w.checkCoverage(ctx); checkErr != nil && !errors.Is(checkErr, errStreamRecreated) {
+				if checkErr := w.checkCoverage(ctx); errors.Is(checkErr, errStreamRecreated) || errors.Is(checkErr, bus.ErrNoStreamID) {
+					return
+				} else if checkErr != nil {
 					slog.Error("check stream coverage", "error", checkErr)
 				}
 				nextCheck = time.Now().Add(time.Minute)

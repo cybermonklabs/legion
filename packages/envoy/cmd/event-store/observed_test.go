@@ -43,6 +43,9 @@ func TestFetchedSequenceIsCheckpointedBeforeInsert(t *testing.T) {
 	}
 	var last uint64
 	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("query") == "" {
+			return
+		}
 		if r.URL.Query().Get("query") == "INSERT INTO events.writer_checkpoint FORMAT JSONEachRow" {
 			var row struct {
 				Last uint64 `json:"last_seen"`

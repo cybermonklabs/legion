@@ -31,52 +31,65 @@ go_test(
         "incarnation_test.go",
         "observed_test.go",
         "recreation_test.go",
+        "rollback_test.go",
+        "stream_identity_test.go",
         "writer_test.go",
     ],
     data = glob(["testdata/**"]) + ["acceptance_test.go"],  # keep
     embed = [":event-store_lib"],
     deps = select({
         "@rules_go//go/platform:aix": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/testnats",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/testnats",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/testnats",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/testnats",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/testnats",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:illumos": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/testnats",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/testnats",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/testnats",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/testnats",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/testnats",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:solaris": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/testnats",
             "@com_github_nats_io_nats_go//:nats_go",
         ],

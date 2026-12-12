@@ -179,7 +179,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = js.AddStream(&nats.StreamConfig{Name: streamName, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
+	_, err = js.AddStream(&nats.StreamConfig{Name: streamName, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage, Metadata: map[string]string{bus.StreamIDMetadataKey: "original"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -416,7 +416,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	if err = js.DeleteStream(streamName); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = js.AddStream(&nats.StreamConfig{Name: streamName, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}); err != nil {
+	if _, err = js.AddStream(&nats.StreamConfig{Name: streamName, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage, Metadata: map[string]string{bus.StreamIDMetadataKey: "replacement"}}); err != nil {
 		t.Fatal(err)
 	}
 	p.set("")
@@ -437,6 +437,48 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 		t.Fatalf("same sequence across incarnations: %s", got)
 	}
 	t.Logf("recreation: gap %s 1202..1202, sequence 2 retained in both incarnations; duration %s", oldID, time.Since(caseStart))
+	caseStart = time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	snapshot, err := testnats.SnapshotStream(ctx, nc, streamName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = js.Publish("notifications.legion.test", []byte("original-before-restore")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("original sequence before restore", 75*time.Second, func() bool {
+		v, e := query(first, "SELECT count() FROM events.bus FINAL WHERE stream = 'ENVOY_NOTIFICATIONS@replacement#0' AND stream_seq=3 AND raw='original-before-restore'")
+		return e == nil && v == "1"
+	})
+	kill(child)
+	if err = js.DeleteStream(streamName); err != nil {
+		t.Fatal(err)
+	}
+	if err = testnats.RestoreStream(ctx, nc, streamName, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	for _, payload := range []string{"restored-3", "restored-4"} {
+		if _, err = js.Publish("notifications.legion.test", []byte(payload)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restored, err := js.StreamInfo(streamName)
+	if err != nil || restored.State.LastSeq != 4 {
+		t.Fatalf("restored stream did not outrun last_seen 3: %+v, %v", restored, err)
+	}
+	child = startChild("writer")
+	waitFor("restored messages in new epoch", 90*time.Second, func() bool {
+		v, e := query(first, "SELECT count() FROM events.bus FINAL WHERE stream = 'ENVOY_NOTIFICATIONS@replacement#1' AND raw IN ('restored-3','restored-4')")
+		return e == nil && v == "2"
+	})
+	if got := mustQuery(first, "SELECT count() FROM events.bus FINAL WHERE stream = 'ENVOY_NOTIFICATIONS@replacement#0' AND stream_seq=3 AND raw='original-before-restore'"); got != "1" {
+		t.Fatalf("original event after restore: %s", got)
+	}
+	if got := mustQuery(first, "SELECT count() FROM events.gaps FINAL WHERE stream = 'ENVOY_NOTIFICATIONS@replacement#0' AND reason='stream restored; messages after last_seen unknown'"); got != "1" {
+		t.Fatalf("restore gap count: %s", got)
+	}
+	t.Logf("restore after sequences overtook last_seen: original preserved, two new rows in epoch 1; duration %s", time.Since(caseStart))
 	t.Logf("acceptance duration: %s", time.Since(start))
 	kill(child)
 }
