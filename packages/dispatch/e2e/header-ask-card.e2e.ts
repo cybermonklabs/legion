@@ -234,7 +234,7 @@ async function expectInboxRead(page: Page, message: string): Promise<void> {
 /** The page's own completed Inbox read after a write response, as
  *  `inbox-answer-dismisses.e2e.ts`'s `inboxReadAfter` observes it. Register before the press;
  *  only a request started after `after` resolves answers this observer. The response lets the
- *  caller check that the page's refresh actually carries the removal. */
+ *  caller check which rows the page's refresh actually carries. */
 function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<Response> {
   let asking = false;
   void after.then(() => {
@@ -2274,11 +2274,13 @@ test("row 12: the card draws the question, its options, the thread and then the 
     }
   };
   /** Reads the settled record, thread and box in both orders in this Inbox layout, then sends
-   *  from that box. The reader's write removes its Reply row: register the page's Inbox-read
-   *  observer before the press, await the successful write and its completed Inbox read, and a
-   *  render turn, before checking removal or opening Threads (`inbox-answer-dismisses.e2e.ts`).
-   *  Threads then draws that same reply newest, beside the box, in both orders (Verification v96,
-   *  row 12). Each layout takes its own question, since the reader's own reply dismisses the thread. */
+   *  from that box. The reader's own reply keeps its thread in the Inbox, drawn read, until
+   *  somebody else writes (Verification v103, row 12): register the page's Inbox-read observer
+   *  before the press, await the successful write and its completed Inbox read, and a render
+   *  turn, before checking that the Reply row stays or opening Threads
+   *  (`inbox-answer-dismisses.e2e.ts`). Threads then draws that same reply newest, beside the
+   *  box, in both orders (Verification v96, row 12). Each layout takes its own question, so the
+   *  next layout does not read this layout's reply in the thread it reads. */
   const readSettledInInbox = async (where: string): Promise<void> => {
     const settled = await seedAnsweredThread();
     await openCard(page, "inbox", settled, replyRowId(settled.askId));
@@ -2301,12 +2303,16 @@ test("row 12: the card draws the question, its options, the thread and then the 
     expect(inbox.ok(), `${where}: the Inbox's post-send read succeeds`).toBe(true);
     const rows = pageIds((await inbox.json()) as MyRepliesResponse);
     await frameAndTask(page);
-    expect(rows, `${where}: the completed Inbox read removes the Reply row`).not.toContain(
+    expect(rows, `${where}: the completed Inbox read keeps the Reply row`).toContain(
       replyRowId(settled.askId)
     );
+    const kept = inboxRow(page, replyRowId(settled.askId));
+    await expect(kept, `${where}: the Reply row stays in the Inbox`).toHaveCount(1);
+    // At 390 px the reading view stands over the list, which stays mounted but hidden, so the
+    // row's Unread mark is read with `includeHidden`: without it a hidden row shows no mark.
     await expect(
-      inboxRow(page, replyRowId(settled.askId)),
-      `${where}: the Reply row leaves the Inbox`
+      kept.getByRole("img", { exact: true, includeHidden: true, name: "Unread" }),
+      `${where}: the Reply row is drawn read`
     ).toHaveCount(0);
     const { replies } = await getAsk(settled.askId);
     if (replies === null) {
