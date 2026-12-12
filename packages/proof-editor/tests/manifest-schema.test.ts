@@ -381,3 +381,15 @@ test("task skills and docs are created at 16, size is read from 16 and created f
     { blockSchema: { ...manifest, version: sizeCreatableSince } }
   );
 });
+
+test("an editor of this manifest refuses a change of a size a task holds as a build of 16 stored it, and keeps that size", async () => {
+  await withMarksEditor(
+    ':::plan_task{#task size="90m"}\nBody.\n:::',
+    ({ handle, view }) => {
+      expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(90);
+      expect(() => handle.setBlockAttributes("task", { size: 45 })).toThrow();
+      expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(90);
+    },
+    { blockSchema: manifest }
+  );
+});
