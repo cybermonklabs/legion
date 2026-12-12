@@ -34,9 +34,9 @@ function engineReading(markdown: string): DocumentReading {
 
 /** The headless engine's parse of stored markdown, from engine-reading.ts, as
  *  `ProseMirrorNode.toJSON()` writes it: the form of a pmdoc fixture's `pm_json`, with block ids
- *  of its own. With `timeout`, a run past that many milliseconds is killed and throws. */
-export function engineDocument(markdown: string, timeout?: number): DocumentJSON {
-  return runEngine(markdown, ["document"], timeout) as DocumentJSON;
+ *  of its own. */
+export function engineDocument(markdown: string): DocumentJSON {
+  return runEngine(markdown, ["document"]) as DocumentJSON;
 }
 
 /** The shape of each of `trees` (`DocumentShape`), each rebuilt against the headless engine's
@@ -44,6 +44,21 @@ export function engineDocument(markdown: string, timeout?: number): DocumentJSON
  *  is killed and throws. */
 export function engineShapes(trees: readonly DocumentJSON[], timeout?: number): DocumentShape[] {
   return runEngine(JSON.stringify(trees), ["shapes"], timeout) as DocumentShape[];
+}
+
+/** The shape of `tree` and the shape of the headless engine's parse of `markdown`, in one run of
+ *  engine-reading.ts's `read-back`: the shapes `engineShapes` answers for `tree` and for
+ *  `engineDocument(markdown)`, since the parse goes through JSON text before it is shaped. With
+ *  `timeout`, a run past that many milliseconds is killed and throws. */
+export function engineReadBack(
+  tree: DocumentJSON,
+  markdown: string,
+  timeout?: number
+): [DocumentShape, DocumentShape] {
+  return runEngine(JSON.stringify([tree, markdown]), ["read-back"], timeout) as [
+    DocumentShape,
+    DocumentShape,
+  ];
 }
 
 /** The headless engine's reading of stored markdown: each table's rows, as their cells' text. */

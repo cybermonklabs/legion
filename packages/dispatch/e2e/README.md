@@ -649,6 +649,8 @@ long task over 500 ms, at 1440 px and at 390 px, and to a failed comments read t
 documents (the chained and nested lists, the 100-deep quotes and the 32-deep typed blocks).
 A row loads the document's tree into the live spec editor with its document socket cut, writes it
 back with `getMarkdown` and reads that writing back through Dispatch and the headless engine.
+As the row's negative control, the same comparison runs against the read-back with its deepest
+text block removed, and must find differences, one of which names that block by its path.
 It stores the document, then has a reader who may not write open a numbered version of it and a
 priority whose description is it.
 It cold-loads the issue's spec page, types at the end of the deepest text block, and writes and
@@ -656,8 +658,8 @@ reads the edited document back.
 The runner gives every step a deadline, so a page that hangs fails that step and the row goes on
 in a fresh context.
 `DISPATCH_E2E_DEEP_SAMPLES` is the count of fresh pages, cold loads and presses each row takes: a
-whole number from 1, in decimal digits, and 1 where it is unset, which is the lane's run; any
-other text is refused as the file loads.
+whole number from 1, in decimal digits, and 1 where it is unset or empty, which is the lane's
+run; any other text is refused as the file loads.
 Every count holds each `setDocumentJSON` and `getMarkdown` call to 1 s.
 Every count also records the 90th percentiles of the first screen and of a press to its display.
 From 20 samples the row holds them to 2.5 s and 200 ms.
@@ -676,8 +678,8 @@ Run wall-clock tests with one worker so that other rows do not affect the readin
 `e2e/nested-directive.e2e.ts` if the run uses more than one worker.
 `e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`,
 `e2e/selection-in-view-cost.e2e.ts`, `e2e/block-places.e2e.ts`,
-`e2e/deep-documents.e2e.ts` and `e2e/inbox-dismissed-timing.e2e.ts` read their own clocks and take the one worker from the
-command that runs them.
+`e2e/deep-documents.e2e.ts` and `e2e/inbox-dismissed-timing.e2e.ts` read their own clocks and
+take the one worker from the command that runs them.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
 `bun run e2e -- --project=chromium-alone e2e/agent-workspace-budget.e2e.ts --workers=1`.
@@ -1440,7 +1442,8 @@ the run to that: its guard fails a measuring row in a run of more than one worke
 letting it report a reading of what the other workers were running, so such a reading survives
 only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`,
 `agent-workspace-budget.e2e.ts`, `selection-in-view-cost.e2e.ts`, `block-places.e2e.ts`,
-`deep-documents.e2e.ts` and `inbox-dismissed-timing.e2e.ts` read their own clocks rather than using that guard.
+`deep-documents.e2e.ts` and `inbox-dismissed-timing.e2e.ts` read their own clocks rather than
+using that guard.
 For those files, the refusal at the top of `e2e/playwright.config.ts` (`clockFile`) prints `--workers=1`, and
 `bun run e2e:clock` names it too.
 Each still caps its own workers at one, which holds a project's own rows to one at a time
@@ -1468,7 +1471,9 @@ it reads (the CDP `TaskDuration` metric).
 `block-places.e2e.ts` also runs only in `chromium-alone`, since it profiles placement work with CDP.
 `inbox-dismissed-timing.e2e.ts` also runs only in `chromium-alone`; the focus and row-count
 proof runs in `chromium`, in `inbox-dismissed-window.e2e.ts`.
-`deep-documents.e2e.ts` also runs only in `chromium-alone`; its default one-sample run asserts the editor call bounds and records the load and typing p90s, and `DISPATCH_E2E_DEEP_SAMPLES=20` asserts their measured targets too.
+`deep-documents.e2e.ts` also runs only in `chromium-alone`; its default one-sample run asserts
+the editor call bounds and records the first-screen and key-to-display p90s, and
+`DISPATCH_E2E_DEEP_SAMPLES=20` asserts their measured targets too.
 The clock projects select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
 their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it
 asserts, because what puts it here is that its claim is a wall-clock time, and

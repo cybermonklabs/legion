@@ -3,9 +3,11 @@
 // `DocumentReading` the pmdoc fixture table stores for every corpus file: each table's rows, as
 // the text of their cells, and each paragraph's text with the text of the marks drawn in it. With
 // the argument `document` it prints the parsed document instead, as `ProseMirrorNode.toJSON()`
-// writes it: the `pm_json` that table stores. `shape` reads one such document as JSON instead
-// of markdown and prints its canonical `DocumentShape`. `shapes` does the same for an array of
-// documents. Both rebuild each tree against the engine's schema (`documentFromJSON`).
+// writes it: the `pm_json` that table stores. `shapes` reads an array of such documents as JSON
+// instead of markdown and prints the canonical `DocumentShape` of each. `read-back` reads the pair
+// `[tree, markdown]` as JSON and prints the shape of the tree and the shape of the markdown's
+// parse, which goes through JSON text first, as `document`'s answer does on its way to `shapes`.
+// Each tree is rebuilt against the engine's schema (`documentFromJSON`) before it is shaped.
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 
@@ -21,7 +23,7 @@ import { readDocument } from "@legion/proof-editor/reading";
 import { Window } from "happy-dom";
 
 /** A mark of a `DocumentShape`: its type and the attributes it holds other than their defaults. */
-export type MarkShape = {
+type MarkShape = {
   readonly type: string;
   readonly attrs?: Readonly<Record<string, unknown>>;
 };
@@ -97,11 +99,15 @@ const blockSchema: BlockSchema = JSON.parse(
 const engine = await createHeadlessProof({ blockSchema });
 const input = readFileSync(0, "utf8");
 const mode = process.argv[2];
-if (mode === "shape" || mode === "shapes") {
-  const typedBlocks = new Set(blockSchema.types.map(({ name }) => name));
-  const trees: DocumentJSON[] = mode === "shape" ? [JSON.parse(input)] : JSON.parse(input);
-  const shapes = trees.map((tree) => shapeOf(documentFromJSON(engine.schema, tree), typedBlocks));
-  process.stdout.write(JSON.stringify(mode === "shape" ? shapes[0] : shapes));
+const typedBlocks = new Set(blockSchema.types.map(({ name }) => name));
+const shape = (tree: DocumentJSON) => shapeOf(documentFromJSON(engine.schema, tree), typedBlocks);
+if (mode === "shapes") {
+  const trees: DocumentJSON[] = JSON.parse(input);
+  process.stdout.write(JSON.stringify(trees.map(shape)));
+} else if (mode === "read-back") {
+  const [tree, markdown]: [DocumentJSON, string] = JSON.parse(input);
+  const read: DocumentJSON = JSON.parse(JSON.stringify(engine.parseMarkdown(markdown).toJSON()));
+  process.stdout.write(JSON.stringify([shape(tree), shape(read)]));
 } else if (mode === "document") {
   process.stdout.write(JSON.stringify(engine.parseMarkdown(input).toJSON()));
 } else {

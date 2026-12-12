@@ -16,7 +16,10 @@
  * (2) In the first of those pages, before any edit, `getMarkdown` is timed the same way and
  *     returns within `CALL_BOUND_MS`. Its bytes are kept as `<document>-unedited.md`. Dispatch's
  *     round trip of them (`markdownRoundTrip`), parsed by the headless engine, has the loaded
- *     document's shape: each difference is kept and fails the row.
+ *     document's shape: each difference is kept and fails the row. The same comparison then runs
+ *     against the read-back's shape with its deepest text block removed
+ *     (`withoutDeepestTextBlock`), the check's negative control in every row: it must find
+ *     differences, and one of them must name the removed block by its path.
  * (3) The corpus file is stored as an issue's spec, read back and named as a version, and a
  *     priority is written with it as its description. A reader who may not write
  *     (`readerWithoutWrite`) opens the version's page and the priority's page. Each page must
@@ -39,9 +42,10 @@
  * whose main thread does not return would hold that timer too. A step past its deadline fails
  * softly, naming the document, the step and the bound. Its context is closed within `CLOSE_MS`,
  * and one that does not close is logged. The row then goes on to its next sample or step in a
- * fresh context. A tree crosses between the runner and the page as JSON text, both ways, because
- * Playwright's serialized form of a tree nests about five JSON levels a node, and past Chromium's
- * DevTools-protocol nesting limit the call stalls while the renderer idles.
+ * fresh context. A tree crosses between the runner and the page as JSON text, both ways, through
+ * `evaluateAsJsonText` (`e2e/json-text.ts`), because Playwright's serialized form of a tree nests
+ * about five JSON levels a node, and past Chromium's DevTools-protocol nesting limit the call
+ * gets no answer while the page idles.
  *
  * Samples. `DISPATCH_E2E_DEEP_SAMPLES` is the count of fresh pages in step (1), of cold loads in
  * step (4) and of presses in step (5). It is a whole number from 1, written in decimal digits,
@@ -74,7 +78,8 @@ import {
   markdownRoundTrip,
 } from "./api";
 import { connectedDot, documentEditor, documentTransport, openSpec } from "./editor";
-import { type DocumentShape, engineDocument, engineShapes } from "./read-back";
+import { evaluateAsJsonText } from "./json-text";
+import { type DocumentShape, engineReadBack, engineShapes } from "./read-back";
 import { settledState } from "./settled";
 import {
   type Browser,
@@ -85,7 +90,7 @@ import {
   type TestInfo,
   test,
 } from "./test";
-import { asUser } from "./users";
+import { signIn } from "./users";
 
 /** The five deep corpus documents, by their corpus file's name
  *  (`packages/envoy/internal/dispatch/pmdoc/testdata/corpus/<name>.md`). */
@@ -145,24 +150,28 @@ const ROW_BUDGET_MS =
   // (1): each page opened offline, its `setDocumentJSON`, its close; one engine run.
   SAMPLES * (LOAD_MS + CALL_MS + CLOSE_MS) +
   ENGINE_MS +
-  // (2): `getMarkdown`, the close, the round trip and two engine runs.
+  // (2): `getMarkdown`, the close, the round trip and one engine run, which parses the round trip
+  // and shapes both documents.
   CALL_MS +
   CLOSE_MS +
   SERVER_MS +
-  2 * ENGINE_MS +
-  // (3): five writes and reads, then two pages: the context, the load, the handle, the reading
-  // of the blocks, the render-error and read-only checks, the close and one engine run each.
-  5 * SERVER_MS +
-  2 * (2 * LOAD_MS + 3 * CALL_MS + CLOSE_MS + ENGINE_MS) +
+  ENGINE_MS +
+  // (3): the issue's write; its spec's read beside the corpus file's round trip; the version,
+  // the spec's address and the priority together; then two pages: the context, the load, the
+  // handle, the reading of the blocks, the render-error and read-only checks and the close each;
+  // and one engine run, which shapes both drawn documents.
+  3 * SERVER_MS +
+  2 * (2 * LOAD_MS + 3 * CALL_MS + CLOSE_MS) +
+  ENGINE_MS +
   // (4): each cold load's context, the load, the reading and the close.
   SAMPLES * (2 * LOAD_MS + CALL_MS + CLOSE_MS) +
   // (5): the connection, five calls before the first press, a press and its display each, the
-  // record, the typed text, `getMarkdown`, the close, the round trip and two engine runs.
+  // record, the typed text, `getMarkdown`, the close, the round trip and one engine run.
   LOAD_MS +
   (5 + 2 * SAMPLES + 3) * CALL_MS +
   CLOSE_MS +
   SERVER_MS +
-  2 * ENGINE_MS +
+  ENGINE_MS +
   // Contexts a step left open, closed at the end.
   2 * CLOSE_MS +
   60_000;
@@ -171,6 +180,11 @@ const ROW_BUDGET_MS =
 const PROJECT = "DEEP";
 /** The short spec step (1) opens each page on, before its tree goes in. */
 const SEED_TEXT = "Seed paragraph.";
+/** The title of the issue that holds `SEED_TEXT`. It shares no term with any document's name, so
+ *  step (3)'s issue, whose title is the document's name alone, is not refused as a duplicate of
+ *  it: titled `Seed for list-nested-49-deep-with-blank-lines`, the seed shared six terms with
+ *  that document's issue, which Dispatch refused `409 POSSIBLE_DUPLICATE`. */
+const SEED_TITLE = "Seed paragraph";
 /** The character step (5) types. The page counts the editor's copies of it before the first
  *  press, so a document that holds it already reads the same. */
 const TYPED = "q";
@@ -198,14 +212,8 @@ type Ms = number | null;
 type FirstScreen = { drawnAt?: number };
 
 /** What a page records of the presses (`recordTyping`), each list by press, in the page's time:
- *  the editor's copies of the character before the first press, each keydown, each character's
- *  landing in the editor and the animation frame after it. */
-type TypingRecord = {
-  readonly before: number;
-  readonly pressed: number[];
-  readonly landed: number[];
-  readonly shown: number[];
-};
+ *  each keydown, and the animation frame after each character's landing in the editor. */
+type TypingRecord = { readonly pressed: number[]; readonly shown: number[] };
 
 /** The deepest text block of a document, the first in document order where two are as deep:
  *  its depth, the position at the end of its content and its text. */
@@ -217,6 +225,10 @@ type Drawing = {
   readonly misplaced: string[];
   readonly tree: DocumentJSON;
 };
+
+/** The pages of step (3) that draw a stored tree: the numbered version's, and the priority's,
+ *  whose description it is. */
+type StoredPage = "version" | "description";
 
 declare global {
   interface Window {
@@ -244,11 +256,20 @@ interface Evidence {
   readonly boundsMs: Readonly<Record<string, number>>;
   readonly deadlinesMs: Readonly<Record<string, number>>;
   readonly load: { setDocumentJSONMs: Ms[]; p90Ms: Ms; differences: (string[] | null)[] };
-  readonly write: { getMarkdownMs: Ms; roundTrip: string | null; differences: string[] | null };
+  readonly write: {
+    getMarkdownMs: Ms;
+    roundTrip: string | null;
+    differences: string[] | null;
+    /** The negative control: the path of the text block removed from the read-back's shape, and
+     *  the differences the comparison found without it. */
+    negativeControl: { removed: string; differences: string[] } | null;
+  };
   readonly stored: {
     versionPath: string | null;
     priorityPath: string | null;
-    pages: Record<string, { blocks: number; misplaced: string[]; differences: string[] | null }>;
+    pages: Partial<
+      Record<StoredPage, { blocks: number; misplaced: string[]; differences: string[] | null }>
+    >;
   };
   readonly coldLoads: { firstScreenMs: Ms[]; p90Ms: Ms };
   readonly typing: {
@@ -265,15 +286,14 @@ interface Evidence {
 const PAST = Symbol("past its deadline");
 
 /** `work`'s answer, or `PAST` once `ms` pass first. The timer is this runner's, so a page whose
- *  main thread does not return cannot hold it. Work that loses goes on: its later rejection, as a
- *  call into a page rejects once that page's context closes, is caught and dropped here. */
+ *  main thread does not return cannot hold it. Work that loses goes on, and its later rejection,
+ *  as a call into a page rejects once that page's context closes, is no unhandled one:
+ *  `Promise.race` took a handler on `work` when the race began. */
 async function within<T>(ms: number, work: Promise<T>): Promise<T | typeof PAST> {
   const deadline = Promise.withResolvers<typeof PAST>();
   const timer = setTimeout(() => deadline.resolve(PAST), ms);
   try {
-    const answer = await Promise.race([work, deadline.promise]);
-    if (answer === PAST) work.catch(() => undefined);
-    return answer;
+    return await Promise.race([work, deadline.promise]);
   } finally {
     clearTimeout(timer);
   }
@@ -333,6 +353,43 @@ function shapeDifferences(want: DocumentShape, got: DocumentShape, at = "doc"): 
     }
   }
   return differences;
+}
+
+/** `shape` with its deepest text block removed from its parent's `content`: the deepest node
+ *  whose content holds a `text` node, the first in document order where two are as deep. Answers
+ *  that shape, the removed node's path as `shapeDifferences` names a node (`removed`), and that
+ *  path less its type (`at`), with which each line `shapeDifferences` writes of that place
+ *  begins: `${at}: nothing where a ${type} was`, or `${removed}: …` and `${removed}/…` where a
+ *  later sibling moved into it. Undefined where no node holds a `text` node. */
+function withoutDeepestTextBlock(
+  shape: DocumentShape
+): { at: string; removed: string; shape: DocumentShape } | undefined {
+  let deepest: { at: string; indices: readonly number[]; removed: string } | undefined;
+  const visit = (node: DocumentShape, indices: readonly number[], at: string, path: string) => {
+    const content = node.content ?? [];
+    if (
+      indices.length > (deepest?.indices.length ?? 0) &&
+      content.some(({ type }) => type === "text")
+    ) {
+      deepest = { at, indices, removed: path };
+    }
+    content.forEach((child, index) => {
+      visit(child, [...indices, index], `${path}/${index}`, `${path}/${index}:${child.type}`);
+    });
+  };
+  visit(shape, [], "doc", "doc");
+  if (deepest === undefined) return undefined;
+  const without = (node: DocumentShape, [index, ...below]: readonly number[]): DocumentShape => {
+    const content = node.content ?? [];
+    return {
+      ...node,
+      content:
+        below.length === 0
+          ? content.filter((_child, at) => at !== index)
+          : content.map((child, at) => (at === index ? without(child, below) : child)),
+    };
+  };
+  return { at: deepest.at, removed: deepest.removed, shape: without(shape, deepest.indices) };
 }
 
 /** Installs, before the page's own scripts, the map in which `createEditor` records each
@@ -409,31 +466,35 @@ async function expectHandle(editor: Locator, timeout?: number): Promise<void> {
 
 /** The live editor `editor` draws, given `tree` through `setDocumentJSON`: the call's time,
  *  measured in the page around that call alone, and the document the editor then holds. Both
- *  trees cross as JSON text. */
-async function loadTree(
+ *  trees cross as JSON text (`evaluateAsJsonText`). */
+function loadTree(
   editor: Locator,
   tree: DocumentJSON
 ): Promise<{ ms: number; tree: DocumentJSON }> {
-  const answer = await editor.evaluate((dom, text) => {
-    const handle = window.__dispatchEditorHandles?.get(dom);
-    if (handle === undefined || handle.view.dom !== dom) {
-      throw new Error("the page's editor has no handle that draws it");
-    }
-    const input = JSON.parse(text) as DocumentJSON;
-    const started = performance.now();
-    handle.setDocumentJSON(input);
-    const ms = performance.now() - started;
-    return JSON.stringify({ ms, tree: handle.view.state.doc.toJSON() });
-  }, JSON.stringify(tree));
-  return JSON.parse(answer) as { ms: number; tree: DocumentJSON };
+  return evaluateAsJsonText(
+    editor,
+    (dom, text) => {
+      const handle = window.__dispatchEditorHandles?.get(dom);
+      if (handle === undefined || handle.view.dom !== dom) {
+        throw new Error("the page's editor has no handle that draws it");
+      }
+      const input = JSON.parse(text) as DocumentJSON;
+      const started = performance.now();
+      handle.setDocumentJSON(input);
+      const ms = performance.now() - started;
+      return JSON.stringify({ ms, tree: handle.view.state.doc.toJSON() });
+    },
+    tree
+  );
 }
 
 /** The writing of the live editor `editor` draws: `getMarkdown`'s time, measured in the page
- *  around that call alone, its markdown, and the document it wrote, which crosses as JSON text. */
-async function writeDocument(
+ *  around that call alone, its markdown, and the document it wrote, which crosses as JSON text
+ *  (`evaluateAsJsonText`). */
+function writeDocument(
   editor: Locator
 ): Promise<{ markdown: string; ms: number; tree: DocumentJSON }> {
-  const answer = await editor.evaluate((dom) => {
+  return evaluateAsJsonText(editor, (dom) => {
     const handle = window.__dispatchEditorHandles?.get(dom);
     if (handle === undefined || handle.view.dom !== dom) {
       throw new Error("the page's editor has no handle that draws it");
@@ -443,16 +504,15 @@ async function writeDocument(
     const ms = performance.now() - started;
     return JSON.stringify({ markdown, ms, tree: handle.view.state.doc.toJSON() });
   });
-  return JSON.parse(answer) as { markdown: string; ms: number; tree: DocumentJSON };
 }
 
 /** Each block of the document the editor `editor` draws, checked where it is drawn: its element
  *  (`view.nodeDOM`) is in the editor, and the nearest element around it that is a block's own
  *  is its parent block's element, the editor's root for a top-level block. Answers how many
  *  blocks were read, each one drawn elsewhere, by its path from the document, and the document,
- *  which crosses as JSON text. */
-async function drawnBlocks(editor: Locator): Promise<Drawing> {
-  const answer = await editor.evaluate((dom) => {
+ *  which crosses as JSON text (`evaluateAsJsonText`). */
+function drawnBlocks(editor: Locator): Promise<Drawing> {
+  return evaluateAsJsonText(editor, (dom) => {
     const handle = window.__dispatchEditorHandles?.get(dom);
     if (handle === undefined || handle.view.dom !== dom) {
       throw new Error("the page's editor has no handle that draws it");
@@ -490,7 +550,6 @@ async function drawnBlocks(editor: Locator): Promise<Drawing> {
     }
     return JSON.stringify({ blocks: placed.length, misplaced, tree: view.state.doc.toJSON() });
   });
-  return JSON.parse(answer) as Drawing;
 }
 
 /** The deepest text block of the document the editor `editor` draws (`Deepest`). With
@@ -531,13 +590,16 @@ function deepestBlock(editor: Locator, placeCaret: boolean): Promise<Deepest> {
 
 /** Records, in the page, each press of `typed` into the editor `editor` draws (`TypingRecord`):
  *  the keydown's time (`event.timeStamp`, caught in the capture phase before the editor sees the
- *  key), the time a MutationObserver on the editor sees the character land in its text, and the
- *  time of the first animation frame after that, the frame that draws it. All are the page's
- *  clock. */
+ *  key), and the time of the first animation frame after a MutationObserver on the editor sees
+ *  the character land in its text, the frame that draws it. Both are the page's clock. How many
+ *  copies of the character the editor held before the first press, and how many presses have
+ *  landed, the page function keeps to itself. */
 function recordTyping(editor: Locator, typed: string): Promise<void> {
   return editor.evaluate((dom, character) => {
     const count = () => (dom.textContent ?? "").split(character).length - 1;
-    const record: TypingRecord = { before: count(), landed: [], pressed: [], shown: [] };
+    const before = count();
+    let landed = 0;
+    const record: TypingRecord = { pressed: [], shown: [] };
     window.__deepTyping = record;
     window.addEventListener(
       "keydown",
@@ -547,10 +609,10 @@ function recordTyping(editor: Locator, typed: string): Promise<void> {
       { capture: true }
     );
     new MutationObserver(() => {
-      const landed = count() - record.before;
-      while (record.landed.length < landed) {
-        const press = record.landed.length;
-        record.landed.push(performance.now());
+      const counted = count() - before;
+      while (landed < counted) {
+        const press = landed;
+        landed += 1;
         requestAnimationFrame(() => {
           record.shown[press] = performance.now();
         });
@@ -614,7 +676,7 @@ class DeepRow {
         roundTrip: null,
       },
       unclosed: [],
-      write: { differences: null, getMarkdownMs: null, roundTrip: null },
+      write: { differences: null, getMarkdownMs: null, negativeControl: null, roundTrip: null },
     };
   }
 
@@ -651,7 +713,8 @@ class DeepRow {
     return this.bounded(SERVER_MS, what, work);
   }
 
-  /** A run of the headless engine, which kills itself at `ENGINE_MS` (`run` passes it on). */
+  /** A run of the headless engine, which this runner kills once `ENGINE_MS` pass: `run` hands it
+   *  on as its subprocess's timeout, since nothing in the run ends it. */
   private engine<T>(what: string, run: (timeout: number) => T): T {
     try {
       return run(ENGINE_MS);
@@ -665,13 +728,15 @@ class DeepRow {
 
   /** A new context signed in as `login` whose pages record each editor's handle: with `cold`, a
    *  cold load's, which records its first screen and has the HTTP cache off; with `reader`, a
-   *  reader's who may not write (`readerWithoutWrite`). */
+   *  reader's who may not write (`readerWithoutWrite`). The context is among the open ones before
+   *  it signs in, so the unit that opened it closes it when the sign-in passes its deadline. */
   private async openSession(
     login: "alice" | "bob",
     { cold = false, reader = false }: { cold?: boolean; reader?: boolean } = {}
   ): Promise<Session> {
-    const context = await asUser(this.browser, login);
+    const context = await this.browser.newContext();
     this.open.add(context);
+    await signIn(context, login);
     await context.addInitScript(recordEditorHandles);
     if (cold) await context.addInitScript(recordFirstScreen);
     const answeredAsReader = reader ? await readerWithoutWrite(context) : () => 0;
@@ -721,22 +786,26 @@ class DeepRow {
   }
 
   /** Dispatch's round trip of `markdown`, parsed by the headless engine, against `tree`: the
-   *  round trip's bytes and each difference of the two documents' shapes. */
+   *  round trip's bytes, the shapes of `tree` (`written`) and of the parse (`read`), and each
+   *  difference of the two. */
   private async readBack(
     markdown: string,
     tree: DocumentJSON
-  ): Promise<{ differences: string[]; roundTrip: string }> {
+  ): Promise<{
+    differences: string[];
+    read: DocumentShape;
+    roundTrip: string;
+    written: DocumentShape;
+  }> {
     const { markdown: roundTrip } = await this.server(
       "Dispatch's round trip of the writing",
       markdownRoundTrip({ markdown })
     );
-    const read = this.engine("the headless engine's parse of the round trip", (timeout) =>
-      engineDocument(roundTrip, timeout)
+    const [written, read] = this.engine(
+      "the shapes of the written document and of the round trip's parse",
+      (timeout) => engineReadBack(tree, roundTrip, timeout)
     );
-    const [want, got] = this.engine("the shapes of the written and the read document", (timeout) =>
-      engineShapes([tree, read], timeout)
-    );
-    return { differences: shapeDifferences(want, got), roundTrip };
+    return { differences: shapeDifferences(written, read), read, roundTrip, written };
   }
 
   /** The seed: the project, and the short spec step (1) opens each page on. */
@@ -745,7 +814,7 @@ class DeepRow {
       await this.server("creating the project", createProject({ key: PROJECT, name: "Deep" }));
       const seeded = await this.server(
         "creating the seeded spec",
-        createIssue({ project: PROJECT, spec: `${SEED_TEXT}\n`, title: `Seed for ${this.name}` })
+        createIssue({ project: PROJECT, spec: `${SEED_TEXT}\n`, title: SEED_TITLE })
       );
       this.seedKey = seeded.key;
     });
@@ -829,7 +898,12 @@ class DeepRow {
         .soft(written.ms, `${this.name}, step (2): getMarkdown returns within its bound (ms)`)
         .toBeLessThanOrEqual(CALL_BOUND_MS);
       await this.keep(`${this.name}-unedited.md`, written.markdown);
-      const { differences, roundTrip } = await this.readBack(written.markdown, first.tree);
+      const {
+        differences,
+        read,
+        roundTrip,
+        written: loaded,
+      } = await this.readBack(written.markdown, first.tree);
       this.evidence.write.differences = differences;
       this.evidence.write.roundTrip = roundTrip;
       await this.keep(`${this.name}-unedited-read-back.json`, { differences, roundTrip });
@@ -839,6 +913,27 @@ class DeepRow {
           `${this.name}, step (2): the round trip of the unedited writing reads as the loaded document`
         )
         .toEqual([]);
+      // The negative control: the same comparison, against the read-back's shape with its
+      // deepest text block removed, finds that block missing and names it by its path.
+      const control = withoutDeepestTextBlock(read);
+      if (control === undefined) {
+        throw new Error("the round trip's parse holds no text block for the negative control");
+      }
+      const missing = shapeDifferences(loaded, control.shape);
+      this.evidence.write.negativeControl = { differences: missing, removed: control.removed };
+      const at = `${this.name}, step (2), the negative control`;
+      expect
+        .soft(
+          missing,
+          `${at}: the read-back without ${control.removed} differs from the loaded document`
+        )
+        .not.toEqual([]);
+      expect
+        .soft(
+          missing.filter((line) => line.startsWith(`${control.at}:`)),
+          `${at}: a difference names ${control.removed}, the text block removed`
+        )
+        .not.toEqual([]);
     });
   }
 
@@ -862,18 +957,17 @@ class DeepRow {
           `${this.name}, step (3): the stored spec reads back as the text Dispatch stores for the corpus file`
         )
         .toBe(storable.markdown);
-      const version = await this.server(
-        "naming a version of the spec",
-        createNamedVersion(issue.primary_artifact_id, "The deep document as stored")
-      );
-      const { slug } = await this.server(
-        "reading the spec's address",
-        getArtifact(issue.primary_artifact_id)
-      );
-      const priority = await this.server(
-        "writing a priority whose description is the corpus file",
-        createPriority({ description: this.fixture.markdown, owner: "alice", title: this.name })
-      );
+      const [version, { slug }, priority] = await Promise.all([
+        this.server(
+          "naming a version of the spec",
+          createNamedVersion(issue.primary_artifact_id, "The deep document as stored")
+        ),
+        this.server("reading the spec's address", getArtifact(issue.primary_artifact_id)),
+        this.server(
+          "writing a priority whose description is the corpus file",
+          createPriority({ description: this.fixture.markdown, owner: "alice", title: this.name })
+        ),
+      ]);
       this.stored = {
         key: issue.key,
         priorityPath: `/priorities/${priority.id}`,
@@ -883,25 +977,40 @@ class DeepRow {
       this.evidence.stored.priorityPath = this.stored.priorityPath;
     });
     const stored = this.stored;
-    for (const page of ["version", "description"] as const) {
-      const label = `step (3), the ${page === "version" ? "numbered version's" : "priority's"} page`;
+    const drawn: { drawing: Drawing; kind: StoredPage; label: string }[] = [];
+    for (const kind of ["version", "description"] as const) {
+      const label = `step (3), the ${kind === "version" ? "numbered version's" : "priority's"} page`;
       await this.attempt(label, async () => {
         if (stored === undefined) throw new Error("step (3) stored no document to open");
-        await this.storedPage(
-          label,
-          page,
-          page === "version" ? stored.versionPath : stored.priorityPath
-        );
+        const path = kind === "version" ? stored.versionPath : stored.priorityPath;
+        drawn.push({ drawing: await this.storedPage(label, kind, path), kind, label });
       });
     }
+    if (drawn.length === 0) return;
+    await this.attempt("step (3), the drawn documents' shapes", async () => {
+      const [want, ...shapes] = this.engine(
+        "the shapes of the fixture and the drawn documents",
+        (timeout) =>
+          engineShapes([this.fixture.pm_json, ...drawn.map(({ drawing }) => drawing.tree)], timeout)
+      );
+      for (const [index, { drawing, kind, label }] of drawn.entries()) {
+        const shape = shapes[index];
+        const differences = shape === undefined ? ["no shape"] : shapeDifferences(want, shape);
+        this.evidence.stored.pages[kind] = {
+          blocks: drawing.blocks,
+          differences,
+          misplaced: drawing.misplaced,
+        };
+        expect
+          .soft(differences, `${this.name}, ${label}: the drawn document has the fixture's shape`)
+          .toEqual([]);
+      }
+    });
   }
 
-  /** One of step (3)'s pages, opened at `path` by a reader who may not write. */
-  private async storedPage(
-    label: string,
-    kind: "version" | "description",
-    path: string
-  ): Promise<void> {
+  /** One of step (3)'s pages, opened at `path` by a reader who may not write and checked: where
+   *  each block of its editor's document is drawn (`drawnBlocks`), with that document. */
+  private async storedPage(label: string, kind: StoredPage, path: string): Promise<Drawing> {
     const session = await this.bounded(
       LOAD_MS,
       "a reader's context",
@@ -914,12 +1023,11 @@ class DeepRow {
         : page.getByRole("textbox", { exact: true, name: "Description" });
     const refusals = kind === "version" ? VERSION_REFUSALS : DESCRIPTION_REFUSALS;
     // The refusals come first: a page that drew its editor and then gave up on it shows both.
-    const states: (readonly [string, Locator])[] = [
+    const failures: (readonly [string, Locator])[] = [
       ["the error boundary", page.getByTestId("error-boundary")],
       ...refusals.map((line) => [line, page.getByText(line)] as const),
-      ["drawn", editor],
     ];
-    let drawing: Drawing;
+    const states: (readonly [string, Locator])[] = [...failures, ["drawn", editor]];
     try {
       const shown = await this.bounded(
         LOAD_MS,
@@ -933,7 +1041,11 @@ class DeepRow {
       );
       if (shown !== "drawn") throw new Error(`${path} drew "${shown}" in place of the document`);
       await this.bounded(CALL_MS, "the editor's handle", expectHandle(editor, CALL_MS));
-      drawing = await this.bounded(CALL_MS, "the reading of each drawn block", drawnBlocks(editor));
+      const drawing = await this.bounded(
+        CALL_MS,
+        "the reading of each drawn block",
+        drawnBlocks(editor)
+      );
       const at = `${this.name}, ${label}`;
       expect.soft(session.pageErrors, `${at}: the page throws no error`).toEqual([]);
       expect
@@ -943,7 +1055,7 @@ class DeepRow {
         CALL_MS,
         "the page's render-error and read-only checks",
         (async () => {
-          for (const [name, locator] of states.slice(0, -1)) {
+          for (const [name, locator] of failures) {
             await expect.soft(locator, `${at}: no ${name}`).toHaveCount(0, { timeout: CALL_MS });
           }
           for (const line of FALLBACK_LINES) {
@@ -964,21 +1076,10 @@ class DeepRow {
       expect
         .soft(drawing.misplaced, `${at}: each block is drawn inside its parent block's element`)
         .toEqual([]);
+      return drawing;
     } finally {
       await this.close(session, label);
     }
-    const [want, got] = this.engine("the shapes of the fixture and the drawn document", (timeout) =>
-      engineShapes([this.fixture.pm_json, drawing.tree], timeout)
-    );
-    const differences = shapeDifferences(want, got);
-    this.evidence.stored.pages[kind] = {
-      blocks: drawing.blocks,
-      differences,
-      misplaced: drawing.misplaced,
-    };
-    expect
-      .soft(differences, `${this.name}, ${label}: the drawn document has the fixture's shape`)
-      .toEqual([]);
   }
 
   /** Step (4). */
@@ -1081,10 +1182,13 @@ class DeepRow {
             )
           );
         }
-        const reading = page.evaluate(() => JSON.stringify(window.__deepTyping ?? null));
-        const record = JSON.parse(
-          await this.bounded(CALL_MS, "the typing record", reading)
-        ) as TypingRecord | null;
+        const record = await this.bounded(
+          CALL_MS,
+          "the typing record",
+          evaluateAsJsonText<TypingRecord | null>(editor, () =>
+            JSON.stringify(window.__deepTyping ?? null)
+          )
+        );
         for (let press = 0; press < SAMPLES; press += 1) {
           // A frame the page never drew is a hole in `shown`, which JSON reads back as null.
           const pressed = record?.pressed[press];
@@ -1154,7 +1258,7 @@ class DeepRow {
 
 for (const name of DOCUMENTS) {
   // SLOW(>=2s): DISPATCH_E2E_DEEP_SAMPLES fresh pages, cold loads and presses over a deep
-  // document, its store, a version and a priority read back, and two engine runs a step.
+  // document, its store, a version and a priority read back, and an engine run in four steps.
   test(`${name}: the live editor loads and writes it, its stored pages draw it, and a cold load draws it and takes typing`, async ({
     browser,
   }, testInfo) => {

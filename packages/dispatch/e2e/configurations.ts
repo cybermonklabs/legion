@@ -314,13 +314,12 @@ export function projectsOnCommandLine(argv: readonly string[]): string[] {
  *  first row, measured by `inbox-dismissed-timing.e2e.ts`, and how long the deep corpus
  *  documents take to load, draw and take typing, measured by `deep-documents.e2e.ts`. They run
  *  one row at a time so that a reading measures the page's own work. They are named here for
- *  the reason `stubProjectNames`
- *  above gives: the config selects its projects with this list, a bun test holds each of them to the fields
- *  that keep them out of the default selection and at one row at a time, and the three modules
- *  that account for the whole suite list these projects beside the default ones, since a listing
- *  that names no project holds no row of theirs once they are out of the default selection. A
- *  fourth wall-clock project added to the config and missed here is a project no accounting sees.
- *  The order is the config's own. */
+ *  the reason `stubProjectNames` above gives: the config selects its projects with this list, a
+ *  bun test holds each of them to the fields that keep them out of the default selection and at
+ *  one row at a time, and the three modules that account for the whole suite list these projects
+ *  beside the default ones, since a listing that names no project holds no row of theirs once
+ *  they are out of the default selection. A fourth wall-clock project added to the config and
+ *  missed here is a project no accounting sees. The order is the config's own. */
 export const clockProjectNames: readonly string[] = [
   "chromium-alone",
   "firefox-alone",
