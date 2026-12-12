@@ -115,14 +115,56 @@ A Go api file that does not compile at a revision is left out of that revision's
 
 ## Production
 
-`run.sh --production --base <N> [--head <rev|dir>] [--stage 1|2]` reads Dispatch's stored texts and prints aggregate counts and kinds only.
+`run.sh --production --base <N> [--head <rev|dir>] [--stage 1|2]` reads Dispatch's stored texts and prints aggregate counts only.
+By default it runs stage 2: each caller's final answer, after that caller's policies, from `pmdoc` at N against `pmdoc` at the head H (by default this checkout), the display trees N serves included.
 It refuses `--out`, `--inputs` and `--negative-control`, so no text is written outside its own temporary directory and nothing but the stored texts is compared.
-It needs Dispatch's read-only database login, which only an INFRA pod running as INFRA's pod account takes (theorem-labs/agent-infra `legion/references/reads.md`, "Dispatch's database"), and Go, Bun, jq and psql in that pod.
+It needs Dispatch's read-only database login, which only an INFRA pod running as INFRA's pod account takes (theorem-labs/agent-infra `legion/references/reads.md`, "Dispatch's database"), and Go, Bun, jq and psql in that pod, and Bun's packages for a worktree of N (it runs `bun install --frozen-lockfile` there).
 
-`production.sh` reads each class with one read-only query, a page at a time in key order, each page one run of that page's command: each document's latest version, each version a review approved, each comment that replies to nothing, each reply (a comment that replies to a comment, sits in an ask's thread or answers a comment), each message, each ask's question, and each priority's description.
-It writes the texts as JSONL under a `mktemp -d` that a trap removes however the run ends, and runs both dumps and the comparison there.
-It prints the count of texts of each class and `compare.ts --counts-only`'s counts per class, field and kind: no text, no id, no class name and no example, since a class or a refusal's message can quote a text.
+`production.sh` reads each stored-text class with one read-only query, a page at a time in key order, each page one run of that page's command:
+
+| Class | Stored texts |
+| --- | --- |
+| `production:document-latest` | each document's latest version |
+| `production:document-approved` | each version of a document that a review approved |
+| `production:comment` | each comment that replies to nothing |
+| `production:reply` | each comment that replies to a comment, sits in an ask's thread or answers a comment |
+| `production:message` | each message, a reply or a broadcast's copy among them |
+| `production:ask` | each ask's question |
+| `production:priority-description` | each priority's description |
+
+It writes the texts as JSONL under a `mktemp -d` that a trap removes however the run ends, and runs there the Go dump at N and at H and the engine dump of a worktree of N (the browser's parser at N).
 A failed dump shard's log stays under the removed directory and is not printed.
+`ENGINE_PARITY_DATABASE_URL`, where set, names a scratch database to read in place of production, with the same queries; it is how the read is tested.
+
+### What a production run prints
+
+Every name it prints is drawn from the closed vocabulary of `closed.ts`, which cannot quote a text: no text, id, example, project or message is printed, and a difference whose label would carry anything else is printed as `other`.
+
+- `production: <class>: <n> texts`, the count of each class.
+- The count of each kind, and a table of class, field and the count of each kind and of the uncompared fields.
+  A field is one caller's answer: `read:<policy>` (a read policy, `read:display_latest` and its siblings being the display trees served), `fact:<source fact>` and `write:<part>`.
+- A table of class, field, kind and difference label with its count.
+  The labels:
+
+  | Label | What changed |
+  | --- | --- |
+  | `node paragraph→code_block` | a node's type, both types the editor's schema declares |
+  | `content of bullet_list +list_item` | a node of a declared type gained (`+`) or lost (`-`) under another |
+  | `mark -strong +emphasis` | declared marks lost (`-`) or gained (`+`) |
+  | `mark attribute link` | a declared mark's attributes |
+  | `attribute code_block.language` | declared attributes of a declared node type |
+  | `refusal none→ErrBlockHTML+ErrSchema` | the refusal's kind before and after: `pmdoc`'s sentinel errors, else the Go error type of a listed package (`*pmdoc.MarkNotAllowedError`), else `panic` or `refusal`, or `none`; never a message |
+  | `fact field Headings.Start` | the field of a source fact that changed, from the fact types' own field names |
+  | `spelling escape/literal` | the kinds of a writing's differing places, for bytes whose read-backs are equal |
+  | `rule R3`, `rule R2 U+0085`, `rule R7` | the requirement of a kind (b) rule |
+  | `text changed`, `value changed`, `tree changed`, `bytes changed, read-backs changed`, `encoding changed, trees equal`, `no display JSON at the base`, `writing refused at the candidate` and the other fixed labels of `closed.ts` | what their words say |
+  | `other` | anything else |
+
+- The U+0085 boundary class: the stored texts in which a strong, emphasis or strikethrough range has U+0085 right outside one edge and punctuation or whitespace right inside the same edge (`nel-boundary.ts`).
+  It is recognized on each parser's tree at N, `pmdoc`'s (its whole-document read, or its display read where that refuses) and the engine's, never on the Markdown, so a text counts where either parser keeps the range.
+  For each class it prints the texts in the class, those where only `pmdoc`'s tree, only the engine's tree or both hold such a range, and for each mark and for isolated and overlapping ranges (another of the three marks sharing a character) the texts and each tree's ranges.
+
+`bun test scripts/engine-parity/closed-vocabulary.test.ts` holds the vocabulary to this: a label any part of which a text could supply is `other`, a refusal is named by its kind and never its message, a counts-only report of fixture texts prints none of their words or ids, and the U+0085 boundary class counts a text whose range only one parser keeps.
 
 ## Files
 
@@ -130,4 +172,5 @@ A failed dump shard's log stays under the removed directory and is not printed.
 - `dump_test.go` and `api/*_test.go`: the Go dump, built with the tag `engineparity` inside a copy of a revision's `packages/envoy`; each api file registers one part of `pmdoc`'s API, so a revision that lacks it leaves that file out.
 - `engine.ts`: the one module the engine is reached through; `engine-dump.ts`: the engine's dump.
 - `canonical.ts`: the canonical tree and the shape of a difference; `compare.ts`: the kinds and the report; `jsonl.ts`: the line reader and writer.
+- `closed.ts`: the closed vocabulary of a counts-only report; `nel-boundary.ts`: the U+0085 boundary class; `closed-vocabulary.test.ts`: their test.
 - `run.sh`: the driver; `production.sh`: the production read.

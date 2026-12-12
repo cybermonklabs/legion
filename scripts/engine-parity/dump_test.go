@@ -51,6 +51,9 @@ var parityErrs = map[string]error{}
 
 type parityRefusal struct {
 	Classes []string `json:"classes,omitempty"`
+	// Types is the Go type of the error and of each error it wraps, outermost first, the kind a
+	// counts-only report names a refusal by where it names no sentinel.
+	Types   []string `json:"types,omitempty"`
 	Message string   `json:"message"`
 	Panic   bool     `json:"panic,omitempty"`
 }
@@ -114,6 +117,9 @@ func parityRefusalOf(err error) *parityRefusal {
 		}
 	}
 	sort.Strings(refusal.Classes)
+	for wrapped := err; wrapped != nil; wrapped = errors.Unwrap(wrapped) {
+		refusal.Types = append(refusal.Types, fmt.Sprintf("%T", wrapped))
+	}
 	return refusal
 }
 

@@ -15,18 +15,22 @@
 # taking soft breaks as `line`, and fails unless that run counts a difference of kind (c).
 #
 # --production reads Dispatch's stored texts with one read-only query per class (production.sh),
-# into a `mktemp -d` that a trap removes, runs both dumps there and prints counts only: no text,
-# no id, no example. It needs the read-only login of Dispatch's database, which only INFRA's pods
-# hold (README.md, "Production").
+# into a `mktemp -d` that a trap removes, and runs stage 2 by default: each caller's answer from
+# pmdoc at the base against pmdoc at the head, the display trees served included. It also runs
+# the base's engine (a worktree of the base) over the same texts, for the U+0085 boundary class,
+# which it recognizes in pmdoc's tree and in that engine's. It prints counts only, every name
+# from the closed vocabulary of closed.ts: no text, id, example or message. It needs the
+# read-only login of Dispatch's database, which only INFRA's pods hold (README.md, "Production").
 #
-# Needs go, bun, jq, git and split; stage 2 also needs a C toolchain for the head's engine
-# (CGO_ENABLED=1, CC and CXX, clang by default), and ENGINE_PARITY_HEAD_PREBUILD, where set, is a
-# command run in the head's tree before its build (the step that makes the engine's bundle).
+# Needs go, bun, jq, git and split. Where clang is on PATH (or CC names a compiler), the head's
+# dump builds with CGO_ENABLED=1, CC and CXX, as a head whose pmdoc runs the engine through cgo
+# needs; ENGINE_PARITY_HEAD_PREBUILD, where set, is a command run in the head's tree before its
+# build (the step that makes the engine's bundle).
 set -euo pipefail
 
 tool=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$tool" rev-parse --show-toplevel)
-base="" head="" stage=1 counts_only=0 out="" sets="corpus,splices,inventories,generated,tests"
+base="" head="" stage="" counts_only=0 out="" sets="corpus,splices,inventories,generated,tests"
 inputs="" shards="" engine=auto negative=0 production=0
 while [ $# -gt 0 ]; do
   case $1 in
@@ -45,11 +49,22 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$base" ] || { echo "run.sh: --base <rev> is required" >&2; exit 2; }
+if [ -z "$stage" ]; then
+  if [ "$production" = 1 ]; then stage=2; else stage=1; fi
+fi
 case $stage in 1 | 2) ;; *) echo "run.sh: --stage is 1 or 2" >&2; exit 2 ;; esac
 for command in go bun jq git split; do
   command -v "$command" > /dev/null || { echo "run.sh: $command is not on PATH" >&2; exit 2; }
 done
 shards=${shards:-$(nproc)}
+
+worktrees=()
+cleanup() {
+  local tree
+  for tree in "${worktrees[@]}"; do git -C "$repo" worktree remove --force "$tree" 2> /dev/null || true; done
+  if [ "$production" = 1 ]; then rm -rf "$out"; fi
+}
+trap cleanup EXIT
 
 if [ "$production" = 1 ]; then
   # A production run prints aggregate counts alone, and its texts stay under the directory the
@@ -62,13 +77,21 @@ if [ "$production" = 1 ]; then
   # Every file of a production run is under this directory, which the trap removes however the
   # run ends; nothing the run writes or prints elsewhere holds a stored text.
   out=$(mktemp -d "${TMPDIR:-/tmp}/engine-parity.XXXXXX")
-  trap 'rm -rf "$out"' EXIT
   counts_only=1
 else
   out=${out:-$(mktemp -d "${TMPDIR:-/tmp}/engine-parity.XXXXXX")}
   mkdir -p "$out"
   echo "run.sh: files in $out" >&2
 fi
+
+# A worktree of a revision with its packages installed, for an engine dump in it.
+checkout() { # <name> <rev>
+  local tree=$out/$1-worktree
+  git -C "$repo" worktree add --quiet --detach "$tree" "$2" > /dev/null
+  worktrees+=("$tree")
+  (cd "$tree" && bun install --frozen-lockfile > "$out/$1-install.log" 2>&1) ||
+    { echo "run.sh: bun install in the $1 failed ($out/$1-install.log)" >&2; exit 1; }
+}
 
 # The head: the engine's tree for stage 1, the second Go dump's for stage 2.
 if [ -z "$head" ]; then
@@ -77,10 +100,7 @@ elif [ -d "$head" ]; then
   head_tree=$(cd "$head" && pwd)
 else
   head_tree=$out/head-worktree
-  git -C "$repo" worktree add --detach "$head_tree" "$head" > /dev/null
-  trap 'git -C "$repo" worktree remove --force "$head_tree" 2> /dev/null || true; [ "$production" = 1 ] && rm -rf "$out"' EXIT
-  (cd "$head_tree" && bun install --frozen-lockfile > "$out/head-install.log" 2>&1) ||
-    { echo "run.sh: bun install in the head failed ($out/head-install.log)" >&2; exit 1; }
+  checkout head "$head"
 fi
 
 # The inputs.
@@ -122,8 +142,10 @@ build_dump() { # <name> <rev or directory> [cgo]
     printf '//go:build engineparity\n\npackage pmdoc\n\nfunc init() { parityErrs["%s"] = %s }\n' \
       "$sentinel" "$sentinel" > "$pmdoc/zz_engine_parity_err_${sentinel}_test.go"
   done
-  if [ "${3:-}" = cgo ]; then
+  if [ "${3:-}" = cgo ] && command -v "${CC:-clang}" > /dev/null; then
     export CGO_ENABLED=1 CC=${CC:-clang} CXX=${CXX:-clang++}
+  fi
+  if [ "${3:-}" = cgo ]; then
     if [ -n "${ENGINE_PARITY_HEAD_PREBUILD:-}" ]; then
       (cd "$root" && bash -c "$ENGINE_PARITY_HEAD_PREBUILD") > "$out/$name.prebuild.log" 2>&1 ||
         { echo "run.sh: the head's prebuild failed ($out/$name.prebuild.log)" >&2; exit 1; }
@@ -172,12 +194,12 @@ go_dump() { # <binary> <in> <out>
   rm -f "$result".in.??? "$result".out.*
 }
 
-engine_dump() { # <in> <out> [engine-dump.ts options]
-  local in=$1 result=$2 part pids=()
-  shift 2
+engine_dump() { # <engine tree> <in> <out> [engine-dump.ts options]
+  local root=$1 in=$2 result=$3 part pids=()
+  shift 3
   split -n "l/$shards" -d -a 3 "$in" "$result.in."
   for part in "$result".in.*; do
-    bun "$tool/engine-dump.ts" --root "$head_tree" --engine "$engine" --in "$part" --out "${part/.in./.out.}" "$@" > "$part.log" 2>&1 &
+    bun "$tool/engine-dump.ts" --root "$root" --engine "$engine" --in "$part" --out "${part/.in./.out.}" "$@" > "$part.log" 2>&1 &
     pids+=($!)
   done
   waitAll "${pids[@]}" || { echo "run.sh: a shard of the engine dump failed (logs: $result.in.*.log)" >&2; return 1; }
@@ -188,7 +210,7 @@ engine_dump() { # <in> <out> [engine-dump.ts options]
 build_dump base "$base"
 go_dump "$out/base.test" "$out/inputs.jsonl" "$out/base.jsonl"
 if [ "$stage" = 1 ]; then
-  engine_dump "$out/inputs.jsonl" "$out/candidate.jsonl"
+  engine_dump "$head_tree" "$out/inputs.jsonl" "$out/candidate.jsonl"
 else
   build_dump head "$head_tree" cgo
   go_dump "$out/head.test" "$out/inputs.jsonl" "$out/candidate.jsonl"
@@ -196,6 +218,13 @@ fi
 
 compare=(bun "$tool/compare.ts" --stage "$stage" --root "$head_tree" --inputs "$out/inputs.jsonl"
   --reference "$out/base.jsonl" --candidate "$out/candidate.jsonl")
+if [ "$production" = 1 ]; then
+  # The base's engine over the same texts: with pmdoc's own trees at the base, it gives the trees
+  # of both parsers at the base, in which compare.ts recognizes the U+0085 boundary class.
+  checkout base "$base"
+  engine_dump "$out/base-worktree" "$out/inputs.jsonl" "$out/browser.jsonl"
+  compare+=(--browser "$out/browser.jsonl")
+fi
 if [ "$counts_only" = 1 ]; then
   # Counts per input class, field and kind alone: no class, id, text or example.
   "${compare[@]}" --counts-only
@@ -211,7 +240,7 @@ if [ "$negative" = 1 ]; then
   awk 'index($0, "\"source\":\"corpus") { print FNR }' "$out/inputs.jsonl" > "$out/control-lines"
   awk 'NR == FNR { keep[$1]; next } FNR in keep' "$out/control-lines" "$out/inputs.jsonl" > "$out/control-inputs.jsonl"
   awk 'NR == FNR { keep[$1]; next } FNR in keep' "$out/control-lines" "$out/base.jsonl" > "$out/control-base.jsonl"
-  engine_dump "$out/control-inputs.jsonl" "$out/control-candidate.jsonl" --strict-soft-breaks line
+  engine_dump "$head_tree" "$out/control-inputs.jsonl" "$out/control-candidate.jsonl" --strict-soft-breaks line
   echo "run.sh: negative control: the corpus with the engine's strict read taking soft breaks as line" >&2
   bun "$tool/compare.ts" --stage 1 --root "$head_tree" --inputs "$out/control-inputs.jsonl" \
     --reference "$out/control-base.jsonl" --candidate "$out/control-candidate.jsonl" --counts-only \

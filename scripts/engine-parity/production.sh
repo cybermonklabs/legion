@@ -26,6 +26,10 @@
 # that runs as INFRA's pod account may take that login. Each row is the page key, a tab, and the
 # input's JSON, which encodes every control character, so a row is one line; the key orders the
 # pages and is never printed.
+#
+# ENGINE_PARITY_DATABASE_URL, where set, names a scratch database (a libpq connection string) to
+# read in place of production, with the same queries in the same read-only transaction and no
+# token: the test of this read against a database migrated and seeded for it.
 set -euo pipefail
 
 out=${1:?usage: production.sh <out.jsonl>}
@@ -37,6 +41,14 @@ scratch=$(dirname "$out")
 # `page` (its row bound).
 read_page() { # <query> <last key> <page file>
   local query=$1 last=$2 result=$3 attempt
+  if [ -n "${ENGINE_PARITY_DATABASE_URL:-}" ]; then
+    psql -X -q -w -A -t -F "$(printf '\t')" -v ON_ERROR_STOP=1 -v last="$last" -v page="$page" \
+      --single-transaction -c 'SET TRANSACTION READ ONLY' -f - "$ENGINE_PARITY_DATABASE_URL" \
+      > "$result" 2> "$result.err" <<< "$query" ||
+      { echo "production.sh: the read failed:" >&2; cat "$result.err" >&2; return 1; }
+    rm -f "$result.err"
+    return 0
+  fi
   for attempt in 1 2 3 4 5 6; do
     if bash -s "$last" "$page" > "$result" 2> "$result.err" <<DISPATCH_READ; then
 umask 077

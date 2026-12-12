@@ -1,7 +1,8 @@
 // compare.ts - every difference between two dumps of one input set, sorted by kind.
 //
 //   bun compare.ts --stage 1|2 --root <tree> --inputs <inputs.jsonl> --reference <dump.jsonl>
-//       --candidate <dump.jsonl> [--counts-only] [--report <file>] [--require-kind a|b|c]
+//       --candidate <dump.jsonl> [--browser <dump.jsonl>] [--counts-only] [--report <file>]
+//       [--require-kind a|b|c]
 //
 // The reference is pmdoc's dump at the base (dump_test.go); the candidate is the engine's dump
 // (stage 1, engine-dump.ts) or pmdoc's dump at the head (stage 2). The three files hold one line
@@ -16,14 +17,27 @@
 //   (c) every other difference, in a class named by its field and the shape of the difference.
 //
 // The report prints the count of each kind for each input class and field, and each class of
-// kinds (b) and (c) with its count and its smallest example. With --counts-only it prints the
-// counts alone: no class, id or text, since the inputs may be stored texts. --root names the tree
-// whose editor schema gives attribute defaults (canonical.ts). --require-kind fails the run where
-// that kind counts nothing: the negative control requires (c).
+// kinds (b) and (c) with its count and its smallest example. With --counts-only it prints counts
+// alone, per input class, field, kind and difference label, each name drawn from the closed
+// vocabulary of closed.ts, so that no text, id, example, message or word of an input is printed:
+// the inputs may be stored texts. --browser names the base engine's dump of the same inputs: the
+// report then counts the inputs whose strong, emphasis or strikethrough range has U+0085 right
+// outside an edge and punctuation or whitespace right inside it (nel-boundary.ts), in pmdoc's
+// tree or in that engine's. --root names the tree whose editor schema gives attribute defaults
+// (canonical.ts) and the vocabulary. --require-kind fails the run where that kind counts
+// nothing: the negative control requires (c).
 import { parseArgs } from "node:util";
 import { canonicalTree, stableJSON, treeDifference } from "./canonical.ts";
+import {
+  closedField,
+  closedInputClass,
+  closedLabel,
+  closedRefusal,
+  vocabularyOf,
+} from "./closed.ts";
 import { createParityEngine, type JSONNode } from "./engine.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
+import { BOUNDARY_MARKS, nelBoundaryRanges } from "./nel-boundary.ts";
 
 const { values } = parseArgs({
   options: {
@@ -32,6 +46,7 @@ const { values } = parseArgs({
     inputs: { type: "string" },
     reference: { type: "string" },
     candidate: { type: "string" },
+    browser: { type: "string" },
     "counts-only": { type: "boolean", default: false },
     report: { type: "string" },
     "require-kind": { type: "string" },
@@ -46,9 +61,11 @@ if (!values.root || !values.inputs || !values.reference || !values.candidate) {
 const stage = values.stage === "2" ? 2 : 1;
 const countsOnly = values["counts-only"];
 const { schema } = await createParityEngine(values.root, "headless");
+const vocabulary = vocabularyOf(schema);
 
 interface Refusal {
   classes?: string[];
+  types?: string[];
   message: string;
   panic?: boolean;
 }
@@ -486,10 +503,12 @@ function spelling(reference: string, candidate: string): string {
 // ---------------------------------------------------------------------------------------------
 // The comparison of one input.
 
-/** A refusal's class: pmdoc's sentinel errors where it names any, else its message with every
- *  quoted part and number taken out and cut short, so refusals of one rule share a class. Only
- *  the full report prints a class. */
+/** A refusal's class. In a counts-only report it is the refusal's kind alone (closed.ts,
+ *  closedRefusal: sentinel errors, else the Go error type, never the message). Otherwise it is
+ *  pmdoc's sentinel errors where it names any, else its message with every quoted part and
+ *  number taken out and cut short, so refusals of one rule share a class. */
 function refusalClass(refusal: Refusal): string {
+  if (countsOnly) return closedRefusal(refusal);
   if (refusal.panic) return "panic";
   if (refusal.classes && refusal.classes.length > 0) return refusal.classes.join("+");
   const general = refusal.message
@@ -554,11 +573,37 @@ function compareFacts(reference?: Fact, candidate?: Fact): Outcome {
     return { kind: "c", class: `the base refuses (${refusalClass(reference.refusal)})` };
   if (candidate.refusal)
     return { kind: "c", class: `the candidate refuses (${refusalClass(candidate.refusal)})` };
-  const left = JSON.stringify(reference.value ?? null).replace(MINTED, "minted");
-  const right = JSON.stringify(candidate.value ?? null).replace(MINTED, "minted");
-  return stableJSON(JSON.parse(left)) === stableJSON(JSON.parse(right))
-    ? EQUAL
-    : { kind: "c", class: "value differs" };
+  const left = JSON.parse(JSON.stringify(reference.value ?? null).replace(MINTED, "minted"));
+  const right = JSON.parse(JSON.stringify(candidate.value ?? null).replace(MINTED, "minted"));
+  if (stableJSON(left) === stableJSON(right)) return EQUAL;
+  const path = differingPath(left, right);
+  const label = path.length > 0 ? `value differs: ${path.join(".")}` : "value differs";
+  return { kind: "c", class: label };
+}
+
+/** The object keys on the way to the first place two JSON values differ, array indexes passed
+ *  over: the field of a source fact that changed. */
+function differingPath(left: unknown, right: unknown): string[] {
+  if (Array.isArray(left) && Array.isArray(right)) {
+    for (let index = 0; index < Math.min(left.length, right.length); index++) {
+      if (stableJSON(left[index]) !== stableJSON(right[index])) {
+        return differingPath(left[index], right[index]);
+      }
+    }
+    return [];
+  }
+  if (left === null || right === null || typeof left !== "object" || typeof right !== "object") {
+    return [];
+  }
+  const leftObject = left as Record<string, unknown>;
+  const rightObject = right as Record<string, unknown>;
+  const keys = [...new Set([...Object.keys(leftObject), ...Object.keys(rightObject)])].sort();
+  for (const key of keys) {
+    if (stableJSON(leftObject[key]) !== stableJSON(rightObject[key])) {
+      return [key, ...differingPath(leftObject[key], rightObject[key])];
+    }
+  }
+  return [];
 }
 
 /** The display JSON (pmdoc's DisplayJSON) against the engine's display read of the same mode. */
@@ -571,6 +616,23 @@ function compareDisplayJSON(input: Input, reference?: Fact, candidate?: Read): O
       : EQUAL;
   }
   return compareReads(input, { tree }, candidate);
+}
+
+/** Two revisions' display JSON (stage 2): the trees, and then their encoding. */
+function compareDisplayJSONs(input: Input, reference?: Fact, candidate?: Fact): Outcome {
+  if (!reference) return { uncompared: "the base gives no answer" };
+  if (!candidate) return { uncompared: "the head gives no answer" };
+  const left = reference.value as JSONNode | null | undefined;
+  const right = candidate.value as JSONNode | null | undefined;
+  if (!left || !right) {
+    if (!left && !right) return EQUAL;
+    return { kind: "c", class: `the ${left ? "candidate" : "base"} writes no display JSON` };
+  }
+  const trees = compareReads(input, { tree: left }, { tree: right });
+  if (!("equal" in trees)) return trees;
+  return stableJSON(left) === stableJSON(right)
+    ? EQUAL
+    : { kind: "c", class: "encoding differs, trees equal" };
 }
 
 /** Each identified block's id and type, in order, from a writing's offsets fact: pmdoc's
@@ -759,6 +821,11 @@ function compareRecord(
       ]);
     } else if (stage === 1 && !candidate.facts?.[name]) {
       outcomes.push([field, { uncompared: "the engine gives no such fact" }]);
+    } else if (name.startsWith("display_json_")) {
+      outcomes.push([
+        field,
+        compareDisplayJSONs(input, reference.facts?.[name], candidate.facts?.[name]),
+      ]);
     } else {
       outcomes.push([field, compareFacts(reference.facts?.[name], candidate.facts?.[name])]);
     }
@@ -802,24 +869,88 @@ const totals: Record<Kind | "equal" | "uncompared", number> = {
 };
 const table = new Map<string, Record<Kind | "uncompared", number>>();
 const classes = new Map<string, ClassEntry>();
+const labels = new Map<string, number>();
 const uncomparedReasons = new Map<string, number>();
 const report = values.report && !countsOnly ? jsonlWriter(values.report) : undefined;
 let texts = 0;
 let trees = 0;
 
+/** The U+0085 boundary class of one input class: texts whose pmdoc tree or base engine tree holds
+ *  such a range, and the ranges of each mark and isolation in each tree. */
+interface Boundary {
+  texts: number;
+  pmdocOnly: number;
+  engineOnly: number;
+  both: number;
+  shapes: Map<string, { texts: number; pmdoc: number; engine: number }>;
+}
+const boundaries = new Map<string, Boundary>();
+
+/** The tree a parser read a stored text as: the whole-document read, or where that refuses the
+ *  display read, which never refuses. */
+function readTree(record: DumpRecord | undefined): JSONNode | undefined {
+  return record?.reads?.parse?.tree ?? record?.reads?.display_latest?.tree;
+}
+
+function countBoundary(group: string, pmdocTree?: JSONNode, engineTree?: JSONNode) {
+  const boundary = boundaries.get(group) ?? {
+    texts: 0,
+    pmdocOnly: 0,
+    engineOnly: 0,
+    both: 0,
+    shapes: new Map(),
+  };
+  boundaries.set(group, boundary);
+  const pmdoc = pmdocTree ? nelBoundaryRanges(pmdocTree) : [];
+  const engine = engineTree ? nelBoundaryRanges(engineTree) : [];
+  if (pmdoc.length === 0 && engine.length === 0) return;
+  boundary.texts++;
+  if (pmdoc.length > 0 && engine.length > 0) boundary.both++;
+  else if (pmdoc.length > 0) boundary.pmdocOnly++;
+  else boundary.engineOnly++;
+  const held = new Set<string>();
+  for (const [side, ranges] of [
+    ["pmdoc", pmdoc],
+    ["engine", engine],
+  ] as const) {
+    for (const range of ranges) {
+      const key = `${range.mark}\t${range.isolation}`;
+      const shape = boundary.shapes.get(key) ?? { texts: 0, pmdoc: 0, engine: 0 };
+      boundary.shapes.set(key, shape);
+      shape[side]++;
+      if (!held.has(key)) {
+        held.add(key);
+        shape.texts++;
+      }
+    }
+  }
+}
+
 const inputs = records<Input>(values.inputs);
 const candidates = records<DumpRecord>(values.candidate);
+const browsers = values.browser ? records<DumpRecord>(values.browser) : undefined;
 for (const reference of records<DumpRecord>(values.reference)) {
   const input = inputs.next().value as Input | undefined;
   const candidate = candidates.next().value as DumpRecord | undefined;
-  if (!input || !candidate || input.id !== reference.id || candidate.id !== reference.id) {
+  const browser = browsers?.next().value as DumpRecord | undefined;
+  if (
+    !input ||
+    !candidate ||
+    input.id !== reference.id ||
+    candidate.id !== reference.id ||
+    (browsers && browser?.id !== reference.id)
+  ) {
     console.error("compare: the dumps do not follow the inputs line for line");
     process.exit(1);
   }
   if (input.md === undefined) trees++;
   else texts++;
-  const group = inputClass(input.source);
-  for (const [field, outcome] of compareRecord(input, reference, candidate)) {
+  const group = countsOnly ? closedInputClass(inputClass(input.source)) : inputClass(input.source);
+  if (browsers && input.md !== undefined) {
+    countBoundary(group, readTree(reference), readTree(browser));
+  }
+  for (const [answer, outcome] of compareRecord(input, reference, candidate)) {
+    const field = countsOnly ? closedField(answer) : answer;
     const key = `${group}\t${field}`;
     const row = table.get(key) ?? { a: 0, b: 0, c: 0, pending: 0, uncompared: 0 };
     table.set(key, row);
@@ -838,7 +969,12 @@ for (const reference of records<DumpRecord>(values.reference)) {
     }
     totals[outcome.kind]++;
     row[outcome.kind]++;
-    if (countsOnly) continue;
+    if (countsOnly) {
+      const label = closedLabel(outcome.class, outcome.kind, vocabulary);
+      const labelKey = `${key}\t${outcome.kind}\t${label}`;
+      labels.set(labelKey, (labels.get(labelKey) ?? 0) + 1);
+      continue;
+    }
     const name = `(${outcome.kind}) ${field} | ${outcome.class}`;
     const entry = classes.get(name) ?? { count: 0 };
     entry.count++;
@@ -858,6 +994,8 @@ for (const reference of records<DumpRecord>(values.reference)) {
 }
 report?.close();
 
+const byKey = <T>(entries: Iterable<[string, T]>) =>
+  [...entries].sort(([a], [b]) => (a < b ? -1 : 1));
 const lines: string[] = [];
 lines.push(
   `engine-parity compare: stage ${stage}, ${texts + trees} inputs (${texts} texts, ${trees} trees)`
@@ -867,9 +1005,40 @@ lines.push(
     `fields equal=${totals.equal}, uncompared=${totals.uncompared}`
 );
 lines.push("", "input class\tfield\ta\tb\tc\tpending spelling\tuncompared");
-for (const [key, row] of [...table].sort(([a], [b]) => (a < b ? -1 : 1))) {
+for (const [key, row] of byKey(table)) {
   if (row.a + row.b + row.c + row.pending + row.uncompared === 0) continue;
   lines.push(`${key}\t${row.a}\t${row.b}\t${row.c}\t${row.pending}\t${row.uncompared}`);
+}
+if (countsOnly) {
+  lines.push("", "input class\tfield\tkind\tdifference\tcount");
+  for (const [key, count] of byKey(labels)) lines.push(`${key}\t${count}`);
+}
+if (browsers) {
+  lines.push(
+    "",
+    "U+0085 outside a strong, emphasis or strikethrough edge, punctuation or whitespace inside it",
+    "input class\ttexts\tin pmdoc's tree alone\tin the engine's tree alone\tin both"
+  );
+  for (const [group, boundary] of byKey(boundaries)) {
+    lines.push(
+      `${group}\t${boundary.texts}\t${boundary.pmdocOnly}\t${boundary.engineOnly}\t${boundary.both}`
+    );
+  }
+  lines.push("", "input class\tmark\tranges\ttexts\tpmdoc's ranges\tthe engine's ranges");
+  for (const [group, boundary] of byKey(boundaries)) {
+    for (const mark of BOUNDARY_MARKS) {
+      for (const isolation of ["isolated", "overlapping"]) {
+        const shape = boundary.shapes.get(`${mark}\t${isolation}`) ?? {
+          texts: 0,
+          pmdoc: 0,
+          engine: 0,
+        };
+        lines.push(
+          `${group}\t${mark}\t${isolation}\t${shape.texts}\t${shape.pmdoc}\t${shape.engine}`
+        );
+      }
+    }
+  }
 }
 if (!countsOnly) {
   for (const kind of ["b", "c", "a", "pending"] as const) {
@@ -890,7 +1059,7 @@ if (!countsOnly) {
     }
   }
   lines.push("", "uncompared, by field and reason:");
-  for (const [reason, count] of [...uncomparedReasons].sort(([a], [b]) => (a < b ? -1 : 1))) {
+  for (const [reason, count] of byKey(uncomparedReasons)) {
     lines.push(`${String(count).padStart(8)}  ${reason}`);
   }
 }
