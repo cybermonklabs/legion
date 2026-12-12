@@ -1,12 +1,12 @@
 import type { UpdateIssueInput } from "@legion/contracts";
 import { commandName } from "../dispatch-command";
-import { DispatchWriteLandedError, type IssueNeedsMember } from "../dispatch-http";
+import type { IssueNeedsMember } from "../dispatch-http";
 import { issueTopic } from "../dispatch-owner";
 import { renderAdvice } from "./advice";
 import { type CommandContext, type DispatchToolResult, optionalStringArray } from "./context";
 import { refusalWithCode } from "./failures";
 import { needsChangeFrom } from "./older-server";
-import { notSubscribed } from "./results";
+import { notSubscribed, withWriteRecipients } from "./results";
 
 /** One blocker command: the member of `PATCH /api/v1/issues/{key}` that carries its keys, the list
  *  of the answer's `needs_change` that names the keys it changed, and the words and the details
@@ -38,7 +38,8 @@ const REMOVE: BlockerChange = {
  * merges into the issue's links inside its own write. The answer's `needs_change` names the keys
  * the write changed; an answer without it comes from a Dispatch older than the member, which
  * changed nothing (`needsChangeFrom`). The command prints the issue's whole list after the write:
- * `needs`, which a Dispatch that renamed `blocked_by` answers, else `blocked_by`.
+ * `needs`, which a Dispatch that renamed `blocked_by` answers, else `blocked_by`, and then who the
+ * write reaches (`withWriteRecipients`).
  */
 function blockerCommand(change: BlockerChange) {
   return async (context: CommandContext): Promise<DispatchToolResult> => {
@@ -46,9 +47,9 @@ function blockerCommand(change: BlockerChange) {
     const named = [...new Set(optionalStringArray(args, "blocked_by") ?? [])];
     const keys: Pick<UpdateIssueInput, IssueNeedsMember> = { [change.member]: named };
     const after = await client.updateIssue(issue(), { ...keys, actor }).catch((error: unknown) => {
-      // The PATCH is the call's one write: one that landed without its answer is the call's
-      // landing, which the caller reports as done.
-      if (error instanceof DispatchWriteLandedError) throw error;
+      // The PATCH is the call's one write: one that landed without its answer
+      // (`DispatchWriteLandedError`) is no refusal, so `refusalWithCode` returns it as it is, and
+      // the caller reports it as done.
       throw refusalWithCode(error);
     });
     const moved = needsChangeFrom(commandName(input.tool), after, change.member);
@@ -60,7 +61,7 @@ function blockerCommand(change: BlockerChange) {
       `${change.changed} ${changed.length === 0 ? "none" : changed.join(", ")}`,
       ...(unchanged.length === 0 ? [] : [`${change.unchanged} ${unchanged.join(", ")}`]),
     ];
-    return {
+    const result = {
       text: [
         `${after.key}: ${parts.join("; ")}${await notSubscribed(issueTopic(after.key), input.subscriptions)}`,
         ...renderAdvice(input.tool, after.key, after.advice, {}),
@@ -73,6 +74,7 @@ function blockerCommand(change: BlockerChange) {
         ...(after.advice === undefined ? {} : { advice: after.advice }),
       },
     };
+    return withWriteRecipients(result, after);
   };
 }
 

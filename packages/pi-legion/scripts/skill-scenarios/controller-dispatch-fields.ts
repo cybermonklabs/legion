@@ -33,7 +33,7 @@ const BODY = exclusions(
     "routing or membership",
   ],
   [
-    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key parent project project.[]",
+    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs_add.[] needs_remove.[] parent project project.[]",
     "references to other records",
   ],
   [
@@ -100,6 +100,20 @@ const SCOPED_BODY = [
     fields: exclusions([
       "due_date",
       "calendar date (YYYY-MM-DD) or null, not person-written prose",
+    ]),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/issues/{key}/steps/{id}"],
+      ["PUT", "/api/v1/issues/{key}/steps/{id}/experiment"],
+      ["PUT", "/api/v1/issues/{key}/steps/{id}/rating"],
+      ["PUT", "/api/v2/issues/{key}/steps/{id}"],
+      ["PUT", "/api/v2/issues/{key}/steps/{id}/experiment"],
+      ["PUT", "/api/v2/issues/{key}/steps/{id}/rating"],
+    ]),
+    fields: exclusions([
+      "profile",
+      "the role profile the daemon launched the run's agent with (legacy or rebuilt), not person-written prose",
     ]),
   },
   {

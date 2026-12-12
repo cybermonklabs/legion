@@ -67,7 +67,7 @@ import {
   progressText,
   routeText,
 } from "./render-issue";
-import { notSubscribed } from "./results";
+import { notSubscribed, withWriteRecipients } from "./results";
 import { issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
 
 /** The change line after a components write: what the issue's own attachment became. */
@@ -85,7 +85,7 @@ function componentsChange(input: IssueComponentsInput, after: IssueComponents): 
 }
 
 const architectureComponentsAction =
-  'Review the `dispatch` skill, "Architecture components", to attach it to the parts it changes or mark it as non-architectural with a reason.';
+  "Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason.";
 
 /** What both claim results say when the server answers `legion_managed_status`: on an issue
  *  Legion runs, its daemon owns the status. One copy, since the claim and the release
@@ -213,7 +213,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
     // Dispatch answers an `external` reference it already holds with that issue and nothing
     // new, so no related-item check was made and "search before you rely on this being new"
     // does not apply: the first line says so instead.
-    return {
+    const result: DispatchToolResult = {
       text: [
         created.created
           ? `Created ${created.key}: ${created.title} → ${href}${suffixes}`
@@ -232,6 +232,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
         ...(created.advice === undefined ? {} : { advice: created.advice }),
       },
     };
+    return withWriteRecipients(result, created);
   } catch (error) {
     if (!(error instanceof DispatchServiceError) || error.code !== "POSSIBLE_DUPLICATE") {
       throw error;
@@ -244,7 +245,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
           const href = linkFor(candidate.href, linkBase);
           return `${candidate.key} [${candidate.status}] ${candidate.title} → ${href}`;
         }),
-        "Read each issue above. If one is the same work, fold this into it by the duplicate rule of skill://dispatch-first.",
+        "Read each issue above. If one is the same work, fold this into it by the duplicate rule of skill://using-dispatch.",
         "If none is, run dispatch issue again with --force, and write in the new issue's spec why it is not each issue named here.",
       ].join("\n"),
       details: { duplicates: candidates },
@@ -323,6 +324,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       closingNote = {
         id: message.id,
         ref: dispatchChildRef(dispatchIssueRef(issueKey), "message", message.id),
+        answer: message,
       };
     } catch (error) {
       if (error instanceof DispatchWriteLandedError) {
@@ -496,7 +498,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const adviceLines = renderAdvice(input.tool, after.key, after.advice, {
     setsStatus: status !== undefined,
   });
-  return {
+  const result: DispatchToolResult = {
     text: [
       `${after.key}: ${changes.join("; ")}${await notSubscribed(issueTopic(after.key), input.subscriptions)}`,
       ...adviceLines,
@@ -509,6 +511,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ...(after.advice === undefined ? {} : { advice: after.advice }),
     },
   };
+  return withWriteRecipients(result, after, {
+    additional: closingNote ? [closingNote.answer] : [],
+  });
 }
 
 /** `dispatch claim`: take the issue's claim for this session, or release the one it holds. */
@@ -556,10 +561,11 @@ export async function claimCommand(context: CommandContext): Promise<DispatchToo
       ? `${claimed}; ${LEGION_OWNS_STATUS} Release the claim when you stop. ${reaches}`
       : `${claimed}; a claim moves nothing, so move it to in_progress with dispatch issue-update when you start, and release the claim when you stop. ${reaches}`;
   }
-  return {
+  const result: DispatchToolResult = {
     text: `${text}${await notSubscribed(issueTopic(issueKey), input.subscriptions)}`,
     details: { issue: issueKey, status: after.status, claim: held },
   };
+  return withWriteRecipients(result, after);
 }
 
 /** `dispatch search`: the issues, documents and items matching one query; at a cut, the text each

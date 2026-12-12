@@ -1,10 +1,8 @@
 kind: Changed
 body: |-
-  The architect prompts link a child to a sibling with `--blocked-by` on the `dispatch issue` that
-  files it, or with `dispatch issue blocker add` for a child that exists. Before a fold's `done`, an
-  architect moves each wait on the folded child to the carrier: it adds the carrier with
-  `dispatch issue blocker add` first, then removes the child with `dispatch issue blocker remove`,
-  so the waiting issue always has a blocker.
+  The architect prompt moves each dependent of a child it folds to the issue that takes the
+  child's work: it adds that issue with `dispatch issue blocker add` first, then removes the child
+  with `dispatch issue blocker remove`, so the dependent always has a blocker.
 time: 2026-12-12T03:14:38Z
 custom:
     Issue: LINUX-3556

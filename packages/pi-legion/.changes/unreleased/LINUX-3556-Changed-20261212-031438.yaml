@@ -1,10 +1,8 @@
 kind: Changed
 body: |-
-  The `legion-architect` skill tells an architect to add a blocked-by link to an issue that exists
-  with `dispatch issue blocker add`, which keeps every other link, where it said that
-  `dispatch issue-update --blocked-by` replaces the whole list. A child filed to wait on a sibling,
-  and a capped pull request's split part, still take `--blocked-by` on the `dispatch issue` that
-  files them.
+  The skill-scenario command parser and refusal reader recognize `dispatch issue blocker add`
+  and `dispatch issue blocker remove` as whole command names, and their ledger entries use
+  `dispatch_issue_blocker_add` and `dispatch_issue_blocker_remove`.
 time: 2026-12-12T03:14:38Z
 custom:
     Issue: LINUX-3556

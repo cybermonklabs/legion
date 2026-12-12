@@ -2657,9 +2657,10 @@ sends one `PATCH /api/v1/issues/{key}` as the session actor, holding `needs_add`
 and no other member of the issue, and reads nothing first (`src/dispatch-commands/blockers.ts`).
 Dispatch merges the keys into the issue's links inside its own write, so every link the call does
 not name stays, and two calls that change one issue's links at once each keep their change. The
-result is one line from the answer, `KEY: blocked by A, C; added C; already blocked by A`, or
-`removed B; not blocked by D` for a removal: the issue's whole list after the write (`needs`, else
-`blocked_by`), and the keys the answer's `needs_change` names as changed. An answer without
+result's first line comes from the answer, `KEY: blocked by A, C; added C; already blocked by A`,
+or `removed B; not blocked by D` for a removal: the issue's whole list after the write (`needs`,
+else `blocked_by`), and the keys the answer's `needs_change` names as changed. The write's
+recipients follow as every write prints them (`withWriteRecipients`). An answer without
 `needs_change` comes from a Dispatch older than the members, which ignores them: the command exits
 1, saying that the server is older and that the issue's links did not change (`needsChangeFrom`,
 `src/dispatch-commands/older-server.ts`). `dispatch issue-update` takes no `--blocked-by` and no

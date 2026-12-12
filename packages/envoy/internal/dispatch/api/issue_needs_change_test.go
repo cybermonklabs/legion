@@ -24,18 +24,18 @@ func TestANeedsAddKeepsEveryLinkTheIssueHoldsAndNamesOnlyTheKeysItAdded(t *testi
 	issue, a, b, c, d := keys[0], keys[1], keys[2], keys[3], keys[4]
 	setBlockerLinks(t, handler, issue, a, b)
 
-	before := readBlockerState(t, handler, issue)
+	before := readTestIssue(t, handler, issue)
 	added := sendBlockerChange(t, handler, "v1", issue, map[string]any{"needs_add": []string{c}})
 	requireBlockerChange(t, "the add of a key the issue does not hold", added, []string{a, b, c}, []string{c}, nil)
-	if stored := readBlockerState(t, handler, issue).BlockedBy; !sameBlockerKeys(stored, []string{a, b, c}) {
+	if stored := readTestIssue(t, handler, issue).BlockedBy; !sameBlockerKeys(stored, []string{a, b, c}) {
 		t.Errorf("%s is blocked by %v after the add, want %v", issue, stored, []string{a, b, c})
 	}
 	requireOneBlockerEvent(t, handler, issue, before.LastSeq, []string{a, b, c})
 
-	before = readBlockerState(t, handler, issue)
+	before = readTestIssue(t, handler, issue)
 	both := sendBlockerChange(t, handler, "v2", issue, map[string]any{"needs_add": []string{b, d}})
 	requireBlockerChange(t, "the add of a held key and a new one on /api/v2", both, []string{a, b, c, d}, []string{d}, nil)
-	if stored := readBlockerState(t, handler, issue).BlockedBy; !sameBlockerKeys(stored, []string{a, b, c, d}) {
+	if stored := readTestIssue(t, handler, issue).BlockedBy; !sameBlockerKeys(stored, []string{a, b, c, d}) {
 		t.Errorf("%s is blocked by %v after the second add, want %v", issue, stored, []string{a, b, c, d})
 	}
 	requireOneBlockerEvent(t, handler, issue, before.LastSeq, []string{a, b, c, d})
@@ -51,10 +51,10 @@ func TestANeedsRemoveKeepsEveryOtherLinkAndNamesOnlyTheKeysItRemoved(t *testing.
 	issue, a, b, c, unheld := keys[0], keys[1], keys[2], keys[3], keys[4]
 	setBlockerLinks(t, handler, issue, a, b, c)
 
-	before := readBlockerState(t, handler, issue)
+	before := readTestIssue(t, handler, issue)
 	removed := sendBlockerChange(t, handler, "v1", issue, map[string]any{"needs_remove": []string{b, unheld}})
 	requireBlockerChange(t, "the remove of a held key and a key the issue does not hold", removed, []string{a, c}, nil, []string{b})
-	if stored := readBlockerState(t, handler, issue).BlockedBy; !sameBlockerKeys(stored, []string{a, c}) {
+	if stored := readTestIssue(t, handler, issue).BlockedBy; !sameBlockerKeys(stored, []string{a, c}) {
 		t.Errorf("%s is blocked by %v after the remove, want %v", issue, stored, []string{a, c})
 	}
 	requireOneBlockerEvent(t, handler, issue, before.LastSeq, []string{a, c})
@@ -79,13 +79,13 @@ func TestANeedsChangeThatChangesNoLinkAppendsNoEvent(t *testing.T) {
 		{name: "both at once", body: map[string]any{"needs_add": []string{held}, "needs_remove": []string{unheld}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			before := readBlockerState(t, handler, issue)
+			before := readTestIssue(t, handler, issue)
 			answer := sendBlockerChange(t, handler, "v1", issue, row.body)
 			requireBlockerChange(t, row.name, answer, []string{held}, nil, nil)
 			if answer.LastSeq != before.LastSeq {
 				t.Errorf("%s answered last_seq %d, want %d as it was", row.name, answer.LastSeq, before.LastSeq)
 			}
-			if after := readBlockerState(t, handler, issue); after.LastSeq != before.LastSeq || !sameBlockerKeys(after.BlockedBy, []string{held}) {
+			if after := readTestIssue(t, handler, issue); after.LastSeq != before.LastSeq || !sameBlockerKeys(after.BlockedBy, []string{held}) {
 				t.Errorf("after %s %s reads last_seq %d and blocked_by %v, want %d and %v as they were",
 					row.name, issue, after.LastSeq, after.BlockedBy, before.LastSeq, []string{held})
 			}
@@ -198,12 +198,12 @@ func TestEachRefusalOfANeedsChangeLeavesTheLinksAndTheSequenceAsTheyWere(t *test
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			before := readBlockerState(t, handler, row.subject)
+			before := readTestIssue(t, handler, row.subject)
 			response := dispatchRequest(t, handler, http.MethodPatch, "/api/"+row.version+"/issues/"+row.subject, row.body, "alice")
 			if code, text := refusalOf(t, response); response.Code != row.status || code != row.code || (row.text != "" && text != row.text) {
 				t.Errorf("%s answered %d %s %q, want %d %s %q", row.name, response.Code, code, text, row.status, row.code, row.text)
 			}
-			if after := readBlockerState(t, handler, row.subject); !sameBlockerKeys(after.BlockedBy, before.BlockedBy) || after.LastSeq != before.LastSeq {
+			if after := readTestIssue(t, handler, row.subject); !sameBlockerKeys(after.BlockedBy, before.BlockedBy) || after.LastSeq != before.LastSeq {
 				t.Errorf("after %s %s reads blocked_by %v and last_seq %d, want %v and %d as they were",
 					row.name, row.subject, after.BlockedBy, after.LastSeq, before.BlockedBy, before.LastSeq)
 			}
@@ -248,7 +248,7 @@ func TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange(t *testing.T) {
 	keys := createListedIssues(t, handler, "CORE", 5)
 	issue, a, b, c, d := keys[0], keys[1], keys[2], keys[3], keys[4]
 	setBlockerLinks(t, handler, issue, a, b)
-	before := readBlockerState(t, handler, issue)
+	before := readTestIssue(t, handler, issue)
 
 	ctx := context.Background()
 	gate, err := database.Pool.Begin(ctx)
@@ -299,7 +299,7 @@ func TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange(t *testing.T) {
 		t.Errorf("the three answers added %v and removed %v, want %v and %v", added, removed, []string{c, d}, []string{a})
 	}
 	want := []string{b, c, d}
-	if stored := readBlockerState(t, handler, issue).BlockedBy; !sameBlockerKeys(stored, want) {
+	if stored := readTestIssue(t, handler, issue).BlockedBy; !sameBlockerKeys(stored, want) {
 		t.Fatalf("%s is blocked by %v after the three writes, want %v", issue, stored, want)
 	}
 	events := blockerEventsAfter(t, handler, issue, before.LastSeq)
@@ -319,9 +319,8 @@ func TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange(t *testing.T) {
 	}
 }
 
-// blockerChangeAnswer is a PATCH's answer, or an issue's read, as these tests read it: the
-// issue's blocked-by links, its last_seq, and its needs_change member as Dispatch wrote it,
-// empty where it wrote none.
+// blockerChangeAnswer is a PATCH's answer as these tests read it: the issue's blocked-by links,
+// its last_seq, and its needs_change member as Dispatch wrote it, empty where it wrote none.
 type blockerChangeAnswer struct {
 	BlockedBy   []string        `json:"blocked_by"`
 	LastSeq     int             `json:"last_seq"`
@@ -355,16 +354,6 @@ func sendBlockerChange(t *testing.T, handler http.Handler, version, key string, 
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/"+version+"/issues/"+key, body, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("PATCH /api/%s/issues/%s %v: status=%d body=%s", version, key, body, response.Code, response.Body.String())
-	}
-	return decodeBody[blockerChangeAnswer](t, response)
-}
-
-// readBlockerState reads the issue key as GET /api/v1/issues/{key} answers it.
-func readBlockerState(t *testing.T, handler http.Handler, key string) blockerChangeAnswer {
-	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read %s: status=%d body=%s", key, response.Code, response.Body.String())
 	}
 	return decodeBody[blockerChangeAnswer](t, response)
 }

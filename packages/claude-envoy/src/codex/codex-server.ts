@@ -5,7 +5,7 @@ import { homedir } from "node:os"
 import { delimiter, isAbsolute, join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { DELIVERY_CAPABILITIES } from "@legion/contracts"
-import { MULTI_WORD_COMMANDS } from "@legion/envoy-client/dispatch-command"
+import { commandAt, MULTI_WORD_COMMANDS } from "@legion/envoy-client/dispatch-command"
 import {
   type ActiveDispatchConfig,
   activeDispatchSettings,
@@ -132,7 +132,7 @@ import { createCodexUserTurnRouter } from "./codex-user-turns"
  */
 
 const CODEX_INSTRUCTIONS =
-  "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through this server's `dispatch` tool (the `dispatch` skill teaches its commands). Dispatch asks stay on Dispatch."
+  "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through this server's `dispatch` tool (the `using-dispatch` skill teaches its commands). Dispatch asks stay on Dispatch."
 
 /** How often the session record is looked at while the server waits for it, and after. */
 const RECORD_POLL_MS = 250
@@ -385,19 +385,21 @@ export function dispatchCommandAllowed(entry: DispatchToolCommand): boolean {
 }
 
 /**
- * The subcommand `args` names, and the words after it: a name of more than one word
- * (`MULTI_WORD_COMMANDS`) whose words begin `args`, and otherwise the first word. Words that begin
- * such a name but for its last word (`issue blocker`, `issue blocker move`) name that unfinished
- * subcommand, the words given up to the one that differs, which no entry holds, so the tool
- * refuses it as unknown rather than run it as the one-word command its first word is.
+ * The subcommand `args` names, and the words after it: a name of more than one word whose words
+ * begin `args` (`commandAt`), and otherwise the first word. Words that begin such a name
+ * (`MULTI_WORD_COMMANDS`) but for its last word (`issue blocker`, `issue blocker move`) name that
+ * unfinished subcommand, the words given up to the one that differs, which no entry holds, so the
+ * tool refuses it as unknown rather than run it as the one-word command its first word is.
  */
 function toolSubcommand(args: readonly string[]): {
   readonly subcommand: string
   readonly rest: readonly string[]
 } {
+  const named = commandAt(args)
+  if (named !== undefined && named.words > 1) {
+    return { subcommand: named.command, rest: args.slice(named.words) }
+  }
   const names = Object.values(MULTI_WORD_COMMANDS).map((name) => name.split(" "))
-  const whole = names.find((words) => words.every((word, index) => args[index] === word))
-  if (whole !== undefined) return { subcommand: whole.join(" "), rest: args.slice(whole.length) }
   const group = names.find(
     (words) => words.length > 2 && words.slice(0, -1).every((word, index) => args[index] === word),
   )
