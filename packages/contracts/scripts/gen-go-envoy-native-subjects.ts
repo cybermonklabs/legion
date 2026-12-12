@@ -23,38 +23,25 @@ import {
   ENVOY_PRESENCE_BUCKET,
   ENVOY_ROLE_MAILBOX_PREFIX,
   ENVOY_SESSION_ID_MAX_BYTES,
+  ENVOY_SESSION_ID_PATTERN,
   ENVOY_SESSION_INBOX_PREFIX,
   ENVOY_SESSION_LIVE_PREFIX,
   ENVOY_SESSION_MAILBOX_PREFIX,
   ENVOY_TRANSFERS_BUCKET,
 } from "../src/envoy-native-subjects";
 import { LEGION_NOTICE_TOPIC_PREFIX, NO_PROJECT, SUBJECT_SEGMENT_REPLACED } from "../src/subject";
+import { goNamedValues, goRegexp, goWord } from "./gen-go-words";
 
 // gen-go's output packages/envoy/listenerwire/native/subjects_generated.go: the words of the
-// native subjects, the agent-input family, the origin refusal and the context id, from
-// src/envoy-native-subjects.ts and src/envoy-native-context.ts, which the hand-written builders of
-// the native package use. The native package imports the standard library alone, so the few
-// words of other modules its builders need (the Legion lane's prefix, the project-less token, the
-// project key pattern and the characters a subject segment writes as `_`) are written here as
-// unexported names, from the same sources. The longest subject, SubjectMaxBytes, is
+// native subjects, the session id, the agent-input family, the origin refusal and the context id,
+// from src/envoy-native-subjects.ts and src/envoy-native-context.ts, which the hand-written
+// builders of the native package use. The native package imports the standard library alone, so
+// the few words of other modules its builders need (the Legion lane's prefix, the project-less
+// token, the project key pattern and the characters a subject segment writes as `_`) are written
+// here as unexported names, from the same sources. The longest subject, SubjectMaxBytes, is
 // gen-go-envoy-native-frames.ts's.
 
-/** Go's spelling of a snake_case word: each part capitalised. */
-function goWord(word: string): string {
-  return word
-    .split("_")
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join("");
-}
-
-function goConstants(prefix: string, values: readonly string[]): string {
-  return values.map((value) => `\t${prefix}${goWord(value)} = ${JSON.stringify(value)}`).join("\n");
-}
-
 export function renderEnvoyNativeSubjectsGo(): string {
-  if (PROJECT_KEY_PATTERN.source.includes("`")) {
-    throw new Error("PROJECT_KEY_PATTERN holds a backtick, which a Go raw string cannot");
-  }
   const replaced = SUBJECT_SEGMENT_REPLACED.map((character) => JSON.stringify(character)).join(
     " + "
   );
@@ -69,27 +56,31 @@ import "regexp"
 // the KV buckets. Generated from ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT,
 // AGENT_INPUT_CUT_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
-	SessionMailboxPrefix  = ${JSON.stringify(ENVOY_SESSION_MAILBOX_PREFIX)}
-	RoleMailboxPrefix     = ${JSON.stringify(ENVOY_ROLE_MAILBOX_PREFIX)}
-	MailboxFencePrefix    = ${JSON.stringify(ENVOY_MAILBOX_FENCE_PREFIX)}
-	SessionLivePrefix     = ${JSON.stringify(ENVOY_SESSION_LIVE_PREFIX)}
+	SessionMailboxPrefix = ${JSON.stringify(ENVOY_SESSION_MAILBOX_PREFIX)}
+	RoleMailboxPrefix = ${JSON.stringify(ENVOY_ROLE_MAILBOX_PREFIX)}
+	MailboxFencePrefix = ${JSON.stringify(ENVOY_MAILBOX_FENCE_PREFIX)}
+	SessionLivePrefix = ${JSON.stringify(ENVOY_SESSION_LIVE_PREFIX)}
 	AuthorityRecordPrefix = ${JSON.stringify(ENVOY_AUTHORITY_RECORD_PREFIX)}
-	AuthorityPassSubject  = ${JSON.stringify(ENVOY_AUTHORITY_PASS_SUBJECT)}
-	ContextPrefix         = ${JSON.stringify(ENVOY_CONTEXT_PREFIX)}
-	CopyFencePrefix       = ${JSON.stringify(ENVOY_COPY_FENCE_PREFIX)}
-	DeadLetterPrefix      = ${JSON.stringify(ENVOY_DEAD_LETTER_PREFIX)}
-	CatchupPrefix         = ${JSON.stringify(ENVOY_CATCHUP_PREFIX)}
-	SessionInboxPrefix    = ${JSON.stringify(ENVOY_SESSION_INBOX_PREFIX)}
-	DaemonInboxPrefix     = ${JSON.stringify(ENVOY_DAEMON_INBOX_PREFIX)}
-	AgentInputCutSubject  = ${JSON.stringify(AGENT_INPUT_CUT_SUBJECT)}
-	PresenceBucket        = ${JSON.stringify(ENVOY_PRESENCE_BUCKET)}
-	PositionsBucket       = ${JSON.stringify(ENVOY_POSITIONS_BUCKET)}
-	TransfersBucket       = ${JSON.stringify(ENVOY_TRANSFERS_BUCKET)}
+	AuthorityPassSubject = ${JSON.stringify(ENVOY_AUTHORITY_PASS_SUBJECT)}
+	ContextPrefix = ${JSON.stringify(ENVOY_CONTEXT_PREFIX)}
+	CopyFencePrefix = ${JSON.stringify(ENVOY_COPY_FENCE_PREFIX)}
+	DeadLetterPrefix = ${JSON.stringify(ENVOY_DEAD_LETTER_PREFIX)}
+	CatchupPrefix = ${JSON.stringify(ENVOY_CATCHUP_PREFIX)}
+	SessionInboxPrefix = ${JSON.stringify(ENVOY_SESSION_INBOX_PREFIX)}
+	DaemonInboxPrefix = ${JSON.stringify(ENVOY_DAEMON_INBOX_PREFIX)}
+	AgentInputCutSubject = ${JSON.stringify(AGENT_INPUT_CUT_SUBJECT)}
+	PresenceBucket = ${JSON.stringify(ENVOY_PRESENCE_BUCKET)}
+	PositionsBucket = ${JSON.stringify(ENVOY_POSITIONS_BUCKET)}
+	TransfersBucket = ${JSON.stringify(ENVOY_TRANSFERS_BUCKET)}
 )
 
 // SessionIDMaxBytes is the most bytes a session id of the native path holds. Generated from
 // ENVOY_SESSION_ID_MAX_BYTES, whose comment gives its derivation.
 const SessionIDMaxBytes = ${ENVOY_SESSION_ID_MAX_BYTES}
+
+// sessionIDPattern is the characters of a session id of the native path, which a NATS KV key
+// token holds. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives its derivation.
+var sessionIDPattern = ${goRegexp(ENVOY_SESSION_ID_PATTERN)}
 
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
 // notifications.legion.<token>.input.v1.<sid>.<kind>. Generated from AGENT_INPUT_SEGMENT and
@@ -101,7 +92,7 @@ const (
 
 // The kinds of an agent input. Generated from AGENT_INPUT_KINDS.
 const (
-${goConstants("AgentInput", AGENT_INPUT_KINDS)}
+${goNamedValues("AgentInput", AGENT_INPUT_KINDS)}
 )
 
 // agentInputKinds is every kind, in AGENT_INPUT_KINDS's order.
@@ -110,15 +101,15 @@ var agentInputKinds = []string{${AGENT_INPUT_KINDS.map((kind) => `AgentInput${go
 // The three classes ParseAgentInputSubject tells a subject apart as. Generated from
 // AGENT_INPUT_IN_FAMILY, AGENT_INPUT_MALFORMED and AGENT_INPUT_OUTSIDE.
 const (
-	AgentInputInFamily  = ${JSON.stringify(AGENT_INPUT_IN_FAMILY)}
+	AgentInputInFamily = ${JSON.stringify(AGENT_INPUT_IN_FAMILY)}
 	AgentInputMalformed = ${JSON.stringify(AGENT_INPUT_MALFORMED)}
-	AgentInputOutside   = ${JSON.stringify(AGENT_INPUT_OUTSIDE)}
+	AgentInputOutside = ${JSON.stringify(AGENT_INPUT_OUTSIDE)}
 )
 
 // Why a subject under the agent-input family's prefix does not parse. Generated from
 // AGENT_INPUT_MALFORMED_REASONS.
 const (
-${goConstants("AgentInputMalformed", AGENT_INPUT_MALFORMED_REASONS)}
+${goNamedValues("AgentInputMalformed", AGENT_INPUT_MALFORMED_REASONS)}
 )
 
 // AgentInputRefused is the permanent refusal of a family copy a library does not hand the host,
@@ -127,7 +118,7 @@ ${goConstants("AgentInputMalformed", AGENT_INPUT_MALFORMED_REASONS)}
 const AgentInputRefused = ${JSON.stringify(AGENT_INPUT_REFUSED)}
 
 const (
-${goConstants("AgentInputRefusal", AGENT_INPUT_REFUSAL_CASES)}
+${goNamedValues("AgentInputRefusal", AGENT_INPUT_REFUSAL_CASES)}
 )
 
 // ContextDomain is the first member of the array a context id hashes. Generated from
@@ -139,11 +130,11 @@ const ContextDomain = ${JSON.stringify(ENVOY_CONTEXT_DOMAIN)}
 // (PROJECT_KEY_PATTERN) and the characters a subject segment writes as _
 // (SUBJECT_SEGMENT_REPLACED).
 const (
-	legionTopicPrefix      = ${JSON.stringify(LEGION_NOTICE_TOPIC_PREFIX)}
-	noProject              = ${JSON.stringify(NO_PROJECT)}
+	legionTopicPrefix = ${JSON.stringify(LEGION_NOTICE_TOPIC_PREFIX)}
+	noProject = ${JSON.stringify(NO_PROJECT)}
 	subjectSegmentReplaced = ${replaced}
 )
 
-var projectKeyPattern = regexp.MustCompile(\`${PROJECT_KEY_PATTERN.source}\`)
+var projectKeyPattern = ${goRegexp(PROJECT_KEY_PATTERN)}
 `;
 }

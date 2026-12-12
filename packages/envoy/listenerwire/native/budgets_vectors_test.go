@@ -14,21 +14,30 @@ import (
 )
 
 type budgetVectors struct {
-	CopyHeaderMaxBytes             int `json:"copy_header_max_bytes"`
-	FanoutCopyHeaderMaxBytes       int `json:"fanout_copy_header_max_bytes"`
-	RoleCopyHeaderMaxBytes         int `json:"role_copy_header_max_bytes"`
-	RepublishHeaderGrowthBytes     int `json:"republish_header_growth_bytes"`
-	ServiceFrameHeaderMaxBytes     int `json:"service_frame_header_max_bytes"`
-	JetStreamHeaderMaxBytes        int `json:"jetstream_header_max_bytes"`
-	StoredReadPageMetadataMaxBytes int `json:"stored_read_page_metadata_max_bytes"`
-	HeaderBlocks                   []struct {
-		Name    string      `json:"name"`
-		Headers [][2]string `json:"headers"`
-		Bytes   int         `json:"bytes"`
-		Fits    bool        `json:"fits"`
+	FanoutCopyHeaderBaseBytes int `json:"fanout_copy_header_base_bytes"`
+	RoleCopyHeaderMaxBytes    int `json:"role_copy_header_max_bytes"`
+	SessionContextsMaxIDs     int `json:"session_contexts_max_ids"`
+	CopyHeaderBounds          []struct {
+		ContextCap                 int `json:"context_cap"`
+		FanoutCopyHeaderMaxBytes   int `json:"fanout_copy_header_max_bytes"`
+		CopyHeaderMaxBytes         int `json:"copy_header_max_bytes"`
+		ServiceFrameHeaderMaxBytes int `json:"service_frame_header_max_bytes"`
+	} `json:"copy_header_bounds"`
+	RepublishHeaderGrowthBytes         int `json:"republish_header_growth_bytes"`
+	SessionServiceFrameHeaderBaseBytes int `json:"session_service_frame_header_base_bytes"`
+	RoleServiceFrameHeaderMaxBytes     int `json:"role_service_frame_header_max_bytes"`
+	JetStreamHeaderMaxBytes            int `json:"jetstream_header_max_bytes"`
+	StoredReadPageMetadataMaxBytes     int `json:"stored_read_page_metadata_max_bytes"`
+	HeaderBlocks                       []struct {
+		Name       string      `json:"name"`
+		ContextCap int         `json:"context_cap"`
+		Headers    [][2]string `json:"headers"`
+		Bytes      int         `json:"bytes"`
+		Fits       bool        `json:"fits"`
 	} `json:"header_blocks"`
 	Stages []struct {
 		SourceLimit               int64 `json:"source_limit"`
+		ContextCap                int   `json:"context_cap"`
 		MailboxMaxMsgSize         int64 `json:"mailbox_max_msg_size"`
 		RepublishedFrameMaxBytes  int64 `json:"republished_frame_max_bytes"`
 		ServiceFrameMaxBytes      int64 `json:"service_frame_max_bytes"`
@@ -64,18 +73,20 @@ type budgetVectors struct {
 	} `json:"takes"`
 }
 
-func buildCopyHeader(writer string, in copyHeaderInput) (native.Headers, error) {
+func buildCopyHeader(t *testing.T, writer string, in copyHeaderInput) (native.Headers, error) {
+	t.Helper()
 	if writer == "fanout" {
 		return native.BuildFanoutCopyHeader(native.FanoutCopy{
 			SourceSubject:   in.SourceSubject,
 			SourceStreamID:  in.SourceStreamID,
 			SourceSeq:       in.SourceSeq,
-			SourceHeaders:   headerMap(in.SourceHeaders),
 			Sender:          in.Sender,
-			PublicationID:   in.PublicationID,
+			PublicationID:   in.PublicationID.asWritten(t),
 			OriginProject:   in.OriginProject,
 			MailboxSubject:  in.MailboxSubject,
 			MailboxStreamID: in.MailboxStreamID,
+			SessionContexts: in.SessionContexts,
+			ContextCap:      in.ContextCap,
 			FencePartition:  in.FencePartition,
 			FenceSeq:        in.FenceSeq,
 			Nonce:           in.Nonce,
@@ -84,7 +95,7 @@ func buildCopyHeader(writer string, in copyHeaderInput) (native.Headers, error) 
 	return native.BuildRoleCopyHeader(native.RoleCopy{
 		OriginSubject:   in.OriginSubject,
 		Sender:          in.Sender,
-		PublicationID:   in.PublicationID,
+		PublicationID:   in.PublicationID.asWritten(t),
 		OriginProject:   in.OriginProject,
 		MailboxSubject:  in.MailboxSubject,
 		MailboxStreamID: in.MailboxStreamID,
@@ -117,93 +128,127 @@ func headersOf(pairs [][2]string) native.Headers {
 	return headers
 }
 
-// TestCopyHeaderBound holds the rebuilt copy header to its stated bound: the largest copy header
-// block, Nats-TTL: 72h included, is exactly CopyHeaderMaxBytes whatever the source's own header
-// block held, a block one byte over, one that copies the source's block and one whose bound left
-// out Nats-TTL each fail the size case, and every stage budget and stored-read page holds the
+// TestCopyHeaderBound holds the rebuilt copy header to its stated bound: the largest fan-out copy
+// header block at context caps of 1, 8 and 64, Nats-TTL: 72h included, is exactly
+// FanoutCopyHeaderMaxBytes of its cap, the formula FanoutCopyHeaderBaseBytes + 26 + 65·cap − 1,
+// whatever the source's own header block held; the largest role copy header is exactly
+// RoleCopyHeaderMaxBytes; a block one byte over, one that copies the source's block and one of a
+// larger cap each fail the size case; and every stage budget and stored-read page holds the
 // committed values, every header block under JetStream's header limit.
 func TestCopyHeaderBound(t *testing.T) {
 	var digests digestVectors
 	readVectors(t, "digest", &digests)
 	var vectors budgetVectors
 	readVectors(t, "budgets", &vectors)
-	if len(digests.CopyHeaders) < 4 || len(vectors.HeaderBlocks) < 5 || len(vectors.Stages) < 5 || len(vectors.Pages) < 3 || len(vectors.Takes) < 5 {
-		t.Fatalf("the vectors hold fewer cases than they did when this was written")
-	}
+	atLeast(t, "copy headers", len(digests.CopyHeaders), 7)
+	atLeast(t, "copy header bounds", len(vectors.CopyHeaderBounds), 4)
+	atLeast(t, "header blocks", len(vectors.HeaderBlocks), 6)
+	atLeast(t, "stages", len(vectors.Stages), 5)
+	atLeast(t, "pages", len(vectors.Pages), 3)
+	atLeast(t, "takes", len(vectors.Takes), 5)
 
+	var largestCaps []int
 	for _, vector := range digests.CopyHeaders {
 		t.Run(vector.Name, func(t *testing.T) {
-			headers, err := buildCopyHeader(vector.Writer, vector.Input)
+			headers, err := buildCopyHeader(t, vector.Writer, vector.Input)
 			if err != nil {
 				t.Fatalf("build: %v", err)
 			}
 			if got := pairsOf(headers); !slices.Equal(got, vector.Headers) {
 				t.Fatalf("headers = %q,\nwant %q", got, vector.Headers)
 			}
+			contextCap := max(vector.Input.ContextCap, 1)
 			size := encodedSize(t, headers)
-			if size != vector.Bytes || !native.CopyHeaderFits(size) {
-				t.Fatalf("encoded %d bytes (fits %v), want %d within %d", size, native.CopyHeaderFits(size), vector.Bytes, native.CopyHeaderMaxBytes)
+			if size != vector.Bytes || !native.CopyHeaderFits(size, contextCap) {
+				t.Fatalf("encoded %d bytes (fits %v under a cap of %d), want %d", size, native.CopyHeaderFits(size, contextCap), contextCap, vector.Bytes)
 			}
 			for _, source := range vector.Input.SourceHeaders {
 				if slices.Contains(vector.Headers, source) {
 					t.Errorf("the copy carries the source's header %q", source)
 				}
 			}
+			if !vector.AtBound {
+				return
+			}
+			if vector.Writer == "role" {
+				if size != native.RoleCopyHeaderMaxBytes {
+					t.Fatalf("the largest role copy header is %d bytes, want RoleCopyHeaderMaxBytes = %d", size, native.RoleCopyHeaderMaxBytes)
+				}
+				return
+			}
+			largestCaps = append(largestCaps, contextCap)
+			if !slices.Contains(headers, native.HeaderField{Name: native.HeaderNatsTTL, Value: native.FanoutCopyTTL}) {
+				t.Errorf("the largest copy header carries no %s: %s", native.HeaderNatsTTL, native.FanoutCopyTTL)
+			}
+			if len(vector.Input.SessionContexts) != contextCap {
+				t.Errorf("the largest copy header names %d contexts, want its cap %d", len(vector.Input.SessionContexts), contextCap)
+			}
+			formula := native.FanoutCopyHeaderBaseBytes + len(native.HeaderSessionContexts) + len(": ") + 65*contextCap - 1 + len("\r\n")
+			bound, err := native.FanoutCopyHeaderMaxBytes(contextCap)
+			if err != nil || size != formula || bound != formula {
+				t.Fatalf("the largest copy header at a cap of %d is %d bytes, its bound %d (%v); want both %d", contextCap, size, bound, err, formula)
+			}
+			if native.CopyHeaderFits(size+1, contextCap) {
+				t.Fatalf("a copy header one byte past the bound of a cap of %d fits it", contextCap)
+			}
 		})
 	}
-	largest := digests.CopyHeaders[0]
-	headers, err := buildCopyHeader(largest.Writer, largest.Input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(headers, native.HeaderField{Name: native.HeaderNatsTTL, Value: native.FanoutCopyTTL}) {
-		t.Errorf("the largest copy header carries no %s: %s", native.HeaderNatsTTL, native.FanoutCopyTTL)
-	}
-	if size := encodedSize(t, headers); size != native.CopyHeaderMaxBytes || size != digests.CopyHeaderMaxBytes {
-		t.Errorf("the largest copy header is %d bytes, want the bound %d (committed %d)", size, native.CopyHeaderMaxBytes, digests.CopyHeaderMaxBytes)
-	}
-	bulky := largest.Input
-	bulky.SourceHeaders = [][2]string{{"X-Source-Bulk", strings.Repeat("b", 60000)}}
-	if again, err := buildCopyHeader(largest.Writer, bulky); err != nil || !slices.Equal(again, headers) {
-		t.Errorf("a 60000-byte source header block changed the copy header: %v", err)
+	if !slices.Equal(largestCaps, []int{1, 8, 64}) {
+		t.Errorf("the largest copy headers are at caps %v, want 1, 8 and 64", largestCaps)
 	}
 
 	for name, pair := range map[string][2]int{
-		"copy header":            {native.CopyHeaderMaxBytes, vectors.CopyHeaderMaxBytes},
-		"fan-out copy header":    {native.FanoutCopyHeaderMaxBytes, vectors.FanoutCopyHeaderMaxBytes},
-		"role copy header":       {native.RoleCopyHeaderMaxBytes, vectors.RoleCopyHeaderMaxBytes},
-		"republish growth":       {native.RepublishHeaderGrowthBytes, vectors.RepublishHeaderGrowthBytes},
-		"service frame header":   {native.ServiceFrameHeaderMaxBytes, vectors.ServiceFrameHeaderMaxBytes},
-		"JetStream header limit": {native.JetStreamHeaderMaxBytes, vectors.JetStreamHeaderMaxBytes},
-		"page metadata":          {native.StoredReadPageMetadataMaxBytes, vectors.StoredReadPageMetadataMaxBytes},
+		"fan-out copy header base":   {native.FanoutCopyHeaderBaseBytes, vectors.FanoutCopyHeaderBaseBytes},
+		"role copy header":           {native.RoleCopyHeaderMaxBytes, vectors.RoleCopyHeaderMaxBytes},
+		"most context ids":           {native.SessionContextsMaxIDs, vectors.SessionContextsMaxIDs},
+		"republish growth":           {native.RepublishHeaderGrowthBytes, vectors.RepublishHeaderGrowthBytes},
+		"session service frame base": {native.SessionServiceFrameHeaderBaseBytes, vectors.SessionServiceFrameHeaderBaseBytes},
+		"role service frame header":  {native.RoleServiceFrameHeaderMaxBytes, vectors.RoleServiceFrameHeaderMaxBytes},
+		"JetStream header limit":     {native.JetStreamHeaderMaxBytes, vectors.JetStreamHeaderMaxBytes},
+		"page metadata":              {native.StoredReadPageMetadataMaxBytes, vectors.StoredReadPageMetadataMaxBytes},
 	} {
 		if pair[0] != pair[1] {
-			t.Errorf("%s bound = %d, committed %d", name, pair[0], pair[1])
+			t.Errorf("%s = %d, committed %d", name, pair[0], pair[1])
 		}
 	}
-	if native.CopyHeaderMaxBytes+native.RepublishHeaderGrowthBytes > native.JetStreamHeaderMaxBytes || native.ServiceFrameHeaderMaxBytes > native.JetStreamHeaderMaxBytes {
-		t.Errorf("a header block passes JetStream's %d-byte header limit", native.JetStreamHeaderMaxBytes)
+	for _, bound := range vectors.CopyHeaderBounds {
+		fanout, err1 := native.FanoutCopyHeaderMaxBytes(bound.ContextCap)
+		copyBound, err2 := native.CopyHeaderMaxBytes(bound.ContextCap)
+		service, err3 := native.ServiceFrameHeaderMaxBytes(bound.ContextCap)
+		got := []int{fanout, copyBound, service}
+		want := []int{bound.FanoutCopyHeaderMaxBytes, bound.CopyHeaderMaxBytes, bound.ServiceFrameHeaderMaxBytes}
+		if err := errors.Join(err1, err2, err3); err != nil || !slices.Equal(got, want) {
+			t.Errorf("context cap %d: bounds %v (%v), want %v", bound.ContextCap, got, err, want)
+		}
+		if copyBound+native.RepublishHeaderGrowthBytes > native.JetStreamHeaderMaxBytes || service > native.JetStreamHeaderMaxBytes {
+			t.Errorf("context cap %d: a header block passes JetStream's %d-byte header limit", bound.ContextCap, native.JetStreamHeaderMaxBytes)
+		}
+	}
+	for _, contextCap := range []int{0, native.SessionContextsMaxIDs + 1} {
+		if _, err := native.CopyHeaderMaxBytes(contextCap); err == nil {
+			t.Errorf("CopyHeaderMaxBytes(%d) has a bound, want a refusal", contextCap)
+		}
 	}
 
 	for _, block := range vectors.HeaderBlocks {
 		t.Run("size case: "+block.Name, func(t *testing.T) {
 			size := encodedSize(t, headersOf(block.Headers))
-			if size != block.Bytes || native.CopyHeaderFits(size) != block.Fits {
-				t.Fatalf("encoded %d bytes, fits %v; want %d bytes, fits %v", size, native.CopyHeaderFits(size), block.Bytes, block.Fits)
+			if fits := native.CopyHeaderFits(size, block.ContextCap); size != block.Bytes || fits != block.Fits {
+				t.Fatalf("encoded %d bytes, fits %v under a cap of %d; want %d bytes, fits %v", size, fits, block.ContextCap, block.Bytes, block.Fits)
 			}
 		})
 	}
 
 	for _, stage := range vectors.Stages {
-		mailbox, err1 := native.MailboxMaxMsgSize(stage.SourceLimit)
-		republished, err2 := native.RepublishedFrameMaxBytes(stage.SourceLimit)
-		service, err3 := native.ServiceFrameMaxBytes(stage.SourceLimit)
+		mailbox, err1 := native.MailboxMaxMsgSize(stage.SourceLimit, stage.ContextCap)
+		republished, err2 := native.RepublishedFrameMaxBytes(stage.SourceLimit, stage.ContextCap)
+		service, err3 := native.ServiceFrameMaxBytes(stage.SourceLimit, stage.ContextCap)
 		item, err4 := native.StoredReadItemMaxBytes(stage.SourceLimit)
 		page, err5 := native.StoredReadPageBudgetBytes(stage.SourceLimit)
 		got := []int64{mailbox, republished, service, item, page}
 		want := []int64{stage.MailboxMaxMsgSize, stage.RepublishedFrameMaxBytes, stage.ServiceFrameMaxBytes, stage.StoredReadItemMaxBytes, stage.StoredReadPageBudgetBytes}
 		if err := errors.Join(err1, err2, err3, err4, err5); err != nil || !slices.Equal(got, want) {
-			t.Errorf("source limit %d: budgets %v (%v), want %v", stage.SourceLimit, got, err, want)
+			t.Errorf("source limit %d, context cap %d: budgets %v (%v), want %v", stage.SourceLimit, stage.ContextCap, got, err, want)
 		}
 	}
 
@@ -265,7 +310,7 @@ func TestCopyHeaderBound(t *testing.T) {
 		t.Errorf("the largest item encodes to %d bytes, its bound is %d", itemSize, itemMax)
 	}
 	encoded, err := native.EncodeStoredReadPage(native.StoredReadPage{
-		StreamID: strings.Repeat("s", native.StreamIDMaxBytes),
+		StreamID: longestStreamID,
 		Messages: []native.StoredReadItem{item},
 		NextSeq:  native.JSONSequenceMax,
 		Gap:      &native.CatchupGap{Kind: native.GapKindStreamReplaced, FirstSeq: native.JSONSequenceMax},

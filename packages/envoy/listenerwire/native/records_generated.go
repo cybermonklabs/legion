@@ -3,6 +3,8 @@
 
 package native
 
+import "regexp"
+
 // The protocol version each record carries; a decoder refuses any other. Generated from
 // ENVOY_PRESENCE_PROTOCOL, ENVOY_POSITION_PROTOCOL and ENVOY_TRANSFER_PROTOCOL.
 const (
@@ -45,9 +47,20 @@ const (
 	TransferAborted   TransferState = "aborted"
 )
 
+// transferStates is every state, in ENVOY_TRANSFER_STATES's order.
+var transferStates = []TransferState{TransferPrepared, TransferCommitted, TransferOpen, TransferActivated, TransferAborted}
+
 // TransferReasonPrefix opens the reason of the Cipher transition a move appends, before the
 // transfer id. Generated from ENVOY_TRANSFER_REASON_PREFIX.
 const TransferReasonPrefix = "envoy-transfer:"
+
+// capabilityPattern is one capability word a session advertises, and visibleASCII a profile's
+// name and version and a role-side cut's identity. Generated from ENVOY_CAPABILITY_PATTERN and
+// ENVOY_VISIBLE_ASCII_PATTERN.
+var (
+	capabilityPattern = regexp.MustCompile("^[a-z][a-z0-9-]*$")
+	visibleASCII      = regexp.MustCompile("^[\\x21-\\x7e]+$")
+)
 
 // The bound of each presence field. Generated from ENVOY_PRESENCE_LIMITS, whose comments say where
 // each comes from.

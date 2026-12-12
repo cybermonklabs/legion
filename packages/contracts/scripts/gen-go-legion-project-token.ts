@@ -1,6 +1,7 @@
 import { PRIVATE_PROJECT_SUBJECT_PREFIX } from "../src/envoy-native-subjects";
 import { legionProjectToken } from "../src/legion-roles";
 import { legionWakeSubject, SUBJECT_MAX_BYTES } from "../src/subject";
+import { goConcat, splitAtSentinels } from "./gen-go-words";
 
 // gen-go's output packages/envoy/listenerwire/legion_project_token_generated.go: the Go twins of
 // legionProjectToken (src/legion-roles.ts) and projectWakeSubject (src/envoy-native-subjects.ts).
@@ -14,15 +15,6 @@ import { legionWakeSubject, SUBJECT_MAX_BYTES } from "../src/subject";
 // Text that appears nowhere else in what the TypeScript writes, standing in for a value.
 const sentinel = "zzvaluezz";
 
-/** The text `built` holds before and after the one sentinel it interpolates. */
-function aroundSentinel(built: string): [string, string] {
-  const parts = built.split(sentinel);
-  if (parts.length !== 2) {
-    throw new Error(`${JSON.stringify(built)} does not interpolate its value exactly once`);
-  }
-  return [parts[0] ?? "", parts[1] ?? ""];
-}
-
 function refusalOfEmptyToken(): string {
   try {
     legionProjectToken("", sentinel);
@@ -33,8 +25,8 @@ function refusalOfEmptyToken(): string {
 }
 
 export function renderLegionProjectTokenGo(): string {
-  const [wakeBefore, wakeAfter] = aroundSentinel(legionWakeSubject(sentinel));
-  const [refusalBefore, refusalAfter] = aroundSentinel(refusalOfEmptyToken());
+  const wakeSubject = goConcat(splitAtSentinels(legionWakeSubject(sentinel), sentinel), ["token"]);
+  const [refusalBefore, refusalAfter] = splitAtSentinels(refusalOfEmptyToken(), sentinel);
   if (refusalBefore !== "") {
     throw new Error("legionProjectToken's refusal no longer opens with the field it names");
   }
@@ -78,7 +70,7 @@ func ProjectWakeSubject(project string, private bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	subject := ${JSON.stringify(wakeBefore)} + token + ${JSON.stringify(wakeAfter)}
+	subject := ${wakeSubject}
 	if !private {
 		return subject, nil
 	}

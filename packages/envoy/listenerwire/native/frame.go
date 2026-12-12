@@ -67,22 +67,34 @@ type RoleFrameRequest struct {
 }
 
 // FrameItem is what a frame carries: a data copy (ItemTypeCopy), a registration or rebuild marker
-// (ItemTypeMarker) or a gap (ItemTypeGap).
+// (ItemTypeMarker), a registration marker with the registration record it stands for
+// (MarkerSource), or a gap (ItemTypeGap).
 type FrameItem struct {
-	Type   string     `json:"type"`
-	Copy   *FrameCopy `json:"copy,omitempty"`
-	Marker string     `json:"marker,omitempty"`
-	Gap    *FrameGap  `json:"gap,omitempty"`
+	Type         string        `json:"type"`
+	Copy         *FrameCopy    `json:"copy,omitempty"`
+	Marker       string        `json:"marker,omitempty"`
+	MarkerSource *MarkerSource `json:"marker_source,omitempty"`
+	Gap          *FrameGap     `json:"gap,omitempty"`
 }
 
-// FrameCopy is a data copy as a frame carries it. A session copy names its source; a role copy
-// has none.
+// MarkerSource is the registration record a registration marker stands for: its position in
+// ENVOY_NOTIFICATIONS, from the marker's Envoy-Source-Stream-Id and Envoy-Source-Seq. Fan-out
+// derives the marker's copy id from that record, so a library knows the marker of its
+// registration in force by it.
+type MarkerSource struct {
+	StreamID string `json:"stream_id"`
+	Seq      uint64 `json:"seq,string"`
+}
+
+// FrameCopy is a data copy as a frame carries it. A session copy names its source, and its
+// Envoy-Session-Contexts when its copy carries one; a role copy has neither.
 type FrameCopy struct {
-	PublicationDigest string  `json:"publication_digest"`
-	OriginSubject     string  `json:"origin_subject"`
-	OriginProject     string  `json:"origin_project"`
-	SourceStreamID    string  `json:"source_stream_id,omitempty"`
-	SourceSeq         *uint64 `json:"source_seq,omitempty,string"`
+	PublicationDigest string   `json:"publication_digest"`
+	OriginSubject     string   `json:"origin_subject"`
+	OriginProject     string   `json:"origin_project"`
+	SourceStreamID    string   `json:"source_stream_id,omitempty"`
+	SourceSeq         *uint64  `json:"source_seq,omitempty,string"`
+	SessionContexts   []string `json:"session_contexts,omitempty"`
 }
 
 // FrameGap is a gap as a frame carries it, which names no publication digest, so no reader can
@@ -123,10 +135,14 @@ var (
 		HeaderOriginProject,
 		HeaderSourceStreamID,
 		HeaderSourceSeq,
+		HeaderSessionContexts,
 		HeaderRolePredecessor,
 		HeaderMarker,
 	}, gapHeaders...)
-	copyOnlyHeaders = []string{HeaderOriginSubject, HeaderOriginProject, HeaderSourceStreamID, HeaderSourceSeq}
+	copyOnlyHeaders = []string{HeaderOriginSubject, HeaderOriginProject, HeaderSourceStreamID, HeaderSourceSeq, HeaderSessionContexts}
+	// registrationForbiddenHeaders are copyOnlyHeaders but the source pair, which a registration
+	// marker carries for the registration record it stands for.
+	registrationForbiddenHeaders = []string{HeaderOriginSubject, HeaderOriginProject, HeaderSessionContexts}
 )
 
 // frameReader reads one header block, ending at the first refusal.
@@ -221,41 +237,45 @@ func parseRoleRequest(value string) (*RoleFrameRequest, bool) {
 	return &RoleFrameRequest{Holder: parts[0], HolderGeneration: generation, HolderEpoch: epoch}, true
 }
 
-// item reads the item a stored copy's Envoy- headers describe, and a role mailbox item's
-// predecessor.
-func (r *frameReader) item(mailbox, subject string, sequence uint64, streamID string) (FrameItem, *uint64, error) {
-	var rolePredecessor *uint64
-	if mailbox == MailboxKindRole {
-		predecessor, err := r.requiredSequence(HeaderRolePredecessor)
-		if err != nil {
-			return FrameItem{}, nil, err
-		}
-		if predecessor >= sequence {
-			return FrameItem{}, nil, refusal(RefusalInvalidHeader, HeaderRolePredecessor)
-		}
-		rolePredecessor = &predecessor
-	} else if err := r.forbid(HeaderRolePredecessor); err != nil {
-		return FrameItem{}, nil, err
+// rolePredecessor reads a role mailbox item's Envoy-Role-Predecessor into f, below f's sequence,
+// and refuses the header on a session mailbox's item.
+func (r *frameReader) rolePredecessor(f *Frame) error {
+	if f.Mailbox != MailboxKindRole {
+		return r.forbid(HeaderRolePredecessor)
 	}
-	item, err := r.itemBody(mailbox, subject, sequence, streamID)
-	return item, rolePredecessor, err
+	predecessor, err := r.requiredSequence(HeaderRolePredecessor)
+	if err != nil {
+		return err
+	}
+	if predecessor >= f.Sequence {
+		return refusal(RefusalInvalidHeader, HeaderRolePredecessor)
+	}
+	f.RolePredecessor = &predecessor
+	return nil
 }
 
-func (r *frameReader) itemBody(mailbox, subject string, sequence uint64, streamID string) (FrameItem, error) {
+// item reads the item the stored copy's Envoy- headers describe, in f's mailbox.
+func (r *frameReader) item(f *Frame) (FrameItem, error) {
 	marker, isMarker := r.headers[HeaderMarker]
 	if !isMarker {
-		return r.copyItem(mailbox)
+		return r.copyItem(f)
 	}
 	// A role mailbox holds role copies and the role service's gap markers; registration and
 	// rebuild markers are fan-out's, in session mailboxes.
-	if !slices.Contains(markerKinds, marker) || (mailbox == MailboxKindRole && marker != MarkerGap) {
+	if !slices.Contains(markerKinds, marker) || (f.Mailbox == MailboxKindRole && marker != MarkerGap) {
 		return FrameItem{}, refusal(RefusalInvalidHeader, HeaderMarker)
 	}
-	if err := r.forbid(copyOnlyHeaders...); err != nil {
+	// A registration marker names the registration record it stands for by that record's position
+	// in ENVOY_NOTIFICATIONS; no other marker names a source.
+	forbidden := copyOnlyHeaders
+	if marker == MarkerRegistration {
+		forbidden = registrationForbiddenHeaders
+	}
+	if err := r.forbid(forbidden...); err != nil {
 		return FrameItem{}, err
 	}
 	// A role gap marker may keep the digest its id is made from; no other marker names one.
-	if mailbox == MailboxKindRole {
+	if f.Mailbox == MailboxKindRole {
 		if digest, ok := r.headers[HeaderPublicationDigest]; ok && !isDigestHex(digest) {
 			return FrameItem{}, refusal(RefusalInvalidHeader, HeaderPublicationDigest)
 		}
@@ -266,16 +286,41 @@ func (r *frameReader) itemBody(mailbox, subject string, sequence uint64, streamI
 		if err := r.forbid(gapHeaders...); err != nil {
 			return FrameItem{}, err
 		}
-		return FrameItem{Type: ItemTypeMarker, Marker: marker}, nil
+		item := FrameItem{Type: ItemTypeMarker, Marker: marker}
+		if marker == MarkerRegistration {
+			source, err := r.markerSource()
+			if err != nil {
+				return FrameItem{}, err
+			}
+			item.MarkerSource = source
+		}
+		return item, nil
 	}
-	gap, err := r.gap(mailbox, subject, sequence, streamID)
+	gap, err := r.gap(f)
 	if err != nil {
 		return FrameItem{}, err
 	}
 	return FrameItem{Type: ItemTypeGap, Gap: gap}, nil
 }
 
-func (r *frameReader) copyItem(mailbox string) (FrameItem, error) {
+// markerSource reads a registration marker's Envoy-Source-Stream-Id and Envoy-Source-Seq, the
+// registration record's position in ENVOY_NOTIFICATIONS, at a sequence above 0.
+func (r *frameReader) markerSource() (*MarkerSource, error) {
+	streamID, err := r.requiredValue(HeaderSourceStreamID, ValidStreamID)
+	if err != nil {
+		return nil, err
+	}
+	seq, err := r.requiredSequence(HeaderSourceSeq)
+	if err != nil {
+		return nil, err
+	}
+	if seq < 1 {
+		return nil, refusal(RefusalInvalidHeader, HeaderSourceSeq)
+	}
+	return &MarkerSource{StreamID: streamID, Seq: seq}, nil
+}
+
+func (r *frameReader) copyItem(f *Frame) (FrameItem, error) {
 	if err := r.forbid(gapHeaders...); err != nil {
 		return FrameItem{}, err
 	}
@@ -290,8 +335,8 @@ func (r *frameReader) copyItem(mailbox string) (FrameItem, error) {
 	if copy.OriginProject, err = r.requiredValue(HeaderOriginProject, validOriginProject); err != nil {
 		return FrameItem{}, err
 	}
-	if mailbox == MailboxKindRole {
-		if err := r.forbid(HeaderSourceStreamID, HeaderSourceSeq); err != nil {
+	if f.Mailbox == MailboxKindRole {
+		if err := r.forbid(HeaderSourceStreamID, HeaderSourceSeq, HeaderSessionContexts); err != nil {
 			return FrameItem{}, err
 		}
 		return FrameItem{Type: ItemTypeCopy, Copy: &copy}, nil
@@ -307,19 +352,36 @@ func (r *frameReader) copyItem(mailbox string) (FrameItem, error) {
 		return FrameItem{}, refusal(RefusalInvalidHeader, HeaderSourceSeq)
 	}
 	copy.SourceSeq = &sourceSeq
+	if value, ok := r.headers[HeaderSessionContexts]; ok {
+		if copy.SessionContexts, err = sessionContextsOf(value, f.Subject); err != nil {
+			return FrameItem{}, err
+		}
+	}
 	return FrameItem{Type: ItemTypeCopy, Copy: &copy}, nil
 }
 
-func (r *frameReader) gap(mailbox, subject string, sequence uint64, streamID string) (*FrameGap, error) {
+// sessionContextsOf reads a session copy's Envoy-Session-Contexts on a frame of subject: a value
+// ParseSessionContextsHeader reads under the largest cap, since a frame names no deployment's
+// cap, that names the mailbox's own context, as fan-out writes it.
+func sessionContextsOf(value, subject string) ([]string, error) {
+	contexts, err := ParseSessionContextsHeader(value, SessionContextsMaxIDs)
+	_, ctx, ok := parseSessionMailbox(subject)
+	if err != nil || !ok || !slices.Contains(contexts, ctx) {
+		return nil, refusal(RefusalInvalidHeader, HeaderSessionContexts)
+	}
+	return contexts, nil
+}
+
+func (r *frameReader) gap(f *Frame) (*FrameGap, error) {
 	kinds := roleGapKinds
-	if mailbox == MailboxKindSession {
+	if f.Mailbox == MailboxKindSession {
 		kinds = sessionGapKinds
 	}
 	kind, err := r.requiredValue(HeaderGapKind, func(value string) bool { return slices.Contains(kinds, value) })
 	if err != nil {
 		return nil, err
 	}
-	if mailbox == MailboxKindSession {
+	if f.Mailbox == MailboxKindSession {
 		if err := r.forbid(HeaderGapSeq, HeaderGapFrom, HeaderGapThrough); err != nil {
 			return nil, err
 		}
@@ -331,7 +393,7 @@ func (r *frameReader) gap(mailbox, subject string, sequence uint64, streamID str
 		if err := r.forbid(HeaderGapSeq, HeaderGapFrom, HeaderGapThrough); err != nil {
 			return nil, err
 		}
-		return scalarGap(kind, subject, streamID, sequence)
+		return scalarGap(kind, f.Subject, f.MailboxStreamID, f.Sequence)
 	}
 	if kind == GapKindRetention && (r.has(HeaderGapFrom) || r.has(HeaderGapThrough)) {
 		if err := r.forbid(HeaderGapSeq); err != nil {
@@ -348,7 +410,7 @@ func (r *frameReader) gap(mailbox, subject string, sequence uint64, streamID str
 		if from >= through {
 			return nil, refusal(RefusalInvalidHeader, HeaderGapThrough)
 		}
-		digest, err := GapRangeDigest(subject, streamID, from, through)
+		digest, err := GapRangeDigest(f.Subject, f.MailboxStreamID, from, through)
 		if err != nil {
 			return nil, err
 		}
@@ -361,10 +423,10 @@ func (r *frameReader) gap(mailbox, subject string, sequence uint64, streamID str
 	if err != nil {
 		return nil, err
 	}
-	if covered < 1 || covered > sequence {
+	if covered < 1 || covered > f.Sequence {
 		return nil, refusal(RefusalInvalidHeader, HeaderGapSeq)
 	}
-	return scalarGap(kind, subject, streamID, covered)
+	return scalarGap(kind, f.Subject, f.MailboxStreamID, covered)
 }
 
 func scalarGap(kind, subject, streamID string, covered uint64) (*FrameGap, error) {
@@ -458,7 +520,10 @@ func (r *frameReader) frame() (Frame, error) {
 			return f, refusal(RefusalInvalidHeader, HeaderFrameRequest)
 		}
 	}
-	if f.Item, f.RolePredecessor, err = r.item(f.Mailbox, f.Subject, f.Sequence, f.MailboxStreamID); err != nil {
+	if err := r.rolePredecessor(&f); err != nil {
+		return f, err
+	}
+	if f.Item, err = r.item(&f); err != nil {
 		return f, err
 	}
 	// A live role frame's predecessor is its copy's stored one, which witnesses stored order.
@@ -516,11 +581,12 @@ type ServiceFrame struct {
 // BuildServiceFrame is the header block of a service frame of in.Stored, in this order:
 // Nats-Stream ENVOY_MAILBOXES, Nats-Subject, Nats-Sequence, Nats-Time-Stamp, Nats-Last-Sequence,
 // Envoy-Mailbox-Stream-Id (the read stream's), Envoy-Frame, Envoy-Frame-Request, then the stored
-// copy's own Envoy- headers this contract names, unchanged, in itemHeaders' order. A catch-up
-// frame's Nats-Last-Sequence is the request chain's previous frame; a role frame's is the copy's
-// stored Envoy-Role-Predecessor, so a role frame of a copy without one is refused. The stored
-// copy's Nats- headers and its own Envoy-Mailbox-Stream-Id are not carried, nor an Envoy- header
-// the contract does not name, so the block keeps ServiceFrameHeaderMaxBytes. A stored copy the
+// copy's own Envoy- headers this contract names, unchanged, in itemHeaders' order, a session
+// copy's Envoy-Session-Contexts among them. A catch-up frame's Nats-Last-Sequence is the request
+// chain's previous frame; a role frame's is the copy's stored Envoy-Role-Predecessor, so a role
+// frame of a copy without one is refused. The stored copy's Nats- headers and its own
+// Envoy-Mailbox-Stream-Id are not carried, nor an Envoy- header the contract does not name, so the
+// block keeps ServiceFrameHeaderMaxBytes of the cap the copy was written under. A stored copy the
 // frame's decoder would refuse is refused here with the same *FrameError.
 func BuildServiceFrame(in ServiceFrame) (Headers, error) {
 	stored, err := newFrameReader(in.Stored.Headers)
@@ -531,8 +597,8 @@ func BuildServiceFrame(in ServiceFrame) (Headers, error) {
 	var request string
 	switch in.Kind {
 	case FrameKindCatchup:
-		if in.Holder != "" {
-			return nil, errors.New("native: a catch-up frame names no role holder")
+		if in.Holder != "" || in.HolderGeneration != 0 || in.HolderEpoch != 0 {
+			return nil, errors.New("native: a catch-up frame names no role holder or epoch pair")
 		}
 		lastSequence, request = in.LastSequence, in.RequestID
 	case FrameKindRole:
@@ -561,12 +627,19 @@ func BuildServiceFrame(in ServiceFrame) (Headers, error) {
 		HeaderField{HeaderFrame, in.Kind},
 		HeaderField{HeaderFrameRequest, request},
 	)
+	// The frame's own reader takes the block as it is: its eight names and itemHeaders are
+	// distinct, so no name holds two values.
+	built := &frameReader{headers: make(map[string]string, len(headers)+len(itemHeaders))}
+	for _, field := range headers {
+		built.headers[field.Name] = field.Value
+	}
 	for _, name := range itemHeaders {
 		if value, ok := stored.headers[name]; ok {
 			headers = append(headers, HeaderField{name, value})
+			built.headers[name] = value
 		}
 	}
-	if _, err := DecodeFrame(headers.Map()); err != nil {
+	if _, err := built.frame(); err != nil {
 		return nil, err
 	}
 	return headers, nil

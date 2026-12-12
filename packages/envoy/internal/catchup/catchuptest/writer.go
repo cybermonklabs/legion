@@ -28,6 +28,10 @@ const CopyProject = "INFRA"
 type Writer struct {
 	t  testing.TB
 	js jetstream.JetStream
+	// contextCap is the context cap the session copies' Envoy-Session-Contexts is held to: the
+	// ENVOY_CATCHUP_CONTEXT_CAP of the program's environment Environ writes, ContextCap, which the
+	// service of each test runs under.
+	contextCap int
 }
 
 // NewWriter is a Writer on its own connection to member 0 of cluster.
@@ -37,7 +41,7 @@ func NewWriter(t testing.TB, cluster *testnats.CatchupCluster) *Writer {
 	if err != nil {
 		t.Fatalf("open the writer's JetStream: %v", err)
 	}
-	return &Writer{t: t, js: js}
+	return &Writer{t: t, js: js, contextCap: ContextCap}
 }
 
 // SessionCopy is a session copy a Writer stores: a direct message of the copy's session, from its
@@ -47,6 +51,9 @@ type SessionCopy struct {
 	// MailboxStreamID is the identity the copy's Envoy-Mailbox-Stream-Id names; empty for the
 	// stream's identity at the write, as fan-out reads it.
 	MailboxStreamID string
+	// SessionContexts are the contexts of the session that fan-out copied the source to, which the
+	// copy's Envoy-Session-Contexts names; empty for the copy's own context alone.
+	SessionContexts []string
 	// TTL is the copy's Nats-TTL; empty for fan-out's native.FanoutCopyTTL.
 	TTL string
 	// Data is the copy's body.
@@ -66,15 +73,21 @@ func (w *Writer) SessionCopy(c SessionCopy) uint64 {
 	if identity == "" {
 		identity = w.MailboxIdentity()
 	}
+	contexts := c.SessionContexts
+	if len(contexts) == 0 {
+		contexts = []string{c.ContextID}
+	}
 	headers, err := native.BuildFanoutCopyHeader(native.FanoutCopy{
 		SourceSubject:   contracts.AgentSubject(CopyProject, c.SessionID),
 		SourceStreamID:  "source-" + id.New(),
 		SourceSeq:       1,
 		Sender:          "ses_catchup_sender",
-		PublicationID:   id.New(),
+		PublicationID:   native.MsgIDPublicationID(id.New()),
 		OriginProject:   CopyProject,
 		MailboxSubject:  mailbox,
 		MailboxStreamID: identity,
+		SessionContexts: contexts,
+		ContextCap:      w.contextCap,
 	})
 	if err != nil {
 		w.t.Fatalf("the header of a session copy: %v", err)
@@ -91,9 +104,10 @@ func (w *Writer) SessionCopy(c SessionCopy) uint64 {
 	return w.store(&natsgo.Msg{Subject: mailbox, Header: header, Data: c.Data})
 }
 
-// Marker stores one of fan-out's markers in the context's mailbox: a registration or rebuild marker,
-// or, with gapKind, a session gap marker of that kind. ttl is its Nats-TTL, empty for
-// native.FanoutCopyTTL.
+// Marker stores one of fan-out's markers in the context's mailbox: a registration marker, which
+// names the position of the registration record it stands for (here sequence 1 of a source stream
+// of its own), a rebuild marker, or, with gapKind, a session gap marker of that kind. ttl is its
+// Nats-TTL, empty for native.FanoutCopyTTL.
 func (w *Writer) Marker(sid, ctx, marker, gapKind, ttl string) uint64 {
 	w.t.Helper()
 	mailbox, err := native.SessionMailboxSubject(sid, ctx)
@@ -108,6 +122,10 @@ func (w *Writer) Marker(sid, ctx, marker, gapKind, ttl string) uint64 {
 	header.Set(native.HeaderNatsMsgID, native.FanoutMsgIDPrefix+"marker-"+id.New())
 	header.Set(native.HeaderMailboxStreamID, w.MailboxIdentity())
 	header.Set(native.HeaderMarker, marker)
+	if marker == native.MarkerRegistration {
+		header.Set(native.HeaderSourceStreamID, "registrations-"+id.New())
+		header.Set(native.HeaderSourceSeq, native.FormatSequence(1))
+	}
 	if gapKind != "" {
 		header.Set(native.HeaderGapKind, gapKind)
 	}
@@ -126,7 +144,7 @@ func (w *Writer) RoleCopy(project, role string, predecessor uint64) uint64 {
 	headers, err := native.BuildRoleCopyHeader(native.RoleCopy{
 		OriginSubject:   contracts.AgentSubject(project, "ses_catchup_role_holder"),
 		Sender:          "ses_catchup_sender",
-		PublicationID:   id.New(),
+		PublicationID:   native.MsgIDPublicationID(id.New()),
 		OriginProject:   project,
 		MailboxSubject:  mailbox,
 		MailboxStreamID: w.MailboxIdentity(),

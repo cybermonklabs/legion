@@ -1,4 +1,4 @@
-import { isDigestHex, isWellFormedText } from "./envoy-native-text";
+import { isDigestHex, textBytes } from "./envoy-native-text";
 import { sha256Hex } from "./sha256";
 
 /**
@@ -10,10 +10,10 @@ import { sha256Hex } from "./sha256";
  *
  * Every digest is SHA-256 over one byte string, written as 64 lowercase hexadecimal characters.
  * The string starts with the digest's domain tag, then holds each input in order: a text input as
- * its UTF-8 byte length (an unsigned 64-bit big-endian integer) followed by its UTF-8 bytes, and
- * a sequence as an unsigned 64-bit big-endian integer. The tag is length-prefixed like any text,
- * so no input of one digest can be read as an input of another, and the length prefixes keep two
- * tuples whose plain concatenations are equal apart.
+ * its UTF-8 byte length (an unsigned 64-bit big-endian integer) followed by its UTF-8 bytes, a
+ * sequence as an unsigned 64-bit big-endian integer, and a kind as its one byte. The tag is
+ * length-prefixed like any text, so no input of one digest can be read as an input of another, and
+ * the length prefixes keep two tuples whose plain concatenations are equal apart.
  */
 
 /** The domain tag of `publicationDigest`. */
@@ -37,9 +37,43 @@ export const SEQUENCE_MAX = 2n ** 64n - 1n;
 export const COVERED_COPY_STATES = ["present", "deleted", "lost"] as const;
 export type CoveredCopyState = (typeof COVERED_COPY_STATES)[number];
 
+/**
+ * The kind byte of a publication id, which `publicationDigest` hashes before the id's text: a
+ * source's `Nats-Msg-Id`, or, for a source that carries none, its stream position
+ * (`positionPublicationId`). A message id and a position whose texts are equal name two
+ * publications, and the byte keeps their digests apart.
+ */
+export const PUBLICATION_ID_KINDS = { msg_id: 0x01, position: 0x02 } as const;
+export type PublicationIdKind = keyof typeof PUBLICATION_ID_KINDS;
+/** What stands between a position's stream identity and its sequence: no stream identity holds
+ *  it (`STREAM_ID_PATTERN`). */
+export const PUBLICATION_POSITION_SEPARATOR = ":";
+
+/** A publication's id as its digest takes it: its kind and its text. */
+export interface PublicationId {
+  readonly kind: PublicationIdKind;
+  readonly text: string;
+}
+
+/** The publication id of a source that carries a `Nats-Msg-Id`: that id. */
+export function msgIdPublicationId(msgId: string): PublicationId {
+  return { kind: "msg_id", text: msgId };
+}
+
+/** The publication id of a source that carries no `Nats-Msg-Id`: its stream position,
+ *  `<source_stream_id>:<source_seq>` with the sequence in decimal and no leading zero. */
+export function positionPublicationId(sourceStreamId: string, sourceSeq: bigint): PublicationId {
+  checkSeq(sourceSeq, "source_seq");
+  return {
+    kind: "position",
+    text: `${sourceStreamId}${PUBLICATION_POSITION_SEPARATOR}${sourceSeq}`,
+  };
+}
+
 type DigestInput =
   | { readonly text: string }
   | { readonly seq: bigint }
+  | { readonly kind: number }
   | { readonly raw: Uint8Array };
 
 function checkSeq(seq: bigint, what: string): void {
@@ -54,36 +88,6 @@ function u64(value: bigint): Uint8Array {
   return bytes;
 }
 
-// The UTF-8 bytes of text, written code point by code point rather than by TextEncoder: Bun 1.3's
-// encoder writes a non-ASCII Latin-1 character of a long string as one byte (utf8Bytes in
-// dispatch-text-rules.ts), and a digest over those bytes would differ from Go's. A lone surrogate
-// has no UTF-8 encoding: an encoder would write U+FFFD for it, a different text than the caller
-// named, so a text holding one is refused rather than hashed.
-function textBytes(text: string): Uint8Array {
-  if (!isWellFormedText(text)) {
-    throw new TypeError("a digest input holds a lone surrogate, which has no UTF-8 encoding");
-  }
-  const bytes: number[] = [];
-  for (const character of text) {
-    const code = character.codePointAt(0) as number;
-    if (code < 0x80) {
-      bytes.push(code);
-    } else if (code < 0x800) {
-      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
-    } else if (code < 0x10000) {
-      bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
-    } else {
-      bytes.push(
-        0xf0 | (code >> 18),
-        0x80 | ((code >> 12) & 0x3f),
-        0x80 | ((code >> 6) & 0x3f),
-        0x80 | (code & 0x3f)
-      );
-    }
-  }
-  return Uint8Array.from(bytes);
-}
-
 /** SHA-256 over the tag and the inputs as the module's header says, in lowercase hex. */
 function domainDigest(tag: string, inputs: readonly DigestInput[]): string {
   const parts: Uint8Array[] = [];
@@ -91,6 +95,10 @@ function domainDigest(tag: string, inputs: readonly DigestInput[]): string {
     if ("seq" in input) {
       checkSeq(input.seq, "sequence");
       parts.push(u64(input.seq));
+      continue;
+    }
+    if ("kind" in input) {
+      parts.push(Uint8Array.of(input.kind));
       continue;
     }
     const bytes = "text" in input ? textBytes(input.text) : input.raw;
@@ -106,19 +114,23 @@ function domainDigest(tag: string, inputs: readonly DigestInput[]): string {
 }
 
 /**
- * The publication digest of one logical publish: its stated sender, its publication id and its
- * original destination subject. A retry at a new stream sequence, a context change or a reused
- * source sequence leaves it unchanged, and it is independent of the copy id and of the origin
- * event id.
+ * The publication digest of one logical publish: its stated sender, its publication id with its
+ * kind, and its original destination subject. The stated sender is the envelope's
+ * `sender.session_id`, empty where the envelope names no sender or the body is no envelope; the
+ * caller reads it. A retry at a new stream sequence, a context change or a reused source sequence
+ * leaves it unchanged, and it is independent of the copy id and of the origin event id.
  */
 export function publicationDigest(
   sender: string,
-  publicationId: string,
+  publicationId: PublicationId,
   destinationSubject: string
 ): string {
+  const kind = PUBLICATION_ID_KINDS[publicationId.kind];
+  if (kind === undefined) throw new TypeError(`${publicationId.kind} is no publication id kind`);
   return domainDigest(PUBLICATION_DIGEST_TAG, [
     { text: sender },
-    { text: publicationId },
+    { kind },
+    { text: publicationId.text },
     { text: destinationSubject },
   ]);
 }

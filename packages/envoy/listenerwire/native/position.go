@@ -9,9 +9,9 @@ import (
 
 // A session's positions in the envoy_session_positions bucket: the legacy path's under
 // <sid>.legacy and each native context's under <sid>.<ctx>, the twins of packages/contracts'
-// decodeEnvoyLegacyPosition and decodeEnvoyNativePosition, which
-// fixtures/envoy-native/position.json holds both to. No role receipt and no client resume hint is
-// an input to either; their writers are the presence and positions operations, never a client.
+// decodeEnvoyLegacyPosition, decodeEnvoyNativePosition and encodeEnvoyNativePosition, which
+// fixtures/envoy-native/position.json holds both languages to. No role receipt and no client
+// resume hint is an input to either record's writer.
 
 // LegacyPosition is a session's legacy position: the source stream's identity and the session's
 // source position on it, which only the listener's durable acknowledgements advance.
@@ -70,8 +70,8 @@ type nativePositionWire struct {
 
 // LegacyPositionKey is the key of a session's legacy position, <sid>.legacy.
 func LegacyPositionKey(sid string) (string, error) {
-	if !ValidSessionID(sid) {
-		return "", fmt.Errorf("native: %q is not a session id of the native path", sid)
+	if err := checkSessionID(sid); err != nil {
+		return "", err
 	}
 	return sid + "." + LegacyPositionToken, nil
 }
@@ -184,7 +184,7 @@ func DecodeNativePosition(raw []byte) (NativePosition, error) {
 	if r.has("accounted_at") {
 		p.AccountedAt = r.time("accounted_at")
 	}
-	if r.failed() == nil && p.AccountedSeq > 0 && p.AccountedAt.IsZero() {
+	if p.AccountedSeq > 0 && p.AccountedAt.IsZero() {
 		r.fail("accounted_seq is above 0 with no accounted_at")
 	}
 	if err := r.failed(); err != nil {

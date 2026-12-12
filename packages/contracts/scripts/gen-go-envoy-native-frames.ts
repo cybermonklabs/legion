@@ -5,12 +5,13 @@ import {
   GAP_RANGE_DIGEST_TAG,
   PUBLICATION_DIGEST_HEADER,
   PUBLICATION_DIGEST_TAG,
+  PUBLICATION_ID_KINDS,
+  PUBLICATION_POSITION_SEPARATOR,
 } from "../src/envoy-native-digest";
 import {
   CATCHUP_GAP_KINDS,
-  COPY_HEADER_MAX_BYTES,
   ENVOY_MAILBOXES_STREAM,
-  FANOUT_COPY_HEADER_MAX_BYTES,
+  FANOUT_COPY_HEADER_BASE_BYTES,
   FANOUT_COPY_TTL,
   FANOUT_MSG_ID_PREFIX,
   FRAME_HEADER,
@@ -47,8 +48,12 @@ import {
   ROLE_COPY_TTL,
   ROLE_GAP_KINDS,
   ROLE_PREDECESSOR_HEADER,
-  SERVICE_FRAME_HEADER_MAX_BYTES,
+  ROLE_SERVICE_FRAME_HEADER_MAX_BYTES,
+  SESSION_CONTEXTS_HEADER,
+  SESSION_CONTEXTS_MAX_IDS,
+  SESSION_CONTEXTS_SEPARATOR,
   SESSION_GAP_KINDS,
+  SESSION_SERVICE_FRAME_HEADER_BASE_BYTES,
   SOURCE_SEQ_HEADER,
   SOURCE_STREAM_ID_HEADER,
   STORED_READ_MAX_WAIT_MS,
@@ -62,42 +67,28 @@ import {
   ROLE_RECEIPT_PROTOCOL,
   ROLE_RECEIPT_REFUSALS,
 } from "../src/envoy-native-receipts";
+import { DIGEST_HEX_LENGTH, RANDOM_ID_HEX_LENGTH } from "../src/envoy-native-text";
 import { SUBJECT_MAX_BYTES } from "../src/subject";
+import { goRegexp, goWord } from "./gen-go-words";
 
 // gen-go's output for the native delivery's digests, copy and frame headers, budgets and receipt
 // answers: packages/envoy/listenerwire/native/frames_generated.go, every word and number the Go
 // twins of src/envoy-native-digest.ts, src/envoy-native-frames.ts and src/envoy-native-receipts.ts
 // read, so the hand-written Go never writes one of them again.
 
-// "stream_replaced" as a Go name's part: "StreamReplaced".
-function goPart(word: string): string {
-  return word
-    .split(/[_-]/)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join("");
-}
-
 function constBlock(comment: string, entries: readonly (readonly [string, string | number])[]) {
-  const width = Math.max(...entries.map(([name]) => name.length));
   const lines = entries.map(
-    ([name, value]) =>
-      `\t${name.padEnd(width)} = ${typeof value === "string" ? JSON.stringify(value) : value}`
+    ([name, value]) => `\t${name} = ${typeof value === "string" ? JSON.stringify(value) : value}`
   );
   return `${comment}\nconst (\n${lines.join("\n")}\n)\n`;
 }
 
 function words(prefix: string, values: readonly string[]): [string, string][] {
-  return values.map((value) => [`${prefix}${goPart(value)}`, value]);
+  return values.map((value) => [`${prefix}${goWord(value)}`, value]);
 }
 
 function wordList(name: string, prefix: string, values: readonly string[]): string {
-  return `\t${name} = []string{${values.map((value) => `${prefix}${goPart(value)}`).join(", ")}}`;
-}
-
-function goRawString(value: string): string {
-  if (value.includes("`"))
-    throw new Error(`${value} holds a backtick, which a Go raw string cannot`);
-  return `\`${value}\``;
+  return `\t${name} = []string{${values.map((value) => `${prefix}${goWord(value)}`).join(", ")}}`;
 }
 
 const GAP_KINDS = [...new Set([...SESSION_GAP_KINDS, ...ROLE_GAP_KINDS, ...CATCHUP_GAP_KINDS])];
@@ -117,6 +108,28 @@ ${constBlock("// The domain tags of the native digests (digest.go, gap.go).", [
   ["GapDigestTag", GAP_DIGEST_TAG],
   ["GapRangeDigestTag", GAP_RANGE_DIGEST_TAG],
 ])}
+// PublicationIDKind is the kind byte of a publication id, which the publication digest hashes
+// before the id's text: a source's Nats-Msg-Id, or the stream position of a source that carries
+// none. Generated from PUBLICATION_ID_KINDS.
+type PublicationIDKind byte
+
+const (
+${Object.entries(PUBLICATION_ID_KINDS)
+  .map(([kind, byte]) => `\tPublicationIDKind${goWord(kind)} PublicationIDKind = ${byte}`)
+  .join("\n")}
+)
+
+// PublicationPositionSeparator stands between a position's stream identity and its sequence.
+// Generated from PUBLICATION_POSITION_SEPARATOR.
+const PublicationPositionSeparator = ${JSON.stringify(PUBLICATION_POSITION_SEPARATOR)}
+
+// digestHexLength is the length of a SHA-256 digest in lowercase hexadecimal, and
+// randomIDHexLength of 128 random bits. Generated from DIGEST_HEX_LENGTH and RANDOM_ID_HEX_LENGTH.
+const (
+	digestHexLength = ${DIGEST_HEX_LENGTH}
+	randomIDHexLength = ${RANDOM_ID_HEX_LENGTH}
+)
+
 ${constBlock(
   "// The states of a covered message's copy that CurrentHistorySeq reads.",
   words("CoveredCopy", COVERED_COPY_STATES)
@@ -154,6 +167,7 @@ ${constBlock(
     ["HeaderGapSeq", GAP_SEQ_HEADER],
     ["HeaderGapFrom", GAP_FROM_HEADER],
     ["HeaderGapThrough", GAP_THROUGH_HEADER],
+    ["HeaderSessionContexts", SESSION_CONTEXTS_HEADER],
   ]
 )}
 ${constBlock("// The age and the Nats-Msg-Id prefix of each writer's copies.", [
@@ -162,6 +176,10 @@ ${constBlock("// The age and the Nats-Msg-Id prefix of each writer's copies.", [
   ["FanoutMsgIDPrefix", FANOUT_MSG_ID_PREFIX],
   ["RoleCopyMsgIDPrefix", ROLE_COPY_MSG_ID_PREFIX],
 ])}
+// SessionContextsSeparator stands between two context ids of an Envoy-Session-Contexts value.
+// Generated from SESSION_CONTEXTS_SEPARATOR.
+const SessionContextsSeparator = ${JSON.stringify(SESSION_CONTEXTS_SEPARATOR)}
+
 ${constBlock(
   "// The words of a frame: its kind, its mailbox's kind, its item's type, a marker's kind, a gap's\n// kind and form, and a refusal's reason.",
   [
@@ -182,22 +200,23 @@ ${wordList("sessionGapKinds", "GapKind", SESSION_GAP_KINDS)}
 ${wordList("roleGapKinds", "GapKind", ROLE_GAP_KINDS)}
 	// catchupGapKinds are the kinds a catch-up answer's gap names.
 ${wordList("catchupGapKinds", "GapKind", CATCHUP_GAP_KINDS)}
-	receiptRefusals = []string{${ROLE_RECEIPT_REFUSALS.map((value) => `ReceiptRefusal${goPart(value)}`).join(", ")}}
+${wordList("receiptRefusals", "ReceiptRefusal", ROLE_RECEIPT_REFUSALS)}
 )
 
 ${constBlock(
-  "// The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is\n// SUBJECT_MAX_BYTES of src/subject.ts, the longest subject the bus publishes on.",
+  "// The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is\n// SUBJECT_MAX_BYTES of src/subject.ts, the longest subject the bus publishes on. The largest\n// fan-out copy header and the largest service frame of a session copy are functions of the\n// context cap (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which\n// FanoutCopyHeaderBaseBytes and SessionServiceFrameHeaderBaseBytes are every line but\n// Envoy-Session-Contexts.",
   [
     ["SubjectMaxBytes", SUBJECT_MAX_BYTES],
     ["StreamIDMaxBytes", STREAM_ID_MAX_BYTES],
     ["ProjectKeyMaxBytes", PROJECT_KEY_MAX_BYTES],
     ["JetStreamHeaderMaxBytes", JETSTREAM_HEADER_MAX_BYTES],
     ["JSONSequenceMax", JSON_SEQUENCE_MAX],
-    ["FanoutCopyHeaderMaxBytes", FANOUT_COPY_HEADER_MAX_BYTES],
+    ["FanoutCopyHeaderBaseBytes", FANOUT_COPY_HEADER_BASE_BYTES],
     ["RoleCopyHeaderMaxBytes", ROLE_COPY_HEADER_MAX_BYTES],
-    ["CopyHeaderMaxBytes", COPY_HEADER_MAX_BYTES],
+    ["SessionContextsMaxIDs", SESSION_CONTEXTS_MAX_IDS],
     ["RepublishHeaderGrowthBytes", REPUBLISH_HEADER_GROWTH_BYTES],
-    ["ServiceFrameHeaderMaxBytes", SERVICE_FRAME_HEADER_MAX_BYTES],
+    ["SessionServiceFrameHeaderBaseBytes", SESSION_SERVICE_FRAME_HEADER_BASE_BYTES],
+    ["RoleServiceFrameHeaderMaxBytes", ROLE_SERVICE_FRAME_HEADER_MAX_BYTES],
     ["StoredReadPageMetadataMaxBytes", STORED_READ_PAGE_METADATA_MAX_BYTES],
     ["StoredReadPageMaxItems", STORED_READ_PAGE_MAX_ITEMS],
     ["StoredReadMaxWaitMs", STORED_READ_MAX_WAIT_MS],
@@ -210,6 +229,6 @@ ${constBlock("// The words of a role receipt answer (receipt.go).", [
 ])}
 // streamIDPattern is STREAM_ID_PATTERN of src/envoy-native-frames.ts, the form of a mailbox or
 // source stream identity (ValidStreamID).
-var streamIDPattern = regexp.MustCompile(${goRawString(STREAM_ID_PATTERN.source)})
+var streamIDPattern = ${goRegexp(STREAM_ID_PATTERN)}
 `;
 }

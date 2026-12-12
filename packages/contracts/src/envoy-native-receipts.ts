@@ -1,5 +1,5 @@
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
-import { isWholeNumber, readNativeJson } from "./envoy-native-text";
+import { isWholeNumber, readNativeJson, wholeNumberText } from "./envoy-native-text";
 
 /**
  * The canonical answer the role service gives a role receipt, and its decoder. The Go twin is in
@@ -22,6 +22,7 @@ import { isWholeNumber, readNativeJson } from "./envoy-native-text";
 /** The protocol version of a role receipt answer. */
 export const ROLE_RECEIPT_PROTOCOL = 1;
 export const ROLE_RECEIPT_OUTCOMES = ["success", "retry", "refused"] as const;
+export type RoleReceiptOutcome = (typeof ROLE_RECEIPT_OUTCOMES)[number];
 export const ROLE_RECEIPT_REFUSALS = ["other_holder", "other_pair"] as const;
 export type RoleReceiptRefusal = (typeof ROLE_RECEIPT_REFUSALS)[number];
 
@@ -34,18 +35,29 @@ export type RoleReceiptAnswer =
       readonly reason: RoleReceiptRefusal;
     };
 
+/** The field each outcome adds, which no other outcome may carry. */
 const OUTCOME_FIELDS = {
   success: "position",
   retry: "retry_after_ms",
   refused: "reason",
-} as const;
+} as const satisfies Record<RoleReceiptOutcome, string>;
+
+/** The fields of an answer as its JSON holds them, before any is read. */
+interface AnswerFields {
+  readonly protocol?: unknown;
+  readonly outcome?: unknown;
+  readonly receipt_seq?: unknown;
+  readonly position?: unknown;
+  readonly retry_after_ms?: unknown;
+  readonly reason?: unknown;
+}
+
+function isOutcome(value: unknown): value is RoleReceiptOutcome {
+  return typeof value === "string" && (ROLE_RECEIPT_OUTCOMES as readonly string[]).includes(value);
+}
 
 function jsonNumber(value: bigint | number): string {
-  const big = BigInt(value);
-  if (big < 0n || big > BigInt(JSON_SEQUENCE_MAX)) {
-    throw new RangeError(`${value} is not a whole number from 0 to ${JSON_SEQUENCE_MAX}`);
-  }
-  return big.toString();
+  return wholeNumberText(value, JSON_SEQUENCE_MAX);
 }
 
 /** The JSON text of `answer`, which `decodeRoleReceiptAnswer` takes back. */
@@ -87,10 +99,10 @@ export function decodeRoleReceiptAnswer(text: string): RoleReceiptAnswer | undef
     return undefined;
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const fields = value as Record<string, unknown>;
+  const fields = value as AnswerFields;
   if (fields.protocol !== ROLE_RECEIPT_PROTOCOL) return undefined;
   const outcome = fields.outcome;
-  if (outcome !== "success" && outcome !== "retry" && outcome !== "refused") return undefined;
+  if (!isOutcome(outcome)) return undefined;
   for (const [other, field] of Object.entries(OUTCOME_FIELDS)) {
     if (other !== outcome && field in fields) return undefined;
   }

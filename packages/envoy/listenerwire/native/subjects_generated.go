@@ -31,6 +31,10 @@ const (
 // ENVOY_SESSION_ID_MAX_BYTES, whose comment gives its derivation.
 const SessionIDMaxBytes = 253
 
+// sessionIDPattern is the characters of a session id of the native path, which a NATS KV key
+// token holds. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives its derivation.
+var sessionIDPattern = regexp.MustCompile("^[-/_=A-Za-z0-9]+$")
+
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
 // notifications.legion.<token>.input.v1.<sid>.<kind>. Generated from AGENT_INPUT_SEGMENT and
 // AGENT_INPUT_VERSION.
@@ -96,4 +100,4 @@ const (
 	subjectSegmentReplaced = "." + " " + "\t" + "\r" + "\n" + "*" + ">"
 )
 
-var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
+var projectKeyPattern = regexp.MustCompile("^[A-Z][A-Z0-9]{1,9}$")

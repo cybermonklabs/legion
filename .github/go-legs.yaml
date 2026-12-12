@@ -271,6 +271,9 @@ packages/envoy:
       - internal/stacktest
       - internal/redact
       - natsgrant
+      - listenerwire/native
+      - presence
+      - positions
       - cmd/dispatch-grant
       - topology
       - internal/topology

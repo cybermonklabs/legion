@@ -6,6 +6,7 @@ import {
   gapRangeDigest,
   isPublicationDigestHeader,
   PUBLICATION_DIGEST_HEADER,
+  type PublicationId,
   publicationDigest,
   SEQUENCE_MAX,
 } from "./envoy-native-digest";
@@ -13,6 +14,8 @@ import {
   ENVOY_MAILBOX_FENCE_PREFIX,
   ENVOY_ROLE_MAILBOX_PREFIX,
   ENVOY_SESSION_ID_MAX_BYTES,
+  ENVOY_SESSION_MAILBOX_PREFIX,
+  isContextId,
   isEnvoySessionId,
   isSubjectToken,
   parseSessionMailboxSubject,
@@ -20,10 +23,13 @@ import {
 import {
   BASE64_ALPHABET,
   base64,
+  DIGEST_HEX_LENGTH,
   isRandomId,
   isWellFormedText,
   isWholeNumber,
+  RANDOM_ID_HEX_LENGTH,
   readNativeJson,
+  wholeNumberText,
 } from "./envoy-native-text";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
@@ -35,12 +41,13 @@ import { SUBJECT_MAX_BYTES } from "./subject";
  * run.
  *
  * A copy's header block is rebuilt, never copied: fan-out writes only the headers its builder
- * names, whatever the source's own header block holds, so every copy header block has the fixed
- * bound COPY_HEADER_MAX_BYTES. A frame is either one NATS republished from ENVOY_MAILBOXES, which
- * carries no `Envoy-Frame`, or a service frame that the catch-up or role service published itself
- * with `Envoy-Frame` and the headers NATS sets on a republish. `decodeFrame` tells them apart and
- * refuses a frame that lacks a header its kind needs or carries one its kind does not allow. A
- * gap reaches the reader as a gap, with no field a reader could take for a handled message.
+ * names, whatever the source's own header block holds, so every copy header block has a bound
+ * fixed by the context cap alone (`copyHeaderMaxBytes`). A frame is either one NATS republished
+ * from ENVOY_MAILBOXES, which carries no `Envoy-Frame`, or a service frame that the catch-up or
+ * role service published itself with `Envoy-Frame` and the headers NATS sets on a republish.
+ * `decodeFrame` tells them apart and refuses a frame that lacks a header its kind needs or
+ * carries one its kind does not allow. A gap reaches the reader as a gap, with no field a reader
+ * could take for a handled message.
  */
 
 /** The stream that holds every native mailbox copy and republishes the session mailboxes. */
@@ -86,6 +93,14 @@ export const GAP_SEQ_HEADER = "Envoy-Gap-Seq";
 export const GAP_FROM_HEADER = "Envoy-Gap-From";
 /** A range role gap's inclusive end. */
 export const GAP_THROUGH_HEADER = "Envoy-Gap-Through";
+/**
+ * A session copy's `Envoy-Session-Contexts`: the context ids of the copy's session that fan-out
+ * copies the same source to, the copy's own context among them, so a client that holds several of
+ * them can tell one source's copies apart from another's. Each id is 64 lowercase hexadecimal
+ * characters; the ids come once each, in bytewise order, joined by single commas
+ * (`sessionContextsHeaderValue`, `parseSessionContextsHeader`).
+ */
+export const SESSION_CONTEXTS_HEADER = "Envoy-Session-Contexts";
 
 /** The age fan-out gives each session copy and marker. */
 export const FANOUT_COPY_TTL = "72h";
@@ -208,25 +223,25 @@ export function parseSequence(value: string): bigint | undefined {
   return seq <= SEQUENCE_MAX ? seq : undefined;
 }
 
-function pad(value: number, width: number): string {
-  return value.toString().padStart(width, "0");
+/**
+ * A stored time, in nanoseconds since the Unix epoch, as NATS writes `Nats-Time-Stamp` on a
+ * republish: Go's `time.RFC3339Nano` in UTC, so the fraction drops its trailing zeros and is left
+ * out when it is zero (`2026-12-11T22:37:00.1234Z`, `2026-12-11T22:37:00Z`). The time is from the
+ * epoch to the largest a signed 64-bit nanosecond count holds, as a stream stores it, whose whole
+ * milliseconds a JavaScript number holds exactly and whose years have four digits, so `Date` writes
+ * the date and the second.
+ */
+export function formatNatsTimeStamp(ns: bigint): string {
+  if (ns < 0n || ns > INT64_MAX) throw new RangeError(`${ns} ns is no stored time`);
+  const seconds = ns / NS_PER_SECOND;
+  const fraction = ns % NS_PER_SECOND;
+  let text = new Date(Number(seconds) * 1000).toISOString().slice(0, "2006-01-02T15:04:05".length);
+  if (fraction > 0n) text += `.${fraction.toString().padStart(9, "0").replace(/0+$/, "")}`;
+  return `${text}Z`;
 }
 
-// Days since 1970-01-01 to a proleptic Gregorian date, and back (the civil-days algorithm).
-function civilFromDays(days: number): [number, number, number] {
-  const z = days + 719468;
-  const era = Math.floor(z / 146097);
-  const doe = z - era * 146097;
-  const yoe = Math.floor(
-    (doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365
-  );
-  const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
-  const mp = Math.floor((5 * doy + 2) / 153);
-  const day = doy - Math.floor((153 * mp + 2) / 5) + 1;
-  const month = mp < 10 ? mp + 3 : mp - 9;
-  return [yoe + era * 400 + (month <= 2 ? 1 : 0), month, day];
-}
-
+// Days since 1970-01-01 of a proleptic Gregorian date (the civil-days algorithm). `Date.UTC`
+// would read the years 0 to 99 as 1900 to 1999.
 function daysFromCivil(year: number, month: number, day: number): number {
   const y = month <= 2 ? year - 1 : year;
   const era = Math.floor(y / 400);
@@ -234,23 +249,6 @@ function daysFromCivil(year: number, month: number, day: number): number {
   const doy = Math.floor((153 * (month > 2 ? month - 3 : month + 9) + 2) / 5) + day - 1;
   const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
   return era * 146097 + doe - 719468;
-}
-
-/**
- * A stored time, in nanoseconds since the Unix epoch, as NATS writes `Nats-Time-Stamp` on a
- * republish: Go's `time.RFC3339Nano` in UTC, so the fraction drops its trailing zeros and is left
- * out when it is zero (`2026-12-11T22:37:00.1234Z`, `2026-12-11T22:37:00Z`). The time is from the
- * epoch to the largest a signed 64-bit nanosecond count holds, as a stream stores it.
- */
-export function formatNatsTimeStamp(ns: bigint): string {
-  if (ns < 0n || ns > INT64_MAX) throw new RangeError(`${ns} ns is no stored time`);
-  const seconds = ns / NS_PER_SECOND;
-  const fraction = ns % NS_PER_SECOND;
-  const [year, month, day] = civilFromDays(Number(seconds / 86400n));
-  const second = Number(seconds % 86400n);
-  let text = `${pad(year, 4)}-${pad(month, 2)}-${pad(day, 2)}T${pad(Math.floor(second / 3600), 2)}:${pad(Math.floor((second % 3600) / 60), 2)}:${pad(second % 60, 2)}`;
-  if (fraction > 0n) text += `.${fraction.toString().padStart(9, "0").replace(/0+$/, "")}`;
-  return `${text}Z`;
 }
 
 /**
@@ -290,13 +288,19 @@ export function parseNatsTimeStamp(value: string): bigint | undefined {
   return ns !== undefined && ns >= 0n && ns <= INT64_MAX ? ns : undefined;
 }
 
-function headerLineBytes(name: string, valueBytes: number): number {
-  return utf8Bytes(name) + 2 + valueBytes + 2;
-}
+// A header block opens with `NATS/1.0\r\n`, writes `Name: value\r\n` for each header and ends with
+// `\r\n`.
+const HEADER_PREAMBLE = "NATS/1.0\r\n";
+const NAME_SEPARATOR = ": ";
+const LINE_END = "\r\n";
+/** What stands between a fan-out copy id and its retry nonce in `Nats-Msg-Id`. */
+const NONCE_SEPARATOR = ":";
+/** The longest `Nats-Time-Stamp`: nine fraction digits. */
+const NATS_TIME_STAMP_MAX_LENGTH = "2006-01-02T15:04:05.999999999Z".length;
 
-// `NATS/1.0\r\n` before the lines and `\r\n` after them.
-const HEADER_PREAMBLE_BYTES = 10;
-const HEADER_END_BYTES = 2;
+function headerLineBytes(name: string, valueBytes: number): number {
+  return utf8Bytes(name) + NAME_SEPARATOR.length + valueBytes + LINE_END.length;
+}
 
 /**
  * The header block NATS sends for `headers`: `NATS/1.0\r\n`, one `Name: value\r\n` line for
@@ -304,13 +308,13 @@ const HEADER_END_BYTES = 2;
  * carriage return or line feed.
  */
 export function encodeHeaderBlock(headers: NativeHeaders): string {
-  let block = "NATS/1.0\r\n";
+  let block = HEADER_PREAMBLE;
   for (const [name, value] of headers) {
     if (!HEADER_NAME.test(name)) throw new TypeError(`${JSON.stringify(name)} is no header name`);
     if (/[\r\n]/.test(value)) throw new TypeError(`header ${name} holds a line break`);
-    block += `${name}: ${value}\r\n`;
+    block += `${name}${NAME_SEPARATOR}${value}${LINE_END}`;
   }
-  return `${block}\r\n`;
+  return `${block}${LINE_END}`;
 }
 
 /** The UTF-8 bytes of `encodeHeaderBlock(headers)`. */
@@ -318,116 +322,218 @@ export function headerBlockBytes(headers: NativeHeaders): number {
   return utf8Bytes(encodeHeaderBlock(headers));
 }
 
-/**
- * The exact encoded maximum of a fan-out session copy's header block, each line at its longest:
- * `Nats-TTL: 72h`; `Nats-Msg-Id` with the copy id and a retry nonce; the mailbox fence's
- * expected last sequence (a sequence of at most 20 digits) and its subject (the fence prefix and a
- * partition of at most 20 digits); `Envoy-Publication-Digest` (64 hex); `Envoy-Origin-Subject` at
- * SUBJECT_MAX_BYTES; `Envoy-Origin-Project` at PROJECT_KEY_MAX_BYTES; the mailbox and source
- * stream identities at STREAM_ID_MAX_BYTES; and the source sequence at 20 digits.
- */
-export const FANOUT_COPY_HEADER_MAX_BYTES =
-  HEADER_PREAMBLE_BYTES +
-  headerLineBytes(NATS_TTL_HEADER, FANOUT_COPY_TTL.length) +
-  // envoy-fanout:<copy id>:<nonce>, the longer of the two forms.
-  headerLineBytes(NATS_MSG_ID_HEADER, FANOUT_MSG_ID_PREFIX.length + 64 + 1 + 32) +
-  headerLineBytes(NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, DIGITS_U64) +
-  headerLineBytes(
-    NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_SUBJECT_HEADER,
-    ENVOY_MAILBOX_FENCE_PREFIX.length + DIGITS_U64
-  ) +
-  headerLineBytes(PUBLICATION_DIGEST_HEADER, 64) +
-  headerLineBytes(ORIGIN_SUBJECT_HEADER, SUBJECT_MAX_BYTES) +
-  headerLineBytes(ORIGIN_PROJECT_HEADER, PROJECT_KEY_MAX_BYTES) +
-  headerLineBytes(MAILBOX_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
-  headerLineBytes(SOURCE_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
-  headerLineBytes(SOURCE_SEQ_HEADER, DIGITS_U64) +
-  HEADER_END_BYTES;
-
-/**
- * The exact encoded maximum of a role copy's header block: `Nats-TTL: never`; `Nats-Msg-Id`
- * `role-copy:` and the publication digest; the role mailbox subject's expected last sequence and
- * `Envoy-Role-Predecessor`, the same sequence, each at 20 digits; and the digest, origin subject,
- * origin project and mailbox stream identity at their longest, as on a session copy.
- */
-export const ROLE_COPY_HEADER_MAX_BYTES =
-  HEADER_PREAMBLE_BYTES +
-  headerLineBytes(NATS_TTL_HEADER, ROLE_COPY_TTL.length) +
-  headerLineBytes(NATS_MSG_ID_HEADER, ROLE_COPY_MSG_ID_PREFIX.length + 64) +
-  headerLineBytes(NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, DIGITS_U64) +
-  headerLineBytes(PUBLICATION_DIGEST_HEADER, 64) +
-  headerLineBytes(ORIGIN_SUBJECT_HEADER, SUBJECT_MAX_BYTES) +
-  headerLineBytes(ORIGIN_PROJECT_HEADER, PROJECT_KEY_MAX_BYTES) +
-  headerLineBytes(MAILBOX_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
-  headerLineBytes(ROLE_PREDECESSOR_HEADER, DIGITS_U64) +
-  HEADER_END_BYTES;
-
-/** The exact encoded maximum of any copy's header block: the larger of the two writers' forms.
- *  With the source limit (ENVOY_NOTIFICATIONS' `max_msg_size`) it sets ENVOY_MAILBOXES'
- *  `max_msg_size` (`mailboxMaxMsgSize`). */
-export const COPY_HEADER_MAX_BYTES = Math.max(
-  FANOUT_COPY_HEADER_MAX_BYTES,
-  ROLE_COPY_HEADER_MAX_BYTES
-);
-
-/** Whether a copy header block of `bytes` encoded bytes keeps the bound. */
-export function copyHeaderFits(bytes: number): boolean {
-  return bytes <= COPY_HEADER_MAX_BYTES;
-}
-
-/** The five headers NATS adds when it republishes a stored copy, at their longest:
- *  `Nats-Stream: ENVOY_MAILBOXES`, `Nats-Subject` at SUBJECT_MAX_BYTES, `Nats-Sequence` and
- *  `Nats-Last-Sequence` at 20 digits, and `Nats-Time-Stamp` at its longest RFC 3339 form, 30
- *  characters with nine fraction digits. */
-export const REPUBLISH_HEADER_GROWTH_BYTES =
-  headerLineBytes(NATS_STREAM_HEADER, ENVOY_MAILBOXES_STREAM.length) +
-  headerLineBytes(NATS_SUBJECT_HEADER, SUBJECT_MAX_BYTES) +
-  headerLineBytes(NATS_SEQUENCE_HEADER, DIGITS_U64) +
-  headerLineBytes(NATS_TIME_STAMP_HEADER, "2006-01-02T15:04:05.999999999Z".length) +
-  headerLineBytes(NATS_LAST_SEQUENCE_HEADER, DIGITS_U64);
-
-/** The longest role holder a role frame's request names: a role lease's holder is a session, whose
- *  id is at most ENVOY_SESSION_ID_MAX_BYTES bytes. */
-const ROLE_HOLDER_MAX_BYTES = ENVOY_SESSION_ID_MAX_BYTES;
-
-function serviceFrameHeaderMax(kind: ServiceFrameKind, copyEnvoyBytes: number): number {
-  const request = kind === "catchup" ? 32 : ROLE_HOLDER_MAX_BYTES + 1 + DIGITS_U64 + 1 + DIGITS_U64;
-  return (
-    HEADER_PREAMBLE_BYTES +
-    REPUBLISH_HEADER_GROWTH_BYTES +
-    headerLineBytes(MAILBOX_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
-    headerLineBytes(FRAME_HEADER, kind.length) +
-    headerLineBytes(FRAME_REQUEST_HEADER, request) +
-    copyEnvoyBytes +
-    HEADER_END_BYTES
-  );
-}
-
 // The `Envoy-` lines of a stored data copy that a service frame carries over, at their longest:
-// a data copy's are longer than any marker's, which holds no origin subject.
+// a data copy's are longer than any marker's, which holds no origin subject. A session copy's are
+// its digest, origin subject, origin project, source stream identity and source sequence; a role
+// copy's its digest, origin subject, origin project and stored predecessor.
 const SESSION_COPY_ENVOY_BYTES =
-  headerLineBytes(PUBLICATION_DIGEST_HEADER, 64) +
+  headerLineBytes(PUBLICATION_DIGEST_HEADER, DIGEST_HEX_LENGTH) +
   headerLineBytes(ORIGIN_SUBJECT_HEADER, SUBJECT_MAX_BYTES) +
   headerLineBytes(ORIGIN_PROJECT_HEADER, PROJECT_KEY_MAX_BYTES) +
   headerLineBytes(SOURCE_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
   headerLineBytes(SOURCE_SEQ_HEADER, DIGITS_U64);
 const ROLE_COPY_ENVOY_BYTES =
-  headerLineBytes(PUBLICATION_DIGEST_HEADER, 64) +
+  headerLineBytes(PUBLICATION_DIGEST_HEADER, DIGEST_HEX_LENGTH) +
   headerLineBytes(ORIGIN_SUBJECT_HEADER, SUBJECT_MAX_BYTES) +
   headerLineBytes(ORIGIN_PROJECT_HEADER, PROJECT_KEY_MAX_BYTES) +
   headerLineBytes(ROLE_PREDECESSOR_HEADER, DIGITS_U64);
 
 /**
- * The exact encoded maximum of a service frame's header block: the five republish headers at
- * their longest, `Envoy-Mailbox-Stream-Id`, `Envoy-Frame` and `Envoy-Frame-Request`, and the
- * stored copy's `Envoy-` lines, the largest of a catch-up frame of a session copy, a catch-up
- * frame of a role copy and a role frame of a role copy whose holder is at its longest.
+ * The exact encoded maximum of a fan-out session copy's header block but its
+ * `Envoy-Session-Contexts` line, each line at its longest: `Nats-TTL: 72h`; `Nats-Msg-Id` with the
+ * copy id and a retry nonce; the mailbox fence's expected last sequence (a sequence of at most 20
+ * digits) and its subject (the fence prefix and a partition of at most 20 digits); the mailbox
+ * stream identity at STREAM_ID_MAX_BYTES; and the session copy's `Envoy-` lines at their longest:
+ * `Envoy-Publication-Digest` (64 hex), `Envoy-Origin-Subject` at SUBJECT_MAX_BYTES,
+ * `Envoy-Origin-Project` at PROJECT_KEY_MAX_BYTES, the source stream identity at
+ * STREAM_ID_MAX_BYTES and the source sequence at 20 digits.
  */
-export const SERVICE_FRAME_HEADER_MAX_BYTES = Math.max(
-  serviceFrameHeaderMax("catchup", SESSION_COPY_ENVOY_BYTES),
-  serviceFrameHeaderMax("catchup", ROLE_COPY_ENVOY_BYTES),
-  serviceFrameHeaderMax("role", ROLE_COPY_ENVOY_BYTES)
+export const FANOUT_COPY_HEADER_BASE_BYTES =
+  HEADER_PREAMBLE.length +
+  headerLineBytes(NATS_TTL_HEADER, FANOUT_COPY_TTL.length) +
+  // envoy-fanout:<copy id>:<nonce>, the longer of the two forms.
+  headerLineBytes(
+    NATS_MSG_ID_HEADER,
+    FANOUT_MSG_ID_PREFIX.length + DIGEST_HEX_LENGTH + NONCE_SEPARATOR.length + RANDOM_ID_HEX_LENGTH
+  ) +
+  headerLineBytes(NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, DIGITS_U64) +
+  headerLineBytes(
+    NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_SUBJECT_HEADER,
+    ENVOY_MAILBOX_FENCE_PREFIX.length + DIGITS_U64
+  ) +
+  headerLineBytes(MAILBOX_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
+  SESSION_COPY_ENVOY_BYTES +
+  LINE_END.length;
+
+/**
+ * The exact encoded maximum of a role copy's header block: `Nats-TTL: never`; `Nats-Msg-Id`
+ * `role-copy:` and the publication digest; the role mailbox subject's expected last sequence at 20
+ * digits; the mailbox stream identity at its longest; and the role copy's `Envoy-` lines at their
+ * longest, the digest, origin subject and origin project as on a session copy and
+ * `Envoy-Role-Predecessor`, the expected sequence, at 20 digits.
+ */
+export const ROLE_COPY_HEADER_MAX_BYTES =
+  HEADER_PREAMBLE.length +
+  headerLineBytes(NATS_TTL_HEADER, ROLE_COPY_TTL.length) +
+  headerLineBytes(NATS_MSG_ID_HEADER, ROLE_COPY_MSG_ID_PREFIX.length + DIGEST_HEX_LENGTH) +
+  headerLineBytes(NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, DIGITS_U64) +
+  headerLineBytes(MAILBOX_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
+  ROLE_COPY_ENVOY_BYTES +
+  LINE_END.length;
+
+/** The five headers NATS adds when it republishes a stored copy of a mailbox subject of
+ *  `subjectBytes`, which a service frame sets itself, at their longest: `Nats-Stream:
+ *  ENVOY_MAILBOXES`, `Nats-Subject`, `Nats-Sequence` and `Nats-Last-Sequence` at 20 digits, and
+ *  `Nats-Time-Stamp` at its longest RFC 3339 form, 30 characters with nine fraction digits. */
+function republishLinesBytes(subjectBytes: number): number {
+  return (
+    headerLineBytes(NATS_STREAM_HEADER, ENVOY_MAILBOXES_STREAM.length) +
+    headerLineBytes(NATS_SUBJECT_HEADER, subjectBytes) +
+    headerLineBytes(NATS_SEQUENCE_HEADER, DIGITS_U64) +
+    headerLineBytes(NATS_TIME_STAMP_HEADER, NATS_TIME_STAMP_MAX_LENGTH) +
+    headerLineBytes(NATS_LAST_SEQUENCE_HEADER, DIGITS_U64)
+  );
+}
+
+/** The five headers NATS adds when it republishes a stored copy, at their longest, `Nats-Subject`
+ *  at SUBJECT_MAX_BYTES (`republishLinesBytes`). */
+export const REPUBLISH_HEADER_GROWTH_BYTES = republishLinesBytes(SUBJECT_MAX_BYTES);
+
+/** The longest session mailbox subject: the prefix, a session id at its longest, a dot and a
+ *  context id. */
+const SESSION_MAILBOX_SUBJECT_MAX_BYTES =
+  ENVOY_SESSION_MAILBOX_PREFIX.length + ENVOY_SESSION_ID_MAX_BYTES + 1 + DIGEST_HEX_LENGTH;
+
+/** What stands between two context ids of an `Envoy-Session-Contexts` value. */
+export const SESSION_CONTEXTS_SEPARATOR = ",";
+
+/** The `Envoy-Session-Contexts` line of `ids` context ids: a value of 64 hex characters for each
+ *  and one comma between two, 65·ids − 1 bytes. */
+function sessionContextsLineBytes(ids: number): number {
+  return headerLineBytes(
+    SESSION_CONTEXTS_HEADER,
+    (DIGEST_HEX_LENGTH + SESSION_CONTEXTS_SEPARATOR.length) * ids -
+      SESSION_CONTEXTS_SEPARATOR.length
+  );
+}
+
+/** The longest role holder a role frame's request names: a role lease's holder is a session, whose
+ *  id is at most ENVOY_SESSION_ID_MAX_BYTES bytes. */
+const ROLE_HOLDER_MAX_BYTES = ENVOY_SESSION_ID_MAX_BYTES;
+
+function serviceFrameHeaderMax(
+  kind: ServiceFrameKind,
+  mailboxSubjectBytes: number,
+  copyEnvoyBytes: number
+): number {
+  const request =
+    kind === "catchup"
+      ? RANDOM_ID_HEX_LENGTH
+      : ROLE_HOLDER_MAX_BYTES + 1 + DIGITS_U64 + 1 + DIGITS_U64;
+  return (
+    HEADER_PREAMBLE.length +
+    republishLinesBytes(mailboxSubjectBytes) +
+    headerLineBytes(MAILBOX_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
+    headerLineBytes(FRAME_HEADER, kind.length) +
+    headerLineBytes(FRAME_REQUEST_HEADER, request) +
+    copyEnvoyBytes +
+    LINE_END.length
+  );
+}
+
+/**
+ * The exact encoded maximum of a service frame of a session copy but its `Envoy-Session-Contexts`
+ * line: a catch-up frame (a role frame is a role mailbox's) of the longest session mailbox subject,
+ * with the other republish headers at their longest, `Envoy-Mailbox-Stream-Id`, `Envoy-Frame`,
+ * `Envoy-Frame-Request` (a request id) and the session copy's other `Envoy-` lines at their
+ * longest.
+ */
+export const SESSION_SERVICE_FRAME_HEADER_BASE_BYTES = serviceFrameHeaderMax(
+  "catchup",
+  SESSION_MAILBOX_SUBJECT_MAX_BYTES,
+  SESSION_COPY_ENVOY_BYTES
 );
+
+/**
+ * The exact encoded maximum of a service frame of a role copy, which carries no
+ * `Envoy-Session-Contexts`: the larger of a catch-up frame and a role frame whose holder is at its
+ * longest, each with the republish headers at their longest (a role mailbox subject reaches
+ * SUBJECT_MAX_BYTES), `Envoy-Mailbox-Stream-Id`, `Envoy-Frame`, `Envoy-Frame-Request` and the role
+ * copy's `Envoy-` lines at their longest.
+ */
+export const ROLE_SERVICE_FRAME_HEADER_MAX_BYTES = Math.max(
+  serviceFrameHeaderMax("catchup", SUBJECT_MAX_BYTES, ROLE_COPY_ENVOY_BYTES),
+  serviceFrameHeaderMax("role", SUBJECT_MAX_BYTES, ROLE_COPY_ENVOY_BYTES)
+);
+
+/**
+ * The most context ids one `Envoy-Session-Contexts` value can hold, so the largest context cap a
+ * copy header admits: the largest count whose fan-out copy header with the five headers NATS adds
+ * when it republishes the copy, and whose service frame of that copy, both stay within JetStream's
+ * header limit. The context cap itself is the deployment's to state.
+ */
+export const SESSION_CONTEXTS_MAX_IDS = Math.floor(
+  (JETSTREAM_HEADER_MAX_BYTES -
+    Math.max(
+      REPUBLISH_HEADER_GROWTH_BYTES + FANOUT_COPY_HEADER_BASE_BYTES,
+      SESSION_SERVICE_FRAME_HEADER_BASE_BYTES
+    ) -
+    sessionContextsLineBytes(0)) /
+    (DIGEST_HEX_LENGTH + SESSION_CONTEXTS_SEPARATOR.length)
+);
+
+function isContextCap(contextCap: number): boolean {
+  return (
+    Number.isSafeInteger(contextCap) && contextCap >= 1 && contextCap <= SESSION_CONTEXTS_MAX_IDS
+  );
+}
+
+function checkContextCap(contextCap: number): void {
+  if (!isContextCap(contextCap)) {
+    throw new RangeError(`context cap ${contextCap} is not from 1 to ${SESSION_CONTEXTS_MAX_IDS}`);
+  }
+}
+
+/**
+ * The exact encoded maximum of a fan-out session copy's header block under a context cap:
+ * FANOUT_COPY_HEADER_BASE_BYTES and the `Envoy-Session-Contexts` line of `contextCap` ids, whose
+ * value is 64 hex characters for each id and a comma between two, 65·contextCap − 1 bytes, after
+ * the name and `: ` and before `\r\n`. So the bound is
+ * FANOUT_COPY_HEADER_BASE_BYTES + 26 + 65·contextCap − 1 bytes, 26 being the line's name,
+ * separator and end. A cap outside 1 to SESSION_CONTEXTS_MAX_IDS is refused.
+ */
+export function fanoutCopyHeaderMaxBytes(contextCap: number): number {
+  checkContextCap(contextCap);
+  return FANOUT_COPY_HEADER_BASE_BYTES + sessionContextsLineBytes(contextCap);
+}
+
+/** The exact encoded maximum of any copy's header block under a context cap: the larger of the two
+ *  writers' forms. With the source limit (ENVOY_NOTIFICATIONS' `max_msg_size`) it sets
+ *  ENVOY_MAILBOXES' `max_msg_size` (`mailboxMaxMsgSize`). */
+export function copyHeaderMaxBytes(contextCap: number): number {
+  return Math.max(fanoutCopyHeaderMaxBytes(contextCap), ROLE_COPY_HEADER_MAX_BYTES);
+}
+
+/** Whether a copy header block of `bytes` encoded bytes keeps the bound of `contextCap`; false
+ *  for a cap that has no bound (`fanoutCopyHeaderMaxBytes`). */
+export function copyHeaderFits(bytes: number, contextCap: number): boolean {
+  return isContextCap(contextCap) && bytes <= copyHeaderMaxBytes(contextCap);
+}
+
+/**
+ * The exact encoded maximum of a service frame's header block under a context cap: the larger of
+ * a service frame of a session copy, SESSION_SERVICE_FRAME_HEADER_BASE_BYTES with the
+ * `Envoy-Session-Contexts` line of `contextCap` ids (65·contextCap − 1 bytes of value, 26 of name,
+ * separator and end), and ROLE_SERVICE_FRAME_HEADER_MAX_BYTES. A cap outside 1 to
+ * SESSION_CONTEXTS_MAX_IDS is refused.
+ */
+export function serviceFrameHeaderMaxBytes(contextCap: number): number {
+  checkContextCap(contextCap);
+  return Math.max(
+    SESSION_SERVICE_FRAME_HEADER_BASE_BYTES + sessionContextsLineBytes(contextCap),
+    ROLE_SERVICE_FRAME_HEADER_MAX_BYTES
+  );
+}
 
 function checkSourceLimit(sourceLimit: number): void {
   if (!Number.isSafeInteger(sourceLimit) || sourceLimit < 1) {
@@ -436,24 +542,71 @@ function checkSourceLimit(sourceLimit: number): void {
 }
 
 /** ENVOY_MAILBOXES' `max_msg_size` for the source limit (ENVOY_NOTIFICATIONS' `max_msg_size`,
- *  the largest source it admits, header block and body together): a copy is its rebuilt header
- *  block and the source's body, which the source limit bounds. */
-export function mailboxMaxMsgSize(sourceLimit: number): number {
+ *  the largest source it admits, header block and body together) and the context cap: a copy is
+ *  its rebuilt header block, at most `copyHeaderMaxBytes(contextCap)`, and the source's body,
+ *  which the source limit bounds. */
+export function mailboxMaxMsgSize(sourceLimit: number, contextCap: number): number {
   checkSourceLimit(sourceLimit);
-  return COPY_HEADER_MAX_BYTES + sourceLimit;
+  return copyHeaderMaxBytes(contextCap) + sourceLimit;
 }
 
 /** The largest message NATS republishes from ENVOY_MAILBOXES: a session copy at the mailbox limit
  *  and the five headers NATS adds. */
-export function republishedFrameMaxBytes(sourceLimit: number): number {
-  return mailboxMaxMsgSize(sourceLimit) + REPUBLISH_HEADER_GROWTH_BYTES;
+export function republishedFrameMaxBytes(sourceLimit: number, contextCap: number): number {
+  return mailboxMaxMsgSize(sourceLimit, contextCap) + REPUBLISH_HEADER_GROWTH_BYTES;
 }
 
-/** The largest service frame: its header block at SERVICE_FRAME_HEADER_MAX_BYTES and the stored
- *  copy's body, which the source limit bounds. */
-export function serviceFrameMaxBytes(sourceLimit: number): number {
+/** The largest service frame under the source limit and the context cap: its header block at
+ *  `serviceFrameHeaderMaxBytes(contextCap)` and the stored copy's body, which the source limit
+ *  bounds. */
+export function serviceFrameMaxBytes(sourceLimit: number, contextCap: number): number {
   checkSourceLimit(sourceLimit);
-  return SERVICE_FRAME_HEADER_MAX_BYTES + sourceLimit;
+  return serviceFrameHeaderMaxBytes(contextCap) + sourceLimit;
+}
+
+/**
+ * The `Envoy-Session-Contexts` value of `contexts`: each context id once, in bytewise order, joined
+ * by single commas. Throws for no id, an id that is not 64 lowercase hexadecimal characters, an id
+ * named twice, more ids than `contextCap`, or a cap outside 1 to SESSION_CONTEXTS_MAX_IDS.
+ */
+export function sessionContextsHeaderValue(
+  contexts: readonly string[],
+  contextCap: number
+): string {
+  checkContextCap(contextCap);
+  if (contexts.length < 1 || contexts.length > contextCap) {
+    throw new RangeError(`${contexts.length} context ids, not from 1 to the cap ${contextCap}`);
+  }
+  for (const ctx of contexts) {
+    if (!isContextId(ctx)) throw new TypeError(`${JSON.stringify(ctx)} is no context id`);
+  }
+  // Context ids are ASCII, so the order of their UTF-16 units is their bytewise order.
+  const sorted = [...contexts].sort();
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i] === sorted[i - 1]) throw new TypeError(`context id ${sorted[i]} is named twice`);
+  }
+  return sorted.join(SESSION_CONTEXTS_SEPARATOR);
+}
+
+/**
+ * The context ids an `Envoy-Session-Contexts` value names, or undefined for a value
+ * `sessionContextsHeaderValue` does not write under `contextCap`: an empty value, an id of another
+ * length or alphabet, a repeated id, ids out of bytewise order, or more ids than the cap. Throws
+ * for a cap outside 1 to SESSION_CONTEXTS_MAX_IDS.
+ */
+export function parseSessionContextsHeader(
+  value: string,
+  contextCap: number
+): string[] | undefined {
+  checkContextCap(contextCap);
+  const contexts = value.split(SESSION_CONTEXTS_SEPARATOR);
+  if (contexts.length > contextCap) return undefined;
+  for (let i = 0; i < contexts.length; i++) {
+    const ctx = contexts[i] as string;
+    if (!isContextId(ctx)) return undefined;
+    if (i > 0 && (contexts[i - 1] as string) >= ctx) return undefined;
+  }
+  return contexts;
 }
 
 /** A fan-out session copy: the source as fan-out read it, and where the copy goes. */
@@ -463,15 +616,17 @@ export interface FanoutCopyInput {
   readonly sourceSubject: string;
   readonly sourceStreamId: string;
   readonly sourceSeq: bigint;
-  /** The source's own header block, which the copy carries none of. */
-  readonly sourceHeaders: NativeHeaders;
-  /** The source's stated sender and publication id. */
+  /** The source's stated sender and publication id (`publicationDigest`). */
   readonly sender: string;
-  readonly publicationId: string;
+  readonly publicationId: PublicationId;
   /** The project fan-out resolved for the source, empty for none. */
   readonly originProject: string;
   readonly mailboxSubject: string;
   readonly mailboxStreamId: string;
+  /** The context ids of the copy's session that fan-out copies the source to, the mailbox's own
+   *  among them, and the deployment's context cap, which they keep. */
+  readonly sessionContexts: readonly string[];
+  readonly contextCap: number;
   /** The partition whose mailbox fence the publish checks, and the fence's sequence. */
   readonly fencePartition: bigint;
   readonly fenceSeq: bigint;
@@ -485,7 +640,7 @@ export interface RoleCopyInput {
   /** The send's original destination subject. */
   readonly originSubject: string;
   readonly sender: string;
-  readonly publicationId: string;
+  readonly publicationId: PublicationId;
   readonly originProject: string;
   readonly mailboxSubject: string;
   readonly mailboxStreamId: string;
@@ -507,21 +662,25 @@ function checkCopyCommon(originSubject: string, originProject: string, mailboxSt
  * `Nats-Msg-Id: envoy-fanout:<copy id>` (with `:<nonce>` on a retry under a nonce), the mailbox
  * fence's `Nats-Expected-Last-Subject-Sequence` and `Nats-Expected-Last-Subject-Sequence-Subject`,
  * `Envoy-Publication-Digest`, `Envoy-Origin-Subject`, `Envoy-Origin-Project`,
- * `Envoy-Mailbox-Stream-Id`, `Envoy-Source-Stream-Id` and `Envoy-Source-Seq`. It computes the
- * digest from the stated sender, the publication id and the source subject, and takes nothing
+ * `Envoy-Mailbox-Stream-Id`, `Envoy-Source-Stream-Id`, `Envoy-Source-Seq` and
+ * `Envoy-Session-Contexts`, which names the mailbox's own context among the session's. It computes
+ * the digest from the stated sender, the publication id and the source subject, and takes nothing
  * from the source's headers, a source-supplied `Envoy-Publication-Digest` included, so the block
- * keeps FANOUT_COPY_HEADER_MAX_BYTES whatever the source held.
+ * keeps `fanoutCopyHeaderMaxBytes(contextCap)` whatever the source held.
  */
 export function buildFanoutCopyHeader(input: FanoutCopyInput): NativeHeaders {
   checkCopyCommon(input.sourceSubject, input.originProject, input.mailboxStreamId);
-  if (mailboxKindOf(input.mailboxSubject) !== "session") {
-    throw new TypeError("a fan-out copy goes to a session mailbox");
-  }
+  const mailbox = parseSessionMailboxSubject(input.mailboxSubject);
+  if (mailbox === undefined) throw new TypeError("a fan-out copy goes to a session mailbox");
   if (!isStreamId(input.sourceStreamId))
     throw new TypeError("the source stream id is no stream id");
   if (input.sourceSeq < 1n) throw new RangeError("a source is stored at a sequence above 0");
   if (input.nonce !== undefined && !isRandomId(input.nonce)) {
     throw new TypeError("a retry nonce is 32 lowercase hex characters");
+  }
+  const contexts = sessionContextsHeaderValue(input.sessionContexts, input.contextCap);
+  if (!input.sessionContexts.includes(mailbox.ctx)) {
+    throw new TypeError("the session's contexts do not name the mailbox's own");
   }
   const digest = publicationDigest(input.sender, input.publicationId, input.sourceSubject);
   const id = copyId(digest, input.mailboxSubject);
@@ -529,7 +688,7 @@ export function buildFanoutCopyHeader(input: FanoutCopyInput): NativeHeaders {
     [NATS_TTL_HEADER, FANOUT_COPY_TTL],
     [
       NATS_MSG_ID_HEADER,
-      `${FANOUT_MSG_ID_PREFIX}${id}${input.nonce === undefined ? "" : `:${input.nonce}`}`,
+      `${FANOUT_MSG_ID_PREFIX}${id}${input.nonce === undefined ? "" : `${NONCE_SEPARATOR}${input.nonce}`}`,
     ],
     [NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, formatSequence(input.fenceSeq)],
     [
@@ -542,6 +701,7 @@ export function buildFanoutCopyHeader(input: FanoutCopyInput): NativeHeaders {
     [MAILBOX_STREAM_ID_HEADER, input.mailboxStreamId],
     [SOURCE_STREAM_ID_HEADER, input.sourceStreamId],
     [SOURCE_SEQ_HEADER, formatSequence(input.sourceSeq)],
+    [SESSION_CONTEXTS_HEADER, contexts],
   ];
 }
 
@@ -579,6 +739,8 @@ export interface FrameCopy {
   /** A session copy's source; a role copy has none. */
   readonly source_stream_id?: string;
   readonly source_seq?: bigint;
+  /** A session copy's `Envoy-Session-Contexts`, when its copy carries one; a role copy has none. */
+  readonly session_contexts?: readonly string[];
 }
 
 /**
@@ -596,9 +758,23 @@ export interface FrameGap {
   readonly digest?: string;
 }
 
+/** The registration record a registration marker stands for: its position in
+ *  ENVOY_NOTIFICATIONS, from the marker's `Envoy-Source-Stream-Id` and `Envoy-Source-Seq`. Fan-out
+ *  derives the marker's copy id from that record, so a library knows the marker of its
+ *  registration in force by it. */
+export interface MarkerSource {
+  readonly stream_id: string;
+  readonly seq: bigint;
+}
+
 export type FrameItem =
   | { readonly type: "copy"; readonly copy: FrameCopy }
-  | { readonly type: "marker"; readonly marker: "registration" | "rebuild_complete" }
+  | {
+      readonly type: "marker";
+      readonly marker: "registration";
+      readonly marker_source: MarkerSource;
+    }
+  | { readonly type: "marker"; readonly marker: "rebuild_complete" }
   | { readonly type: "gap"; readonly gap: FrameGap };
 
 export interface RoleFrameRequest {
@@ -658,6 +834,7 @@ const ITEM_HEADERS = [
   ORIGIN_PROJECT_HEADER,
   SOURCE_STREAM_ID_HEADER,
   SOURCE_SEQ_HEADER,
+  SESSION_CONTEXTS_HEADER,
   ROLE_PREDECESSOR_HEADER,
   MARKER_HEADER,
   ...GAP_HEADERS,
@@ -667,6 +844,14 @@ const COPY_ONLY_HEADERS = [
   ORIGIN_PROJECT_HEADER,
   SOURCE_STREAM_ID_HEADER,
   SOURCE_SEQ_HEADER,
+  SESSION_CONTEXTS_HEADER,
+];
+/** COPY_ONLY_HEADERS but the source pair, which a registration marker carries for the
+ *  registration record it stands for. */
+const REGISTRATION_FORBIDDEN_HEADERS = [
+  ORIGIN_SUBJECT_HEADER,
+  ORIGIN_PROJECT_HEADER,
+  SESSION_CONTEXTS_HEADER,
 ];
 
 /** The headers by name, refusing a name that holds two values: the smallest such name, so both
@@ -718,21 +903,26 @@ function parseRoleRequest(value: string): RoleFrameRequest | undefined {
   return { holder, holder_generation: holderGeneration, holder_epoch: holderEpoch };
 }
 
-/** The item a stored copy's `Envoy-` headers describe, and a role mailbox item's predecessor. */
+/** A session copy's `Envoy-Session-Contexts` on a frame of `subject`: a value
+ *  `parseSessionContextsHeader` reads under the largest cap, since a frame names no deployment's
+ *  cap, that names the mailbox's own context, as fan-out writes it. */
+function readSessionContexts(value: string, subject: string): readonly string[] {
+  const contexts = parseSessionContextsHeader(value, SESSION_CONTEXTS_MAX_IDS);
+  const mailbox = parseSessionMailboxSubject(subject);
+  if (contexts === undefined || mailbox === undefined || !contexts.includes(mailbox.ctx)) {
+    refuse("invalid_header", SESSION_CONTEXTS_HEADER);
+  }
+  return contexts;
+}
+
+/** The item a stored copy's `Envoy-` headers describe. */
 function readItem(
   map: Map<string, string>,
   mailbox: MailboxKind,
   subject: string,
   sequence: bigint,
   streamId: string
-): { item: FrameItem; rolePredecessor?: bigint } {
-  let rolePredecessor: bigint | undefined;
-  if (mailbox === "role") {
-    rolePredecessor = requiredSequence(map, ROLE_PREDECESSOR_HEADER);
-    if (rolePredecessor >= sequence) refuse("invalid_header", ROLE_PREDECESSOR_HEADER);
-  } else {
-    forbid(map, [ROLE_PREDECESSOR_HEADER]);
-  }
+): FrameItem {
   const marker = map.get(MARKER_HEADER);
   if (marker === undefined) {
     forbid(map, GAP_HEADERS);
@@ -742,18 +932,18 @@ function readItem(
       origin_project: requiredValue(map, ORIGIN_PROJECT_HEADER, isOriginProject),
     };
     if (mailbox === "role") {
-      forbid(map, [SOURCE_STREAM_ID_HEADER, SOURCE_SEQ_HEADER]);
-      return { item: { type: "copy", copy }, rolePredecessor };
+      forbid(map, [SOURCE_STREAM_ID_HEADER, SOURCE_SEQ_HEADER, SESSION_CONTEXTS_HEADER]);
+      return { type: "copy", copy };
     }
     const sourceStreamId = requiredValue(map, SOURCE_STREAM_ID_HEADER, isStreamId);
     const sourceSeq = requiredSequence(map, SOURCE_SEQ_HEADER);
     if (sourceSeq < 1n) refuse("invalid_header", SOURCE_SEQ_HEADER);
+    const sessionCopy = { ...copy, source_stream_id: sourceStreamId, source_seq: sourceSeq };
+    const contexts = map.get(SESSION_CONTEXTS_HEADER);
+    if (contexts === undefined) return { type: "copy", copy: sessionCopy };
     return {
-      item: {
-        type: "copy",
-        copy: { ...copy, source_stream_id: sourceStreamId, source_seq: sourceSeq },
-      },
-      rolePredecessor,
+      type: "copy",
+      copy: { ...sessionCopy, session_contexts: readSessionContexts(contexts, subject) },
     };
   }
   // A role mailbox holds role copies and the role service's gap markers; registration and
@@ -764,7 +954,9 @@ function readItem(
   ) {
     refuse("invalid_header", MARKER_HEADER);
   }
-  forbid(map, COPY_ONLY_HEADERS);
+  // A registration marker names the registration record it stands for by that record's position
+  // in ENVOY_NOTIFICATIONS; no other marker names a source.
+  forbid(map, marker === "registration" ? REGISTRATION_FORBIDDEN_HEADERS : COPY_ONLY_HEADERS);
   // A role gap marker may keep the digest its id is made from; no other marker names one.
   if (mailbox === "role") {
     const digest = map.get(PUBLICATION_DIGEST_HEADER);
@@ -774,49 +966,49 @@ function readItem(
   } else {
     forbid(map, [PUBLICATION_DIGEST_HEADER]);
   }
-  if (marker !== "gap") {
+  if (marker === "registration") {
     forbid(map, GAP_HEADERS);
-    return {
-      item: { type: "marker", marker: marker as "registration" | "rebuild_complete" },
-      rolePredecessor,
-    };
+    const sourceStreamId = requiredValue(map, SOURCE_STREAM_ID_HEADER, isStreamId);
+    const seq = requiredSequence(map, SOURCE_SEQ_HEADER);
+    if (seq < 1n) refuse("invalid_header", SOURCE_SEQ_HEADER);
+    return { type: "marker", marker, marker_source: { stream_id: sourceStreamId, seq } };
+  }
+  if (marker === "rebuild_complete") {
+    forbid(map, GAP_HEADERS);
+    return { type: "marker", marker };
   }
   const kinds: readonly string[] = mailbox === "session" ? SESSION_GAP_KINDS : ROLE_GAP_KINDS;
   const kind = requiredValue(map, GAP_KIND_HEADER, (value) => kinds.includes(value)) as GapKind;
   if (mailbox === "session") {
     forbid(map, [GAP_SEQ_HEADER, GAP_FROM_HEADER, GAP_THROUGH_HEADER]);
-    return { item: { type: "gap", gap: { kind } }, rolePredecessor };
+    return { type: "gap", gap: { kind } };
   }
   if (kind === "lost") {
     // A lost marker stands for a message outside the current history: its own sequence is the
     // only current coordinate, never the old one.
     forbid(map, [GAP_SEQ_HEADER, GAP_FROM_HEADER, GAP_THROUGH_HEADER]);
-    return {
-      item: { type: "gap", gap: scalarGap(kind, subject, streamId, sequence) },
-      rolePredecessor,
-    };
+    return { type: "gap", gap: scalarGap(kind, subject, streamId, sequence) };
   }
   if (kind === "retention" && (map.has(GAP_FROM_HEADER) || map.has(GAP_THROUGH_HEADER))) {
     forbid(map, [GAP_SEQ_HEADER]);
     const from = requiredSequence(map, GAP_FROM_HEADER);
     const through = requiredSequence(map, GAP_THROUGH_HEADER);
     if (from >= through) refuse("invalid_header", GAP_THROUGH_HEADER);
-    const gap: FrameGap = {
-      kind,
-      form: "range",
-      from,
-      through,
-      digest: gapRangeDigest(subject, streamId, from, through),
+    return {
+      type: "gap",
+      gap: {
+        kind,
+        form: "range",
+        from,
+        through,
+        digest: gapRangeDigest(subject, streamId, from, through),
+      },
     };
-    return { item: { type: "gap", gap }, rolePredecessor };
   }
   forbid(map, [GAP_FROM_HEADER, GAP_THROUGH_HEADER]);
   const covered = requiredSequence(map, GAP_SEQ_HEADER);
   if (covered < 1n || covered > sequence) refuse("invalid_header", GAP_SEQ_HEADER);
-  return {
-    item: { type: "gap", gap: scalarGap(kind, subject, streamId, covered) },
-    rolePredecessor,
-  };
+  return { type: "gap", gap: scalarGap(kind, subject, streamId, covered) };
 }
 
 function scalarGap(kind: GapKind, subject: string, streamId: string, covered: bigint): FrameGap {
@@ -876,7 +1068,14 @@ function decode(headers: NativeHeaders): NativeFrame {
     roleRequest = parseRoleRequest(required(map, FRAME_REQUEST_HEADER));
     if (roleRequest === undefined) refuse("invalid_header", FRAME_REQUEST_HEADER);
   }
-  const { item, rolePredecessor } = readItem(map, mailbox, subject, sequence, streamId);
+  let rolePredecessor: bigint | undefined;
+  if (mailbox === "role") {
+    rolePredecessor = requiredSequence(map, ROLE_PREDECESSOR_HEADER);
+    if (rolePredecessor >= sequence) refuse("invalid_header", ROLE_PREDECESSOR_HEADER);
+  } else {
+    forbid(map, [ROLE_PREDECESSOR_HEADER]);
+  }
+  const item = readItem(map, mailbox, subject, sequence, streamId);
   // A live role frame's predecessor is its copy's stored one, which witnesses stored order.
   if (kind === "role" && lastSequence !== rolePredecessor) {
     refuse("invalid_header", NATS_LAST_SEQUENCE_HEADER);
@@ -954,12 +1153,13 @@ export type ServiceFrameInput =
  * The headers of a service frame of `stored`, in this order: `Nats-Stream: ENVOY_MAILBOXES`,
  * `Nats-Subject`, `Nats-Sequence`, `Nats-Time-Stamp`, `Nats-Last-Sequence`,
  * `Envoy-Mailbox-Stream-Id` (the read stream's), `Envoy-Frame`, `Envoy-Frame-Request`, then the
- * stored copy's own `Envoy-` headers this contract names, unchanged, in ITEM_HEADERS' order. A
- * catch-up frame's `Nats-Last-Sequence` is the request chain's previous frame; a role frame's is
- * the copy's stored `Envoy-Role-Predecessor`, so a role frame of a copy without one is refused. The
- * stored copy's `Nats-` headers and its own `Envoy-Mailbox-Stream-Id` are not carried, nor an
- * `Envoy-` header the contract does not name, so the block keeps SERVICE_FRAME_HEADER_MAX_BYTES.
- * A stored copy the frame's decoder would refuse is refused here, naming the same header.
+ * stored copy's own `Envoy-` headers this contract names, unchanged, in ITEM_HEADERS' order, a
+ * session copy's `Envoy-Session-Contexts` among them. A catch-up frame's `Nats-Last-Sequence` is the
+ * request chain's previous frame; a role frame's is the copy's stored `Envoy-Role-Predecessor`, so
+ * a role frame of a copy without one is refused. The stored copy's `Nats-` headers and its own
+ * `Envoy-Mailbox-Stream-Id` are not carried, nor an `Envoy-` header the contract does not name, so
+ * the block keeps `serviceFrameHeaderMaxBytes` of the cap the copy was written under. A stored copy
+ * the frame's decoder would refuse is refused here, naming the same header.
  */
 export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeHeaders> {
   return attempt(() => {
@@ -1049,15 +1249,8 @@ function jsonString(text: string): string {
   return JSON.stringify(text);
 }
 
-function jsonSequence(seq: bigint): string {
-  if (seq < 0n || seq > BigInt(JSON_SEQUENCE_MAX)) {
-    throw new RangeError(`${seq} is above the largest sequence a JSON body carries`);
-  }
-  return seq.toString();
-}
-
 function encodeItem(item: StoredReadItem): string {
-  return `{"seq":${jsonSequence(item.seq)},"subject":${jsonString(item.subject)},"stored_at":"${formatNatsTimeStamp(item.stored_at_ns)}","envelope":"${base64(item.envelope, BASE64_ALPHABET, true)}"}`;
+  return `{"seq":${wholeNumberText(item.seq, JSON_SEQUENCE_MAX)},"subject":${jsonString(item.subject)},"stored_at":"${formatNatsTimeStamp(item.stored_at_ns)}","envelope":"${base64(item.envelope, BASE64_ALPHABET, true)}"}`;
 }
 
 /**
@@ -1078,13 +1271,18 @@ export function encodeStoredReadPage(page: StoredReadPage): string {
   const gap =
     page.gap === null
       ? "null"
-      : `{"kind":${jsonString(page.gap.kind)},"first_seq":${jsonSequence(page.gap.first_seq)}}`;
-  return `{"stream_id":${jsonString(page.stream_id)},"messages":[${page.messages.map(encodeItem).join(",")}],"next_seq":${jsonSequence(page.next_seq)},"gap":${gap},"bound_ended":${page.bound_ended},"max_wait_ms":${STORED_READ_MAX_WAIT_MS}}`;
+      : `{"kind":${jsonString(page.gap.kind)},"first_seq":${wholeNumberText(page.gap.first_seq, JSON_SEQUENCE_MAX)}}`;
+  return `{"stream_id":${jsonString(page.stream_id)},"messages":[${page.messages.map(encodeItem).join(",")}],"next_seq":${wholeNumberText(page.next_seq, JSON_SEQUENCE_MAX)},"gap":${gap},"bound_ended":${page.bound_ended},"max_wait_ms":${STORED_READ_MAX_WAIT_MS}}`;
 }
 
-/** The encoded bytes `item` takes in a page, before the comma between it and the next. */
+/** The encoded bytes `item` takes in a page, before the comma between it and the next: the item
+ *  with no envelope, and the envelope's padded base64, which is ASCII of four characters for every
+ *  three bytes or part of three, so the envelope is never encoded to be measured. */
 export function storedReadItemBytes(item: StoredReadItem): number {
-  return utf8Bytes(encodeItem(item));
+  return (
+    utf8Bytes(encodeItem({ ...item, envelope: new Uint8Array(0) })) +
+    4 * Math.ceil(item.envelope.length / 3)
+  );
 }
 
 const JSON_SEQUENCE_DIGITS = JSON_SEQUENCE_MAX.toString().length;
@@ -1104,7 +1302,7 @@ export function storedReadItemMaxBytes(envelopeBytes: number): number {
     `{"seq":,"subject":"","stored_at":"","envelope":""}`.length +
     JSON_SEQUENCE_DIGITS +
     6 * SUBJECT_MAX_BYTES +
-    "2006-01-02T15:04:05.999999999Z".length +
+    NATS_TIME_STAMP_MAX_LENGTH +
     4 * Math.ceil(envelopeBytes / 3)
   );
 }

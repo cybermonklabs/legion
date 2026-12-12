@@ -45,23 +45,25 @@ func EncodeRoleReceiptAnswer(a RoleReceiptAnswer) ([]byte, error) {
 	if a.ReceiptSeq > JSONSequenceMax {
 		return nil, fmt.Errorf("native: receipt_seq %d is above %d", a.ReceiptSeq, uint64(JSONSequenceMax))
 	}
-	out := fmt.Appendf(nil, `{"protocol":%d,"outcome":%q,"receipt_seq":%d`, RoleReceiptProtocol, a.Outcome, a.ReceiptSeq)
+	out := strconv.AppendInt([]byte(`{"protocol":`), RoleReceiptProtocol, 10)
+	out = appendJSONString(append(out, `,"outcome":`...), a.Outcome)
+	out = strconv.AppendUint(append(out, `,"receipt_seq":`...), a.ReceiptSeq, 10)
 	switch a.Outcome {
 	case ReceiptOutcomeSuccess:
 		if a.Position < a.ReceiptSeq || a.Position > JSONSequenceMax {
 			return nil, fmt.Errorf("native: a success's position %d is not from receipt_seq %d to %d", a.Position, a.ReceiptSeq, uint64(JSONSequenceMax))
 		}
-		out = append(append(out, `,"position":`...), strconv.FormatUint(a.Position, 10)...)
+		out = strconv.AppendUint(append(out, `,"position":`...), a.Position, 10)
 	case ReceiptOutcomeRetry:
 		if a.RetryAfterMs < 1 || a.RetryAfterMs > JSONSequenceMax {
 			return nil, fmt.Errorf("native: a retry interval of %d ms is not from 1 to %d", a.RetryAfterMs, uint64(JSONSequenceMax))
 		}
-		out = append(append(out, `,"retry_after_ms":`...), strconv.FormatUint(a.RetryAfterMs, 10)...)
+		out = strconv.AppendUint(append(out, `,"retry_after_ms":`...), a.RetryAfterMs, 10)
 	case ReceiptOutcomeRefused:
 		if !slices.Contains(receiptRefusals, a.Reason) {
 			return nil, fmt.Errorf("native: unknown refusal %q", a.Reason)
 		}
-		out = fmt.Appendf(out, `,"reason":%q`, a.Reason)
+		out = appendJSONString(append(out, `,"reason":`...), a.Reason)
 	default:
 		return nil, fmt.Errorf("native: unknown receipt outcome %q", a.Outcome)
 	}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,16 +29,29 @@ func (h Headers) Map() map[string][]string {
 	return m
 }
 
+// A header block opens with headerPreamble, writes each header as its name, headerNameSeparator,
+// its value and headerLineEnd, and ends with headerLineEnd.
+const (
+	headerPreamble      = "NATS/1.0\r\n"
+	headerNameSeparator = ": "
+	headerLineEnd       = "\r\n"
+)
+
+// headerLineBytes is the encoded bytes of one header line of name and a value of valueBytes bytes.
+func headerLineBytes(name string, valueBytes int) int {
+	return len(name) + len(headerNameSeparator) + valueBytes + len(headerLineEnd)
+}
+
 // EncodeHeaderBlock is the header block NATS sends for h: "NATS/1.0\r\n", one "Name: value\r\n"
 // line for each field in order, then "\r\n". A name is printable ASCII without a colon; a value
 // holds no carriage return or line feed.
 func EncodeHeaderBlock(h Headers) ([]byte, error) {
-	size := 12
+	size := len(headerPreamble) + len(headerLineEnd)
 	for _, field := range h {
-		size += len(field.Name) + len(field.Value) + 4
+		size += headerLineBytes(field.Name, len(field.Value))
 	}
 	block := make([]byte, 0, size)
-	block = append(block, "NATS/1.0\r\n"...)
+	block = append(block, headerPreamble...)
 	for _, field := range h {
 		if !validHeaderName(field.Name) {
 			return nil, fmt.Errorf("native: %q is no header name", field.Name)
@@ -46,11 +60,11 @@ func EncodeHeaderBlock(h Headers) ([]byte, error) {
 			return nil, fmt.Errorf("native: header %s holds a line break", field.Name)
 		}
 		block = append(block, field.Name...)
-		block = append(block, ": "...)
+		block = append(block, headerNameSeparator...)
 		block = append(block, field.Value...)
-		block = append(block, "\r\n"...)
+		block = append(block, headerLineEnd...)
 	}
-	return append(block, "\r\n"...), nil
+	return append(block, headerLineEnd...), nil
 }
 
 func validHeaderName(name string) bool {
@@ -65,10 +79,94 @@ func validHeaderName(name string) bool {
 	return true
 }
 
-// CopyHeaderFits reports whether a copy header block of size encoded bytes keeps
-// CopyHeaderMaxBytes.
-func CopyHeaderFits(size int) bool {
-	return size <= CopyHeaderMaxBytes
+// sessionContextsLineBytes is the encoded Envoy-Session-Contexts line of ids context ids: a value
+// of 64 hex characters for each id and one separator between two, 65·ids − 1 bytes.
+func sessionContextsLineBytes(ids int) int {
+	return headerLineBytes(HeaderSessionContexts, ids*(digestHexLength+len(SessionContextsSeparator))-len(SessionContextsSeparator))
+}
+
+func checkContextCap(contextCap int) error {
+	if contextCap < 1 || contextCap > SessionContextsMaxIDs {
+		return fmt.Errorf("native: context cap %d is not from 1 to %d", contextCap, SessionContextsMaxIDs)
+	}
+	return nil
+}
+
+// FanoutCopyHeaderMaxBytes is the exact encoded maximum of a fan-out session copy's header block
+// under a context cap: FanoutCopyHeaderBaseBytes, every line at its longest but
+// Envoy-Session-Contexts, and the Envoy-Session-Contexts line of contextCap ids, whose value is 64
+// hex characters for each id and a comma between two, 65·contextCap − 1 bytes, after the name and
+// ": " and before "\r\n". So the bound is FanoutCopyHeaderBaseBytes + 26 + 65·contextCap − 1
+// bytes, 26 being the line's name, separator and end. A cap outside 1 to SessionContextsMaxIDs,
+// the most ids whose copy header still fits JetStream's header limit once republished, is refused.
+func FanoutCopyHeaderMaxBytes(contextCap int) (int, error) {
+	if err := checkContextCap(contextCap); err != nil {
+		return 0, err
+	}
+	return FanoutCopyHeaderBaseBytes + sessionContextsLineBytes(contextCap), nil
+}
+
+// CopyHeaderMaxBytes is the exact encoded maximum of any copy's header block under a context cap:
+// the larger of FanoutCopyHeaderMaxBytes(contextCap) and RoleCopyHeaderMaxBytes. With the source
+// limit it sets ENVOY_MAILBOXES' max_msg_size (MailboxMaxMsgSize).
+func CopyHeaderMaxBytes(contextCap int) (int, error) {
+	fanout, err := FanoutCopyHeaderMaxBytes(contextCap)
+	if err != nil {
+		return 0, err
+	}
+	return max(fanout, RoleCopyHeaderMaxBytes), nil
+}
+
+// CopyHeaderFits reports whether a copy header block of size encoded bytes keeps the bound of
+// contextCap (CopyHeaderMaxBytes); false for a cap that has no bound.
+func CopyHeaderFits(size, contextCap int) bool {
+	bound, err := CopyHeaderMaxBytes(contextCap)
+	return err == nil && size <= bound
+}
+
+// SessionContextsHeaderValue is the Envoy-Session-Contexts value of contexts: each context id
+// once, in bytewise order, joined by SessionContextsSeparator. It refuses no id, an id that is not
+// 64 lowercase hexadecimal characters, an id named twice, more ids than contextCap, and a cap
+// outside 1 to SessionContextsMaxIDs.
+func SessionContextsHeaderValue(contexts []string, contextCap int) (string, error) {
+	if err := checkContextCap(contextCap); err != nil {
+		return "", err
+	}
+	if len(contexts) < 1 || len(contexts) > contextCap {
+		return "", fmt.Errorf("native: %d context ids, not from 1 to the cap %d", len(contexts), contextCap)
+	}
+	for _, ctx := range contexts {
+		if !ValidContextID(ctx) {
+			return "", fmt.Errorf("native: %q is no context id", ctx)
+		}
+	}
+	sorted := slices.Sorted(slices.Values(contexts))
+	for i := 1; i < len(sorted); i++ {
+		if sorted[i] == sorted[i-1] {
+			return "", fmt.Errorf("native: context id %s is named twice", sorted[i])
+		}
+	}
+	return strings.Join(sorted, SessionContextsSeparator), nil
+}
+
+// ParseSessionContextsHeader is the context ids an Envoy-Session-Contexts value names. It refuses
+// a value SessionContextsHeaderValue does not write under contextCap (an empty value, an id of
+// another length or alphabet, a repeated id, ids out of bytewise order, more ids than the cap) and
+// a cap outside 1 to SessionContextsMaxIDs.
+func ParseSessionContextsHeader(value string, contextCap int) ([]string, error) {
+	if err := checkContextCap(contextCap); err != nil {
+		return nil, err
+	}
+	contexts := strings.Split(value, SessionContextsSeparator)
+	if len(contexts) > contextCap {
+		return nil, fmt.Errorf("native: %s names %d context ids, past the cap %d", HeaderSessionContexts, len(contexts), contextCap)
+	}
+	for i, ctx := range contexts {
+		if !ValidContextID(ctx) || (i > 0 && contexts[i-1] >= ctx) {
+			return nil, fmt.Errorf("native: %s %q is not context ids once each in bytewise order", HeaderSessionContexts, value)
+		}
+	}
+	return contexts, nil
 }
 
 // FormatSequence is a sequence's header value: decimal, no sign and no leading zero.
@@ -77,22 +175,18 @@ func FormatSequence(seq uint64) string {
 }
 
 // ParseSequence is the sequence a header value names, and false for anything but
-// FormatSequence's form.
+// FormatSequence's form. strconv.ParseUint in base 10 refuses a sign and every other non-digit,
+// so only a leading zero is refused here.
 func ParseSequence(value string) (uint64, bool) {
-	if value == "" || (len(value) > 1 && value[0] == '0') {
+	if len(value) > 1 && value[0] == '0' {
 		return 0, false
-	}
-	for i := range len(value) {
-		if value[i] < '0' || value[i] > '9' {
-			return 0, false
-		}
 	}
 	seq, err := strconv.ParseUint(value, 10, 64)
 	return seq, err == nil
 }
 
 var (
-	epoch       = time.Unix(0, 0)
+	unixEpoch   = time.Unix(0, 0)
 	latestStore = time.Unix(0, math.MaxInt64)
 )
 
@@ -101,7 +195,7 @@ var (
 // The time is from the Unix epoch to the largest a signed 64-bit nanosecond count holds, as a
 // stream stores it.
 func FormatNatsTimeStamp(t time.Time) (string, error) {
-	if t.Before(epoch) || t.After(latestStore) {
+	if t.Before(unixEpoch) || t.After(latestStore) {
 		return "", fmt.Errorf("native: %s is no stored time", t)
 	}
 	return canonicalTime(t), nil
@@ -111,7 +205,7 @@ func FormatNatsTimeStamp(t time.Time) (string, error) {
 // FormatNatsTimeStamp does not write.
 func ParseNatsTimeStamp(value string) (time.Time, bool) {
 	t, err := parseCanonicalTime(value)
-	if err != nil || t.Before(epoch) || t.After(latestStore) {
+	if err != nil || t.Before(unixEpoch) || t.After(latestStore) {
 		return time.Time{}, false
 	}
 	return t, true
@@ -169,15 +263,18 @@ type FanoutCopy struct {
 	SourceSubject  string
 	SourceStreamID string
 	SourceSeq      uint64
-	// SourceHeaders is the source's own header block, of which the copy carries nothing.
-	SourceHeaders map[string][]string
-	// Sender and PublicationID are the source's stated sender and publication id.
+	// Sender and PublicationID are the source's stated sender and publication id
+	// (ComputePublicationDigest).
 	Sender        string
-	PublicationID string
+	PublicationID PublicationID
 	// OriginProject is the project fan-out resolved for the source, "" for none.
 	OriginProject   string
 	MailboxSubject  string
 	MailboxStreamID string
+	// SessionContexts is the context ids of the copy's session that fan-out copies the source to,
+	// the mailbox's own among them, and ContextCap the deployment's context cap, which they keep.
+	SessionContexts []string
+	ContextCap      int
 	// FencePartition is the partition whose mailbox fence the publish checks, at FenceSeq.
 	FencePartition uint64
 	FenceSeq       uint64
@@ -191,7 +288,7 @@ type RoleCopy struct {
 	// OriginSubject is the send's original destination subject.
 	OriginSubject   string
 	Sender          string
-	PublicationID   string
+	PublicationID   PublicationID
 	OriginProject   string
 	MailboxSubject  string
 	MailboxStreamID string
@@ -216,16 +313,18 @@ func checkCopyCommon(originSubject, originProject, mailboxStreamID string) error
 // Nats-TTL FanoutCopyTTL, Nats-Msg-Id FanoutMsgIDPrefix and the copy id (with ":" and the nonce
 // on a retry under a nonce), the mailbox fence's Nats-Expected-Last-Subject-Sequence and
 // Nats-Expected-Last-Subject-Sequence-Subject, Envoy-Publication-Digest, Envoy-Origin-Subject,
-// Envoy-Origin-Project, Envoy-Mailbox-Stream-Id, Envoy-Source-Stream-Id and Envoy-Source-Seq. It
-// computes the digest from the stated sender, the publication id and the source subject, and
-// takes nothing from the source's headers, a source-supplied Envoy-Publication-Digest included,
-// so the block keeps FanoutCopyHeaderMaxBytes whatever the source held.
+// Envoy-Origin-Project, Envoy-Mailbox-Stream-Id, Envoy-Source-Stream-Id, Envoy-Source-Seq and
+// Envoy-Session-Contexts, which names the mailbox's own context among the session's. It computes
+// the digest from the stated sender, the publication id and the source subject, and takes nothing
+// from the source's headers, a source-supplied Envoy-Publication-Digest included, so the block
+// keeps FanoutCopyHeaderMaxBytes(ContextCap) whatever the source held.
 func BuildFanoutCopyHeader(in FanoutCopy) (Headers, error) {
 	if err := checkCopyCommon(in.SourceSubject, in.OriginProject, in.MailboxStreamID); err != nil {
 		return nil, err
 	}
+	_, ctx, isSession := parseSessionMailbox(in.MailboxSubject)
 	switch {
-	case mailboxKindOf(in.MailboxSubject) != MailboxKindSession:
+	case !isSession:
 		return nil, errors.New("native: a fan-out copy goes to a session mailbox")
 	case !ValidStreamID(in.SourceStreamID):
 		return nil, errors.New("native: the source stream id is no stream id")
@@ -233,6 +332,13 @@ func BuildFanoutCopyHeader(in FanoutCopy) (Headers, error) {
 		return nil, errors.New("native: a source is stored at a sequence above 0")
 	case in.Nonce != "" && !isRandomID(in.Nonce):
 		return nil, errors.New("native: a retry nonce is 32 lowercase hex characters")
+	}
+	contexts, err := SessionContextsHeaderValue(in.SessionContexts, in.ContextCap)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(in.SessionContexts, ctx) {
+		return nil, errors.New("native: the session's contexts do not name the mailbox's own")
 	}
 	digest, err := ComputePublicationDigest(in.Sender, in.PublicationID, in.SourceSubject)
 	if err != nil {
@@ -257,6 +363,7 @@ func BuildFanoutCopyHeader(in FanoutCopy) (Headers, error) {
 		{HeaderMailboxStreamID, in.MailboxStreamID},
 		{HeaderSourceStreamID, in.SourceStreamID},
 		{HeaderSourceSeq, FormatSequence(in.SourceSeq)},
+		{HeaderSessionContexts, contexts},
 	}, nil
 }
 
@@ -277,12 +384,13 @@ func BuildRoleCopyHeader(in RoleCopy) (Headers, error) {
 	if err != nil {
 		return nil, err
 	}
+	digestHex := digest.String()
 	predecessor := FormatSequence(in.Predecessor)
 	return Headers{
 		{HeaderNatsTTL, RoleCopyTTL},
-		{HeaderNatsMsgID, RoleCopyMsgIDPrefix + digest.String()},
+		{HeaderNatsMsgID, RoleCopyMsgIDPrefix + digestHex},
 		{HeaderNatsExpectedLastSubjectSequence, predecessor},
-		{HeaderPublicationDigest, digest.String()},
+		{HeaderPublicationDigest, digestHex},
 		{HeaderOriginSubject, in.OriginSubject},
 		{HeaderOriginProject, in.OriginProject},
 		{HeaderMailboxStreamID, in.MailboxStreamID},

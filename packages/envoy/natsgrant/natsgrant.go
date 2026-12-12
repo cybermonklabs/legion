@@ -501,6 +501,38 @@ func KVRecordStore(bucket string) []string {
 	}
 }
 
+// KVRead are the subjects of the read presence.ReadSession makes on bucket, which presence.StopIf
+// makes before its delete: the last entry of each of one session's keys, read at the bucket's
+// stream leader. In the order they are sent:
+//   - $JS.API.STREAM.INFO.KV_<bucket>: the stream info with subjects_filter $KV.<bucket>.<sid>.*,
+//     one request for each page, which presence sends on the connection itself
+//     ((*nats.Conn).RequestWithContext), since nats.go's stream info gathers the pages and keeps
+//     only the last page's cluster; the stream's leader answers it. The same subject is the read
+//     of the stream's configuration that presence.StopIf makes when its delete draws no responder,
+//     jetstream's (*jetStream).Stream (nats.go v1.55.0 jetstream/jetstream.go:815).
+//   - $JS.API.STREAM.MSG.GET.KV_<bucket>: the stream message get of each key's last message
+//     (last_by_subj), which only the stream's leader answers: nats.go's legacy (*js).GetLastMsg
+//     (jsm.go:1294), which sends it through getMsg (jsm.go:1304-1334) unless asked for a direct
+//     get.
+//
+// Every reply arrives on the connection's reply inbox, which the grant this set joins subscribes.
+// The set holds no direct get, which a copy of the stream behind its leader may answer, and no
+// consumer create, flow control or consumer delete, since a consumer reads whichever copy holds it.
+// It holds no write of a key and no create, update, delete or purge of the stream, so its holder
+// changes nothing in the bucket; a delete at a revision, presence.StopIf's, is a key write that a
+// grant adds beside it. NATS authorizes subjects alone, and the info's filter and the get's subject
+// are in the request's body, so the holder reads every key and every stored message of the bucket,
+// every session's presence, as the Legion daemon must. As every grant that holds a JetStream API
+// request, it can have the server publish a JetStream answer on a reply subject of its choosing;
+// operatorReleased's comment says what that reaches.
+func KVRead(bucket string) []string {
+	stream := kvStream + bucket
+	return []string{
+		jsAPI + "STREAM.INFO." + stream,
+		jsAPI + "STREAM.MSG.GET." + stream,
+	}
+}
+
 // ListenerState is the listener state bucket's part of listenerGrant for machine machineID: the
 // nine subjects that the calls of a listener that opens bus.ListenerStateBucket send, each no
 // wider than its call. No listener of this build opens the bucket yet; the listener of

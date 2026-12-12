@@ -6,10 +6,20 @@ body: |-
   agent-input cut barrier), a project's wake lane (`projectWakeSubject`, with a private project's
   `private.<project>.` prefix), and the daemon's agent-input family with its parser, the origin a
   library gives its host and the `agent_input_refused` refusal's cases;
-  `src/envoy-native-context.ts` computes the context id; and `src/envoy-native-records.ts`
-  decodes presence, session positions and transfer keys, with their key builders and the transfer's
-  transition reason. `subjectProject` gains a row, answering no project, for each native family and
-  for `$KV.envoy_transfers.>`, and a row may name one literal subject. `scripts/gen-go.ts` writes the
+  `src/envoy-native-context.ts` computes the context id; `src/envoy-native-records.ts` decodes
+  presence, session positions and transfer keys, encodes presence and native positions to the
+  bytes Go writes, and builds their keys and the transfer's transition reason;
+  `src/envoy-native-digest.ts` computes the publication digest over a kinded publication id (a
+  `Nats-Msg-Id` or a stream position), the gap digests and the copy id;
+  `src/envoy-native-frames.ts` builds the copy header with its `Envoy-Session-Contexts` and
+  service frames, decodes frames (a registration marker with the registration record it stands
+  for) and catch-up gaps, and states the copy header and service-frame bounds as functions of the
+  context cap and the stage budgets; and `src/envoy-native-receipts.ts` encodes and decodes the
+  role-receipt answer. A native session id is at most 253 bytes of `-`, `/`, `_`, `=` and ASCII
+  letters and digits, a NATS KV key token. Every decoder refuses a number not written as a whole
+  number, `null` where a value is required, and an escaped lone
+  surrogate. `subjectProject` gains a row, answering no project, for each native family and for
+  `$KV.envoy_transfers.>`, and a row may name one literal subject. `scripts/gen-go.ts` writes the
   shared words and bounds into `packages/envoy/listenerwire/native`, and `legionProjectToken` and
   `projectWakeSubject` into `packages/envoy/listenerwire` as `LegionProjectToken` and
   `ProjectWakeSubject`. `fixtures/envoy-native/` holds the vectors both languages run.

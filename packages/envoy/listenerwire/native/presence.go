@@ -4,14 +4,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
-
-// capabilityPattern is one capability word a session advertises (aside, btw, steer, shell-input).
-var capabilityPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 // TmuxPlace is a session's pane and the window and tmux session holding it, as a presence carries
 // it, in the names every side of the listener's hop uses (listenerwire.TmuxPlace).
@@ -33,7 +29,7 @@ type TmuxPlace struct {
 // none for a client that sent no instance id (InstanceMissing), the session's metadata of the
 // listener's session record (session.SessionEntry), the plugin and its version. It holds no time:
 // a reader takes a presence's age from the entry's server-stored time. Its key is PresenceKey, and
-// the twin of its codec is packages/contracts' decodeEnvoyPresence.
+// the twins of its codec are packages/contracts' encodeEnvoyPresence and decodeEnvoyPresence.
 type Presence struct {
 	SessionID string
 	// ClientInstanceID is the instance's id, empty for a client that sent none; no code makes one
@@ -76,8 +72,8 @@ type presenceWire struct {
 // the base64url encoding without padding of the id's bytes, and <sid>._ for a client that sent no
 // id, which no encoding produces.
 func PresenceKey(sid, clientInstanceID string) (string, error) {
-	if !ValidSessionID(sid) {
-		return "", fmt.Errorf("native: %q is not a session id of the native path", sid)
+	if err := checkSessionID(sid); err != nil {
+		return "", err
 	}
 	if clientInstanceID == "" {
 		return sid + "." + PresenceMissingInstance, nil
@@ -144,7 +140,7 @@ func DecodePresence(raw []byte) (Presence, error) {
 		Dir:              r.text("dir", PresenceDirMaxBytes, false),
 		Title:            r.text("title", PresenceTitleMaxBytes, false),
 	}
-	if missing := r.boolean("instance_missing"); r.failed() == nil && missing != p.InstanceMissing() {
+	if missing := r.boolean("instance_missing"); missing != p.InstanceMissing() {
 		r.fail("instance_missing must be true exactly when client_instance_id is empty")
 	}
 	p.Capabilities = decodeCapabilities(r)

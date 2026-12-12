@@ -29,6 +29,7 @@ go_test(
         "intake_calls_test.go",
         "intake_scope_test.go",
         "intake_test.go",
+        "kv_read_test.go",
         "lanes_test.go",
         "natsgrant_jsapi_live_test.go",
         "natsgrant_live_test.go",

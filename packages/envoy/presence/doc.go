@@ -1,0 +1,16 @@
+// Package presence holds the operations on the envoy_presence bucket: the one write of a client
+// instance's presence (Write), and the Legion daemon's read of a session's presence (ReadSession)
+// and conditional stop of an ended process's presence (StopIf), which replace its calls to the
+// listener's registry read and conditional session delete.
+//
+// Every key and value is listenerwire/native's: PresenceKey names an instance's key and
+// EncodePresence writes its value, so the bridge, the client libraries and the daemon read and
+// write the same bytes. A reader takes an entry's revision and its age from the entry itself, its
+// stream sequence and the time the server stored it, and never from a field of the value, which
+// holds no time. ReadSession and StopIf read at the bucket's stream leader, never a copy of it.
+//
+// Each operation answers a failure as *Outage, which asking again can clear, or as *Refused, which
+// asking again cannot. The package creates no bucket: the provisioning table owns the bucket and
+// its settings. Write takes the bucket's handle the caller opened, and ReadSession and StopIf the
+// caller's JetStream client.
+package presence
