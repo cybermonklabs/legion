@@ -20,12 +20,25 @@ test("a whole number of milliseconds from 1 to the default is the interval", () 
   expect(read("5000")).toEqual({ ms: 5_000, warned: [] })
 })
 
-test("a longer, a zero, a fractional or an unreadable value is refused with a warning naming it, and the default stands", () => {
-  for (const raw of ["5001", "0", "-250", "2.5", "soon"]) {
+// `Number` reads each of the last five as a whole number from 1 to the default; the variable takes
+// digits alone, as cipher-client's and envoy-config's do.
+test("a longer, a zero, a fractional, an unreadable or a non-digit value is refused with a warning naming it, and the default stands", () => {
+  for (const raw of [
+    "5001",
+    "0",
+    "-250",
+    "2.5",
+    "soon",
+    "0x1F4",
+    "0b11",
+    "1e3",
+    " 250 ",
+    "250.0",
+  ]) {
     expect(read(raw)).toEqual({
       ms: 5_000,
       warned: [
-        `${VARIABLE}=${raw} is no whole number of milliseconds from 1 to 5000, so the wait stays 5000 ms`,
+        `${VARIABLE}=${raw} is no whole number of milliseconds from 1 to 5000 written in digits, so the wait stays 5000 ms`,
       ],
     })
   }

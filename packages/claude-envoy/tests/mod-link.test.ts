@@ -379,6 +379,28 @@ test("a link whose environment names a shorter hold answers an empty poll once t
   })
 })
 
+// The window in which the mod counts as connected stays two of the default hold's length, 10 s
+// after its last poll, whatever hold the variable names, so the delivery modes read off
+// `connected()` are the same with a short hold.
+test("a link whose environment names a shorter hold still counts the mod as connected for 10 s after its last poll", async () => {
+  const dir = await directory()
+  const link = await startModLink({
+    sessionId: "s7",
+    env: { XDG_RUNTIME_DIR: dir, [MOD_POLL_HOLD_VARIABLE]: "250" },
+  })
+  links.push(link)
+  const window = MOD_POLL_HOLD_MS * 2
+  await onHeldPoll(link, async (poll) => {
+    jest.advanceTimersByTime(250)
+    unwrap(await beforeTheRowsDeadline("the held poll's answer", link, poll))
+    // The poll came at the fake clock's start and is answered: only its time keeps the link live.
+    jest.advanceTimersByTime(window - 100 - 250)
+    expect(link.connected(), `${window - 100} ms after the mod's last poll`).toBe(true)
+    jest.advanceTimersByTime(200)
+    expect(link.connected(), `${window + 100} ms after the mod's last poll`).toBe(false)
+  })
+})
+
 test("a request made while a poll is held is answered at once, not after the hold", async () => {
   const dir = await directory()
   const link = await start(dir, "s8")

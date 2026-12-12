@@ -1442,13 +1442,22 @@ async function runToItsTimedWaits(
   // Written by this package's own preload in the hook's process, a step ago.
   const census: Census = JSON.parse(recorded)
   const counted = census.waits.filter((wait) => wait.ms !== 0)
+  const plainOf = (wait: TimedWait) => ({
+    file: madeIn(wait),
+    kind: wait.kind,
+    ms: wait.ms,
+    ...(wait.command === undefined ? {} : { command: wait.command }),
+  })
+  /** A wait's key as recorded, with no bound derived from another wait's. */
+  const recordedKey = (wait: TimedWait): string => {
+    const plain = plainOf(wait)
+    const cut = expected.some(
+      ({ cut, ...bare }) => cut === true && censusKey(bare) === censusKey(plain),
+    )
+    return censusKey(cut && wait.outcome !== "fired" ? { ...plain, cut: true as const } : plain)
+  }
   const key = (wait: TimedWait): string => {
-    const plain = {
-      file: madeIn(wait),
-      kind: wait.kind,
-      ms: wait.ms,
-      ...(wait.command === undefined ? {} : { command: wait.command }),
-    }
+    const plain = plainOf(wait)
     for (const derived of expected) {
       if (
         "ms" in derived ||
@@ -1458,8 +1467,12 @@ async function runToItsTimedWaits(
       )
         continue
       const inside = derived.inside
+      // The parent is matched by its recorded key, which derives nothing: a lookup that derived
+      // again would reach this same wait when no other matched, and call itself without end.
       const parent =
-        inside === undefined ? undefined : counted.find((other) => key(other) === censusKey(inside))
+        inside === undefined
+          ? undefined
+          : counted.find((other) => other !== wait && recordedKey(other) === censusKey(inside))
       if (
         inside === undefined ||
         (parent !== undefined &&
@@ -1470,10 +1483,7 @@ async function runToItsTimedWaits(
         return censusKey(cut === true && wait.outcome !== "fired" ? { ...bare, cut } : bare)
       }
     }
-    const cut = expected.some(
-      ({ cut, ...bare }) => cut === true && censusKey(bare) === censusKey(plain),
-    )
-    return censusKey(cut && wait.outcome !== "fired" ? { ...plain, cut: true as const } : plain)
+    return recordedKey(wait)
   }
   expect(
     counted.map(key).sort(),
