@@ -7271,12 +7271,17 @@ func (m *Machine) nextTimer(kind TimerKind, deliveryID string) Timer {
 // parked at its gate on (askPod, PodStarts.post). That goroutine holds no lock, so its decision
 // runs on a fresh context. A decision that answers only that the launch it ran ended for a start
 // its issue left (startLeft, StartLeftAlone) logs no fault, since startLeft wrote its own line: its
-// answer is written whole at Debug, so a reader of a timer's decisions still finds what it said.
+// answer is written whole at Debug, so a reader of a timer's decisions still finds what it said. A
+// relaunch that waits again (ErrLaunchWaits) is logged at WARN, not as a fault: launchTries armed
+// the next try, and a reviewer waiting for its pull request waits through many of them. The whole
+// error is kept, so a write that failed beside the wait is still read in that line.
 func (m *Machine) fire(ev Timer) {
 	switch err := m.Handle(m.worker(), ev); {
 	case err == nil:
 	case StartLeftAlone(err):
 		m.log.Debug("supervise: a timer's decision ended its launch for a start its issue left", "timer", string(ev.Kind), "error", err)
+	case errors.Is(err, ErrLaunchWaits):
+		m.log.Warn("supervise: a timer's relaunch waits again", "timer", string(ev.Kind), "error", err)
 	default:
 		m.log.Error("supervise: timer", "timer", string(ev.Kind), "error", err)
 	}

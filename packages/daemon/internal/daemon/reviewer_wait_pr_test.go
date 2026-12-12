@@ -91,6 +91,10 @@ func TestReviewerWaitsForPullRequestAndReceivesHeldMessage(t *testing.T) {
 	if count := strings.Count(logs.String(), `"retryAfter"`); count != 2 {
 		t.Fatalf("logged %d bounded waits, want one for each of the two attempts: %s", count, logs.String())
 	}
+	// The wait is logged once per try at WARN; a timer's retry that waits again is no fault.
+	if strings.Contains(logs.String(), `"msg":"supervise: timer"`) {
+		t.Fatalf("a waiting retry logged a timer fault: %s", logs.String())
+	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 86, Branch: "legion/LEGION-208", HeadSHA: head, State: record.PullRequestOpen, Failing: []string{}})
 	}); err != nil {

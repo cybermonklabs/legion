@@ -1,5 +1,5 @@
 kind: Fixed
-body: 'A reviewer launch with no recorded pull request waits and is retried without charging a launch failure. Once the pull request is recorded, the reviewer can start at its recorded commits.'
+body: 'A reviewer launch with no recorded pull request waits: it charges no launch failure, is tried again every 30 seconds at most, and names the wait in the claim''s last start failure; a timer''s retry that waits again is logged at WARN, not as a fault. Once the pull request is recorded, the reviewer starts at its recorded commits. A claim that waits is suspended when its issue leaves the workflow.'
 time: 2026-12-12T07:59:49Z
 custom:
     Issue: INFRA-8837
