@@ -3,14 +3,20 @@ package bus
 // Normal builds neither retain observation controls nor change request accounting.
 // The observation build installs its controls in jsapi_observation_control.go's init.
 var apiCountsOff = func(*JetStreamAPIBank) bool { return false }
-var observeAPI = func(*JetStreamAPIBank, string, uint8, uint8, JetStreamCaller, uint16) {}
+
+// observeAPI runs at each accounting boundary of a count: the bank, the boundary, the request's
+// subject where the boundary has it in hand ("" at a raw answer or refusal, whose RawAPIAttempt
+// keeps only family and caller, and at a cut), family, origin, caller and code.
+var observeAPI = func(*JetStreamAPIBank, string, string, uint8, uint8, JetStreamCaller, uint16) {}
 var observeAPIPage = func(string, int, error) {}
 var observeAPIPeriodic = func(*Client) {}
 var observeAPIOperation = func(*JetStreamAPIBank, operationKey) {}
 
-// observeAPIOperationBeforeAccounting and observeAPICutBeforeCopy run before an operation's outcome
-// takes the bank's mutex and before a cut's copy takes it. The observation build orders each count
-// against each cut with them; every other build does nothing there.
+// observeAPIAttemptBeforeAccounting, observeAPIOperationBeforeAccounting and observeAPICutBeforeCopy
+// run before an attempt or an operation's outcome takes the bank's mutex and before a cut's copy
+// takes it. The observation build orders each count against each cut with them; every other build
+// does nothing there.
+var observeAPIAttemptBeforeAccounting = func(*JetStreamAPIBank) {}
 var observeAPIOperationBeforeAccounting = func(*JetStreamAPIBank) {}
 var observeAPICutBeforeCopy = func(*JetStreamAPIBank) {}
 

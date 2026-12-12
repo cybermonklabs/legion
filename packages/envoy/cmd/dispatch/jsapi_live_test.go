@@ -30,8 +30,10 @@ import (
 )
 
 const (
-	liveAPIReady              = `"msg":"envoy-listener ready (NATS connected)"`
-	liveAPIToken              = "jsapi-process-fixture"
+	liveAPIReady = `"msg":"envoy-listener ready (NATS connected)"`
+	liveAPIToken = "jsapi-process-fixture"
+	// liveAPIMachine is the machine the rig's listener runs as, before and after its restart.
+	liveAPIMachine            = "jsapi-live"
 	orderedResetIdleHeartbeat = 5 * time.Second
 	orderedResetBound         = 30 * time.Second
 )
@@ -44,12 +46,13 @@ type liveAPIRig struct {
 	prefixes          []string
 	// background carries the listener's own work on prefixes[0] from window to window.
 	background backgroundLedger
-	// outcomesOf is the listener whose control stream outcomes holds the outcome reports of, read
-	// up to its event read, and epoch the latest cut's number that stream reported.
-	outcomesOf *listenertest.Listener
-	outcomes   []settledOperation
-	read       uint64
-	epoch      uint64
+	// eventsOf is the listener whose control stream counts and outcomes hold the count and outcome
+	// reports of, read up to its event read, and epoch the latest cut's number that stream reported.
+	eventsOf *listenertest.Listener
+	counts   []countedRequest
+	outcomes []settledOperation
+	read     uint64
+	epoch    uint64
 }
 
 func startLiveAPIListener(t *testing.T, binary, uri, machineID, prefix string) *listenertest.Listener {
@@ -142,18 +145,23 @@ func (r *liveAPIRig) recordedPrefix(t *testing.T, prefix string) int {
 
 // bracketedLiveCut is a bank cut read between two flushes of the recorder: bgBefore and bgAfter count
 // the requests on the listener's own prefix the recorder held before and after the scrape, by
-// family, and totalBefore and totalAfter those on every prefix of the rig. epoch is the cut's number
-// among the bank's cuts, and outcomes every operation outcome the control stream reported up to it.
+// background lane (on the lane's own subjects), and totalBefore and totalAfter those on every prefix
+// of the rig, by family. epoch is the cut's number among the bank's cuts; counts and outcomes are
+// every count and every operation outcome the control stream reported up to it.
 type bracketedLiveCut struct {
 	cut                     listenertest.APICut
 	bgBefore, bgAfter       map[string]uint64
 	totalBefore, totalAfter map[string]uint64
 	epoch                   uint64
+	counts                  []countedRequest
 	outcomes                []settledOperation
 	// ledger is the background ledger of the rig that took the cut.
 	ledger *backgroundLedger
 }
 
+// recordedSnapshot flushes the recorder and returns the requests it holds on every prefix of the rig,
+// by family, and those on the listener's own prefix, prefixes[0], on each request group's subjects
+// (requestGroups), by group.
 func (r *liveAPIRig) recordedSnapshot(t *testing.T) (total map[string]uint64, bg map[string]uint64) {
 	t.Helper()
 	if err := r.recorder.Flush(testwait.Context(t)); err != nil {
@@ -162,15 +170,20 @@ func (r *liveAPIRig) recordedSnapshot(t *testing.T) (total map[string]uint64, bg
 	total = make(map[string]uint64)
 	bg = make(map[string]uint64)
 	bgPrefix := r.prefixes[0]
+	groups := requestGroups(r.background.lanes)
 	for prefix, subjects := range r.recorder.Subjects() {
 		if !slices.Contains(r.prefixes, prefix) {
 			continue
 		}
 		for _, subject := range subjects {
-			fam := bus.JetStreamAPIFamily(subject)
-			total[fam]++
-			if prefix == bgPrefix {
-				bg[fam]++
+			total[bus.JetStreamAPIFamily(subject)]++
+			if prefix != bgPrefix {
+				continue
+			}
+			for _, group := range groups {
+				if group.subjects.holds(subject) {
+					bg[group.subjects.name]++
+				}
 			}
 		}
 	}
@@ -206,9 +219,16 @@ func (r *liveAPIRig) cutBracketed(t *testing.T) bracketedLiveCut {
 			t.Fatalf("%s: answers %d <= recorder [%d,%d] <= A-F %d failed", family, total.R, before[family], after[family], total.A-total.F)
 		}
 	}
-	epoch := r.readOutcomes(t, cut)
+	epoch := r.readEvents(t, cut)
 	return bracketedLiveCut{cut: cut, bgBefore: bgBefore, bgAfter: bgAfter, totalBefore: before, totalAfter: after,
-		epoch: epoch, outcomes: r.outcomes, ledger: &r.background}
+		epoch: epoch, counts: r.counts, outcomes: r.outcomes, ledger: &r.background}
+}
+
+// scrapeEvents scrapes a cut of the listener's bank with no recorder bracket, reads the control
+// stream up to it (readEvents), and returns the cut's number.
+func (r *liveAPIRig) scrapeEvents(t *testing.T) uint64 {
+	t.Helper()
+	return r.readEvents(t, listenertest.MustAPICut(t, r.listener.Metrics(t)))
 }
 
 // settledOperation is one operation outcome as the listener's control stream reported it: its key,
@@ -220,25 +240,48 @@ type settledOperation struct {
 	answered *uint64
 }
 
-// readOutcomes reads the control stream of the listener whose cut was just scraped. It returns that
-// cut's number, from its api-cut-copied report, and adds every operation outcome report to the
-// rig's until they hold, for each outcome key, as many outcomes counted before the cut as the cut
-// counts: an outcome's report follows its count by moments, so it waits on no clock.
-func (r *liveAPIRig) readOutcomes(t *testing.T, cut listenertest.APICut) uint64 {
+// countedRequest is one count of an attempt, an answer or a raw refusal as the listener's control
+// stream reported it: its key ("A family origin caller", "R family origin caller code", or
+// "F family caller" for a raw refusal, whose report names no cause), the request's subject ("" for a
+// raw answer or refusal, which RawAPIAttempt counts with no subject in hand), and the number of the
+// bank's cuts copied before it was counted.
+type countedRequest struct {
+	key, subject string
+	epoch        uint64
+}
+
+// apiRawRefusalAccounted is the boundary the bank reports once it has counted a raw refusal. No
+// hold can be armed on it, so the control stream reports each reach as a passed event.
+const apiRawRefusalAccounted = "api-raw-refusal-accounted"
+
+// readEvents reads the control stream of the listener whose cut was just scraped. It returns that
+// cut's number, from its api-cut-copied report, and adds every count and operation outcome report to
+// the rig's until they hold, for each family, as many attempts, answers and refusals counted before
+// the cut as the cut counts, and for each outcome key as many outcomes: a count's report follows the
+// count by moments, so it waits on no clock.
+func (r *liveAPIRig) readEvents(t *testing.T, cut listenertest.APICut) uint64 {
 	t.Helper()
 	control := r.listener.Control
-	if r.outcomesOf != r.listener {
-		r.outcomesOf, r.outcomes, r.read, r.epoch = r.listener, nil, 0, 0
+	if r.eventsOf != r.listener {
+		r.eventsOf, r.counts, r.outcomes, r.read, r.epoch = r.listener, nil, nil, 0, 0
 	}
 	for {
 		for _, event := range control.Events(t, r.read) {
 			r.read = event.Seq
-			switch {
-			case event.API == nil:
-			case event.Kind == listenertest.EventPassed && event.Barrier == listenertest.BarrierAPICutCopied:
-				r.epoch = event.API.Epoch
-			case event.Barrier == listenertest.BarrierAPIOperationSettled && (event.Kind == listenertest.EventPassed || event.Kind == listenertest.EventReached):
-				api := event.API
+			api := event.API
+			if api == nil || (event.Kind != listenertest.EventPassed && event.Kind != listenertest.EventReached) {
+				continue
+			}
+			switch event.Barrier {
+			case listenertest.BarrierAPICutCopied:
+				r.epoch = api.Epoch
+			case listenertest.BarrierAPIAttemptRecorded:
+				r.counts = append(r.counts, countedRequest{key: "A " + api.Family + " " + api.Origin + " " + api.Caller, subject: api.Subject, epoch: api.Epoch})
+			case listenertest.BarrierAPIAnswerAccounted:
+				r.counts = append(r.counts, countedRequest{key: "R " + api.Family + " " + api.Origin + " " + api.Caller + " " + api.Code, subject: api.Subject, epoch: api.Epoch})
+			case apiRawRefusalAccounted:
+				r.counts = append(r.counts, countedRequest{key: "F " + api.Family + " " + api.Caller, epoch: api.Epoch})
+			case listenertest.BarrierAPIOperationSettled:
 				r.outcomes = append(r.outcomes, settledOperation{
 					key:      "O " + api.Caller + " " + api.Kind + " " + api.Outcome + " " + api.Code,
 					epoch:    api.Epoch,
@@ -247,26 +290,42 @@ func (r *liveAPIRig) readOutcomes(t *testing.T, cut listenertest.APICut) uint64 
 			}
 		}
 		reported := make(map[string]uint64)
+		for _, count := range r.counts {
+			if count.epoch < r.epoch {
+				kind, family := count.key[:1], keyFamily(count.key)
+				reported[kind+" "+family]++
+			}
+		}
 		for _, outcome := range r.outcomes {
 			if outcome.epoch < r.epoch {
 				reported[outcome.key]++
 			}
 		}
-		complete := true
+		counted := make(map[string]uint64)
+		for family, total := range cut.Families {
+			counted["A "+family], counted["R "+family], counted["F "+family] = total.A, total.R, total.F
+		}
 		for key, n := range cut.Events {
-			if !strings.HasPrefix(key, "O ") || reported[key] == n {
-				continue
+			if strings.HasPrefix(key, "O ") {
+				counted[key] = n
 			}
+		}
+		complete := true
+		for key, n := range counted {
 			if reported[key] > n {
-				t.Fatalf("the control stream reported %d outcomes %q before the cut numbered %d, which counts %d", reported[key], key, r.epoch, n)
+				t.Fatalf("the control stream reported %d counts %q before the cut numbered %d, which counts %d", reported[key], key, r.epoch, n)
 			}
-			complete = false
+			complete = complete && reported[key] == n
 		}
 		if complete {
 			return r.epoch
 		}
-		control.Await(t, r.read, "the report of each outcome the cut counted", func(event listenertest.Event) bool {
-			return event.Barrier == listenertest.BarrierAPIOperationSettled
+		control.Await(t, r.read, "the report of each count the cut counted", func(event listenertest.Event) bool {
+			switch event.Barrier {
+			case listenertest.BarrierAPIAttemptRecorded, listenertest.BarrierAPIAnswerAccounted, apiRawRefusalAccounted, listenertest.BarrierAPIOperationSettled:
+				return true
+			}
+			return false
 		})
 	}
 }
@@ -326,65 +385,139 @@ func reconcileBackground(t *testing.T, what, bgPrefix string, opening, closing b
 	}
 }
 
+// laneSubjects is the set of subjects a background lane sends its requests on: name says it in
+// messages, and holds reports whether subject is one of them.
+type laneSubjects struct {
+	name  string
+	holds func(subject string) bool
+}
+
+// exactSubject is the set of subject alone.
+func exactSubject(subject string) laneSubjects {
+	return laneSubjects{name: subject, holds: func(s string) bool { return s == subject }}
+}
+
+// subjectsUnder is the set of base and every subject under it, base followed by a dot.
+func subjectsUnder(base string) laneSubjects {
+	return laneSubjects{name: base + "[.*]", holds: func(s string) bool { return s == base || strings.HasPrefix(s, base+".") }}
+}
+
 // backgroundLane is one kind of request the listener sends on its own inbox prefix while a fixture
-// works. attempt and answer are the keys of its attempts and of their answers with no code;
-// resolved, the key prefixes of every answer and refusal of its attempts, whatever their code or
-// cause; outcomes, the operation outcomes one of its answers can end in; family, the family the
-// recorder counts its requests under.
+// works, on subjects of its own. attempt and answer are the bank keys of its attempts and of their
+// answers with no code; answers is the key prefix of every answer whatever its code, and refusal the
+// key the control stream reports its raw refusals under, "" for an SDK lane, which has none;
+// outcomes are the operation outcomes one of its answers can end in; family is the family its
+// requests count under.
+//
+// An SDK lane's attempts and answers are its own by their subjects, which the SDK trace hands the
+// bank. A raw lane's attempts are its own by their subjects too, but its answers and refusals carry
+// none: RawAPIAttempt keeps only the family and the caller, and the bank counts the answer or the
+// refusal with what the attempt keeps. So a raw lane places them by key, and every window asserts
+// that each attempt of the lane's key in the lifetime is on the lane's subjects (rawSubjects). An
+// answer or a refusal of that key resolves an attempt of the same key, so every one of them
+// resolves an attempt of the lane, and the key alone places it exactly.
 type backgroundLane struct {
-	name, family    string
-	attempt, answer string
-	resolved        []string
-	outcomes        []string
+	name, family     string
+	attempt, answer  string
+	answers, refusal string
+	raw              bool
+	subjects         laneSubjects
+	outcomes         []string
 }
 
-// backgroundLanes are the listener's own requests a window can hold: its KV watchers' reads of their
-// buckets' streams (kvwatch's stream probe, every streamProbeInterval, and the self-health's Check),
-// the kept lane's reads, the self-health's durable probe, the session sweep's consumer list, and the
-// role-claims watcher's scheduled re-read. That watcher (store.newRoleWatcher) reads its bucket whole
-// again a minute after each read that completed (kvwatch.WithScheduledRead(roleClaimRepairInterval),
-// internal/store/role_claim_repair.go:26): it installs a new watch, whose ordered consumer nats.go
-// creates, and retires the old one, whose consumer nats.go deletes. The re-read's check of the
-// bucket's stream before it completes is the STREAM.INFO lane's.
-var backgroundLanes = []backgroundLane{
-	{name: "STREAM.INFO", family: "STREAM.INFO", attempt: "A STREAM.INFO sdk none", answer: "R STREAM.INFO sdk none none",
-		resolved: []string{"R STREAM.INFO sdk none "}},
-	{name: "kept-lane STREAM.INFO", family: "STREAM.INFO", attempt: "A STREAM.INFO raw kept_lane", answer: "R STREAM.INFO raw kept_lane none",
-		resolved: []string{"R STREAM.INFO raw kept_lane ", "F STREAM.INFO kept_lane "},
-		outcomes: []string{"O kept_lane api success none", "O stream_subjects api success none"}},
-	{name: "self-health CONSUMER.INFO", family: "CONSUMER.INFO", attempt: "A CONSUMER.INFO sdk none", answer: "R CONSUMER.INFO sdk none none",
-		resolved: []string{"R CONSUMER.INFO sdk none "},
-		outcomes: []string{"O durable api success none"}},
-	{name: "session-sweep CONSUMER.LIST", family: "CONSUMER.LIST", attempt: "A CONSUMER.LIST raw session_consumers", answer: "R CONSUMER.LIST raw session_consumers none",
-		resolved: []string{"R CONSUMER.LIST raw session_consumers ", "F CONSUMER.LIST session_consumers "},
-		outcomes: []string{"O session_consumers api success none"}},
-	{name: "role-claims CONSUMER.CREATE", family: "CONSUMER.CREATE", attempt: "A CONSUMER.CREATE sdk none", answer: "R CONSUMER.CREATE sdk none none",
-		resolved: []string{"R CONSUMER.CREATE sdk none "}},
-	{name: "role-claims CONSUMER.DELETE", family: "CONSUMER.DELETE", attempt: "A CONSUMER.DELETE sdk none", answer: "R CONSUMER.DELETE sdk none none",
-		resolved: []string{"R CONSUMER.DELETE sdk none "}},
+// sdkLane is the lane name of the SDK requests of family on subjects.
+func sdkLane(name, family string, subjects laneSubjects, outcomes ...string) backgroundLane {
+	return backgroundLane{name: name, family: family, attempt: "A " + family + " sdk none", answer: "R " + family + " sdk none none",
+		answers: "R " + family + " sdk none ", subjects: subjects, outcomes: outcomes}
 }
 
-// resolvedDelta is the count of every answer and refusal of lane's attempts from one cut to a later
-// one.
-func (lane backgroundLane) resolvedDelta(from, to listenertest.APICut) uint64 {
-	var n uint64
-	for key := range to.Events {
-		for _, prefix := range lane.resolved {
-			if strings.HasPrefix(key, prefix) {
-				n += eventDelta(from, to, key)
-			}
+// rawLane is the lane name of the raw requests of family that caller sends on subjects.
+func rawLane(name, family, caller string, subjects laneSubjects, outcomes ...string) backgroundLane {
+	return backgroundLane{name: name, family: family, attempt: "A " + family + " raw " + caller, answer: "R " + family + " raw " + caller + " none",
+		answers: "R " + family + " raw " + caller + " ", refusal: "F " + family + " " + caller, raw: true, subjects: subjects, outcomes: outcomes}
+}
+
+// backgroundLanes are the requests the listener of machine sends on its own that a window can hold,
+// each lane on its own subjects:
+//   - its KV watchers' reads of their buckets' streams (kvwatch's stream probe, every
+//     streamProbeInterval, its read before a re-read completes, and the self-health's Check);
+//   - the kept-role sweep's raw reads of the notification stream's state (stream_state.go);
+//   - the self-health's durable probe of the machine's durable (bus.ListenerDurable);
+//   - the session sweep's raw consumer list of the notification stream;
+//   - the role-claims watcher's scheduled re-read. That watcher (store.newRoleWatcher) reads its
+//     bucket whole again a minute after each read that completed
+//     (kvwatch.WithScheduledRead(roleClaimRepairInterval), internal/store/role_claim_repair.go:26):
+//     it installs a new watch, whose ordered consumer nats.go creates, and retires the old one,
+//     whose consumer nats.go deletes, both on the role bucket's stream.
+func backgroundLanes(machine string) []backgroundLane {
+	roles := "KV_" + bus.RoleClaimBucket
+	return []backgroundLane{
+		sdkLane("STREAM.INFO", "STREAM.INFO", laneSubjects{name: "$JS.API.STREAM.INFO.KV_*", holds: func(s string) bool {
+			return strings.HasPrefix(s, "$JS.API.STREAM.INFO.KV_")
+		}}),
+		rawLane("kept-lane STREAM.INFO", "STREAM.INFO", "kept_lane", exactSubject("$JS.API.STREAM.INFO."+bus.Stream),
+			"O kept_lane api success none", "O stream_subjects api success none"),
+		sdkLane("self-health CONSUMER.INFO", "CONSUMER.INFO", exactSubject("$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.ListenerDurable(machine)),
+			"O durable api success none"),
+		rawLane("session-sweep CONSUMER.LIST", "CONSUMER.LIST", "session_consumers", exactSubject("$JS.API.CONSUMER.LIST."+bus.Stream),
+			"O session_consumers api success none"),
+		sdkLane("role-claims CONSUMER.CREATE", "CONSUMER.CREATE", subjectsUnder("$JS.API.CONSUMER.CREATE."+roles)),
+		sdkLane("role-claims CONSUMER.DELETE", "CONSUMER.DELETE", subjectsUnder("$JS.API.CONSUMER.DELETE."+roles)),
+	}
+}
+
+// attempted, answered, resolved and refused report whether count is an attempt of lane, an answer to
+// one with no code, an answer whatever its code or a refusal, and a refusal.
+func (lane backgroundLane) attempted(count countedRequest) bool {
+	return count.key == lane.attempt && lane.subjects.holds(count.subject)
+}
+
+func (lane backgroundLane) answered(count countedRequest) bool {
+	return count.key == lane.answer && (lane.raw || lane.subjects.holds(count.subject))
+}
+
+func (lane backgroundLane) resolved(count countedRequest) bool {
+	return (strings.HasPrefix(count.key, lane.answers) && (lane.raw || lane.subjects.holds(count.subject))) || lane.refused(count)
+}
+
+func (lane backgroundLane) refused(count countedRequest) bool {
+	return lane.refusal != "" && count.key == lane.refusal
+}
+
+// laneCounts is a lane's attempts, answers with no code, answers and refusals, and refusals.
+type laneCounts struct{ attempts, answers, resolved, refused uint64 }
+
+// counts is lane's laneCounts of the counts made from the cut numbered from to the cut numbered to.
+func (lane backgroundLane) counts(counts []countedRequest, from, to uint64) laneCounts {
+	var c laneCounts
+	for _, count := range counts {
+		if count.epoch < from || count.epoch >= to {
+			continue
+		}
+		if lane.attempted(count) {
+			c.attempts++
+		}
+		if lane.answered(count) {
+			c.answers++
+		}
+		if lane.resolved(count) {
+			c.resolved++
+		}
+		if lane.refused(count) {
+			c.refused++
 		}
 	}
-	return n
+	return c
 }
 
-// unresolvedAt is lane's own balance at cut: its attempts that no answer or refusal resolved.
-func (lane backgroundLane) unresolvedAt(cut listenertest.APICut) (uint64, error) {
-	resolved := lane.resolvedDelta(listenertest.APICut{}, cut)
-	if attempts := cut.Events[lane.attempt]; resolved <= attempts {
-		return attempts - resolved, nil
+// unresolvedAt is lane's own attempts that no answer or refusal resolved by cut: its own balance,
+// in which no fixture attempt counts, since none is on its subjects.
+func (lane backgroundLane) unresolvedAt(cut bracketedLiveCut) (uint64, error) {
+	c := lane.counts(cut.counts, 0, cut.epoch)
+	if c.resolved > c.attempts {
+		return 0, fmt.Errorf("by the cut numbered %d the bank resolved %d %s attempts on %s, of %d", cut.epoch, c.resolved, lane.name, lane.subjects.name, c.attempts)
 	}
-	return 0, fmt.Errorf("the cut at %.9f resolved %d %s attempts of %d", cut.At, resolved, lane.name, cut.Events[lane.attempt])
+	return c.attempts - c.resolved, nil
 }
 
 // eventDelta is the count of key from one cut to a later one, and 0 where it fell, which the
@@ -396,82 +529,6 @@ func eventDelta(from, to listenertest.APICut, key string) uint64 {
 	return to.Events[key] - from.Events[key]
 }
 
-// backgroundLedger carries the listener's own background work across the windows of one listener
-// lifetime, so each attempt, answer, request and operation outcome of it counts in the window where
-// it happened. An attempt the bank counted before a window's closing cut and answered after it stays
-// unanswered at that cut, and its answer counts in the window, or the gap between windows, where it
-// landed, never in the window of its attempt.
-//
-// Over consecutive windows a lane's attempts and answers balance exactly: the attempts it carries
-// unanswered out of a window are those it carried into it, plus the window's attempts, less the
-// window's answers; no window counts an answer beyond those; and what it carries is part of the
-// lane's own balance A-R-F at every cut. The first window of a lifetime carries in every attempt
-// unresolved at its opening, since the fixture's work before it has settled. A gap between windows
-// carries the lane's attempts less its answers and refusals: the fixture's settled work there
-// cancels, and a fixture attempt that the next window answers is named with beforeOpening.
-//
-// The bank's background attempts and the recorder's background requests balance the same way, by
-// family: the ledger carries the background attempts the bank counted by a cut's scrape that the
-// server had not received when the cut's second recorder flush ended, less those it received by
-// then that were attempted after the scrape. A window adds its background attempts and takes off the
-// requests the recorder received on the listener's prefix in it. A gap adds the family's attempts
-// less its refusals and takes off the requests the recorder received on every prefix of the rig in
-// it, since the fixture's own requests in a gap reach the server within the gap. The first window of
-// a lifetime carries in the family's attempts less refusals less every request the recorder holds.
-// At every cut what it carries is no more than the family's unresolved attempts that are not the
-// fixture's, since the server answers no request it has not received; and the requests the recorder
-// held before the cut's scrape are no more than the attempts the bank had counted by it. At the last
-// cut of a lifetime (end) every request it carries must be one that a hold of the step keeps unsent.
-//
-// An operation outcome ends one answer: a window counts an outcome only for an answer counted in it
-// or before it that no window counted that outcome for. A gap's answers are owed their outcomes and
-// a gap's outcomes pay none, since the fixture's work in a gap can count the same outcome. An outcome
-// whose operation counted its last answer before the lifetime's first window, as the control
-// stream's epochs say (settledOperation), is carried in to the window where it lands.
-type backgroundLedger struct {
-	lifetime [4]uint32
-	start    float64
-	// last is the closing cut of the last window reconciled, nil before the first.
-	last *bracketedLiveCut
-	// anchor is the epoch of the opening cut of the lifetime's first window.
-	anchor uint64
-	// unanswered is, by lane, the background attempts that no answer or refusal resolved at last.
-	unanswered map[string]uint64
-	// answered is, by lane, the background answers the last window counted.
-	answered map[string]uint64
-	// owed is, by outcome key, the background answers whose outcome no window counted yet.
-	owed map[string]uint64
-	// carriedIn is, by outcome key, the outcomes the last window counted whose operation counted
-	// its last answer before the lifetime's first window.
-	carriedIn map[string]uint64
-	// unreceived is, by family, the background requests the server had not received at last.
-	unreceived map[string]int64
-	// fixtureUnresolved is, by family, the fixture's own attempts unresolved at last.
-	fixtureUnresolved map[string]int64
-	// fixture is, by attempt key, the fixture's attempts since last that the next window answers.
-	fixture map[string]uint64
-}
-
-// beforeOpening names n attempts of attempt that the fixture made after the last window and before
-// the next window's opening cut, and whose answers that window expects.
-func (l *backgroundLedger) beforeOpening(attempt string, n uint64) {
-	if l.fixture == nil {
-		l.fixture = make(map[string]uint64)
-	}
-	l.fixture[attempt] += n
-}
-
-// backgroundFamilies are the families of backgroundLanes, each once, in their order.
-func backgroundFamilies() []string {
-	var families []string
-	for _, lane := range backgroundLanes {
-		if !slices.Contains(families, lane.family) {
-			families = append(families, lane.family)
-		}
-	}
-	return families
-}
-
 // keyFamily is the family a counter key of the bank names, "" for an operation outcome's.
 func keyFamily(key string) string {
 	if fields := strings.Fields(key); len(fields) > 1 && fields[0] != "O" {
@@ -480,107 +537,169 @@ func keyFamily(key string) string {
 	return ""
 }
 
-// backgroundCarry is what the ledger carries to a cut: by lane, the background attempts unanswered
-// there; by outcome key, the background answers owed an outcome; and by family, the background
-// requests the server had not received and the fixture's own unresolved attempts.
-type backgroundCarry struct {
-	unanswered        map[string]uint64
-	owed              map[string]uint64
-	unreceived        map[string]int64
-	fixtureUnresolved map[string]int64
+// backgroundLedger checks the listener's own background work across the windows of one listener
+// lifetime, so each attempt, answer, request and operation outcome of it counts in the window where
+// it happened. Each lane takes only the counts on its own subjects, and the epoch each count's report
+// carries places it between two cuts, so a lane's counts in a window, and its balance at a cut, are
+// exact: an attempt the bank counted before a window's closing cut and answered after it stays
+// unresolved at that cut, and its answer counts in the window, or the gap between windows, where it
+// landed. The fixture sends no request on a lane's subjects, so the fixture's want and the lanes'
+// counts make up a window's count of each lane key: an attempt or answer of a lane's key beyond the
+// fixture's want on no lane's subjects fits no lane, and its window fails at once, naming it.
+//
+// The bank's attempts and the recorder's requests balance by request group, the lanes that send on
+// the same subjects (the recorder tells requests apart by subject only), on the listener's own
+// prefix: at a cut, the group's attempts the bank counted by the scrape, less its refusals, less the
+// requests on its subjects the recorder held when the cut's second flush ended, are no more than the
+// group's unresolved attempts, since the server answers no request it has not received; and the
+// requests the recorder held before the scrape are no more than the attempts counted by it. At the
+// last cut of a lifetime (end) the group's requests the server never received are exactly its
+// unresolved attempts, each one a hold of the step keeps unsent.
+//
+// An operation outcome ends one answer: a window counts an outcome only for an answer counted in it
+// or before it that no window counted that outcome for. A gap's answers are owed their outcomes and
+// a gap's outcomes pay none, since the fixture's work in a gap can count the same outcome. An outcome
+// whose operation counted its last answer before the lifetime's first window, as the control
+// stream's epochs say (settledOperation), is carried in to the window where it lands.
+type backgroundLedger struct {
+	// lanes are the lanes of the rig's listener (backgroundLanes).
+	lanes    []backgroundLane
+	lifetime [4]uint32
+	start    float64
+	// last is the closing cut of the last window reconciled, nil before the first.
+	last *bracketedLiveCut
+	// anchor is the epoch of the opening cut of the lifetime's first window.
+	anchor uint64
+	// unanswered is, by lane, its attempts that no answer or refusal resolved at last.
+	unanswered map[string]uint64
+	// answered is, by lane, its answers with no code the last window counted.
+	answered map[string]uint64
+	// unreceived is, by request group, its requests the server had not received at last.
+	unreceived map[string]int64
+	// owed is, by outcome key, the background answers whose outcome no window counted yet.
+	owed map[string]uint64
+	// carriedIn is, by outcome key, the outcomes the last window counted whose operation counted
+	// its last answer before the lifetime's first window.
+	carriedIn map[string]uint64
 }
 
-// carryTo carries the ledger to cut, through the gap after the last window or, where cut is the
-// first of its lifetime the ledger reaches, from the cut alone, and checks what it carries there. It
-// reports whether cut is that first one, and changes nothing of the ledger.
-func (l *backgroundLedger) carryTo(bgPrefix string, cut bracketedLiveCut) (backgroundCarry, bool, error) {
-	o := cut.cut
-	first := l.last == nil || l.lifetime != o.Lifetime || l.start != o.Start
-	carry := backgroundCarry{
-		unanswered:        make(map[string]uint64, len(backgroundLanes)),
-		owed:              make(map[string]uint64),
-		unreceived:        make(map[string]int64),
-		fixtureUnresolved: make(map[string]int64),
-	}
-	if !first {
-		maps.Copy(carry.owed, l.owed)
-		maps.Copy(carry.fixtureUnresolved, l.fixtureUnresolved)
-	}
-	for _, lane := range backgroundLanes {
-		named := l.fixture[lane.attempt]
-		carry.fixtureUnresolved[lane.family] += int64(named)
-		open, err := lane.unresolvedAt(o)
-		if err != nil {
-			return carry, first, err
+// requestGroup is the lanes that send their requests on the same subjects. The recorder tells
+// requests apart by subject alone, so their requests balance together.
+type requestGroup struct {
+	subjects laneSubjects
+	lanes    []backgroundLane
+}
+
+// requestGroups groups lanes by the name of their subjects, in the lanes' order.
+func requestGroups(lanes []backgroundLane) []requestGroup {
+	var groups []requestGroup
+	for _, lane := range lanes {
+		i := slices.IndexFunc(groups, func(g requestGroup) bool { return g.subjects.name == lane.subjects.name })
+		if i < 0 {
+			groups = append(groups, requestGroup{subjects: lane.subjects})
+			i = len(groups) - 1
 		}
-		if first {
-			if named > open {
-				return carry, first, fmt.Errorf("%d fixture %s attempts named before the lifetime's first window, with %d unresolved at its opening", named, lane.name, open)
-			}
-			carry.unanswered[lane.name] = open - named
+		groups[i].lanes = append(groups[i].lanes, lane)
+	}
+	return groups
+}
+
+// names is the names of the group's lanes, for messages.
+func (g requestGroup) names() string {
+	names := make([]string, 0, len(g.lanes))
+	for _, lane := range g.lanes {
+		names = append(names, lane.name)
+	}
+	return strings.Join(names, " and ")
+}
+
+// requestsAt is group's requests the server had not received at cut: its lanes' attempts counted
+// by the scrape less their refusals less the requests on its subjects the recorder held after the
+// scrape, checked against its lanes' unresolved attempts there and against the requests the
+// recorder held before the scrape.
+func requestsAt(group requestGroup, where, bgPrefix string, cut bracketedLiveCut) (int64, error) {
+	var sent, unresolved int64
+	for _, lane := range group.lanes {
+		c := lane.counts(cut.counts, 0, cut.epoch)
+		open, err := lane.unresolvedAt(cut)
+		if err != nil {
+			return 0, err
+		}
+		sent += int64(c.attempts) - int64(c.refused)
+		unresolved += int64(open)
+	}
+	unreceived := sent - int64(cut.bgAfter[group.subjects.name])
+	if unreceived > unresolved {
+		return 0, fmt.Errorf("%d background requests of %s on %s the server had not received at the %s, beyond the %d attempts on %s unresolved there", unreceived, group.names(), bgPrefix, where, unresolved, group.subjects.name)
+	}
+	if early := sent - int64(cut.bgBefore[group.subjects.name]); early < 0 {
+		return 0, fmt.Errorf("the recorder held %d requests on %s on %s before the %s's scrape that the bank had not counted by it as %s attempts", -early, group.subjects.name, bgPrefix, where, group.names())
+	}
+	return unreceived, nil
+}
+
+// rawSubjects asserts what places a raw lane's answers and refusals by key: each attempt of the
+// lane's key counted before the cut numbered to is on the lane's subjects.
+func (l *backgroundLedger) rawSubjects(counts []countedRequest, to uint64) error {
+	for _, lane := range l.lanes {
+		if !lane.raw {
 			continue
 		}
-		attempts, resolved := eventDelta(l.last.cut, o, lane.attempt), lane.resolvedDelta(l.last.cut, o)
-		if named > attempts {
-			return carry, first, fmt.Errorf("%d fixture %s attempts named before the opening, of %d the gap before it counted", named, lane.name, attempts)
+		for _, count := range counts {
+			if count.epoch < to && count.key == lane.attempt && !lane.subjects.holds(count.subject) {
+				return fmt.Errorf("an attempt %q on %s, counted after the cut numbered %d, is on no subject of the raw lane %s (%s), whose answers and refusals the ledger places by that key", count.key, count.subject, count.epoch, lane.name, lane.subjects.name)
+			}
 		}
-		gap := l.unanswered[lane.name] + attempts - named
-		if resolved > gap {
-			return carry, first, fmt.Errorf("the gap before the opening resolved %d %s attempts, of %d background attempts carried into it or made in it", resolved, lane.name, gap)
-		}
-		carry.unanswered[lane.name] = gap - resolved
-		if carry.unanswered[lane.name] > open {
-			return carry, first, fmt.Errorf("%d background %s attempts carried unanswered to the opening, beyond the %d the lane holds unresolved there", carry.unanswered[lane.name], lane.name, open)
-		}
-		for _, key := range lane.outcomes {
-			carry.owed[key] += eventDelta(l.last.cut, o, lane.answer)
-		}
-	}
-	for _, family := range backgroundFamilies() {
-		sent := func(c listenertest.APICut) int64 { return int64(c.Families[family].A) - int64(c.Families[family].F) }
-		if first {
-			carry.unreceived[family] = sent(o) - int64(cut.totalAfter[family])
-		} else {
-			carry.unreceived[family] = l.unreceived[family] + sent(o) - sent(l.last.cut) - (int64(cut.totalAfter[family]) - int64(l.last.totalAfter[family]))
-		}
-		if err := requestsAt("opening", bgPrefix, family, cut, carry.unreceived[family], carry.fixtureUnresolved[family]); err != nil {
-			return carry, first, err
-		}
-	}
-	return carry, first, nil
-}
-
-// requestsAt checks the background requests of family on bgPrefix that the server had not received
-// at cut, unreceived, against the family's own unresolved attempts there less the fixture's, fixture,
-// and against the requests the recorder held before the cut's scrape.
-func requestsAt(where, bgPrefix, family string, cut bracketedLiveCut, unreceived, fixture int64) error {
-	unresolved := cut.cut.Families[family].B - fixture
-	if unresolved < 0 {
-		return fmt.Errorf("the %s holds %d %s attempts unresolved, fewer than the fixture's %d", where, cut.cut.Families[family].B, family, fixture)
-	}
-	if unreceived > unresolved {
-		return fmt.Errorf("%d background %s requests on %s the server had not received at the %s, beyond the %d background attempts unresolved there", unreceived, family, bgPrefix, where, unresolved)
-	}
-	if early := unreceived + int64(cut.bgAfter[family]) - int64(cut.bgBefore[family]); early < 0 {
-		return fmt.Errorf("the recorder held %d background %s requests on %s before the %s's scrape that the bank had not counted by it", -early, family, bgPrefix, where)
 	}
 	return nil
 }
 
-// carryRequests carries the background requests of each family that the server had not received
-// through the window from opening to closing: those carried to the opening, plus the window's
-// background attempts, less the requests the recorder received on bgPrefix in the window. It checks
-// them at the closing against fixture, the fixture's own unresolved attempts there.
-func carryRequests(bgPrefix string, opening, closing bracketedLiveCut, carried map[string]int64, attempts map[string]uint64, fixture map[string]int64) (map[string]int64, error) {
-	unreceived := make(map[string]int64, len(carried))
-	for _, family := range backgroundFamilies() {
-		received := int64(closing.bgAfter[family]) - int64(opening.bgAfter[family])
-		unreceived[family] = carried[family] + int64(attempts[family]) - received
-		if err := requestsAt("closing", bgPrefix, family, closing, unreceived[family], fixture[family]); err != nil {
-			return nil, err
+// laneCheck requires, for each key a lane counts attempts or answers with no code under, the window's
+// count of the key beyond the fixture's want to be exactly the count its lanes hold on their own
+// subjects, and names, where it is not, each subject of the key's counts in the window that no lane
+// holds.
+func (l *backgroundLedger) laneCheck(opening, closing bracketedLiveCut, want map[string]uint64) error {
+	keys := make(map[string][]backgroundLane)
+	var order []string
+	for _, lane := range l.lanes {
+		for _, key := range []string{lane.attempt, lane.answer} {
+			if keys[key] == nil {
+				order = append(order, key)
+			}
+			keys[key] = append(keys[key], lane)
 		}
 	}
-	return unreceived, nil
+	for _, key := range order {
+		lanes := keys[key]
+		var held uint64
+		other := make(map[string]uint64)
+		for _, count := range closing.counts {
+			if count.key != key || count.epoch < opening.epoch || count.epoch >= closing.epoch {
+				continue
+			}
+			owned := false
+			for _, lane := range lanes {
+				owned = owned || lane.attempted(count) || lane.answered(count)
+			}
+			if !owned {
+				other[count.subject]++
+				continue
+			}
+			held++
+		}
+		if counted := eventDelta(opening.cut, closing.cut, key); int64(counted)-int64(want[key]) != int64(held) {
+			var holders, named []string
+			for _, lane := range lanes {
+				holders = append(holders, lane.name+" on "+lane.subjects.name)
+			}
+			for _, subject := range slices.Sorted(maps.Keys(other)) {
+				named = append(named, fmt.Sprintf("%s ×%d", subject, other[subject]))
+			}
+			return fmt.Errorf("the window counted %d %q, of which the fixture's want is %d and the lanes (%s) hold %d on their own subjects; counts of the key on no lane's subject: %s",
+				counted, key, want[key], strings.Join(holders, ", "), held, strings.Join(named, ", "))
+		}
+	}
+	return nil
 }
 
 // carriedInOutcomes counts, by outcome key, the outcomes counted in the window from opening to
@@ -596,88 +715,92 @@ func carriedInOutcomes(anchor uint64, opening, closing bracketedLiveCut) map[str
 	return in
 }
 
-// reconcile carries the ledger to opening, through the gap after the last window or into the
-// lifetime's first window, and then through the window to closing, adding the window's own
-// background counts to want and its background attempts to accepted. It returns, for the log, what
-// each lane and family carried, and an error, with neither map and the ledger unchanged, where a
-// count breaks a balance.
+// reconcile checks the window from opening to closing lane by lane and adds the window's own
+// background counts to want and its background attempts to accepted. It returns, for the log, each
+// lane's balance, and an error, with neither map and the ledger unchanged, where a count fits no lane
+// or breaks a balance.
 func (l *backgroundLedger) reconcile(bgPrefix string, opening, closing bracketedLiveCut, want, accepted map[string]uint64) ([]string, error) {
 	o, c := opening.cut, closing.cut
 	if o.Lifetime != c.Lifetime || o.Start != c.Start {
 		return nil, fmt.Errorf("the window's cuts are of different lifetimes")
 	}
-	carry, first, err := l.carryTo(bgPrefix, opening)
-	if err != nil {
+	first := l.last == nil || l.lifetime != o.Lifetime || l.start != o.Start
+	if err := l.rawSubjects(closing.counts, closing.epoch); err != nil {
+		return nil, err
+	}
+	if err := l.laneCheck(opening, closing, want); err != nil {
 		return nil, err
 	}
 	anchor := l.anchor
+	owed := make(map[string]uint64)
 	if first {
 		anchor = opening.epoch
-	}
-	fixture := maps.Clone(carry.fixtureUnresolved)
-	for key, n := range want {
-		switch family := keyFamily(key); {
-		case !slices.Contains(backgroundFamilies(), family):
-		case strings.HasPrefix(key, "A "):
-			fixture[family] += int64(n)
-		default:
-			fixture[family] -= int64(n)
+	} else {
+		maps.Copy(owed, l.owed)
+		for _, lane := range l.lanes {
+			gap := lane.counts(opening.counts, l.last.epoch, opening.epoch)
+			for _, key := range lane.outcomes {
+				owed[key] += gap.answers
+			}
 		}
 	}
-
-	// beyond is the window's count of key beyond what the fixture's work expects of it.
-	beyond := func(key string) uint64 { return max(eventDelta(o, c, key), want[key]) - want[key] }
 	carriedIn := carriedInOutcomes(anchor, opening, closing)
-	type laneWindow struct{ attempts, answers, unanswered uint64 }
-	windows := make([]laneWindow, len(backgroundLanes))
-	owed := carry.owed
+	beyond := func(key string) uint64 { return max(eventDelta(o, c, key), want[key]) - want[key] }
+	type laneWindow struct {
+		in, out      uint64
+		counts       laneCounts
+		unreceivedIn int64
+		left         int64
+	}
+	windows := make([]laneWindow, len(l.lanes))
 	outcomes := make(map[string]uint64)
 	credited := make(map[string]uint64)
-	attempts := make(map[string]uint64)
-	for i, lane := range backgroundLanes {
-		w := laneWindow{attempts: beyond(lane.attempt), answers: beyond(lane.answer)}
-		if w.answers > carry.unanswered[lane.name]+w.attempts {
-			return nil, fmt.Errorf("the window counted %d background %s answers, with %d background attempts unanswered at its opening and %d made in it", w.answers, lane.name, carry.unanswered[lane.name], w.attempts)
-		}
-		w.unanswered = carry.unanswered[lane.name] + w.attempts - w.answers
-		closed, err := lane.unresolvedAt(c)
-		if err != nil {
+	for i, lane := range l.lanes {
+		w := laneWindow{counts: lane.counts(closing.counts, opening.epoch, closing.epoch)}
+		var err error
+		if w.in, err = lane.unresolvedAt(opening); err != nil {
 			return nil, err
 		}
-		if w.unanswered > closed {
-			return nil, fmt.Errorf("%d background %s attempts unanswered at the closing, beyond the %d the lane holds unresolved there", w.unanswered, lane.name, closed)
+		if w.out, err = lane.unresolvedAt(closing); err != nil {
+			return nil, err
+		}
+		if w.in+w.counts.attempts != w.out+w.counts.resolved {
+			return nil, fmt.Errorf("background %s: %d unresolved at the opening + %d attempted - %d resolved != %d unresolved at the closing", lane.name, w.in, w.counts.attempts, w.counts.resolved, w.out)
+		}
+		if w.unreceivedIn, err = requestsAt(lane, "opening", bgPrefix, opening); err != nil {
+			return nil, err
+		}
+		if w.left, err = requestsAt(lane, "closing", bgPrefix, closing); err != nil {
+			return nil, err
 		}
 		for _, key := range lane.outcomes {
 			n := beyond(key)
 			credited[key] = min(n, carriedIn[key])
-			if n-credited[key] > owed[key]+w.answers {
-				return nil, fmt.Errorf("the window counted %d background outcomes %q, %d of them carried in, with %d background %s answers owing one", n, key, credited[key], owed[key]+w.answers, lane.name)
+			if n-credited[key] > owed[key]+w.counts.answers {
+				return nil, fmt.Errorf("the window counted %d background outcomes %q, %d of them carried in, with %d background %s answers owing one", n, key, credited[key], owed[key]+w.counts.answers, lane.name)
 			}
-			owed[key] = owed[key] + w.answers - (n - credited[key])
+			owed[key] = owed[key] + w.counts.answers - (n - credited[key])
 			outcomes[key] = n
 		}
-		attempts[lane.family] += w.attempts
 		windows[i] = w
-	}
-	unreceived, err := carryRequests(bgPrefix, opening, closing, carry.unreceived, attempts, fixture)
-	if err != nil {
-		return nil, err
 	}
 
 	var lines []string
-	unanswered := make(map[string]uint64, len(backgroundLanes))
-	answered := make(map[string]uint64, len(backgroundLanes))
-	for i, lane := range backgroundLanes {
+	unanswered := make(map[string]uint64, len(l.lanes))
+	answered := make(map[string]uint64, len(l.lanes))
+	unreceived := make(map[string]int64, len(l.lanes))
+	for i, lane := range l.lanes {
 		w := windows[i]
-		unanswered[lane.name], answered[lane.name] = w.unanswered, w.answers
-		line := fmt.Sprintf("background %s on %s: %d unanswered at the opening + %d attempted - %d answered = %d unanswered at the closing",
-			lane.name, bgPrefix, carry.unanswered[lane.name], w.attempts, w.answers, w.unanswered)
-		shown := carry.unanswered[lane.name]+w.attempts+w.answers > 0
-		if w.attempts > 0 {
-			want[lane.attempt] += w.attempts
+		unanswered[lane.name], answered[lane.name], unreceived[lane.name] = w.out, w.counts.answers, w.left
+		line := fmt.Sprintf("background %s on %s, subjects %s: %d unresolved at the opening + %d attempted - %d resolved = %d unresolved at the closing; %d requests unreceived at the opening, %d at the closing",
+			lane.name, bgPrefix, lane.subjects.name, w.in, w.counts.attempts, w.counts.resolved, w.out, w.unreceivedIn, w.left)
+		shown := w.in+w.counts.attempts+w.counts.resolved > 0 || w.unreceivedIn != 0 || w.left != 0
+		if w.counts.attempts > 0 {
+			want[lane.attempt] += w.counts.attempts
+			accepted[lane.family] += w.counts.attempts
 		}
-		if w.answers > 0 {
-			want[lane.answer] += w.answers
+		if w.counts.answers > 0 {
+			want[lane.answer] += w.counts.answers
 		}
 		for _, key := range lane.outcomes {
 			if n := outcomes[key]; n > 0 {
@@ -690,154 +813,223 @@ func (l *backgroundLedger) reconcile(bgPrefix string, opening, closing bracketed
 			lines = append(lines, line)
 		}
 	}
-	for _, family := range backgroundFamilies() {
-		received := closing.bgAfter[family] - opening.bgAfter[family]
-		if carry.unreceived[family] != 0 || unreceived[family] != 0 || attempts[family]+received > 0 {
-			lines = append(lines, fmt.Sprintf("background %s requests on %s: %d unreceived at the opening + %d attempted - %d received = %d unreceived at the closing, of %d background attempts unresolved there",
-				family, bgPrefix, carry.unreceived[family], attempts[family], received, unreceived[family], c.Families[family].B-fixture[family]))
-		}
-		if attempts[family] > 0 {
-			accepted[family] += attempts[family]
-		}
-	}
 	l.lifetime, l.start, l.last, l.anchor = c.Lifetime, c.Start, &closing, anchor
-	l.unanswered, l.answered, l.owed, l.carriedIn = unanswered, answered, owed, credited
-	l.unreceived, l.fixtureUnresolved = unreceived, fixture
-	clear(l.fixture)
+	l.unanswered, l.answered, l.unreceived, l.owed, l.carriedIn = unanswered, answered, unreceived, owed, credited
 	return lines, nil
 }
 
-// end carries the ledger to final, the last cut of its lifetime, through the gap after the last
-// window, and requires every background request of each family that the server never received to
-// be one that the step's holds keep unsent: the family's unresolved background attempts at final, no
-// more than held, the attempts those holds took, are exactly the requests the server had not
-// received there. It returns, for the log, what each family carried.
+// end checks final, the last cut of the ledger's lifetime, after the last window, and requires each
+// lane's requests that the server never received to be exactly its unresolved attempts there, no
+// more than held[lane], the lane's attempts the step's holds keep unsent. It returns, for the log,
+// each lane's balance.
 func (l *backgroundLedger) end(bgPrefix string, final bracketedLiveCut, held map[string]uint64) ([]string, error) {
-	carry, first, err := l.carryTo(bgPrefix, final)
-	if err != nil {
-		return nil, err
-	}
-	if first {
+	if l.last == nil || l.lifetime != final.cut.Lifetime || l.start != final.cut.Start {
 		return nil, fmt.Errorf("no window of the lifetime that the last cut ends was reconciled")
 	}
+	if err := l.rawSubjects(final.counts, final.epoch); err != nil {
+		return nil, err
+	}
 	var lines []string
-	for _, family := range backgroundFamilies() {
-		unresolved := final.cut.Families[family].B - carry.fixtureUnresolved[family]
-		unreceived := carry.unreceived[family]
-		if unreceived != unresolved || unresolved > int64(held[family]) {
-			return nil, fmt.Errorf("at the lifetime's last cut, %d background %s requests on %s the server never received, and %d background attempts unresolved, of which the step's holds took %d: every unresolved attempt must be one the step holds unsent", unreceived, family, bgPrefix, unresolved, held[family])
+	for _, lane := range l.lanes {
+		unresolved, err := lane.unresolvedAt(final)
+		if err != nil {
+			return nil, err
 		}
-		lines = append(lines, fmt.Sprintf("background %s requests on %s at the lifetime's last cut: %d the server never received, each held unsent by the step (its holds took %d)", family, bgPrefix, unreceived, held[family]))
+		unreceived, err := requestsAt(lane, "lifetime's last cut", bgPrefix, final)
+		if err != nil {
+			return nil, err
+		}
+		if unreceived != int64(unresolved) || unresolved > held[lane.name] {
+			return nil, fmt.Errorf("at the lifetime's last cut, %d background %s requests on %s the server never received, and %d of its attempts on %s unresolved, of which the step's holds took %d: every unresolved attempt must be one the step holds unsent", unreceived, lane.name, bgPrefix, unresolved, lane.subjects.name, held[lane.name])
+		}
+		lines = append(lines, fmt.Sprintf("background %s requests on %s at the lifetime's last cut: %d the server never received, each held unsent by the step (its holds took %d)", lane.name, bgPrefix, unreceived, held[lane.name]))
 	}
 	return lines, nil
 }
 
-// syntheticLiveCut is a bracketed cut of ledger holding the counts events names, at at and numbered
-// epoch, each family's totals summed from them. The recorder holds bg[family][0] and
-// bg[family][1] requests on the listener's prefix before and after the scrape, and fixture[family]
-// more on the fixture's; outcomes are the outcome reports read up to the cut.
-func syntheticLiveCut(ledger *backgroundLedger, at float64, epoch uint64, events map[string]uint64, bg map[string][2]uint64, fixture map[string]uint64, outcomes []settledOperation) bracketedLiveCut {
+// The synthetic cuts' listener runs as syntheticMachine; their counts are on the subjects below: a
+// KV bucket's stream, the machine's durable and the role bucket's stream (each a lane's), and the
+// notification stream's consumer named denied and a fixture's consumer create (no lane's).
+const syntheticMachine = "synthetic"
+
+var (
+	syntheticKV            = "$JS.API.STREAM.INFO.KV_envoy_sessions"
+	syntheticKept          = "$JS.API.STREAM.INFO." + bus.Stream
+	syntheticDurable       = "$JS.API.CONSUMER.INFO." + bus.Stream + "." + bus.ListenerDurable(syntheticMachine)
+	syntheticDenied        = "$JS.API.CONSUMER.INFO." + bus.Stream + ".denied"
+	syntheticRoleCreate    = "$JS.API.CONSUMER.CREATE.KV_" + bus.RoleClaimBucket + ".reread"
+	syntheticRoleDelete    = "$JS.API.CONSUMER.DELETE.KV_" + bus.RoleClaimBucket + ".retired"
+	syntheticFixtureCreate = "$JS.API.CONSUMER.CREATE." + bus.Stream + ".fixture"
+)
+
+// sdkAttempt and sdkAnswer are an SDK attempt of family on subject and its answer with no code,
+// counted after the cut numbered epoch, as the control stream reports them.
+func sdkAttempt(family, subject string, epoch uint64) countedRequest {
+	return countedRequest{key: "A " + family + " sdk none", subject: subject, epoch: epoch}
+}
+
+func sdkAnswer(family, subject string, epoch uint64) countedRequest {
+	return countedRequest{key: "R " + family + " sdk none none", subject: subject, epoch: epoch}
+}
+
+// syntheticLedger is a ledger of syntheticMachine's lanes.
+func syntheticLedger() *backgroundLedger {
+	return &backgroundLedger{lanes: backgroundLanes(syntheticMachine)}
+}
+
+// syntheticLiveCut is the bracketed cut numbered epoch of ledger's lifetime, whose control stream
+// reported counts and outcomes: the bank holds each of them counted before the cut, and each
+// family's totals summed from them. The recorder holds bg[lane][0] and bg[lane][1] requests on the
+// listener's prefix on the lane's subjects before and after the scrape.
+func syntheticLiveCut(ledger *backgroundLedger, epoch uint64, counts []countedRequest, outcomes []settledOperation, bg map[string][2]uint64) bracketedLiveCut {
 	c := listenertest.APICut{
 		Families: make(map[string]listenertest.APITotals),
-		Events:   events,
-		Lifetime: [4]uint32{1, 2, 3, 4}, Start: 1, At: at, Present: true,
+		Events:   make(map[string]uint64),
+		Lifetime: [4]uint32{1, 2, 3, 4}, Start: 1, At: float64(epoch), Present: true,
 	}
 	for _, family := range listenertest.APIFamilies {
 		c.Families[family] = listenertest.APITotals{}
 	}
-	for key, n := range events {
-		family := keyFamily(key)
-		if family == "" {
+	for _, count := range counts {
+		if count.epoch >= epoch {
 			continue
 		}
+		c.Events[count.key]++
+		family := keyFamily(count.key)
 		total := c.Families[family]
-		switch key[0] {
+		switch count.key[0] {
 		case 'A':
-			total.A += n
+			total.A++
 		case 'R':
-			total.R += n
+			total.R++
 		case 'F':
-			total.F += n
+			total.F++
 		}
 		c.Families[family] = total
+	}
+	for _, outcome := range outcomes {
+		if outcome.epoch < epoch {
+			c.Events[outcome.key]++
+		}
 	}
 	for family, total := range c.Families {
 		total.B = int64(total.A) - int64(total.R) - int64(total.F)
 		c.Families[family] = total
 	}
 	cut := bracketedLiveCut{cut: c, bgBefore: map[string]uint64{}, bgAfter: map[string]uint64{}, totalBefore: map[string]uint64{}, totalAfter: map[string]uint64{},
-		epoch: epoch, outcomes: outcomes, ledger: ledger}
-	for family, recorded := range bg {
-		cut.bgBefore[family], cut.bgAfter[family] = recorded[0], recorded[1]
-		cut.totalBefore[family], cut.totalAfter[family] = recorded[0]+fixture[family], recorded[1]+fixture[family]
+		epoch: epoch, counts: counts, outcomes: outcomes, ledger: ledger}
+	for lane, recorded := range bg {
+		cut.bgBefore[lane], cut.bgAfter[lane] = recorded[0], recorded[1]
 	}
 	return cut
 }
 
-// syntheticWindow reconciles the window from opening to closing as a row does, and requires the
-// background counts it adds to want to be expected.
-func syntheticWindow(t *testing.T, what string, opening, closing bracketedLiveCut, expected map[string]uint64) {
+// syntheticWindow reconciles the window from opening to closing as a row does, with the fixture's
+// want, and requires the background counts it adds to want to be expected.
+func syntheticWindow(t *testing.T, what string, opening, closing bracketedLiveCut, want, expected map[string]uint64) {
 	t.Helper()
-	want, accepted := map[string]uint64{}, map[string]uint64{}
-	reconcileBackground(t, what, "_INBOX_synthetic", opening, closing, want, accepted)
-	listenertest.RequireExactAPIDelta(t, what, opening.cut, closing.cut, want)
+	all, accepted := map[string]uint64{}, map[string]uint64{}
+	maps.Copy(all, want)
+	reconcileBackground(t, what, "_INBOX_synthetic", opening, closing, all, accepted)
+	listenertest.RequireExactAPIDelta(t, what, opening.cut, closing.cut, all)
 	requireLiveAPIBounds(t, opening.cut, closing.cut, accepted)
-	if !maps.Equal(want, expected) {
-		t.Fatalf("%s: background counts %v, want %v", what, want, expected)
+	background := maps.Clone(all)
+	for key, n := range want {
+		if background[key] -= n; background[key] == 0 {
+			delete(background, key)
+		}
+	}
+	if !maps.Equal(background, expected) {
+		t.Fatalf("%s: background counts %v, want %v", what, background, expected)
 	}
 }
 
-// TestABackgroundAnswerCountsInTheWindowItLandsIn reconciles windows of synthetic cuts. The
-// listener attempts a STREAM.INFO of its own in one window, its request reaches the server after the
-// closing cut's scrape and the bank counts its answer after that cut; it attempts another in the gap
-// after the window; the next window counts both answers and no attempt. Each window expects what it
-// counted. The fixture's answer counted twice leaves the next window an answer that no background
-// attempt is left for, which breaks the balance.
+// TestABackgroundAnswerCountsInTheWindowItLandsIn reconciles windows of synthetic cuts. A KV
+// watcher of the listener attempts a STREAM.INFO of its bucket's stream in one window, its request
+// reaches the server before the closing cut's second flush and the bank counts its answer after that
+// cut; it attempts another in the gap after the window; the next window counts both answers and no
+// attempt. Each window expects what it counted. An answer on the lane's subject that no attempt of
+// the lane is left for breaks the balance.
 func TestABackgroundAnswerCountsInTheWindowItLandsIn(t *testing.T) {
 	t.Parallel()
-	ledger := &backgroundLedger{}
-	cut := func(at float64, attempts, answers, recordedBefore, recordedAfter, fixture uint64) bracketedLiveCut {
-		return syntheticLiveCut(ledger, at, 0, map[string]uint64{"A STREAM.INFO sdk none": attempts, "R STREAM.INFO sdk none none": answers},
-			map[string][2]uint64{"STREAM.INFO": {recordedBefore, recordedAfter}}, map[string]uint64{"STREAM.INFO": fixture}, nil)
+	ledger := syntheticLedger()
+	counts := []countedRequest{
+		sdkAttempt("STREAM.INFO", syntheticKV, 0), sdkAttempt("STREAM.INFO", syntheticKV, 0), sdkAttempt("STREAM.INFO", syntheticKV, 0),
+		sdkAnswer("STREAM.INFO", syntheticKV, 0), sdkAnswer("STREAM.INFO", syntheticKV, 0), sdkAnswer("STREAM.INFO", syntheticKV, 0),
+		sdkAttempt("STREAM.INFO", syntheticKV, 10),
+		sdkAttempt("STREAM.INFO", syntheticKV, 11),
+		sdkAnswer("STREAM.INFO", syntheticKV, 12), sdkAnswer("STREAM.INFO", syntheticKV, 12),
 	}
-	syntheticWindow(t, "the window of the attempt", cut(10, 3, 3, 3, 3, 0), cut(11, 4, 3, 3, 4, 0), map[string]uint64{"A STREAM.INFO sdk none": 1})
-	syntheticWindow(t, "the window of the answers", cut(12, 5, 3, 5, 5, 0), cut(13, 5, 5, 5, 5, 0), map[string]uint64{"R STREAM.INFO sdk none none": 2})
+	cut := func(counts []countedRequest, epoch, before, after uint64) bracketedLiveCut {
+		return syntheticLiveCut(ledger, epoch, counts, nil, map[string][2]uint64{"STREAM.INFO": {before, after}})
+	}
+	syntheticWindow(t, "the window of the attempt", cut(counts, 10, 3, 3), cut(counts, 11, 3, 4), nil, map[string]uint64{"A STREAM.INFO sdk none": 1})
+	syntheticWindow(t, "the window of the answers", cut(counts, 12, 5, 5), cut(counts, 13, 5, 5), nil, map[string]uint64{"R STREAM.INFO sdk none none": 2})
 
-	ledger.beforeOpening("A STREAM.INFO sdk none", 2)
-	want := map[string]uint64{"R STREAM.INFO sdk none none": 1}
-	if _, err := ledger.reconcile("_INBOX_synthetic", cut(14, 7, 5, 5, 5, 2), cut(15, 7, 7, 5, 5, 2), want, map[string]uint64{}); err == nil {
-		t.Fatalf("the fixture's answer counted twice passed as a background answer: %v", want)
+	extra := append(slices.Clone(counts), sdkAnswer("STREAM.INFO", syntheticKV, 14))
+	if _, err := ledger.reconcile("_INBOX_synthetic", cut(extra, 14, 5, 5), cut(extra, 15, 5, 5), map[string]uint64{}, map[string]uint64{}); err == nil {
+		t.Fatal("an answer on the lane's subject that no attempt of it is left for passed")
 	}
+}
+
+// TestAnAttemptOnNoLanesSubjectFailsItsWindow reconciles windows of synthetic cuts. The durable
+// probe's CONSUMER.INFO on the machine's durable is the self-health lane's, and a window counts it as
+// background work; an SDK CONSUMER.INFO on another consumer that the fixture's want does not hold
+// fits no lane, and its window fails, naming its subject; the same attempt in the fixture's want
+// passes.
+func TestAnAttemptOnNoLanesSubjectFailsItsWindow(t *testing.T) {
+	t.Parallel()
+	ledger := syntheticLedger()
+	counts := []countedRequest{
+		sdkAttempt("CONSUMER.INFO", syntheticDurable, 10), sdkAnswer("CONSUMER.INFO", syntheticDurable, 10),
+		sdkAttempt("CONSUMER.INFO", syntheticDenied, 12),
+	}
+	cut := func(epoch, recorded uint64) bracketedLiveCut {
+		return syntheticLiveCut(ledger, epoch, counts, nil, map[string][2]uint64{"self-health CONSUMER.INFO": {recorded, recorded}})
+	}
+	syntheticWindow(t, "the window of the durable probe", cut(10, 0), cut(11, 1), nil,
+		map[string]uint64{"A CONSUMER.INFO sdk none": 1, "R CONSUMER.INFO sdk none none": 1})
+	_, err := ledger.reconcile("_INBOX_synthetic", cut(12, 1), cut(13, 1), map[string]uint64{}, map[string]uint64{})
+	if err == nil || !strings.Contains(err.Error(), syntheticDenied) {
+		t.Fatalf("an attempt on no lane's subject beyond the fixture's want did not fail its window naming %s: %v", syntheticDenied, err)
+	}
+	t.Logf("the attempt on no lane's subject: %v", err)
+	syntheticWindow(t, "the window of the fixture's attempt", cut(12, 1), cut(13, 1), map[string]uint64{"A CONSUMER.INFO sdk none": 1}, map[string]uint64{})
 }
 
 // TestABackgroundRequestTheServerReceivesAfterACutIsCarriedToTheNextWindow reconciles windows of
-// synthetic cuts. The bank counts the listener's STREAM.INFO attempt in one window and the server
-// receives its request only after that window's second recorder flush: the window carries it out
-// unreceived, and the next window, where the recorder holds it and another, takes it off. A
-// request answered and never received breaks the balance. At the lifetime's last cut, a request
-// the server never received passes only as one a hold of the step keeps unsent.
+// synthetic cuts. The bank counts a KV watcher's STREAM.INFO attempt in one window and the server
+// receives its request only after that window's second recorder flush: the lane carries it out
+// unreceived, and the next window, where the recorder holds it and another, takes it off. A request
+// answered and never received breaks the lane's balance. At the lifetime's last cut, a request the
+// server never received passes only as one a hold of the step keeps unsent.
 func TestABackgroundRequestTheServerReceivesAfterACutIsCarriedToTheNextWindow(t *testing.T) {
 	t.Parallel()
-	ledger := &backgroundLedger{}
-	cut := func(at float64, attempts, answers, recordedBefore, recordedAfter uint64) bracketedLiveCut {
-		return syntheticLiveCut(ledger, at, 0, map[string]uint64{"A STREAM.INFO sdk none": attempts, "R STREAM.INFO sdk none none": answers},
-			map[string][2]uint64{"STREAM.INFO": {recordedBefore, recordedAfter}}, nil, nil)
+	ledger := syntheticLedger()
+	counts := []countedRequest{
+		sdkAttempt("STREAM.INFO", syntheticKV, 0), sdkAttempt("STREAM.INFO", syntheticKV, 0), sdkAttempt("STREAM.INFO", syntheticKV, 0),
+		sdkAnswer("STREAM.INFO", syntheticKV, 0), sdkAnswer("STREAM.INFO", syntheticKV, 0), sdkAnswer("STREAM.INFO", syntheticKV, 0),
+		sdkAttempt("STREAM.INFO", syntheticKV, 10),
+		sdkAttempt("STREAM.INFO", syntheticKV, 12), sdkAnswer("STREAM.INFO", syntheticKV, 12), sdkAnswer("STREAM.INFO", syntheticKV, 12),
 	}
-	syntheticWindow(t, "the window of the unreceived request", cut(10, 3, 3, 3, 3), cut(11, 4, 3, 3, 3), map[string]uint64{"A STREAM.INFO sdk none": 1})
+	cut := func(counts []countedRequest, epoch, before, after uint64) bracketedLiveCut {
+		return syntheticLiveCut(ledger, epoch, counts, nil, map[string][2]uint64{"STREAM.INFO": {before, after}})
+	}
+	syntheticWindow(t, "the window of the unreceived request", cut(counts, 10, 3, 3), cut(counts, 11, 3, 3), nil, map[string]uint64{"A STREAM.INFO sdk none": 1})
 	if ledger.unreceived["STREAM.INFO"] != 1 {
 		t.Fatalf("the window carried %d STREAM.INFO requests out unreceived, want 1", ledger.unreceived["STREAM.INFO"])
 	}
-	syntheticWindow(t, "the window that receives it", cut(12, 4, 3, 3, 3), cut(13, 5, 5, 5, 5),
+	syntheticWindow(t, "the window that receives it", cut(counts, 12, 3, 3), cut(counts, 13, 5, 5), nil,
 		map[string]uint64{"A STREAM.INFO sdk none": 1, "R STREAM.INFO sdk none none": 2})
 	if ledger.unreceived["STREAM.INFO"] != 0 {
 		t.Fatalf("the window carried %d STREAM.INFO requests out unreceived, want 0", ledger.unreceived["STREAM.INFO"])
 	}
 
-	want := map[string]uint64{}
-	if _, err := ledger.reconcile("_INBOX_synthetic", cut(14, 5, 5, 5, 5), cut(15, 6, 6, 5, 5), want, map[string]uint64{}); err == nil {
-		t.Fatalf("a request the bank answered and the server never received passed: %v", want)
+	answeredUnreceived := append(slices.Clone(counts), sdkAttempt("STREAM.INFO", syntheticKV, 14), sdkAnswer("STREAM.INFO", syntheticKV, 14))
+	if _, err := ledger.reconcile("_INBOX_synthetic", cut(answeredUnreceived, 14, 5, 5), cut(answeredUnreceived, 15, 5, 5), map[string]uint64{}, map[string]uint64{}); err == nil {
+		t.Fatal("a request the bank answered and the server never received passed")
 	}
-	held := cut(16, 6, 5, 5, 5)
+	held := cut(append(slices.Clone(counts), sdkAttempt("STREAM.INFO", syntheticKV, 15)), 16, 5, 5)
 	if _, err := ledger.end("_INBOX_synthetic", held, map[string]uint64{"STREAM.INFO": 1}); err != nil {
 		t.Fatalf("a request a hold keeps unsent at the lifetime's last cut failed: %v", err)
 	}
@@ -853,47 +1045,90 @@ func TestABackgroundRequestTheServerReceivesAfterACutIsCarriedToTheNextWindow(t 
 // with no answer owing it breaks the balance.
 func TestAnOutcomeWhoseAnswerCameBeforeTheFirstWindowIsCarriedIn(t *testing.T) {
 	t.Parallel()
-	ledger := &backgroundLedger{}
+	ledger := syntheticLedger()
 	answered := func(epoch uint64) *uint64 { return &epoch }
+	counts := []countedRequest{sdkAttempt("CONSUMER.INFO", syntheticDurable, 3), sdkAnswer("CONSUMER.INFO", syntheticDurable, 4)}
 	outcomes := []settledOperation{
 		{key: "O durable api success none", epoch: 5, answered: answered(4)},
 		{key: "O durable api success none", epoch: 7, answered: answered(6)},
 	}
-	cut := func(at float64, epoch, settled uint64) bracketedLiveCut {
-		return syntheticLiveCut(ledger, at, epoch, map[string]uint64{"A CONSUMER.INFO sdk none": 1, "R CONSUMER.INFO sdk none none": 1, "O durable api success none": settled},
-			map[string][2]uint64{"CONSUMER.INFO": {1, 1}}, nil, outcomes)
+	cut := func(epoch uint64) bracketedLiveCut {
+		return syntheticLiveCut(ledger, epoch, counts, outcomes, map[string][2]uint64{"self-health CONSUMER.INFO": {1, 1}})
 	}
-	syntheticWindow(t, "the lifetime's first window", cut(10, 5, 0), cut(11, 6, 1), map[string]uint64{"O durable api success none": 1})
+	syntheticWindow(t, "the lifetime's first window", cut(5), cut(6), nil, map[string]uint64{"O durable api success none": 1})
 	if ledger.carriedIn["O durable api success none"] != 1 {
 		t.Fatalf("the first window carried in %d outcomes, want 1", ledger.carriedIn["O durable api success none"])
 	}
-	want := map[string]uint64{}
-	if _, err := ledger.reconcile("_INBOX_synthetic", cut(12, 7, 1), cut(13, 8, 2), want, map[string]uint64{}); err == nil {
-		t.Fatalf("an outcome no answer owes passed: %v", want)
+	if _, err := ledger.reconcile("_INBOX_synthetic", cut(7), cut(8), map[string]uint64{}, map[string]uint64{}); err == nil {
+		t.Fatal("an outcome no answer owes passed")
 	}
 }
 
-// TestARoleClaimsReReadCountsInTheWindowItHappensIn reconciles a window of synthetic cuts that holds
-// the role-claims watcher's scheduled re-read: it creates the new watch's consumer and deletes the
-// old watch's, each request on the listener's prefix and answered in the window, which counts all
-// four. At the lifetime's last cut, a create of it that the server never received fails: no step
-// holds it unsent.
+// TestARoleClaimsReReadCountsInTheWindowItHappensIn reconciles windows of synthetic cuts. A window
+// that holds the role-claims watcher's scheduled re-read, which creates the new watch's consumer and
+// deletes the old watch's on the role bucket's stream, counts all four requests' attempts and
+// answers. A consumer create of the fixture's beyond its want, on the notification stream, fits no
+// lane: its window fails, naming it. At the lifetime's last cut, a role-claims create that the
+// server never received fails, since no step holds it unsent.
 func TestARoleClaimsReReadCountsInTheWindowItHappensIn(t *testing.T) {
 	t.Parallel()
-	ledger := &backgroundLedger{}
-	cut := func(at float64, creates, created, deletes, deleted, recordedCreates, recordedDeletes uint64) bracketedLiveCut {
-		return syntheticLiveCut(ledger, at, 0, map[string]uint64{
-			"A CONSUMER.CREATE sdk none": creates, "R CONSUMER.CREATE sdk none none": created,
-			"A CONSUMER.DELETE sdk none": deletes, "R CONSUMER.DELETE sdk none none": deleted,
-		}, map[string][2]uint64{"CONSUMER.CREATE": {recordedCreates, recordedCreates}, "CONSUMER.DELETE": {recordedDeletes, recordedDeletes}}, nil, nil)
+	ledger := syntheticLedger()
+	counts := []countedRequest{
+		sdkAttempt("CONSUMER.CREATE", syntheticRoleCreate, 0), sdkAnswer("CONSUMER.CREATE", syntheticRoleCreate, 0),
+		sdkAttempt("CONSUMER.CREATE", syntheticRoleCreate, 10), sdkAnswer("CONSUMER.CREATE", syntheticRoleCreate, 10),
+		sdkAttempt("CONSUMER.DELETE", syntheticRoleDelete, 10), sdkAnswer("CONSUMER.DELETE", syntheticRoleDelete, 10),
 	}
-	syntheticWindow(t, "the window of the re-read", cut(10, 2, 2, 1, 1, 2, 1), cut(11, 3, 3, 2, 2, 3, 2), map[string]uint64{
+	cut := func(counts []countedRequest, epoch, creates, deletes uint64) bracketedLiveCut {
+		return syntheticLiveCut(ledger, epoch, counts, nil, map[string][2]uint64{
+			"role-claims CONSUMER.CREATE": {creates, creates}, "role-claims CONSUMER.DELETE": {deletes, deletes},
+		})
+	}
+	syntheticWindow(t, "the window of the re-read", cut(counts, 10, 1, 0), cut(counts, 11, 2, 1), nil, map[string]uint64{
 		"A CONSUMER.CREATE sdk none": 1, "R CONSUMER.CREATE sdk none none": 1,
 		"A CONSUMER.DELETE sdk none": 1, "R CONSUMER.DELETE sdk none none": 1,
 	})
-	if _, err := ledger.end("_INBOX_synthetic", cut(12, 4, 3, 2, 2, 3, 2), map[string]uint64{}); err == nil {
+
+	fixture := append(slices.Clone(counts), sdkAttempt("CONSUMER.CREATE", syntheticFixtureCreate, 12), sdkAttempt("CONSUMER.CREATE", syntheticFixtureCreate, 12))
+	_, err := ledger.reconcile("_INBOX_synthetic", cut(fixture, 12, 2, 1), cut(fixture, 13, 2, 1), map[string]uint64{"A CONSUMER.CREATE sdk none": 1}, map[string]uint64{})
+	if err == nil || !strings.Contains(err.Error(), syntheticFixtureCreate) {
+		t.Fatalf("a fixture create beyond its want did not fail its window naming %s: %v", syntheticFixtureCreate, err)
+	}
+	t.Logf("the fixture create beyond its want: %v", err)
+
+	unreceived := append(slices.Clone(counts), sdkAttempt("CONSUMER.CREATE", syntheticRoleCreate, 13))
+	if _, err := ledger.end("_INBOX_synthetic", cut(unreceived, 14, 2, 1), map[string]uint64{}); err == nil {
 		t.Fatal("a role-claims create that the server never received and no step holds passed at the lifetime's last cut")
 	}
+}
+
+// TestARawLanesAttemptOnAnotherSubjectFailsItsWindow reconciles windows of synthetic cuts. The
+// kept-role sweep's raw STREAM.INFO of the notification stream is the kept lane's, attempt and
+// answer, the answer placed by its key. A raw attempt of the same key on another subject, counted
+// before the window, would leave an answer of that key that the key cannot place, so the window
+// fails, naming it.
+func TestARawLanesAttemptOnAnotherSubjectFailsItsWindow(t *testing.T) {
+	t.Parallel()
+	ledger := syntheticLedger()
+	kept := func(epoch uint64) []countedRequest {
+		return []countedRequest{
+			{key: "A STREAM.INFO raw kept_lane", subject: syntheticKept, epoch: epoch},
+			{key: "R STREAM.INFO raw kept_lane none", epoch: epoch},
+		}
+	}
+	counts := kept(10)
+	cut := func(counts []countedRequest, epoch, recorded uint64) bracketedLiveCut {
+		return syntheticLiveCut(ledger, epoch, counts, nil, map[string][2]uint64{"kept-lane STREAM.INFO": {recorded, recorded}})
+	}
+	syntheticWindow(t, "the window of the kept lane's read", cut(counts, 10, 0), cut(counts, 11, 1), nil,
+		map[string]uint64{"A STREAM.INFO raw kept_lane": 1, "R STREAM.INFO raw kept_lane none": 1})
+
+	other := "$JS.API.STREAM.INFO.OTHER"
+	stray := append(kept(12), countedRequest{key: "A STREAM.INFO raw kept_lane", subject: other, epoch: 11})
+	_, err := syntheticLedger().reconcile("_INBOX_synthetic", cut(stray, 12, 0), cut(stray, 13, 1), map[string]uint64{}, map[string]uint64{})
+	if err == nil || !strings.Contains(err.Error(), other) {
+		t.Fatalf("a raw kept-lane attempt on %s did not fail its window naming it: %v", other, err)
+	}
+	t.Logf("the raw attempt on another subject: %v", err)
 }
 
 func liveAPICounts(parts ...map[string]uint64) map[string]uint64 {
@@ -1096,7 +1331,7 @@ func TestJetStreamRequestObservationsKeepTheirSourcesAndCuts(t *testing.T) {
 	}
 	recorder := testnats.RecordJSAPI(t, server.AdminURL, allPrefixes...)
 	binary := listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}})
-	listener := startLiveAPIListener(t, binary, server.AdminURL, "jsapi-live", prefix)
+	listener := startLiveAPIListener(t, binary, server.AdminURL, liveAPIMachine, prefix)
 	dispatch := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: server.AdminURL,
 		Env:     map[string]string{"DISPATCH_NATS_INBOX_PREFIX": dispatchPrefix},
@@ -1163,6 +1398,7 @@ func TestJetStreamRequestObservationsKeepTheirSourcesAndCuts(t *testing.T) {
 			prefix, prefix + "_fixture", prefix + "_ordered", prefix + "_ordered_gen2", restrictedPrefix,
 			prefix + "_j5_draining", prefix + "_j5_max_payload", prefix + "_j5_reconnect_buffer", prefix + "_j5_validation",
 		},
+		background: backgroundLedger{lanes: backgroundLanes(liveAPIMachine)},
 	}
 	t.Cleanup(func() {
 		if r.listener != nil {
@@ -1398,31 +1634,27 @@ type parkedHold struct {
 	seq  uint64
 }
 
-// parkBackgroundAnswers holds every answer to backgroundInfo before the bank counts it. fixture is
-// the fixture's own SDK STREAM.INFO attempts that no answer or refusal resolved. It returns once the
-// bank has counted an attempt after the hold was armed, whose answer the hold takes, and the answer
-// of every other attempt the bank holds unanswered waits at the hold: so each of those requests
-// reached the server before the window's closing cut, and the window counts their attempts made in
-// it and none of the held answers. It reads the bank and the hold alone, never the ledger.
-func (r *liveAPIRig) parkBackgroundAnswers(t *testing.T, fixture uint64) *parkedHold {
+// parkBackgroundAnswers holds every answer to backgroundInfo before the bank counts it. It returns
+// once the bank has counted an attempt of the KV watchers' STREAM.INFO lane after the hold was armed,
+// whose answer the hold takes, and the answer of every other attempt of the lane the bank holds
+// unanswered waits at the hold: so each of those requests reached the server before the window's
+// closing cut, and the window counts their attempts made in it and none of the held answers. It
+// reads the lane's own counts on its subjects and the hold, never the ledger.
+func (r *liveAPIRig) parkBackgroundAnswers(t *testing.T) *parkedHold {
 	t.Helper()
-	lane := backgroundLanes[0]
+	lane := r.background.lanes[0]
 	control := r.listener.Control
 	parked := &parkedHold{seq: control.Seq(t)}
 	parked.hold = control.Arm(t, listenertest.BarrierAPIAnswerBeforeAccounting, backgroundInfo)
 	read := func() (attempts, unanswered uint64) {
-		cut := listenertest.MustAPICut(t, r.listener.Metrics(t))
-		unresolved, err := lane.unresolvedAt(cut)
-		if err != nil || unresolved < fixture {
-			t.Fatalf("the lane holds %d %s attempts unresolved, with %d of the fixture's: %v", unresolved, lane.name, fixture, err)
-		}
-		return cut.Events[lane.attempt], unresolved - fixture
+		c := lane.counts(r.counts, 0, r.scrapeEvents(t))
+		return c.attempts, c.attempts - c.resolved
 	}
 	armed, _ := read()
 	for after := parked.seq; ; {
 		var waiting uint64
 		for _, event := range control.Events(t, parked.seq) {
-			if event.Kind == listenertest.EventReached && event.Hold == parked.hold.ID {
+			if event.Kind == listenertest.EventReached && event.Hold == parked.hold.ID && event.API != nil && lane.subjects.holds(event.API.Subject) {
 				waiting++
 			}
 			after = event.Seq
@@ -1492,11 +1724,11 @@ func (r *liveAPIRig) parkBackgroundRequests(t *testing.T) *parkedHold {
 }
 
 // releaseBackgroundRequests releases parked's hold and returns, once every request it held went out
-// and the bank counted an answer to every SDK STREAM.INFO attempt but the fixture's own unresolved
-// ones, fixture, how many requests it held: the window it runs in receives and answers them all.
-func (r *liveAPIRig) releaseBackgroundRequests(t *testing.T, parked *parkedHold, fixture uint64) uint64 {
+// and the bank counted an answer to every attempt of the KV watchers' STREAM.INFO lane, how many
+// requests it held: the window it runs in receives and answers them all.
+func (r *liveAPIRig) releaseBackgroundRequests(t *testing.T, parked *parkedHold) uint64 {
 	t.Helper()
-	lane := backgroundLanes[0]
+	lane := r.background.lanes[0]
 	control := r.listener.Control
 	seq := control.Seq(t)
 	control.Release(t, parked.hold.ID)
@@ -1514,11 +1746,8 @@ func (r *liveAPIRig) releaseBackgroundRequests(t *testing.T, parked *parkedHold,
 				released++
 			}
 		}
-		unresolved, err := lane.unresolvedAt(listenertest.MustAPICut(t, r.listener.Metrics(t)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if released == held && unresolved == fixture {
+		c := lane.counts(r.counts, 0, r.scrapeEvents(t))
+		if released == held && c.attempts == c.resolved {
 			return held
 		}
 		control.Await(t, after, fmt.Sprintf("the %d requests the hold took to be answered", held), func(event listenertest.Event) bool {
@@ -1554,15 +1783,23 @@ func (r *liveAPIRig) releaseProbeAnswer(t *testing.T, parked *parkedHold) {
 }
 
 // endLifetime takes the last cut of the listener's lifetime. It holds every new request of the
-// background lanes' families after the bank counts its attempt and before its send, waits until
-// every other background attempt of those families is resolved, cuts, and requires the requests the
-// server never received to be exactly the held ones (backgroundLedger.end), naming each by its
-// labels. It releases the holds.
+// lanes' families after the bank counts its attempt and before its send, waits until each lane's
+// unresolved attempts are exactly the ones its holds took, cuts, and requires the requests the server
+// never received to be exactly the held ones (backgroundLedger.end). Where the wait gives up at the
+// test's deadline, it names each lane's attempts still unresolved by lane and subject, and each
+// attempt its holds took, so an attempt that never resolves on a lane's own subjects is named, not
+// only timed out. It releases the holds.
 func (r *liveAPIRig) endLifetime(t *testing.T, what string) {
 	t.Helper()
 	control := r.listener.Control
 	seq := control.Seq(t)
-	families := backgroundFamilies()
+	lanes := r.background.lanes
+	var families []string
+	for _, lane := range lanes {
+		if !slices.Contains(families, lane.family) {
+			families = append(families, lane.family)
+		}
+	}
 	holds := make(map[string]listenertest.Hold, len(families))
 	for _, family := range families {
 		holds[family] = control.Arm(t, listenertest.BarrierAPIAttemptRecorded, listenertest.Selector{Family: family})
@@ -1572,42 +1809,79 @@ func (r *liveAPIRig) endLifetime(t *testing.T, what string) {
 			control.Release(t, hold.ID)
 		}
 	}()
-	held := func() (map[string]uint64, map[string]uint64, uint64) {
-		byFamily, byLabels := make(map[string]uint64), make(map[string]uint64)
-		after := seq
+	// held is the attempts the step's holds took, by lane ("no lane" for one on no lane's subjects),
+	// and by lane, key and subject.
+	held := func() (byLane, bySubject map[string]uint64, after uint64) {
+		byLane, bySubject, after = make(map[string]uint64), make(map[string]uint64), seq
 		for _, event := range control.Events(t, seq) {
 			after = event.Seq
-			if event.Kind == listenertest.EventReached && event.Hold == holds[event.Family].ID {
-				byFamily[event.Family]++
-				byLabels[event.Family+" "+event.Origin+" "+event.Caller]++
+			if event.Kind != listenertest.EventReached || event.API == nil || event.Hold != holds[event.Family].ID {
+				continue
+			}
+			count := countedRequest{key: "A " + event.API.Family + " " + event.API.Origin + " " + event.API.Caller, subject: event.API.Subject}
+			name := "no lane"
+			for _, lane := range lanes {
+				if lane.attempted(count) {
+					name = lane.name
+				}
+			}
+			byLane[name]++
+			bySubject[name+": "+count.key+" on "+count.subject]++
+		}
+		return byLane, bySubject, after
+	}
+	// unresolved is each lane's attempts that no answer or refusal resolved by the cut numbered
+	// epoch, by lane and subject; a raw lane's answers carry no subject, so its count is by its
+	// subjects together.
+	unresolved := func(epoch uint64) map[string]int64 {
+		by := make(map[string]int64)
+		for _, lane := range lanes {
+			for _, count := range r.counts {
+				if count.epoch >= epoch {
+					continue
+				}
+				subject := count.subject
+				if lane.raw {
+					subject = lane.subjects.name
+				}
+				if lane.attempted(count) {
+					by[lane.name+" on "+subject]++
+				}
+				if lane.resolved(count) {
+					by[lane.name+" on "+subject]--
+				}
 			}
 		}
-		return byFamily, byLabels, after
+		maps.DeleteFunc(by, func(_ string, n int64) bool { return n == 0 })
+		return by
 	}
-	fixture := r.background.fixtureUnresolved
 	for {
-		byFamily, _, after := held()
-		cut := listenertest.MustAPICut(t, r.listener.Metrics(t))
+		byLane, bySubject, after := held()
+		epoch := r.scrapeEvents(t)
 		quiet := true
-		for _, family := range families {
-			quiet = quiet && cut.Families[family].B-fixture[family] == int64(byFamily[family])
+		for _, lane := range lanes {
+			c := lane.counts(r.counts, 0, epoch)
+			quiet = quiet && c.attempts-c.resolved == byLane[lane.name]
 		}
 		if quiet {
 			break
 		}
-		control.Await(t, after, "every background attempt of the lanes' families resolved or held", func(event listenertest.Event) bool {
+		_, found := control.AwaitWithin(t, testwait.Context(t), after, "every background attempt of the lanes resolved or held", func(event listenertest.Event) bool {
 			return slices.Contains(families, event.Family) && (event.Barrier == listenertest.BarrierAPIAttemptRecorded ||
-				event.Barrier == listenertest.BarrierAPIAnswerAccounted || event.Barrier == "api-raw-refusal-accounted")
+				event.Barrier == listenertest.BarrierAPIAnswerAccounted || event.Barrier == apiRawRefusalAccounted)
 		})
+		if !found {
+			t.Fatalf("%s: the lanes' attempts never all resolved or held; unresolved by lane and subject: %v; the step's holds took: %v", what, unresolved(epoch), bySubject)
+		}
 	}
 	final := r.cutBracketed(t)
-	byFamily, byLabels, _ := held()
-	lines, err := r.background.end(r.prefixes[0], final, byFamily)
+	byLane, bySubject, _ := held()
+	lines, err := r.background.end(r.prefixes[0], final, byLane)
 	for _, line := range lines {
 		t.Logf("%s: %s", what, line)
 	}
-	for _, labels := range slices.Sorted(maps.Keys(byLabels)) {
-		t.Logf("%s: the step held %d %s requests unsent at the lifetime's last cut", what, byLabels[labels], labels)
+	for _, took := range slices.Sorted(maps.Keys(bySubject)) {
+		t.Logf("%s: the step held %d requests unsent at the lifetime's last cut, %s", what, bySubject[took], took)
 	}
 	if err != nil {
 		t.Fatalf("%s: %v", what, err)
@@ -1689,10 +1963,9 @@ func (r *liveAPIRig) nativeRefusals(t *testing.T, counted bool) map[string]liveA
 			case cause == "max_payload" && path == "legacy":
 				// The forced order: the listener attempts one of its own STREAM.INFO in this window and its
 				// answer waits at a hold past the closing cut, so the window counts the attempt alone.
-				// Every SDK STREAM.INFO of the fixture so far, in J1, J2, J4 and each client's open, was answered.
 				r.row(t, "J5 "+cause+" "+path, want, map[string]uint64{}, func() {
 					work()
-					parked = r.parkBackgroundAnswers(t, 0)
+					parked = r.parkBackgroundAnswers(t)
 				})
 				if r.background.unanswered["STREAM.INFO"] == 0 {
 					t.Fatalf("J5 %s %s closed with no background STREAM.INFO attempt unanswered", cause, path)
@@ -1728,7 +2001,7 @@ func (r *liveAPIRig) nativeRefusals(t *testing.T, counted bool) map[string]liveA
 					work()
 					released := requests
 					requests = nil
-					held = r.releaseBackgroundRequests(t, released, 0)
+					held = r.releaseBackgroundRequests(t, released)
 				})
 				if answered := r.background.answered["STREAM.INFO"]; answered < held {
 					t.Fatalf("J5 %s %s counted %d background STREAM.INFO answers, with %d held requests released in it", cause, path, answered, held)
@@ -1871,8 +2144,6 @@ func (r *liveAPIRig) lateAnswer(t *testing.T) {
 		finished <- r.listener.Control.API(t, listenertest.APICommand{Action: "call", Client: "late-answer", Call: "late-answer", Method: "typed_consumer_info", Stream: bus.Stream, Name: "jsapi-compound", Timeout: "1s"})
 	}()
 	r.listener.Control.AwaitReached(t, seq, hold)
-	// The bank counted the call's attempt before the opening cut, and the window counts its answer.
-	r.background.beforeOpening("A CONSUMER.INFO sdk none", 1)
 	// The response arrived within its 1s deadline; only accounting is parked.
 	// Passing that deadline puts the opening cut beyond the request deadline.
 	timer := time.NewTimer(1100 * time.Millisecond)
@@ -2016,7 +2287,7 @@ func (r *liveAPIRig) restart(owner *testing.T, t *testing.T) {
 	r.listener.Stopped(t)
 	before := wallSeconds(time.Now())
 	prefix := r.prefix + "_restart"
-	r.listener = startLiveAPIListener(owner, r.binary, r.uri, "jsapi-live", prefix)
+	r.listener = startLiveAPIListener(owner, r.binary, r.uri, liveAPIMachine, prefix)
 	r.prefixes = []string{prefix, r.prefix + "_ordered", r.prefix + "_ordered_gen2"}
 	closing := listenertest.MustAPICut(t, r.listener.Metrics(t))
 	after := wallSeconds(time.Now())
