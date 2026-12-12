@@ -86,10 +86,12 @@ jobs:
           key: go-envoy-smoke-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-smoke-{0}-{1}-', runner.os, runner.arch) }}
       # Every image the build or the test starts (testnats.HubImage and the smoke image's base
-      # images) is pulled first, for the reason .github/actions/pull-test-images gives. Every
-      # FROM of docker/Dockerfile names a digest and no ARG, so the substitution below expands
-      # nothing today; it stays because a FROM written as an ARG would otherwise be pulled as
-      # the literal `${NAME}`.
+      # images) is pulled first, for the reason .github/actions/pull-test-images gives. A FROM of
+      # docker/Dockerfile names a base image by digest or an earlier stage of the same file
+      # (`FROM gomod AS src`), which no registry holds, so the awk prints each base image once and
+      # no stage name, matched without regard to case, as Docker matches it. No FROM names an ARG
+      # today, so the substitution below expands nothing; it stays because a FROM written as an
+      # ARG would otherwise be pulled as the literal `${NAME}`.
       - name: Read the smoke image's base images
         id: base-images
         run: |
@@ -97,7 +99,11 @@ jobs:
             echo "images<<IMAGES"
             awk '
               $1 == "ARG" { eq = index($2, "="); if (eq > 0) args[substr($2, 1, eq - 1)] = substr($2, eq + 1) }
-              $1 == "FROM" { image = $2; for (name in args) gsub("[$][{]" name "[}]", args[name], image); print image }
+              $1 == "FROM" {
+                image = $2; for (name in args) gsub("[$][{]" name "[}]", args[name], image)
+                if (!(tolower(image) in stages) && !seen[image]++) print image
+                if (tolower($3) == "as") stages[tolower($4)] = 1
+              }
             ' docker/Dockerfile
             echo "IMAGES"
           } >> "$GITHUB_OUTPUT"
@@ -115,6 +121,41 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
+      # The smoke and live test binaries read no image, only their sources, so they compile while
+      # the images build. The bazel-test steps run one Bazel command at a time in one server, so
+      # this step starts a server of its own (an --output_base of its own) in the background. Both
+      # servers read and write the disk cache and the remote cache that setup-bazel's ~/.bazelrc
+      # names, so the smoke and live steps find each compile action there. Each binary is built
+      # with its unit's build flags (.github/ci/configurations.json, envoy-smoke-smoke and
+      # envoy-smoke-pulumi-host), then what the tests build with the host go goes into its build
+      # cache: the systemroots probe as cmdtest.BuildCommand builds it, and the provider plugin
+      # (pulumitest.Plugin; the -ldflags of its build change only the link). The step returns at
+      # once: the background shell takes the lock on fd 9 before the step ends, and the wait step
+      # before the smoke test holds the tests until it ends. A compile that fails fails nothing
+      # here: the test steps compile again and report their own errors.
+      - name: Compile the smoke and live test binaries beside the image build
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
+        env:
+          SMOKE: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke'] != null }}
+          LIVE: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null }}
+        run: |
+          exec 9>"$RUNNER_TEMP/test-compile.lock"
+          flock 9
+          # shellcheck disable=SC2016 # the inner bash expands $1
+          nohup bash -c '
+            status=0
+            base="$RUNNER_TEMP/bazel-test-binaries"
+            if [ "$SMOKE" = true ]; then
+              bazel --output_base="$base" build --config=ci --config=smoke //packages/envoy/internal/smoke:smoke_test || status=$?
+              (cd packages/envoy && CGO_ENABLED=0 go build -buildvcs=false -o /dev/null ./internal/smoke/systemroots) || status=$?
+            fi
+            if [ "$LIVE" = true ]; then
+              bazel --output_base="$base" build --config=ci --config=pulumilive //packages/envoy/infra/host:host_test || status=$?
+              (cd packages/envoy/infra && go build -o /dev/null ./cmd/pulumi-resource-envoy-infra) || status=$?
+            fi
+            bazel --output_base="$base" shutdown || true
+            printf "%s\n" "$status" > "$1"
+          ' _ "$RUNNER_TEMP/test-compile.status" </dev/null >"$RUNNER_TEMP/test-compile.log" 2>&1 9>&9 &
       # Build the smoke image first: both the smoke test and the held-port image read
       # ENVOY_SMOKE_IMAGE from Docker. When smoke-image itself was reached, run it through
       # bazel-test; otherwise build it so the reached downstream tests find the image on this
@@ -137,14 +178,25 @@ jobs:
       # (packages/envoy/internal/dispatch/writingcheck/plainwords/skill/LICENSE), and fails the
       # step when no line of the notices names ce-noslop.
       - name: List the image's third-party notices
+        continue-on-error: true # FAULT RUN: the no-notices fault fails this step; the run goes on
         run: |
           docker run --rm --entrypoint ls "$ENVOY_SMOKE_IMAGE" -l \
             /usr/share/doc/legion/THIRD_PARTY_NOTICES /srv/dispatch-web/THIRD_PARTY_NOTICES.txt
           docker run --rm --entrypoint grep "$ENVOY_SMOKE_IMAGE" -F -A 4 'ce-noslop' \
             /usr/share/doc/legion/THIRD_PARTY_NOTICES
+      # Wait for the compile beside the image build to release its lock before the tests compile,
+      # so no action is compiled twice, then print its output and its exit status, which fails
+      # nothing: the test steps compile what it did not.
+      - name: Wait for the test binaries' compile
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
+        run: |
+          flock "$RUNNER_TEMP/test-compile.lock" true
+          cat "$RUNNER_TEMP/test-compile.log"
+          echo "The compile beside the image build exited $(cat "$RUNNER_TEMP/test-compile.status" 2>/dev/null || echo 'with no status')"
       # 5m bounds only what the test does: pull NATS, start both containers behind the test's
       # own 60 s health wait, and assert.
       - name: Container smoke test (testcontainers)
+        continue-on-error: true # FAULT RUN: the smoke faults fail this step; the live step still runs
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke'] != null
         uses: ./.github/actions/bazel-test
         with:
@@ -207,6 +259,15 @@ jobs:
           job: envoy-smoke
           changes: ${{ inputs.ci-ok-changes }}
           unit: pulumi-host
+      # FAULT RUN: a copy of the Dockerfile whose one go build leaves ./cmd/cipher out. The build
+      # must fail where the final stage copies /out/cipher.
+      - name: "FAULT no-cipher: build the image with agent-secrets left out of the go build"
+        if: always()
+        continue-on-error: true
+        run: |
+          sed 's| ./cmd/cipherd ./cmd/cipher$| ./cmd/cipherd|' packages/envoy/docker/Dockerfile > "$RUNNER_TEMP/no-cipher.Dockerfile"
+          diff packages/envoy/docker/Dockerfile "$RUNNER_TEMP/no-cipher.Dockerfile" || true
+          docker buildx build --load --provenance=false --tag fault-no-cipher --file "$RUNNER_TEMP/no-cipher.Dockerfile" .
       - name: Report what the live tests ran on
         if: always() && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
         run: .github/scripts/disk_watch.py report --state "$RUNNER_TEMP/disk-watch.json"

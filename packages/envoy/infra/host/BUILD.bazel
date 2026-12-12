@@ -25,6 +25,7 @@ go_test(
     srcs = [
         "construct_test.go",
         "export_test.go",
+        "health_verdict_test.go",
         "listener_test.go",
         "live_test.go",
     ],
@@ -46,6 +47,9 @@ go_test(
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "@com_github_pulumi_pulumi_command_sdk//go/command",
         "@com_github_pulumi_pulumi_docker_sdk_v5//go/docker",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
