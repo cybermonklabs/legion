@@ -12,7 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -140,13 +139,10 @@ func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 			}
 			answered <- err
 		}()
-		select {
-		case err := <-answered:
-			if err != nil {
-				t.Fatalf("the request answered %v, want the server's answer", err)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("the request waited on the hung renewal, though the token in hand is live for minutes yet")
+		// The renewal hangs until the row ends, so a request that queued behind it would not
+		// return: the wait fails naming it, however slow the machine.
+		if err := testwait.Receive(t, "the request to be answered while the renewal hangs, the token in hand being live for minutes yet", answered); err != nil {
+			t.Fatalf("the request answered %v, want the server's answer", err)
 		}
 	}
 	mu.Lock()

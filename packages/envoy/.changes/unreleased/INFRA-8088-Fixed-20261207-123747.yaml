@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The NATS auth service now derives its two keys' fixed results once: the issuer's ed25519 key and
+  public key, which nkeys derived again for every claim it signed, and the curve25519 shared key
+  with each hub server's curve key, which nkeys computed again for every request it opened and
+  every answer it sealed. Those were 37% of the service's CPU in a 500-connection reconnect storm
+  after a hub restart, and at the broker container's 500m CPU limit the service refused requests
+  past their 1.5 s budget at the wait for a decision slot in 2 of 20 such storms. Requests and
+  answers are sealed and signed exactly as before. With the keys derived once, the same storm at
+  500m passed 20 of 20, its slowest decision 0.28 s where it had been up to 1.39 s.
+time: 2026-12-07T12:37:47Z
+custom:
+    Issue: INFRA-8088

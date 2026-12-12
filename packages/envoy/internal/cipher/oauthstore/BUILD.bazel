@@ -48,6 +48,7 @@ go_test(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/testpool",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//handler/rfc8693",

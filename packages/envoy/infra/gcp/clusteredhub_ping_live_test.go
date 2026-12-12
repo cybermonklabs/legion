@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -18,26 +19,62 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// The busy-route verdict compares two facts: the burst drains, or a server closes the route.
+// nats-server pings routes on every tick even while data flows. A PING queued behind the burst
+// cannot be answered until the burst drains. Without the pin, A's shortened top-level ping closes
+// the route after five unanswered intervals; the pinned route keeps its own 30 s and ping_max 2.
+// The proxy's rate makes the crossing a real race with that production timer.
 const (
-	// routeBurst is what the test publishes on one server to a subscriber on the other: the 40 MB
-	// the review of cybermonklabs/legion#4167 measured a 3 s route ping lose most of.
-	routeBurst = 40 << 20
-	// routeRate is the proxy's rate (testnats.ProxyRate), in bytes a second in each direction of
-	// the route connection: the burst takes about 100 s to drain, longer than either ping closes a
-	// busy route in.
-	routeRate = 400_000
-	// routeStaleBound separates the two configurations. A route is pinged on every tick, traffic or
-	// not, and its PING queues behind the burst, so the route is closed as stale on the tick after
-	// two PINGs go unanswered: 2 to 3 intervals after the burst. That is 40 to 60 s with the
-	// top-level 20 s, and 60 to 90 s with the routes' own 30 s (gcp clusteredHubCluster says why).
+	// 384 messages of 16 KiB take at least 15.5 s at routeRate, allowing the proxy's one-read
+	// lead of at most 64 KiB. This exceeds five unpinned ping intervals; the pinned floor is 60 s.
+	routeBurst = 384 << 14
+	routeRate  = 400_000
+	// The independent idle-route observation keeps its original production-ping window.
 	routeStaleBound = 60 * time.Second
-	// routeCrossedFloor is the least of the burst that must have crossed the route by
-	// routeStaleBound after it began: half of what routeRate moves in that time. A route that
-	// closed early for another reason, or a burst that never crossed it, falls short.
-	routeCrossedFloor = routeRate * int64(routeStaleBound/time.Second) / 2
 )
+
+// Only A's fixture auth.conf uses these lines. An hour-long write deadline prevents a stalled
+// proxy from closing the route for lack of writes instead of exercising the ping under test.
+const routePingLines = "ping_interval: \"1s\"\nping_max: 5\nwrite_deadline: \"1h\"\n"
+
+var routeClosed = regexp.MustCompile(`(?m)\[INF\] .* - rid:\d+ - Router connection closed: (.+) - Remote: (\S+)$`)
+
+const staleReason = "Stale Connection"
+
+func closeReasons(out, remote string) []string {
+	var reasons []string
+	for _, m := range routeClosed.FindAllStringSubmatch(out, -1) {
+		if m[2] == remote {
+			reasons = append(reasons, m[1])
+		}
+	}
+	return reasons
+}
+
+type routeClose struct {
+	reason string
+	seen   time.Time
+}
+
+// closeLog records only closes after the burst, stamped when the wait first observes them.
+type closeLog struct {
+	before int
+	closes []routeClose
+}
+
+func (l *closeLog) read(out, remote string, now time.Time) {
+	reasons := closeReasons(out, remote)
+	for _, reason := range reasons[l.before+len(l.closes):] {
+		l.closes = append(l.closes, routeClose{reason: reason, seen: now})
+	}
+}
+
+func stale(closes []routeClose) bool {
+	return slices.ContainsFunc(closes, func(c routeClose) bool { return c.reason == staleReason })
+}
 
 // staleRoute matches nats-server's line for a route it closed as stale, with its local timestamp
 // (server/client.go:2128-2130; logger.go's flags hold microseconds).
@@ -63,29 +100,28 @@ func firstStaleRoute(t *testing.T, outputs ...string) (time.Time, bool) {
 	return first, !first.IsZero()
 }
 
-// drained is what a route drain left: when the burst began, when A had queued all of it for the
-// route (the publisher's flush returned), when a server first logged the route closed as stale, if
-// one did, and how many of the burst's bytes had reached B's subscriber routeStaleBound after the
-// burst began.
-type drained struct {
+// fate records whether the burst entered the route, its byte count and any close observed before
+// it drained. took is diagnostic. The burst/queued/stale timestamps retain the independent idle
+// route observation's original window and assertion.
+type fate struct {
 	burst, queued, stale time.Time
 	crossed              int64
+	entered              bool
+	closed               []string
+	took                 time.Duration
 }
 
 // closedBy reports whether a server closed the route as stale no later than d after from.
-func (d drained) closedBy(from time.Time, bound time.Duration) bool {
+func (d fate) closedBy(from time.Time, bound time.Duration) bool {
 	return !d.stale.IsZero() && !d.stale.After(from.Add(bound))
 }
 
-// drainARoute runs two servers of the pods r renders on natsConf, A routing to B through a
-// testnats.Proxy at routeRate, so the one route is A's; publishes routeBurst on A to a subscriber
-// on subject, which is the burst's subject on B unless a control moves it; and waits until
-// routeStaleBound and a second have passed since A queued it. B is its own only peer, so it
-// solicits a route to its own route port, which nats-server ignores (server/route.go
-// routesToSelf), since a JetStream cluster refuses to start with no configured route ("JetStream
-// cluster requires configured routes").
-func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject string) drained {
+// drainARoute runs the rendered route configuration between A and B through a rate-limited
+// proxy. Busy routes end on a drain or a close, not an elapsed verdict bound. A burst with no
+// subscriber retains the original idle-route observation instead.
+func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject string) fate {
 	t.Helper()
+	ctx := testnats.Context(t)
 	host := testport.LoopbackIP().String()
 	b := startHubServers(t, "B", host, 1, func(ports []int) []*hubServer {
 		b := r.newHubServer(t, r.release+"-1", binary, natsConf, host, ports)
@@ -93,12 +129,14 @@ func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject 
 		return []*hubServer{b}
 	})[0]
 	proxy := testnats.StartProxy(t, "nats://"+net.JoinHostPort(b.host, strconv.Itoa(b.route)), testnats.ProxyRate(routeRate))
+	quick := *r
+	quick.authConf = strings.TrimSuffix(r.authConf, calloutPingLines) + routePingLines
 	a := startHubServers(t, "A", host, 1, func(ports []int) []*hubServer {
-		a := r.newHubServer(t, r.release+"-0", binary, natsConf, host, ports)
+		a := quick.newHubServer(t, r.release+"-0", binary, natsConf, host, ports)
 		a.routeURLs = []string{proxy.URL()}
 		return []*hubServer{a}
 	})[0]
-	within(t, 30*time.Second, "A routes to B", func() error {
+	within(t, "A routes to B", func() error {
 		remotes, err := a.routeRemotes()
 		if err != nil {
 			return err
@@ -109,76 +147,116 @@ func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject 
 		return nil
 	})
 
-	sub, err := testnats.ConnectSeed(t, b.url(), r.keys.operatorSeed)
+	sub, err := testnats.AwaitConnectSeed(t, b.url(), r.keys.operatorSeed)
 	require.NoError(t, err)
 	t.Cleanup(sub.Close)
 	var received atomic.Int64
+	var drainedAt atomic.Pointer[time.Time]
 	var probed atomic.Bool
 	_, err = sub.Subscribe("load.probe", func(*natsgo.Msg) { probed.Store(true) })
 	require.NoError(t, err)
-	_, err = sub.Subscribe(subject, func(m *natsgo.Msg) { received.Add(int64(len(m.Data))) })
+	_, err = sub.Subscribe(subject, func(m *natsgo.Msg) {
+		size := int64(len(m.Data))
+		if received.Load()+size >= routeBurst {
+			now := time.Now()
+			drainedAt.CompareAndSwap(nil, &now)
+		}
+		received.Add(size)
+	})
 	require.NoError(t, err)
-	require.NoError(t, sub.Flush())
-	pub, err := testnats.ConnectSeed(t, a.url(), r.keys.operatorSeed)
+	require.NoError(t, sub.FlushWithContext(ctx))
+	pub, err := testnats.AwaitConnectSeed(t, a.url(), r.keys.operatorSeed)
 	require.NoError(t, err)
 	t.Cleanup(pub.Close)
-	within(t, 30*time.Second, "B's subscription reaches A", func() error {
+	within(t, "B's subscription reaches A", func() error {
 		require.NoError(t, pub.Publish("load.probe", nil))
-		require.NoError(t, pub.Flush())
+		require.NoError(t, pub.FlushWithContext(ctx))
 		if !probed.Load() {
 			return errors.New("no probe through yet")
 		}
 		return nil
 	})
 
+	closedA := closeLog{before: len(closeReasons(a.proc.Output.String(), b.name))}
+	closedB := closeLog{before: len(closeReasons(b.proc.Output.String(), a.name))}
+	queuedBefore := routeQueued(t, a)
 	payload := make([]byte, 16<<10)
-	var d drained
+	var d fate
 	d.burst = time.Now()
 	for range routeBurst / len(payload) {
 		require.NoError(t, pub.Publish("load.burst", payload))
 	}
-	require.NoError(t, pub.FlushTimeout(30*time.Second))
+	// Once the flush returns, A has read every message and queued all route payload it will send.
+	require.NoError(t, pub.FlushWithContext(ctx))
 	d.queued = time.Now()
-	time.Sleep(time.Until(d.burst.Add(routeStaleBound)))
-	d.crossed = received.Load()
-	time.Sleep(time.Until(d.queued.Add(routeStaleBound + time.Second)))
-	d.stale, _ = firstStaleRoute(t, a.proc.Output.String(), b.proc.Output.String())
-	if d.stale.IsZero() {
-		t.Logf("no route was closed as stale within %s of the burst (queued in %s); %d of %d bytes had crossed %s after the burst began",
-			time.Since(d.burst).Round(time.Second), d.queued.Sub(d.burst).Round(time.Millisecond), d.crossed, routeBurst, routeStaleBound)
-	} else {
-		t.Logf("a route was closed as stale %s after the burst began and %s after A had queued it; %d of %d bytes had crossed %s after the burst began",
-			d.stale.Sub(d.burst).Round(time.Millisecond), d.stale.Sub(d.queued).Round(time.Millisecond), d.crossed, routeBurst, routeStaleBound)
+	if queued := routeQueued(t, a) - queuedBefore; queued < routeBurst {
+		t.Logf("A queued %d of the burst's %d bytes for its routes; observing the idle route", queued, routeBurst)
+		time.Sleep(time.Until(d.burst.Add(routeStaleBound)))
+		d.crossed = received.Load()
+		time.Sleep(time.Until(d.queued.Add(routeStaleBound + time.Second)))
+		d.stale, _ = firstStaleRoute(t, a.proc.Output.String(), b.proc.Output.String())
+		d.took = time.Since(d.burst)
+		return d
 	}
+	d.entered = true
+	var after []string
+	testwait.Until(t, "the burst to drain, a server to log the route closed as stale, or both servers to log a route closed", func() (string, bool) {
+		now := time.Now()
+		closedA.read(a.proc.Output.String(), b.name, now)
+		closedB.read(b.proc.Output.String(), a.name, now)
+		crossed, drained := received.Load(), drainedAt.Load()
+		closed := slices.Concat(closedA.closes, closedB.closes)
+		if (crossed < routeBurst || drained == nil) && !stale(closed) && (len(closedA.closes) == 0 || len(closedB.closes) == 0) {
+			return fmt.Sprintf("%d of the burst's %d bytes across; routes closed since it began: %d", crossed, routeBurst, len(closed)), false
+		}
+		d.crossed, d.took = crossed, time.Since(d.burst)
+		for _, c := range closed {
+			if drained == nil || c.seen.Before(*drained) {
+				d.closed = append(d.closed, c.reason)
+			} else {
+				after = append(after, c.reason)
+			}
+		}
+		return "", true
+	})
+	t.Logf("burst outcome after %s: %d of %d bytes across; closes before drain: %v; closes after drain: %v",
+		d.took, d.crossed, routeBurst, d.closed, after)
 	return d
 }
 
-// pinnedRouteKept is the pinned row's judgement of d: nil when the route was not closed as stale
-// within routeStaleBound of the burst's start and at least routeCrossedFloor of the burst had
-// crossed it by then, so the pin kept a live, busy route open; else what failed.
-func pinnedRouteKept(d drained) error {
-	if d.closedBy(d.burst, routeStaleBound) {
-		return fmt.Errorf("the route was closed as stale %s after the burst began; with the routes' own 30 s ping it is closed no sooner than %s",
-			d.stale.Sub(d.burst), routeStaleBound)
-	}
-	if d.crossed < routeCrossedFloor {
-		return fmt.Errorf("%d bytes of the burst had crossed the route %s after it began, under the %d a live route at %d B/s moves",
-			d.crossed, routeStaleBound, int64(routeCrossedFloor), routeRate)
+// routeQueued counts cumulative route payload, including routes that have since closed.
+// Short monitoring reads are polling attempts, never a fatal direct snapshot.
+func routeQueued(t *testing.T, s *hubServer) int64 {
+	t.Helper()
+	return testwait.Until(t, s.name+"'s /varz to answer", func() (int64, bool) {
+		var varz struct {
+			OutBytes       int64 `json:"out_bytes"`
+			OutClientBytes int64 `json:"out_client_bytes"`
+		}
+		if err := s.monitorJSON("/varz", &varz); err != nil {
+			return 0, false
+		}
+		return varz.OutBytes - varz.OutClientBytes, true
+	})
+}
+
+func drainedFirst(d fate) error {
+	switch {
+	case !d.entered:
+		return errors.New("the burst never entered the route, so none of it drained across")
+	case slices.Contains(d.closed, staleReason):
+		return fmt.Errorf("the route was closed as stale before the burst drained, with %d of its %d bytes across", d.crossed, routeBurst)
+	case len(d.closed) > 0:
+		return fmt.Errorf("the route was closed (%s) before the burst drained, with %d of its %d bytes across", strings.Join(d.closed, ", "), d.crossed, routeBurst)
 	}
 	return nil
 }
 
-// TestClusteredNatsHubRoutesKeepTheirPingBesideACallout: beside a callout, the hub's chart renders
-// nats.conf's cluster block with the routes' own ping_interval "30s" and ping_max 2, and auth.conf
-// with the top-level 20 s ping lines. On that configuration a route whose queue takes about 100 s
-// to drain is not closed as stale within 60 s of the burst, and carries the burst meanwhile: the
-// routes keep today's 30 s ping, so only client connections get the 20 s one.
-//
-// A control shows the row can fail: without the pin, the top-level 20 s governs the route too,
-// and it is closed as stale within 60 s of A queuing the burst. With the burst sent where no
-// subscriber listens, it never crosses the route, and no stale close comes either.
+// The chart's pin keeps a busy route open until its full burst drains. Without the pin, A's
+// shortened top-level ping closes the route as stale before the burst drains. The no-subscriber
+// case separately checks that an idle route is not closed as stale in its original window.
 func TestClusteredNatsHubRoutesKeepTheirPingBesideACallout(t *testing.T) {
-	// Not parallel: the control's routeStaleBound+500*time.Millisecond allows only 500 ms of scheduling delay.
+	// Not parallel: the pinned route races its production 60 s ping floor against a wall-clock proxy rate.
 	keys := newLiveHubKeys(t)
 	args := withoutTailnet(liveHubArgs(keys))
 	args.Users = append(args.Users, authServiceUser())
@@ -193,19 +271,14 @@ func TestClusteredNatsHubRoutesKeepTheirPingBesideACallout(t *testing.T) {
 	require.NotContains(t, withoutPin, "ping_")
 	natsServer := installTools(t, t.TempDir(), liveTool{natsServerTool, "nats-server"})[0]
 
-	// Each bound is measured from the clock that makes it exact. The first tick that queues a PING
-	// behind the burst comes after the burst began, so the routes' own 30 s close the route later
-	// than 60 s after the burst began; and it comes no later than one interval after A has queued
-	// the burst, so the top-level 20 s close it within 60 s of that.
 	t.Run("pinned", func(t *testing.T) {
 		t.Parallel()
-		require.NoError(t, pinnedRouteKept(drainARoute(t, r, natsServer, r.natsConf, "load.burst")))
+		require.NoError(t, drainedFirst(drainARoute(t, r, natsServer, r.natsConf, "load.burst")))
 	})
 	t.Run("control: without the pin", func(t *testing.T) {
 		t.Parallel()
-		d := drainARoute(t, r, natsServer, withoutPin, "load.burst")
-		require.True(t, d.closedBy(d.queued, routeStaleBound+500*time.Millisecond),
-			"without the pin the route was not closed as stale within %s of A queuing the burst", routeStaleBound)
+		require.ErrorContains(t, drainedFirst(drainARoute(t, r, natsServer, withoutPin, "load.burst")),
+			"closed as stale before the burst drained", "without the pin the burst drained with no route closed as stale")
 	})
 	t.Run("control: a burst that never crosses", func(t *testing.T) {
 		t.Parallel()

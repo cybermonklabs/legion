@@ -25,6 +25,7 @@ go_test(
     deps = [
         ":natshold",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/testpool",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],

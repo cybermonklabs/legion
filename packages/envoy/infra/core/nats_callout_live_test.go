@@ -149,7 +149,7 @@ func (r *calloutRig) connectService(t *testing.T, server, queue string, answerDe
 	conn := connectWhenUp(t, server, r.serviceSeed, options...)
 	_, err := conn.QueueSubscribe("$SYS.REQ.USER.AUTH", queue, r.answering(t, answerDelay))
 	require.NoError(t, err)
-	require.NoError(t, conn.Flush())
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 }
 
 // answering is the auth service's handler for t: it prepares each response immediately and targets
@@ -368,12 +368,12 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 			rig.requireRequests(t, before+1, "a client that is no static user is sent to the callout")
 			sub, err := client.SubscribeSync(deliverS1)
 			require.NoError(t, err)
-			require.NoError(t, client.Flush())
+			require.NoError(t, client.FlushWithContext(testnats.Context(t)))
 
 			static, _ := connect(t, uri, rig.staticSeed)
 			require.NoError(t, static.Publish(deliverS1, []byte("for S1")))
-			require.NoError(t, static.Flush())
-			msg, err := sub.NextMsg(5 * time.Second)
+			require.NoError(t, static.FlushWithContext(testnats.Context(t)))
+			msg, err := sub.NextMsgWithContext(testwait.Context(t))
 			require.NoError(t, err, "the token client shares the static users' account, so it receives their messages")
 			require.Equal(t, "for S1", string(msg.Data))
 

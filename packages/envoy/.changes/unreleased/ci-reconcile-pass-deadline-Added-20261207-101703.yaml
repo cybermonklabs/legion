@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE` ends each of a test process's CI reconcile passes at a moment the test names, its own give-up, in place of the interval that bounds a deployment's pass, so an end-to-end test that runs the loop at a short interval can let a pass a loaded machine holds up run past that interval and still read its heads whole; the interval stays the loop's period. It is a test-only setting: it needs `DISPATCH_TEST_HOOKS=1`, takes an RFC 3339 moment or `none` for no end, and a deployment never sets it.
+time: 2026-12-07T10:17:03Z
+custom:
+    Issue: ci-reconcile-pass-deadline

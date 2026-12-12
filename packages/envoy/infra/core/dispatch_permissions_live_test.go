@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -518,13 +519,9 @@ func requireWebhookRedeliveryBucket(t *testing.T, conn *natsgo.Conn, js natsgo.J
 		_ = watch.Stop()
 		cancel()
 	})
-	select {
-	case update := <-watch.Updates():
-		require.NotNil(t, update)
-		require.Equal(t, "test", update.Key())
-	case <-time.After(10 * time.Second):
-		t.Fatal("the redelivery bucket watch did not deliver its key")
-	}
+	update := testwait.Receive(t, "the redelivery bucket watch's delivery of its key", watch.Updates())
+	require.NotNil(t, update)
+	require.Equal(t, "test", update.Key())
 }
 
 // postDispatchJSON posts body to one of Dispatch's write routes as the session bearer and returns
