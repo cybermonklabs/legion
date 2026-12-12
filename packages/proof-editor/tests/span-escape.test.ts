@@ -561,28 +561,49 @@ test("an ask's titled link or edge-spaced code beside a proof mark inside it kee
   );
 });
 
-test("dispatchMarkHandler's stateless proofMarkHandler call writes clean nested spans without state/info", () => {
+test("the assembly writes a proof mark inside an ask as both spans around literal stars", () => {
   const ask = markNamed("dispatchAsk");
   for (const row of fixture.nested) {
     const inner = markNamed(row.inner);
-    const node = {
+    const tree = document({
+      type: "paragraph",
+      content: [
+        {
+          type: "text",
+          text: row.text,
+          marks: [
+            { type: ask.mark, attrs: ask.attrs },
+            { type: inner.mark, attrs: inner.attrs },
+          ],
+        },
+      ],
+    });
+    const written = engine.serializeMarkdown(documentFromJSON(engine.schema, tree));
+    expect(written).toBe(`${ask.openTag}${inner.openTag}\\*\\*Zed\\*\\*</span></span>\n`);
+    expect(runs(engine.parseMarkdown(written))).toEqual([
+      {
+        type: "text",
+        text: "**Zed**",
+        marks: [
+          { type: ask.mark, attrs: ask.attrs },
+          { type: inner.mark, attrs: inner.attrs },
+        ].sort((a, b) => a.type.localeCompare(b.type)),
+      },
+    ]);
+  }
+});
+
+test("a dispatch mark cannot write without the assembly's writer state", () => {
+  const ask = markNamed("dispatchAsk");
+  expect(() =>
+    // @ts-expect-error A handler is called by the writer with its state and info.
+    dispatchMarkHandler.call({}, {
       type: "dispatchMark",
       dispatch: "ask",
       attrs: ask.attrs,
-      children: [
-        {
-          type: "proofMark",
-          proof: row.inner === "proofAuthored" ? "authored" : "comment",
-          attrs: inner.attrs,
-          children: [{ type: "text", value: row.text }],
-        },
-      ],
-    };
-    // The stateless inline renderer keeps the fork's bytes, not the mdast writer's escapes.
-    expect(dispatchMarkHandler.call({}, node)).toBe(
-      `${ask.openTag}${inner.openTag}**Zed**</span></span>`
-    );
-  }
+      children: [{ type: "text", value: "**Zed**" }],
+    })
+  ).toThrow();
 });
 
 test("the comparison fixtures hold every case's, shape's and context's control and six marks, unchanged plain/code/ask shapes, width-sized table and setext shapes and two authors' adjacent spans", async () => {
