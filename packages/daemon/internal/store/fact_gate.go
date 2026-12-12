@@ -26,6 +26,15 @@ func (g *factGate) notify() {
 	}
 }
 
+// FactGateWaiting is how many transactions of the pool wait for its fact gate now, shared and
+// exclusive together: the in-process part of a write's wait behind another, which pg_locks does
+// not show, since a waiter holds no connection.
+func (p *Pool) FactGateWaiting() int {
+	p.gate.mu.Lock()
+	defer p.gate.mu.Unlock()
+	return p.gate.waitingReaders + p.gate.waitingWriters
+}
+
 // FactGate takes a writer-preferring turn, without holding a database connection while waiting.
 func (p *Pool) FactGate(ctx context.Context, exclusive bool) (func(), error) {
 	exclusive = exclusive || treelock.Serial()
