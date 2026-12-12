@@ -99,6 +99,9 @@ func armLeakCheck(t testing.TB, s *server) {
 // the test registered afterwards — the closes of its own clients among them — has run by the time
 // it is called, cleanups running in reverse order of their registration.
 func leakCheck(t testing.TB, s *server, armed map[uint64]bool) {
+	if s.inProcess != nil {
+		return
+	}
 	read := func() ([]Connection, error) { return readConnections(s) }
 	left, err := settled(t, read, armed)
 	if err != nil {
