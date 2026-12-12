@@ -744,8 +744,8 @@ func putEntry(t *testing.T, h *harness, issue string, role claim.Role, entry int
 
 // queuedStart is the newest start the outbox holds for role on issue, with its row id: the row the
 // outbox runner would deliver next.
-// A phase worker's start is one row, which carries the task and its entry and waits for the
-// issue's admission slot (workflow.StartOrOwe). A start with no task is a role admission brings
+// A phase worker's start is one row, which carries the task and its entry and, in a phase that
+// keeps a slot (record.KeepsSlot), waits for the issue's admission slot (workflow.StartOrOwe). A start with no task is a role admission brings
 // back beside it and is of no entry, so it is not one of these.
 func queuedStart(t *testing.T, h *harness, issue string, role claim.Role) (int64, record.SuperviseRequest) {
 	t.Helper()
@@ -814,10 +814,12 @@ func recordedCompletions(t *testing.T, h *harness, role claim.Role) int {
 }
 
 // holdPhases wires the supervisor to the issue record the way daemon.go wires
-// workflowRuntime.phaseHolds in production: record.PhaseHolds for a start with no delivery id, and
-// record.TaskHolds for a delivery with an id, so a task of a phase or run the issue has left, or
-// of a joined step that has reported, is dropped rather than sent. The harness wires none of its
-// own, so every delivery holds until a test asks for this.
+// workflowRuntime.phaseHolds in production: record.DeliveryHolds for a start with no delivery id
+// (which holds a start that brings a role back to its phase and run alone and every other start to
+// its role's place too), and record.TaskHolds for a delivery with an id, so a task of a phase or
+// run the issue has left, of another role's place, or of a joined step that has reported, is
+// dropped rather than sent. The harness wires none of its own, so every delivery holds until a
+// test asks for this.
 //
 // It must be called before the test creates its first claim: testSupervisor.Create copies deps
 // by value into each machine it makes (supervise.NewMachine), so a machine made before this call
@@ -834,7 +836,7 @@ func holdPhases(h *harness) {
 			return false, err
 		}
 		if d.ID == "" {
-			return record.PhaseHolds(issue, d.Phase, d.Generation), nil
+			return record.DeliveryHolds(issue, c.Role, d), nil
 		}
 		return record.TaskHolds(issue, c.Role, c.Token, d.Phase, d.Generation), nil
 	}
