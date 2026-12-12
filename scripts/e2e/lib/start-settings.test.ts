@@ -105,10 +105,10 @@ function cmdlines(pid: number): string[] {
 /** The scratch of each drive, removed after its row whatever the row did. */
 const driveDirs = temporaryDirectories("start-settings-drive");
 
-/** Runs `script` under bash in a directory of its own and answers what the chain was given: every
+/** Runs `body` under bash in a directory of its own and answers what the chain was given: every
  *  recorded argument vector, every live one of the service and its children, the service's own
- *  environment (/proc/<pid>/environ, which this user reads), and the driver's output. The driver
- *  writes the service's pid to `pid`. */
+ *  environment (/proc/<pid>/environ, which this user reads), and the driver's output. The service
+ *  writes its own pid to `pid`. */
 function drive(label: string, body: string): { argv: string[]; environ: string[]; out: string } {
   const dir = driveDirs(label);
   const bin = join(dir, "bin");
@@ -135,13 +135,17 @@ fail() { printf 'fail: %s\\n' "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/rig.sh"
 sentinel=${JSON.stringify(sentinel)}
 database_url="postgres://dispatch:$sentinel@127.0.0.1:5999/dispatch"
-# The service: it prints its pid and sleeps, so its arguments and its children's can be read while
-# it runs. It is given the descriptor a held start hands over and never binds a port itself.
+# The service: it writes its pid and then waits, so its arguments can be read while it runs. It
+# writes the pid last, from the program it then waits in, and execs nothing after: a pid written
+# before an exec can be read while that exec's environment still reads empty (untilExecDone,
+# lib/own-group.ts). It waits in bash's own read, on a fifo it holds open at both ends, for at
+# most 600 s. It is given the descriptor a held start hands over and never binds a port itself.
 service="$work/service.sh"
 cat >"$service" <<'SERVICE'
 #!/usr/bin/env bash
+mkfifo "$1.hold"
 printf '%s\\n' "$$" >"$1"
-exec sleep 600
+read -r -t 600 _ <>"$1.hold"
 SERVICE
 chmod 755 "$service"
 ${body}
@@ -191,11 +195,11 @@ ${body}
   return { argv: [...recorded, ...live], environ, out };
 }
 
-// The rows read /proc/<pid>/cmdline and /proc/<pid>/environ and run bash, python3, env and sleep. A
-// host without them skips the rows outside CI, naming what it lacks, and fails each by name under
-// GITHUB_ACTIONS (hostGate).
+// The rows read /proc/<pid>/cmdline and /proc/<pid>/environ and run bash, python3, env, sleep and
+// mkfifo. A host without them skips the rows outside CI, naming what it lacks, and fails each by name
+// under GITHUB_ACTIONS (hostGate).
 const host = hostGate({
-  programs: ["bash", "python3", "env", "sleep"],
+  programs: ["bash", "python3", "env", "sleep", "mkfifo"],
   reason:
     process.platform === "linux"
       ? ""

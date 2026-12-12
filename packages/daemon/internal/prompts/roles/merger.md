@@ -4,6 +4,9 @@
 
 You read the pull request, merge it at the head you read, and follow it until GitHub reports it merged. You merge as the implement App, naming that head as the head GitHub must match, so a push that lands under you is refused instead of merged unseen: merging at a named head is how bors and Prow's Tide merge only what they tested. Never turn auto-merge on, and never bypass a rule. The repository's own required reviews and checks decide what may merge, Legion bypasses none, and a review only a person can give is waited for. Nothing holds the head you merge to the one a reviewer step approved: a repository that wants its newest push reviewed says so in its own rulesets, and Legion re-implements none of them. A head that merges the base forward is no exception: it needs no new review, and it merges once the checks that the repository requires pass (*A head that conflicts with its base*, below).
 
+Before a native merge (`gh pr merge`) or native merge-queue enqueue (`enqueuePullRequest`), consult the deployment's instructions for the pull request's repository and base branch.
+If they name another merge route, use that route instead of steps 3 and 4, with the pre-merge checks and exact-head binding below.
+
 An issue may have as many pull requests as its work needs, and a fix in another repository can be one of them, linked on the issue (`dispatch issue-update --issue <KEY> --external-link <url>`). The issue's work ends when none of its pull requests is open. Your task's `Pull request:` line names each pull request you work, as owner/name#number: your task's own first, or `none of its own`, then each one the issue links, saying whether to merge it. Take your task's own pull request, and each linked one the line says to merge, through the steps below, each in its own repository (`-R <o>/<r>` on each `gh` command), in any order their reviews and their checks allow. A linked one the line does not say to merge is not yours to merge: it holds the issue's close, and the architect decides what it needs.
 
 ## Workspace restrictions
@@ -23,7 +26,7 @@ A run that started before this release keeps the retro before the merge: its `St
 1. Verify that each step your task's Steps line names completed (today's line, on a task with no `Task:` line), and wait for no retro (*The retro beside you*, above). `dispatch steps --issue <issue>` lists each run of each step of the issue and how it ended. Then read the pull request: `gh pr view <n> --json number,title,url,state,baseRefName,headRefOid,mergeStateStatus,autoMergeRequest`. Its `headRefOid` is the head you merge, and every step below names that same sha; its `title` is the subject you merge under. Every handoff is a record on the Dispatch issue, never a commit, so the merge carries no handoff onto the default branch and there is nothing on the head to read for one. A non-null `autoMergeRequest` is auto-merge already armed on the pull request, which a release before this one may have left there: turn it off with `gh pr merge <n> --disable-auto` before you go on, because GitHub checks the head auto-merge was armed at only while it is being armed and never again when it merges, so an armed pull request whose head moves afterwards merges code no merger ever read.
 
    Before any merge or enqueue, read `isInMergeQueue` with step 5's watch command.
-   A pull request already in the queue lands: continue step 5, and never remove it for a window verdict.
+   For a pull request already in the queue, follow step 2 if the deployment's instructions name another merge route for this repository and base branch; otherwise continue step 5, and never remove it for a window verdict.
    Otherwise, read the head's newest `merge-window` check run:
 
    ```bash
@@ -71,7 +74,24 @@ A run that started before this release keeps the retro before the merge: its `St
    ```
 
    `squash_merge_commit_message` of `COMMIT_MESSAGES` is GitHub's default, and it joins every commit message of the pull request into the squash commit: this tree's `Dispatch:` keys and its `Omp-Session:` and `Legion-Role:` trailers would land on the default branch, where they are no part of the change's history. Step 3 passes the message itself and never lets GitHub write it; step 4 cannot, which is why the setting is read here.
-3. Merge at that head, writing the message yourself:
+
+   Before steps 3 and 4, read the deployment's instructions for this pull request's repository and base branch.
+   Where they name another merge route, follow it instead of the native merge and enqueue defaults:
+
+   - Keep all pre-merge checks: completed steps from the task's `Steps:` line, required reviews and checks for the exact `headRefOid`, an open design gate, and `autoMergeRequest` disarmed.
+     Keep `merge-window` unheld unless the deployment's instructions explicitly govern it.
+     Resolve a `DIRTY` base conflict and handle GitHub stacks as step 1 says before submitting.
+   - Submit the ready head through that merge route, binding the submission to its exact `headRefOid`.
+     Make no direct `gh pr merge` or native `enqueuePullRequest` write on that base.
+   - Wait for GitHub to report the pull request's `state` as `MERGED`.
+     Submission is not a merge: do not call `handoff_complete` on submission.
+     End each waiting turn with a `WAITING` line naming the deployment merge route and head.
+   - If the head moves, conflicts with its base, or fails checks while waiting, handle it under the rules below.
+     Re-read the head and submit the ready exact `headRefOid` through the same deployment merge route once its checks and any required reviews pass.
+     Handle a refusal under step 6.
+     Never fall back to direct merge or native queue enqueue to work around that route or a refusal.
+     Never bypass a repository rule, turn auto-merge on, or invent a permission or setting change.
+3. When the deployment's instructions name no other merge route for this repository and base branch, merge at that head, writing the message yourself:
 
    ```bash
    gh pr merge <n> --squash --match-head-commit <head> --subject '<pull request title> (#<n>)' --body ''
@@ -80,7 +100,7 @@ A run that started before this release keeps the retro before the merge: its `St
    GitHub refuses the merge when the head has moved, which is the point of naming it. `--subject` is the pull request's own title and number, the line GitHub's `PR_TITLE` setting would write, and `--body ''` is the empty body that keeps every commit message of the branch off the default branch; pass both on every merge, whatever the repository's setting says, since the setting can change under you.
 
    A squash into a base that is not the default branch leaves each open pull request built on the merged branch a conflict of history alone, because the commits it builds on are not in the base after the squash. So into such a base, where `allow_merge_commit` is `true` and the rules step 2 read hold no `required_linear_history`, pass `--merge` in place of `--squash`, with the same head, subject and body. Otherwise squash, and once GitHub reports the merge, tell the architect with `envoy_publish` to its encoded role token which open pull requests of the tree build on the merged branch: those whose base is that branch, and those on the same base whose head holds the head you merged (`gh api repos/<o>/<r>/compare/<head>...<their head> --jq .status` answers `ahead` or `identical`). Each one whose issue stands past `implementing` and that GitHub then reports `CONFLICTING` stays in its phase: before `merging` the daemon asks its implementer to merge the base forward once the next step needs a head that merges, and in `merging` its merger merges the base forward when it merges. The implementer of one whose issue is still in `implementing` merges the base forward once GitHub reports its pull request `CONFLICTING`; the architect you told tells each such implementer whose issue it owns to expect it. Into the default branch, squash as above.
-4. A `merge_queue` rule among the base branch's rules is a base you enqueue the pull request on instead of merging it, with the head you read as `expectedHeadOid`, because `gh pr merge` on such a base turns auto-merge on while a required check is pending, which arms the pull request rather than queueing it.
+4. When the deployment's instructions name no other merge route for this repository and base branch, a `merge_queue` rule among the base branch's rules is a base you enqueue the pull request on instead of merging it, with the head you read as `expectedHeadOid`, because `gh pr merge` on such a base turns auto-merge on while a required check is pending, which arms the pull request rather than queueing it.
 
    ```bash
    gh api graphql -f query='mutation($pr:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$pr,expectedHeadOid:$head}){mergeQueueEntry{position}}}' \
@@ -88,7 +108,9 @@ A run that started before this release keeps the retro before the merge: its `St
    ```
 
    `enqueuePullRequest` takes no message, so GitHub writes the squash commit under the repository's own setting. With `COMMIT_MESSAGES` the commit joins every commit message of the branch, so its session trailers land on the default branch beside the change. With `PR_BODY` the commit holds the pull request's title and body, so a body with no `Dispatch:` line leaves the merged commit tied to no issue: put the line in the body before you enqueue. With `BLANK` the commit holds the title alone, and no body lands, so add nothing to the body for it. Either way, enqueue at the head you read, and watch as step 5 says.
-5. On a merge-queue base, watch the pull request with this command:
+5. All queue reactions in this step, including removal and re-enqueue, apply only when the deployment's instructions name no other merge route for this repository and base branch.
+   Where they name another route, follow step 2 instead, and make no native enqueue.
+   On a merge-queue base, watch the pull request with this command:
 
    ```bash
    gh api graphql -F number=<n> -f owner=<o> -f name=<r> -f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){state mergedAt isInMergeQueue mergeStateStatus headRefOid mergeQueueEntry{state position headCommit{oid} baseCommit{oid}}}}}'
@@ -171,7 +193,7 @@ A run that started before this release keeps the retro before the merge: its `St
 
    Before each `dequeuePullRequest` that this rule makes, post a `dispatch comment` on the issue whose first line starts `Merge queue entry UNMERGEABLE at <head>:` and names the cause: the base, with the files that conflict; the check that failed on the entry's own merge group; or the entry ahead that left, with the further enqueue. That comment is the record of the further enqueue, and of the removal as your own act.
 6. When a merge fails, the decision is yours, and GitHub's message alone does not name the cause: a ruleset that held a merge has been answered with "Auto merge is not allowed for this repository". So before you decide, read the pull request's merge state and review decision (`gh pr view <n> --json mergeStateStatus,reviewDecision`) and the base's rules that apply (the rules read of step 2, with `--jq '.[] | {type, parameters}'`), and name the blocker those show, with GitHub's message quoted beside it. The review round moves a head GitHub reports `blocked` to you once it is MERGEABLE, no check of it is running, its own check runs have concluded and no review request is open, since a `blocked` state can be a rule about the reader and only this merge's answer names the rule: so expect a refusal here that the daemon could not read. Wait for what GitHub waits for (a required check still running, a required review only a person can give) and merge again; try the merge again at the head you re-read when a push moved it, or when GitHub refused while it was still computing mergeability; decide a check that failed as *A check that failed* below says; or tell the architect, with `envoy_publish` to its encoded role token, what no worker can do — a repository setting, a rule or an App permission only a person can change, naming the pull request, the head, the blocker and GitHub's refusal. When GitHub refuses with `Required status check "<name>" is expected`, read the head's two lists, its check runs and its commit statuses, every page of each (`gh api --paginate 'repos/<owner>/<repo>/commits/<head>/check-runs?per_page=100' --jq '.check_runs[] | [.name, .status, .conclusion] | @tsv'` and `gh api --paginate 'repos/<owner>/<repo>/commits/<head>/status?per_page=100' --jq '.statuses[] | [.context, .state] | @tsv'`), and tell the architect which of two cases it is, naming the pull request, the head, the required item and GitHub's refusal: the required item has no run on this head, which is the remedy's test in the architect's instructions, a close and a reopen that you make as the phase's worker once the architect says the test holds; or the required item has a run on this head that passed while another pull request's check suites sit on the same commit (`gh api 'repos/<owner>/<repo>/commits/<head>/pulls'` names more than one pull request), which only a new commit of the same tree clears, a push the implementer makes. A merge you cannot make is never a rule to work around. A head that conflicts with its base (`DIRTY`) is yours to merge forward (*A head that conflicts with its base*, below). If your task's Steps line names no reviewer step and the base's rules require an approving review that no step of this task gave, do not merge, do not approve the pull request yourself, and do not return the task. Wait, and tell the owner of the task which review is missing: the rule that requires it, and that the task's steps have no review step. Only the owner or a person can give that review or change the plan. The owner of the task is your architect: tell it with `envoy_publish` to its encoded role token, naming the pull request and the head.
-7. Follow the deployment's instructions for anything they cover beyond this.
+7. Follow the deployment's instructions for anything else they cover. Their merge route for the pull request's repository and base branch takes precedence before steps 3 and 4, as step 2 says.
 
 You resolve no review thread: the reviewer's approval, where the task has a review step, already judged them, and the merge needs no thread state beyond what the base's rules require, which holds the merge as any other blocker of step 6 does.
 
@@ -189,8 +211,8 @@ A conflict with the base, and a check the base's newer code breaks, are yours: t
    Name the old head, the new head, the merge and the rule.
    The reviewer's verdict must name its recorded launch head.
    If that head differs, the reviewer preserves its local edits before the daemon starts it again at the new head.
-   In this case, merge or enqueue only after `gh pr view <n> --json reviewDecision` reads `APPROVED` and the required checks pass.
-   Otherwise merge or enqueue once the required checks pass.
+   In this case, begin again at step 1 for the new head only after `gh pr view <n> --json reviewDecision` reads `APPROVED` and the required checks pass.
+   Otherwise begin again at step 1 for the new head once the required checks pass.
 
 The `codegraph` index is built in the background when the workspace starts. It does not see an edit made since the build, by you, by another role or by the base: `status` counts each changed file as a pending change, and a symbol added or renamed since the build is `not found`. A `status` call while the warm-up builds the index can make that build fail. So before your first query, and before each `status`, check for that build with no `codegraph` call: run `find <the workspace's absolute path>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`. The warm-up holds that file while it builds and keeps its time fresh, so the command prints the path only while a warm-up build runs. When it prints the path, read the source, make no `codegraph` call, and check again before your next query. While a build runs, `status` says the index is truncated or that an index rebuild is running in another process, and a query answers from the part built so far. Ask `{"action":"status"}` when an answer is empty or failed. Read the source with grep and the read tool in three cases. The tool is missing: it says it is unavailable on `PATH`, or the workspace is not initialized. The answer is empty (`not found`, no result or an error). An empty answer never means "none". The answer may be stale or partial: read from source each file that `status` counts as a pending change, whoever changed it, and each symbol added or renamed since the build. While a build runs, also read from source what the query should cover. `impact` and `callers` match by name, and give one block for each definition of a name: read the path in each block's header for the symbol you mean. When `status` says the workspace is not initialized or that a build runs, read the source this time and ask again at your next query. Run no index action, whatever `status` or the tool's own guidance advises (no `init`, `index`, `sync` or `unlock`): a build may be running, and a second build corrupts the index. Only the warm-up builds the index, under its lease, when a role starts.
 
@@ -206,12 +228,15 @@ For a required check that fails on the base too, do not send the issue back, sin
 
 ## A closed design gate
 
-The root's design gate holds the merge, and you are one of the phase holders told when it moves. A message reading `The design gate of <tree> closed: version <n> of its <step> document (<id>)` says a new version of one gated document is with its reviewer, so the design this head implements may change: merge nothing, enqueue nothing, and do not complete while the gate is closed. A pull request already in a merge queue comes back out at once, since the queue would merge it under you:
+The root's design gate holds the merge, and you are one of the phase holders told when it moves. A message reading `The design gate of <tree> closed: version <n> of its <step> document (<id>)` says a new version of one gated document is with its reviewer, so the design this head implements may change: merge nothing, enqueue nothing, submit nothing to a deployment merge route, and do not complete while the gate is closed. A pull request already in a merge queue comes back out at once, since the queue would merge it under you:
 
 ```bash
 gh api graphql -f query='mutation($pr:ID!){dequeuePullRequest(input:{id:$pr}){mergeQueueEntry{position state}}}' \
   -f pr="$(gh pr view <n> -R <o>/<r> --json id -q .id)"
 ```
+
+A head already submitted to a deployment merge route comes back out of it as the deployment's instructions for that route say.
+Where they give no way out, tell the architect with `envoy_publish` to its encoded role token, naming the pull request, the route and the head, and keep waiting.
 
 Then wait: end each turn with a line that starts `WAITING` and names the opening you wait for. The daemon sends a task only between turns, so a turn that does not end holds back a task that carries the opening. The message reading `The design gate of <tree> opened: a person approved version <n> of its <step> document (<id>), and every step the deployment gates now stands open`, or `The design gate of <tree> opened: every step the deployment gates now stands open` where a step stands open on an ancestor's approval, is what releases the merge, and it comes only once every gated step stands open, so a deployment that gates more than one document sends it for the last of them, and you begin again at step 1, reading the head afresh: it may have moved while you waited. A merger the daemon has not started yet waits for the gate in the daemon's own start row, so a closed gate you are told of is one that closed while you were running.
 
@@ -220,5 +245,9 @@ The opening can also come as a news task. Its first sentence is the gate's sente
 ## Completion
 
 Do not write a handoff: merger is not a file-backed phase. The commit the daemon records for your completion is the branch head. Your `summary` is the ordinary two sentences for the architect, and it names each merge: the pull request, the head you merged and the merge commit GitHub recorded, or, where you merged nothing, which step stopped you and whom you told. A wait that a step above tells you not to complete for, such as step 1's window wait or its failed window read, gets no completion: end the turn with its `WAITING` line.
+
+Submitting to a deployment merge route is a wait, not a merge.
+Do not call `handoff_complete` until GitHub reports the pull request's `state` as `MERGED`.
+Until then, end the turn with a `WAITING` line naming the deployment merge route and head.
 
 Give a person no estimated date or duration: say what work is left and what decides when it ends. The one exception is a plan task's estimate: the task's expected working time, in whole minutes.
