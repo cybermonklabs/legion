@@ -43,7 +43,7 @@ import {
   paneScroller,
   selectRow,
 } from "./inbox-pane";
-import { replyRowId, seedCommentThread } from "./inbox-threads";
+import { COMPACT_VIEWPORT_WIDTH, replyRowId, seedCommentThread } from "./inbox-threads";
 import { openField } from "./inbox-view";
 import { hasReadingPane, SPLIT_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
@@ -102,6 +102,48 @@ function filterRows(panel: Locator): Locator {
 async function shutPanel(page: Page, panel: Locator): Promise<void> {
   await page.keyboard.press("Escape");
   await expect(panel).toHaveCount(0);
+}
+
+/** The Dismissed view's and the Answered by you page's own controls, where the Inbox page draws
+ *  them at the window's width: on its header line from 1280 px (`COMPACT_VIEWPORT_WIDTH`), on
+ *  the head's one row from the split width to 1279 px, and at the lead of the sheet Inbox options
+ *  opens on a phone, which this opens. The census reaches both through them, never by address. */
+async function viewControls(page: Page): Promise<Locator> {
+  const width = page.viewportSize()?.width ?? 0;
+  if (width >= COMPACT_VIEWPORT_WIDTH) return page.locator("[data-inbox-header-line]");
+  if (width >= SPLIT_WIDTH) return page.locator("[data-inbox-bar]");
+  await page.getByRole("button", { name: /^Inbox options/ }).click();
+  return page.getByRole("dialog", { name: "Inbox options" });
+}
+
+/** Opens the Dismissed view from the Inbox through the page's own **Dismissed**
+ *  (`viewControls`). */
+async function openDismissedView(page: Page): Promise<void> {
+  const controls = await viewControls(page);
+  const dismissed = controls.getByRole("button", { exact: true, name: "Dismissed" });
+  await expect(dismissed, "census the page's own Dismissed").toBeVisible();
+  await dismissed.click();
+  await expect(page).toHaveURL(/[?&]show=dismissed/);
+}
+
+/** Opens the Answered by you page from the Inbox through the page's own link
+ *  (`viewControls`). */
+async function openAnsweredByYou(page: Page): Promise<void> {
+  const controls = await viewControls(page);
+  const answers = controls.getByRole("link", { exact: true, name: "Answered by you" });
+  await expect(answers, "census the page's own Answered by you").toBeVisible();
+  await answers.click();
+  await expect(page).toHaveURL(/\/answers$/);
+}
+
+/** The windows the census opens those two in. A desktop project's own window, 1280 px wide,
+ *  draws their controls on the header line, so the census reads a window at the split width,
+ *  whose head is one row, first; a phone reads its own window alone. The project's own window
+ *  comes last, so the rest of the row reads the page in it. */
+function censusSizes(page: Page): { height: number; width: number }[] {
+  const own = page.viewportSize();
+  if (own === null) throw new Error("the census reads the project's own window");
+  return own.width >= COMPACT_VIEWPORT_WIDTH ? [{ height: 768, width: SPLIT_WIDTH }, own] : [own];
 }
 
 /** Whether the reader's thread rows in `state` (`listMyReplies`) list the thread `id`. */
@@ -430,51 +472,61 @@ test("c-nothing-lost: the census reaches every Filter narrowing and every View c
 
 /** D4–D7a, D9–D12 and A3, A11–A13, A15. Dismissed's row, pane and drawer keep their actions;
  * Answered by you and local Done each open Change answer, and Done keeps its bulk actions and
- * both reads' pagination across their real page boundaries. */
+ * both reads' pagination across their real page boundaries. The Dismissed view and the Answered
+ * by you page are opened through the controls the page draws in each window the row reads
+ * (`censusSizes`), never by address: on the header line from 1280 px, on the head's one row from
+ * the split width to 1279 px, and at the lead of the Inbox options sheet on a phone. */
 test("c-nothing-lost: the census reaches Done's row, pane, drawer, keyboard, selection, open, copy, change and both Show more actions @phone", async ({
   page,
 }) => {
   const seed = await seedPanels("ACT");
-  await page.goto("/?show=dismissed");
-  await expect(page).toHaveURL(/show=dismissed/);
-  await expect(inboxRow(page, seed.thread)).toBeVisible();
-  if (hasReadingPane(page)) {
-    const row = inboxRow(page, seed.thread);
-    await row.hover();
-    // Copy reference left the row for the open item's head (spec R15), which the census reads
-    // below; the view of handled items keeps its Move to Inbox on the row.
+  const sizes = censusSizes(page);
+  // The Dismissed view's row, pane, open, copy and `e`, read in each window, which the page's own
+  // Dismissed opens there. `e` moves the thread to Inbox, so each pass dismisses it again.
+  for (const size of sizes) {
+    await page.setViewportSize(size);
+    await page.goto("/");
+    await expect(inboxRow(page, seed.open)).toBeVisible();
+    await openDismissedView(page);
+    await expect(inboxRow(page, seed.thread)).toBeVisible();
+    if (hasReadingPane(page)) {
+      const row = inboxRow(page, seed.thread);
+      await row.hover();
+      // Copy reference left the row for the open item's head (spec R15), which the census reads
+      // below; the view of handled items keeps its Move to Inbox on the row.
+      await expect(
+        row.getByRole("button", { name: /^Copy reference/ }),
+        "census row: no Copy reference of its own"
+      ).toHaveCount(0);
+      await expect(
+        row.getByRole("button", { name: /^Move to Inbox:/ }),
+        "census row Move to Inbox"
+      ).toBeVisible();
+    }
+    await selectRow(page, seed.thread);
+    const open = await openPageControl(page);
+    await expect(open, "census Open the item's page").toHaveAttribute(
+      "href",
+      new RegExp(seed.threadIssue)
+    );
     await expect(
-      row.getByRole("button", { name: /^Copy reference/ }),
-      "census row: no Copy reference of its own"
-    ).toHaveCount(0);
-    await expect(
-      row.getByRole("button", { name: /^Move to Inbox:/ }),
-      "census row Move to Inbox"
+      inboxPane(page).getByRole("button", { name: /^Copy reference/ }),
+      "census Copy reference in the opened item"
     ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(
+      inboxPane(page).getByRole("button", { name: /^Move to Inbox:/ }),
+      "census pane Move to Inbox"
+    ).toBeVisible();
+    await paneScroller(page).focus();
+    await page.keyboard.press("e");
+    await expect
+      .poll(async () => threadListed("dismissed", seed.threadID), {
+        message: "census e moves the thread to Inbox",
+      })
+      .toBe(false);
+    await dismissInbox({ dismiss_through: new Date().toISOString(), issue: seed.threadIssue });
   }
-  await selectRow(page, seed.thread);
-  const open = await openPageControl(page);
-  await expect(open, "census Open the item's page").toHaveAttribute(
-    "href",
-    new RegExp(seed.threadIssue)
-  );
-  await expect(
-    inboxPane(page).getByRole("button", { name: /^Copy reference/ }),
-    "census Copy reference in the opened item"
-  ).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(
-    inboxPane(page).getByRole("button", { name: /^Move to Inbox:/ }),
-    "census pane Move to Inbox"
-  ).toBeVisible();
-  await paneScroller(page).focus();
-  await page.keyboard.press("e");
-  await expect
-    .poll(async () => threadListed("dismissed", seed.threadID), {
-      message: "census e moves the thread to Inbox",
-    })
-    .toBe(false);
-  await dismissInbox({ dismiss_through: new Date().toISOString(), issue: seed.threadIssue });
   await page.goto("/?show=done");
   await inboxRow(page, seed.thread).getByRole("checkbox").check();
   const selected = page.getByRole("toolbar", { exact: true, name: "Selected rows" });
@@ -526,20 +578,28 @@ test("c-nothing-lost: the census reaches Done's row, pane, drawer, keyboard, sel
   ).toBeVisible();
   await drawnThread.getByRole("button", { name: /^Move to Inbox:/ }).click();
   await expect(drawnThread).toHaveCount(0);
-  await page.goto("/answers");
-  await expect(page).toHaveURL(/\/answers$/);
-  await expect(page.getByRole("heading", { exact: true, name: "Answered by you" })).toBeVisible();
-  await page
-    .locator(`[data-answer-row="${seed.answered}"]`)
-    .getByRole("button", { exact: true, name: "Change answer" })
-    .click();
+  // Answered by you, read in each window, which the page's own link opens there; its ← Inbox
+  // brings the Inbox back for the next window, and for local Done below.
+  await page.goto("/");
   const card = page.locator(`[data-answer-card="${seed.answered}"]`);
-  await expect(
-    card.getByRole("button", { exact: true, name: "Save answer" }),
-    "census Answered by you Change answer form"
-  ).toBeVisible();
-  await card.getByRole("button", { exact: true, name: "Cancel" }).click();
-  await page.getByRole("link", { exact: true, name: "← Inbox" }).click();
+  for (const size of sizes) {
+    await page.setViewportSize(size);
+    await expect(inboxRow(page, seed.open)).toBeVisible();
+    await openAnsweredByYou(page);
+    await expect(
+      page.getByRole("heading", { exact: true, name: "Answered by you" })
+    ).toBeVisible();
+    await page
+      .locator(`[data-answer-row="${seed.answered}"]`)
+      .getByRole("button", { exact: true, name: "Change answer" })
+      .click();
+    await expect(
+      card.getByRole("button", { exact: true, name: "Save answer" }),
+      "census Answered by you Change answer form"
+    ).toBeVisible();
+    await card.getByRole("button", { exact: true, name: "Cancel" }).click();
+    await page.getByRole("link", { exact: true, name: "← Inbox" }).click();
+  }
   // Local Done keeps its own Change answer form and its way back to the Inbox.
   await showDone(page, true);
   await expect(page).toHaveURL(/show=done/);
