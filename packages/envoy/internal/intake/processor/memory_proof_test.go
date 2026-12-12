@@ -2336,6 +2336,47 @@ func memoryProofPurgePhase(t *testing.T, rig *proctest.Rig, child *memoryProofCh
 	}
 }
 
+// memoryProofRoomBytes is the room the all-due and churn subtests make in the full bucket before
+// they write: what the occupancy reserves, more than the largest record a rewrite replaces (a
+// refused retry's inline record) and more than a churn's live records and purge markers.
+const memoryProofRoomBytes = 16 << 20
+
+// memoryProofRoom removes the fill's oldest GitHub records until the held bucket's stream holds
+// need bytes under its limit, and logs what it removed. A clustered stream that discards new
+// messages refuses each write that would take its stored bytes, in-flight writes included, past
+// its limit, even a rewrite of a key that frees as much as it adds (nats-server's
+// checkMsgHeadersPreClusteredProposal), so each write of a subtest needs its own size free. A
+// purge of the stream filtered to the GitHub keys and bounded by sequence writes no marker, so
+// each removal frees the whole record; no processor runs between subtests to miss it.
+func memoryProofRoom(t *testing.T, rig *proctest.Rig, need uint64) {
+	t.Helper()
+	stream := "KV_" + bus.IntakeHeldBucket
+	filter := "$KV." + bus.IntakeHeldBucket + "." + string(delivery.GitHub) + ".>"
+	var through, removed uint64
+	for {
+		info, err := rig.JS.StreamInfo(stream)
+		require.NoError(t, err)
+		limit := uint64(info.Config.MaxBytes)
+		free := limit - min(limit, info.State.Bytes)
+		if free >= need {
+			t.Logf("held bucket room: %d B free of %d B after removing the %d oldest GitHub records; %d records stored", free, limit, removed, info.State.Msgs)
+			return
+		}
+		require.NotZero(t, info.State.Msgs, "an empty bucket holds less than %d B of room", need)
+		if through == 0 {
+			through = info.State.FirstSeq
+		}
+		// Each pass removes the GitHub records of the next sequences, as many as the average
+		// stored record says the missing room needs.
+		through += (need-free)/max(info.State.Bytes/info.State.Msgs, 1) + 1
+		require.LessOrEqual(t, through, info.State.LastSeq+1, "the bucket's GitHub records free less than %d B", need)
+		require.NoError(t, rig.JS.PurgeStream(stream, &nats.StreamPurgeRequest{Subject: filter, Sequence: through}))
+		after, err := rig.JS.StreamInfo(stream)
+		require.NoError(t, err)
+		removed += info.State.Msgs - after.State.Msgs
+	}
+}
+
 func memoryProofOccupancy(t *testing.T, rig *proctest.Rig, child *memoryProofChild, population int) {
 	t.Helper()
 	kv, err := rig.JS.KeyValue(bus.IntakeHeldBucket)
@@ -2487,6 +2528,7 @@ func memoryProofOccupancy(t *testing.T, rig *proctest.Rig, child *memoryProofChi
 
 func memoryProofAllDue(t *testing.T, rig *proctest.Rig, child *memoryProofChild) {
 	t.Helper()
+	memoryProofRoom(t, rig, memoryProofRoomBytes)
 	client, err := bus.Connect([]string{rig.URL}, bus.WithName("memory proof external all-due generator"), bus.WithStreamMessageReads())
 	require.NoError(t, err)
 	defer client.Close()
@@ -2535,6 +2577,7 @@ func memoryProofAllDue(t *testing.T, rig *proctest.Rig, child *memoryProofChild)
 
 func memoryProofFailedScanChurn(t *testing.T, rig *proctest.Rig, child *memoryProofChild) memoryProofReading {
 	t.Helper()
+	memoryProofRoom(t, rig, memoryProofRoomBytes)
 	kv, err := rig.JS.KeyValue(bus.IntakeHeldBucket)
 	require.NoError(t, err)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
