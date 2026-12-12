@@ -6,7 +6,8 @@
 #   step1  A reported gone while running: shutdown at B's first hello, A ends within its grace,
 #          B binds after A closes and answers get_state, A's stale close causes no process probe.
 #   step2  C with B's token is refused, sent nothing and stays running; B's registration stays.
-#   step3  stubborn A2 holds the stream for ten minutes: no launch failure or newer generation,
+#   step3  stubborn A2 holds the stream for ten minutes: A2's reported end charges one launch
+#          failure before the newer's first hello, and none after it; no newer generation,
 #          the registration deadline held, one fleet alert at five minutes, no controller notice.
 #   step4  A2's redials held and connection cut: newer binds; released A2 is refused as stale,
 #          receives shutdown before closing and ends within its grace; newer stays bound.

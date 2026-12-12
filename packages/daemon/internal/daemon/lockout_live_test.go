@@ -28,6 +28,7 @@ const (
 	refusedUnknown      = "worker-stream: rejected hello (unknown boot token)"
 	olderToldToStop     = "worker-stream: told an older generation's connection to stop"
 	droppedStaleEvent   = "supervise: dropped a stale event"
+	launchWaiting       = "supervise: waiting before the next launch"
 	registrationHeld    = "supervise: the worker stream refuses this launch while an older generation's connection is bound; its registration deadline is held, charging nothing"
 	fleetAlertPrefix    = "LEGION FLEET ALERT: "
 	newerProcessRefused = "newer_process_refused"
@@ -268,6 +269,7 @@ func (r *lockoutLive) olderHoldsTenMinutes() {
 	r.rt.detach(token)
 	b2 := r.awaitNextLaunch(token, a2)
 	b2Hello := r.awaitHello(b2.spec.BootToken, b2.at, launchWait)
+	charged := r.deathChargedBefore(from, token, before.Budgets.LaunchFailures+1, b2Hello)
 	stop, told := r.awaitFrameOn(a2.spec.BootToken, bound.id, shimwire.TypeShutdown, b2Hello, stopFrameWait)
 	if !told || !stop.dropped {
 		r.fails("stop-frame", "A2 got no dropped stop frame after the newer hello")
@@ -285,14 +287,14 @@ func (r *lockoutLive) olderHoldsTenMinutes() {
 			r.fails("newer-stays-refused", "the newer process ended or bound %s into the lock-out", time.Since(b2Hello))
 		case c.Generation != b2.spec.Generation || len(r.rt.LaunchesOf(token)) != launches:
 			r.fails("no-newer-generation", "claim generation %d, %d launches after %s", c.Generation, len(r.rt.LaunchesOf(token)), time.Since(b2Hello))
-		case c.Budgets.LaunchFailures != before.Budgets.LaunchFailures:
-			r.fails("no-launch-failure", "the claim was charged %d launch failures", c.Budgets.LaunchFailures-before.Budgets.LaunchFailures)
+		case c.Budgets.LaunchFailures != charged:
+			r.fails("no-launch-failure", "the claim was charged %d launch failures %s into the lock-out", c.Budgets.LaunchFailures-charged, time.Since(b2Hello))
 		}
 	}
 	for samples := 0; time.Now().Before(until); samples++ {
 		checkHeld()
 		if samples%8 == 0 {
-			r.note("%s into the lock-out: A2 running and bound, newer refused, generation %d, %d launch failures", time.Since(b2Hello).Round(time.Second), b2.spec.Generation, before.Budgets.LaunchFailures)
+			r.note("%s into the lock-out: A2 running and bound, newer refused, generation %d, %d launch failures", time.Since(b2Hello).Round(time.Second), b2.spec.Generation, charged)
 		}
 		time.Sleep(min(15*time.Second, time.Until(until)))
 	}
@@ -351,6 +353,25 @@ func (r *lockoutLive) olderHoldsTenMinutes() {
 	}
 	r.note("ten-minute window complete: %d refusals, %d held deadlines, %d stored controller ticks, no message naming the claim; alert: %s", len(refusals), len(held), ticks, describe(alert))
 	r.a2, r.b2 = a2, b2
+}
+
+// deathChargedBefore reads the one launch failure that the rig's report of A2's end charges under
+// the death policy, logged before B2's first hello, and returns the budget it left. The lock-out
+// starts at that hello, and from then on the claim must be charged nothing.
+func (r *lockoutLive) deathChargedBefore(from int, token claim.Token, want int, hello time.Time) int {
+	r.t.Helper()
+	waits := r.logsFrom(from, func(rec loggedRecord) bool {
+		return rec.Message == launchWaiting && rec.Attrs["claim"] == string(token) && rec.at.Before(hello)
+	})
+	if len(waits) != 1 || fmt.Sprint(waits[0].Attrs["launchFailures"]) != fmt.Sprint(want) {
+		lines := make([]string, len(waits))
+		for i, rec := range waits {
+			lines[i] = describe(rec)
+		}
+		r.fails("no-launch-failure", "want one launch failure charged for A2's end before the first hello at %s, leaving %d; got %q", clockAt(hello), want, lines)
+	}
+	r.note("A2's end charged its launch failure before the first hello: %s", describe(waits[0]))
+	return want
 }
 
 func (r *lockoutLive) cutOlderIsRefused() {
