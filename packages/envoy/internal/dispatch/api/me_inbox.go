@@ -1399,8 +1399,9 @@ func meInboxTextOf(shape meInboxShape) *meInboxText {
 // lists read (meInboxPageRows), and each row reads its own relations: the tuples between the
 // person's nodes and the node the row is, one keyed probe from that node for each of the person's
 // nodes at each end, with every relation kind that touches that node of the person's at that end
-// (meInboxPageEntries). A relation out of the person is read by graph_tuples_current on its whole
-// key, one index descent, and a relation into the person by graph_tuples_as_of_out from the node,
+// (meInboxPageEntries). A relation out of the person is read by graph_tuples_as_of_in from the row's
+// node, with its person end in "C" so no index keyed by the person covers it (meInboxPageEntries
+// gives the measurement), and a relation into the person by graph_tuples_as_of_out from the node,
 // whose own tuples of a kind are few. The read into the person leaves out the `to_kind <> 'value'`
 // test, which every person node passes, so graph_tuples_as_of_in - keyed by the person, which read
 // all the person's tuples of a kind for each node it was asked about (the scale check, c-p99: 8,002
@@ -1624,11 +1625,24 @@ func meInboxWalkedEntries(shape meInboxShape, atHorizon string, readKind func(st
 // the person's nodes at each end are listed once for the request (kind_lists_in, kind_lists_out, of
 // the kinds readKind reads), materialized so the lateral of every row reads the one list rather
 // than aggregate the skip again. For each of the person's nodes - their own and each session proved
-// theirs - the row's node is probed once an end with all of that node's kinds, `kind = any(...)`:
-// one index scan that finds its kinds side by side where a probe a kind descended the index once
-// for each, which at c-p99's heavy history was 8,002 probes an end, 3 to 4 µs each. Each probe is
-// graphstore.CurrentTupleRead under the horizon, which cuts the tuples above it before the newest
-// of each relation is taken, and keeps only the asserted ones after.
+// theirs - the row's node is probed once an end with all of that node's kinds. The relation out of
+// the person is read by graph_tuples_as_of_in from the row's node (to_kind, to_id), then the kinds
+// as `kind = any(...)`: one index scan that finds its kinds side by side where a probe a kind
+// descended the index once for each, which at c-p99's heavy history was 8,002 probes an end, 3 to
+// 4 µs each. Its person end is compared in collation "C", which no index of graph_tuples is built
+// in, so neither graph_tuples_current nor graph_tuples_as_of_out, both keyed by the person, is an
+// index its plan can take. Equality under "C" matches the same tuples, since Postgres compares text
+// equal by bytes under any deterministic collation. The relation into the person is read by
+// graph_tuples_as_of_out from the row's node (from_kind, from_id), with `kind = any(...)`.
+// Each probe is graphstore.CurrentTupleRead under the horizon, which cuts the tuples above it
+// before the newest of each relation is taken, and keeps only the asserted ones after.
+//
+// Under the statistics autoanalyze left on the Dismissed view's browser fixture, the generic plan
+// read the relation out of the person through graph_tuples_as_of_out keyed by the person: at
+// 5,000 dismissed threads that node read 126,630 shared buffers over the page's 201 rows, throwing
+// away 9,998 rows a row (6,834 buffers and 498 rows a row at 250).
+// graph_tuples_current leads with the same columns, and graph_tuples_as_of_out has no predicate a
+// narrow could fail to prove, so only a person end no index covers keeps both away.
 //
 // A row's relations are each kind and end once, with the newest moment over all of the person's
 // nodes, ordered by kind and then end as the read with no state orders them
@@ -1643,7 +1657,7 @@ func meInboxWalkedEntries(shape meInboxShape, atHorizon string, readKind func(st
 func meInboxPageEntries(atHorizon string, readKind func(string) string) string {
 	inbound := `t.from_kind = p.node_kind and t.from_id = p.node_id and t.kind = any(k.kinds)
 				and t.to_kind = k.node_kind and t.to_id = k.node_id and ` + atHorizon
-	outbound := `t.from_kind = k.node_kind and t.from_id = k.node_id and t.kind = any(k.kinds)
+	outbound := `t.from_kind = k.node_kind collate "C" and t.from_id = k.node_id collate "C" and t.kind = any(k.kinds)
 				and t.to_kind = p.node_kind and t.to_id = p.node_id
 				and t.to_kind <> '` + graphstore.KindValue + `' and ` + meInboxOutOfPerson + ` and ` + atHorizon
 	kinds := func(name, from string) string {
