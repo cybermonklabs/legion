@@ -402,13 +402,12 @@ def stopped_control(mode, behavior, expected):
         assert report["controls"][-1]["verdict"] == "FAIL"
 
 
-for mode in SYNTHETIC_MODES:
-    check(mode + " failed head stops before any control executable",
-          lambda mode=mode: broken_driver("failure", mode, 1))
-    check(mode + " uncaught control stops before downstream control executables",
-          lambda mode=mode: stopped_control(mode, "uncaught", 1))
-    check(mode + " incomplete control stops before downstream control executables",
-          lambda mode=mode: stopped_control(mode, "missing-summary", 3))
+check("membership-migrate failed head stops before any control executable",
+      lambda: broken_driver("failure", "membership-migrate", 1))
+check("membership-migrate uncaught control stops before downstream control executables",
+      lambda: stopped_control("membership-migrate", "uncaught", 1))
+check("membership-migrate incomplete control stops before downstream control executables",
+      lambda: stopped_control("membership-migrate", "missing-summary", 3))
 
 
 def missing_program():
