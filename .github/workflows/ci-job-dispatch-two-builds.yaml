@@ -194,7 +194,9 @@ jobs:
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       - uses: ./.github/actions/setup-bun
-      # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
+      # The current build's CLI is the bundle the two-build tests make from the tree with
+      # packages/envoy-client/scripts/build-dispatch-cli.sh, whose bun build resolves the CLI's
+      # imports from this install.
       - run: bun install --frozen-lockfile --ignore-scripts
       # A named commit is held to the script's refusals as a release is: in the history of HEAD,
       # and no older than its floor release. The line after it names the release tags that commit
@@ -527,7 +529,9 @@ jobs:
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       - uses: ./.github/actions/setup-bun
-      # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
+      # The current build's CLI is the bundle the two-build tests make from the tree with
+      # packages/envoy-client/scripts/build-dispatch-cli.sh, whose bun build resolves the CLI's
+      # imports from this install.
       - run: bun install --frozen-lockfile --ignore-scripts
       - *setup_bazel
       # No cache: the head is a new commit in every run. The target's data are the script alone, as

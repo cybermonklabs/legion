@@ -1610,7 +1610,7 @@ func (b *twoBuilds) rebuildRefsOnPrevious(t *testing.T) string {
 		"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home,
 		"DATABASE_URL=" + b.databaseURL(t), "DISPATCH_SERVER_URL=" + referenceServerURL,
 	}
-	output, err := cmd.CombinedOutput()
+	output, err := runTwoBuildCommand(t, b.build.executable(), cmd)
 	if err != nil {
 		t.Fatalf("the previous build's rebuild-refs: %v\n%s", err, output)
 	}
