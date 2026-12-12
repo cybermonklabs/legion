@@ -228,15 +228,16 @@ func aStandingReportOf(role claim.Role, generation uint64) intake.WorkerBackgrou
 		ReportedAt: silenceReport(), Kinds: []string{"async-job"}, Bound: backgroundBound}
 }
 
-// silenceSuperviseRow is one supervise row of the issue as the outbox holds it: with the entry
-// its start is of, 0 for none, and whether it is marked the phase's resume task.
+// silenceSuperviseRow is one supervise row of the issue as the outbox holds it, with its entry,
+// resume marker and resend marker.
 type silenceSuperviseRow struct {
-	op         string
-	role       claim.Role
-	task       string
-	stands     phase.Phase
-	entry      int64
-	resumeTask bool
+	op          string
+	role        claim.Role
+	task        string
+	stands      phase.Phase
+	entry       int64
+	resumeTask  bool
+	resendEntry bool
 }
 
 // silenceSuperviseRows is every supervise row of silenceIssue, oldest first. It reads every
@@ -246,7 +247,7 @@ func silenceSuperviseRows(t *testing.T, pool *pgxpool.Pool) []silenceSuperviseRo
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select coalesce(payload->>'op', ''), coalesce(payload->>'role', ''),
 		coalesce(payload->>'task', ''), coalesce(payload->>'phase', ''), coalesce((payload->>'entry')::bigint, 0),
-		coalesce((payload->>'resumeTask')::boolean, false)
+		coalesce((payload->>'resumeTask')::boolean, false), coalesce((payload->>'resendEntry')::boolean, false)
 		from outbox where kind = 'supervise' and issue = $1 order by id`, silenceIssue)
 	if err != nil {
 		t.Fatalf("read the supervise rows of %s: %v", silenceIssue, err)
@@ -255,7 +256,7 @@ func silenceSuperviseRows(t *testing.T, pool *pgxpool.Pool) []silenceSuperviseRo
 	var read []silenceSuperviseRow
 	for rows.Next() {
 		var row silenceSuperviseRow
-		if err := rows.Scan(&row.op, &row.role, &row.task, &row.stands, &row.entry, &row.resumeTask); err != nil {
+		if err := rows.Scan(&row.op, &row.role, &row.task, &row.stands, &row.entry, &row.resumeTask, &row.resendEntry); err != nil {
 			t.Fatalf("scan a supervise row of %s: %v", silenceIssue, err)
 		}
 		read = append(read, row)
@@ -282,9 +283,9 @@ func namesTheSilence(t *testing.T, reason string, outcome string, absent string)
 	}
 }
 
-// A silent phase worker level with the phase entry its row names is sent its phase's task again
-// at no entry, marked the phase's resume task, and its architect is told what the daemon read
-// and what it did, naming that entry. The task is the phase's resume task (Engine.ResumeTask):
+// A silent worker level with its phase entry is sent its phase's resume task with that entry as
+// the start-row fence and a resend mark. Its architect is told what the daemon read and did.
+// The delivery itself carries entry zero. The task is the phase's resume task (Engine.ResumeTask):
 // the phase the worker is in is already under way, and no handoff begins it again. A silent
 // worker behind that entry is sent the entry's own work instead
 // (TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind).
@@ -299,9 +300,9 @@ func TestASilentWorkerIsSentItsPhasesTaskAgainOnTheEntryItsRowNames(t *testing.T
 	}
 
 	want := []silenceSuperviseRow{{op: "start", role: claim.RoleTester, task: phaseResumeTask(t, pool, engine, silenceIssue),
-		stands: phase.Testing, entry: 0, resumeTask: true}}
+		stands: phase.Testing, entry: silenceEntry, resumeTask: true, resendEntry: true}}
 	if got := silenceSuperviseRows(t, pool); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the supervise rows of %s = %+v, want %+v: the worker comes back on one start row carrying the phase's resume task at no entry, the claim being on the entry its row names already",
+		t.Fatalf("the supervise rows of %s = %+v, want %+v: the resume start uses the existing entry as its fence",
 			silenceIssue, got, want)
 	}
 	notices := noticesOfKind(t, pool, silenceIssue, workerSilentNotice)
@@ -755,7 +756,7 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNothingUntilADayOrTheWait
 	repaired := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, notices int) {
 		t.Helper()
 		want := []silenceSuperviseRow{{op: "start", role: claim.RoleTester, task: phaseResumeTask(t, pool, engine, silenceIssue),
-			stands: phase.Testing, entry: 0, resumeTask: true}}
+			stands: phase.Testing, entry: silenceEntry, resumeTask: true, resendEntry: true}}
 		if got := silenceSuperviseRows(t, pool); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the supervise rows of %s = %+v, want %+v: the repair sends the worker its phase's task again", silenceIssue, got, want)
 		}

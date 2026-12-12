@@ -24,6 +24,7 @@ go_library(
         "pause.go",
         "pause_pod_holds.go",
         "pause_stops.go",
+        "phase_work.go",
         "pod_replacement.go",
         "pool.go",
         "project_lock.go",
