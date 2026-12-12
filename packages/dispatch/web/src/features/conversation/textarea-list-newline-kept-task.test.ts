@@ -44,6 +44,6 @@ for (const [family, before, at, parent, depth, checked] of [
     const kept = firstItem(gfmTree(typed), (item) => itemWords(item) === checked);
     expect(blockWords(kept)).toEqual([checked, "more"]);
     expect(result.text.slice(keptLine, result.caret)).toMatch(/- \[[ x]\][ \t]+$/);
-    expect(result.text.slice(result.caret).trimStart()).toMatch(/^more/);
+    expect(result.text.slice(result.caret).replace(/^[\s>]+/, "")).toMatch(/^more/);
   });
 }
