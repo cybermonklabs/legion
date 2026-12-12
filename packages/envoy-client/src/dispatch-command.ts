@@ -12,6 +12,13 @@ import {
   renderCommandsHelp,
   renderFlagTable,
 } from "./dispatch-command-help";
+import type {
+  CommandSurface,
+  FieldInfo,
+  FlagEntry,
+  Kind,
+  PositionalSurface,
+} from "./dispatch-command-types";
 import { NotUtf8Error } from "./dispatch-file-text";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
@@ -73,40 +80,6 @@ export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
   { name: LOGIN_COMMAND, sentence: LOGIN_SENTENCE, help: loginHelp },
 ];
 
-type ScalarArray = "string" | "number" | "number-or-null";
-type Kind = "string" | "number" | "boolean" | "options" | "json" | { readonly array: ScalarArray };
-
-export interface FieldInfo {
-  readonly kind: Kind;
-  readonly nullable: boolean;
-  readonly required: boolean;
-  readonly description?: string;
-  readonly values?: readonly string[];
-  /** The keys a JSON value of this field takes, as help lines (`shapeLines`); empty for none. */
-  readonly shape: readonly string[];
-}
-
-type FlagAction =
-  | "set"
-  | "file"
-  | "json"
-  | "json-file"
-  | "append"
-  | "clear"
-  | "true"
-  | "false"
-  | "help"
-  | "dry-run";
-
-interface FlagEntry {
-  readonly field?: string;
-  readonly action: FlagAction;
-  readonly value?: string;
-  readonly text: string;
-  /** A `PREFIXED_FLAGS` flag's prefix, and what an empty value fails to name. */
-  readonly prefix?: { readonly text: string; readonly names: string };
-}
-
 /**
  * Flags no spec field is named for: each adds its value, behind `prefix`, to the array of text
  * `field` is, in argv order with the field's own flag, so the two can be given together. A role
@@ -130,14 +103,6 @@ const PREFIXED_FLAGS = [
       "Unknown never means nobody. An older server sends no recipient field and prints no recipient line.",
   },
 ] as const;
-
-export interface CommandSurface {
-  readonly spec: DispatchToolSpec;
-  readonly command: string;
-  readonly fields: ReadonlyMap<string, FieldInfo>;
-  readonly flags: ReadonlyMap<string, FlagEntry>;
-  readonly positional?: PositionalSurface;
-}
 
 interface JsonSchemaNode {
   readonly type?: string;
@@ -220,14 +185,6 @@ export function commandName(tool: string): string {
 /** `reply_to_ask` → `reply-to-ask`. */
 export function flagName(field: string): string {
   return field.replaceAll("_", "-");
-}
-
-interface PositionalSurface {
-  readonly fields: readonly string[];
-  readonly literalFlags: readonly string[];
-  readonly usage: readonly string[];
-  readonly refusal: string;
-  readonly introduction: string;
 }
 
 const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {

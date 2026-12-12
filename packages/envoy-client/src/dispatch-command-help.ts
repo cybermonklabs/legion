@@ -1,5 +1,5 @@
 import { dispatchToolSpecs } from "@legion/contracts";
-import type { CommandSurface, FieldInfo } from "./dispatch-command";
+import type { CommandSurface, FieldInfo } from "./dispatch-command-types";
 
 export interface CommandFlagRow {
   /** The flag as written, with its value placeholder: `--issue <text>`. */
