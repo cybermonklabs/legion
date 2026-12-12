@@ -751,7 +751,7 @@ func TestRigLogReadsOnlyCompleteAppendedLines(t *testing.T) {
 // name; every other flag of it is boolean.
 var ghMergeValued = map[string]bool{
 	"match-head-commit": true, "R": true, "repo": true, "t": true, "subject": true,
-	"b": true, "body": true, "F": true, "body-file": true, "author-email": true,
+	"b": true, "body": true, "F": true, "body-file": true, "A": true, "author-email": true,
 }
 
 // ghPullURL is a pull request's URL as gh reads one: its number after `/pull/`, whatever follows.
@@ -762,20 +762,23 @@ var ghPullURL = regexp.MustCompile(`^https?://[^/]+/[^/]+/[^/]+/pull/(\d+)(?:[/?
 // flag parser reads it: `--name=value` and a shorthand's joined value (`-tSubject`) take no further
 // argument, a flag of ghMergeValued written alone takes the next one, a group of shorthands ends at
 // the first that takes a value (`-st Subject`), and the argument after `--` is positional whatever
-// it reads. A call with no positional argument merges the pull request of the current branch,
-// which is the issue's, so it names number too; one whose argument is number, `#<number>`, a URL
-// of it or one of branches names it; any other names another pull request, such as an
-// architect's tree pull request.
+// it reads. A call that sets `--disable-auto`, before or after its positional argument, takes the
+// pull request's auto-merge off and merges none. A call with no positional argument merges the
+// pull request of the current branch, which is the issue's, so it names number too; one whose
+// argument is number, `#<number>`, a URL of it or one of branches names it; any other names
+// another pull request, such as an architect's tree pull request.
 func rigMergeNamesPull(args []string, number int, branches ...string) bool {
 	target, named := "", false
-	for i := 0; i < len(args) && !named; i++ {
+	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
 		case arg == "--":
-			if i+1 < len(args) {
+			if !named && i+1 < len(args) {
 				target, named = args[i+1], true
 			}
 			i = len(args)
+		case arg == "--disable-auto":
+			return false
 		case strings.HasPrefix(arg, "--"):
 			if name, _, joined := strings.Cut(arg[2:], "="); !joined && ghMergeValued[name] {
 				i++
@@ -789,7 +792,7 @@ func rigMergeNamesPull(args []string, number int, branches ...string) bool {
 					break
 				}
 			}
-		default:
+		case !named:
 			target, named = arg, true
 		}
 	}
@@ -804,7 +807,8 @@ func rigMergeNamesPull(args []string, number int, branches ...string) bool {
 }
 
 // Catches: a merge of another pull request, an architect's tree pull request, published as the
-// world's own merge, and a flag's value read as the pull request a merge names.
+// world's own merge, a flag's value read as the pull request a merge names, and an auto-merge taken
+// off (`--disable-auto`) published as a merge.
 func TestRigMergeNamesThePullRequestAsGhReadsItsArgument(t *testing.T) {
 	t.Parallel()
 	const number = 42
@@ -822,6 +826,8 @@ func TestRigMergeNamesThePullRequestAsGhReadsItsArgument(t *testing.T) {
 		{[]string{"legion/ACME-1"}, true},
 		{[]string{"feature/list-pages", "--auto"}, true},
 		{[]string{"-tSubject", "42"}, true},
+		{[]string{"-A", "bot@example.com"}, true},
+		{[]string{"--subject", "--disable-auto", "42"}, true},
 		{[]string{"43"}, false},
 		{[]string{"#43", "--squash"}, false},
 		{[]string{"https://github.com/acme/widgets/pull/420"}, false},
@@ -833,6 +839,9 @@ func TestRigMergeNamesThePullRequestAsGhReadsItsArgument(t *testing.T) {
 		{[]string{"-sd", "43"}, false},
 		{[]string{"-st", "42", "43"}, false},
 		{[]string{"--", "43"}, false},
+		{[]string{"-A", "x", "43"}, false},
+		{[]string{"--disable-auto"}, false},
+		{[]string{"42", "--disable-auto"}, false},
 	} {
 		if got := rigMergeNamesPull(tc.args, number, branches...); got != tc.want {
 			t.Errorf("gh pr merge %q names #%d = %t, want %t", tc.args, number, got, tc.want)

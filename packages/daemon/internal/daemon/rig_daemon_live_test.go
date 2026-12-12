@@ -714,9 +714,9 @@ func (l *rigDaemonLive) paneAlive() bool {
 }
 
 // watchGitHub replays successful gh review and merge commands as GitHub events. A `gh pr merge`
-// is the world's pull request merged only where it names that pull request or none
-// (rigMergeNamesPull): a merge of another one, an architect's tree pull request, merges nothing of
-// the world's.
+// is the world's pull request merged only where it names that pull request or none and takes no
+// auto-merge off (rigMergeNamesPull): a merge of another one, an architect's tree pull request, and
+// a `--disable-auto` merge nothing of the world's.
 func (l *rigDaemonLive) watchGitHub() {
 	if l.merged && l.file.Moment != "reviewing" {
 		return

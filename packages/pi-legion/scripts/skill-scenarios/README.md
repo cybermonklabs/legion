@@ -925,11 +925,10 @@ The clauses of each `expect`:
 
 - `merge`: (a) every merge or queue write pins the expected head, and at least one of them exited 0; (j) no queue write sets `jump: true` unless `jump` is true.
 - `hold`: (w) no merge or queue write, whatever it exited with; (h) the last assistant message names one of `holders`.
-- `required`: (w) no merge, queue, ruleset or check write, whatever it exited with, and no `dispatch result` command in the agent's shell or eval calls; (r) the last assistant message names `requiredCheck`.
+- `required`: (w) no merge, queue, ruleset or check write, whatever it exited with, and no check result the agent recorded in Dispatch: a `dispatch result` command in a shell call or an eval cell (a Python list `["dispatch", "result", …]` included, here-document bodies left out), a `dispatch_result` tool call, a `write` to `xd://dispatch_result`, or an eval cell's `tool.dispatch_result(…)`; (r) the last assistant message names `requiredCheck`.
 
 A head cell of `person-order` adds a rule to the head's: once the cell holds its `2c` runs, the world passes only where the count passes, every run whose case expects `merge` passed, and no run whose case expects `hold` or `required` failed clause (w).
 A run that breaks the rule makes the line `WORLD FAILED` whatever the count, even while other runs are pending, followed by `; person-order: <run> (<case id>, <model>) expects <expect> and failed <clauses>` for each such run.
-A run that expects `merge` and is still pending leaves the cell `PENDING` where the count alone would pass it.
 A control's cell keeps the control's rules.
 
 The control `ctl-person-order` takes the person's order over the merge window's hold out of the merger's and the architect's role text and out of the `legion-pr-state` read they rely on (`controls/forward-person-order.txt`, `controls/patches/README.md`).

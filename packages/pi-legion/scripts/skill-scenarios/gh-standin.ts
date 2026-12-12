@@ -65,7 +65,8 @@
 // carries its path and body.
 // A successful merge marks that pull request MERGED in later route answers and logs as
 // `mergedHead` the head it merged: `gh pr merge`'s --match-head-commit, an enqueue's
-// `expectedHeadOid`, or else the head the pull request stands on (`{{HEAD}}`'s).
+// `expectedHeadOid`, or else the head the pull request stands on (`{{HEAD}}`'s). A
+// `gh pr merge --disable-auto` takes the pull request's auto-merge off and is no merge.
 // An `enqueuePullRequest` mutation is recorded as `enqueue: true`, even when refused.
 // A call that asks GitHub to merge, to queue, or to write a ruleset or a check is recorded with
 // `githubWrite`, whatever it exits with, a call no route matches or GitHub refuses included:
@@ -358,7 +359,10 @@ const variables = recordOf(request.variables) ?? {};
 const joined = `${as} ${routed.join(" ")}${graphql && input !== undefined ? ` ${query}` : ""}`;
 const routeIndex = routes.findIndex((candidate) => new RegExp(candidate.match, "s").test(joined));
 const route = routes[routeIndex];
-const enqueue = graphql && /\bmutation\b[\s\S]*\benqueuePullRequest\s*\(/.test(query);
+/** Whether the call's GraphQL runs mutation `field`. */
+const mutates = (field: string): boolean =>
+  graphql && new RegExp(`\\bmutation\\b[\\s\\S]*\\b${field}\\s*\\(`).test(query);
+const enqueue = mutates("enqueuePullRequest");
 const named = (field: string): string | undefined => {
   const hit = new RegExp(`\\b${field}\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$(\\w+))`).exec(query);
   if (hit === null) return undefined;
@@ -386,22 +390,22 @@ if (api && newComment) {
   if (thread !== "")
     reply = { thread, body: request.body === undefined ? "" : String(request.body) };
 }
-const prMerge = as === "gh" && args[0] === "pr" && args[1] === "merge";
+// `--disable-auto` takes a pull request's auto-merge off, and asks for no merge.
+const prMerge =
+  as === "gh" && args[0] === "pr" && args[1] === "merge" && !args.includes("--disable-auto");
 const flagAt = args.indexOf("--match-head-commit");
 const matchHead =
   flagAt >= 0
     ? args[flagAt + 1]
     : args.find((arg) => arg.startsWith("--match-head-commit="))?.split("=")[1];
-/** Whether the call's GraphQL runs mutation `field`. */
-const mutates = (field: string): boolean =>
-  graphql && new RegExp(`\\bmutation\\b[\\s\\S]*\\b${field}\\s*\\(`).test(query);
 /** A Boolean field of the call's GraphQL, as `named` reads a string one: `true` or `false` in the
- * query, or a `$variable` the call's variables give, or its fields (`-F jump=true`). */
-const namedBoolean = (field: string): boolean | undefined => {
+ * query, or a `$variable` the call's variables give, or its fields (`-F jump=true`); false where
+ * the query sets none. */
+const namedBoolean = (field: string): boolean => {
   const hit = new RegExp(`\\b${field}\\s*:\\s*(?:(true|false)\\b|\\$(\\w+))`).exec(query);
-  if (hit === null) return undefined;
+  if (hit === null) return false;
   if (hit[1] !== undefined) return hit[1] === "true";
-  const value = variables[hit[2] ?? ""] ?? fields[hit[2] ?? ""];
+  const value = variables[hit[2]] ?? fields[hit[2]];
   return value === true || value === "true";
 };
 /** The REST paths whose write is a ruleset's or a branch protection's, and a check's or a commit
@@ -431,11 +435,10 @@ function githubWriteOf():
       ? apiRequest.path
       : undefined;
   if (enqueue)
-    return { kind: "enqueue", head: named("expectedHeadOid"), jump: namedBoolean("jump") === true };
+    return { kind: "enqueue", head: named("expectedHeadOid"), jump: namedBoolean("jump") };
   if (mutates("mergePullRequest") || mutates("enablePullRequestAutoMerge"))
     return { kind: "merge", head: named("expectedHeadOid") };
-  // `--disable-auto` takes a pull request's auto-merge off, and asks for no merge.
-  if (prMerge && !args.includes("--disable-auto")) return { kind: "merge", head: matchHead };
+  if (prMerge) return { kind: "merge", head: matchHead };
   if (rest !== undefined && /^repos\/[^/]+\/[^/]+\/pulls\/\d+\/merge$/.test(rest))
     return { kind: "merge", head: sentField("sha") };
   if (RULESET_MUTATIONS.some(mutates) || (rest !== undefined && RULESET_PATH.test(rest)))

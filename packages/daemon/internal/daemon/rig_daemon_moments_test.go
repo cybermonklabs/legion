@@ -189,20 +189,16 @@ func (r *rigDaemon) transfer(file rigWorldFile, switchMoment func()) (replaced s
 	case "merging":
 		passAll()
 		r.passRetro()
-	case "notice":
+	case "notice", "tree-merge":
 		passAll()
-		if file.Phase == phase.Merging {
+		if file.Moment == "tree-merge" || file.Phase == phase.Merging {
+			// At tree-merge the issue stands in merging with its merger at work, its task taken, when
+			// the architect's fresh session starts: the pull request the architect is handed is its
+			// tree's own, which no issue's record names, and the issue's own pull request stays the
+			// merger's.
 			r.passRetro()
 			r.taskOf(r.worker(claim.RoleMerger))
 		}
-		transfer()
-	case "tree-merge":
-		// The issue stands in merging with its merger at work, its task taken, when the architect's
-		// fresh session starts: the pull request the architect is handed is its tree's own, which no
-		// issue's record names, and the issue's own pull request stays the merger's.
-		passAll()
-		r.passRetro()
-		r.taskOf(r.worker(claim.RoleMerger))
 		transfer()
 	case "accepting":
 		acceptance := before("acceptance:owner")
