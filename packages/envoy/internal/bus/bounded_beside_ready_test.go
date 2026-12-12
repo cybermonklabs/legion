@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -57,6 +58,45 @@ func TestBoundedBesideAnswersAnAnswerReadyWhenItsCtxEnds(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A call whose answer is the error its ctx ended with is not answered: answered false, with ctx's
+// bare error, whichever of the answer and ctx's end the select takes. Such a call was handed ctx
+// and ended because ctx did, as the store's claim read from the role bucket stream's leader does
+// (store.Registry's roleClaimToWrite, KeyValue.ReadFromLeader): cmd/listener's
+// TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget holds its refusal to `read role
+// role-store-read's claim: context deadline exceeded` at the route's deadline, and in some runs
+// it read `read role role-store-read's claim: read key role-store-read of KV bucket envoy_roles
+// from its stream's leader: context deadline exceeded`. The ctx ends at the select's first pass,
+// once the call has sent its answer (endsAtFirstWait), whose error is the one that ctx's Err then
+// gives, in the leader read's wording. The control: a call's own error, ready as ctx ends, is
+// answered with that error.
+func TestBoundedBesideAnswersACallEndedByItsCtxAsTheCtxsEnd(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		answer   error
+		answered bool
+		value    int
+		want     error
+	}{
+		{"the call's error is ctx's", fmt.Errorf("read key role-store-read of KV bucket envoy_roles from its stream's leader: %w", context.Canceled), false, 0, context.Canceled},
+		{"control: the call's error is its own", nats.ErrTimeout, true, 7, nats.ErrTimeout},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				for run := range readyRuns {
+					value, answered, err := boundedBeside(&endsAtFirstWait{Context: context.Background()},
+						func() connWatch { return connWatch{} },
+						func() (int, error) { return 7, row.answer })
+					if answered != row.answered || err != row.want || value != row.value {
+						t.Fatalf("run %d: boundedBeside = %d, answered %t, %v; want %d, answered %t, %v", run, value, answered, err, row.value, row.answered, row.want)
+					}
+				}
+			})
+		})
+	}
 }
 
 // neverEnds is a ctx that never ends and whose Done waits, at each call, until every other
