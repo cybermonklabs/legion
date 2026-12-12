@@ -87,29 +87,32 @@ func startedAgainDispatchShowing(t *testing.T, project string, shown *shownAppro
 // ever. Every other call is answered 404, as repositoriesGitHub answers one.
 func startedAgainGitHub(t *testing.T) string {
 	t.Helper()
-	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
-		parts := strings.Split(rest, "/")
-		switch {
-		case !isRepository || len(parts) < 2:
-		case r.Method == http.MethodGet && len(parts) == 2:
-			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
-			return
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/"+parts[0]+"/"+parts[1]+"/git/ref/heads/main":
-			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"`+branchBaseCommit+`","type":"commit"}}`)
-			return
-		case r.Method == http.MethodPost && r.URL.Path == "/repos/"+parts[0]+"/"+parts[1]+"/git/refs":
-			status, answer := branchExists()
-			w.WriteHeader(status)
-			_, _ = io.WriteString(w, answer)
-			return
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/"+parts[0]+"/"+parts[1]+"/pulls":
-			_, _ = io.WriteString(w, `[]`)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
-	}})
+	return githubtest.Server(t, githubtest.Spec{Handle: serveStartedAgainGitHub})
+}
+
+// serveStartedAgainGitHub answers the repository, branch and pull-list calls of a start.
+func serveStartedAgainGitHub(w http.ResponseWriter, r *http.Request) {
+	rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
+	parts := strings.Split(rest, "/")
+	switch {
+	case !isRepository || len(parts) < 2:
+	case r.Method == http.MethodGet && len(parts) == 2:
+		_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
+		return
+	case r.Method == http.MethodGet && r.URL.Path == "/repos/"+parts[0]+"/"+parts[1]+"/git/ref/heads/main":
+		_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"`+branchBaseCommit+`","type":"commit"}}`)
+		return
+	case r.Method == http.MethodPost && r.URL.Path == "/repos/"+parts[0]+"/"+parts[1]+"/git/refs":
+		status, answer := branchExists()
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, answer)
+		return
+	case r.Method == http.MethodGet && r.URL.Path == "/repos/"+parts[0]+"/"+parts[1]+"/pulls":
+		_, _ = io.WriteString(w, `[]`)
+		return
+	}
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 }
 
 // startedAgainDaemon is the daemon each subtest boots: the rig the stop's own tests use

@@ -213,6 +213,9 @@ type ciDaemon struct {
 	listener *ciListener
 	key      string
 
+	githubMu sync.Mutex
+	pullHead string
+
 	runnerMu sync.Mutex
 	runner   *outbox
 }
@@ -223,6 +226,18 @@ func newCIDaemon(t *testing.T) *ciDaemon {
 	listener := newCIListener(t)
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.EnvoyURL = listener.url })
 	d := &ciDaemon{pauseDaemonRig: r, listener: listener, key: r.issue(1)}
+	pullPath := fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, ciPullRequest)
+	branch := claim.IssueBranch(d.key)
+	r.o.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == pullPath {
+			d.githubMu.Lock()
+			head := d.pullHead
+			d.githubMu.Unlock()
+			writeOpenPull(w, liveRepo, ciPullRequest, branch, head, branchBaseCommit)
+			return
+		}
+		serveStartedAgainGitHub(w, r)
+	}})
 	r.o.outbox = func(o *outbox) {
 		d.runnerMu.Lock()
 		defer d.runnerMu.Unlock()
@@ -232,13 +247,16 @@ func newCIDaemon(t *testing.T) *ciDaemon {
 }
 
 // seedIssue records the issue standing in at, at generation, as an admitted tree with claims, and
-// its open pull request at head.
+// its open pull request at head. GitHub answers that pull request at the same head.
 func (d *ciDaemon) seedIssue(at phase.Phase, generation uint64, head string, claims ...supervise.Claim) {
 	d.t.Helper()
 	root := d.root(d.key, at)
 	root.Generation = generation
 	d.seed(root, claims...)
 	d.pullRequest(d.key, ciPullRequest, head)
+	d.githubMu.Lock()
+	d.pullHead = head
+	d.githubMu.Unlock()
 }
 
 // releasedReader is role's claim of the issue as an idle release left it, serving generation and
@@ -482,6 +500,15 @@ func (d *ciDaemon) upAndIdle(token claim.Token) {
 	if known, err := d.st.PutClaimActivity(d.ctx, token, launch.Generation, claim.SessionActivity{At: d.clock.Now().UTC()}); err != nil || !known {
 		d.t.Fatalf("record %s's report of no background work = %t, %v", token, known, err)
 	}
+}
+
+// writeOpenPull writes GitHub's answer to GET /pulls/{number} for an open pull request of repo:
+// number, open on branch at head over the base tip base, mergeable and clean, with the clock the
+// stand-ins' list answers carry. A reviewer's launch reads its base from it (readReviewBase), and
+// the daemon's own read of the pull request (readIssuePullRequest) its head.
+func writeOpenPull(w io.Writer, repo string, number int, branch, head, base string) {
+	_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z","mergeable":true,"mergeable_state":"clean"}`,
+		number, branch, head, repo, base, repo)
 }
 
 // ciGitHub is GitHub's REST API as the daemon of the deletion's tests calls it: refs's branches

@@ -36,8 +36,8 @@ const (
 // takes a fix, with fix 1 reading its failed CI job at fixLineHead; the engine and the admission a
 // fact is applied through, the outbox's own list of handlers; and the outbox's start executor over
 // a supervisor of its own, whose machines answer whether a task is still its issue's work as the
-// daemon wires them (workflowRuntime.phaseHolds) and adopt a phase task's working copy as the
-// daemon does, with the implementer's and the reviewer's agents each on a fake connection.
+// daemon wires them (workflowRuntime.phaseHolds) and adopt the implementer's working copy but
+// leave the reviewer's unchanged, with each agent on a fake connection.
 type fixLineRig struct {
 	t        *testing.T
 	ctx      context.Context
@@ -191,8 +191,9 @@ func (r *fixLineRig) startRows(role claim.Role, fix bool) []record.OutboxRow {
 }
 
 // sends runs row, a start of role, through the start executor, readies role's claim, and waits
-// for its agent to be sent the task; it answers the adoption the runtime made before that task.
-func (r *fixLineRig) sends(role claim.Role, row record.OutboxRow) runtime.Adoption {
+// for its agent to be sent the task. It checks and answers the runtime's adoptions: one for the
+// implementer, none for the reviewer.
+func (r *fixLineRig) sends(role claim.Role, row record.OutboxRow) []runtime.Adoption {
 	r.t.Helper()
 	if err := r.runner.execute(r.ctx, row); err != nil {
 		r.t.Fatalf("run the %s's start %d: %v", role, row.ID, err)
@@ -220,10 +221,14 @@ func (r *fixLineRig) sends(role claim.Role, row record.OutboxRow) runtime.Adopti
 			made = append(made, call.Adoption)
 		}
 	}
-	if len(made) != 1 {
-		r.t.Fatalf("the %s's adoptions = %+v, want one before its task", role, made)
+	want := 1
+	if role == claim.RoleReviewer {
+		want = 0
 	}
-	return made[0]
+	if len(made) != want {
+		r.t.Fatalf("the %s's adoptions = %+v, want %d before its task", role, made, want)
+	}
+	return made
 }
 
 // The read of the fix's failed job, applied as the outbox applies it, through the engine and the
@@ -249,7 +254,7 @@ func TestAFixStartSurvivesAdmissionInItsOwnFact(t *testing.T) {
 	if err != nil {
 		t.Fatalf("name the fix's own branch: %v", err)
 	}
-	if got, want := r.sends(claim.RoleImplementer, starts[0]), (runtime.Adoption{FixFrom: fixLineHead, FixBranch: branch}); got != want {
+	if got, want := r.sends(claim.RoleImplementer, starts[0])[0], (runtime.Adoption{FixFrom: fixLineHead, FixBranch: branch}); got != want {
 		t.Fatalf("the fix's adoption = %+v, want %+v: a working copy of its own at the head its check failed at, on its own branch", got, want)
 	}
 
@@ -282,7 +287,7 @@ func TestAFixStartSurvivesAdmissionInItsOwnFact(t *testing.T) {
 		}
 		row := starts[0]
 		row.Payload = cleared
-		if got := r.sends(claim.RoleImplementer, row); got.FixFrom != "" {
+		if got := r.sends(claim.RoleImplementer, row)[0]; got.FixFrom != "" {
 			t.Fatalf("the adoption of a start with no head of its copy = %+v, want no copy of its own", got)
 		}
 	})
@@ -291,7 +296,8 @@ func TestAFixStartSurvivesAdmissionInItsOwnFact(t *testing.T) {
 // A fix's start and a reviewer's start both stand, whichever is written first: the reviewer's is
 // written in the line of starts that wait for a slot, where a newer start of the issue takes an
 // older one's place, and the fix's beside that line, so neither takes the other's place. In both
-// orders both rows stand after the admission's pass, and each task reaches its agent.
+// orders both rows stand after the admission's pass, and each task reaches its agent; only the
+// implementer adopts a working copy.
 func TestAFixStartAndAReviewerStartBothStand(t *testing.T) {
 	t.Parallel()
 	for _, reviewerFirst := range []bool{true, false} {
@@ -315,11 +321,11 @@ func TestAFixStartAndAReviewerStartBothStand(t *testing.T) {
 			if len(fixes) != 1 || len(reviews) != 1 {
 				t.Fatalf("the starts standing = %d of the fix and %d of the reviewer, want one of each; the log:\n%s", len(fixes), len(reviews), r.logs.String())
 			}
-			if got := r.sends(claim.RoleImplementer, fixes[0]); got.FixFrom != fixLineHead {
+			if got := r.sends(claim.RoleImplementer, fixes[0])[0]; got.FixFrom != fixLineHead {
 				t.Fatalf("the fix's adoption = %+v, want its own copy at %s", got, fixLineHead)
 			}
-			if got := r.sends(claim.RoleReviewer, reviews[0]); got.FixFrom != "" {
-				t.Fatalf("the reviewer's adoption = %+v, want the task's shared copy", got)
+			if got := r.sends(claim.RoleReviewer, reviews[0]); len(got) != 0 {
+				t.Fatalf("the reviewer's adoptions = %+v, want none: reviewing leaves the working copy unchanged", got)
 			}
 		})
 	}

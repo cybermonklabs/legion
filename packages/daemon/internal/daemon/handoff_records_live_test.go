@@ -1348,15 +1348,6 @@ func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int, head *h
 	}})
 }
 
-// writeOpenPull writes GitHub's answer to GET /pulls/{number} for an open pull request of repo:
-// number, open on branch at head over the base tip base, mergeable and clean, with the clock the
-// stand-ins' list answers carry. A reviewer's launch reads its base from it (readReviewBase), and
-// the daemon's own read of the pull request (readIssuePullRequest) its head.
-func writeOpenPull(w io.Writer, repo string, number int, branch, head, base string) {
-	_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z","mergeable":true,"mergeable_state":"clean"}`,
-		number, branch, head, repo, base, repo)
-}
-
 // handoffRecordsPull is one pull request of the proof: its number, the branch it is open on, the
 // head it stands at, and, for the one the stand-in answers whole, the base tip it is on, its head
 // and its base each a full commit ID.
