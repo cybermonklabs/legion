@@ -383,6 +383,7 @@ exports_files(
     [
         ".github/changelog-packages",
         ".github/ci-images.yaml",
+        ".github/ci/pull-request-held-back.json",
         ".github/ci/stable-proofs.json",
         ".github/docker/browser.Dockerfile",
         ".github/e2e-scripts.json",
@@ -396,8 +397,6 @@ exports_files(
         ".github/workflows/ci-job-test.yaml",
         ".github/workflows/ci-job-text-checks.yaml",
         ".github/workflows/ci.yaml",
-        ".github/workflows/large-pr-label.yaml",
-        ".github/workflows/large-pr-lanes.yaml",
         ".github/workflows/main-bypass-check.yaml",
         ".github/workflows/release-envoy-listener.yaml",
         ".github/workflows/worker-image.yaml",
@@ -405,6 +404,19 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+    ],
+)
+
+# The configured population catalog is also read by the native coverage inventory harness and by
+# the catalog reader's test.
+# keep
+exports_files(
+    [".github/ci/configurations.json"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+        "//bazel:__pkg__",
+        "//tools/bazelci/configurations:__pkg__",
     ],
 )
 
@@ -549,8 +561,8 @@ step_test(
 )
 
 # Every workflow, for the harnesses that read each of them (ci-ok's, the router's, the workflow
-# file check's and actionlint's) and envoy-go-build's spec-check guard step
-# (//.github/ci/jobs:envoy-go-build_steps, and its target,
+# file check's and actionlint's), the catalog reader's test, and envoy-go-build's spec-check guard
+# step (//.github/ci/jobs:envoy-go-build_steps, and its target,
 # //packages/envoy/cmd/spec-check:guard_repository).
 # keep
 filegroup(
@@ -560,6 +572,7 @@ filegroup(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy/cmd/spec-check:__pkg__",
+        "//tools/bazelci/configurations:__pkg__",
     ],
 )
 
@@ -1224,8 +1237,10 @@ filegroup(
         "//tools/bazelci/cmd/bazel-capture:all_files",
         "//tools/bazelci/cmd/bazel-replay:all_files",
         "//tools/bazelci/cmd/bazel-s3proxy:all_files",
+        "//tools/bazelci/cmd/bazel-shards:all_files",
         "//tools/bazelci/cmd/bazel-sweep:all_files",
         "//tools/bazelci/cmd/ci-test-results:all_files",
+        "//tools/bazelci/configurations:all_files",
         "//tools/bazelci/execlog:all_files",
         "//tools/bazelci/github:all_files",
         "//tools/bazelci/internal/shell:all_files",
