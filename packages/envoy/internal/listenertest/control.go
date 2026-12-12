@@ -57,6 +57,7 @@ var Barriers = []string{
 	BarrierRegistrationAfterMarkBeforeEntryWrite,
 	BarrierAPIAttemptRecorded,
 	BarrierAPIAnswerBeforeAccounting,
+	BarrierAPIAnswerAccounted,
 	BarrierAPIRawRefusalBeforeAccounting,
 	BarrierAPICutCopied,
 	BarrierAPIStartupComplete,

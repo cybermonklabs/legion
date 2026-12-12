@@ -9,6 +9,7 @@ import (
 const (
 	BarrierAPIAttemptRecorded            = "api-attempt-recorded"
 	BarrierAPIAnswerBeforeAccounting     = "api-answer-before-accounting"
+	BarrierAPIAnswerAccounted            = "api-answer-accounted"
 	BarrierAPIRawRefusalBeforeAccounting = "api-raw-refusal-before-accounting"
 	BarrierAPICutCopied                  = "api-cut-copied"
 	BarrierAPIStartupComplete            = "api-startup-requests-complete"
@@ -36,6 +37,12 @@ type APIReport struct {
 	Error          string `json:"error,omitempty"`
 	CallbackID     uint64 `json:"callback_id,omitempty"`
 	DeliverSubject string `json:"deliver_subject,omitempty"`
+	// Epoch is, on an api-cut-copied event, the number of the bank's cuts copied so far, this one
+	// included, and on an api-operation-settled event the number copied before the outcome counted.
+	Epoch uint64 `json:"epoch,omitempty"`
+	// AnsweredEpoch is, on an api-operation-settled event, the number of cuts copied before the
+	// latest answer of the outcome's operation since its last outcome; nil for none.
+	AnsweredEpoch *uint64 `json:"answered_epoch,omitempty"`
 }
 
 // APICommand selects a native fixture action on the tagged listener. Counts-off
