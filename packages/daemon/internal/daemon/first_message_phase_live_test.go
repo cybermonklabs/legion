@@ -31,6 +31,9 @@ import (
 
 // TestFirstMessagePrecedesPhaseWorkLive opens testing while the tester's first message is held.
 func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
+	var bodyEnded time.Time
+	t.Cleanup(func() { t.Logf("TEARDOWN-TOTAL %s", time.Since(bodyEnded)) })
+	defer func() { bodyEnded = time.Now() }()
 	issuer, identity := firstMessageIdentity(t)
 	listener := testbuild.EnvoyBinary(t, "./cmd/listener")
 	r := startRig(t, rigOptions{
@@ -214,7 +217,12 @@ func holdFirstPhaseCompletion(t *testing.T, r *rig) (<-chan struct{}, func()) {
 		t.Fatal(err)
 	}
 	server.Start()
-	t.Cleanup(server.Close)
+	closeProxy := func() {
+		started := time.Now()
+		server.Close()
+		t.Logf("TEARDOWN-PROXY-CLOSE %s", time.Since(started))
+	}
+	r.cleanupAfterPanes(closeProxy)
 	t.Cleanup(release)
 	r.rt.daemonURL = server.URL
 	return ready, release
