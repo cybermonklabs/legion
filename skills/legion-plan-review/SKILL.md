@@ -8,7 +8,7 @@ description: "Use when a plan version is finished and must be reviewed before it
 Find each fault of a finished plan that would derail the work. Use several fresh readers at one time, each with one lens. Then decide each finding yourself.
 
 **Done when:**
-- both `plan-reviewer` calls and each lens that found something read the final version
+- both `plan-reviewer` calls and each lens that found something read the version that passed
 - each finding is fixed in the plan or answered with evidence
 - both `plan-reviewer` calls answer `approved` for that version
 
