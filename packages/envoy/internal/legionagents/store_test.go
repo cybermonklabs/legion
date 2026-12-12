@@ -810,6 +810,23 @@ func (c *claimFirst) Create(key string, value []byte) (uint64, error) {
 	return c.KeyValue.Create(key, value)
 }
 
+// Watching installs the same first-claim race on the jetstream handle used by CreateWithin.
+func (c *claimFirst) Watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return claimFirstJS{KeyValue: inner, claim: c}
+}
+
+type claimFirstJS struct {
+	jetstream.KeyValue
+	claim *claimFirst
+}
+
+func (c claimFirstJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	if key == c.claim.key {
+		c.claim.once.Do(c.claim.before)
+	}
+	return c.KeyValue.Create(ctx, key, value, opts...)
+}
+
 // A batch whose session another write claims after the batch read it is refused at that entry as a
 // conflict once the entries before it are written: a *PartialWriteError naming how many, and the
 // claimed session is listed under the other write's issue alone.
@@ -858,6 +875,26 @@ func (f *failingPuts) Put(key string, value []byte) (uint64, error) {
 	}
 	f.left--
 	return f.KeyValue.Put(key, value)
+}
+
+// Watching installs the same partial-write fault on the jetstream handle used by PutWithin.
+func (f *failingPuts) Watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return failingPutsJS{KeyValue: inner, puts: f}
+}
+
+type failingPutsJS struct {
+	jetstream.KeyValue
+	puts *failingPuts
+}
+
+func (f failingPutsJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	f.puts.mu.Lock()
+	defer f.puts.mu.Unlock()
+	if f.puts.left == 0 {
+		return 0, errors.New("the write ended here")
+	}
+	f.puts.left--
+	return f.KeyValue.Put(ctx, key, value)
 }
 
 // A write that ends after its claim leaves the session key, and no issue key, so it orphans no
@@ -1048,6 +1085,113 @@ func TestAStalledListingFailsWithinTheReadTimeout(t *testing.T) {
 			if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, kvwatch.ErrScanTimedOut) {
 				t.Fatalf("%s on a stalled watch returned %v once its caller's context ended, want that context's end (%v) and not the scan's idle bound (%v)",
 					name, err, context.DeadlineExceeded, kvwatch.ErrScanTimedOut)
+			}
+		})
+	}
+}
+
+// inspectedAgentWrites observes a write before handing it to nats.go, so a test can cancel its
+// caller exactly before the send and inspect the context the write was given.
+type inspectedAgentWrites struct {
+	jetstream.KeyValue
+	key     string
+	inspect func(context.Context)
+}
+
+func (w inspectedAgentWrites) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	if key == w.key {
+		w.inspect(ctx)
+	}
+	return w.KeyValue.Create(ctx, key, value, opts...)
+}
+
+func (w inspectedAgentWrites) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	if key == w.key {
+		w.inspect(ctx)
+	}
+	return w.KeyValue.Update(ctx, key, value, last)
+}
+
+func (w inspectedAgentWrites) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	if key == w.key {
+		w.inspect(ctx)
+	}
+	return w.KeyValue.Put(ctx, key, value)
+}
+
+// Each claim, index and project write keeps the caller's context and the store's existing
+// per-call ReadTimeout. Canceling the caller inside the write, just before nats.go sends, leaves
+// that key unchanged: an absent key stays absent, and a rewrite keeps its revision and value.
+func TestEveryAgentWriteKeepsItsCallersContextAndPerCallBound(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, key string
+		rewrite   bool
+	}{
+		{name: "create", key: "session.ses-context"},
+		{name: "update", key: "session.ses-context", rewrite: true},
+		{name: "role index", key: "role.legion-acme-acme-448-tester.ses-context"},
+		{name: "issue index", key: "issue.ACME-448.ses-context"},
+		{name: "project", key: "project.acme", rewrite: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := openRegistry(t)
+			entry := agent("acme", "ACME-448", "tester", "ses-context", "2026-10-26T03:15:00Z")
+			project := legionagents.Project{Answering: true, UpdatedAt: "2026-10-26T03:15:00Z"}
+			if row.rewrite {
+				if row.name == "project" {
+					if _, err := r.store.PutProject(ctx(t), "acme", project); err != nil {
+						t.Fatalf("seed the project: %v", err)
+					}
+					project.Answering = false
+				} else if _, err := r.store.Put(ctx(t), entry); err != nil {
+					t.Fatalf("seed the entry: %v", err)
+				}
+				entry.Title = "the rewritten entry"
+			}
+			before, beforeErr := r.raw.Get(row.key)
+			if beforeErr != nil && !errors.Is(beforeErr, natsgo.ErrKeyNotFound) {
+				t.Fatalf("read %s before its write: %v", row.key, beforeErr)
+			}
+			type contextKey struct{}
+			caller, cancel := context.WithCancel(context.WithValue(context.Background(), contextKey{}, row.name))
+			defer cancel()
+			inspected := 0
+			r.store.WrapWatch(func(kv jetstream.KeyValue) jetstream.KeyValue {
+				return inspectedAgentWrites{KeyValue: kv, key: row.key, inspect: func(given context.Context) {
+					inspected++
+					if got := given.Value(contextKey{}); got != row.name {
+						t.Errorf("write context value = %v, want the caller's %q", got, row.name)
+					}
+					if deadline, ok := given.Deadline(); !ok || deadline.After(time.Now().Add(legionagents.ReadTimeout)) {
+						t.Errorf("write deadline = %v (present %t), want the store's per-call ReadTimeout or sooner", deadline, ok)
+					}
+					cancel()
+					if !errors.Is(given.Err(), context.Canceled) {
+						t.Errorf("write context after its caller canceled = %v, want context.Canceled", given.Err())
+					}
+				}}
+			})
+			var err error
+			if row.name == "project" {
+				_, err = r.store.PutProject(caller, "acme", project)
+			} else {
+				_, err = r.store.Put(caller, entry)
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("write canceled before its send = %v, want context.Canceled", err)
+			}
+			if inspected != 1 {
+				t.Fatalf("inspected %d writes of %s, want one", inspected, row.key)
+			}
+			after, afterErr := r.raw.Get(row.key)
+			if errors.Is(beforeErr, natsgo.ErrKeyNotFound) {
+				if !errors.Is(afterErr, natsgo.ErrKeyNotFound) {
+					t.Fatalf("read %s after the canceled write = %v, %v; want it still absent", row.key, after, afterErr)
+				}
+			} else if afterErr != nil || after.Revision() != before.Revision() || string(after.Value()) != string(before.Value()) {
+				t.Fatalf("read %s after the canceled write = %v, %v; want its previous revision %d and value", row.key, after, afterErr, before.Revision())
 			}
 		})
 	}

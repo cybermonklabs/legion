@@ -64,8 +64,10 @@ func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 
 // seededOwnerStepsRig is newOwnerStepsRig up to the boot, with github the GitHub its daemon will
 // read: Dispatch holds the run's project and its issues, and the daemon's store holds each issue at
-// admitted (seedAdmitted). A rig that boots the daemon its own way (tasksRig) boots it and then
-// registers the architects (registerArchitects).
+// admitted (seedAdmitted). It returns with the walk on the last issue. A test that needs more of
+// the issues in the store, or in the stand-ins the daemon reads, before the boot adds it then
+// (issueBranchAfterMergeLive's seedHistory). A rig that boots the daemon its own way (tasksRig)
+// boots it and then registers the architects (registerArchitects).
 func seededOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, github *stepRecordsGitHub) *ownerStepsRig {
 	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
