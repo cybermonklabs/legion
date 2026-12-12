@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "bustest.go",
         "client.go",
+        "legacy.go",
         "narrow.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/bus/bustest",
@@ -16,5 +17,6 @@ go_library(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
