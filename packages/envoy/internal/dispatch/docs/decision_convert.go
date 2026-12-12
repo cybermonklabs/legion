@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // planSections reads tree, the decisions document as its live write holds it, into what this
@@ -794,11 +795,14 @@ type keptElsewhere struct {
 // that text as the section's text now, both alone (pmdoc.FragmentReadsAs). markdown is this
 // build's rendering of the document, which the section's key and whether it stands alone now are
 // read from by the same cut; a section that has no cut there matches by its sum alone. A version
-// the parser refuses, one that holds no such text - the heading changed since, or a block left the
-// section after that version - a section that does not stand alone then or now, kept text that
-// reads otherwise alone, and kept text or text now that holds `[^` leave the Keep unmatched, as a
-// version this renderer version stored does. The versions are read in one query, which reads
-// none this renderer version stored, and closed before any is cut.
+// the parser refuses, or that declares a schema version this build does not read
+// (pmdoc.AdmitDeclared, before any cut of it), one that holds no such text - the heading changed
+// since, or a block left the section after that version - a section that does not stand alone
+// then or now, kept text that reads otherwise alone, and kept text or text now that holds `[^`
+// leave the Keep unmatched, as a version this renderer version stored does. The versions are read
+// in one query, each one's text through the accessor (versions.TextOf) with the schema version it
+// declares (versions.SchemaVersionOf, 0 for none), which reads none this renderer version stored,
+// and closed before any is cut.
 //
 // kept for one release: decisions-step
 func (r *issueRestore) keptAcrossRenderers(ctx context.Context, markdown string, waiting []keptElsewhere) error {
@@ -828,7 +832,7 @@ func (r *issueRestore) keptAcrossRenderers(ctx context.Context, markdown string,
 		return nil
 	}
 	rows, err := r.tx.Query(ctx, `
-		select number, coalesce(markdown, '') from artifact_versions
+		select number, coalesce(`+versions.TextOf("")+`, ''), coalesce(`+versions.SchemaVersionOf("")+`, 0) from artifact_versions
 		where artifact_id = $1::uuid and number = any($2::int[]) and renderer_version is distinct from $3
 	`, r.decisions.id, slices.Sorted(maps.Keys(numbers)), pmdoc.RendererVersion)
 	if err != nil {
@@ -837,16 +841,20 @@ func (r *issueRestore) keptAcrossRenderers(ctx context.Context, markdown string,
 	type storedVersion struct {
 		number   int
 		markdown string
+		declared int
 	}
 	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (storedVersion, error) {
 		var version storedVersion
-		err := row.Scan(&version.number, &version.markdown)
+		err := row.Scan(&version.number, &version.markdown, &version.declared)
 		return version, err
 	})
 	if err != nil {
 		return fmt.Errorf("read the versions the Keeps of the decisions document of %s name: %w", r.issue, err)
 	}
 	for _, version := range stored {
+		if pmdoc.AdmitDeclared(version.declared) != nil {
+			continue
+		}
 		cuts, read := decisionCuts(version.markdown)
 		if !read {
 			continue

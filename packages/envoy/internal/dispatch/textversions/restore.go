@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The restore is the rollback of the pass (RestoreSpecVectors, which envoy-dispatch
@@ -27,7 +28,7 @@ import (
 // deletes it and writes no row. A row whose spec vector is gone or whose parts reach the size
 // guard (specVectorBoundSQL) keeps its narrowed vector and its mark, and is counted; once the
 // batches have read the last mark, the restore deletes every 'row' mark.
-const (
+var (
 	// restoreFromQuery reads a batch's keys: the rows search_text_versions_spec marks 'version'
 	// after the key ($1, $2) in its primary key's order, at most $3 of them, each with the bytes of
 	// its vectors (filler.maxSweepBytes), its own stored search and its spec version's
@@ -36,7 +37,7 @@ const (
 	restoreFromQuery = `
 	select s.id, s.event_seq,
 	       coalesce(pg_column_size(v.search), 0)
-	       + coalesce((select pg_column_size(a.search) from public.artifact_versions a
+	       + coalesce((select ` + versions.SearchSizeOf("a") + ` from public.artifact_versions a
 	                    where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version), 0)
 	  from public.search_text_versions_spec s
 	  left join public.search_text_versions v on v.kind = 'issue' and v.id = s.id and v.event_seq = s.event_seq
@@ -71,7 +72,7 @@ const (
 var restoreQuery = `
 	with taken as materialized (
 	  select r.id, r.event_seq, v.id is not null as held, c.stands,
-	         case when c.stands and av.search is not null and not (` + specVectorBoundSQL + `) then ` + specVectorWholeSQL + ` end as whole
+	         case when c.stands and ` + versions.SearchOf("av") + ` is not null and not (` + specVectorBoundSQL + `) then ` + specVectorWholeSQL + ` end as whole
 	    from unnest($1::text[], $2::integer[]) as r (id, event_seq)
 	    join public.search_text_versions_spec s on s.id = r.id and s.event_seq = r.event_seq and s.spec_vector = 'version'
 	    cross join lateral (
@@ -136,9 +137,11 @@ type SpecVectorRestore struct {
 // fleet and writes nothing while a process of this build would narrow again
 // (*RestoreRefusedError, with what it did before). A run stopped anywhere leaves each row whole
 // and unmarked or narrowed and marked, so it can be run again at any time, and a run over a table
-// with no mark writes nothing.
+// with no mark writes nothing. It reads the spec versions' vectors in the head schema's form
+// (restoreQuery), on the migrated database keyword-versions-restore opens, so its filler takes
+// versions.HeadForm.
 func RestoreSpecVectors(ctx context.Context, db *store.Store) (SpecVectorRestore, error) {
-	return newFiller(db.Pool, nil, clock.Real(), db.TextVersionsReachMargin).restoreSpecVectors(ctx)
+	return newFiller(db.Pool, nil, clock.Real(), db.TextVersionsReachMargin, versions.HeadForm).restoreSpecVectors(ctx)
 }
 
 // restoreSpecVectors is the restore RestoreSpecVectors runs, over f's pool, in batches within f's

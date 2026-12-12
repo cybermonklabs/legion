@@ -316,7 +316,7 @@
       "reads": "the list of terms' reads of a document's approvals, each with a select of artifact_reviews of its own: approvedSpecTexts takes each document's newest approved version, and definitionJoinsQuery each approval's version, event and time",
       "anchors": [
         ["envoy/internal/dispatch/api/spec_terms.go", "func (f SpecForm) approvedSpecTexts("],
-        ["envoy/internal/dispatch/api/spec_terms.go", "const definitionJoinsQuery ="]
+        ["envoy/internal/dispatch/api/spec_terms.go", "var definitionJoinsQuery ="]
       ],
       "mode": "go typed",
       "held": [],

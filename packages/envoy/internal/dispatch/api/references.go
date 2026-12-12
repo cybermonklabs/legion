@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // queueAskParts is docs.Ledger.QueueAskParts bound to this server's URL: the parts of the ask
@@ -864,19 +865,22 @@ func (s *server) blockWithText(ctx context.Context, who model.Actor, address str
 
 // owedBlockText is the whole text of block blockID of the document artifactID at version, the
 // version its block index owes, and held false where that version does not hold the block: the
-// block's text in the version's stored markdown (artifact_versions.markdown), cut as the block
-// index cuts a version's stored markdown. The server parses each version once for its process and
-// holds the versions it read last (refs.VersionTexts), so the first read of each owed version
-// pays the parse and a later one reads nothing.
+// block's text in the version's stored text, read through the accessor (versions.Text) and
+// admitted by the schema version it declares before the parse, cut as the block index cuts a
+// version's stored text. A file version, a version that declares a schema version this build does
+// not read and a version that does not read back hold no block, so blockWithText answers each 409
+// BLOCK_INDEX_OWED. The server parses each version once for its process and holds the versions it
+// read last (refs.VersionTexts), so the first read of each owed version pays the parse and a later
+// one reads nothing.
 //
 // The block-index reconciliation (docs' indexOwedDocument) indexes that version from the document
 // the server serves (docs.Service.TextWithBlocks): it skips the document while a settlement is
-// pending and the served document differs from the version, indexes the version's stored markdown
-// where the served document does not read or is empty, and otherwise indexes the served document,
-// differing from the version or not. This read answers the stored version alone: edits the served
-// document holds that no version holds yet answer nothing here, and where the served document
-// differs from the version with no settlement pending, the reconciliation records the served
-// document's text and this read the version's until it runs.
+// pending and the served document differs from the version, indexes the version's stored text
+// (versions.TextOf) where the served document does not read or is empty, and otherwise indexes
+// the served document, differing from the version or not. This read answers the stored version
+// alone: edits the served document holds that no version holds yet answer nothing here, and where
+// the served document differs from the version with no settlement pending, the reconciliation
+// records the served document's text and this read the version's until it runs.
 func (s *server) owedBlockText(ctx context.Context, artifactID string, version int, blockID string) (string, bool, error) {
 	return s.owedVersionTexts.BlockText(ctx, s.deps.Store.Pool, artifactID, version, blockID)
 }
@@ -1379,6 +1383,35 @@ func (s *server) referencesETag(answer []byte, latestOnly, trees bool) string {
 	return s.listETag(hash, trees)
 }
 
+// artifactsByRefKeyStatement is loadArtifactsByRefKey's read of the documents $1 names, each
+// with the version rows join gives it as v, whose columns are selected by columns, in
+// versionColumns' order.
+func artifactsByRefKeyStatement(columns, join string) string {
+	return `
+		select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.ref_key, a.slug, a.name, a.kind, a.is_primary,
+		       a.created_by, a.created_at,
+		       ` + columns + `
+		from artifacts a
+		` + join + `
+		where a.ref_key = any($1)
+		order by a.ref_key, v.number
+	`
+}
+
+// The two reads of loadArtifactsByRefKey, built once: every version of each document, and its
+// latest version alone. The latest is a lateral over artifact_versions that names each column
+// versionColumns reads, its size as versionColumns computes it (versions.SizeOf), so the select
+// over it reads those columns by name.
+var (
+	artifactsByRefKeyQuery       = artifactsByRefKeyStatement(versionColumns, `join artifact_versions v on v.artifact_id = a.id`)
+	latestArtifactsByRefKeyQuery = artifactsByRefKeyStatement(
+		`v.number, v.named, v.summary, v.authors, v.created_at, v.size, v.mime, v.sha256`,
+		`join lateral (
+			select v.number, v.named, v.summary, v.authors, v.created_at, `+versions.SizeOf("v")+` as size, v.mime, v.sha256
+			from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1
+		) v on true`)
+)
+
 // loadArtifactsByRefKey reads the documents refKeys name, each with every version in number
 // order, or with latestOnly only its latest version. A document with no version is absent.
 func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys []string, latestOnly bool) (map[string]*model.Artifact, error) {
@@ -1386,21 +1419,11 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 	if len(refKeys) == 0 {
 		return artifacts, nil
 	}
-	versions := `join artifact_versions v on v.artifact_id = a.id`
+	query := artifactsByRefKeyQuery
 	if latestOnly {
-		versions = `join lateral (
-			select * from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1
-		) v on true`
+		query = latestArtifactsByRefKeyQuery
 	}
-	rows, err := q.Query(ctx, `
-		select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.ref_key, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at,
-		       `+versionColumns+`
-		from artifacts a
-		`+versions+`
-		where a.ref_key = any($1)
-		order by a.ref_key, v.number
-	`, refKeys)
+	rows, err := q.Query(ctx, query, refKeys)
 	if err != nil {
 		return nil, err
 	}

@@ -23,14 +23,17 @@
 // build's registration or the return of its lapsed row, takes the owner lock gate (migration
 // 20261115200014). It records too whether the process takes the Legion daemons' observations from
 // their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
-// before it takes a project's starting point (EarlierLegionIntake). Two registration tables hold
+// before it takes a project's starting point (EarlierLegionIntake). Three registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
 // one (EarlierKeywordSpecVectors) or restores one whole (NarrowingKeywordVersions);
 // server_process_excerpts_owed_by_document records whether it reads the excerpts a document owes
 // from the document's owed row (Process.ExcerptsOwedByDocument, migration 20261205112557), which a
-// version write that owes its document reads (ExcerptsOwedByRow).
+// version write that owes its document reads (ExcerptsOwedByRow); and
+// server_process_version_forms records the highest version form the process reads (VersionForms,
+// migration 20261203203222). admit writes each in the statement that writes the process's
+// server_processes row, and deregister and prune delete each in the statement that deletes it.
 package processes
 
 import (
@@ -193,6 +196,15 @@ const selectLive = `
 // own clock. What the intake does while such a row is in the fleet (EarlierLegionIntake) is the
 // rule of legion's startBlocked.
 const LegionStateIntake = 1
+
+// VersionForms is the highest version form this build reads, which admit registers in
+// server_process_version_forms (migration 20261203203222_server_processes_version_forms): 2, a
+// delta row (artifact_version_forms.text_form 2) as well as a whole row. A live process with no
+// row there is of a build before this one, which reads a delta row as a file version. Deregister
+// and prune delete a process's row there with its server_processes row; a row that an earlier
+// build's delete of a server_processes row leaves behind counts for nothing, since every reader
+// reads from the live server_processes rows.
+const VersionForms = 2
 
 // selectEarlierLegionIntake is the owner lock's fleet read of an earlier build
 // (public.owner_lock_fleet_read, migration 20261115200014) on legion_state_intake: a row at 0 whose
@@ -498,11 +510,14 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
 // (EarlierLegionIntake). In the same statement, fed by the server_processes row, it writes id's
 // rows in server_process_keyword_spec_vectors, with KeywordSpecVectors, and
-// server_process_excerpts_owed_by_document where they are not there already. A process with no
+// server_process_excerpts_owed_by_document where they are not there already, and its row in
+// server_process_version_forms with this build's VersionForms, over the row that is there already,
+// so a process admitted again after its heartbeat lapsed registers this build's. A process with no
 // keyword row reads as 0 (EarlierKeywordSpecVectors); one with no excerpt row reads owed excerpts
-// from refs alone (ExcerptsOwedByRow). Neither fact is carried by Instance. Their tables, not
-// columns of server_processes, hold them so their migrations take no lock on server_processes,
-// which every page reads (migrations 20261202072449 and 20261205112557).
+// from refs alone (ExcerptsOwedByRow); one with no version forms row reads as an earlier build.
+// None of these facts is carried by Instance. Their tables, not columns of server_processes, hold
+// them so their migrations take no lock on server_processes, which every page reads (migrations
+// 20261202072449, 20261205112557 and 20261203203222).
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -529,13 +544,17 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
 			select instance, $11::integer from registered
 			on conflict (instance) do nothing
+		), forms as (
+			insert into server_process_version_forms (instance, version_forms)
+			select instance, $12::integer from registered
+			on conflict (instance) do update set version_forms = excluded.version_forms
 		)
 		insert into server_process_excerpts_owed_by_document (instance)
 		select instance from registered
 		on conflict (instance) do nothing`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -721,7 +740,7 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 	return nil
 }
 
-// Deregister stops the heartbeat, deletes the process's row and both registration rows
+// Deregister stops the heartbeat, deletes the process's row and its three registration rows
 // (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
 // ended, and at most once.
 func (r *Registration) Deregister(ctx context.Context) error {
@@ -739,28 +758,31 @@ type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// deregister deletes process id's server_processes row and its rows in both registration tables
-// in one statement (deregisterStatement).
+// deregister deletes process id's server_processes row and its rows in the three registration
+// tables in one statement (deregisterStatement).
 func deregister(ctx context.Context, db execer, id string) error {
 	_, err := db.Exec(ctx, deregisterStatement, id)
 	return err
 }
 
 // deregisterStatement deletes process $1's server_processes row first, then its rows in
-// server_process_keyword_spec_vectors and server_process_excerpts_owed_by_document through the
-// returning CTE, in one statement and so one transaction. This matches admit's and
-// pruneStatement's lock order: server_processes before either registration table.
+// server_process_keyword_spec_vectors, server_process_version_forms and
+// server_process_excerpts_owed_by_document through the returning CTE, in one statement and so one
+// transaction. This matches admit's and pruneStatement's lock order: server_processes before any
+// registration table.
 const deregisterStatement = `
 	with removed as (
 		delete from server_processes where instance = $1
 		returning instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
+	), forms as (
+		delete from server_process_version_forms f using removed where f.instance = removed.instance
 	)
 	delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`
 
 // RunPrune deletes, every PruneInterval until ctx ends, the rows whose heartbeat is older than
-// PruneAge by the database's clock, each with both registration rows (pruneStatement): what
+// PruneAge by the database's clock, each with its three registration rows (pruneStatement): what
 // processes that died without deregistering left behind.
 // Each pass runs under pruneLease, so one process prunes per period however many serve the
 // database. The ticks are duty.RunLeased's, a ticker's: the first one interval after the call,
@@ -778,15 +800,18 @@ func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases) {
 }
 
 // pruneStatement is one pass of RunPrune: it deletes each server_processes row whose heartbeat is
-// older than $1 seconds of the database's now(), and each pruned process's rows in both
+// older than $1 seconds of the database's now(), and each pruned process's rows in the three
 // registration tables, in one statement and so one transaction (deregisterStatement says why),
-// and answers how many processes it pruned.
+// and answers how many processes it pruned: a process of an earlier build, which has no
+// registration row, counts as one.
 const pruneStatement = `
 	with pruned as (
 		delete from server_processes where heartbeat_at < now() - make_interval(secs => $1)
 		returning instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
+	), forms as (
+		delete from server_process_version_forms f using pruned where f.instance = pruned.instance
 	), excerpts as (
 		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
 	)

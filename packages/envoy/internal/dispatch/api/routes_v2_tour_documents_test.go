@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 func init() { addTourSteps("documents", documentsTourSteps) }
@@ -773,7 +774,7 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 		var at *time.Time
 		var size *int
 		err := database.Pool.QueryRow(t.Context(), `
-			select v.number, v.created_at, `+model.VersionSize+` from artifact_versions v
+			select v.number, v.created_at, `+versions.SizeOf("v")+` from artifact_versions v
 			where v.artifact_id = $1 order by v.number desc limit 1`, id).Scan(&number, &at, &size)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("read the newest version of %s: %v", id, err)

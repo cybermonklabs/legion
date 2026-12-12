@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // Node names one node Decisions reads: Kind and ID as graph_nodes keys it. A `decision` block
@@ -652,33 +653,32 @@ type versionKey struct {
 
 // versionRead is one version as the walk reads it: its tree, nil where the document holds no
 // such version, holds no markdown at it or where that markdown does not read back (unreadable),
-// and when the version was written.
+// and when the version was written. A version that declares a schema version this build does not
+// read does not read back either: it is refused before any parse (versions.Stored.Tree).
 type versionRead struct {
 	tree       *pmdoc.Node
 	at         *time.Time
 	unreadable bool
 }
 
-// version is version number of document artifactID, read once.
+// version is version number of document artifactID, read once through the accessor
+// (versions.Version).
 func (w *walker) version(ctx context.Context, artifactID string, number int) versionRead {
 	key := versionKey{artifactID: artifactID, number: number}
 	if read, held := w.versions[key]; held || w.err != nil {
 		return read
 	}
-	var markdown *string
-	var at time.Time
 	read := versionRead{}
-	err := w.q.QueryRow(ctx, `select markdown, created_at from artifact_versions where artifact_id = $1::uuid and number = $2`,
-		artifactID, number).Scan(&markdown, &at)
+	metadata, stored, err := versions.Version(ctx, w.q, artifactID, number)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
 		w.err = fmt.Errorf("read version %d of %s: %w", number, artifactID, err)
 		return read
 	default:
-		read.at = &at
-		if markdown != nil {
-			if tree, err := pmdoc.ParseRendering(*markdown); err == nil {
+		read.at = &metadata.CreatedAt
+		if !stored.File {
+			if tree, err := stored.Tree(); err == nil {
 				read.tree = tree
 			} else {
 				read.unreadable = true
