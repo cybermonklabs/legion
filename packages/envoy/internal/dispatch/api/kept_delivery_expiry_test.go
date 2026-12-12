@@ -5,6 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -199,5 +202,86 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 				}
 			})
 		}
+	}
+}
+
+// Once a project is private, the record of a kept copy's end (kept_delivery_expiries) goes through
+// the post it names, as the post's attempts do: the sender of a post of the private project, who
+// sees the post, settles its attempt after the outbox recorded the end of the copy and finds it
+// failed, since the settle reads the record under the sender's viewer (keptDeliveryExpired); a
+// person who does not see the project reads no record of that post through the request store, for
+// a comment and for a message alike. With the table's policy taken away, or made true for every
+// row, that person reads the record, and the row fails on that read.
+func TestAKeptDeliverysEndIsReadOnlyUnderAViewerWhoSeesItsPost(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "PRIV", "A private project's delivery kept for a role", "before")
+	ctx := context.Background()
+	by := model.Actor{Kind: "user", ID: "alice"}
+	if err := access.WriteWithBucket(ctx, database.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		if _, _, err := access.SetOwner(ctx, tx, bucket, deps.Events, "PRIV", "alice", by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(ctx, tx, bucket, deps.Events, "PRIV", model.ProjectPrivate, by)
+		return err
+	}); err != nil {
+		t.Fatalf("make PRIV private: %v", err)
+	}
+	s := directServer(deps)
+	bob := personViewer(t, database, "bob")
+	if bob.ReadsEveryRow() || bob.SeesProject("PRIV") {
+		t.Fatalf("bob's viewer reads every row = %t and sees PRIV = %t, want a viewer off the fast path who does not see PRIV",
+			bob.ReadsEveryRow(), bob.SeesProject("PRIV"))
+	}
+	asBob := store.WithViewer(ctx, bob)
+	const (
+		role     = "legion-kept-planner"
+		envelope = "kept-copy-envelope"
+	)
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		t.Run(kind, func(t *testing.T) {
+			// alice's post on the PRIV issue, attempt 1 of its delivery to the role claimed by her send,
+			// which settles under her viewer (seedKeptAttempt).
+			attempt := seedKeptAttempt(t, s, database, issue.Key, kind, "role:"+role)
+			end := store.KeptDeliveryExpiry{EnvelopeID: envelope, Role: role, PostKind: kind, PostID: attempt.post.ID}
+			// The outbox records the end of the copy on its own pool, as the owner.
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the outbox's record: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, false); err != nil {
+				t.Fatalf("record the end of the copy: %v", err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit the outbox's record: %v", err)
+			}
+
+			reported := envelope
+			settledAs, err := attempt.settle(sendOutcome{envelopeID: &reported, queued: true})
+			if err != nil {
+				t.Fatalf("settle the attempt: %v", err)
+			}
+			state, failure, kept, receipts := attempt.read()
+			want := model.KeptDeliveryExpiredError(false)
+			if settledAs != model.DeliveryStateFailed || state != model.DeliveryStateFailed || failure == nil || *failure != want ||
+				kept != nil || receipts != keptReceipts(kind, model.DeliveryStateFailed, want) {
+				t.Fatalf("alice's settle left the attempt settled %q, %q with error %v and envelope %v, receipts %q; want it failed with %q, no envelope and a receipt that says so",
+					settledAs, state, failure, kept, receipts, want)
+			}
+
+			read, err := deps.Store.Pool.Begin(asBob)
+			if err != nil {
+				t.Fatalf("begin bob's read on the request store: %v", err)
+			}
+			defer read.Rollback(ctx)
+			_, found, err := store.ReadKeptDeliveryExpiry(asBob, read, end)
+			if err != nil {
+				t.Fatalf("bob's read of the record on the request store: %v", err)
+			}
+			if found {
+				t.Fatalf("bob, who does not see PRIV, read the record of the end of the copy of alice's %s on %s through the request store; want no row, since kept_delivery_expiries goes through the post it names", kind, issue.Key)
+			}
+		})
 	}
 }

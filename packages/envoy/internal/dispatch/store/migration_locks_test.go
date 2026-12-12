@@ -358,6 +358,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		// The typed BM25 renderer and read-only candidates create only functions.
 		"20261211145959_bm25_candidates": {},
+		// main's 20261127073000_kept_delivery_expiries, which creates kept_delivery_expiries, is
+		// one of this change's migrations (testdata/older_migrations.txt does not name it), so the
+		// table did not exist before this change's migrations, and the check of those relations
+		// reads no lock of the migration that gives it its policy; the inventory counts that
+		// migration's one ACCESS EXCLUSIVE on the table.
+		"20261211150004_row_security_kept_delivery_expiries": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
