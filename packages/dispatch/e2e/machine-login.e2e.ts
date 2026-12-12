@@ -249,8 +249,13 @@ test("a Dispatch sign-in explains the ten resource scopes and submits the broker
       "Take an issue's claim from a live holder, and release another holder's claim.",
       "Retract a check result that another session recorded.",
     ];
+    // The broker's word person also grants issue creation, which the page names after the ten.
+    const createIssuesMeaning = "Create issues in projects you can access.";
     await expect(
-      person.locator("..").locator("..").getByText(resourceMeanings.join(" "), { exact: true })
+      person
+        .locator("..")
+        .locator("..")
+        .getByText([...resourceMeanings, createIssuesMeaning].join(" "), { exact: true })
     ).toBeVisible();
     await expect(
       p0

@@ -100,14 +100,18 @@ export const SET_P0: DispatchScopeChoice<"p0"> = {
 };
 
 /** The broker's consentable words, separate from the granular Settings token choices.
- *  `person` grants the ten resources, never approve. Contracts' own key type requires words for
- *  every broker choice. */
+ *  `person` grants the ten resources and issue creation (`issue-create`), never approve; the
+ *  broker takes no consent word of its own for issue creation. Contracts' own key type requires
+ *  words for every broker choice. */
 const SIGN_IN_SCOPE_CHOICES: Readonly<
   Record<DispatchSignInScope, DispatchScopeChoice<DispatchSignInScope>>
 > = {
   p0: SET_P0,
   person: {
-    allows: RESOURCE_SCOPE_CHOICES.map((scope) => scope.allows).join(" "),
+    allows: [
+      ...RESOURCE_SCOPE_CHOICES.map((scope) => scope.allows),
+      "Create issues in projects you can access.",
+    ].join(" "),
     id: "person",
     label: "Dispatch actions",
   },

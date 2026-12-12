@@ -495,6 +495,8 @@ test("a Dispatch sign-in explains the ten granular actions, starts p0 clear, and
     "Take an issue's claim from a live holder, and release another holder's claim.",
     "Retract a check result that another session recorded.",
   ];
+  // The broker's word person also grants issue creation, which the page names after the ten.
+  const createIssuesMeaning = "Create issues in projects you can access.";
 
   try {
     renderPage();
@@ -514,7 +516,7 @@ test("a Dispatch sign-in explains the ten granular actions, starts p0 clear, and
     expect(p0).not.toBeChecked();
     expect(
       within(person.closest("label")?.parentElement as HTMLElement).getByText(
-        actionMeanings.join(" ")
+        [...actionMeanings, createIssuesMeaning].join(" ")
       )
     ).toBeInTheDocument();
     expect(
