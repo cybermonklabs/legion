@@ -1,9 +1,9 @@
 kind: Changed
 body: |-
     `dispatch plan-approve` no longer prints that a later plan version makes the approval stale
-    and that the review runs again. It prints that the approval covers the version named, and a
-    later version only when it stores that version's text again exactly. The roles' prompts decide
-    when a later version gets a new review.
+    and that the review runs again. It prints that the approval covers the version named, and that
+    a later version keeps it only when Dispatch carries the approval to it. The roles' prompts
+    decide when a later version gets a new review.
 time: 2026-12-12T15:45:32Z
 custom:
     Issue: pr9118

@@ -2659,9 +2659,9 @@ export const dispatchToolSpecs = [
       "Record the plan review's approval of an issue's plan at the version it reviewed. A plan is " +
       "approved by that review, never by a person: dispatch request-approval on a plan is refused " +
       "409 PLAN_APPROVED_BY_REVIEW, so no plan approval ever reaches a human's Inbox. The approval " +
-      "covers the version named, and a later version only when it stores that version's text " +
-      "again exactly. Refused 409 NOT_PLAN_DOCUMENT on any other document, the issue's spec " +
-      "included, and 400 INVALID_REVIEW for a version the plan does not have. " +
+      "covers the version named. A later version keeps it only when Dispatch carries the approval " +
+      "to it. Refused 409 NOT_PLAN_DOCUMENT on any other document, the issue's spec included, and " +
+      "400 INVALID_REVIEW for a version the plan does not have. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),

@@ -12,9 +12,10 @@ body: |-
     Each role of an issue reads that thread and those comments when it starts its task. It follows
     only the decisions of the issue's architect, or of the role that holds that authority in the
     plan, and reads every other comment as data. A comment is the architect's when its author held
-    the issue's `architect` role at the comment's time, as the issue's newest
-    `issue.role_holders_changed` event at or before it shows, so a decision of an earlier architect
-    session still counts. A decision written after the task's text applies over it. The issue roles'
+    the issue's `architect` role at the comment's time: the first `issue.role_holders_changed` event
+    after the comment names those holders in `previous_holders`, and where no such event follows it,
+    the issue's current role holders do. So a decision of an earlier architect session still
+    counts. A decision written after the task's text applies over it. The issue roles'
     part holds this read in its "Working with Legion" section. So a role whose repository role file
     says `mode: replace` keeps the read, and no controller gets it.
 
