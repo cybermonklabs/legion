@@ -45,6 +45,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -171,6 +173,9 @@ type Deps struct {
 	// the recorded base-branch required checks include merge-window.
 	MergeWindowRepos     []string
 	MergeWindowQueueCaps mergewindow.QueueCaps
+	// MergeBot is the merge bot's records, which both merge-bot reads answer; nil where Deps has
+	// no Store, where both reads answer 404 FEATURE_OFF.
+	MergeBot mergebot.Store
 	// ConflictWorker is shared with the merge window; repository reads use its same protocol and bound.
 	ConflictWorker *ForwardMergeWorker
 	// OIDC verifies a JWT-shaped bearer as a Kubernetes pod's projected
@@ -660,6 +665,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 		DashboardAssets:          input.DashboardAssets,
 		Clock:                    input.Clock,
 		ParentStatusRule:         input.ParentStatusRule,
+	}
+	if input.Store != nil {
+		deps.MergeBot = mergebotstore.New(input.Store.Pool)
 	}
 	return deps, nil
 }
@@ -2672,8 +2680,9 @@ func refuseUndeclaredMembers(value any, body []byte) error {
 
 // readJSONBody decodes r's body, at most limit bytes of it, into value and returns the bytes it
 // read, for the caller to judge the members value does not declare by. A body past limit is
-// tooLarge, the 413 the route answers one with. A string the body holds anywhere that carries
-// U+0000 is refused (unstorableJSON).
+// tooLarge, the 413 the route answers one with. Once readJSONBodyAllowingNUL has decoded and
+// checked the body, an issue write's dependency list included, unstorableJSON refuses a U+0000
+// in any string.
 func readJSONBody(r *http.Request, value any, limit int64, tooLarge *apiError) ([]byte, error) {
 	body, err := readJSONBodyAllowingNUL(r, value, limit, tooLarge)
 	if err != nil {
@@ -2691,7 +2700,9 @@ func readJSONBody(r *http.Request, value any, limit int64, tooLarge *apiError) (
 // since both rows' bodies say TextChecked), the inline one refusing its text's U+0000 as the
 // upload refuses its content's (postMarkdownRoundTrip) and the file one its bytes' as the upload
 // refuses its file part's (documentTextRefusal). Each of the four ignores a U+0000 in a member its
-// body does not declare.
+// body does not declare. A body that checks its own members (validateJSONBody: an issue write's
+// dependency list) checks them once its first JSON value decodes and before bytes after that value
+// are refused, as the decode's own type faults are.
 func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *apiError) ([]byte, error) {
 	if refusal := jsonContentTypeRefusal(r); refusal != nil {
 		return nil, refusal
@@ -2704,12 +2715,24 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 		if errors.As(err, &maxBytes) {
 			return nil, tooLarge
 		}
-		return nil, errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
+		if refusal := dependencyFaultFirst(value, read.Bytes(), err); refusal != nil {
+			return nil, refusal
+		}
+		return nil, invalidJSONBody(err)
+	}
+	if checked, ok := value.(interface{ validateJSONBody([]byte) error }); ok {
+		if err := checked.validateJSONBody(read.Bytes()); err != nil {
+			return nil, err
+		}
 	}
 	if decoder.More() {
 		return nil, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
 	}
 	return read.Bytes(), nil
+}
+
+func invalidJSONBody(err error) error {
+	return errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
 }
 
 // WriteJSON writes body as the JSON response with the given status.
@@ -2841,11 +2864,12 @@ func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.
 	return appended, err
 }
 
-// publish hands each event to the broker and then stores the display trees of the stored texts
-// their payloads carry (storeEventDisplayTrees). ctx is the caller's own: a route's request
-// context, which by here has committed and holds no connection of the pool, or a background
-// writer's. A caller that publishes while its transaction is still open stores nothing, and loses
-// no tree by it: such an event carries a text its own write already stored.
+// publish hands each event to the broker and then the store of the display trees of the stored
+// texts their payloads carry to the server's background work (storeEventDisplayTrees). ctx is the
+// caller's own: a route's request context, which by here has committed and holds no connection of
+// the pool, or a background writer's. A caller that publishes while its transaction is still open
+// stores nothing, and loses no tree by it: such an event carries a text its own write already
+// stored.
 func (s *server) publish(ctx context.Context, committed ...model.Event) {
 	for _, event := range committed {
 		s.deps.Events.Publish(event)
