@@ -14,7 +14,7 @@ const REASONS = {
   6: "6. addressActs stops a delayed OpenedRecord landing from focusing or scrolling after the reader acts. Passing the original grant through the slot and view changes no composer address, draft or mount.",
   7: "7. A question's record draws its ask card with the inline thread in the card's own frame, whose body the card draws framed, and hands every reply of it the record's body (`ThreadRecord.tsx` passes no `thread`, no `frame` and always `replyBody`), so the collapsed thread, a decision block's frame, an unframed body and a reply drawn without the record's parts never hold there: the reply box and the editor of a reply stand in that one inline thread.",
   8: "8. The card draws its thread through its body while the question is open and in its own place once it settles (`AskCard`'s `threadWithBox` and `completed`, `AskBody`'s early return): a question settled under an open box or editor draws the thread, and the box or the editor in it, again in that other place, under the record's same `open` and the same send name (`threads-reply` with the record and the reply, `threads-comment-edit` with the comment), so the draft that name keeps comes back, as it does for a box that goes and opens again.",
-  9: "9. A reply's box and editor stand in that reply, which the card's thread draws once, by its id (`key={comment.id}`), among the newest replies or behind the fold (`threadLayout`, `EarlierReplies`), at the end of the thread the reader's order puts it (`composerFirst`): a reply the fold takes in or lets out, or the order moves, draws its box or editor again under the record's same `open` and the same send name, so the draft that name keeps comes back. The thread pins nothing in a question's record, which holds no document (`pinAnswer`), and a reply that stands in the thread keeps its list drawn.",
+  9: "9. A reply's box and editor stand in that reply, which the card's thread draws once, by its id (`key={comment.id}`), among the newest replies or behind the fold (`threadLayout`, `EarlierReplies`), at the end of the thread the reader's order puts it (`composerFirst`): a reply the fold takes in or lets out, or the order moves, draws its box or editor again under the record's same `open` and the same send name, so the draft that name keeps comes back. The thread pins nothing in a question's record, which holds no document (`pinAnswer`), and a reply that stands in the thread keeps its list drawn and shown: the list is dropped or hidden only while it holds no reply.",
   10: "10. A question's record draws its card once the page's read of the issue's asks holds the question (`useIssueRowAsk`), and that read keeps its last answer while it is read again, so the card, and a box or an editor in its replies, stands for as long as the record is drawn.",
 } as const;
 
@@ -65,7 +65,11 @@ function inCard(mount: "CommentBox" | "CommentEditBox"): CoverageEntry[] {
     ...answers(`AskBody | ${mount} | conditional | !(framed) ? …`, card),
     ...answers(`AskThread | ${mount} | key | <AskReply key={comment.id}>`, listed),
     ...answers(`AskThread | ${mount} | conditional | drawn by shown.map(…)`, listed),
-    ...answers(`AskThread | ${mount} | conditional | !(shown.length === 0) ? …`, listed),
+    ...answers(
+      `AskThread | ${mount} | conditional | !(shown.length === 0 && (answerBox === undefined || composerFirst || pinAnswer)) ? …`,
+      listed
+    ),
+    ...answers(`AskThread | ${mount} | conditional | <ul hidden={shown.length === 0}>`, listed),
     ...answers(`AskThread | ${mount} | conditional | drawn by folded.map(…)`, listed),
     ...answers(`AskThread | ${mount} | conditional | (composerFirst) ? …`, listed),
     ...answers(`AskThread | ${mount} | conditional | !(composerFirst) ? …`, listed),
