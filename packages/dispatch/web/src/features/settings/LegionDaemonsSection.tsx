@@ -14,7 +14,7 @@
 // the only role Dispatch has, so the controls are offered to any signed-in person (`useIsHuman`)
 // and the server refuses the rest; its refusal is shown under the form as it wrote it.
 
-import { heldField, heldPress } from "@legion/design/components/held-press";
+import { Button, FieldControl, Tooltip } from "@legion/design";
 import {
   TableBody,
   TableCell,
@@ -43,7 +43,7 @@ import { useIsHuman } from "../../hooks/useIsHuman";
 import { Timestamp } from "../refs/Timestamp";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "./classes";
+import { settingsFieldLabel } from "./classes";
 import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
 import { useLegionDaemons } from "./useLegionDaemons";
 
@@ -245,10 +245,10 @@ export function LegionDaemonsSection(): ReactNode {
 
   return (
     <section aria-labelledby="legion-daemons-heading" data-legion-daemons>
-      <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="legion-daemons-heading">
+      <h2 className={`type-title ${textPrimaryOnCanvas}`} id="legion-daemons-heading">
         Legion
       </h2>
-      <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
+      <p className={`mt-1 type-body ${textSecondaryOnCanvas}`}>
         Naming a project&apos;s Legion daemon here makes Dispatch record each state change that
         daemon publishes. Dispatch reads the daemon&apos;s whole state only to start that record or
         to check what it recorded; it does not poll the daemon on a timer. No page shows that record
@@ -307,14 +307,15 @@ export function LegionDaemonsSection(): ReactNode {
                     </TableCell>
                     {human ? (
                       <TableCell align="right">
-                        <button
+                        <Button
                           aria-label={`Remove the Legion daemon of ${setting.project}`}
-                          className={`font-medium refused:cursor-not-allowed refused:opacity-50 ${dangerText} ${dangerHoverText}`}
-                          {...heldPress(writing, () => removeDaemon.mutate(setting.project))}
-                          type="button"
+                          className={`${dangerText} ${dangerHoverText}`}
+                          held={writing}
+                          onPress={() => removeDaemon.mutate(setting.project)}
+                          variant="ghost"
                         >
                           Remove
-                        </button>
+                        </Button>
                       </TableCell>
                     ) : null}
                   </TableRow>
@@ -325,7 +326,7 @@ export function LegionDaemonsSection(): ReactNode {
 
           {human ? (
             <form
-              className={`mt-6 grid gap-4 rounded-xl border p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end ${borderDefault}`}
+              className={`mt-6 grid gap-4 rounded-card border p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end ${borderDefault}`}
               onSubmit={submit}
             >
               <ProjectSelect
@@ -340,24 +341,26 @@ export function LegionDaemonsSection(): ReactNode {
               />
               <label className={settingsFieldLabel} htmlFor="legion-state-url">
                 Legion daemon state URL
-                <input
-                  {...heldField(writing)}
-                  className={settingsMonoInput}
-                  id="legion-state-url"
-                  onChange={(event) => setStateUrl(event.target.value)}
-                  placeholder="https://daemon.example"
-                  required
-                  title={stateUrl === "" ? undefined : stateUrl}
-                  value={stateUrl}
-                />
+                <Tooltip content={stateUrl === "" ? undefined : stateUrl} keepTrigger>
+                  <FieldControl
+                    className="px-3 py-2 font-mono text-ellipsis"
+                    held={writing}
+                    id="legion-state-url"
+                    onChange={(event) => setStateUrl(event.target.value)}
+                    placeholder="https://daemon.example"
+                    required
+                    value={stateUrl}
+                  />
+                </Tooltip>
               </label>
-              <button
-                aria-disabled={writing || undefined}
-                className={settingsSubmitButton}
+              <Button
+                className="min-h-11 px-4 py-2 md:min-h-9"
+                held={writing}
                 type="submit"
+                variant="primary"
               >
                 Save Legion daemon
-              </button>
+              </Button>
             </form>
           ) : null}
           {projectMissing ? <NoProjectPicked /> : null}

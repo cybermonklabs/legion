@@ -1,3 +1,4 @@
+import { Row } from "@legion/design";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { borderDefault, card, textPrimaryOnCanvas } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
@@ -11,19 +12,23 @@ export function MachineList({ machines }: { machines: readonly MachineSummary[] 
     <ul className="space-y-2" data-testid="machine-list">
       {machines.map((machine) => (
         <li
-          className={`rounded-xl border ${card} ${borderDefault}`}
+          className={`rounded-card border ${card} ${borderDefault}`}
           data-in-tmux={machine.inTmux}
           data-machine={machine.host}
           data-sessions={machine.sessions}
           data-testid="machine-row"
           key={machine.host}
         >
-          <Link className="flex w-full flex-col px-3 py-2" to={buildMachinePath(machine.host)}>
-            <span className={`min-w-0 break-words font-medium ${textPrimaryOnCanvas}`}>
-              {machine.host}
-            </span>
-            <span className={`text-xs ${textMutedOnCanvas}`}>{sessionCountSentence(machine)}</span>
-          </Link>
+          <Row>
+            <Link className="flex w-full flex-col px-3 py-2" to={buildMachinePath(machine.host)}>
+              <span className={`min-w-0 break-words font-medium ${textPrimaryOnCanvas}`}>
+                {machine.host}
+              </span>
+              <span className={`type-meta ${textMutedOnCanvas}`}>
+                {sessionCountSentence(machine)}
+              </span>
+            </Link>
+          </Row>
         </li>
       ))}
     </ul>

@@ -1,12 +1,5 @@
-import { primaryButtonDisabled } from "@legion/design/theme/classes";
-import {
-  dangerText,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-} from "@legion/design/theme/shell-classes";
+import { Button } from "@legion/design";
+import { dangerText } from "@legion/design/theme/shell-classes";
 import type { UseMutationResult } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { apiErrorMessage } from "../../api/client";
@@ -44,23 +37,23 @@ export function CredentialDecisionButtons({
     <div className="space-y-2">
       <div className="flex gap-2">
         {approve === undefined ? null : (
-          <button
-            className={`min-h-11 rounded-lg px-4 py-2 text-sm font-medium ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
+          <Button
+            className="min-h-11 px-4 py-2"
             disabled={deciding}
-            onClick={() => submitGuard.guard(() => approve.mutate())}
-            type="button"
+            onPress={() => submitGuard.guard(() => approve.mutate())}
+            variant="primary"
           >
             Approve
-          </button>
+          </Button>
         )}
-        <button
-          className={`min-h-11 rounded-lg border px-4 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
+        <Button
+          className="min-h-11 px-4 py-2"
           disabled={deciding}
-          onClick={() => submitGuard.guard(() => deny.mutate())}
-          type="button"
+          onPress={() => submitGuard.guard(() => deny.mutate())}
+          variant="secondary"
         >
           Deny
-        </button>
+        </Button>
       </div>
       {/* A decision the reader stopped may have been made, and each button is a press of its own,
           under a key of its own: none makes the stopped decision again. */}

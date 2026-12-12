@@ -1,9 +1,7 @@
-import { textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { api } from "../../api/client";
 import type { ApproverGrantResp } from "../../api/types";
-import { Timestamp } from "../refs/Timestamp";
 import { credentialGrantsQuery } from "./logic/grants";
 import { type RevocableColumn, RevocableList } from "./RevocableList";
 
@@ -58,24 +56,21 @@ function unrevocable(grant: ApproverGrantResp): string | null {
 
 const columns: readonly RevocableColumn<ApproverGrantResp>[] = [
   {
-    cell: (grant) => (
-      <>
-        {grant.enrollment.kind} · {grant.enrollment.runtime_id} · {grant.enrollment.operator || "—"}
-        {grant.enrollment.slot ? (
-          <span className={`block text-xs font-normal ${textSecondaryOnSurface}`}>
-            slot {grant.enrollment.slot}
-          </span>
-        ) : null}
-      </>
-    ),
+    cell: (grant) => ({
+      details: grant.enrollment.slot ? [{ line: `slot ${grant.enrollment.slot}` }] : [],
+      kind: "titled",
+      primary: `${grant.enrollment.kind} · ${grant.enrollment.runtime_id} · ${grant.enrollment.operator || "—"}`,
+    }),
     header: "Enrollment",
   },
   { cell: (grant) => (grant.names ?? []).join(", "), header: "Names" },
   { cell: grantedBy, header: "Granted" },
-  { cell: (grant) => <Timestamp at={grant.created_at} />, header: "Created" },
+  { cell: (grant) => ({ at: grant.created_at, kind: "timestamp" }), header: "Created" },
   {
     cell: (grant) =>
-      grant.expires_at === null ? "When the session ends" : <Timestamp at={grant.expires_at} />,
+      grant.expires_at === null
+        ? "When the session ends"
+        : { at: grant.expires_at, kind: "timestamp" },
     header: "Expires",
   },
 ];
@@ -90,7 +85,7 @@ export function GrantsSection(): ReactNode {
 
   return (
     <RevocableList
-      className="mt-10"
+      className="mt-8"
       columns={columns}
       description="This list shows the live grants of your current sessions, automatic or approved. It also shows the live grants that you or one of your groups approved, including the ones that the judge approved in your place. Revoking one ends its access immediately; after you revoke an automatic grant, that session asks before it gets those secrets again."
       empty="No live grants."

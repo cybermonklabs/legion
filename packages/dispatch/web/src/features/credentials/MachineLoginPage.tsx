@@ -1,12 +1,7 @@
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
-import { primaryButtonDisabled, textMutedOnCanvas } from "@legion/design/theme/classes";
-import {
-  dangerText,
-  inputClasses,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  textPrimaryOnCanvas,
-} from "@legion/design/theme/shell-classes";
+import { Button, FieldBox, FieldControl } from "@legion/design";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import { dangerText, textPrimaryOnCanvas } from "@legion/design/theme/shell-classes";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { api, apiErrorMessage } from "../../api/client";
@@ -52,7 +47,7 @@ function MachineLoginDecision({
   // `credential-request-reason`.
   const named = `${machineName({ host, service })}${reason === "" ? "" : ` (${reason})`}`;
   return (
-    <div className="space-y-1 text-sm">
+    <div className="space-y-1 type-body">
       <p className={`font-medium ${textPrimaryOnCanvas}`}>
         {event !== "approved" ? (
           <>
@@ -94,7 +89,7 @@ function BoxApproveDecision({ state }: { state: RecordResponse["state"] }): Reac
     default:
       return null;
   }
-  return <p className={`text-sm font-medium ${textPrimaryOnCanvas}`}>{message}</p>;
+  return <p className={`type-body font-medium ${textPrimaryOnCanvas}`}>{message}</p>;
 }
 
 /** What an Approve press sends, read from the page when it is pressed: the record and the code it
@@ -251,14 +246,14 @@ export function MachineLoginPage(): ReactNode {
     // six columns; at the reading width (`max-w-2xl`) the list scrolled sideways and hid Expires and
     // Revoke. The lookup's error and the looked-up login keep the reading width.
     <section className="max-w-4xl space-y-6">
-      <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>Enter machine login code</h1>
+      <h1 className={`type-title ${textPrimaryOnCanvas}`}>Enter machine login code</h1>
       <form className="flex flex-wrap items-end gap-3" onSubmit={submit}>
-        <div className="flex flex-col gap-1">
-          <label className={`text-sm font-medium ${textMutedOnCanvas}`} htmlFor="machine-code">
+        <FieldBox>
+          <label className={`type-body font-medium ${textMutedOnCanvas}`} htmlFor="machine-code">
             Code shown on the machine
           </label>
-          <input
-            className={`rounded-lg border px-3 py-2 font-mono ${inputClasses(false)} ${textPrimaryOnCanvas}`}
+          <FieldControl
+            className="px-3 py-2 font-mono"
             id="machine-code"
             onChange={(event) => {
               const cleaned = event.target.value
@@ -270,14 +265,15 @@ export function MachineLoginPage(): ReactNode {
             placeholder="XXXX-XXXX"
             value={code}
           />
-        </div>
-        <button
-          className={`min-h-11 rounded-lg px-4 py-2 text-sm font-medium ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
+        </FieldBox>
+        <Button
+          className="min-h-11 px-4 py-2"
           disabled={lookup.isPending || code.trim() === ""}
           type="submit"
+          variant="primary"
         >
           Look up
-        </button>
+        </Button>
       </form>
       {/* A lookup the reader stopped may have been made, and Look up is a press of its own, under
           a key of its own. */}
@@ -296,7 +292,7 @@ export function MachineLoginPage(): ReactNode {
           {boxApprove && view.record.state !== "pending" ? (
             <BoxApproveDecision state={view.record.state} />
           ) : view.record.state === "expired" ? (
-            <p className={`text-sm font-medium ${textPrimaryOnCanvas}`}>
+            <p className={`type-body font-medium ${textPrimaryOnCanvas}`}>
               This login expired before anyone decided it.
             </p>
           ) : view.decided !== null ? (

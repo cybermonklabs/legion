@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -495,7 +496,8 @@ test("a pane the drawn layout does not name is named under the window, drawn or 
   }
 });
 
-test("a session whose pane a fresher session took is named in that pane's box", () => {
+test("a session whose pane a fresher session took is named in that pane's box", async () => {
+  const user = userEvent.setup();
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
   const stray = session("c".repeat(16), "Stray");
   const moved = session("d".repeat(16), "Moved");
@@ -516,7 +518,11 @@ test("a session whose pane a fresher session took is named in that pane's box", 
   try {
     const others = within(boxes()[1]).getByTestId("window-pane-others");
     expect(others.textContent).toBe("2 other sessions name this pane");
-    expect(others).toHaveAttribute("title", "Other sessions naming this pane: Stray, Moved");
+    await user.hover(others);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "Other sessions naming this pane: Stray, Moved"
+    );
+    await user.unhover(others);
     expect(
       within(others)
         .getAllByTestId("window-pane-other")

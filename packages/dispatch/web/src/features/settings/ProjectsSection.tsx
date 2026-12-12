@@ -1,6 +1,6 @@
 import { PROJECT_NAME_MAX } from "@legion/contracts/dispatch-api-constants";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
-import { heldField } from "@legion/design/components/held-press";
+import { Button, FieldControl, Tooltip } from "@legion/design";
 import { MultiSelect } from "@legion/design/components/MultiSelect";
 import {
   TableBody,
@@ -11,15 +11,10 @@ import {
   TableRow,
   TableShell,
 } from "@legion/design/components/TableShell";
-import {
-  dangerHoverText,
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
-} from "@legion/design/theme/classes";
+import { dangerHoverText, textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
   dangerText,
-  inputClasses,
   linkHoverText,
   linkText,
   textPrimaryOnCanvas,
@@ -53,8 +48,6 @@ import {
   settingsFieldLabel,
   settingsListText,
   settingsListTrigger,
-  settingsMonoInput,
-  settingsSubmitButton,
 } from "./classes";
 
 /** Lists native projects, lets a human create one, and carries two settings of each project:
@@ -129,10 +122,10 @@ export function ProjectsSection(): ReactNode {
 
   return (
     <section aria-labelledby="projects-heading">
-      <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="projects-heading">
+      <h2 className={`type-title ${textPrimaryOnCanvas}`} id="projects-heading">
         Projects
       </h2>
-      <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
+      <p className={`mt-1 type-body ${textSecondaryOnCanvas}`}>
         Native issues are grouped under a project key, such as CORE-1.
       </p>
 
@@ -199,7 +192,7 @@ export function ProjectsSection(): ReactNode {
               )}
             </TableBody>
           </TableShell>
-          <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
+          <p className={`mt-2 type-body ${textSecondaryOnCanvas}`}>
             Every project names a default assignee, and it cannot be cleared. An issue created
             without an assignee or an explicit unassigned choice falls back to that person when no
             creator or parent takes it. A question without an explicit recipient also reaches that
@@ -222,38 +215,40 @@ export function ProjectsSection(): ReactNode {
               from keeps the focus, and the guard refuses a submit then (`projectSubmitGuard`). The
               default assignee's list starts no write, and is disabled. */}
           <form
-            className={`mt-6 grid gap-4 rounded-xl border p-4 sm:grid-cols-[1fr_2fr_1fr_auto] sm:items-end ${borderDefault}`}
+            className={`mt-6 grid gap-4 rounded-card border p-4 sm:grid-cols-[1fr_2fr_1fr_auto] sm:items-end ${borderDefault}`}
             onSubmit={submitProject}
           >
             <label className={settingsFieldLabel} htmlFor="project-key">
               Key
-              <input
-                {...heldField(createProject.isPending)}
-                className={settingsMonoInput}
-                id="project-key"
-                onChange={(event) => {
-                  createProject.forgetUnanswered();
-                  setProjectKey(event.target.value.trim().toUpperCase());
-                }}
-                placeholder="CORE"
-                required
-                title={projectKey === "" ? undefined : projectKey}
-                value={projectKey}
-              />
+              <Tooltip content={projectKey === "" ? undefined : projectKey} keepTrigger>
+                <FieldControl
+                  className="px-3 py-2 font-mono text-ellipsis"
+                  held={createProject.isPending}
+                  id="project-key"
+                  onChange={(event) => {
+                    createProject.forgetUnanswered();
+                    setProjectKey(event.target.value.trim().toUpperCase());
+                  }}
+                  placeholder="CORE"
+                  required
+                  value={projectKey}
+                />
+              </Tooltip>
             </label>
             <label className={settingsFieldLabel} htmlFor="project-name">
               Name
-              <input
-                {...heldField(createProject.isPending)}
-                className={`rounded-md px-3 py-2 text-ellipsis ${inputClasses(false)} ${textPrimaryOnSurface}`}
-                id="project-name"
-                maxLength={PROJECT_NAME_MAX}
-                onChange={(event) => setProjectName(event.target.value)}
-                placeholder="Core"
-                required
-                title={projectName === "" ? undefined : projectName}
-                value={projectName}
-              />
+              <Tooltip content={projectName === "" ? undefined : projectName} keepTrigger>
+                <FieldControl
+                  className="px-3 py-2 text-ellipsis"
+                  held={createProject.isPending}
+                  id="project-name"
+                  maxLength={PROJECT_NAME_MAX}
+                  onChange={(event) => setProjectName(event.target.value)}
+                  placeholder="Core"
+                  required
+                  value={projectName}
+                />
+              </Tooltip>
             </label>
             <div className={settingsFieldLabel}>
               {/* The list is named for the field itself, so its words here are for the eye
@@ -276,13 +271,14 @@ export function ProjectsSection(): ReactNode {
                 value={newProjectAssignee === "" ? undefined : newProjectAssignee}
               />
             </div>
-            <button
-              aria-disabled={createProject.isPending || undefined}
-              className={settingsSubmitButton}
+            <Button
+              className="min-h-11 px-4 py-2 md:min-h-9"
+              held={createProject.isPending}
               type="submit"
+              variant="primary"
             >
               New project
-            </button>
+            </Button>
           </form>
           {createProject.unanswered === undefined ? null : (
             <div className="mt-4">
@@ -694,40 +690,45 @@ function DefaultRepositoryCell({
   return (
     <>
       <form className="flex flex-wrap items-center gap-x-3 gap-y-2" onSubmit={save}>
-        <input
-          aria-invalid={refused || undefined}
-          aria-label={`Default repository of ${project}`}
-          autoComplete="off"
-          className={`w-48 min-w-0 ${settingsMonoInput}`}
-          onChange={(event) => {
-            setDraft(event.target.value);
-            setRefused(false);
-          }}
-          placeholder="None"
-          spellCheck={false}
-          title={(draft ?? repo ?? "") === "" ? undefined : (draft ?? repo ?? "")}
-          value={draft ?? repo ?? ""}
-        />
-        <button
+        <Tooltip
+          content={(draft ?? repo ?? "") === "" ? undefined : (draft ?? repo ?? "")}
+          keepTrigger
+        >
+          <FieldControl
+            aria-invalid={refused || undefined}
+            aria-label={`Default repository of ${project}`}
+            autoComplete="off"
+            className="w-48 min-w-0 px-3 py-2 font-mono text-ellipsis"
+            onChange={(event) => {
+              setDraft(event.target.value);
+              setRefused(false);
+            }}
+            placeholder="None"
+            spellCheck={false}
+            value={draft ?? repo ?? ""}
+          />
+        </Tooltip>
+        <Button
           aria-label={`Save the default repository of ${project}`}
-          className={`font-medium ${linkText} ${linkHoverText}`}
+          className={`${linkText} ${linkHoverText}`}
           type="submit"
+          variant="ghost"
         >
           Save
-        </button>
+        </Button>
         {repo === null ? null : (
-          <button
+          <Button
             aria-label={`Clear the default repository of ${project}`}
-            className={`font-medium ${dangerText} ${dangerHoverText}`}
-            onClick={() => submit(null)}
-            type="button"
+            className={`${dangerText} ${dangerHoverText}`}
+            onPress={() => submit(null)}
+            variant="ghost"
           >
             Clear
-          </button>
+          </Button>
         )}
       </form>
       {refused ? (
-        <p className={`mt-2 text-sm ${dangerText}`} role="alert">
+        <p className={`mt-2 type-body ${dangerText}`} role="alert">
           {NOT_OWNER_NAME}
         </p>
       ) : null}

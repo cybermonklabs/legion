@@ -1,3 +1,4 @@
+import { Row } from "@legion/design";
 import { EmptyState } from "@legion/design/components/EmptyState";
 import { LabelPill } from "@legion/design/components/Pill";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
@@ -59,14 +60,14 @@ export function PersonPage(): ReactNode {
 
   return (
     <section aria-label="Person">
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
-        <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/">
+      <header className={`mb-6 border-b pb-4 ${borderDefault}`}>
+        <Link className={`type-body ${linkText} ${linkHoverText}`} to="/">
           ← Inbox
         </Link>
-        <h1 className={`mt-1 text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
+        <h1 className={`mt-1 type-title tracking-tight ${textPrimaryOnCanvas}`}>
           {nodes.data.pages[0]?.person ?? login}
         </h1>
-        <p className={`mt-1 text-sm ${textMutedOnCanvas}`}>
+        <p className={`mt-1 type-body ${textMutedOnCanvas}`}>
           What this person wrote and what reached them, newest first.
         </p>
       </header>
@@ -81,43 +82,47 @@ export function PersonPage(): ReactNode {
             const deleted = postDeletion(row);
             return (
               <li
-                className={`rounded-xl border p-3 ${card} ${borderDefault}`}
+                className={`rounded-card border p-3 ${card} ${borderDefault}`}
                 key={`${row.kind}:${row.id}`}
               >
-                <div className={`flex flex-wrap items-center gap-2 text-xs ${textMutedOnCanvas}`}>
-                  <Timestamp at={row.created_at} />
-                  <span>
-                    {row.kind}
-                    <EditedMark at={row.edited_at} deleted={deleted} />
-                  </span>
-                  {(row.relations ?? []).map((relation) => (
-                    <LabelPill key={relation}>{RELATION_LABELS[relation] ?? relation}</LabelPill>
-                  ))}
-                </div>
-                <PostPreview
-                  className="mt-2 text-sm"
-                  deleted={deleted}
-                  fullTitle
-                  lines={2}
-                  markdown={row.title}
-                  source={textSourceOf(
-                    textSourceKind(row.kind),
-                    row.id,
-                    // The row carries no issue key; a comment on an issue links to that issue's
-                    // conversation, so a role reference in its line is read by that issue.
-                    // An address of the new issue page alone, which no row's link is, names no
-                    // issue here, as on `main` (`unknownToShell`).
-                    unknownToShell(row.href) ? undefined : parseIssuePath(row.href)?.key
-                  )}
-                  surface="person-node-title"
-                  tree={row.title_tree}
-                />
-                <Link
-                  className={`mt-2 inline-block min-h-11 py-2 text-sm ${linkText} ${linkHoverText}`}
-                  to={row.href}
-                >
-                  Open
-                </Link>
+                <Row>
+                  <div
+                    className={`flex flex-wrap items-center gap-2 type-meta ${textMutedOnCanvas}`}
+                  >
+                    <Timestamp at={row.created_at} />
+                    <span>
+                      {row.kind}
+                      <EditedMark at={row.edited_at} deleted={deleted} />
+                    </span>
+                    {(row.relations ?? []).map((relation) => (
+                      <LabelPill key={relation}>{RELATION_LABELS[relation] ?? relation}</LabelPill>
+                    ))}
+                  </div>
+                  <PostPreview
+                    className="mt-2 type-body"
+                    deleted={deleted}
+                    fullTitle
+                    lines={2}
+                    markdown={row.title}
+                    source={textSourceOf(
+                      textSourceKind(row.kind),
+                      row.id,
+                      // The row carries no issue key; a comment on an issue links to that issue's
+                      // conversation, so a role reference in its line is read by that issue.
+                      // An address of the new issue page alone, which no row's link is, names no
+                      // issue here, as on `main` (`unknownToShell`).
+                      unknownToShell(row.href) ? undefined : parseIssuePath(row.href)?.key
+                    )}
+                    surface="person-node-title"
+                    tree={row.title_tree}
+                  />
+                  <Link
+                    className={`mt-2 inline-block min-h-11 py-2 type-body ${linkText} ${linkHoverText}`}
+                    to={row.href}
+                  >
+                    Open
+                  </Link>
+                </Row>
               </li>
             );
           })}

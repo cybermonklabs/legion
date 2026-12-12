@@ -271,11 +271,16 @@ test("a URL with a path is refused by the field, in the words the route uses", a
   await pickFromLabelled(user, "Legion project", "ACME · ACME");
   await user.click(section.getByLabelText("Legion daemon state URL"));
   await user.paste("http://127.0.0.1:9731/legion/v1/state");
-  // The field shortens a long URL to an ellipsis, so its whole URL is its title.
-  expect(section.getByLabelText("Legion daemon state URL")).toHaveAttribute(
-    "title",
+  // The field shortens a long URL to an ellipsis, so its whole URL is its tooltip. The pointer
+  // still rests on the field from the click that focused it, made while the field held no URL
+  // and so had no tooltip to open; it leaves the field and comes back, as a reader's would.
+  const urlField = section.getByLabelText("Legion daemon state URL");
+  await user.unhover(urlField);
+  await user.hover(urlField);
+  expect(await screen.findByRole("tooltip")).toHaveTextContent(
     "http://127.0.0.1:9731/legion/v1/state"
   );
+  await user.unhover(urlField);
   await user.click(section.getByRole("button", { name: "Save Legion daemon" }));
 
   expect((await section.findByRole("alert")).textContent).toContain(

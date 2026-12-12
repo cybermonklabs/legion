@@ -97,7 +97,7 @@ export function SettingsPage(): ReactNode {
   return (
     <section className="max-w-4xl">
       <header className="mb-6">
-        <h1 className={`text-2xl font-semibold ${textPrimaryOnCanvas}`}>Settings</h1>
+        <h1 className={`type-title ${textPrimaryOnCanvas}`}>Settings</h1>
         <p className={`mt-1 ${textSecondaryOnCanvas}`}>
           Manage the projects, the agent tokens and the settings of this Dispatch.
         </p>
@@ -113,13 +113,10 @@ export function SettingsPage(): ReactNode {
         )}
         <ArchitectureSourcesSection />
         <section aria-labelledby="delivery-timeline-heading">
-          <h2
-            className={`text-xl font-semibold ${textPrimaryOnCanvas}`}
-            id="delivery-timeline-heading"
-          >
+          <h2 className={`type-title ${textPrimaryOnCanvas}`} id="delivery-timeline-heading">
             Delivery timeline
           </h2>
-          <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
+          <p className={`mt-1 type-body ${textSecondaryOnCanvas}`}>
             Which repository deploys, and whose merged pull requests the Delivery page counts.
             Saving verifies the Dispatch GitHub App can read the deploy repository.
           </p>

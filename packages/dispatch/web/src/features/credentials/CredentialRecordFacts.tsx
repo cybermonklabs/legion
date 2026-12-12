@@ -1,10 +1,6 @@
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
-import {
-  checkboxAccent,
-  quoteAccentBorder,
-  quoteBodyText,
-  textMutedOnCanvas,
-} from "@legion/design/theme/classes";
+import { Checkbox, Tooltip } from "@legion/design";
+import { quoteAccentBorder, quoteBodyText, textMutedOnCanvas } from "@legion/design/theme/classes";
 import { textPrimaryOnCanvas } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import type { RecordResponse } from "../../api/types";
@@ -67,16 +63,8 @@ function ScopeCheckbox({
 }): ReactNode {
   return (
     <div>
-      <label className={`flex items-center gap-2 text-sm ${textPrimaryOnCanvas}`}>
-        <input
-          checked={checked}
-          className={`size-4 shrink-0 rounded ${checkboxAccent}`}
-          onChange={(event) => onCheckedChange(event.target.checked)}
-          type="checkbox"
-        />
-        {label}
-      </label>
-      <p className={`ml-6 text-xs ${textMutedOnCanvas}`}>{allows}</p>
+      <Checkbox checked={checked} label={label} onCheckedChange={onCheckedChange} />
+      <p className={`ml-6 type-meta ${textMutedOnCanvas}`}>{allows}</p>
     </div>
   );
 }
@@ -103,10 +91,10 @@ function DispatchSignInConsent({
   return (
     <div className="space-y-3">
       {asked.length === 0 ? (
-        <p className={`text-sm ${textPrimaryOnCanvas}`}>It asks for no scope.</p>
+        <p className={`type-body ${textPrimaryOnCanvas}`}>It asks for no scope.</p>
       ) : (
         <fieldset className="space-y-2">
-          <legend className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>
+          <legend className={`type-body font-semibold ${textPrimaryOnCanvas}`}>
             What this session or tool may do
           </legend>
           {asked.map((scope) => {
@@ -130,7 +118,7 @@ function DispatchSignInConsent({
           })}
         </fieldset>
       )}
-      <p className={`text-sm font-medium ${textPrimaryOnCanvas}`}>
+      <p className={`type-body font-medium ${textPrimaryOnCanvas}`}>
         {asked.length === 0 ? (
           "Approving lets this session or tool write in Dispatch and work on Envoy as its own session within your projects, and it reads no secret."
         ) : (
@@ -181,7 +169,7 @@ export function CredentialRecordFacts({
   const thumbprint = record.thumbprint;
   return (
     <div className="space-y-4">
-      <dl className="grid grid-cols-2 gap-3 text-sm">
+      <dl className="grid grid-cols-2 gap-3 type-body">
         <Fact label="Kind">
           {boxApprove
             ? "Box sign-in approval"
@@ -194,9 +182,9 @@ export function CredentialRecordFacts({
             <Fact label="Machine">{record.machine_account}</Fact>
             {thumbprint == null ? null : (
               <Fact label="Box key">
-                <span className="font-mono" title={thumbprint}>
-                  key {shortThumbprint(thumbprint)}
-                </span>
+                <Tooltip content={thumbprint}>
+                  <span className="font-mono">key {shortThumbprint(thumbprint)}</span>
+                </Tooltip>
               </Fact>
             )}
           </>
@@ -219,11 +207,11 @@ export function CredentialRecordFacts({
       </dl>
       {record.reason === "" ? null : (
         <div>
-          <h2 className={`text-sm font-semibold ${textMutedOnCanvas}`}>
+          <h2 className={`type-body font-semibold ${textMutedOnCanvas}`}>
             The agent's stated reason
           </h2>
           <blockquote
-            className={`mt-1 border-l-2 pl-3 text-sm whitespace-pre-wrap ${quoteAccentBorder} ${quoteBodyText}`}
+            className={`mt-1 border-l-2 pl-3 type-body whitespace-pre-wrap ${quoteAccentBorder} ${quoteBodyText}`}
           >
             {/* The reason the agent typed, as it typed it: the reading list's
                 `credential-request-reason`. */}
@@ -239,7 +227,7 @@ export function CredentialRecordFacts({
           onCheckedChange={(checked) => onTickedChange(checked ? [BOX_SIGN_IN_APPROVE.id] : [])}
         />
       ) : askedDispatchScopes === null ? (
-        <p className={`text-sm font-medium ${textPrimaryOnCanvas}`}>
+        <p className={`type-body font-medium ${textPrimaryOnCanvas}`}>
           {record.service
             ? `${machineName({ host: identifiers[0] ?? "", service: record.service })} is a service's login from before services logged in with their own Kubernetes token, and no one can approve it any more: deny it, or let it expire.`
             : `Approving lets ${machineName({ host: identifiers[0] ?? "", service: null })} start agent sessions as you.`}
