@@ -39,6 +39,7 @@ go_test(
         "memoryguard_test.go",
         "processes_test.go",
         "wake_linux_test.go",
+        "warmup_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":memoryguard"],

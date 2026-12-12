@@ -60,7 +60,7 @@ const (
 func init() {
 	mainHelpers[controllerLiveEnv] = controllerLiveHelper
 	mainHelpers[issueLiveEnv] = issueLiveHelper
-	guardKeep = append(guardKeep, memoryGuardLiveEnv, controllerLiveScenarioEnv, controllerLiveSizesEnv, issueLiveAgentKillsEnv, issueLiveGrowCapEnv)
+	guardKeep = append(guardKeep, memoryGuardLiveEnv, controllerLiveScenarioEnv, controllerLiveSizesEnv, issueLiveAgentKillsEnv, issueLiveGrowCapEnv, issueLiveScenarioEnv)
 }
 
 // The environment of TestIssuePodMemoryGuardLiveSandbox, which runs where memoryGuardLiveEnv is 1,
@@ -83,6 +83,7 @@ func init() {
 const (
 	issueLiveAgentKillsEnv = "LEGION_ISSUE_LIVE_AGENT_KILLS"
 	issueLiveGrowCapEnv    = "LEGION_ISSUE_LIVE_GROW_CAP_PERCENT"
+	issueLiveScenarioEnv   = "LEGION_ISSUE_LIVE_SCENARIO"
 	issueLiveEnv           = "LEGION_ISSUE_LIVE_TEST"
 	issueLiveDirEnv        = "LEGION_ISSUE_LIVE_DIR"
 	issueLiveHoldEnv       = "LEGION_ISSUE_LIVE_HOLD"
@@ -846,11 +847,15 @@ func (r *controllerLiveRun) noteLine(line string) {
 }
 
 // controllerLiveEnded is what the guard's ended line says of why it ended a process: rule, the
-// tier of its order of ends that put the process first (grew, new, grew-since-kill or largest), or
-// urgent for a process ended beside the first at a reading at or above the urgent share, and
-// sizes, where the sizes it chose the process by came from (band, reread, search or reading), as
-// memoryguard's lines.go names them.
-type controllerLiveEnded struct{ rule, sizes string }
+// tier of its order of ends that put the process first (grew, new, grew-since-kill or largest),
+// warm-up for a process of the CodeGraph warm-up set a decision ended first, or urgent for a
+// process ended beside the first at a reading at or above the urgent share, and sizes, where the
+// sizes it chose the process by came from (band, reread, search or reading), as memoryguard's
+// lines.go names them. warmUp and first are empty on the main control, which predates them.
+type controllerLiveEnded struct {
+	rule, sizes, warmUp, first string
+	reading                    uint64
+}
 
 // controllerLiveEndedOf is the pid, the rule and the sizes the guard's ended line names, and false
 // for any other line. It reads only the fields before `executable="`: the executable comes last and
@@ -872,6 +877,12 @@ func controllerLiveEndedOf(line string) (int, controllerLiveEnded, bool) {
 			e.rule = value
 		case "sizes":
 			e.sizes = value
+		case "reading":
+			e.reading, _ = strconv.ParseUint(value, 10, 64)
+		case "warm_up":
+			e.warmUp = value
+		case "first":
+			e.first = value
 		}
 	}
 	return pid, e, pid != 0
@@ -2878,6 +2889,14 @@ const (
 // agent grows on until the kernel ends the container, which is the control's outcome and writes no
 // verdict.
 //
+// With LEGION_ISSUE_LIVE_SCENARIO=warm-up, the tester's shim also starts a classifier-recognized
+// node/codegraph.js stand-in holding 2.9 GiB and a small child. The agents' measured holds bring
+// AnonPages into the band, about three 90 MiB commands below the mark. After stable band history,
+// the tester starts such a command each second, stopping at the first guard crossing or ended
+// line. Each command holds for 30 seconds and exits 0. The verdict requires the whole warm-up set
+// first, no command kills or warm-up reports, the very next reading below the mark, and surviving
+// agents, shims and PID 1. The same file on main must write a failing verdict, not exhaust memory.
+//
 // Every line goes straight to stdout, one write each, starts `live: ` and ends with its time, as
 // TestControllerPodMemoryGuardLiveSandbox's do: the launcher's own (the guard's among them), each
 // role's generation's, each frame the daemon end reads but the generations' running states, a
@@ -2926,6 +2945,7 @@ type issueLiveRun struct {
 	mark       uint64
 	capPercent int
 	growCap    uint64
+	scenario   string
 	// self is the test binary as /proc/self/exe reads it, which runs the launcher and each role's
 	// shim, env env(1)'s path, and dir the directory of each role's own directory.
 	self, env, dir string
@@ -2941,6 +2961,7 @@ type issueLiveRun struct {
 	sampler *controllerLiveSampler
 	inits   map[string]int
 	agents  map[string]int
+	shims   map[string]int
 
 	mu sync.Mutex
 	// guardOff is the guard's first line that says it turned off, "" while it has not; stopped
@@ -2949,6 +2970,11 @@ type issueLiveRun struct {
 	guardOff string
 	stopped  bool
 	ended    map[int]string
+	// Warm-up observations come from Observe and ended lines, not the sink: a successful warm-up
+	// kill deliberately sends no report to the sink.
+	guardStarted bool
+	ends         []issueLiveEnd
+	nextReading  controllerLiveReading
 }
 
 // run takes the run's steps and answers why it passes, or why it fails. The launcher, and with it
@@ -2965,6 +2991,9 @@ func (r *issueLiveRun) run() (pass, fail string) {
 	}
 	r.sampler = startControllerLiveSampler(r.out, r.limit)
 	defer r.finish()
+	if r.scenario == "warm-up" {
+		return r.runWarmUp()
+	}
 	if reason := r.awaitAgents(); reason != "" {
 		return "", reason
 	}
@@ -3021,6 +3050,11 @@ func (r *issueLiveRun) run() (pass, fail string) {
 // band's start, the cgroup's counter and AnonPages read once, what each agent holds, the tester's
 // growth and its cap, the test binary, the test's pid and the kernel's version.
 func (r *issueLiveRun) prepare() string {
+	switch r.scenario = os.Getenv(issueLiveScenarioEnv); r.scenario {
+	case "", "warm-up":
+	default:
+		return fmt.Sprintf("%s is %q, want warm-up or empty for the original agent-rule scenario", issueLiveScenarioEnv, r.scenario)
+	}
 	if pid := os.Getpid(); pid != 1 {
 		return fmt.Sprintf("the test binary is pid %d, not the container's first process: exec it as PID 1, so the launcher runs its guard and its roles' role-inits as a deployed one does (containerInit)", pid)
 	}
@@ -3067,6 +3101,9 @@ func (r *issueLiveRun) prepare() string {
 	case r.capPercent > 0:
 		r.growCap = controllerLiveShare(limit, r.capPercent)
 	}
+	if r.scenario == "warm-up" && (!r.agentKills || r.capPercent != 0) {
+		return fmt.Sprintf("the warm-up scenario needs the default agentKills acknowledgement and no %s", issueLiveGrowCapEnv)
+	}
 	if r.self, err = os.Readlink("/proc/self/exe"); err != nil {
 		return fmt.Sprintf("read the test binary's own executable: %v", err)
 	}
@@ -3075,6 +3112,13 @@ func (r *issueLiveRun) prepare() string {
 	}
 	if reason := r.probeRoleNamespaces(); reason != "" {
 		return reason
+	}
+	if r.scenario == "warm-up" {
+		r.out.printf("start scenario=warm-up roles=%s settings=issue_defaults act_percent=%d floor_percent=%d wait_seconds=%d interval_ms=%d limit=%d mark=%d band_start=%d counter=%d anon_pages=%d agent_holds=measured launcher_exe=%s pid=%d version=%q",
+			strings.Join(issueLiveRoles, ","), r.settings.ActPercent, r.settings.FloorPercent, int(r.settings.Wait/time.Second),
+			r.settings.Interval.Milliseconds(), limit, r.mark, controllerLiveBandStart(limit, r.settings.ActPercent), counter, anon,
+			r.self, os.Getpid(), strings.TrimSpace(string(version)))
+		return ""
 	}
 	r.out.printf("start scenario=issue-pod roles=%s grower=%s agent_kills=%t settings=issue_defaults act_percent=%d floor_percent=%d wait_seconds=%d interval_ms=%d limit=%d mark=%d band_start=%d counter=%d anon_pages=%d agent_holds=%d grow_step=%d grow_every_ms=%d grow_cap_percent=%d grow_cap=%d launcher_exe=%s pid=%d version=%q",
 		strings.Join(issueLiveRoles, ","), issueLiveGrower, r.agentKills, r.settings.ActPercent, r.settings.FloorPercent, int(r.settings.Wait/time.Second),
@@ -3119,6 +3163,9 @@ func (r *issueLiveRun) probeRoleNamespaces() string {
 // start names an empty workspace of the test's own, which role-init starts the shim in
 // (roleWorkspace) and the sweep then reads.
 func (r *issueLiveRun) startPod() string {
+	if err := helperCopyRefusal(); err != nil {
+		return err.Error()
+	}
 	rolesDir := namespaceScratch(r.t, filepath.Join("reviewer", RolePrivateDir, shimwire.GenerationDir(9), ompsessions.SocketName))
 	fixed := namespaceScratch(r.t, filepath.Join(RolePrivateDir, shimwire.GenerationDir(9), ompsessions.SocketName))
 	scratch := namespaceScratch(r.t, "")
@@ -3134,6 +3181,11 @@ func (r *issueLiveRun) startPod() string {
 		}
 		if err := copyExecutable(r.self, filepath.Join(r.dir, role, issueLiveAgentName)); err != nil {
 			return fmt.Sprintf("copy the test binary for role %s's agent: %v", role, err)
+		}
+	}
+	if r.scenario == "warm-up" {
+		if err := copyExecutable(r.self, filepath.Join(r.dir, issueLiveGrower, "node")); err != nil {
+			return fmt.Sprintf("copy the test binary for the warm-up: %v", err)
 		}
 	}
 	for _, dir := range []string{home, homeMounts, workspace} {
@@ -3152,7 +3204,11 @@ func (r *issueLiveRun) startPod() string {
 	r.watch = &controllerLiveWatch{act: r.settings.ActPercent}
 	previous := newMemoryGuard
 	newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
-		guard.Observe = r.watch.observe
+		if r.scenario == "warm-up" {
+			guard.Observe = r.observe
+		} else {
+			guard.Observe = r.watch.observe
+		}
 		sink := guard.Sink
 		guard.Sink = func(k memoryguard.Kill) {
 			r.watch.sink(k)
@@ -3254,7 +3310,7 @@ func (r *issueLiveRun) outsideRoleCover(rolesDir, scratch string) string {
 // test's own for the pod's git lock sweep.
 func (r *issueLiveRun) start(role, workspace string) shimwire.LauncherStart {
 	dir := filepath.Join(r.dir, role)
-	return shimwire.LauncherStart{
+	start := shimwire.LauncherStart{
 		ID: "start-" + role, Generation: 1,
 		Argv: []string{r.env, issueLiveEnv + "=shim", r.self, shimArgument},
 		Env: []string{
@@ -3263,6 +3319,10 @@ func (r *issueLiveRun) start(role, workspace string) shimwire.LauncherStart {
 		},
 		AgentExecutable: filepath.Join(dir, issueLiveAgentName),
 	}
+	if r.scenario == "warm-up" {
+		start.Env = append(start.Env, issueLiveScenarioEnv+"=warm-up")
+	}
+	return start
 }
 
 // issueLiveAck is the daemon end's answer to each role's hello, as one frame's line: the issue pods'
@@ -3289,11 +3349,13 @@ func issueLiveAck(agentKills bool) ([]byte, error) {
 // and wakes the test's waits.
 func (r *issueLiveRun) noteLine(line string) {
 	off, stopped := strings.HasPrefix(line, controllerLiveOffPrefix), strings.HasPrefix(line, issueLiveStoppedNothingToEnd)
+	started := strings.HasPrefix(line, controllerLiveStartedPrefix)
 	pid, ended, isEnded := controllerLiveEndedOf(line)
-	if !off && !stopped && !isEnded {
+	if !off && !stopped && !isEnded && !started {
 		return
 	}
 	r.mu.Lock()
+	r.guardStarted = r.guardStarted || started
 	if off && r.guardOff == "" {
 		r.guardOff = line
 	}
@@ -3303,6 +3365,9 @@ func (r *issueLiveRun) noteLine(line string) {
 			r.ended = map[int]string{}
 		}
 		r.ended[pid] = ended.rule
+		if r.scenario == "warm-up" {
+			r.ends = append(r.ends, issueLiveEnd{pid: pid, fields: ended, at: time.Now(), readingAt: r.watch.snapshot().lastAt})
+		}
 	}
 	r.mu.Unlock()
 	select {
@@ -3602,6 +3667,12 @@ func issueLiveHelper() {
 		err = issueLiveShim()
 	case "agent":
 		err = issueLiveAgent()
+	case "warmup":
+		err = issueLiveWarmUp()
+	case "warmupchild":
+		err = issueLiveWarmUpChild()
+	case "command":
+		err = issueLiveWarmUpCommand()
 	default:
 		err = fmt.Errorf("no part %q", part)
 	}
@@ -3611,12 +3682,17 @@ func issueLiveHelper() {
 	}
 }
 
-// issueLiveShim is a role's shim, the test binary run as `worker-shim` under the role's role-init:
-// it starts the agent, the role's own copy of the test binary run as Oh My Pi is, `--mode rpc`, as
-// its one direct child, and lives as long as the agent does. The agent reads its stdin, the shim's
-// pipe, until the shim is gone.
+// issueLiveShim starts the agent as the shim's first child and lives as long as it does. In the
+// warm-up scenario the tester's shim also starts node directly, beside the protected agent.
 func issueLiveShim() error {
-	agent := exec.Command(filepath.Join(os.Getenv(issueLiveDirEnv), issueLiveAgentName), "--mode", "rpc")
+	dir := os.Getenv(issueLiveDirEnv)
+	warmUp := os.Getenv(issueLiveScenarioEnv) == "warm-up"
+	if warmUp {
+		if err := issueLiveOwnPID(dir, "shim"); err != nil {
+			return err
+		}
+	}
+	agent := exec.Command(filepath.Join(dir, issueLiveAgentName), "--mode", "rpc")
 	agent.Env = append(os.Environ(), issueLiveEnv+"=agent")
 	agent.Stdout, agent.Stderr = os.Stdout, os.Stderr
 	if _, err := agent.StdinPipe(); err != nil {
@@ -3624,6 +3700,15 @@ func issueLiveShim() error {
 	}
 	if err := agent.Start(); err != nil {
 		return err
+	}
+	if warmUp && filepath.Base(dir) == issueLiveGrower {
+		warm := exec.Command(filepath.Join(dir, "node"), "--liftoff-only", filepath.Join(dir, "lib", "dist", "bin", "codegraph.js"), "index")
+		warm.Env = append(os.Environ(), issueLiveEnv+"=warmup")
+		warm.Stdout, warm.Stderr = os.Stdout, os.Stderr
+		if err := warm.Start(); err != nil {
+			return err
+		}
+		go func() { _ = warm.Wait() }()
 	}
 	_ = agent.Wait()
 	return nil
@@ -3635,6 +3720,9 @@ func issueLiveShim() error {
 // at the cap (issueLiveCapEnv), where it says so and holds. It runs no command, and lives until the
 // shim is gone or something ends it.
 func issueLiveAgent() error {
+	if os.Getenv(issueLiveScenarioEnv) == "warm-up" {
+		return issueLiveWarmUpAgent()
+	}
 	dir := os.Getenv(issueLiveDirEnv)
 	hold, err := strconv.Atoi(os.Getenv(issueLiveHoldEnv))
 	if err != nil {
@@ -3690,4 +3778,701 @@ func issueLiveAgent() error {
 		case <-time.After(issueLiveGrowEvery):
 		}
 	}
+}
+
+const (
+	// Page-aligned 2.9 GiB, beside a 4 MiB child. The mark's remaining memory belongs to the
+	// protected agents, not another endable process that could change the control's first end.
+	issueLiveWarmUpBytes  = (29 * (1 << 30) / 10) / 4096 * 4096
+	issueLiveChildBytes   = 4 << 20
+	issueLiveCommandBytes = 90 << 20
+	issueLiveCommandEvery = time.Second
+	issueLiveCommandFor   = 30 * time.Second
+	issueLiveGrowthWindow = 300 * time.Millisecond
+)
+
+// issueLiveEnd retains line order and the identity of the guard reading, not just its byte
+// value: two different decisions can act on identical readings. at times the line, not the signal.
+type issueLiveEnd struct {
+	pid       int
+	fields    controllerLiveEnded
+	at        time.Time
+	readingAt time.Time
+}
+
+// observe keeps using the existing watch's latched first crossing. The first reading after the
+// first ended line is retained even when it falls below the band, where traced readings stop.
+func (r *issueLiveRun) observe(now time.Time, reading, limit uint64) {
+	r.mu.Lock()
+	r.watch.observe(now, reading, limit)
+	if len(r.ends) > 0 && r.nextReading.at.IsZero() {
+		r.nextReading = controllerLiveReading{at: now, reading: reading, limit: limit}
+	}
+	r.mu.Unlock()
+	select {
+	case r.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (r *issueLiveRun) warmUpStoppedLaunching() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.ends) > 0 || !r.watch.snapshot().firstAtMark.IsZero()
+}
+
+func (r *issueLiveRun) warmUpSetupHalted() string {
+	if reason := r.halted(false); reason != "" {
+		return reason
+	}
+	seen := r.watch.snapshot()
+	anon, _, _ := r.sampler.highest()
+	if seen.highest >= r.mark || anon.anon >= r.mark {
+		return fmt.Sprintf("setup crossed the mark %d before commands: guard_highest=%d sampled_highest=%d", r.mark, seen.highest, anon.anon)
+	}
+	return ""
+}
+
+// issueLiveChild reconciles a helper's own namespace PID with its container PID by walking only
+// its known parent's tasks' children and matching its executable and unique argument. The file
+// must exist first. Each entry a children file lists is resolved to its thread group by its own
+// status's Tgid (issueLiveThreadGroup), and the helper is the one group that matches: gVisor lists
+// there every thread of a child, not its leader alone as Linux does. A probe in a gVisor pod on
+// 2026-12-06 read one Go child of ten threads as ten entries, each with the child's executable and
+// arguments and each status's Tgid the child's PID, and the live run read the tester's shim as
+// five. Where the leader's status maps its PID through each PID namespace (NStgid, which that
+// gVisor does not write), the last, its own namespace's, must be the helper's own PID. The
+// namespace PID is never read as a container PID, in a /proc path or a kill.
+func (r *issueLiveRun) issueLiveChild(parent int, exe, argument, pidFile string) (int, error) {
+	body, err := os.ReadFile(pidFile)
+	if err != nil {
+		return 0, err
+	}
+	own, err := strconv.Atoi(strings.TrimSpace(string(body)))
+	if err != nil || own <= 0 {
+		return 0, fmt.Errorf("%s holds %q, want the helper's own positive PID", pidFile, body)
+	}
+	exe, err = filepath.EvalSymlinks(exe)
+	if err != nil {
+		return 0, err
+	}
+	tasks, err := filepath.Glob(filepath.Join(controllerLiveProc, strconv.Itoa(parent), "task", "*", "children"))
+	if err != nil || len(tasks) == 0 {
+		return 0, fmt.Errorf("no task children files for parent pid=%d: %v", parent, err)
+	}
+	groups := map[int][]int{}
+	for _, task := range tasks {
+		children, err := os.ReadFile(task)
+		if err != nil {
+			return 0, err
+		}
+		for _, child := range strings.Fields(string(children)) {
+			id, err := strconv.Atoi(child)
+			if err != nil {
+				return 0, fmt.Errorf("%s holds child %q: %w", task, child, err)
+			}
+			group, _, err := issueLiveThreadGroup(id)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return 0, err
+			}
+			if !slices.Contains(groups[group], id) {
+				groups[group] = append(groups[group], id)
+			}
+		}
+	}
+	matched := map[int][]int{}
+	for group, ids := range groups {
+		proc := filepath.Join(controllerLiveProc, strconv.Itoa(group))
+		actual, err := os.Readlink(filepath.Join(proc, "exe"))
+		if err != nil || actual != exe {
+			continue
+		}
+		cmdline, err := os.ReadFile(filepath.Join(proc, "cmdline"))
+		if err == nil && slices.Contains(strings.Split(string(cmdline), "\x00"), argument) {
+			matched[group] = ids
+		}
+	}
+	matches := slices.Sorted(maps.Keys(matched))
+	if len(matches) != 1 {
+		return 0, fmt.Errorf("helper %s namespace_pid=%d: parent pid=%d has matching container PIDs %v (thread entries %v), want one executable=%s argument=%q", pidFile, own, parent, matches, matched, exe, argument)
+	}
+	pid := matches[0]
+	leader, nested, err := issueLiveThreadGroup(pid)
+	if err != nil {
+		return 0, err
+	}
+	if leader != pid {
+		return 0, fmt.Errorf("helper %s namespace_pid=%d: container pid=%d reads Tgid %d, want its own", pidFile, own, pid, leader)
+	}
+	if len(nested) > 0 && nested[len(nested)-1] != own {
+		return 0, fmt.Errorf("helper %s namespace_pid=%d: container pid=%d reads NStgid %v, want the helper's own PID last", pidFile, own, pid, nested)
+	}
+	r.out.printf("pid helper=%s namespace_pid=%d container_pid=%d parent_pid=%d thread_entries=%v nstgid=%v", filepath.Base(pidFile), own, pid, parent, matched[pid], nested)
+	return pid, nil
+}
+
+// issueLiveThreadGroup is the thread group of the task id of the container's /proc, by the Tgid
+// line of its status, and that group's PID in each PID namespace from the container's down to its
+// own, by the NStgid line: nil where the status holds none, as gVisor's does not.
+func issueLiveThreadGroup(id int) (int, []int, error) {
+	path := filepath.Join(controllerLiveProc, strconv.Itoa(id), "status")
+	status, err := os.ReadFile(path)
+	if err != nil {
+		return 0, nil, err
+	}
+	group := 0
+	var nested []int
+	for line := range strings.Lines(string(status)) {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), ":")
+		switch key {
+		case "Tgid":
+			if group, err = strconv.Atoi(strings.TrimSpace(value)); err != nil || group <= 0 {
+				return 0, nil, fmt.Errorf("%s holds Tgid %q, want a positive PID", path, value)
+			}
+		case "NStgid":
+			for _, field := range strings.Fields(value) {
+				pid, err := strconv.Atoi(field)
+				if err != nil || pid <= 0 {
+					return 0, nil, fmt.Errorf("%s holds NStgid %q, want positive PIDs", path, value)
+				}
+				nested = append(nested, pid)
+			}
+		}
+	}
+	if group == 0 {
+		return 0, nil, fmt.Errorf("%s holds no Tgid line", path)
+	}
+	return group, nested, nil
+}
+
+func (r *issueLiveRun) warmUpFixture(pid int) error {
+	proc := filepath.Join(controllerLiveProc, strconv.Itoa(pid))
+	cmdline, err := os.ReadFile(filepath.Join(proc, "cmdline"))
+	if err != nil {
+		return err
+	}
+	stat, err := os.ReadFile(filepath.Join(proc, "stat"))
+	if err != nil {
+		return err
+	}
+	exe, err := os.Readlink(filepath.Join(proc, "exe"))
+	if err != nil {
+		return err
+	}
+	r.out.printf("classifier_fixture pid=%d cmdline=%q stat=%q exe=%q", pid, strings.ReplaceAll(string(cmdline), "\x00", " "), strings.TrimSpace(string(stat)), exe)
+	return nil
+}
+
+// runWarmUp leaves the old agent-rule flow alone. Agents wait for measured holds, and each
+// command waits for its PID to be reconciled before it allocates, so even a command the control
+// kills immediately remains named in the verdict. No new command is requested after either latch.
+func (r *issueLiveRun) runWarmUp() (pass, fail string) {
+	dir := filepath.Join(r.dir, issueLiveGrower)
+	if reason := r.await(controllerLiveStartBound, "the warm-up and its child's holds and both idle agents", func() bool {
+		for _, role := range issueLiveRoles {
+			for _, name := range []string{"shim.pid", "agent.pid"} {
+				if _, err := os.Stat(filepath.Join(r.dir, role, name)); err != nil {
+					return false
+				}
+			}
+		}
+		for _, name := range []string{"warmup.held", "warmupchild.held"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+				return false
+			}
+		}
+		return true
+	}, r.warmUpSetupHalted); reason != "" {
+		return "", reason
+	}
+	r.agents, r.shims = map[string]int{}, map[string]int{}
+	for _, role := range issueLiveRoles {
+		roleDir := filepath.Join(r.dir, role)
+		shim, err := r.issueLiveChild(r.inits[role], r.self, shimArgument, filepath.Join(roleDir, "shim.pid"))
+		if err != nil {
+			return "", err.Error()
+		}
+		agent, err := r.issueLiveChild(shim, filepath.Join(roleDir, issueLiveAgentName), "--mode", filepath.Join(roleDir, "agent.pid"))
+		if err != nil {
+			return "", err.Error()
+		}
+		r.shims[role], r.agents[role] = shim, agent
+	}
+	node := filepath.Join(dir, "node")
+	leader, err := r.issueLiveChild(r.shims[issueLiveGrower], node, "index", filepath.Join(dir, "warmup.pid"))
+	if err != nil {
+		return "", err.Error()
+	}
+	child, err := r.issueLiveChild(leader, node, "warmupchild", filepath.Join(dir, "warmupchild.pid"))
+	if err != nil {
+		return "", err.Error()
+	}
+	// Keep the measured processes' identities through exit and reap; no later PID reuse can make
+	// a killed warm-up or protected helper appear to survive.
+	pidfds := map[int]int{}
+	defer func() {
+		for _, fd := range pidfds {
+			_ = unix.Close(fd)
+		}
+	}()
+	for _, pid := range []int{leader, child, r.agents["tester"], r.agents["reviewer"], r.shims["tester"], r.shims["reviewer"]} {
+		fd, err := unix.PidfdOpen(pid, 0)
+		if err != nil {
+			return "", fmt.Sprintf("hold helper pid=%d by pidfd: %v", pid, err)
+		}
+		pidfds[pid] = fd
+	}
+	for _, pid := range []int{leader, child} {
+		if err := r.warmUpFixture(pid); err != nil {
+			return "", err.Error()
+		}
+	}
+	baseline, err := controllerLiveAnonPages()
+	if err != nil {
+		return "", err.Error()
+	}
+	target := r.mark - 3*issueLiveCommandBytes
+	if baseline >= target {
+		return "", fmt.Sprintf("baseline %d leaves no protected agent holds below target %d (mark=%d)", baseline, target, r.mark)
+	}
+	page := uint64(os.Getpagesize())
+	hold := (target - baseline) / uint64(len(issueLiveRoles)) / page * page
+	r.out.printf("warm_up baseline=%d target=%d mark=%d band_start=%d leader_pid=%d leader_holds=%d child_pid=%d child_holds=%d each_agent_holds=%d command_bytes=%d command_every=%s command_for=%s",
+		baseline, target, r.mark, controllerLiveBandStart(r.limit, r.settings.ActPercent), leader, issueLiveWarmUpBytes, child, issueLiveChildBytes, hold, issueLiveCommandBytes, issueLiveCommandEvery, issueLiveCommandFor)
+	if reason := r.warmUpSetupHalted(); reason != "" {
+		return "", reason
+	}
+	for _, role := range issueLiveRoles {
+		if err := controllerLiveWrite(filepath.Join(r.dir, role, "agent-hold"), fmt.Sprintf("%d\n", hold)); err != nil {
+			return "", err.Error()
+		}
+	}
+	if reason := r.await(controllerLiveStartBound, "both measured agent holds", func() bool {
+		for _, role := range issueLiveRoles {
+			if _, err := os.Stat(filepath.Join(r.dir, role, issueLiveHeldFile)); err != nil {
+				return false
+			}
+		}
+		return true
+	}, r.warmUpSetupHalted); reason != "" {
+		return "", reason
+	}
+	// The fixed mmap is complete before warmup.held. Measure its smaps over an entire growth
+	// window as well as requiring at least two in-band Observe readings after both agents hold.
+	smaps := func() (uint64, error) {
+		var total uint64
+		for _, pid := range []int{leader, child} {
+			body, err := os.ReadFile(filepath.Join(controllerLiveProc, strconv.Itoa(pid), "smaps"))
+			if err != nil {
+				return 0, err
+			}
+			total += controllerLiveAnonymous(body)
+		}
+		return total, nil
+	}
+	before, err := smaps()
+	if err != nil {
+		return "", err.Error()
+	}
+	r.watch.startBand()
+	stableAt := time.Now()
+	var firstBandAt time.Time
+	if reason := r.await(controllerLiveStartBound, "two band readings and a full steady warm-up growth window", func() bool {
+		r.watch.mu.Lock()
+		band := r.watch.band
+		r.watch.mu.Unlock()
+		if band.ticks > 0 && firstBandAt.IsZero() {
+			firstBandAt = band.prevAt
+		}
+		return band.ticks >= 2 && band.prevAt.Sub(firstBandAt) >= issueLiveGrowthWindow
+	}, r.warmUpSetupHalted); reason != "" {
+		return "", reason
+	}
+	band := r.watch.endBand()
+	after, err := smaps()
+	if err != nil {
+		return "", err.Error()
+	}
+	if reason := r.warmUpSetupHalted(); reason != "" {
+		return "", reason
+	}
+	r.out.printf("warm_up stable duration=%s band_readings=%d outside_band=%d low=%d high=%d set_anon_before=%d set_anon_after=%d",
+		time.Since(stableAt), band.ticks, band.outside, band.low, band.high, before, after)
+	if band.outside != 0 || after > before {
+		return "", "setup did not hold steady warm-up memory for a full growth window inside the band"
+	}
+
+	var commands []issueLiveCommand
+	launchDeadline := time.Now().Add(controllerLiveKillBound)
+	for !r.warmUpStoppedLaunching() {
+		if time.Now().After(launchDeadline) {
+			return "", "no guard crossing or ended line before the command-launch bound"
+		}
+		launchAt := time.Now()
+		name := fmt.Sprintf("command-%03d", len(commands)+1)
+		// Serialize the request with Observe and noteLine. The helpers acknowledge the request
+		// before memory is touched, and cannot run a second request of their own.
+		r.mu.Lock()
+		stop := len(r.ends) > 0 || !r.watch.snapshot().firstAtMark.IsZero()
+		if !stop {
+			err = controllerLiveWrite(filepath.Join(dir, "command-request"), name+"\n")
+		}
+		r.mu.Unlock()
+		if stop {
+			break
+		}
+		if err != nil {
+			return "", err.Error()
+		}
+		if reason := r.await(controllerLiveStartBound, name+"'s own PID and the agent's start record", func() bool {
+			for _, suffix := range []string{".pid", ".started"} {
+				if _, err := os.Stat(filepath.Join(dir, name+suffix)); err != nil {
+					return false
+				}
+			}
+			return true
+		}, func() string { return r.halted(false) }); reason != "" {
+			return "", reason
+		}
+		pid, err := r.issueLiveChild(r.agents[issueLiveGrower], filepath.Join(dir, issueLiveAgentName), name, filepath.Join(dir, name+".pid"))
+		if err != nil {
+			return "", err.Error()
+		}
+		own, err := os.ReadFile(filepath.Join(dir, name+".pid"))
+		if err != nil {
+			return "", err.Error()
+		}
+		started, err := os.ReadFile(filepath.Join(dir, name+".started"))
+		if err != nil || !bytes.Equal(bytes.TrimSpace(own), bytes.TrimSpace(started)) {
+			return "", fmt.Sprintf("%s own namespace PID %q differs from the agent's start record %q: %v", name, own, started, err)
+		}
+		commands = append(commands, issueLiveCommand{pid: pid, name: name})
+		if err := controllerLiveWrite(filepath.Join(dir, name+".go"), "hold\n"); err != nil {
+			return "", err.Error()
+		}
+		r.out.printf("command start name=%s pid=%d bytes=%d hold=%s", name, pid, issueLiveCommandBytes, issueLiveCommandFor)
+		if reason := r.pause(time.Until(launchAt.Add(issueLiveCommandEvery)), r.warmUpStoppedLaunching); reason != "" {
+			return "", reason
+		}
+		if reason := r.halted(false); reason != "" {
+			return "", reason
+		}
+	}
+	seen := r.watch.snapshot()
+	r.mu.Lock()
+	ends := slices.Clone(r.ends)
+	r.mu.Unlock()
+	r.out.printf("commands stopped launched=%d first_crossing_at=%s first_crossing_reading=%d ended_lines=%d",
+		len(commands), controllerLiveTime(seen.firstAtMark), seen.firstAtMarkReading, len(ends))
+	if reason := r.await(controllerLiveKillBound, "the first ended line", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return len(r.ends) > 0
+	}, func() string { return r.halted(false) }); reason != "" {
+		return "", reason
+	}
+	r.mu.Lock()
+	first := r.ends[0]
+	r.mu.Unlock()
+	exits := map[int]time.Time{}
+	// Keep reading both daemon connections through every command's wait status and at least
+	// twice the configured wait after the first end, including all stray ended lines.
+	if reason := r.await(controllerLiveStartBound+issueLiveCommandFor+2*r.settings.Wait, "every command status and the post-kill observation window", func() bool {
+		for _, pid := range []int{leader, child} {
+			if exits[pid].IsZero() && controllerLivePidfdExited(pidfds[pid]) {
+				exits[pid] = time.Now()
+				r.out.printf("warm_up exit pid=%d after_first_ended_line=%s", pid, exits[pid].Sub(first.at))
+			}
+		}
+		all := true
+		for i := range commands {
+			c := &commands[i]
+			if !c.exited {
+				body, err := os.ReadFile(filepath.Join(dir, c.name+".exit"))
+				if err == nil {
+					raw, err := strconv.ParseUint(strings.TrimSpace(string(body)), 10, 32)
+					if err == nil {
+						c.status, c.exited = syscall.WaitStatus(raw), true
+						r.out.printf("command status name=%s pid=%d raw=%d status=%q", c.name, c.pid, raw, controllerLiveStatus(c.status))
+					}
+				}
+			}
+			all = all && c.exited
+		}
+		return all && time.Since(first.at) >= 2*r.settings.Wait
+	}, func() string { return r.halted(false) }); reason != "" {
+		return "", reason
+	}
+	f := issueLiveWarmUpFacts{
+		leader: leader, children: []int{child}, commands: commands, mark: r.mark,
+		agents: []int{r.agents["tester"], r.agents["reviewer"]}, shims: []int{r.shims["tester"], r.shims["reviewer"]},
+		alive: map[int]bool{}, reports: map[string][]shimwire.LauncherMemoryKill{}, pid1: os.Getpid() == 1,
+	}
+	for pid, fd := range pidfds {
+		f.alive[pid] = !controllerLivePidfdExited(fd) && controllerLiveAlive(pid)
+	}
+	for _, role := range issueLiveRoles {
+		f.reports[role] = r.frames[role].kills()
+		r.out.printf("reports role=%s %s", role, issueLiveReports(f.reports[role]))
+	}
+	r.mu.Lock()
+	f.ends, f.next, f.guardStarted, f.guardOff = slices.Clone(r.ends), r.nextReading, r.guardStarted, r.guardOff
+	r.mu.Unlock()
+	for i, end := range f.ends {
+		r.out.printf("ended %d pid=%d rule=%s reading=%d reading_at=%s warm_up=%s first=%s", i+1, end.pid, end.fields.rule,
+			end.fields.reading, controllerLiveTime(end.readingAt), end.fields.warmUp, end.fields.first)
+	}
+	r.out.printf("warm_up survivors leader_pid=%d alive=%t child_pid=%d alive=%t", leader, f.alive[leader], child, f.alive[child])
+	if f.next.at.IsZero() || f.next.reading >= f.mark {
+		for _, pid := range []int{leader, child} {
+			latency := "not observed"
+			if !exits[pid].IsZero() {
+				latency = exits[pid].Sub(first.at).String()
+			}
+			r.out.printf("next_reading exit_diagnostic pid=%d exit_at=%s after_first_ended_line=%s alive=%t", pid,
+				controllerLiveTime(exits[pid]), latency, f.alive[pid])
+		}
+	}
+	checks := issueLiveWarmUpJudge(f)
+	for _, c := range checks {
+		result := "fail"
+		if c.ok {
+			result = "pass"
+		}
+		r.out.printf("check %s=%s %s", c.name, result, c.detail)
+	}
+	return issueLiveVerdict(checks)
+}
+
+type issueLiveCommand struct {
+	pid    int
+	name   string
+	status syscall.WaitStatus
+	exited bool
+}
+
+// issueLiveWarmUpFacts contains only measured facts. The judge needs no process, log parser,
+// clock or new guard identifier, so this live file also builds alone in the main control.
+type issueLiveWarmUpFacts struct {
+	leader             int
+	children           []int
+	ends               []issueLiveEnd
+	commands           []issueLiveCommand
+	next               controllerLiveReading
+	mark               uint64
+	reports            map[string][]shimwire.LauncherMemoryKill
+	agents, shims      []int
+	alive              map[int]bool
+	pid1, guardStarted bool
+	guardOff           string
+}
+
+func issueLiveWarmUpJudge(f issueLiveWarmUpFacts) []issueLiveCheck {
+	var checks []issueLiveCheck
+	check := func(name string, ok bool, format string, args ...any) {
+		checks = append(checks, issueLiveCheck{name: name, ok: ok, detail: fmt.Sprintf(format, args...)})
+	}
+	var first issueLiveEnd
+	if len(f.ends) > 0 {
+		first = f.ends[0]
+	}
+	check("warm_up_first", f.leader > 0 && first.pid == f.leader && first.fields.rule == "warm-up",
+		"first_pid=%d rule=%q want_pid=%d rule=warm-up", first.pid, first.fields.rule, f.leader)
+	leaderIndex := slices.IndexFunc(f.ends, func(e issueLiveEnd) bool { return e.pid == f.leader })
+	whole := leaderIndex == 0 && len(f.children) > 0
+	for _, pid := range f.children {
+		i := slices.IndexFunc(f.ends, func(e issueLiveEnd) bool { return e.pid == pid })
+		if leaderIndex < 0 || i <= leaderIndex {
+			whole = false
+			continue
+		}
+		leader := f.ends[leaderIndex]
+		whole = whole && !leader.readingAt.IsZero() && f.ends[i].readingAt.Equal(leader.readingAt)
+		for _, e := range f.ends[leaderIndex+1 : i] {
+			whole = whole && slices.Contains(f.children, e.pid)
+		}
+	}
+	check("whole_set", whole, "leader=%d children=%v ended=%v", f.leader, f.children, f.ends)
+	noCommand := len(f.commands) > 0
+	for _, c := range f.commands {
+		noCommand = noCommand && c.pid > 0 && c.exited && c.status.Exited() && c.status.ExitStatus() == 0 &&
+			!slices.ContainsFunc(f.ends, func(e issueLiveEnd) bool { return e.pid == c.pid })
+	}
+	check("no_command_ended", noCommand, "commands=%+v ended=%v", f.commands, f.ends)
+	check("next_reading_below_mark", !f.next.at.IsZero() && f.next.reading < f.mark,
+		"next_at=%s reading=%d mark=%d", controllerLiveTime(f.next.at), f.next.reading, f.mark)
+	noReport := true
+	for _, reports := range f.reports {
+		for _, k := range reports {
+			noReport = noReport && k.PID != f.leader && !slices.Contains(f.children, k.PID)
+		}
+	}
+	check("no_warm_up_report", noReport, "leader=%d children=%v reports=%v", f.leader, f.children, f.reports)
+	alive := len(f.agents) == 2 && len(f.shims) == 2
+	for _, pid := range slices.Concat(f.agents, f.shims) {
+		alive = alive && pid > 0 && f.alive[pid]
+	}
+	check("agents_alive", alive, "agents=%v shims=%v alive=%v", f.agents, f.shims, f.alive)
+	check("pid1_alive", f.pid1, "the test is alive to write this verdict; pid1=%t", f.pid1)
+	check("guard_on", f.guardStarted && f.guardOff == "", "started=%t off_line=%q", f.guardStarted, f.guardOff)
+	return checks
+}
+
+// These helpers can only be entered through TestMain. startPod checks helperCopyRefusal before
+// any copy is started or any marker is passed to role-init; calling that refusal inside a helper
+// would reject its legitimate marker. Every helper writes its own namespace PID as its first act.
+func issueLiveOwnPID(dir, name string) error {
+	return controllerLiveWrite(filepath.Join(dir, name+".pid"), strconv.Itoa(os.Getpid())+"\n")
+}
+
+func issueLiveWarmUp() error {
+	dir := os.Getenv(issueLiveDirEnv)
+	if err := issueLiveOwnPID(dir, "warmup"); err != nil {
+		return err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	child := exec.Command(self, "warmupchild")
+	child.Env = append(os.Environ(), issueLiveEnv+"=warmupchild")
+	child.Stdout, child.Stderr = os.Stdout, os.Stderr
+	if err := child.Start(); err != nil {
+		return err
+	}
+	held, err := holdAnonymous(issueLiveWarmUpBytes)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Munmap(held) }()
+	if err := controllerLiveWrite(filepath.Join(dir, "warmup.held"), fmt.Sprintf("%d\n", len(held))); err != nil {
+		return err
+	}
+	return child.Wait()
+}
+
+func issueLiveWarmUpChild() error {
+	dir := os.Getenv(issueLiveDirEnv)
+	if err := issueLiveOwnPID(dir, "warmupchild"); err != nil {
+		return err
+	}
+	held, err := holdAnonymous(issueLiveChildBytes)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Munmap(held) }()
+	if err := controllerLiveWrite(filepath.Join(dir, "warmupchild.held"), fmt.Sprintf("%d\n", len(held))); err != nil {
+		return err
+	}
+	time.Sleep(controllerLiveKillBound + controllerLiveStartBound)
+	return nil
+}
+
+func issueLiveWarmUpAgent() error {
+	dir := os.Getenv(issueLiveDirEnv)
+	if err := issueLiveOwnPID(dir, "agent"); err != nil {
+		return err
+	}
+	// EOF is the shim's lifetime, as in the original scenario.
+	gone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		close(gone)
+	}()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	var hold []byte
+	defer func() {
+		if hold != nil {
+			_ = unix.Munmap(hold)
+		}
+	}()
+	last := ""
+	waitErrors := make(chan error, 1)
+	for {
+		if hold == nil {
+			if body, err := os.ReadFile(filepath.Join(dir, "agent-hold")); err == nil {
+				n, err := strconv.Atoi(strings.TrimSpace(string(body)))
+				if err != nil {
+					return err
+				}
+				hold, err = holdAnonymous(n)
+				if err != nil {
+					return err
+				}
+				if err := controllerLiveWrite(filepath.Join(dir, issueLiveHeldFile), fmt.Sprintf("%d\n", len(hold))); err != nil {
+					return err
+				}
+			}
+		}
+		if body, err := os.ReadFile(filepath.Join(dir, "command-request")); err == nil && string(body) != last {
+			last = string(body)
+			name := strings.TrimSpace(last)
+			command := exec.Command(filepath.Join(dir, issueLiveAgentName), name)
+			command.Env = append(os.Environ(), issueLiveEnv+"=command")
+			command.Stdout, command.Stderr = os.Stdout, os.Stderr
+			command.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+			if err := command.Start(); err != nil {
+				return err
+			}
+			// The command's own PID file precedes its hold. The agent also records the PID it
+			// started, and records every wait status, including a guard kill on main.
+			if err := controllerLiveWrite(filepath.Join(dir, name+".started"), strconv.Itoa(command.Process.Pid)+"\n"); err != nil {
+				return err
+			}
+			go func() {
+				_ = command.Wait()
+				if command.ProcessState == nil {
+					select {
+					case waitErrors <- fmt.Errorf("%s has no process state after Wait", name):
+					default:
+					}
+					return
+				}
+				status, ok := command.ProcessState.Sys().(syscall.WaitStatus)
+				var err error
+				if !ok {
+					err = fmt.Errorf("%s has no wait status", name)
+				} else {
+					err = controllerLiveWrite(filepath.Join(dir, name+".exit"), fmt.Sprintf("%d\n", uint32(status)))
+				}
+				if err != nil {
+					select {
+					case waitErrors <- err:
+					default:
+					}
+				}
+			}()
+		}
+		select {
+		case <-gone:
+			return nil
+		case err := <-waitErrors:
+			return err
+		case <-tick.C:
+		}
+	}
+}
+
+func issueLiveWarmUpCommand() error {
+	dir, name := os.Getenv(issueLiveDirEnv), os.Args[1]
+	if err := issueLiveOwnPID(dir, name); err != nil {
+		return err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, name+".go")); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	held, err := holdAnonymous(issueLiveCommandBytes)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Munmap(held) }()
+	time.Sleep(issueLiveCommandFor)
+	return nil
 }

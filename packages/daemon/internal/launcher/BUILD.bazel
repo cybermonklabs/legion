@@ -85,6 +85,7 @@ go_test(
         "memoryguard_live_verdict_test.go",
         "memoryguard_reaping_test.go",
         "memoryguard_test.go",
+        "memoryguard_warmup_test.go",
         "metadata_test.go",
         "metadata_tls_timeout_test.go",
         "namespace_test.go",

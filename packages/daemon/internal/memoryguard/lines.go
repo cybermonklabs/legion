@@ -54,8 +54,11 @@ import (
 // otherwise give the rise up (ruleAgent), or the since-stop rule for a process an issue pod's guard
 // ended after it gave the rise up, at a reading 1% of the limit or more above the lowest since
 // then, as the process it may end that grew the most since the give-up, by 1% of the limit or more
-// (ruleSinceStop), and sizes where the sizes the guard chose it by came from: the decision's for
-// each kill of the reading, the reading's own for an agent's and for one of the since-stop rule.
+// (ruleSinceStop), or the warm-up rule for a process of the CodeGraph warm-up set that a decision
+// the order of ends ranks ended first, in one batch, before every other process it ranks
+// (ruleWarmUp), and sizes where the sizes the guard chose it by came from: the
+// decision's for each kill of the reading, the reading's own for an agent's and for one of the
+// since-stop rule.
 // Its less_parent, after sizes, is how much of its size its rank did
 // not count (INFRA-3531 R1 of spec version 33): for a fork that runs its parent's executable with
 // its parent's arguments, its parent being one the guard has read in this stay, its parent's size
@@ -87,6 +90,21 @@ import (
 // band's held reads alone, one of them having grown by them, below the urgent share, every kill on
 // a reading's own assessment (act), every kill after a kill of the rise among them, and a process
 // the guest kernel killed.
+//
+// Its warm_up and first, after new_read, name the decision the kill is of, which the line has no
+// field of its own for: its reading is a byte count, which two decisions can share.
+// warm_up is the whole size, in bytes, of the largest CodeGraph warm-up set among the processes
+// the decision ranked or chose from, each process at the size that decision read it at and a killed
+// process that has not exited left out (leaveOut), taken before the decision's first kill, of
+// equal sets the one whose warm-up has the lower pid, whether or not it holds the floor; `none`
+// where none of those processes is of a set (warmUpNone), as at every decision of the controller
+// pod's guard, whose classifier marks no set. It is the same on every line of the decision. first
+// is `yes` on the line of the decision's first kill sent and `no` on every other line of it
+// (firstYes, firstNo), so a reader tells two decisions at one reading apart, each with its own
+// `first=yes`. The processes line names a running warm-up as `node`, and only warm_up tells that a
+// decision passed over one. A process the guest kernel killed writes `-` for both, since no
+// decision of the guard's chose it. The two come after every field before them and before the
+// executable, so that the name stays last and the line's start is unchanged.
 //
 // The processesLine is the line of one scan of every process the pod shows, protected ones among
 // them (scanLargest), written at the guard's reading after the scan ended (takeScan), or when Run
@@ -123,7 +141,7 @@ const (
 	settingsLine   = linePrefix + "settings act_percent=%d floor_percent=%d wait=%s interval=%s"
 	noSettingsLine = linePrefix + "off: the daemon's acknowledgement carries no settings"
 	refusedLine    = linePrefix + "settings refused: %v; nothing changes"
-	endedLine      = linePrefix + `ended pid=%d role=%s size=%d reading=%d counter=%d shmem=%d limit=%d rule=%s sizes=%s less_parent=%d new_read=%s executable="%s"`
+	endedLine      = linePrefix + `ended pid=%d role=%s size=%d reading=%d counter=%d shmem=%d limit=%d rule=%s sizes=%s less_parent=%d new_read=%s warm_up=%s first=%s executable="%s"`
 	stoppedLine    = linePrefix + "stopped for this rise reason=%s reading=%d endable=%d protected=%d unread=%d unheld=%d limit=%d left_out=%d unread_processes=%s"
 	hourLine       = linePrefix + "hour start=%s end=%s reading_high=%d reading_high_at=%s reading_low=%d counter_high=%d counter_low=%d" +
 		` largest_pid=%d largest_role=%s largest_size=%d largest_executable="%s"`
@@ -274,7 +292,8 @@ const (
 // share, the mark plus half the distance from the mark to the limit, where the guard ends every
 // process the urgent rule ends (urgentEnds): each that grew over the window and, where the decision
 // holds a process that is not new to the stay, each of the sets of the stay (endsInStay), each with
-// its line, the first naming its own tier and each other this rule (endUrgent, INFRA-3531 R1 of
+// its line, the first naming its own tier, or the warm-up rule for each of a warm-up set's batch
+// that went first (ruleWarmUp), and each other this rule (endUrgent, INFRA-3531 R1 of
 // spec versions 39, 41, 42 and 46, the last by INFRA-3368's architect's decisions of
 // 2026-11-20T13:55Z, 14:00Z, 14:05Z and 14:58Z; `4g-latepool-4tpqx`, and `4g-r15latepool-r206`),
 // and, at the reading at the mark, those the read-on after the first kill reads up to one interval
@@ -303,6 +322,11 @@ const (
 // reading (endSinceStop); its sizes are the reading's, and its report's cause is the guard's own.
 // ruleKernel is a process the guest kernel killed (Guest), which the kernel chose by rules of its
 // own.
+// ruleWarmUp is a process of a CodeGraph warm-up set (Class.WarmUp) that a decision the order of
+// ends ranks ended before every other process it ranks: the largest set among the decision's
+// processes whose whole sizes hold the floor between them, of equal sets the one whose warm-up has
+// the lower pid, ended in one batch, the warm-up first and the rest of the set in the decision's
+// order (sendRanked). Every kill of that batch names it, the first's among them.
 const (
 	ruleGrew          = "grew"
 	ruleNew           = "new"
@@ -312,6 +336,16 @@ const (
 	ruleAgent         = "agent"
 	ruleSinceStop     = "since-stop"
 	ruleKernel        = "kernel"
+	ruleWarmUp        = "warm-up"
+)
+
+// The ended line's warm_up where none of the decision's processes is of a warm-up set
+// (warmUpSet.field), and its first: firstYes for the decision's first kill sent, firstNo for every
+// other kill of the decision (reportKills).
+const (
+	warmUpNone = "none"
+	firstYes   = "yes"
+	firstNo    = "no"
 )
 
 // The ended line's sizes, where the sizes the ended process was chosen by came from: sizesBand, the
