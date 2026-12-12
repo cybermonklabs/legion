@@ -31,7 +31,7 @@ func TestTheLiveReadGoesThroughClaimsLiveRightAfterTheMigration(t *testing.T) {
 	if _, err := st.pool.Exec(ctx, "analyze claims"); err != nil {
 		t.Fatal(err)
 	}
-	migrateThrough(t, st, claimsReadsVersion)
+	migrateClaimsReads(t, st)
 
 	meter := pgplan.New(t, "claims")
 	read := meteredStore(t, dsn, meter)

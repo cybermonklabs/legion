@@ -23,8 +23,14 @@ import (
 // claims.retired and the indexes of the daemon's reads of claims.
 const claimsReadsVersion = 20261205105245
 
-// beforeClaimsReads is a database that records every embedded migration but claims_reads, each
-// applied in version order and recorded as it ran, and a store on it. Those it records include
+// claimsLiveWalksVersion is the version of 20261212112335_claims_live_walks.up.sql, whose index's
+// predicate reads claims.retired and which alters claims_reads' indexes, so a database applies it
+// only after claims_reads.
+const claimsLiveWalksVersion = 20261212112335
+
+// beforeClaimsReads is a database that records every embedded migration but claims_reads and
+// claims_live_walks, which needs it, each applied in version order and recorded as it ran,
+// and a store on it. Those it records include
 // the migrations whose versions are above claims_reads', such as
 // 20261205154717_claim_starting_since, which adds the claims.starting_since that upsertClaim
 // writes and internal/record's Postgres.HolderClaims reads. A migration's version is the time its
@@ -33,7 +39,7 @@ const claimsReadsVersion = 20261205105245
 // stands in the order (Store.migrate): on such a database it applies claims_reads after them. A
 // database migrated only through the versions below claims_reads' would lack those migrations.
 // A test applies claims_reads with migrateThrough(t, st, claimsReadsVersion), which finds every
-// version below it recorded and runs claims_reads alone.
+// version below it recorded and runs claims_reads alone, and both with migrateClaimsReads.
 func beforeClaimsReads(t *testing.T) (string, *Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -47,11 +53,13 @@ func beforeClaimsReads(t *testing.T) (string, *Store) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	if !slices.ContainsFunc(all, func(migration migrations.Migration) bool { return migration.Version == claimsReadsVersion }) {
-		t.Fatalf("no embedded migration has the version %d", claimsReadsVersion)
+	for _, version := range []int{claimsReadsVersion, claimsLiveWalksVersion} {
+		if !slices.ContainsFunc(all, func(migration migrations.Migration) bool { return migration.Version == version }) {
+			t.Fatalf("no embedded migration has the version %d", version)
+		}
 	}
 	for _, migration := range all {
-		if migration.Version == claimsReadsVersion {
+		if migration.Version == claimsReadsVersion || migration.Version == claimsLiveWalksVersion {
 			continue
 		}
 		if _, err := st.apply(ctx, migration); err != nil {
@@ -59,6 +67,25 @@ func beforeClaimsReads(t *testing.T) (string, *Store) {
 		}
 	}
 	return dsn, st
+}
+
+// migrateClaimsReads applies claims_reads and then claims_live_walks to a database
+// beforeClaimsReads made, as Migrate applies the two versions such a database has not recorded, in
+// version order.
+func migrateClaimsReads(t *testing.T, st *Store) {
+	t.Helper()
+	migrateThrough(t, st, claimsReadsVersion)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if migration.Version == claimsLiveWalksVersion {
+			if _, err := st.apply(context.Background(), migration); err != nil {
+				t.Fatalf("apply %s: %v", migration.Name, err)
+			}
+		}
+	}
 }
 
 // tokensOf is the tokens of claims, in their order.
@@ -339,7 +366,7 @@ func TestRetiredIsTheStateRetired(t *testing.T) {
 			(array['idle', 'working', 'suspended', 'failed', 'retired'])[n % 5 + 1], 0, 0, 0, 0 from generate_series(1, 100) as n`); err != nil {
 		t.Fatal(err)
 	}
-	migrateThrough(t, st, claimsReadsVersion)
+	migrateClaimsReads(t, st)
 	if wrong := retiredDisagreements(t, st); wrong != 0 {
 		t.Fatalf("after the backfill %d claims hold a retired that is not their state's", wrong)
 	}
@@ -417,7 +444,7 @@ func TestTheMigrationIndexesTheWidestTokenADispatchKeyMakes(t *testing.T) {
 		values ($1, $2, $3, $3, 'implementer', 0, '', '', 'idle', 0, 0, 0, 0)`, string(token), project, issue); err != nil {
 		t.Fatal(err)
 	}
-	migrateThrough(t, st, claimsReadsVersion)
+	migrateClaimsReads(t, st)
 	meter := pgplan.New(t, "claims")
 	read := meteredStore(t, dsn, meter)
 	claims, err := read.EveryClaimOfProject(ctx, project)
@@ -429,16 +456,16 @@ func TestTheMigrationIndexesTheWidestTokenADispatchKeyMakes(t *testing.T) {
 	}
 }
 
-// The reads of the project's live claims plan with liveReadPageCost and keep it inside the read
-// (liveRead): LiveClaims, in a read-only transaction of its own, sends the setting before its read
-// and leaves the next transaction on its pool's one connection at the random_page_cost that
-// connection had before it; in a transaction that set a random_page_cost of its own, LiveClaimsTx
-// and RecordClaimsTx each send the setting before their read, answer their claims, and leave that
-// transaction at its own value and in no savepoint: a row it writes after the read takes the
-// transaction's own id, as its row written before any read did, where a row written inside a
-// savepoint takes a subtransaction's. A LiveClaimsTx that fails, waiting out its lock_timeout
-// behind another transaction's lock of claims, answers its read's error and leaves its caller's
-// transaction usable, at its own value and in no savepoint.
+// The reads of the project's live claims plan with liveReadSettings and keep them inside the read
+// (liveRead): LiveClaims, in a read-only transaction of its own, sends each setting before its read
+// and leaves the next transaction on its pool's one connection at the random_page_cost,
+// enable_seqscan and enable_bitmapscan that connection had before it; in a transaction that set a
+// random_page_cost of its own, LiveClaimsTx and RecordClaimsTx each send the settings before their
+// read, answer their claims, and leave that transaction at its own values and in no savepoint: a
+// row it writes after the read takes the transaction's own id, as its row written before any read
+// did, where a row written inside a savepoint takes a subtransaction's. A LiveClaimsTx that fails,
+// waiting out its lock_timeout behind another transaction's lock of claims, answers its read's
+// error and leaves its caller's transaction usable, at its own values and in no savepoint.
 func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -451,22 +478,24 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 	sent := &sentStatements{}
 	st := meteredStore(t, dsn, sent)
 
-	// setFirst fails the read what unless the statements sent from mark on set the read's
-	// random_page_cost before they read claims.
+	// setFirst fails the read what unless the statements sent from mark on set each of the read's
+	// settings before they read claims.
 	setFirst := func(what string, mark int) {
 		t.Helper()
-		setting := "set local random_page_cost = " + liveReadPageCost
 		statements := sent.statements()[mark:]
-		set := slices.Index(statements, setting)
 		read := slices.IndexFunc(statements, func(sql string) bool { return strings.Contains(sql, "from claims c") })
-		if set < 0 || read < set {
-			t.Errorf("%s sent %q at %d and its read of claims at %d of its %d statements, want the setting first",
-				what, setting, set, read, len(statements))
+		for _, setting := range liveReadSettings {
+			set := slices.Index(statements, "set local "+setting)
+			if set < 0 || read < set {
+				t.Errorf("%s sent %q at %d and its read of claims at %d of its %d statements, want the setting first",
+					what, "set local "+setting, set, read, len(statements))
+			}
 		}
 	}
+	// pageCost is tx's random_page_cost, enable_seqscan and enable_bitmapscan, in that order.
 	pageCost := func(ctx context.Context, tx pgx.Tx) (string, error) {
 		var value string
-		err := tx.QueryRow(ctx, "select current_setting('random_page_cost')").Scan(&value)
+		err := tx.QueryRow(ctx, "select concat_ws(' ', current_setting('random_page_cost'), current_setting('enable_seqscan'), current_setting('enable_bitmapscan'))").Scan(&value)
 		return value, err
 	}
 	nextTransaction := func() string {
@@ -479,8 +508,8 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 	}
 
 	connection := nextTransaction()
-	if connection == liveReadPageCost {
-		t.Fatalf("the server plans with random_page_cost %s, the live reads' own, so no read here can tell the read's setting from it", connection)
+	if !strings.HasSuffix(connection, " on on") || strings.HasPrefix(connection, liveReadPageCost+" ") {
+		t.Fatalf("the server plans with %q, not a random_page_cost other than the live reads' own with sequential and bitmap scans on, so no read here can tell the read's settings from it", connection)
 	}
 	mark := len(sent.statements())
 	claims, err := st.LiveClaims(ctx, "legion")
@@ -492,7 +521,7 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 	}
 	setFirst("LiveClaims", mark)
 	if after := nextTransaction(); after != connection {
-		t.Errorf("after LiveClaims the next transaction on its connection plans with random_page_cost %s, want the %s it had before", after, connection)
+		t.Errorf("after LiveClaims the next transaction on its connection plans with %q, want the %q it had before", after, connection)
 	}
 
 	const own = "7"
@@ -520,8 +549,8 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 		if err != nil {
 			return fmt.Errorf("after %s: %w", what, err)
 		}
-		if value != own {
-			t.Errorf("after %s its caller's transaction plans with random_page_cost %s, want its own %s", what, value, own)
+		if want := own + " on on"; value != want {
+			t.Errorf("after %s its caller's transaction plans with %q, want its own %q", what, value, want)
 		}
 		written, err := probeWrite(ctx, tx)
 		if err != nil {

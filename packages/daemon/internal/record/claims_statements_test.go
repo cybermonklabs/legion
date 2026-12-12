@@ -69,6 +69,9 @@ var (
 	treeScan = func(rows int64) pgplan.Scan {
 		return pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: rows}
 	}
+	architectScan = func(rows int64) pgplan.Scan {
+		return pgplan.Scan{Index: "claims_architect", Key: []string{"tree"}, Rows: rows}
+	}
 )
 
 // recordInventory is the internal/record lines of claims-statements.txt.
@@ -96,6 +99,8 @@ const (
 	recordToken = claim.Token("legion-legion-legion-7-implementer")
 	// recordTreeClaims is the claims of the tree LEGION-5: its four issues' twenty live ones.
 	recordTreeClaims = 20
+	// recordTreeArchitects is the live architects of the tree LEGION-5, one of each of its issues.
+	recordTreeArchitects = 4
 )
 
 // Each statement of internal/record that reads claims (each internal/record line of
@@ -134,7 +139,7 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.ClaimSession(ctx, tx, recordToken)
 			return err
 		}),
-		recordOne("internal/record Postgres.StepAgentClaims 1", scansOf(issueAloneScan(5), treeScan(recordTreeClaims)),
+		recordOne("internal/record Postgres.StepAgentClaims 1", scansOf(issueAloneScan(5), architectScan(recordTreeArchitects)),
 			func(ctx context.Context, tx pgx.Tx) error {
 				_, err := s.StepAgentClaims(ctx, tx, "LEGION-7")
 				return err
