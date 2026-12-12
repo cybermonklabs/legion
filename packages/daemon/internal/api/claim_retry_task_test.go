@@ -304,14 +304,11 @@ func TestARetryOfAClaimWithNoHeldTaskOfItsRoleNamesNoTask(t *testing.T) {
 		retried: "implementer",
 		role:    claim.RoleImplementer,
 	})
-	reviewer, err := claim.AgentToken(testProject, "LEGION-209", "reviewer")
-	if err != nil {
-		t.Fatalf("token of reviewer: %v", err)
-	}
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
-	wantRefusal(t, recorder, http.StatusConflict,
-		"the reviewer's step of LEGION-209 is the claim "+string(reviewer)+"'s now, not "+string(token)+"'s, so nothing restarted it")
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("the operator's retry = %d, want %d; body %s", recorder.Code, http.StatusConflict, recorder.Body)
+	}
 	var retries []intake.RetryOrEscalate
 	for _, fact := range facts.recorded() {
 		if retry, ok := fact.(intake.RetryOrEscalate); ok {

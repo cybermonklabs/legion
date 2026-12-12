@@ -13,8 +13,7 @@ import (
 // The returns of a task are counted on that task (record.Store.ReturnCounts), so what the counts
 // tell names the task: the architect's notice at review_round_cap and each prompt a work-back hook
 // sends start `task <id>: `, since a run with plan rows can hold more than one task and the owner
-// must know which one went round. An issue that ran with no plan rows takes the default plan at
-// the upgrade; its counts still tell and prompt without gating the work.
+// must know which one went round.
 //
 // The fault this holds: a notice or a prompt that names no task, which with two tasks at one time
 // cannot say whose review went round. Its control is taskLabel answering "" for every run, under
