@@ -194,6 +194,18 @@ func (m *Meter) ioProbe(ctx context.Context, pool *pgxpool.Pool, statement *Stat
 		}
 		literals[i] = quoted + "::" + types[i]
 	}
+	if _, err := target.Exec(ctx, "set stats_fetch_consistency = none", simple); err != nil {
+		return err
+	}
+	if _, err := otherBackends(ctx, target); err != nil {
+		return err
+	}
+	if _, err := target.Exec(ctx, "begin; lock table claims in access share mode; commit", simple); err != nil {
+		return err
+	}
+	if _, err := otherBackends(ctx, target); err != nil {
+		return err
+	}
 	execute := "execute " + name
 	if len(literals) != 0 {
 		execute += "(" + strings.Join(literals, ", ") + ")"
@@ -210,6 +222,9 @@ func (m *Meter) ioProbe(ctx context.Context, pool *pgxpool.Pool, statement *Stat
 		execute = "execute " + custom
 	}
 	if _, err := target.Exec(ctx, "explain (format json) "+execute, simple); err != nil {
+		return err
+	}
+	if _, err := sample(ctx, target, m.relation); err != nil {
 		return err
 	}
 	var active int
