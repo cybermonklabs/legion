@@ -114,6 +114,10 @@ export const ENVOY_CATCHUP_VERB_PATTERN = new RegExp(
   `^[a-z][a-z0-9_-]{0,${ENVOY_CATCHUP_VERB_MAX_BYTES - 1}}$`
 );
 
+/** The verb of the ordered role catch-up, whose request goes on the session service subject of the
+ *  context that sends it (`roleCatchupSubject`). */
+export const ENVOY_ROLE_CATCHUP_VERB = "role" as const;
+
 /**
  * The most bytes a client instance id holds: twice the 32 hexadecimal characters every client
  * mints (`newClientInstanceID` in `@legion/envoy-client`'s transport). A presence key's instance
@@ -395,6 +399,14 @@ export function sessionServiceSubject(verb: string, sid: string, ctx: string): s
   return bounded(
     `${ENVOY_CATCHUP_PREFIX}${verb}${SESSION_SERVICE_TOKEN}${sessionAndContext(sid, ctx)}`
   );
+}
+
+/** A session context's ordered role catch-up request,
+ *  `envoy.catchup.v1.role.session.<sid>.<ctx>`: the session service subject under
+ *  ENVOY_ROLE_CATCHUP_VERB of the context that sends it, which may be any context of the session
+ *  whose scope sees the role's project. */
+export function roleCatchupSubject(sid: string, ctx: string): string {
+  return sessionServiceSubject(ENVOY_ROLE_CATCHUP_VERB, sid, ctx);
 }
 
 export function sessionReplyPrefix(sid: string, ctx: string): string {

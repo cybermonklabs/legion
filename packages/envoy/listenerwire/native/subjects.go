@@ -174,6 +174,14 @@ func SessionServiceSubject(verb, sid, ctx string) (string, error) {
 	return bounded(subject)
 }
 
+// RoleCatchupSubject is a session context's ordered role catch-up request,
+// envoy.catchup.v1.role.session.<sid>.<ctx>: the session service subject under RoleCatchupVerb of
+// the context that sends it, which may be any context of the session whose scope sees the role's
+// project.
+func RoleCatchupSubject(sid, ctx string) (string, error) {
+	return SessionServiceSubject(RoleCatchupVerb, sid, ctx)
+}
+
 // SessionReplyPrefix is the reply prefix of a session context's requests.
 func SessionReplyPrefix(sid, ctx string) (string, error) {
 	return underContext(SessionInboxPrefix, sid, ctx)

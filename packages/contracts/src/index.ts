@@ -18,6 +18,7 @@ export * from "./dispatch-text-rules";
 export * from "./dispatch-tools";
 export * from "./dispatch-writing-boxes";
 export * from "./envelope";
+export * from "./envoy-native-catchup";
 export * from "./envoy-native-context";
 export * from "./envoy-native-context-records";
 export * from "./envoy-native-digest";

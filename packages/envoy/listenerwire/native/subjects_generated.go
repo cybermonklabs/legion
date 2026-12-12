@@ -74,6 +74,11 @@ const CatchupVerbMaxBytes = 15
 
 var catchupVerbPattern = regexp.MustCompile("^[a-z][a-z0-9_-]{0,14}$")
 
+// RoleCatchupVerb is the verb of the ordered role catch-up, whose request goes on the session
+// service subject of the context that sends it (RoleCatchupSubject). Generated from
+// ENVOY_ROLE_CATCHUP_VERB.
+const RoleCatchupVerb = "role"
+
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
 // notifications.legion.<token>.input.v1.<sid>.<kind>. Generated from AGENT_INPUT_SEGMENT and
 // AGENT_INPUT_VERSION.

@@ -120,6 +120,7 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"sessionReplyPrefix":         twoTexts(native.SessionReplyPrefix),
 	"deadLetterSubject":          twoTexts(native.DeadLetterSubject),
 	"sessionServiceSubject":      threeTexts(native.SessionServiceSubject),
+	"roleCatchupSubject":         twoTexts(native.RoleCatchupSubject),
 	"copyFenceSubject": func(args []any) (string, error) {
 		p, err := partition(args)
 		return native.CopyFenceSubject(p), err
@@ -154,6 +155,7 @@ var sessionIDBuilders = []string{
 	"nativePositionKeySubject",
 	"predecessorProgressKeySubject",
 	"presenceKeySubject",
+	"roleCatchupSubject",
 	"sessionLiveSubject",
 	"sessionMailboxSubject",
 	"sessionReplyPrefix",
