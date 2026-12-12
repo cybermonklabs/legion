@@ -81,10 +81,18 @@ type writeCaptureKey struct{}
 // carries no capture (nameWriteRecipients) is left as it is.
 func partialWriteRecipients(ctx context.Context) {
 	if capture, ok := ctx.Value(writeCaptureKey{}).(*writeEventCapture); ok {
-		capture.mu.Lock()
-		capture.complete = false
-		capture.mu.Unlock()
+		capture.markPartial()
 	}
+}
+
+// markPartial marks the audience the capture names as unknown (partialWriteRecipients). It takes
+// the capture's lock in a method of the capture's own type, so the mention sender's lock-site guard
+// (TestTheLockSiteListNamesTheSendersLocks), which reads the package with each import a stub, can
+// read the type of the value whose mu it selects.
+func (capture *writeEventCapture) markPartial() {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	capture.complete = false
 }
 
 // reportsWriteRecipients is whether route's answer names who its write reaches: every route but a

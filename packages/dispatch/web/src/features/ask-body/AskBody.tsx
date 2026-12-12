@@ -1219,7 +1219,9 @@ export function AskBody({
   );
   // The answer form holds the box alone where the thread places it with its controls
   // (`threadWithBox`), and holds both everywhere else. Each send names this form
-  // (`form={answerFormId}`), so a press submits it from either place.
+  // (`form={answerFormId}`), so a press submits it from either place. `data-ask-answer-form` is
+  // also how the reading column's answer keeper finds the form it holds still
+  // (`answer-place.ts`).
   const answerBox = (
     <form
       // The thread supplies spacing around the box and its controls as a group, so this form
@@ -1259,10 +1261,14 @@ export function AskBody({
     <>
       {firstLine}
       {framed ? null : badge}
+      {/* `data-ask-header` is how the reading column's answer keeper finds the question, whose
+          change moves the place the keeper holds the answer at rather than the column
+          (`answer-place.ts`). A decision block's card is never held, so it draws none. */}
       {inBlock && original === undefined ? null : (
         <div
           className={`min-w-0 ${questionClass} [overflow-wrap:anywhere]`}
           data-ask-card-words=""
+          data-ask-header={inBlock ? undefined : ""}
           data-ask-question=""
           data-testid={questionTestId}
           {...marks?.authorText}
@@ -1362,14 +1368,18 @@ export function AskBody({
         <div className="mt-3">{optionList}</div>
       ) : null}
       {held}
-      <AskTurnLine
-        agentNames={agentNames}
-        ask={displayedAsk}
-        handOn={menu.handOn}
-        marks={marks}
-        turnHolder={turnHolder}
-        viewer={viewer}
-      />
+      {/* The wrapper draws no box; `data-ask-turn-region` is how the reading column's answer
+          keeper finds the turn line, which a question back draws (`answer-place.ts`). */}
+      <div className="contents" data-ask-turn-region="">
+        <AskTurnLine
+          agentNames={agentNames}
+          ask={displayedAsk}
+          handOn={menu.handOn}
+          marks={marks}
+          turnHolder={turnHolder}
+          viewer={viewer}
+        />
+      </div>
       {/* The thread stands at the card's own level, with its own space above it, so what it
           pins at the foot of the column (`inbox/AskThread.tsx`'s `pinAnswer`) sticks over the
           whole card and not over the thread's own box alone. */}

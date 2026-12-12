@@ -18,6 +18,7 @@ import { placeInView, putTheBoxAt } from "../doc/readers-place";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { IssueUnit } from "./AskFrameHead";
 import { AskOwnerLink, InboxOwnerLink, inboxAskOwner, ThreadOwnerLine } from "./AskOwnerLink";
+import { theAnswerKeeperMovedIt } from "./answer-place";
 import { type InboxListRow, rowId, threadOwner } from "./list-row";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { PANE_SCROLLER_SELECTOR } from "./reading-view-landing";
@@ -239,6 +240,9 @@ export function PhoneReadingView({
       const top = scroller.scrollTop;
       const moved = top - last;
       last = top;
+      // The answer keeper's correction holds the answer under the reader's pointer, so it is no
+      // move of theirs to slide the strip for.
+      if (theAnswerKeeperMovedIt(scroller)) return;
       if (top <= STRIP_HEIGHT || moved < -SCROLL_SLACK) {
         setStripHiddenFor(undefined);
       } else if (moving && moved > SCROLL_SLACK) {

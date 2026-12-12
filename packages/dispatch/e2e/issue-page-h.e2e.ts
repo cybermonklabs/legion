@@ -1035,6 +1035,7 @@ test("a repository of a long name is whole in Details at every width @phone", as
 // default. Every field it held has a place above". The row goes with them (rule 3); that each
 // row's own control opens its editor is read in "each control in Details saves and reads back".
 
+// SLOW(>=2s): `seedDetailsIssue`'s issues and documents, and a load to read back each write.
 test("each control in Details saves and reads back", async ({ browser }) => {
   test.setTimeout(300_000);
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
