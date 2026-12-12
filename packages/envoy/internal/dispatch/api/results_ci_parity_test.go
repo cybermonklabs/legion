@@ -1,0 +1,393 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+)
+
+// TestEachFieldOfTheParityListIsCompared: one row for each field of the parity list:
+// the ci member's state, case and result, and the derived result's verdict, observed text, actor,
+// time and the run's URL. In each row GitHub lists one run of go-checks and the copy holds that run
+// differing in the one fact the row's field is made of: the read counts one mismatch and records
+// exactly the rows of the fields made of that fact, each with the copy's value and GitHub's. A
+// conclusion makes the state, the verdict, the case and the observed text; the conclusion and the
+// URL are each in the observed text too, so a missing passing-run URL is named in a row of its own.
+func TestEachFieldOfTheParityListIsCompared(t *testing.T) {
+	t.Parallel()
+	rig := newCIParityRig(t)
+	moved := ciParityCompletedAt.Add(time.Minute)
+	for index, row := range []struct {
+		name   string
+		github map[string]any
+		copied func(delivery.CopiedCheck) delivery.CopiedCheck
+		want   map[string][2]string
+	}{
+		{"the state and the verdict", completedRun(11, ciParityRunName, "success"),
+			func(c delivery.CopiedCheck) delivery.CopiedCheck { c.Conclusion = "failure"; return c },
+			map[string][2]string{
+				"ci.state": {"fail", "pass"}, "ci.case": {"failure", "success"}, "result.verdict": {"fail", "pass"},
+				"result.observed": {ciParityObserved("failure", "", ciRunURL(11)), ciParityObserved("success", "", ciRunURL(11))},
+			}},
+		{"the case", completedRun(12, ciParityRunName, "failure"),
+			func(c delivery.CopiedCheck) delivery.CopiedCheck { c.Conclusion = "timed_out"; return c },
+			map[string][2]string{
+				"ci.case":         {"timed_out", "failure"},
+				"result.observed": {ciParityObserved("timed_out", "", ciRunURL(12)), ciParityObserved("failure", "", ciRunURL(12))},
+			}},
+		{"the result", completedRun(13, ciParityRunName, "success"),
+			func(c delivery.CopiedCheck) delivery.CopiedCheck { c.ID = 14; return c },
+			map[string][2]string{"ci.result": {"ci-run:14", "ci-run:13"}}},
+		{"the observed text", completedRun(15, ciParityRunName, "success"),
+			func(c delivery.CopiedCheck) delivery.CopiedCheck { c.Output.Summary = "3 tests failed"; return c },
+			map[string][2]string{"result.observed": {
+				ciParityObserved("success", "3 tests failed", ciRunURL(15)), ciParityObserved("success", "", ciRunURL(15)),
+			}}},
+		{"the actor", completedRun(16, ciParityRunName, "success"),
+			func(c delivery.CopiedCheck) delivery.CopiedCheck { c.AppSlug = ""; return c },
+			map[string][2]string{"result.actor_id": {"", "github-actions"}}},
+		{"the time it completed", completedRun(17, ciParityRunName, "success"),
+			func(c delivery.CopiedCheck) delivery.CopiedCheck { c.CompletedAt = moved; return c },
+			map[string][2]string{"result.created_at": {moved.Format(time.RFC3339Nano), ciParityCompletedAt.Format(time.RFC3339Nano)}}},
+		{"the run's URL", completedRun(18, ciParityRunName, "success"),
+			func(c delivery.CopiedCheck) delivery.CopiedCheck { c.URL = ""; return c },
+			map[string][2]string{
+				"run.url":         {"", ciRunURL(18)},
+				"result.observed": {ciParityObserved("success", "", ""), ciParityObserved("success", "", ciRunURL(18))},
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			issue := rig.issue(t, "The field "+row.name)
+			sha := fmt.Sprintf("%040x", 0xf1e1d000+index)
+			rig.open(t, issue, 100+index, sha)
+			rig.lists(sha, row.github)
+			id := row.github["id"].(int64)
+			rig.revise(t, ciParityRevision(sha, 1, row.copied(ciCopiedRun(id, row.github["conclusion"].(string)))))
+			rig.wantOutcome(t, row.name, issue, "mismatch")
+			rig.wantFields(t, row.name, issue, sha, row.want)
+		})
+	}
+}
+
+// TestEachCaseOfTheParityListIsCompared: one row for each case of the parity list, each an issue
+// of its own whose one head the copy holds as intake publishes it: an unsettled head, whose run is in
+// progress in GitHub and in the copy, matches; a merged head older than seven days, its revision as
+// old, matches; an unresolved pair is unresolved until a reread settles it, and then matches; and a
+// newer fail stays a fail when an old pass of the name arrives after expiry, so it matches before
+// and after.
+func TestEachCaseOfTheParityListIsCompared(t *testing.T) {
+	t.Parallel()
+	rig := newCIParityRig(t)
+	month := time.Now().UTC().Add(-30 * 24 * time.Hour)
+	sha := func(index int) string { return fmt.Sprintf("%040x", 0xca5e0000+index) }
+	// step is the revisions the copy is given before one read of a row, and the outcome of that read.
+	type step struct {
+		revise func(sha string) []delivery.CIHeadRevision
+		want   string
+	}
+	for index, row := range []struct {
+		name   string
+		merged bool
+		runs   []map[string]any
+		steps  []step
+	}{
+		{"an unsettled head", false, []map[string]any{pendingRun(21, ciParityRunName, "in_progress")}, []step{
+			{func(sha string) []delivery.CIHeadRevision {
+				rev := ciParityRevision(sha, 1, ciCopiedPending(21, "in_progress"))
+				rev.Settled = false
+				return []delivery.CIHeadRevision{rev}
+			}, "match"},
+		}},
+		{"a merged head older than seven days", true, []map[string]any{completedRun(22, ciParityRunName, "success")}, []step{
+			{func(sha string) []delivery.CIHeadRevision {
+				rev := ciParityRevision(sha, 1, ciCopiedRun(22, "success"))
+				rev.RevisionAt = month
+				return []delivery.CIHeadRevision{rev}
+			}, "match"},
+		}},
+		{"an unresolved pair that a reread settles", false, []map[string]any{completedRun(23, ciParityRunName, "success")}, []step{
+			{func(sha string) []delivery.CIHeadRevision {
+				unresolved := ciCopiedRun(23, "success")
+				unresolved.Unresolved = true
+				return []delivery.CIHeadRevision{ciParityRevision(sha, 1, unresolved)}
+			}, "unresolved"},
+			{func(sha string) []delivery.CIHeadRevision {
+				return []delivery.CIHeadRevision{ciParityRevision(sha, 2, ciCopiedRun(23, "success"))}
+			}, "match"},
+		}},
+		{"a newer fail that stays a fail when an old pass arrives after expiry", false,
+			[]map[string]any{completedRun(24, ciParityRunName, "success"), completedRun(25, ciParityRunName, "failure")}, []step{
+				{func(sha string) []delivery.CIHeadRevision {
+					return []delivery.CIHeadRevision{ciParityRevision(sha, 1, ciCopiedRun(25, "failure"))}
+				}, "match"},
+				{func(sha string) []delivery.CIHeadRevision {
+					return []delivery.CIHeadRevision{ciParityRevision(sha, 2, ciCopiedRun(24, "success"))}
+				}, "match"},
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			issue := rig.issue(t, "The case "+row.name)
+			head := sha(index)
+			if row.merged {
+				rig.merged(t, issue, 200+index, head, month)
+			} else {
+				rig.open(t, issue, 200+index, head)
+			}
+			rig.lists(head, row.runs...)
+			for number, step := range row.steps {
+				for _, rev := range step.revise(head) {
+					rig.revise(t, rev)
+				}
+				rig.wantOutcome(t, fmt.Sprintf("%s, read %d", row.name, number+1), issue, step.want)
+			}
+			if rows := rig.mismatches(t, issue); slices.ContainsFunc(rows, func(row ciParityMismatch) bool { return row.field != "unresolved" }) {
+				t.Fatalf("%s recorded %+v, want no mismatch of a field", issue, rows)
+			}
+		})
+	}
+}
+
+// TestACopiedHeadUsesItsCanonicalRepository: a stored pull request under an old repository
+// name reads the canonical copy, compares it and records mismatches under that key. A copy
+// it lacks is enrolled under the same canonical key. GitHub's answer still names the row's
+// repository, including its case.
+func TestACopiedHeadUsesItsCanonicalRepository(t *testing.T) {
+	t.Parallel()
+	const oldRepo = "acme/old-widgets"
+	database, renames := renamedRepositoryStore(t, "RENAMED", oldRepo, ciParityRepo)
+	rig := newCIParityRigWith(t, func(options *testServerOptions) {
+		options.store, options.renames = database, renames
+	})
+	for index, row := range []struct {
+		name, repo, copied, outcome string
+		fields                      map[string][2]string
+	}{
+		{"a matching canonical copy", oldRepo, "success", "match", nil},
+		{"a differing canonical copy from a mixed-case old name", "Acme/Old-Widgets", "failure", "mismatch",
+			map[string][2]string{
+				"ci.state": {"fail", "pass"}, "ci.case": {"failure", "success"}, "result.verdict": {"fail", "pass"},
+				"result.observed": {ciParityObserved("failure", "", ciRunURL(71)), ciParityObserved("success", "", ciRunURL(71))},
+			}},
+		{"a missing canonical copy", oldRepo, "", "head_absent",
+			map[string][2]string{"head_absent": {"", "71 completed success"}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			issue := rig.issue(t, row.name)
+			sha := fmt.Sprintf("%040x", 0xca110000+index)
+			writeHead(t, database, row.repo, 600+index, sha, "open", issue)
+			rig.github.runs.set(row.repo, sha, completedRun(71, ciParityRunName, "success"))
+			wantRows := [3]int{1, 0, 0}
+			if row.copied != "" {
+				rig.revise(t, ciParityRevision(sha, 1, ciCopiedRun(71, row.copied)))
+				wantRows[1] = 1
+			}
+			response, counted := rig.readAt(t, "/api/v1/issues/"+issue+"/results")
+			if response.Code != http.StatusOK {
+				t.Fatalf("read the renamed head: status=%d body=%s", response.Code, response.Body.String())
+			}
+			if len(counted) != 1 || counted[row.outcome] != 1 {
+				t.Errorf("the read counted %v, want one %s", counted, row.outcome)
+			}
+			check := checkOf(t, decodeBody[issueResults](t, response), "c1")
+			if check.CI == nil || check.CI.State != "pass" || check.CI.Repo != row.repo {
+				t.Errorf("the read answered CI %+v, want GitHub's pass in %s unchanged", check.CI, row.repo)
+			}
+			rig.wantFields(t, row.name, issue, sha, row.fields)
+			if rows := liveHeadRows(t, database, ciParityHead(sha)); rows != wantRows {
+				t.Errorf("the canonical copy holds %v rows, want %v", rows, wantRows)
+			}
+			if rows := liveHeadRows(t, database, delivery.CIHeadOf(refs.Renames{}, row.repo, sha)); rows != [3]int{} {
+				t.Errorf("the old repository holds %v copied rows, want none", rows)
+			}
+		})
+	}
+}
+
+// TestBothResultsRoutesCompare: writer-authorized reads on GET /api/v1/issues/{key}/results and
+// /api/v2/issues/{key}/checks each compare and record the difference. Both read-only token kinds
+// on each route answer as the writer while leaving the parity counter and copy unchanged.
+func TestBothResultsRoutesCompare(t *testing.T) {
+	t.Parallel()
+	rig := newCIParityRigWithReadTokens(t, func(*testServerOptions) {})
+	standingResultsClock(rig.served)
+	callers := rig.readOnlyCallers(t)
+	for index, route := range []string{"/api/v1/issues/%s/results", "/api/v2/issues/%s/checks"} {
+		target := fmt.Sprintf(route, "{key}")
+		t.Run(target, func(t *testing.T) {
+			issue := rig.issue(t, "A difference read on "+target)
+			sha := fmt.Sprintf("%040x", 0xb0e0000+index)
+			rig.open(t, issue, 300+index, sha)
+			rig.lists(sha, completedRun(int64(320+index), ciParityRunName, "success"))
+			rig.revise(t, ciParityRevision(sha, 1, ciCopiedRun(int64(320+index), "failure")))
+			rig.served.ciParity.off = true
+			today, noComparison := rig.readAt(t, fmt.Sprintf(route, issue))
+			if today.Code != http.StatusOK || len(noComparison) != 0 {
+				t.Fatalf("the comparison-off writer answered %d %s and counted %v, want 200 and no comparison",
+					today.Code, today.Body.String(), noComparison)
+			}
+			rig.served.ciParity.off = false
+			before := rig.copyRows(t)
+			for _, caller := range callers {
+				t.Run(caller.who, func(t *testing.T) {
+					readOnly, counted := rig.readRequest(t, caller.request(t, fmt.Sprintf(route, issue)))
+					if readOnly.Code != http.StatusOK || readOnly.Body.String() != today.Body.String() {
+						t.Errorf("the read-only read answered %d %s, want the writer's 200 %s",
+							readOnly.Code, readOnly.Body.String(), today.Body.String())
+					}
+					if len(counted) != 0 {
+						t.Errorf("the read-only read counted %v, want no outcome", counted)
+					}
+					if rows := rig.mismatches(t, issue); len(rows) != 0 {
+						t.Errorf("the read-only read recorded %+v, want no mismatch", rows)
+					}
+					if after := rig.copyRows(t); after != before {
+						t.Errorf("the read-only read changed CI-copy tables:\nbefore %v\nafter %v", before, after)
+					}
+				})
+			}
+			response, counted := rig.readAt(t, fmt.Sprintf(route, issue))
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s answered %d %s", fmt.Sprintf(route, issue), response.Code, response.Body.String())
+			}
+			if response.Body.String() != today.Body.String() {
+				t.Errorf("the comparing writer answered %s, want its comparison-off body %s", response.Body.String(), today.Body.String())
+			}
+			if len(counted) != 1 || counted["mismatch"] != 1 {
+				t.Fatalf("GET %s counted %v, want one mismatch", target, counted)
+			}
+			if fields := ciParityFields(rig.mismatches(t, issue)); fields["ci.state"] != [2]string{"fail", "pass"} {
+				t.Fatalf("GET %s recorded %q, want the state's row, fail in the copy and pass in GitHub", target, fields)
+			}
+		})
+	}
+}
+
+// TestACopyBehindGitHubIsCountedApart: Where GitHub's chosen run of the name is newer than the
+// copy's, of a higher check-run id (newerCIRun) or the same run further on in the CI evidence
+// contract's order (cievidence.CompareRun), the copy has not yet received the revision: the
+// comparison counts copy_behind, not mismatch, and records the outcome's row alone, naming each
+// side's run. A rerun GitHub holds and the copy lacks is one such case, a run of the name the copy's
+// complete head holds none of is another, and a run the copy's complete head holds in progress that
+// GitHub lists completed is a third.
+func TestACopyBehindGitHubIsCountedApart(t *testing.T) {
+	t.Parallel()
+	rig := newCIParityRig(t)
+	for index, row := range []struct {
+		name   string
+		runs   []map[string]any
+		copied []delivery.CopiedCheck
+		want   [2]string
+	}{
+		{"a rerun GitHub holds that the copy lacks",
+			[]map[string]any{completedRun(41, ciParityRunName, "failure"), completedRun(42, ciParityRunName, "success")},
+			[]delivery.CopiedCheck{ciCopiedRun(41, "failure")}, [2]string{"41 completed failure", "42 completed success"}},
+		{"a run of the name the copy's complete head holds none of",
+			[]map[string]any{completedRun(43, ciParityRunName, "success")}, nil, [2]string{"", "43 completed success"}},
+		{"a run the copy holds in progress that GitHub lists completed",
+			[]map[string]any{completedRun(44, ciParityRunName, "success")},
+			[]delivery.CopiedCheck{ciCopiedPending(44, "in_progress")}, [2]string{"44 in_progress", "44 completed success"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			issue := rig.issue(t, "Behind: "+row.name)
+			sha := fmt.Sprintf("%040x", 0xbe41d000+index)
+			rig.open(t, issue, 400+index, sha)
+			rig.lists(sha, row.runs...)
+			// Intake settles a head once each run it holds has completed.
+			rev := ciParityRevision(sha, 1, row.copied...)
+			rev.Settled = !slices.ContainsFunc(row.copied, func(c delivery.CopiedCheck) bool { return c.Status != ciRunCompleted })
+			rig.revise(t, rev)
+			rig.wantOutcome(t, row.name, issue, "copy_behind")
+			rig.wantFields(t, row.name, issue, sha, map[string][2]string{"copy_behind": row.want})
+		})
+	}
+}
+
+// TestIntakesPlantedCasesAreCompared: one row for each case intake plants in its parity run, and
+// the outcome the comparison gives it: a crash after a publish, whose revision is applied twice,
+// matches; a rerun on one SHA matches where the copy holds both runs and is copy_behind where it holds
+// the older alone; one SHA on two pull requests is one head of the copy, which serves both and
+// matches on both; a rollback with unsettled observations is incomplete where the copy's head is not
+// complete and lacks the run, and unresolved where it holds the run unresolved; and the verdict App's
+// empty suite, a complete head with no run of the name where GitHub lists none either, matches.
+func TestIntakesPlantedCasesAreCompared(t *testing.T) {
+	t.Parallel()
+	rig := newCIParityRig(t)
+	for index, row := range []struct {
+		name string
+		run  func(t *testing.T, sha string, number int)
+	}{
+		{"a crash after a publish", func(t *testing.T, sha string, number int) {
+			issue := rig.issue(t, "A crash after a publish")
+			rig.open(t, issue, number, sha)
+			rig.lists(sha, completedRun(81, ciParityRunName, "success"))
+			rev := ciParityRevision(sha, 1, ciCopiedRun(81, "success"))
+			rig.revise(t, rev)
+			if again := rig.revise(t, rev); again.Applied {
+				t.Fatalf("the revision applied again after the crash wrote %+v, want nothing", again)
+			}
+			rig.wantOutcome(t, "a revision applied twice", issue, "match")
+		}},
+		{"a rerun on one SHA, the copy holding both runs", func(t *testing.T, sha string, number int) {
+			issue := rig.issue(t, "A rerun the copy holds")
+			rig.open(t, issue, number, sha)
+			rig.lists(sha, completedRun(82, ciParityRunName, "failure"), completedRun(83, ciParityRunName, "success"))
+			rig.revise(t, ciParityRevision(sha, 1, ciCopiedRun(82, "failure")))
+			rig.revise(t, ciParityRevision(sha, 2, ciCopiedRun(83, "success")))
+			rig.wantOutcome(t, "both runs of one name", issue, "match")
+		}},
+		{"a rerun on one SHA, the copy holding the older run alone", func(t *testing.T, sha string, number int) {
+			issue := rig.issue(t, "A rerun the copy lacks")
+			rig.open(t, issue, number, sha)
+			rig.lists(sha, completedRun(84, ciParityRunName, "failure"), completedRun(85, ciParityRunName, "success"))
+			rig.revise(t, ciParityRevision(sha, 1, ciCopiedRun(84, "failure")))
+			rig.wantOutcome(t, "the older run of one name alone", issue, "copy_behind")
+		}},
+		{"one SHA on two pull requests", func(t *testing.T, sha string, number int) {
+			first, second := rig.issue(t, "The first pull request at one SHA"), rig.issue(t, "The second pull request at one SHA")
+			rig.open(t, first, number, sha)
+			rig.open(t, second, number+1, sha)
+			rig.lists(sha, completedRun(86, ciParityRunName, "success"))
+			rig.revise(t, ciParityRevision(sha, 1, ciCopiedRun(86, "success")))
+			rig.wantOutcome(t, "the first pull request", first, "match")
+			rig.wantOutcome(t, "the second pull request", second, "match")
+		}},
+		{"a rollback with unsettled observations, the copy lacking the run", func(t *testing.T, sha string, number int) {
+			issue := rig.issue(t, "A rollback the copy has not caught")
+			rig.open(t, issue, number, sha)
+			rig.lists(sha, completedRun(87, ciParityRunName, "success"))
+			rev := ciParityRevision(sha, 1)
+			rev.Settled, rev.Complete = false, false
+			rig.revise(t, rev)
+			rig.wantOutcome(t, "an incomplete head lacking the run", issue, "incomplete")
+		}},
+		{"a rollback with unsettled observations, the copy holding the run unresolved", func(t *testing.T, sha string, number int) {
+			issue := rig.issue(t, "A rollback left unresolved")
+			rig.open(t, issue, number, sha)
+			rig.lists(sha, completedRun(88, ciParityRunName, "success"))
+			unresolved := ciCopiedRun(88, "success")
+			unresolved.Unresolved = true
+			rev := ciParityRevision(sha, 1, unresolved)
+			rev.Settled = false
+			rig.revise(t, rev)
+			rig.wantOutcome(t, "the run held unresolved", issue, "unresolved")
+		}},
+		{"the verdict App's empty suite", func(t *testing.T, sha string, number int) {
+			issue := rig.issue(t, "An empty suite")
+			rig.open(t, issue, number, sha)
+			rig.lists(sha, completedRun(89, "lint", "success"))
+			lint := ciCopiedRun(89, "success")
+			lint.Name = "lint"
+			rig.revise(t, ciParityRevision(sha, 1, lint))
+			rig.wantOutcome(t, "a complete head with no run of the name", issue, "match")
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			row.run(t, fmt.Sprintf("%040x", 0x91a07000+index), 500+2*index)
+		})
+	}
+}

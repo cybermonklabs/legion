@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -63,6 +65,13 @@ const (
 	// fixed moment, so two reads of the roster answer alike.
 	driveSessionsJSON = `[{"session_id":"` + driveSession + `","title":"The drive's session","roles":["implementer"],` +
 		`"capabilities":["aside","btw","steer"],"state":"live","last_seen":1763600000000}]`
+	// driveCIRun is the run the drive issue's check CI proves (k6) names, and driveCIRunID its one
+	// run at every commit, which GitHub lists passed (driveGitHub). Two stored open heads select
+	// one differing copy and one absent copy.
+	driveCIRun        = "drive-ci"
+	driveCIRunID      = 7001
+	driveCIHead       = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+	driveCIAbsentHead = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
 )
 
 // driveWorld is the seeded store and the server that serves it: the rig with its stub broker,
@@ -494,12 +503,15 @@ func (w *driveWorld) seed(t *testing.T) {
 	putAgentState(t, w.rig.handler, ada, driveSession, map[string]any{"pinned": true})
 
 	// The results: a verification document with a before_merge, an after_merge and a
-	// default_branch check, each with a result. GitHub names, once they are recorded, the pull
-	// request whose head is the before_merge result's commit, merged into integration/x, which
-	// no row holds; and it answers which branches carry the other results' commits.
+	// default_branch check, each with a result, and a check CI proves, k6. GitHub names, once they
+	// are recorded, the pull request whose head is the before_merge result's commit, merged into
+	// integration/x, which no row holds; it answers which branches carry the other results'
+	// commits. Two other, stored open heads select k6's runs, passed on GitHub, one held failed
+	// by the copy and one absent from it. Only the writer's oracle may compare and enroll them.
 	verification := ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n" +
-		afterMergeAndDefaultChecks
+		afterMergeAndDefaultChecks + "\n" + ciCheckBlock("k6", `negative_control="Break the build and watch the run fail." ci_check="`+driveCIRun+`"`)
 	uploadDocument(t, w.rig.handler, owner, "verification.md", verification)
+	w.seedCICopy(t, delivery.CIHeadOf(refs.Renames{}, driveRepo, driveCIHead))
 	for _, result := range []struct{ check, commit string }{
 		{"k1", headCommit}, {"k4", baseMergeCommit}, {"k4", integrationCommit}, {"k5", mergeCommit},
 	} {
@@ -507,6 +519,8 @@ func (w *driveWorld) seed(t *testing.T) {
 			t.Fatalf("record %s at %s: status=%d body=%s", result.check, result.commit, recorded.Code, recorded.Body.String())
 		}
 	}
+	writeHead(t, w.raw, driveRepo, 48, driveCIHead, "open", issue.Key)
+	writeHead(t, w.raw, driveRepo, 49, driveCIAbsentHead, "open", issue.Key)
 	w.github.answersPulls(func(repo, sha string) string {
 		if sha != headCommit {
 			return `[]`
@@ -623,6 +637,21 @@ func (w *driveWorld) seedWrites(t *testing.T) {
 		t.Fatalf("write a going run past its deadline: %v", err)
 	}
 	w.values["going"] = going
+}
+
+// seedCICopy writes the copy of intake's CI evidence of head as intake's consumer writes it
+// (applyCIRevision): one settled, complete revision whose one run is driveCIRunID of driveCIRun,
+// failed, where GitHub lists it passed (driveGitHub).
+func (w *driveWorld) seedCICopy(t *testing.T, head delivery.CIHead) {
+	t.Helper()
+	completed, _ := time.Parse(time.RFC3339, ciRunCompletedAt)
+	applyCIRevision(t, w.raw.Pool, delivery.CIHeadRevision{
+		Head: head, Revision: 1, Settled: true, Complete: true, RevisionAt: completed,
+		Checks: []delivery.CopiedCheck{{CheckRun: cievidence.CheckRun{
+			AppID: ciParityAppID, ID: driveCIRunID, AppSlug: "github-actions", Name: driveCIRun, Status: ciRunCompleted,
+			Conclusion: "failure", CompletedAt: completed, URL: ciRunURL(driveCIRunID),
+		}}},
+	})
 }
 
 // staleRoster makes the stored route roster an hour past its expiry, so the next read that needs

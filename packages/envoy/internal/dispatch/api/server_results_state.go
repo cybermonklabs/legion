@@ -49,6 +49,9 @@ type serverResultsState struct {
 	// A read-only caller takes no claim and stores no answer. It reads the writers' holds
 	// (Refuses), so its request leaves this process's claims unchanged.
 	commitPulls delivery.CommitPullReads
+	// ciParity is what the results reads' comparison of their CI answer with Dispatch's copy of
+	// intake's CI evidence keeps for the life of the process (results_ci_parity.go).
+	ciParity ciParityState
 	// resultsReads holds the GitHub-capable results computations of this process to
 	// resultsComputationConcurrency (8). Each computation fans out at most resultsReadConcurrency
 	// (8, shared with ciHeadReadConcurrency) reads at once, so results account for at most 64

@@ -164,6 +164,19 @@ It refuses:
   user: its two pods connect through the auth service instead, each as a `dispatch` entry of the
   broker's `BROKER_NATS_SERVICES` for machine id `<hostname>`, with the same grant
   ([`gcp:Dispatch`'s inputs](../README.md#inputs-1)).
+  The set reads, pulls and acknowledges Dispatch's durable `dispatch-ci-revisions` on intake's CI
+  evidence revisions stream `ENVOY_CI_REVISIONS`
+  (`$JS.API.CONSUMER.INFO.ENVOY_CI_REVISIONS.dispatch-ci-revisions`,
+  `$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_REVISIONS.dispatch-ci-revisions`,
+  `$JS.ACK.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>`), and makes, changes and deletes no consumer
+  there and reads none of the stream's stored messages: provisioning makes the durable as the
+  topology table declares it, and the reader binds it.
+  The reader subscribes its own inbox prefix, `_INBOX_envoy._dispatch_ci_revisions.>`
+  (`natsgrant.DispatchCIRevisionsInbox`), never `_INBOX.`, so a pull's answer reaches no session.
+  The set also names the calls of intake's read request on `envoy_ci_state`
+  (`natsgrant.ReadRequestCalls()`): the bucket's stream info, the put of a request's key
+  `$KV.envoy_ci_state.ci.ask.*.*.*` and that key's direct get, which its writes of the bucket
+  already reach ([Permission sets](../README.md#permission-sets)).
 - `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()` (see
   [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon. The set
   holds no consumer delete, so the server refuses the delete each daemon start sends for the

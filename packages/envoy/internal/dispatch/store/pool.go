@@ -531,7 +531,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Twenty-five names are leased. The thirteen timer loops also record each pass in duty_passes
+// Twenty-six names are leased. The thirteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -549,7 +549,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - suggestion-outcomes: the keyed writes' maintenance sweep (api.RunMaintenanceSweep).
 //   - settlement-resumption: the document settlement resumption
 //     (docs.Service.RunSettlementResumption).
-//   - server-processes: the server process registry's prune (processes.RunPrune).
+//   - server-processes: the server process registry's prune (processes.PrunePass), alone
+//     (processes.RunPrune) or, where the process has NATS, with the CI head backfill beside it
+//     (below).
 //   - text-tree-fill: the display tree fill (texttreefill.Run, texttreefill.fillLease).
 //
 // The three leased woken loops bring those loops' names to sixteen:
@@ -573,6 +575,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     (api.RunParentStatusFixAtBoot).
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window: the merge window's evaluator (mergewindow.Run).
+//   - ci-head-backfill: the CI head backfill (delivery.CIHeadBackfill.Run), where the process has
+//     NATS, on the registry prune's goroutine and connection (below).
 //
 // Each name has one caller; each intake takes its own durable's name from its own goroutine,
 // so each of them can be inside Exclusive at once.
@@ -586,6 +590,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // serialises them by itself. Nor is the suggestion outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).
+//
+// The CI head backfill (delivery.CIHeadBackfill.Run, lease ci-head-backfill) is leased and is no
+// caller of its own: it runs on the registry prune's goroutine and that caller's connection, each
+// tick taking the prune's lease and then, where a backfill pass is due, its own, one after the
+// other, so the two leases are one caller and the backfill takes no connection in this count.
 //
 // Each of the three intakes also holds its durable's hold, whose every statement is one statement
 // on a connection of this pool for that statement alone. Two can be in flight per intake at once:

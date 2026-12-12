@@ -833,11 +833,13 @@ type headsStatement struct {
 }
 
 // newHeadsStatement makes both forms of the read whose text after the WITH list is statement:
-// `with recursive`, then terms, which is linkedPullRequestTerms over an Attributor's rename pairs
-// for a statement that reads linked_pulls and "" for one that does not, then the relation
-// pull_request_heads (storedHeadsRelation, or answeredHeadsRelation), then statement. args is how
-// many parameters statement takes, and the answers' parameters are numbered after them. keeps is
-// answeredHeadsRelation's: "" for a read that lays every answer of its request.
+// `with recursive`, then terms, which is issueSubject and the terms over it of the issue's
+// linked pull requests (linkedPullRequestTerms, or issueHeadsTerms for a statement that reads
+// issue_heads) over an Attributor's rename pairs for a statement that reads linked_pulls, and ""
+// for one that does not, then the relation pull_request_heads (storedHeadsRelation, or
+// answeredHeadsRelation), then statement. args is how many parameters statement takes, and the
+// answers' parameters are numbered after them. keeps is answeredHeadsRelation's: "" for a read
+// that lays every answer of its request.
 func newHeadsStatement(terms, statement string, args int, keeps string) headsStatement {
 	with := "with recursive "
 	if terms != "" {
@@ -1304,8 +1306,43 @@ func (a HeadAnswers) args() []any {
 	}
 }
 
-// headsAttributedQuery is HeadsAttributedTo's statement after its WITH list, its two arms
-// HeadAttributedTo's: the attributed rows and the linked ones, the linked ones naming their
+// issueHeadsTerm is the term issue_heads: each open or merged pull request head of an issue of
+// `subjects`, with that issue's key (issue_key), one row for each arm that reads it. Its first arm
+// is the rows attributed to the issue, and its second the rows of the pull requests the issue's
+// links name in a repository it does not resolve to (linked_pulls, joined by linkedHeadJoin),
+// which name that repository in linked_repo, empty for an attributed row. It reads `subjects` and
+// linked_pulls from the terms before it (issueHeadsTerms), and pull_request_heads as the statement
+// names it: the relation a results read's WITH list names after it (headsStatement), which
+// `with recursive` lets a term read, and the table where the statement names no such relation.
+//
+// It is the one rule of which heads are an issue's. HeadsAttributedTo lists one issue's
+// (headsAttributedQuery), HeadAttributedTo asks whether a commit is one of them, and the copy of
+// intake's CI evidence keeps every issue's at any age (ci_head_retention.go). Every head the
+// results read selects is one of the rows of HeadsAttributedTo (api's ciHeadsOf), in every
+// repository scope and at every named commit, so the heads the results read can read and the
+// heads the copy keeps cannot come apart.
+const issueHeadsTerm = `issue_heads as (
+		select s.key as issue_key, h.repo, h.number, h.head_sha, h.state = 'open' as is_open, h.checked_at,
+			h.event_at, '' as linked_repo, h.merged_at, h.attribution_rule
+		from subjects s join pull_request_heads h on h.issue_key = s.key
+		where h.state in ('open', 'merged')
+		union all
+		select l.issue_key, h.repo, h.number, h.head_sha, h.state = 'open', h.checked_at, h.event_at, l.repo,
+			h.merged_at, h.attribution_rule
+		from linked_pulls l
+		` + linkedHeadJoin + `
+		where h.state in ('open', 'merged')
+	)`
+
+// issueHeadsTerms are the terms of issue_heads over the `subjects` term the statement defines
+// before them: the repository walk and the linked pull requests of every subject
+// (linkedPullRequestTerms over renames), then issueHeadsTerm.
+func issueHeadsTerms(renames refs.Renames) string {
+	return linkedPullRequestTerms(renames) + ",\n\t" + issueHeadsTerm
+}
+
+// headsAttributedQuery is HeadsAttributedTo's statement after its WITH list: the rows of
+// issue_heads, those of the one issue its WITH list names, the linked ones naming their
 // repository. `distinct on` the four columns other than linked_repo drops a row both arms read,
 // which a stale attribution can make — one judged while the issue resolved to the pull request's
 // repository — and `linked_repo desc` keeps the linked arm's copy: the row is of a repository the
@@ -1317,26 +1354,16 @@ var headsAttributedQuery = `
 			as newest_merged_in_repo from (
 		select distinct on (number, head_sha, checked_at, event_at)
 			repo, number, head_sha, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule
-		from (
-			select repo, number, head_sha, state = 'open' as is_open, checked_at, event_at, '' as linked_repo,
-				merged_at, attribution_rule
-			from pull_request_heads
-			where issue_key = $1 and state in ('open', 'merged')
-			union all
-			select h.repo, h.number, h.head_sha, h.state = 'open', h.checked_at, h.event_at, l.repo,
-				h.merged_at, h.attribution_rule
-			from linked_pulls l
-			` + linkedHeadJoin + `
-			where h.state in ('open', 'merged')
-		) arms
+		from issue_heads
 		order by number, head_sha, checked_at, event_at, linked_repo desc
 	) heads
 	order by greatest(checked_at, event_at) desc nulls last, number desc`
 
-// headsAttributedRead is headsAttributedQuery whole, for both callers, its linked pull requests
-// read over renames (linkedPullRequestTerms). NewAttributor builds it once from its rename pairs.
+// headsAttributedRead is headsAttributedQuery whole, for both callers: issue_heads of the one issue
+// $1 (issueSubject), its linked pull requests read over renames (issueHeadsTerms). NewAttributor
+// builds it once from its rename pairs.
 func headsAttributedRead(renames refs.Renames) headsStatement {
-	return newHeadsStatement(linkedPullRequestTerms(renames), headsAttributedQuery, 1, "")
+	return newHeadsStatement(issueSubject+", "+issueHeadsTerms(renames), headsAttributedQuery, 1, "")
 }
 
 // HeadsAttributedTo is every open or merged pull request that is issueKey's — attributed to it,

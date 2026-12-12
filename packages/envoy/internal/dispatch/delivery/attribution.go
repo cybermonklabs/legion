@@ -634,6 +634,7 @@ type Attributor struct {
 	windowQuery     string
 	headsRead       headsStatement
 	mergeInRead     headsStatement
+	ciRetainQuery   string
 }
 
 // NewAttributor is the Attributor of renames.
@@ -648,6 +649,7 @@ func NewAttributor(renames refs.Renames) *Attributor {
 		windowQuery:     windowPullRequestsQuery(windowLinkedFrom(renames)),
 		headsRead:       headsAttributedRead(renames),
 		mergeInRead:     mergeInRead(renames),
+		ciRetainQuery:   ciHeadsUnreadableDeletion(renames),
 	}
 }
 

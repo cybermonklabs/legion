@@ -160,7 +160,7 @@ func (state *startupState) serve() {
 	announcer, signIn, serviceTokens := state.announcer, state.signIn, state.serviceTokens
 	exitAfterIntakes, embedder := state.exitAfterIntakes, state.embedder
 	dashboardBuild, signingKey := state.dashboardBuild, state.signingKey
-	registryPruneLeases := state.leases.registryPrune
+	registryPruneLeases, ciHeadBackfill := state.leases.registryPrune, state.ciHeadBackfill
 	documentService, appCtx := state.documentService, state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
@@ -218,7 +218,7 @@ func (state *startupState) serve() {
 		SchemaCreatable:  pmdoc.SchemaCreatable(),
 		EmbedderIdentity: embedderIdentity,
 		FileStore:        fileStore != nil,
-	}, registryPruneLeases, announcer)
+	}, registryPruneLeases, ciHeadBackfill, announcer)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's
 		// heartbeat to lapse (processes.Register's wait, up to a live window and a heartbeat) stops
@@ -273,7 +273,13 @@ func (state *startupState) serve() {
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	exitDeadline, err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
+		deregisterAfterDrain(registration), afterDrainHooks{
+			drained: background.AfterDrain,
+			abandoned: func(reason string) {
+				background.LogCIParityIncomplete(registration.ID, reason)
+			},
+		},
+		registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)

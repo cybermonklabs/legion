@@ -482,9 +482,10 @@ func cutBody(body string) string {
 // driveGitHub is the GitHub the seeded store is read through. The App is installed on
 // acme/widgets, the repository the drive project's issues name, and legion/arch, its
 // architecture source. acme/widgets's default branch is main and it holds every commit asked
-// about; a commit's pull requests are what pulls answers, an empty list where it is nil, and a
-// compare answers what compare does, diverged where it is nil. legion/arch's commits, refs, trees
-// and blobs are architecture_source_test.go's fake repository.
+// about; a commit's pull requests are what pulls answers, an empty list where it is nil, a
+// compare answers what compare does, diverged where it is nil, and a commit's check runs are one
+// passing run of driveCIRun. legion/arch's commits, refs, trees and blobs are
+// architecture_source_test.go's fake repository.
 type driveGitHub struct {
 	mu      sync.Mutex
 	pulls   func(repo, sha string) string
@@ -567,6 +568,16 @@ func (g *driveGitHub) serve(t *testing.T) string {
 			answer = status(base, head)
 		}
 		fmt.Fprintf(w, `{"status":%q}`, answer)
+	})
+	// Every commit's check runs are one run of driveCIRun, which passed: the run the drive issue's
+	// check CI proves names, which the copy holds failed (driveWorld.seed), on one page.
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, r *http.Request) {
+		runs := []map[string]any{completedRun(driveCIRunID, driveCIRun, "success")}
+		if r.URL.Query().Get("page") != "1" {
+			runs = nil
+		}
+		body, _ := json.Marshal(map[string]any{"total_count": 1, "check_runs": runs})
+		_, _ = w.Write(body)
 	})
 	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 }

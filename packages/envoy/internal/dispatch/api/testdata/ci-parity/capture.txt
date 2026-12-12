@@ -1,0 +1,40 @@
+GitHub's check runs (<sha>.json) and commit statuses (<sha>-statuses.json) of the three heads of
+cybermonklabs/legion that ../../../delivery/testdata/ci-revisions.jsonl carries, which
+cmd/dispatch's TestCIParityOnTheServer serves from its fake GitHub. The fake GitHub of the
+recording run served the same files.
+
+Heads:
+  7d189414125abd62f54d9fd6621e0553b275cd03  pull request #6735, open
+  fdeb97c8b5c8b644ec0d81e735de01d1017d4167  pull request #8044, merged 2026-12-09T14:56:52Z
+  cbbfe0f20fa9e310a8ee618ef1f4974968509cd8  pull request #2934, merged 2026-11-07T13:31:42Z
+
+GitHub reads, from packages/envoy, between 2026-12-10T15:24:07Z and 2026-12-10T15:24:12Z:
+  gh api --paginate 'repos/cybermonklabs/legion/commits/<sha>/check-runs?per_page=100' > internal/dispatch/api/testdata/ci-parity/<sha>.json
+  gh api --paginate 'repos/cybermonklabs/legion/commits/<sha>/statuses?per_page=100' > internal/dispatch/api/testdata/ci-parity/<sha>-statuses.json
+Each <sha>.json is that read's output, unchanged; each holds one page (total_count 84, 94 and 37).
+7d189414...-statuses.json and fdeb97c8...-statuses.json are that read's output, unchanged ([]).
+
+cbbfe0f20fa9e310a8ee618ef1f4974968509cd8-statuses.json is NOT GitHub's answer for that head.
+GitHub answered [] for it at 2026-12-10T15:24:12Z. The file is a list derived from real statuses of
+other heads of cybermonklabs/legion: one context with a pending, a failure and a success status,
+newest first, as GitHub lists them. Its sources are the REST captures in
+packages/envoy/internal/contracts/testdata/github/<sha>/statuses.json on legion/INFRA-8376 at
+55ff50ebfcff708b525fe60a8040255b71c31e5f, whose capture.txt there names their commands and
+times:
+  175d7a859059de58dca3d18822fd5e9d42adcdbf  status 54068830613, legion/tester, success
+  72bdb00e47895aee76f61839a701b33db54be9a6  status 57695548693, scratch-proof-gate, pending
+The fields changed on each object (every other field is the source object's, creator included):
+  1st, pending: 72bdb00e's status 57695548693.
+     context  scratch-proof-gate -> legion/tester
+     url      .../statuses/72bdb00e47895aee76f61839a701b33db54be9a6 -> .../statuses/cbbfe0f20fa9e310a8ee618ef1f4974968509cd8
+  2nd, failure: 175d7a85's status 54068830613.
+     id          54068830613 -> 54068830614
+     state       success -> failure
+     created_at  2026-09-13T10:34:11Z -> 2026-09-13T11:34:11Z
+     updated_at  2026-09-13T10:34:11Z -> 2026-09-13T11:34:11Z
+     url         .../statuses/175d7a859059de58dca3d18822fd5e9d42adcdbf -> .../statuses/cbbfe0f20fa9e310a8ee618ef1f4974968509cd8
+  3rd, success: 175d7a85's status 54068830613.
+     url         .../statuses/175d7a859059de58dca3d18822fd5e9d42adcdbf -> .../statuses/cbbfe0f20fa9e310a8ee618ef1f4974968509cd8
+The recording run served this head's statuses in two steps, so its revisions carry two statuses of
+legion/tester: the read answered at 2026-12-10T15:28:02Z was served the 3rd object alone (the
+success), and the read answered at 2026-12-10T15:29:02Z was served the whole file.
