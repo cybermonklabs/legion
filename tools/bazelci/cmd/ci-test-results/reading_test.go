@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const trainHead = "0123456789abcdef0123456789abcdef01234567"
@@ -44,9 +45,8 @@ func TestReduceTrainCommentsKeepsOnlyTheLineForms(t *testing.T) {
 		{"id": "d", "body": "WITHDRAW 7807 " + trainHead, "created_at": "2026-12-08T16:01:00Z"},
 		{"id": "e", "body": "READY #7808 abc123 KEY-7", "created_at": "2026-12-08T16:02:00Z"},
 		{"id": "h", "body": "STACKED 7810, the head comes later", "created_at": "2026-12-08T16:02:30Z"},
-		{"id": "f", "body": "WITHDRAW the last one", "created_at": "2026-12-08T16:03:00Z"},
-		{"id": "i", "body": "READY when CI is green", "created_at": "2026-12-08T16:03:30Z"},
 		{"id": "g", "body": "Merged; READY #7809 " + trainHead + " is next.", "created_at": "2026-12-08T16:04:00Z"},
+		{"id": "i", "body": "Hello", "created_at": "2026-12-08T16:05:00Z"},
 	}
 	raw, err := json.Marshal(comments)
 	if err != nil {
@@ -60,12 +60,8 @@ func TestReduceTrainCommentsKeepsOnlyTheLineForms(t *testing.T) {
 	if string(content) != want {
 		t.Errorf("reduced lines:\n%s\nwant:\n%s", content, want)
 	}
-	wantLeft := []leftOutLine{
-		{"dispatch://KEY-1/comment/f", "it names no pull request"},
-		{"dispatch://KEY-1/comment/i", "it names no pull request"},
-	}
-	if !slices.Equal(left, wantLeft) {
-		t.Errorf("left out %v, want %v", left, wantLeft)
+	if len(left) != 0 {
+		t.Errorf("left out %v, want none", left)
 	}
 	cache, err := trainCache(content)
 	if err != nil {
@@ -77,6 +73,74 @@ func TestReduceTrainCommentsKeepsOnlyTheLineForms(t *testing.T) {
 	}
 	if err := json.Unmarshal(cache, &read); err != nil || len(read) != 6 || read[0].Body != "READY #7806 "+trainHead || read[0].CreatedAt != "2026-12-08T15:08:03Z" || read[4].Body != "READY #7808" {
 		t.Errorf("the cache version 23 reads is %s (%v)", cache, err)
+	}
+}
+
+func TestReduceTrainCommentsRefusesACommentNamingNoPullRequest(t *testing.T) {
+	t.Parallel()
+	// Version 23 counts such comments on its report's line 10 (its own self-test plants
+	// `WITHDRAWN as discussed`), and no public line carries one.
+	for _, body := range []string{"WITHDRAWN as discussed", "WITHDRAW the last one", "READY when CI is green"} {
+		raw, err := json.Marshal([]map[string]string{
+			{"id": "a", "body": "READY #7806 " + trainHead, "created_at": "2026-12-08T15:08:03Z"},
+			{"id": "w", "body": body, "created_at": "2026-12-08T16:03:00Z"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, _, err := reduceTrainComments(raw, "KEY-1")
+		if err == nil || content != nil || !strings.Contains(err.Error(), "dispatch://KEY-1/comment/w") {
+			t.Errorf("%q: file %q, %v, want no file and a refusal naming dispatch://KEY-1/comment/w", body, content, err)
+		}
+	}
+}
+
+func TestCitationMarkersReplaceEachCitationAndNothingElse(t *testing.T) {
+	t.Parallel()
+	original := `TRAIN_ISSUE = "KEYA-8297"
+out += ["fault (dispatch://KEYA-7852/comment/"
+        "bb854fa9-f684-4e17-980e-ec81e9f727f1):", ""]
+note = "a run (dispatch://KEYA-7797 R2), again dispatch://KEYA-7797, census dispatch://KEYA-8063/artifact/api-record-contract-md@v9, done"
+line = f"read from dispatch://{TRAIN_ISSUE}'s comments"
+ok = artifact.startswith("dispatch://")
+m = re.fullmatch(r"(dispatch://[^\s@]+/artifact/[^\s@/]+)@v?([1-9][0-9]*)", text)
+usage = "<dispatch://…/artifact/<slug>>@<version> or <dispatch:// artifact>"
+`
+	want := `TRAIN_ISSUE = "ACME-8297"
+out += ["fault ([citation 1]"
+        "):", ""]
+note = "a run ([citation 2] R2), again [citation 2], census [citation 3], done"
+line = f"read from [citation 4]'s comments"
+ok = artifact.startswith("dispatch://")
+m = re.fullmatch(r"(dispatch://[^\s@]+/artifact/[^\s@/]+)@v?([1-9][0-9]*)", text)
+usage = "<dispatch://…/artifact/<slug>>@<version> or <dispatch:// artifact>"
+`
+	got, back, err := readingCopy([]byte(original), []string{"KEYA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Errorf("copy:\n%s\nwant:\n%s", got, want)
+	}
+	printed := "fault ([citation 1]): a run ([citation 2] R2); census [citation 3]; read from [citation 4]'s comments; ACME-8297's train; [citation 5]"
+	if got, want := mapKeysBack(printed, back), "fault (dispatch://KEYA-7852/comment/bb854fa9-f684-4e17-980e-ec81e9f727f1): a run (dispatch://KEYA-7797 R2); census dispatch://KEYA-8063/artifact/api-record-contract-md@v9; read from dispatch://KEYA-8297's comments; KEYA-8297's train; [citation 5]"; got != want {
+		t.Errorf("mapped back %q, want %q", got, want)
+	}
+	if projects := projectsOf(back); !slices.Equal(projects, []string{"KEYA"}) {
+		t.Errorf("projects %v, want only the ACME keys' KEYA", projects)
+	}
+	if _, _, err := readingCopy([]byte("a [citation 1] dispatch://KEYA-1"), []string{"KEYA"}); err == nil {
+		t.Error("a reader that already holds a citation marker is accepted")
+	}
+	if _, _, err := readingCopy([]byte(`f"dispatch://{TRAIN_ISSUE}"`), []string{"KEYA"}); err == nil {
+		t.Error("a TRAIN_ISSUE citation in a reader that sets no TRAIN_ISSUE is accepted")
+	}
+	for profile, source := range readingSources {
+		for _, l := range strings.Split(string(source), "\n") {
+			if m := citation.FindString(l); m != "" {
+				t.Errorf("%s still cites %s", profile, m)
+			}
+		}
 	}
 }
 
@@ -115,11 +179,13 @@ func TestSummaryScanRefusesWhatWouldBeNewInPublic(t *testing.T) {
 	t.Parallel()
 	source := readingSources["ci-reading-v23"]
 	for _, c := range []struct{ line, want string }{
-		{"lines read from dispatch://ACME-8297's comments", ""},
+		{"lines read from [citation 14]'s comments", ""},
 		{"see https://docs.github.com/ for the budget; ci.yaml and go_legs.py ran", ""},
 		{"job `test (${{ matrix.model.id }})` and code-pass.json on runner.private.uk", ""},
+		{"a workflow_dispatch: event", ""},
 		{"a title naming KEY-7", "an issue key"},
-		{"a reply at dispatch://KEY-7/comment/a", "an issue key"},
+		{"lines read from dispatch://ACME-8297's comments", "a Dispatch link"},
+		{"--background-terms-ref <dispatch://…/artifact/<slug>>@<version>", "a Dispatch link"},
 		{"see dispatch://projects/legion", "a Dispatch link"},
 		{"session 00000000-0000-4000-8000-000000000000", "a session id"},
 	} {
@@ -196,15 +262,57 @@ func TestValidateReadingTakesOneMergeRelativeWindow(t *testing.T) {
 	}
 }
 
-func TestReadingFloorKeepsAThird(t *testing.T) {
+func TestReadingFloorsKeepAThird(t *testing.T) {
 	t.Parallel()
-	for _, limit := range []int{1000, 5000, 5001, 15000} {
-		floor := readingFloor(limit)
+	for _, f := range []struct {
+		budget string
+		floor  func(int) int
+		charge int
+	}{
 		// A reader that last saw exactly the floor may still have its 4 calls in flight charged and
-		// make one more; what is left must stay at or above a third of the limit.
-		left := floor - readerInFlight - 1
-		if 3*left < limit || 3*(left-1) >= limit {
-			t.Errorf("limit %d: floor %d leaves %d at worst, want the least count at or above a third", limit, floor, left)
+		// make one more, each a call, or for GraphQL at most readerQueryPoints points; what is left
+		// must stay at or above a third of the limit.
+		{"core", readingFloor, readerInFlight + 1},
+		{"GraphQL", graphqlFloor, (readerInFlight + 1) * readerQueryPoints},
+	} {
+		for _, limit := range []int{1000, 1001, 5000, 5001, 10000, 15000} {
+			floor := f.floor(limit)
+			left := floor - f.charge
+			if 3*left < limit || 3*(left-1) >= limit {
+				t.Errorf("%s limit %d: floor %d leaves %d at worst, want the least count at or above a third", f.budget, limit, floor, left)
+			}
+			if floor >= limit {
+				t.Errorf("%s limit %d: floor %d leaves the reading nothing", f.budget, limit, floor)
+			}
+		}
+	}
+	// A job token whose GraphQL limit is the copy's default floor of 1,000 points still reads.
+	if got := graphqlFloor(1000); got != 374 {
+		t.Errorf("GraphQL floor for 1,000 points is %d, want 374", got)
+	}
+}
+
+func TestReadingOptionsRefuseWhatTheProfileDoesNotTake(t *testing.T) {
+	t.Parallel()
+	reading := readingOptions{limit: 340 * time.Minute}
+	for _, c := range []struct {
+		mode, profile string
+		o             readingOptions
+		want          string
+	}{
+		{"proof", "kept-go-v9", reading, "no other profile takes it"},
+		{"proof", "race-api-976", reading, "no other profile takes it"},
+		{"proof", "ci-reading-v23", readingOptions{}, "needs --reading-limit"},
+		{"proof", "ci-reading-v18", reading, ""},
+		{"proof", "kept-go-v9", readingOptions{}, ""},
+		{"proof", "race-api-976", readingOptions{}, ""},
+		{"diagnose", "ci-reading-v23", readingOptions{cacheDir: "cache"}, "only record takes --cache-dir"},
+		{"record", "kept-go-v9", readingOptions{}, "record runs only a reading profile"},
+		{"record", "ci-reading-v23", readingOptions{cacheDir: "cache"}, ""},
+	} {
+		err := c.o.refuse(c.mode, c.profile)
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s %s %+v: %v, want %q", c.mode, c.profile, c.o, err, c.want)
 		}
 	}
 }

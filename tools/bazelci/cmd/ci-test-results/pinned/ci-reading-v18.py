@@ -50,7 +50,7 @@ CONTROL_RUN = 45990383360        # printed: at its head, `dispatch-browser / sha
 # 75-min limit, the deciding job of the removal 1 s later), and #6057's `dispatch-browser / shard (3)`, a lost runner
 # (concluded failure, `Initialize containers` cancelled, the runner's shutdown signal in its log).
 CONTROL_CANCEL = (144773559520, 143634587585, 144788370169, 143030674554)
-# Printed controls of the entry's own fault (dispatch://ACME-7852/comment/bb854fa9-f684-4e17-980e-ec81e9f727f1): the
+# Printed controls of the entry's own fault ([citation 1]): the
 # deciding jobs of 10 failed_checks removals whose named failing test was right to fail on the entry's own change.
 CONTROL_OWN = (141930077019, 142378006153, 140968436076, 140985736518, 142524175984, 144290698039, 144130830539,
                143095061705, 141652473534, 141411149000)
@@ -1346,7 +1346,7 @@ def cancelled_jobs(mg, mg_sum, prs, runs, graphs, deciding, lost, pushes):
     PR's next removal is failed_checks and this job decided it. A cancellation where every other unfinished job of
     the run was cancelled within 60 s of it, with neither, is the run cancelled as a whole and only counted. With
     its replacement: a workflow_dispatch run of ci.yaml on the same gh-readonly-queue/ branch at the same head whose
-    run name (ci.yaml's run-name, dispatch://ACME-7797 R2) names `replaces-run` = that run and `job` = the job's
+    run name (ci.yaml's run-name, [citation 2] R2) names `replaces-run` = that run and `job` = the job's
     ci.yaml id, its caller's, or `changes`; and the entry's next removal, if any. The two exceptions the root's R2
     names, a lost runner of the verdict job `ci-ok` and a cancelled `pr-title`, are printed again with their removal
     and the count of same-head re-entries after it (an enqueue with no push between)."""
@@ -1413,7 +1413,7 @@ def cancelled_jobs(mg, mg_sum, prs, runs, graphs, deciding, lost, pushes):
             f"with neither (a) nor (b)) and {other:,} other cancellations with neither (a) nor (b). Replacement: a "
             "`workflow_dispatch` run of `ci.yaml` on the same `gh-readonly-queue/` branch at the same head whose run "
             "name names `replaces-run` = that run and `job` = the job's id, its caller's or `changes` "
-            f"(dispatch://ACME-7797 R2). Job end -> replacement created: p50 / p90 {m1(pct(gaps, .5))} / "
+            f"([citation 2] R2). Job end -> replacement created: p50 / p90 {m1(pct(gaps, .5))} / "
             f"{m1(pct(gaps, .9))} min (n={len(gaps)}; {len(rows) - len(gaps)} with none).", ""] + \
         table(["Run", "PR", "Job", "Ended", "Run concluded", "Why listed", "Replacement run", "Entry's next removal"],
               rows) + ["", "Controls (#6861 `test`, #6680 `envoy-go-build`, #6307 `daemon-go-race (leg 2)`, "
@@ -1499,7 +1499,7 @@ def self_test():
         got = "no row" if row is None else f"{row.split(' | ')[6]}, {row.rstrip(' |').rsplit(' | ', 1)[-1]}"
         bad += got != "1, passes"
         print(f"self-test two losses on one head, run {rid}: {got} (expected 1, passes)")
-    # The entry's own fault, tight form (dispatch://ACME-7852/comment/bb854fa9-f684-4e17-980e-ec81e9f727f1, tightened
+    # The entry's own fault, tight form ([citation 1], tightened
     # by Main): (2) a later push changes the failing test's own file or a file the failure names (#4209, #6296); a
     # push into the test's package or spec directory alone does not count; (1) fails again at the head counts only
     # when no other PR fails with the signature; and the two that stay flaky (merged at the failing head, or passed
@@ -1541,7 +1541,7 @@ def self_test():
         bad += got != want
         print(f"self-test entry's own fault, fails again at the head, {label}: {'own fault' if got else 'other rules'} "
               f"(expected {'own fault' if want else 'other rules'})")
-    # Job logs under gh 2.98 (dispatch://ACME-6469/comment/bc6d5534-45f6-46ae-adbd-9676b8d09ee0): a gh that takes
+    # Job logs under gh 2.98 ([citation 3]): a gh that takes
     # --allow-escape-sequences gets it and reads the log; a log refused for its escapes reads as refused, not gone;
     # a 404 reads as gone. Fake gh answers; nothing is fetched or written.
     escapes = b"the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway\n"
@@ -1967,8 +1967,8 @@ def reading(gh, a, start, end, unknown):
                                   for x in sorted(fc_rows, key=lambda x: x["t"]) if x["cause"] == cause]
     out += [""]
     own = {x["job"].id: x for x in fc_rows if x["job"]}
-    out += ["Controls that must read the entry's own fault (dispatch://ACME-7852/comment/"
-            "bb854fa9-f684-4e17-980e-ec81e9f727f1):", ""]
+    out += ["Controls that must read the entry's own fault ([citation 1]"
+            "):", ""]
     out += [f"- job {c}: " + (f"#{own[c]['pr']}, {own[c]['cause']}" + (f", {own[c]['evidence']}" if own[c].get("evidence")
                                                                        else "")
                               + ("" if own[c]["cause"].startswith("the entry's own fault") else " (DOES NOT HOLD)")

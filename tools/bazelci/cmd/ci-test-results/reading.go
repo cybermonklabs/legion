@@ -36,12 +36,13 @@ var ciReadingV23 []byte
 var readingClock []byte
 
 // readingPins are the canonical CI readings this provider runs, each over one window. Each is a
-// copy of its Dispatch version made by one transform, acmeKeys: every issue key of this
-// deployment's projects reads ACME-<n>, and nothing else changes. readingOriginals holds the
-// hash of the version each copy came from.
+// copy of its Dispatch version made by one transform, readingCopy, in two parts: each Dispatch
+// citation reads as a neutral marker, every other issue key of this deployment's projects reads
+// ACME-<n>, and nothing else changes. readingOriginals holds the hash of the version each copy
+// came from.
 var readingPins = map[string]readerPin{
-	"ci-reading-v18": {Profile: "ci-reading-v18", Version: "18", Filename: "ci-reading.py", SHA256: "9e93e81949b295d04398b78540c9fc4418fa98959cb382d0ba97d63146f93007", Source: "ci-reading.py@18, its keys as ACME-<n>"},
-	"ci-reading-v23": {Profile: "ci-reading-v23", Version: "23", Filename: "ci-reading.py", SHA256: "3421405fa3096871173f62d92d9d137a9b1e49b8ef1ad451e4dd3df0a5559e75", Source: "ci-reading.py@23, its keys as ACME-<n>"},
+	"ci-reading-v18": {Profile: "ci-reading-v18", Version: "18", Filename: "ci-reading.py", SHA256: "61d01c60ac2436ebbc1ffe73a3465ceb5fc60ea32522b563529a8929d054ae3b", Source: "ci-reading.py@18, its citations as markers and its keys as ACME-<n>"},
+	"ci-reading-v23": {Profile: "ci-reading-v23", Version: "23", Filename: "ci-reading.py", SHA256: "296131373b7e83ca2ef18e95bf4635049b99bc2ad26b09f253f778e42ea4c2d6", Source: "ci-reading.py@23, its citations as markers and its keys as ACME-<n>"},
 }
 
 var readingOriginals = map[string]string{
@@ -200,9 +201,9 @@ func alnum(c byte) bool {
 	return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
 }
 
-// acmeKeys is the one transform from a reader's Dispatch version to its embedded copy: each issue
-// key of one of the projects, standing alone as rule 6 reads it, becomes ACME-<n>. back maps each
-// ACME key to the key it stands for; two keys with one number refuse the transform.
+// acmeKeys is the transform's second part: each issue key of one of the projects, standing alone
+// as rule 6 reads it, becomes ACME-<n>. back maps each ACME key to the key it stands for; two keys
+// with one number refuse the transform.
 func acmeKeys(original []byte, projects []string) ([]byte, map[string]string, error) {
 	if bytes.Contains(original, []byte("ACME-")) {
 		return nil, nil, fmt.Errorf("the reader already holds an ACME key")
@@ -229,36 +230,109 @@ func acmeKeys(original []byte, projects []string) ([]byte, map[string]string, er
 	return out.Bytes(), back, nil
 }
 
+// citation is a Dispatch citation in a reader's source: dispatch:// with an issue key, or with the
+// reader's own {TRAIN_ISSUE} in an f-string, and the rest of its path. A comment id carried on in
+// the next adjacent string literal (`.../comment/"` then `"<id>...`) belongs to it. The bare
+// scheme that version 23's ctl_fixed checks and ctl_terms_ref's pattern matches, and the help
+// text's placeholders, name no Dispatch item, so they do not match and stay as they are.
+var citation = regexp.MustCompile(`dispatch://(?:[A-Z][A-Z0-9]*-[0-9]+|\{TRAIN_ISSUE\})(?:/[A-Za-z0-9_-]+)*(?:@v?[0-9]+)?(?:/("\s*")([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?`)
+
+// citationMarker is the neutral text a copy prints where its Dispatch version cites an item.
+var citationMarker = regexp.MustCompile(`\[citation [1-9][0-9]*\]`)
+
+// citationMarkers is the transform's first part: each Dispatch citation becomes a marker numbered
+// in source order, one for each distinct citation, so no Dispatch link reaches a public summary.
+// A citation split across two string literals keeps the literals' break, and its comment id
+// leaves with it. back maps each marker to the citation it stands for, with the reader's
+// TRAIN_ISSUE spelled out.
+func citationMarkers(original []byte) ([]byte, map[string]string, error) {
+	if citationMarker.Match(original) {
+		return nil, nil, fmt.Errorf("the reader already holds a citation marker")
+	}
+	train := ""
+	if m := trainIssueLine.FindSubmatch(original); m != nil {
+		train = string(m[1])
+	}
+	var out bytes.Buffer
+	markers := map[string]string{}
+	back := map[string]string{}
+	last := 0
+	for _, at := range citation.FindAllSubmatchIndex(original, -1) {
+		cited, kept := string(original[at[0]:at[1]]), ""
+		if at[2] >= 0 {
+			cited, kept = string(original[at[0]:at[2]])+string(original[at[4]:at[5]]), string(original[at[2]:at[3]])
+		}
+		marker, ok := markers[cited]
+		if !ok {
+			marker = fmt.Sprintf("[citation %d]", len(markers)+1)
+			markers[cited] = marker
+			if strings.Contains(cited, "{TRAIN_ISSUE}") {
+				if train == "" {
+					return nil, nil, fmt.Errorf("%s cites TRAIN_ISSUE, which the reader does not set", cited)
+				}
+				back[marker] = strings.ReplaceAll(cited, "{TRAIN_ISSUE}", train)
+			} else {
+				back[marker] = cited
+			}
+		}
+		out.Write(original[last:at[0]])
+		out.WriteString(marker + kept)
+		last = at[1]
+	}
+	out.Write(original[last:])
+	return out.Bytes(), back, nil
+}
+
+// readingCopy is the one transform from a reader's Dispatch version to its embedded copy:
+// citationMarkers, then acmeKeys over what is left. back maps each marker and each ACME key back.
+func readingCopy(original []byte, projects []string) ([]byte, map[string]string, error) {
+	marked, back, err := citationMarkers(original)
+	if err != nil {
+		return nil, nil, err
+	}
+	copied, keys, err := acmeKeys(marked, projects)
+	if err != nil {
+		return nil, nil, err
+	}
+	maps.Copy(back, keys)
+	return copied, back, nil
+}
+
 // originalKeys checks that original is the Dispatch version a reading's copy came from and that
-// the transform turns it into the embedded copy byte for byte, and returns the keys to map back.
+// the transform turns it into the embedded copy byte for byte, and returns the map back.
 func originalKeys(profile string, original []byte, projects []string) (map[string]string, error) {
 	if digest := fmt.Sprintf("%x", sha256.Sum256(original)); digest != readingOriginals[profile] {
 		return nil, fmt.Errorf("the original of %s: expected sha256 %s, actual %s", profile, readingOriginals[profile], digest)
 	}
-	copied, back, err := acmeKeys(original, projects)
+	copied, back, err := readingCopy(original, projects)
 	if err != nil {
 		return nil, err
 	}
 	if !bytes.Equal(copied, readingSources[profile]) {
-		return nil, fmt.Errorf("the original of %s, its keys as ACME-<n>, is not the embedded copy", profile)
+		return nil, fmt.Errorf("the original of %s, its citations as markers and its keys as ACME-<n>, is not the embedded copy", profile)
 	}
 	return back, nil
 }
 
-// mapKeysBack turns each ACME key of a printed text back into the key it stands for.
+// mapKeysBack turns each citation marker and each ACME key of a printed text back into what it
+// stands for.
 func mapKeysBack(text string, back map[string]string) string {
-	return issueKey.ReplaceAllStringFunc(text, func(k string) string {
-		if key, ok := back[k]; ok {
-			return key
+	restore := func(k string) string {
+		if was, ok := back[k]; ok {
+			return was
 		}
 		return k
-	})
+	}
+	return issueKey.ReplaceAllStringFunc(citationMarker.ReplaceAllStringFunc(text, restore), restore)
 }
 
-// projectsOf lists the projects whose keys a key map holds.
+// projectsOf lists the projects whose keys a map back holds as ACME keys.
 func projectsOf(back map[string]string) []string {
 	var projects []string
-	for _, key := range back {
+	for acme, key := range back {
+		if !strings.HasPrefix(acme, "ACME-") {
+			continue
+		}
 		project, _, _ := strings.Cut(key, "-")
 		if !slices.Contains(projects, project) {
 			projects = append(projects, project)
@@ -316,22 +390,25 @@ func readKeys(name string) (map[string]string, error) {
 // spells the same text. The summary holds numbers, text the copy spells, the reduced train lines
 // and names read from GitHub's public API for this public repository, so the scan looks for what
 // would be new in public: an issue key (the copy holds only ACME-<n> forms of this deployment's
-// keys), a Dispatch link and a session id. It refuses no hostname as such: the report prints test
-// and workflow file names (`code-pass.json`, `matrix.model.id`) that any hostname rule takes for
-// hosts, and check-private-names.sh's own host rules run over the summary instead.
+// keys) and a session id. A Dispatch link is refused wherever it comes from: the copy cites by
+// marker, so even a placeholder of its help text that printed would publish nothing. The scan
+// refuses no hostname as such: the report prints test and workflow file names (`code-pass.json`,
+// `matrix.model.id`) that any hostname rule takes for hosts, and check-private-names.sh's own host
+// rules run over the summary instead.
 var summaryLeaks = []struct {
-	kind    string
-	pattern *regexp.Regexp
+	kind          string
+	pattern       *regexp.Regexp
+	spelledByCopy bool
 }{
-	{"an issue key", issueKey},
-	{"a Dispatch link", regexp.MustCompile(`(?i)dispatch://[^\s)\]"'` + "`" + `,]*`)},
-	{"a session id", regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)},
+	{"an issue key", issueKey, true},
+	{"a Dispatch link", regexp.MustCompile(`(?i)dispatch://`), false},
+	{"a session id", regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`), true},
 }
 
 func summaryLeak(line string, source []byte) string {
 	for _, l := range summaryLeaks {
 		for _, m := range l.pattern.FindAllString(line, -1) {
-			if !bytes.Contains(source, []byte(m)) {
+			if !l.spelledByCopy || !bytes.Contains(source, []byte(m)) {
 				return l.kind
 			}
 		}
@@ -531,11 +608,11 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	case "proof":
 		// The reading's gh calls are the job's own: its token goes to gh alone.
 		env = append(childEnv(), "GH_TOKEN="+os.Getenv("GITHUB_TOKEN"))
-		floor, err := coreFloor(ctx, env)
+		floors, err := readingFloors(ctx, env)
 		if err != nil {
 			return 1, err
 		}
-		arguments = append(slices.Clone(arguments), "--floor", fmt.Sprint(floor))
+		arguments = append(slices.Clone(arguments), floors...)
 	case "diagnose":
 		index := filepath.Join(scratch, "session")
 		frozen, identity, err := indexSession(captures["gh-session"], index)
@@ -1131,10 +1208,29 @@ type readingOptions struct {
 	cacheDir string
 }
 
+// refuse names an option the mode and profile do not take: a window reading in proof needs
+// --reading-limit, which the workflow passes for the dispatch's reading input alone, and no other
+// profile takes it; only record takes --cache-dir, and record runs only a reading profile.
+func (o readingOptions) refuse(mode, profile string) error {
+	switch {
+	case mode == "proof" && isReadingProfile(profile) != (o.limit > 0):
+		return fmt.Errorf("a window reading in proof needs --reading-limit, the dispatch's reading input, and no other profile takes it")
+	case mode != "record" && o.cacheDir != "":
+		return fmt.Errorf("only record takes --cache-dir")
+	case mode == "record" && !isReadingProfile(profile):
+		return fmt.Errorf("record runs only a reading profile")
+	}
+	return nil
+}
+
 // readerInFlight is how many calls a pinned reader has open at once. Each reader checks the
 // budget it last saw against its floor before it takes one of its 4 call slots, so by the time a
 // call is charged up to 4 others may be charged too.
 const readerInFlight = 4
+
+// readerQueryPoints is the most GraphQL points one query of a pinned reader was charged in the
+// pod's version 23 train-window recording: its batched commit and pull request queries.
+const readerQueryPoints = 8
 
 // readingFloor is the --floor of a proof reading for a job token with this hourly core limit: a
 // third of the limit, rounded up, plus the calls that may be charged after the reader last saw the
@@ -1144,20 +1240,28 @@ func readingFloor(limit int) int {
 	return (limit+2)/3 + readerInFlight + 1
 }
 
-// coreFloor reads the job token's hourly core limit from rate_limit at the start of a proof
-// reading and returns its floor.
-func coreFloor(ctx context.Context, env []string) (int, error) {
-	cmd := exec.CommandContext(ctx, "gh", "api", "rate_limit", "--jq", ".resources.core.limit")
+// graphqlFloor is the --graphql-floor of a proof reading for a job token with this hourly GraphQL
+// limit, by the same rule in points: the queries that may be charged after the reader last saw
+// the budget at the floor each cost at most readerQueryPoints. The copy's own default of 1,000
+// points is never used, since a token whose limit is near it could not read at all.
+func graphqlFloor(limit int) int {
+	return (limit+2)/3 + (readerInFlight+1)*readerQueryPoints
+}
+
+// readingFloors reads the job token's hourly core and GraphQL limits from rate_limit, which costs
+// no call, at the start of a proof reading, and returns the reader's arguments for both floors.
+func readingFloors(ctx context.Context, env []string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "gh", "api", "rate_limit", "--jq", ".resources.core.limit, .resources.graphql.limit")
 	cmd.Env = env
 	out, err := cmd.Output()
 	if err != nil {
-		return 0, fmt.Errorf("gh api rate_limit: %w", err)
+		return nil, fmt.Errorf("gh api rate_limit: %w", err)
 	}
-	var limit int
-	if _, err := fmt.Sscan(string(out), &limit); err != nil || limit < 1 {
-		return 0, fmt.Errorf("the job token's core limit is %q", strings.TrimSpace(string(out)))
+	var core, graphql int
+	if _, err := fmt.Sscan(string(out), &core, &graphql); err != nil || core < 1 || graphql < 1 {
+		return nil, fmt.Errorf("the job token's core and GraphQL limits are %q", strings.TrimSpace(string(out)))
 	}
-	return readingFloor(limit), nil
+	return []string{"--floor", fmt.Sprint(readingFloor(core)), "--graphql-floor", fmt.Sprint(graphqlFloor(graphql))}, nil
 }
 
 // sessionClock is the frozen clock of a recorded session, its first line.

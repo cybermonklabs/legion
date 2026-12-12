@@ -36,7 +36,10 @@ type leftOutLine struct {
 
 // reduceTrainComments writes each train line of the comments of the train issue in the only
 // public forms, in the comments' order, and names each comment that begins as a train line but
-// does not reduce.
+// does not reduce. A comment that begins READY, STACKED or WITHDRAW and names no pull request
+// refuses the whole file: version 23 counts such comments on its report's line 10 over every
+// comment of the issue, and no public line form carries one, so the reduced reading would print a
+// different number from the full read.
 func reduceTrainComments(raw []byte, issue string) ([]byte, []leftOutLine, error) {
 	var comments []struct {
 		ID        string `json:"id"`
@@ -48,6 +51,7 @@ func reduceTrainComments(raw []byte, issue string) ([]byte, []leftOutLine, error
 	}
 	var out strings.Builder
 	var left []leftOutLine
+	var noPR []string
 	for _, c := range comments {
 		link := "dispatch://" + issue + "/comment/" + c.ID
 		first, _, _ := strings.Cut(c.Body, "\n")
@@ -62,7 +66,7 @@ func reduceTrainComments(raw []byte, issue string) ([]byte, []leftOutLine, error
 			// as one that names a pull request but no full head.
 			kind, number = m[1], m[2]
 		} else if trainWord.MatchString(c.Body) {
-			left = append(left, leftOutLine{link, "it names no pull request"})
+			noPR = append(noPR, link)
 			continue
 		} else {
 			continue
@@ -76,6 +80,9 @@ func reduceTrainComments(raw []byte, issue string) ([]byte, []leftOutLine, error
 		default:
 			fmt.Fprintf(&out, "%s #%d%s %sZ\n", kind, n, head, c.CreatedAt[:19])
 		}
+	}
+	if len(noPR) > 0 {
+		return nil, left, fmt.Errorf("no reduced file: %d train comments begin READY, STACKED or WITHDRAW and name no pull request, which version 23 counts on its report's line 10 and no public line carries: %s", len(noPR), strings.Join(noPR, ", "))
 	}
 	content := []byte(out.String())
 	if len(content) == 0 {

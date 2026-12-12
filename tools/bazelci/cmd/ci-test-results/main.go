@@ -247,16 +247,12 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, sessionPath,
 	if err := m.validate(); err != nil {
 		return 2, err
 	}
-	switch {
-	case mode == "proof" && isReadingProfile(m.Profile) != (o.limit > 0):
-		return 2, fmt.Errorf("a window reading in proof needs --reading-limit, the dispatch's reading input, and no other profile takes it")
-	case mode != "record" && o.cacheDir != "":
-		return 2, fmt.Errorf("only record takes --cache-dir")
-	case isReadingProfile(m.Profile):
+	if err := o.refuse(mode, m.Profile); err != nil {
+		return 2, err
+	}
+	if isReadingProfile(m.Profile) {
 		status, err = runReading(ctx, mode, &m, capturesPath, sessionPath, scratch, o, r)
-	case mode == "record":
-		return 2, fmt.Errorf("record runs only a reading profile")
-	default:
+	} else {
 		status, err = runSourceProfile(ctx, mode, &m, capturesPath, scratch, r)
 	}
 	if status >= 0 {
