@@ -16,9 +16,9 @@ import { dialogOpen } from "@legion/design/shell/useDialog";
 import { onFakeClock, tick } from "@legion/design/testing/fake-clock";
 import { nextFrame } from "@legion/design/testing/frames";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type KeyboardEventHandler, type ReactNode, useEffect, useRef, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
@@ -1103,6 +1103,60 @@ test("the facts name the focused node's kind, state and author, and draw no firs
     expect(facts.textContent, "the facts drew the row's first line").not.toContain(question.text);
   } finally {
     view.unmount();
+  }
+});
+
+test("the Time fact follows the focused node and clears for an undated node", async () => {
+  const first: FocusedNode = {
+    at: "2026-11-05T12:00:01Z",
+    id: "first",
+    text: "First words",
+    type: "comment",
+  };
+  const second: FocusedNode = {
+    at: "2026-11-06T13:14:29Z",
+    id: "second",
+    text: "Second words",
+    type: "decision",
+  };
+  const undated: FocusedNode = {
+    id: "undated",
+    text: "Undated words",
+    type: "requirement",
+  };
+  const client = readsHeld();
+  const draw = (node: FocusedNode) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <FocusedNodeProvider>
+          <Focus node={node} />
+          <DetailsFocusedNode issue={issue} state={undefined} />
+        </FocusedNodeProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(draw(first));
+  const facts = () => screen.getByTestId("focused-node-facts");
+  const timeValue = () =>
+    [...facts().querySelectorAll("dl > div")].find(
+      (fact) => fact.querySelector("dt")?.textContent === `${PROPERTY_LABELS.time}:`
+    )?.querySelector("dd");
+  try {
+    await waitFor(() =>
+      expect(timeValue()).toHaveTextContent(new Date(first.at ?? "").toLocaleString())
+    );
+    view.rerender(draw(second));
+    await waitFor(() =>
+      expect(timeValue()).toHaveTextContent(new Date(second.at ?? "").toLocaleString())
+    );
+    expect(facts()).not.toHaveTextContent(new Date(first.at ?? "").toLocaleString());
+    view.rerender(draw(undated));
+    await waitFor(() => expect(facts()).toHaveAttribute("data-focused-node", undated.id));
+    expect(timeValue()).toBeUndefined();
+    expect(facts()).not.toHaveTextContent(new Date(second.at ?? "").toLocaleString());
+  } finally {
+    view.unmount();
+    client.clear();
   }
 });
 
@@ -4831,13 +4885,21 @@ test("a pending collaborators reveal from an unmounted page cannot reopen the ne
 });
 
 /** Holds the issue pane before its read answers, inside the real phone drawer and dialog. */
-function drawPhoneDetails(path: string) {
+function drawPhoneDetails(path: string): PhoneDetailsPage {
   const viewport = stubViewport(PHONE_WIDTH);
   const revealing = new AbortController();
+  const outsideKeys: string[] = [];
+  const handledOutside: KeyboardEventHandler<HTMLButtonElement> = (event) => {
+    outsideKeys.push(`${event.type} ${event.key} on ${event.currentTarget.textContent}`);
+  };
   const controls = render(
     <div>
-      <button type="button">Address source</button>
-      <button type="button">Reader's next place</button>
+      <button onKeyDown={handledOutside} onKeyUp={handledOutside} type="button">
+        Address source
+      </button>
+      <button onKeyDown={handledOutside} onKeyUp={handledOutside} type="button">
+        Reader's next place
+      </button>
     </div>
   );
   const source = controls.getByRole("button", { name: "Address source" });
@@ -4885,11 +4947,6 @@ function drawPhoneDetails(path: string) {
       </>
     );
   }
-  const moves: Element[] = [];
-  const focused = (event: Event) => {
-    if (event.target instanceof Element) moves.push(event.target);
-  };
-  document.addEventListener("focusin", focused, true);
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
@@ -4909,7 +4966,7 @@ function drawPhoneDetails(path: string) {
     dialog,
     drawer,
     hold,
-    moves,
+    outsideKeys,
     reader,
     source,
     view,
@@ -4917,7 +4974,6 @@ function drawPhoneDetails(path: string) {
       revealing.abort();
       view.unmount();
       controls.unmount();
-      document.removeEventListener("focusin", focused, true);
       client.clear();
       for (const read of reads) read.mockRestore();
       viewport();
@@ -4953,9 +5009,6 @@ for (const address of ["collaborators", "activity"] as const) {
           if (dialog === null) throw new Error("The phone Details dialog did not open");
           expect(dialog).toHaveAttribute("aria-modal", "true");
           expect(dialogOpen()).toBe(true);
-          expect(page.moves, "the case missed the phone dialog's own opening focus").toContain(
-            dialog
-          );
           const target =
             address === "collaborators"
               ? within(page.drawer).getByRole("button", { name: PROPERTY_LABELS.collaborators })
@@ -4988,9 +5041,6 @@ test.each(["tv", "to"] as const)(
       if (dialog === null) throw new Error("The phone Details dialog did not open");
       expect(dialog).toHaveAttribute("aria-modal", "true");
       expect(dialogOpen()).toBe(true);
-      expect(page.moves, "the chord did not pass through the dialog's opening stop").toContain(
-        dialog
-      );
       const target =
         chord === "tv"
           ? within(page.drawer).getByTestId("issue-history")
@@ -5001,6 +5051,201 @@ test.each(["tv", "to"] as const)(
       ).toBe(target);
     } finally {
       page.restore();
+    }
+  }
+);
+
+type PhoneDetailsOpening = "/collaborators" | "/activity" | "tv" | "to";
+interface PhoneDetailsPage {
+  dialog: () => HTMLElement | null;
+  drawer: HTMLElement;
+  hold: {
+    closeAutomatically?: () => void;
+    draw?: () => void;
+    reach?: (address: AbortController) => void;
+  };
+  outsideKeys: string[];
+  reader: HTMLElement;
+  source: HTMLElement;
+  view: RenderResult;
+  restore(): void;
+}
+
+function phoneDetailsDestination(
+  page: PhoneDetailsPage,
+  opening: PhoneDetailsOpening
+): HTMLElement {
+  if (opening === "/activity") return within(page.drawer).getByTestId("details-close");
+  if (opening === "tv") return within(page.drawer).getByTestId("issue-history");
+  return within(page.drawer).getByRole("button", { name: PROPERTY_LABELS.collaborators });
+}
+
+/** Opens the original fixture with every frame held, then drains only the opening microtasks.
+ *  A browser key cannot precede those microtasks; no frame or elapsed delay chooses this window. */
+async function openPhoneDetailsBeforeFrame(
+  page: PhoneDetailsPage,
+  opening: PhoneDetailsOpening
+): Promise<HTMLElement> {
+  expect(page.drawer).toHaveAttribute("hidden");
+  expect(page.source).toHaveFocus();
+  act(() => page.hold.draw?.());
+  if (opening === "tv" || opening === "to") {
+    expect(page.drawer).toHaveAttribute("hidden");
+    await userEvent.keyboard(opening);
+  }
+  await act(async () => {});
+  expect(page.drawer).not.toHaveAttribute("hidden");
+  const dialog = page.dialog();
+  expect(dialog).not.toBeNull();
+  if (dialog === null) throw new Error("The held phone Details dialog did not open");
+  expect(dialog).toHaveAttribute("aria-modal", "true");
+  expect(dialogOpen()).toBe(true);
+  // /activity's Close is already its final destination in the opening microtask. There is no
+  // before-Close interval; its safety key uses this same earliest browser-reachable point.
+  if (opening !== "/activity") {
+    expect(
+      phoneDetailsDestination(page, opening),
+      "the held landing ran before any frame"
+    ).not.toHaveFocus();
+  }
+  return dialog;
+}
+
+test("a stale cancellation from a prior frame gate leaves the next gate's callback runnable", async () => {
+  const called: string[] = [];
+  const prior = framesByHand();
+  let stale: number;
+  try {
+    stale = window.requestAnimationFrame(() => {
+      called.push("previous");
+    });
+  } finally {
+    prior.restore();
+  }
+  const current = framesByHand();
+  try {
+    window.requestAnimationFrame(() => {
+      called.push("current");
+    });
+    const cancelled = window.requestAnimationFrame(() => {
+      called.push("cancelled");
+    });
+    window.cancelAnimationFrame(stale);
+    window.cancelAnimationFrame(cancelled);
+    await current.run();
+    expect(called).toEqual(["current"]);
+  } finally {
+    current.restore();
+  }
+});
+
+const PHONE_DETAILS_OPENINGS: readonly PhoneDetailsOpening[] = [
+  "/collaborators",
+  "/activity",
+  "tv",
+  "to",
+];
+
+test.each(PHONE_DETAILS_OPENINGS.map((opening) => [opening] as const))(
+  "the held fresh phone %s opening reaches its final destination without a key",
+  async (opening) => {
+    const frames = framesByHand();
+    let page: PhoneDetailsPage | undefined;
+    try {
+      page = drawPhoneDetails(`/issues/${KEY}${opening.startsWith("/") ? opening : ""}`);
+      const dialog = await openPhoneDetailsBeforeFrame(page, opening);
+      for (let frame = 0; frame < 25; frame += 1) await frames.run();
+      const target = phoneDetailsDestination(page, opening);
+      expect(
+        document.activeElement,
+        "releasing the held opening lost its unchanged final destination"
+      ).toBe(target);
+      if (opening === "/collaborators" || opening === "to") {
+        expect(target).toHaveAttribute("aria-expanded", "true");
+      } else {
+        expect(within(page.drawer).getByTestId("issue-history")).toBeDefined();
+      }
+      expect(page.drawer).not.toHaveAttribute("hidden");
+      expect(dialog).toHaveAttribute("aria-modal", "true");
+      expect(dialogOpen()).toBe(true);
+    } finally {
+      try {
+        await act(async () => page?.restore());
+      } finally {
+        frames.restore();
+      }
+    }
+  }
+);
+
+test.each(PHONE_DETAILS_OPENINGS.map((opening) => [opening] as const))(
+  "the held fresh phone %s opening contains an early ArrowDown before any frame",
+  async (opening) => {
+    const frames = framesByHand();
+    let page: PhoneDetailsPage | undefined;
+    const keys: {
+      type: string;
+      key: string;
+      target: EventTarget | null;
+      active: Element | null;
+    }[] = [];
+    const observe = (event: KeyboardEvent) => {
+      keys.push({
+        type: event.type,
+        key: event.key,
+        target: event.target,
+        active: document.activeElement,
+      });
+    };
+    try {
+      page = drawPhoneDetails(`/issues/${KEY}${opening.startsWith("/") ? opening : ""}`);
+      const dialog = await openPhoneDetailsBeforeFrame(page, opening);
+      const beforeKey = document.activeElement;
+      const outsideBefore = page.outsideKeys.length;
+      window.addEventListener("keydown", observe, { capture: true, passive: true });
+      window.addEventListener("keyup", observe, { capture: true, passive: true });
+      await userEvent.keyboard("{ArrowDown}");
+      const afterKey = document.activeElement;
+      // Read the actual dispatch and handlers before asserting, so a fault still sends the key
+      // to its real target. Neither observer changes focus, prevents default or stops the event.
+      expect({
+        activeInsideBeforeKey: dialog.contains(beforeKey),
+        events: keys.map(({ type, key, target, active }) => ({
+          type,
+          key,
+          targetInside: target instanceof Node && dialog.contains(target),
+          activeInside: dialog.contains(active),
+        })),
+        activeInsideAfterKey: dialog.contains(afterKey),
+        outsideHandled: page.outsideKeys.slice(outsideBefore),
+      }).toEqual({
+        activeInsideBeforeKey: true,
+        events: [
+          { type: "keydown", key: "ArrowDown", targetInside: true, activeInside: true },
+          { type: "keyup", key: "ArrowDown", targetInside: true, activeInside: true },
+        ],
+        activeInsideAfterKey: true,
+        outsideHandled: [],
+      });
+      // ArrowDown is a reader act and expires the delayed destination. Releasing its frames
+      // must leave the reader here, not require the now-cancelled Collaborators/history landing.
+      for (let frame = 0; frame < 25; frame += 1) await frames.run();
+      expect(document.activeElement, "the expired opening took focus after the reader's key").toBe(
+        afterKey
+      );
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(page.outsideKeys.slice(outsideBefore)).toEqual([]);
+      expect(page.drawer).not.toHaveAttribute("hidden");
+      expect(dialog).toHaveAttribute("aria-modal", "true");
+      expect(dialogOpen()).toBe(true);
+    } finally {
+      window.removeEventListener("keydown", observe, true);
+      window.removeEventListener("keyup", observe, true);
+      try {
+        await act(async () => page?.restore());
+      } finally {
+        frames.restore();
+      }
     }
   }
 );

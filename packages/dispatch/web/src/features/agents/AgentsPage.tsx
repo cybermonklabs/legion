@@ -70,13 +70,13 @@ import { useNestedPanels } from "../../components/useNestedPanels";
 import { useSending } from "../../hooks/useSending";
 import { commaListText } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
-import { replyParentOf } from "../conversation/composer-model";
 import {
   type AgentExchangeProps,
   type AgentQuoteReply,
   rowTarget,
   useAgentDeliveryRetry,
 } from "../conversation/ConversationThreads";
+import { replyParentOf } from "../conversation/composer-model";
 import { listedReplies } from "../conversation/conversation-model";
 import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
@@ -95,8 +95,8 @@ import {
 } from "../refs/AgentName";
 import { PostBody } from "../refs/PostBody";
 import { POST_MARK_WORDS, postDeletion } from "../refs/post-marks";
-import { buildMachinePath } from "../refs/routes";
 import { relativeTimeLabel } from "../refs/relative-time";
+import { buildMachinePath } from "../refs/routes";
 import { Timestamp, useRelativeTimeTick } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -558,7 +558,9 @@ function AgentRow({
             className="contents"
             subject={{ sessionId: agent.session_id, storedTitle: agent.title }}
           >
-            <h2 className={`min-w-0 max-w-64 shrink type-body font-semibold ${textPrimaryOnCanvas}`}>
+            <h2
+              className={`min-w-0 max-w-64 shrink type-body font-semibold ${textPrimaryOnCanvas}`}
+            >
               <Tooltip content={label}>
                 <Button
                   aria-controls={detailsId}

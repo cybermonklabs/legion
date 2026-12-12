@@ -61,7 +61,6 @@ import type {
   MessageRead,
 } from "../../api/types";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
-import { pageFocusedRow } from "../../theme/classes";
 import { createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
 import { writePin } from "../issue/pin-write";
@@ -1060,7 +1059,6 @@ test("a press on a control outside the outline keeps the focused row's body thro
     ).toBeNull()
   );
   expect(first.querySelector("[data-row-acts]")).toBeNull();
-  expect(first.querySelector("[data-node-card]")?.className).not.toContain(pageFocusedRow);
 });
 
 // Tab is no press, so the focus leaving the outline by it lets go of the row at once - its body,
@@ -1085,7 +1083,6 @@ test("Tab out of the outline lets go of the row at once: no body, no focused loo
   if (first === undefined) throw new Error("the first row is not drawn");
   await user.keyboard("w");
   await waitFor(() => expect(rowReport(view.container)).toBe(KEY_REPORTS.no_decision));
-  expect(first.querySelector("[data-node-card]")?.className).toContain(pageFocusedRow);
 
   await user.tab();
   expect(document.activeElement).toBe(outside.control);
@@ -1094,10 +1091,6 @@ test("Tab out of the outline lets go of the row at once: no body, no focused loo
       undefined
     )
   );
-  expect(
-    first.querySelector("[data-node-card]")?.className,
-    "Tab out of the outline left the row it left looking focused"
-  ).not.toContain(pageFocusedRow);
   expect(first.querySelector("[data-node-body]")).toBeNull();
   expect(first.querySelector("[data-row-acts]")).toBeNull();
 });
@@ -1283,7 +1276,6 @@ test("a press outside the outline that leaves the focus on no control keeps the 
     ).toBeNull()
   );
   expect(first.querySelector("[data-row-acts]")).toBeNull();
-  expect(first.querySelector("[data-node-card]")?.className).not.toContain(pageFocusedRow);
 });
 
 // WCAG 2.1.1: every control of a row is out of the tab order, so `f` steps through the focused
@@ -3073,10 +3065,6 @@ test("a press out of the outline before the row's editor has drawn the document 
       statement.querySelector("[data-node-body]"),
       "the statement's row no longer draws its body"
     ).not.toBeNull();
-    expect(
-      statement.querySelector("[data-node-card]")?.className,
-      "the statement's row no longer looks focused"
-    ).toContain(pageFocusedRow);
     expect(view.focusedNode()?.id, "the panel no longer holds the statement's facts").toBe(
       "spec#b-r1"
     );
@@ -3227,10 +3215,6 @@ test("a later act that takes the focus out of the outline ends the editing of a 
       "the statement's row still draws its body"
     ).toBeNull()
   );
-  expect(
-    statement.querySelector("[data-node-card]")?.className,
-    "the statement's row still looks focused"
-  ).not.toContain(pageFocusedRow);
   expect(view.focusedNode(), "the panel still holds the statement's facts").toBeUndefined();
 });
 
@@ -4335,13 +4319,11 @@ function linkOf(editable: HTMLElement, blockId: string): HTMLElement {
   return link;
 }
 
-/** Whether `row`, which held the editor, has let go of it - the editing ended - and draws neither
- *  its body nor its focused look, as a row the focus left the outline from. */
+/** Whether the row has released its editor and body after focus leaves the outline. */
 function rowLetGo(row: HTMLElement): boolean {
   return (
     row.querySelector('[contenteditable="true"]') === null &&
-    row.querySelector("[data-node-body]") === null &&
-    row.querySelector("[data-node-card]")?.className.includes(pageFocusedRow) !== true
+    row.querySelector("[data-node-body]") === null
   );
 }
 

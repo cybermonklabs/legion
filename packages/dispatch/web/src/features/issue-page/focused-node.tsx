@@ -12,6 +12,8 @@ import type { NodeType } from "./page-words";
  * itself focused, so the panel draws the facts of something rather than an empty box.
  */
 export interface FocusedNode {
+  /** The model's creation or last-change instant, when that node records one. */
+  readonly at?: string;
   /** Who made it, where the model holds an author: the panel names them by the page's one rule
    *  for an author (`AgentText.author`), so a name the registry learns later reaches it too. */
   readonly author?: Actor;

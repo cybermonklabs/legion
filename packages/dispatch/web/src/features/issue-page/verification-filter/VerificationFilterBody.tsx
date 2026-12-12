@@ -1,4 +1,12 @@
+import { Button } from "@legion/design/components/Button";
 import { Chip } from "@legion/design/components/Chip";
+import { Row } from "@legion/design/components/Row";
+import {
+  TREE_ITEM,
+  TreeItem,
+  TreeRoot,
+  treeNavigationAction,
+} from "@legion/design/components/Tree";
 import { appKeymap } from "@legion/design/shell/keymap";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import {
@@ -435,8 +443,21 @@ export function VerificationFilterBody({
     const row = target.closest<HTMLElement>(TREE_ROW);
     const at = row === null ? -1 : elements.indexOf(row);
     if (row === null || at === -1) return;
-    const to = moveTarget(key, row, elements, at);
-    if (to != null) {
+    // Only statements own child rows; a check's expanded facts are not tree children.
+    // Enter/o keep that product state, while the foundation owns visible-row navigation.
+    const action = treeNavigationAction(
+      key === "j" ? "ArrowDown" : key === "k" ? "ArrowUp" : key,
+      elements.map((element) => ({
+        level: Number(element.getAttribute("aria-level") ?? 1),
+        expanded:
+          element.matches(STATEMENT_ROW) && element.getAttribute("aria-expanded") === "true"
+            ? true
+            : undefined,
+      })),
+      at
+    );
+    const to = action?.kind === "focus" ? elements[action.index] : undefined;
+    if (to !== undefined) {
       event.preventDefault();
       // The row the focus moves to takes the tree's one tab stop, so Tab back into the tree
       // lands on the row the reader left. It takes the focus as an outline's row does
@@ -479,28 +500,26 @@ export function VerificationFilterBody({
           nothing to draw. While a read is out or has failed it holds nothing, and is still the
           tree `t k` and the stage focus; the stage hands a focus on it to a refused read's Retry,
           or to the tree's tab stop once the rows come (`ViewStage`). */}
-      <div
+      <TreeRoot
         aria-label={CONTROL_LABELS.tree}
         className="flex min-w-0 flex-col"
         onKeyDown={keyDown}
         ref={tree}
-        role="tree"
         tabIndex={-1}
       >
         {!answered ? null : !holds ? (
-          <p className={`text-sm leading-5 ${pageQuietText}`} role="none" {...pageChrome}>
+          <p className={`type-body ${pageQuietText}`} role="none" {...pageChrome}>
             {EMPTY_STATE_LINES.verification}
           </p>
         ) : (
           <>
-            <div
+            <TreeItem
               aria-level={1}
               className="flex min-w-0 flex-col"
               data-node-id={view.id}
               data-node-row=""
               data-verification-issue=""
               data-verification-row={view.id}
-              role="treeitem"
               tabIndex={tabIndexFor(view.id)}
             >
               <Summary counts={counts} reading={issue} />
@@ -510,7 +529,7 @@ export function VerificationFilterBody({
                 onPress={setOnly}
                 total={issue.statements.length}
               />
-            </div>
+            </TreeItem>
             <div className={TABLE} data-verification-table="">
               <Headings />
               {shown.map((statement) => (
@@ -533,7 +552,7 @@ export function VerificationFilterBody({
                   out. */}
               {!matched || (only !== undefined && shown.length === 0) ? (
                 <p
-                  className={`${CELL} text-sm leading-5 ${pageQuietText}`}
+                  className={`${CELL} type-body ${pageQuietText}`}
                   data-verification-none=""
                   role="none"
                   {...pageChrome}
@@ -560,7 +579,7 @@ export function VerificationFilterBody({
             </div>
           </>
         )}
-      </div>
+      </TreeRoot>
     </div>
   );
   return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;
@@ -772,23 +791,19 @@ const UNREADABLE_LINES: Readonly<Record<VerificationRead, string>> = {
 /** The seven states a check can be in, in the order the page declares them. */
 const CHECK_STATES = Object.keys(NODE_STATE_WORDS.check) as CheckState[];
 /** A column heading, in the prototype's `.cap`. */
-export const CAP = `text-xs leading-4 font-semibold tracking-[0.08em] uppercase ${pageQuietText}`;
+export const CAP = `type-meta font-semibold ${pageQuietText}`;
 
-/** The body's measure (the prototype's `.ver`): at 760 px and below the width of the element
- *  around it less 20 px, 10 px under what stands above it; from 761 px up 1180 px wide, or that
- *  width less 48 px where that is less, 22 px under it. At every width it stands in the middle of
- *  that element with 120 px under it. */
+/** The body fills its frame inside sheet gutters: 12 px on a narrow frame, 24 px above
+ *  760 px. It stays centred at the shared wide content measure. */
 const BODY =
-  "mx-auto mt-2.5 mb-[120px] flex w-full min-w-0 max-w-[calc(100%-20px)] flex-col min-[761px]:mt-[22px] min-[761px]:w-[1180px] min-[761px]:max-w-[calc(100%-48px)]";
+  "mx-auto mt-2 mb-8 flex w-full max-w-7xl min-w-0 flex-col px-3 min-[761px]:mt-6 min-[761px]:px-6";
 
-/** The table (the prototype's `.vt`): from 761 px up one frame, 1 px round it with 10 px
- *  corners, its rows bands inside it; at 760 px and below no frame, and each row a card of its
- *  own 8 px from the next (`.vcards`). */
-const TABLE = `flex min-w-0 flex-col gap-2 ${pageLineBorder} min-[761px]:gap-0 min-[761px]:overflow-hidden min-[761px]:rounded-[10px] min-[761px]:border min-[761px]:bg-page-paper`;
+/** One card frame above 760 px; below it each row has its own frame and an 8 px gap. */
+const TABLE = `flex min-w-0 flex-col gap-2 ${pageLineBorder} min-[761px]:gap-0 min-[761px]:overflow-hidden min-[761px]:rounded-card min-[761px]:border min-[761px]:bg-bg`;
 
 /** One row of the table: from 761 px up a band of the frame with a rule under it but the last;
  *  at 760 px and below a card of its own, 1 px round it with 8 px corners (`.vcard`). */
-const ROW = `rounded-[8px] border ${pageLineBorder} ${pagePaperBg} min-[761px]:rounded-none min-[761px]:border-x-0 min-[761px]:border-t-0 min-[761px]:last:border-b-0`;
+const ROW = `rounded-card border ${pageLineBorder} ${pagePaperBg} min-[761px]:rounded-none min-[761px]:border-x-0 min-[761px]:border-t-0 min-[761px]:last:border-b-0`;
 
 /** The statement column and the rest, as the prototype's table divides them from 761 px up
  *  (38% and the rest); at 760 px and below one column, where each statement is a card and its
@@ -803,7 +818,7 @@ const CHECK_COLUMNS =
   "grid min-w-0 grid-cols-[minmax(0,1fr)] min-[761px]:grid-cols-[minmax(0,58%)_minmax(0,42%)]";
 
 /** One cell of the table, in the prototype's `.vt td`. */
-const CELL = "min-w-0 px-3 py-[11px]";
+const CELL = "min-w-0 px-3 py-3";
 
 /** Where a result's facts are drawn: in its column, which from 761 px up is the table's
  *  narrowest, 26 per cent of it and some 130 px inside its cell at 761 px. There the facts'
@@ -848,37 +863,6 @@ const TREE_KEYS: ReadonlySet<string> = new Set([
   "o",
 ]);
 
-/** Where a key moves the focus from `row`, the `at`th of the tree's rows (`elements`): the next
- *  row or the one before, the first or the last, a statement's first check, or the statement a
- *  check is drawn under. Right and Left go nowhere from any other row, and no other key moves. */
-function moveTarget(
-  key: string,
-  row: HTMLElement,
-  elements: readonly HTMLElement[],
-  at: number
-): HTMLElement | null | undefined {
-  switch (key) {
-    case "j":
-    case "ArrowDown":
-      return elements[Math.min(at + 1, elements.length - 1)];
-    case "k":
-    case "ArrowUp":
-      return elements[Math.max(at - 1, 0)];
-    case "Home":
-      return elements[0];
-    case "End":
-      return elements.at(-1);
-    case "ArrowRight":
-      return row.matches(STATEMENT_ROW) ? row.querySelector<HTMLElement>(CHECK_ROW) : undefined;
-    case "ArrowLeft":
-      return row.matches(CHECK_ROW)
-        ? row.parentElement?.closest<HTMLElement>(STATEMENT_ROW)
-        : undefined;
-    default:
-      return undefined;
-  }
-}
-
 /** The colour each state is drawn in, which repeats what its word and its shape already say:
  *  met in the passed green, not met in the failed red, unknown quiet. */
 const STATEMENT_TONES: Readonly<Record<StatementState, string>> = {
@@ -890,8 +874,8 @@ const STATEMENT_TONES: Readonly<Record<StatementState, string>> = {
 /** The fill each state takes in the summary's bar, which is decoration: the counts beside it
  *  say the same in words. */
 const STATEMENT_FILLS: Readonly<Record<StatementState, string>> = {
-  met: "bg-page-passed",
-  not_met: "bg-page-failed",
+  met: "bg-success",
+  not_met: "bg-danger",
   unknown: pageHairBg,
 };
 
@@ -938,17 +922,17 @@ function Summary({
   }, [reading]);
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-[18px] rounded-[10px] border px-[18px] py-3.5 ${pageLineBorder} ${pagePaperBg}`}
+      className={`flex min-w-0 flex-wrap items-center gap-4 rounded-card border px-4 py-4 ${pageLineBorder} ${pagePaperBg}`}
       data-verification-summary=""
     >
-      <p className={`text-sm leading-5 font-semibold ${pageInkText}`} data-verification-covered="">
+      <p className={`type-body font-semibold ${pageInkText}`} data-verification-covered="">
         <span {...authorText}>{covered}</span> <span {...pageChrome}>{VERIFICATION_WORDS.of}</span>{" "}
         <span {...authorText}>{total}</span>{" "}
         <span {...pageChrome}>{VERIFICATION_WORDS.covered}</span>
       </p>
       <span
         aria-hidden="true"
-        className={`flex h-3 min-w-[220px] flex-1 overflow-hidden rounded-[6px] ${pageGuideBg}`}
+        className={`flex h-3 min-w-0 basis-56 flex-1 overflow-hidden rounded-control ${pageGuideBg}`}
         data-verification-bar=""
       >
         {STATEMENT_STATES.filter((state) => counts[state] > 0).map((state) => (
@@ -960,11 +944,11 @@ function Summary({
         ))}
       </span>
       <p
-        className={`flex min-w-0 flex-wrap gap-[14px] text-sm leading-5 ${pageMutedText}`}
+        className={`flex min-w-0 flex-wrap gap-4 type-body ${pageMutedText}`}
         data-verification-legend=""
       >
         {STATEMENT_STATES.map((state) => (
-          <span className="inline-flex items-center gap-[5px]" key={state}>
+          <span className="inline-flex items-center gap-1" key={state}>
             <NodeGlyph
               className={`size-3 shrink-0 ${STATEMENT_TONES[state]}`}
               token={GLYPH_TOKENS.statements[state]}
@@ -977,12 +961,12 @@ function Summary({
         ))}
       </p>
       <p
-        className={`flex min-w-0 basis-full flex-wrap gap-x-[14px] gap-y-1 text-xs leading-5 ${pageMutedText}`}
+        className={`flex min-w-0 basis-full flex-wrap gap-x-4 gap-y-1 type-meta ${pageMutedText}`}
         data-verification-check-legend=""
       >
         {CHECK_STATES.map((state) => (
           <span
-            className="inline-flex items-center gap-[5px]"
+            className="inline-flex items-center gap-1"
             data-check-legend-state={state}
             key={state}
           >
@@ -998,7 +982,7 @@ function Summary({
         ))}
       </p>
       {commit === undefined ? null : (
-        <p className={`min-w-0 text-sm leading-5 ${pageMutedText}`} data-verification-commit="">
+        <p className={`min-w-0 type-body ${pageMutedText}`} data-verification-commit="">
           <span {...pageChrome}>{VERIFICATION_WORDS.commit}</span>{" "}
           <code className={`font-mono break-all ${pageInkText}`} {...authorText}>
             {shortCommit(commit)}
@@ -1029,7 +1013,7 @@ function Chips({
   total: number;
 }): ReactNode {
   return (
-    <div className="my-[14px] flex min-w-0 flex-wrap gap-1.5" data-verification-chips="">
+    <div className="my-4 flex min-w-0 flex-wrap gap-2" data-verification-chips="">
       {VERIFICATION_CHIP_ORDER.map((state) => {
         const selected = state === onlyState;
         const name = state ?? "all";
@@ -1044,7 +1028,7 @@ function Chips({
             <span {...pageChrome}>
               {state === undefined ? VERIFICATION_WORDS.all : VERIFICATION_WORDS.states[state]}
             </span>{" "}
-            <span className="text-xs font-medium" {...authorText}>
+            <span className="type-meta font-medium" {...authorText}>
               {state === undefined ? total : counts[state]}
             </span>
           </Chip>
@@ -1126,10 +1110,11 @@ function Statement({
   const node = statement.node;
   const failing = statement.state === "not_met" || node.gaps.includes("no_check");
   return (
-    <div
+    <Row
+      {...TREE_ITEM}
       aria-expanded={statement.checks.length === 0 ? undefined : true}
       aria-level={1}
-      className={`grid ${STATEMENT_COLUMNS} ${ROW} border-l-4 ${failing ? "border-l-page-failed" : "border-l-page-statement"}`}
+      className={`grid ${STATEMENT_COLUMNS} ${ROW} border-l-4 ${failing ? "border-l-danger" : "border-l-text-muted"}`}
       data-node-context={context ? "" : undefined}
       data-node-id={node.id}
       data-node-row=""
@@ -1137,7 +1122,6 @@ function Statement({
       data-statement-state={statement.state}
       data-verification-card=""
       data-verification-row={node.id}
-      role="treeitem"
       tabIndex={tabIndexFor(node.id)}
     >
       {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: a
@@ -1152,7 +1136,7 @@ function Statement({
         }}
       >
         <p
-          className={`mb-0.5 flex items-center gap-1.5 text-xs leading-5 font-semibold ${STATEMENT_TONES[statement.state]}`}
+          className={`mb-1 flex items-center gap-2 type-meta font-semibold ${STATEMENT_TONES[statement.state]}`}
         >
           <NodeGlyph
             className="size-3.5 shrink-0"
@@ -1162,11 +1146,7 @@ function Statement({
             {VERIFICATION_WORDS.states[statement.state]}
           </span>
         </p>
-        <CutWords
-          className={`min-w-0 text-[15px] leading-6 ${pageWordsText}`}
-          tabStops
-          whole={false}
-        >
+        <CutWords className={`min-w-0 type-prose ${pageWordsText}`} tabStops whole={false}>
           <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
         </CutWords>
         {node.parentLine === undefined ? null : (
@@ -1203,7 +1183,7 @@ function Statement({
         )}
         {statement.elsewhere > 0 ? (
           <p
-            className={`${CELL} text-xs leading-5 break-words ${pageQuietText} ${
+            className={`${CELL} type-meta break-words ${pageQuietText} ${
               statement.checks.length === 0 ? "" : `border-t ${pageLineBorder}`
             }`}
             data-verification-elsewhere=""
@@ -1216,7 +1196,7 @@ function Statement({
           </p>
         ) : null}
       </div>
-    </div>
+    </Row>
   );
 }
 
@@ -1314,7 +1294,7 @@ function Check({
             stops of their own, so no role may make them a control that holds controls; the row's
             `aria-expanded` says what a press does. */}
         <div
-          className={`flex min-w-0 items-baseline gap-2 text-sm leading-5 ${pageWordsText} ${focusVisibleRing}`}
+          className={`flex min-w-0 items-baseline gap-2 type-body ${pageWordsText} ${focusVisibleRing}`}
           data-verification-check-words=""
           onClick={pointerPress}
           onKeyDown={(event: KeyboardEvent<HTMLElement>) => {
@@ -1332,7 +1312,7 @@ function Check({
         >
           <span
             aria-hidden="true"
-            className={`mt-1.5 block size-[7px] shrink-0 rounded-full ${pageKindBullet.check}`}
+            className={`mt-2 block size-2 shrink-0 rounded-full ${pageKindBullet.check}`}
           />
           <div className="min-w-0 break-words" data-node-words="">
             <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
@@ -1340,7 +1320,7 @@ function Check({
         </div>
         {surface === "" ? null : (
           <p
-            className={`mt-0.5 text-xs leading-[18px] font-semibold ${pageKindTag.check}`}
+            className={`mt-1 type-meta font-semibold ${pageKindTag.check}`}
             data-check-surface=""
             {...authorText}
           >
@@ -1361,7 +1341,7 @@ function Check({
       <div className={CELL} onClick={pointerPress} onMouseDown={markPress}>
         {check.state === undefined ? null : (
           <p
-            className={`flex items-center gap-1.5 text-xs leading-5 font-semibold ${checkTone(check.state)}`}
+            className={`flex items-center gap-2 type-meta font-semibold ${checkTone(check.state)}`}
           >
             <NodeGlyph
               className="size-3.5 shrink-0"
@@ -1384,20 +1364,21 @@ function Check({
           // the focus a pointer's press puts in the row draws the latest result's facts above
           // this line, which moves it from under the pointer before the press ends, and the
           // click then opens the facts and not the earlier results this line opens in place.
-          <button
+          <Button
             aria-expanded={earlierShown}
-            className={`dispatch-inline-link mt-1 text-xs leading-5 font-medium underline decoration-page-hair underline-offset-[3px] ${pageQuietText}`}
+            className={`dispatch-inline-link mt-1 type-meta font-medium underline decoration-border underline-offset-2 ${pageQuietText}`}
             data-verification-earlier=""
             onClick={() => setEarlierShown(!earlierShown)}
             onMouseDown={(event) => event.preventDefault()}
             type="button"
             {...pageChrome}
+            variant="ghost"
           >
             <span {...authorText}>{check.earlier.length.toLocaleString()}</span>{" "}
             {check.earlier.length === 1
               ? VERIFICATION_WORDS.earlier_one
               : VERIFICATION_WORDS.earlier_many}
-          </button>
+          </Button>
         )}
         {earlierDrawn?.map((result) => (
           <LatestResult
@@ -1411,7 +1392,8 @@ function Check({
     </>
   );
   return (
-    <div
+    <Row
+      {...TREE_ITEM}
       aria-expanded={opened}
       aria-level={loose ? 1 : 2}
       className={
@@ -1434,7 +1416,6 @@ function Check({
         if (pressed === false) onPress(row, undefined);
       }}
       onFocus={() => setFocusInside(true)}
-      role="treeitem"
       tabIndex={tabIndex}
     >
       {loose ? (
@@ -1444,7 +1425,7 @@ function Check({
       ) : (
         cells
       )}
-    </div>
+    </Row>
   );
 }
 
@@ -1466,14 +1447,14 @@ function LatestResult({
   stands: boolean;
 }): ReactNode {
   return (
-    <div
+    <Row
       className="mt-1 min-w-0"
       data-node-id={result.id}
       data-node-type={result.type}
       data-result-stands={stands ? "" : undefined}
       data-verification-result=""
     >
-      <p className={`min-w-0 text-xs leading-[18px] [overflow-wrap:anywhere] ${pageQuietText}`}>
+      <p className={`min-w-0 type-meta [overflow-wrap:anywhere] ${pageQuietText}`}>
         {stands ? (
           <>
             <span className={`font-semibold ${pageInkText}`} {...pageChrome}>
@@ -1493,10 +1474,7 @@ function LatestResult({
         )}
       </p>
       {result.text === "" ? null : (
-        <div
-          className={`mt-0.5 min-w-0 text-sm leading-5 break-words ${pageWordsText}`}
-          data-node-words=""
-        >
+        <div className={`mt-1 min-w-0 type-body break-words ${pageWordsText}`} data-node-words="">
           <RowText markdown={result.text} tabStops tree={result.tree} />
         </div>
       )}
@@ -1505,7 +1483,7 @@ function LatestResult({
           <NodeFacts facts={result.facts.filter((fact) => fact.name !== "commit")} tabStops />
         </div>
       ) : null}
-    </div>
+    </Row>
   );
 }
 
@@ -1556,7 +1534,7 @@ function AlsoUnder({
   if (named.length === 0) return null;
   return (
     <p
-      className={`mt-0.5 min-w-0 text-xs leading-[18px] [overflow-wrap:anywhere] ${pageQuietText}`}
+      className={`mt-1 min-w-0 type-meta [overflow-wrap:anywhere] ${pageQuietText}`}
       data-node-trail=""
     >
       <span {...pageChrome}>{CONTROL_LABELS.also_under} </span>
@@ -1578,7 +1556,7 @@ function Gaps({ node }: { node: TreeNode }): ReactNode {
     <>
       {node.gaps.map((gap) => (
         <p
-          className={`mt-1 min-w-0 text-xs leading-[18px] font-semibold ${pageFailedText}`}
+          className={`mt-1 min-w-0 type-meta font-semibold ${pageFailedText}`}
           data-gap=""
           data-gap-kind={gap}
           key={gap}
@@ -1604,7 +1582,8 @@ function Gaps({ node }: { node: TreeNode }): ReactNode {
 function OtherRow({ node, tabIndex }: { node: TreeNode; tabIndex: 0 | -1 }): ReactNode {
   const deleted = postDeletion({ deleted_at: node.deletedAt, deleted_by: node.deletedBy });
   return (
-    <div
+    <Row
+      {...TREE_ITEM}
       aria-level={1}
       className={`${CELL} ${ROW}`}
       data-node-id={node.id}
@@ -1612,14 +1591,13 @@ function OtherRow({ node, tabIndex }: { node: TreeNode; tabIndex: 0 | -1 }): Rea
       data-node-type={node.type}
       data-verification-other=""
       data-verification-row={node.id}
-      role="treeitem"
       tabIndex={tabIndex}
     >
-      <p className={`text-xs leading-5 ${pageQuietText}`}>
+      <p className={`type-meta ${pageQuietText}`}>
         <span {...pageChrome}>{NODE_TYPE_NAMES[node.type]}</span>
         <EditedMark at={node.editedAt} marks={NODE_EDITED_MARKS} />
       </p>
-      <div className={`min-w-0 text-[15px] leading-6 ${pageWordsText}`} data-node-words="">
+      <div className={`min-w-0 type-prose ${pageWordsText}`} data-node-words="">
         {deleted === null ? (
           <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
         ) : (
@@ -1631,6 +1609,6 @@ function OtherRow({ node, tabIndex }: { node: TreeNode; tabIndex: 0 | -1 }): Rea
       {node.parentLine === undefined ? null : (
         <NodeParentLine line={node.parentLine} spaced tabStops />
       )}
-    </div>
+    </Row>
   );
 }

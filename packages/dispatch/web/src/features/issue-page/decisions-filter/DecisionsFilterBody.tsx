@@ -1,4 +1,6 @@
+import { Button } from "@legion/design/components/Button";
 import { abortOnReaderAct, focusForFollowing } from "@legion/design/components/reader-acts";
+import { TreeRoot } from "@legion/design/components/Tree";
 import { focusIsLoose, focusOnDocument } from "@legion/design/shell/roving";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
@@ -776,7 +778,7 @@ export function DecisionsFilterBody({
     // and the focus are read over the whole of it.
     <section
       aria-label={PRESET_NAMES.decisions}
-      className="mx-auto mt-3.5 mb-[120px] flex w-full max-w-[960px] min-w-0 flex-col max-[761px]:mt-2.5"
+      className="mx-auto mt-4 mb-8 flex w-full max-w-5xl min-w-0 flex-col max-[761px]:mt-2"
       data-decisions-body=""
       onBlur={releaseFocus}
       // A focus on a refused read's Retry is off every row, as one on the foot's control is.
@@ -811,7 +813,7 @@ export function DecisionsFilterBody({
           focus it, as the nearest element that takes the focus, and the focus would go on to
           the tab stop, scroll the page to it and open its body. The outline's tree takes no
           focus from a press either (`IssueTree.tsx`). */}
-      <div
+      <TreeRoot
         aria-label={CONTROL_LABELS.tree}
         aria-owns={footShown && parts.agents.length > 0 ? footRows : undefined}
         className="flex min-w-0 flex-col"
@@ -822,7 +824,6 @@ export function DecisionsFilterBody({
             event.preventDefault();
         }}
         ref={tree}
-        role="tree"
         tabIndex={-1}
       >
         {/* The node the address names where it is neither a question nor a decision stands
@@ -845,18 +846,18 @@ export function DecisionsFilterBody({
                   it holds. Its name is the group's; a tree holds rows and groups alone, so it
                   is no element with a role of its own. */}
               <div
-                className="mt-[22px] mb-1 flex min-w-0 items-baseline gap-2.5 max-[761px]:mt-[18px]"
+                className="mt-6 mb-1 flex min-w-0 items-baseline gap-2 max-[761px]:mt-4"
                 data-decisions-heading=""
               >
                 <span
-                  className={`text-xs leading-[18px] font-semibold tracking-[0.08em] uppercase ${pageInkText}`}
+                  className={`type-meta font-semibold ${pageInkText}`}
                   id={`${headings}-${part}`}
                   {...pageChrome}
                 >
                   {DECISIONS_WORDS.parts[part]}
                 </span>
                 <span
-                  className={`text-xs leading-[18px] ${pageQuietText}`}
+                  className={`type-meta ${pageQuietText}`}
                   data-decisions-count=""
                   {...authorText}
                 >
@@ -867,7 +868,7 @@ export function DecisionsFilterBody({
             </div>
           );
         })}
-      </div>
+      </TreeRoot>
       {parts.agents.length === 0 ? null : (
         <div className="flex min-w-0 flex-col" data-decisions-part="agents">
           {/* The foot (the prototype's `.minor-t`): one control that says how many decisions
@@ -878,11 +879,11 @@ export function DecisionsFilterBody({
               focus until the press is over (`press`), and the focus coming here closes the
               open body of the row that held it, so the control would move up from under the
               pointer before the release, and the click would be lost. */}
-          <div className="mt-[22px] mb-1 flex min-w-0 max-[761px]:mt-[18px]" data-decisions-foot="">
-            <button
+          <div className="mt-6 mb-1 flex min-w-0 max-[761px]:mt-4" data-decisions-foot="">
+            <Button
               aria-controls={footShown ? footRows : undefined}
               aria-expanded={footShown}
-              className={`dispatch-inline-link rounded py-1 text-left text-sm leading-5 font-medium hover:text-page-ink ${pageMutedText} ${focusVisibleRing}`}
+              className={`dispatch-inline-link rounded-control py-1 text-left type-body font-medium hover:text-text ${pageMutedText} ${focusVisibleRing}`}
               data-decisions-heading=""
               id={foot}
               onBlur={footTaken}
@@ -897,13 +898,14 @@ export function DecisionsFilterBody({
               ref={footRef}
               type="button"
               {...pageChrome}
+              variant="ghost"
             >
               <FoldMark open={footShown} />{" "}
               <span data-decisions-count="" {...authorText}>
                 {parts.agents.length}
               </span>{" "}
               {parts.agents.length === 1 ? DECISIONS_WORDS.agents_one : DECISIONS_WORDS.agents_many}
-            </button>
+            </Button>
           </div>
           {footShown ? (
             // biome-ignore lint/a11y/useSemanticElements: a tree owns only its rows and groups of rows; a fieldset is neither.
@@ -930,7 +932,7 @@ export function DecisionsFilterBody({
       parts.review.length === 0 &&
       parts.yours.length === 0 &&
       parts.agents.length === 0 ? (
-        <p className={`py-1 text-sm ${textMutedOnCanvas}`} {...pageChrome}>
+        <p className={`py-1 type-body ${textMutedOnCanvas}`} {...pageChrome}>
           {emptyLine}
         </p>
       ) : null}
@@ -939,17 +941,15 @@ export function DecisionsFilterBody({
   return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;
 }
 
-/** The foot control's mark: a triangle that points right while the foot's decisions are folded
- *  and down while they are drawn, one em square so it takes the size of the control's text, in
- *  its colour. It is a shape and not text, as `IssuePresets.tsx`'s `MenuMark` is, because the
- *  page's typeface keeps neither triangle: as text, each is drawn in a face of the reader's own
- *  machine, at that face's width. The control's `aria-expanded` says whether the foot is open,
- *  so the shape is hidden from assistive technology. */
+/** The foot control's 16 px mark points right while the decisions are folded and down while
+ *  they are drawn. It is a shape because the page's typeface keeps neither triangle. The
+ *  control's `aria-expanded` says whether the foot is open, so the mark is hidden from
+ *  assistive technology. */
 function FoldMark({ open }: { open: boolean }): ReactNode {
   return (
     <svg
       aria-hidden="true"
-      className="inline-block size-[1em] shrink-0 align-middle"
+      className="inline-block size-(--size-mark) shrink-0 align-middle"
       focusable="false"
       viewBox="0 0 16 16"
     >

@@ -80,12 +80,23 @@ export {
   ItemRow,
   ROW_MAX_DEPTH,
   Row,
+  RowBody,
   type RowContextLine,
   type RowFold,
+  RowFoldControl,
+  type RowFoldControlProps,
+  RowGrid,
+  type RowGridProps,
   type RowMark,
+  RowMarkPart,
+  RowMetadata,
+  type RowPartProps,
   type RowProps,
+  RowState,
   type RowStatus,
   type RowStatusState,
+  type RowTreeItem,
+  RowWords,
   rowIndentPx,
 } from "./components/Row";
 export { Segmented, SegmentedItem } from "./components/Segmented";
@@ -100,7 +111,20 @@ export {
 } from "./components/Select";
 export { Switch } from "./components/Switch";
 export { Tooltip } from "./components/Tooltip";
-export { Tree } from "./components/Tree";
+export {
+  TREE_ITEM,
+  Tree,
+  TreeItem,
+  type TreeItemProps,
+  type TreeNavigationAction,
+  type TreeNavigationItem,
+  type TreeNavigationKey,
+  type TreeNode,
+  type TreeProps,
+  TreeRoot,
+  type TreeRootProps,
+  treeNavigationAction,
+} from "./components/Tree";
 export {
   CORNER_RADII,
   FOCUS_RING,

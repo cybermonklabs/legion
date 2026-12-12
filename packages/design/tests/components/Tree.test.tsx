@@ -1,7 +1,15 @@
 import { expect, mock, test } from "bun:test";
-import { Tree } from "@legion/design/components/Tree";
+import { Row } from "@legion/design/components/Row";
+import {
+  TREE_ITEM,
+  Tree,
+  type TreeNode,
+  TreeRoot,
+  treeNavigationAction,
+} from "@legion/design/components/Tree";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { type KeyboardEvent, useRef, useState } from "react";
 
 const items = [
   {
@@ -190,6 +198,105 @@ test("a controlled collapse keeps one Tab stop on the closest visible ancestor",
       <Tree items={items} defaultValue="leaf" expandedValues={["branch"]} aria-label="Files" />
     );
     expect(screen.queryByRole("treeitem", { name: "Leaf" })).not.toBeInTheDocument();
+    expectOneTabStop("Parent");
+  } finally {
+    view.unmount();
+  }
+});
+
+/** A rich host retains its own actions and state; ordinary children use foundation movement. */
+function ComposedTree({ onActivate }: { onActivate: () => void }) {
+  const [active, setActive] = useState("parent");
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const elements = useRef(new Map<string, HTMLDivElement>());
+  const visible: { node: TreeNode; level: number; expanded?: boolean }[] = [];
+  const collect = (nodes: readonly TreeNode[], level: number) => {
+    for (const node of nodes) {
+      const open = node.children?.length ? expanded.has(node.value) : undefined;
+      visible.push({ node, level, expanded: open });
+      if (open) collect(node.children ?? [], level + 1);
+    }
+  };
+  collect(items, 1);
+  const toggle = (value: string) => {
+    setExpanded((held) => {
+      const next = new Set(held);
+      if (next.has(value)) next.delete(value);
+      else next.add(value);
+      return next;
+    });
+  };
+  const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const at = visible.findIndex(({ node }) => node.value === active);
+    const action = treeNavigationAction(event.key, visible, at);
+    if (action?.kind === "focus") {
+      const next = visible[action.index]?.node.value;
+      if (next !== undefined) elements.current.get(next)?.focus();
+    } else if (action?.kind === "expand") {
+      const next = visible[action.index]?.node.value;
+      if (next !== undefined) toggle(next);
+    } else if (event.key === "Enter") {
+      onActivate();
+    } else {
+      return;
+    }
+    event.preventDefault();
+  };
+  return (
+    <TreeRoot aria-label="Rich files" onKeyDown={keyDown}>
+      {visible.map(({ node, level, expanded: open }) => (
+        <Row
+          {...TREE_ITEM}
+          aria-expanded={open}
+          aria-label={node.label}
+          aria-level={level}
+          data-node-id={node.value}
+          key={node.value}
+          onFocus={() => setActive(node.value)}
+          ref={(element) => {
+            if (element === null) elements.current.delete(node.value);
+            else elements.current.set(node.value, element);
+          }}
+          tabIndex={active === node.value ? 0 : -1}
+        >
+          <strong>{node.label}</strong>
+        </Row>
+      ))}
+    </TreeRoot>
+  );
+}
+
+test("composed rich rows open, enter, return and close without losing their one Tab stop", async () => {
+  const user = userEvent.setup();
+  const activated = mock();
+  const view = render(<ComposedTree onActivate={activated} />);
+  try {
+    expect(screen.getByRole("tree", { name: "Rich files" })).toBeInTheDocument();
+    await user.tab();
+    const parent = screen.getByRole("treeitem", { name: "Parent" });
+    expect(parent).toHaveFocus();
+    expect(parent).toHaveAttribute("data-node-id", "parent");
+    await user.keyboard("{ArrowRight}");
+    expect(parent).toHaveAttribute("aria-expanded", "true");
+    expect(parent).toHaveFocus();
+    expectOneTabStop("Parent");
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("treeitem", { name: "Child" })).toHaveFocus();
+    expectOneTabStop("Child");
+    await user.keyboard("{ArrowLeft}");
+    expect(parent).toHaveFocus();
+    await user.keyboard("{ArrowLeft}");
+    expect(parent).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("treeitem", { name: "Child" })).not.toBeInTheDocument();
+    expectOneTabStop("Parent");
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(screen.getByRole("treeitem", { name: "Last" })).toHaveFocus();
+    expectOneTabStop("Last");
+    expect(activated).toHaveBeenCalledTimes(1);
+    await user.keyboard("{End}");
+    expect(screen.getByRole("treeitem", { name: "Last" })).toHaveFocus();
+    await user.keyboard("{ArrowUp}{Home}");
+    expect(parent).toHaveFocus();
     expectOneTabStop("Parent");
   } finally {
     view.unmount();

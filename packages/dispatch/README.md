@@ -471,6 +471,10 @@ property that seems to serve no reader in place until that page's owner decides 
 decision is recorded. A list row, a card, a table cell, a settings row and a status bar keep the
 marks they show, because a reader chooses an item by them.
 
+The issue outline keeps short dates on its rows.
+The existing keyboard Details action exposes the focused node's complete localized instant as the `Time` fact.
+That fact follows the current node and is absent for an undated node; opening it adds no row timestamp stop or tooltip.
+
 ## Phone check
 
 Browser emulation covers responsive layout. A phone acceptance check runs against

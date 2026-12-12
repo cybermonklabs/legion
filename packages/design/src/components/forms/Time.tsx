@@ -9,7 +9,7 @@ export type TimeProps = Omit<ComponentPropsWithRef<"time">, "children" | "dateTi
   focusableWhenNoTooltips?: boolean;
 };
 
-/** Relative time with the full date on focus or hover, or in its name on a tooltip-free surface. */
+/** Relative time with the full date on focus or hover, or described on a tooltip-free surface. */
 export function Time({
   value,
   focusableWhenNoTooltips = true,
@@ -24,6 +24,10 @@ export function Time({
         {...props}
         {...value.dataAttributes}
         dateTime={value.dateTime}
+        aria-description={
+          props["aria-description"] ??
+          (!tooltips && props["aria-describedby"] === undefined ? value.full : undefined)
+        }
         className={["tabular-nums type-meta text-text-muted", FOCUS_RING_CLASS, className]
           .filter(Boolean)
           .join(" ")}
@@ -41,7 +45,6 @@ export function Time({
         ) : (
           value.relative
         )}
-        {!tooltips && <span className="sr-only">{` (${value.full})`}</span>}
       </time>
     </Tooltip>
   );

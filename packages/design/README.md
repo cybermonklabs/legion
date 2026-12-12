@@ -36,6 +36,16 @@ The twelve control families, each entry under `@legion/design/components/` excep
 `PeoplePicker` stays in Dispatch, under `DISPATCH_CONTROL` in `packages/dispatch/web/src/components/dispatch-controls.ts`.
 `PanelTrigger` also exports its parts, `PanelRoot`, `PanelRootTrigger` and `PanelPopup`, for a trigger that stands inside another composition: a person's name that opens a panel (`PersonValue.disclosure`) is the `PanelRootTrigger` of the `PanelRoot` around its card header.
 
+`Tree` exports the data-driven `Tree`, the ordinary-children `TreeRoot` and `TreeItem`, and `TREE_ITEM`, the typed semantic props for a rich `Row` that is itself a tree item.
+Data-driven tree labels are strings; rich content uses ordinary children, never a label renderer.
+Both forms use `treeNavigationAction` for ArrowUp/Down, Home/End, ArrowRight open/enter and ArrowLeft close/parent.
+It takes visible rows' levels, expansion and traversal eligibility and returns a focus or expansion action.
+Product keymap adapters keep their named extra keys, focus hand-offs and controlled single Tab stop, but delegate standard movement to this function.
+`Row` forwards native div refs, data attributes, ARIA and events to its existing frame, preserving its own class recipe and `data-selected` state.
+With no typed heading, rich children remain direct children of that frame, so a marker for their content belongs on the frame itself.
+`RowGrid`, `RowFoldControl`, `RowMarkPart`, `RowWords`, `RowState`, `RowMetadata` and `RowBody` expose those same places for rich outline content through ordinary children.
+The retained `selected` state paints the fill, enclosing hairline and leading rule independently of actual keyboard focus.
+
 The other entries:
 
 | Entries | What they hold |
@@ -187,6 +197,10 @@ A unit test builds a registry of its own with `createKeymap`.
 Under the provider, those controls draw with the host's class strings, keep full values visible and draw no pointer tooltip (`useTooltips()` is `false`).
 Without a provider, they draw with their own classes and may carry tooltips.
 Dispatch builds its value in `packages/dispatch/web/src/features/issue-page/page-looks.ts`, and `features/issue-page/NoTooltips.tsx` mounts the provider with it.
+
+On a tooltip-free surface, `Time` keeps its short visible text and supplies the full value through `aria-description` unless the caller supplies a description or description link.
+An explicit empty description remains empty, and `aria-describedby` retains precedence.
+This metadata is not a visible full-date route; the host must expose that value through its keyboard-reachable content.
 
 ## Focus and scroll
 

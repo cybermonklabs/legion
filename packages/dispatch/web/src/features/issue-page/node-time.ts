@@ -31,3 +31,7 @@ export function shortDay(at: string, now: Date = new Date()): string {
   const words = `${day.getDate()} ${MONTHS[day.getMonth()] ?? ""}`;
   return day.getFullYear() === now.getFullYear() ? words : `${words} ${day.getFullYear()}`;
 }
+
+export function fullNodeTime(at: string): string {
+  return new Date(at).toLocaleString();
+}

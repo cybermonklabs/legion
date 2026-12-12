@@ -1,19 +1,23 @@
+import { Person, Time } from "@legion/design/components/forms";
+import {
+  Row,
+  RowBody,
+  RowFoldControl,
+  RowGrid,
+  RowMarkPart,
+  RowMetadata,
+  RowState,
+  RowWords,
+} from "@legion/design/components/Row";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { Actor, Artifact } from "../../../api/types";
-import {
-  pageFocusedRow,
-  pageKindBullet,
-  pageKindTag,
-  pageOwnWordsRule,
-  pageWordsText,
-} from "../../../theme/classes";
-import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";
 import { DecisionActions, rowActionSelector } from "../DecisionActions";
+import { ChildIssueTag } from "../IssueChildren";
 import type { ParentLine } from "../issue-tree";
 import { NodeGlyph } from "../NodeGlyph";
 import {
@@ -21,16 +25,16 @@ import {
   BodyAuthor,
   KeepOpen,
   MoreWords,
-  NODE_ROW_LAYOUT,
+  NODE_EDITED_MARKS,
+  nodeMetadataOf,
   NodeOptions,
+  NodeState,
   RowActs,
-  RowMargin,
-  type Tone,
   useClamp,
   useRowOnScreen,
 } from "../NodeRow";
 import { DeletedLine, lineOrKindWord, NodeParentLine, useNodeLine } from "../node-line";
-import { shortDay } from "../node-time";
+import { fullNodeTime, shortDay } from "../node-time";
 import { type ThreadMark, ThreadReadMark } from "../outline-thread-read";
 import { useOutlineWriter } from "../outline-writer";
 import { authorText, pageChrome } from "../page-structure";
@@ -44,7 +48,7 @@ import {
   NODE_TYPE_NAMES,
 } from "../page-words";
 import { RowText } from "../RowText";
-import type { AskDeclined, DecisionChange, DecisionsEntry, NamedEntry } from "./decisions-parts";
+import type { AskDeclined, DecisionsEntry, NamedEntry } from "./decisions-parts";
 import { entryStanding } from "./entry-standing";
 
 /** Who the page names: by a name and never an id, with the kind that picks their shape and
@@ -59,11 +63,9 @@ interface RowPerson {
  * One row of the Decisions filter, drawn as the prototype's `.dcard` is: "outline lines, the
  * same as the conversation's".
  *
- * It is a row of the outline, laid out by the outline's own classes (`NODE_ROW_LAYOUT`) and
- * read by the same marks (`[data-node-row]`, `[data-node-content]`, `[data-node-margin]`): its
- * bullet in its kind's colour, its words first, and its kind as one tag, who made it and when
- * on one line, at the right end of the first line from 761 px up and under the words on a
- * phone, with how it stands under them.
+ * The foundation owns the same places as the conversation's rows, with a neutral mark and
+ * the node's words, state and metadata. The custom outline keeps its semantic row, keys and
+ * focus. The same markers identify the row's content and its metadata.
  *
  * An ask draws what its row in the conversation draws, by the same parts: its question, cut at
  * six lines once it is answered, its options, which are the choices of its answer while it is
@@ -90,7 +92,7 @@ interface RowPerson {
  * outline's row does (INFRA-1523, R2 and R3): a deleted one draws the deleted line in place of
  * its words (`DeletedLine`), from the delete and never from its text, which names the actor as
  * no registry knows it and the time as stored; an edited one says ` · edited` after its time in
- * the margin (`RowMargin`), outside its words. The model holds both marks on a comment or a
+ * its metadata, outside its words. The model holds both marks on a comment or a
  * message alone (`TreeNode.deletedAt`, `editedAt`), so no other kind of node carries either
  * mark on its own row. A decision's row draws two marks of other nodes: its parent's, on the
  * parent line, and its Change's ` · edited`, after the Change's words.
@@ -189,7 +191,10 @@ export function DecisionsRow({
   const clamp = useClamp(words, cuttable);
   const [opened, setOpened] = useState(false);
   const clamped = clamp !== undefined && !opened && !body;
-  const tone = toneOf(entry);
+  const context = entry.kind === "named";
+  const metadata = nodeMetadataOf(node, author);
+  const change = entry.kind === "decision" ? entry.change : undefined;
+  const changeAuthor = change === undefined ? undefined : person(change.by);
   // Each statement the entry shaped by its name, and none whose node holds no words: no
   // address, slug or id is drawn in a statement's place (R22).
   const statements = entry.shapes.flatMap((shape) => {
@@ -197,9 +202,8 @@ export function DecisionsRow({
     return name === "" ? [] : [{ name, shape }];
   });
   return (
-    <div
-      aria-level={level}
-      className="relative my-0.5 min-w-0 outline-none"
+    <Row
+      className="relative my-1 min-w-0 outline-none"
       data-node-context={entry.kind === "named" ? "" : undefined}
       data-node-id={node.id}
       data-node-row=""
@@ -208,22 +212,21 @@ export function DecisionsRow({
       onFocus={onFocus}
       onPointerDown={press}
       ref={row}
-      role="treeitem"
       tabIndex={tabStop ? 0 : -1}
+      selected={focused}
+      treeItem={{ level }}
     >
-      <div className={`${NODE_ROW_LAYOUT.box} ${focused ? pageFocusedRow : ""}`} data-node-card="">
-        <span className={NODE_ROW_LAYOUT.bullet} data-node-bullet="">
-          <i
-            aria-hidden="true"
-            className={`block size-[7px] rounded-full ${pageKindBullet[tone]}`}
-          />
-        </span>
-        <div className={NODE_ROW_LAYOUT.content} data-node-content="">
+      <RowGrid className="rounded-control py-1 pr-2" data-node-card="" depth={level - 1}>
+        <RowFoldControl />
+        <RowMarkPart data-node-bullet="">
+          <i aria-hidden="true" className="block size-2 rounded-full bg-text-muted" />
+        </RowMarkPart>
+        <RowWords data-node-content="">
           {/* A replaced decision's words are struck through and grey, beside the word that
               says so (the prototype's `.replaced`). */}
           <div
-            className={`relative text-[15px] leading-6 ${
-              standing?.token === "replaced" ? `line-through ${pageQuietText}` : pageWordsText
+            className={`relative type-prose ${
+              standing?.token === "replaced" ? "line-through text-text-muted" : "text-text"
             } ${clamped ? "overflow-clip" : ""}`}
             data-node-words=""
             ref={words}
@@ -244,7 +247,7 @@ export function DecisionsRow({
             {clamped && !clamp.pictures ? (
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-[linear-gradient(transparent,var(--color-page-paper))]"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-linear-to-b from-transparent to-bg"
               />
             ) : null}
           </div>
@@ -273,13 +276,136 @@ export function DecisionsRow({
           {entry.kind !== "ask" || entry.declined === undefined ? null : (
             <Declined by={person(entry.declined.by)} declined={entry.declined} focused={focused} />
           )}
-          {entry.kind !== "decision" || entry.change === undefined ? null : (
-            <Changed by={person(entry.change.by)} change={entry.change} focused={focused} />
+          {change === undefined || changeAuthor === undefined ? null : (
+            <div
+              className={`mt-1 flex min-w-0 flex-col ${changeAuthor.reader ? "border-l-2 border-text pl-3" : ""}`}
+              data-change-id={change.id}
+              data-decision-change=""
+            >
+              <p className="flex min-w-0 flex-wrap items-center gap-x-2 type-meta text-text-muted">
+                <Link
+                  className="dispatch-inline-link text-accent underline decoration-border-strong underline-offset-4"
+                  data-change-link=""
+                  tabIndex={-1}
+                  to={change.path}
+                  {...pageChrome}
+                >
+                  {DECISIONS_WORDS.change}
+                </Link>
+                <span className="inline-flex items-center gap-1" data-change-by="">
+                  <NodeGlyph
+                    className="size-3 shrink-0"
+                    token={GLYPH_TOKENS.authors[changeAuthor.kind]}
+                  />
+                  <Person
+                    avatar={false}
+                    className={changeAuthor.reader ? "font-semibold [&>span]:text-text" : undefined}
+                    value={{
+                      dataAttributes: authorText,
+                      kind: changeAuthor.kind,
+                      name: changeAuthor.name,
+                    }}
+                  />
+                </span>
+                <span {...pageChrome}>·</span>
+                <Time
+                  className="whitespace-nowrap"
+                  tabIndex={-1}
+                  value={{
+                    dataAttributes: authorText,
+                    dateTime: change.at,
+                    full: fullNodeTime(change.at),
+                    relative: shortDay(change.at),
+                  }}
+                />
+              </p>
+              <div className="type-prose text-text" data-change-words="" {...authorText}>
+                <RowText
+                  focused={focused}
+                  markdown={change.body}
+                  source={change.source}
+                  tree={change.tree}
+                />
+                <EditedMark at={change.editedAt} marks={pageChrome} />
+              </div>
+            </div>
           )}
+        </RowWords>
+        <RowState>
+          <NodeState
+            context={context}
+            node={{
+              ...node,
+              keptBy: entry.kind === "decision" ? entry.keptBy : undefined,
+              state: standing?.token,
+              waiting: entry.kind === "decision" ? review : node.waiting,
+            }}
+          />
+        </RowState>
+        <RowMetadata data-node-margin="">
+          <span
+            className="inline-flex min-w-0 max-w-full flex-wrap items-baseline gap-2 type-meta text-text-muted"
+            data-node-margin-line=""
+          >
+            {node.child !== undefined ? (
+              <span data-node-tag="">
+                <ChildIssueTag child={node.child} tabStops={false} />
+              </span>
+            ) : metadata.kind === undefined ? null : (
+              <span
+                className="inline-flex items-center gap-1 font-semibold whitespace-nowrap text-text-muted"
+                data-node-tag=""
+              >
+                {metadata.kindGlyph === undefined ? null : (
+                  <NodeGlyph className="size-4 shrink-0" token={metadata.kindGlyph} />
+                )}
+                <span {...pageChrome}>{metadata.kind.word}</span>
+              </span>
+            )}
+            {metadata.author === undefined && metadata.time === undefined ? null : (
+              <span
+                className="min-w-0 type-meta text-text-muted [overflow-wrap:anywhere]"
+                data-node-byline=""
+              >
+                {metadata.author === undefined ? null : (
+                  <span
+                    className="inline-flex min-w-0 max-w-full items-center gap-1"
+                    data-author-kind={author.kind}
+                    data-node-author=""
+                  >
+                    <NodeGlyph
+                      className="size-3 shrink-0"
+                      token={GLYPH_TOKENS.authors[author.kind]}
+                    />
+                    <Person
+                      avatar={false}
+                      className={
+                        author.reader && !context ? "font-semibold [&>span]:text-text" : undefined
+                      }
+                      value={metadata.author}
+                    />
+                  </span>
+                )}
+                {metadata.time === undefined ? null : (
+                  <>
+                    {metadata.author === undefined ? null : <span {...pageChrome}> · </span>}
+                    <Time className="whitespace-nowrap" tabIndex={-1} value={metadata.time} />
+                  </>
+                )}
+                <EditedMark
+                  at={node.editedAt}
+                  className="whitespace-nowrap"
+                  marks={NODE_EDITED_MARKS}
+                />
+              </span>
+            )}
+          </span>
+        </RowMetadata>
+        <RowBody>
           {entry.parent === undefined ? null : <EntryParentLine parent={entry.parent} />}
           {statements.length === 0 ? null : (
             <p
-              className={`flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs leading-5 ${pageQuietText}`}
+              className="flex min-w-0 flex-wrap items-baseline gap-x-2 type-meta text-text-muted"
               data-decision-informs=""
             >
               <span className="shrink-0" {...pageChrome}>
@@ -300,7 +426,7 @@ export function DecisionsRow({
                     <span {...authorText}>{name}</span>
                   ) : (
                     <Link
-                      className={`dispatch-inline-link font-semibold hover:underline ${pageKindTag.statement}`}
+                      className="dispatch-inline-link font-semibold text-accent hover:underline"
                       tabIndex={-1}
                       to={shape.path}
                       {...authorText}
@@ -323,7 +449,7 @@ export function DecisionsRow({
               refused write and a Change sent empty write nothing (`DecisionActions.tsx`), so the
               list reads the decision, not this row. */}
           <div
-            className="mt-1 mb-0.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 [&>[role=alert]]:order-last [&>[role=alert]]:basis-full [&>form]:order-last [&>form]:basis-full"
+            className="mt-1 mb-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 [&>[role=alert]]:order-last [&>[role=alert]]:basis-full [&>form]:order-last [&>form]:basis-full"
             data-entry-actions=""
             onClickCapture={(event) => {
               if (event.target instanceof Element && event.target.closest(KEEP) !== null)
@@ -340,7 +466,7 @@ export function DecisionsRow({
             ) : null}
             {entry.path === undefined ? null : (
               <Link
-                className={`dispatch-inline-link text-xs leading-5 font-medium underline decoration-page-hair underline-offset-[3px] ${pageMutedText}`}
+                className="dispatch-inline-link type-meta font-medium text-accent underline decoration-border-strong underline-offset-4"
                 data-entry-link=""
                 tabIndex={-1}
                 to={entry.path}
@@ -359,7 +485,7 @@ export function DecisionsRow({
               in their own places above. */}
           {body ? (
             <div
-              className="mt-1 flex min-w-0 flex-col gap-1 text-sm"
+              className="mt-1 flex min-w-0 flex-col gap-1 type-body"
               data-node-body=""
               data-pinned={pinned ? "" : undefined}
             >
@@ -372,7 +498,7 @@ export function DecisionsRow({
           ) : null}
           {report === undefined ? null : (
             <p
-              className={`text-xs leading-5 ${pageMutedText}`}
+              className="type-meta text-text-muted"
               data-row-report=""
               role="status"
               {...pageChrome}
@@ -380,50 +506,16 @@ export function DecisionsRow({
               {report}
             </p>
           )}
-        </div>
-        {/* The outline's own margin (`NodeRow.tsx`), given how the entry stands as its node's
-            state: the token of the one reading `entryStanding` gives the row and the panel alike.
-            So a decision shows its standing with the reader, not the tree's state, and "Kept
-            by" with the keeper this list holds. A decision waits on the reader where it is an
-            entry of the review list, which draws its state in the decisions' violet: one rule
-            decides the list, and a second decides the mark on a row. An ask waits as the
-            conversation says. The node an address names stands in no state here and is drawn
-            for its context: in its grey, with no reader's ink on its author, and a child issue
-            by its key, as the outline's row draws one. */}
-        <RowMargin
-          author={author}
-          context={tone === "context"}
-          node={{
-            ...node,
-            keptBy: entry.kind === "decision" ? entry.keptBy : undefined,
-            state: standing?.token,
-            waiting: entry.kind === "decision" ? review : node.waiting,
-          }}
-          tabStops={false}
-          tone={tone}
-        />
-        {threadRead === undefined ? null : <ThreadReadMark mark={threadRead} />}
-      </div>
-    </div>
+          {threadRead === undefined ? null : <ThreadReadMark mark={threadRead} />}
+        </RowBody>
+      </RowGrid>
+    </Row>
   );
 }
 
 /** Keep, by the mark `DecisionActions.tsx` writes and reads through its own
  *  `rowActionSelector`, so this file does not spell it. */
 const KEEP = rowActionSelector("keep");
-
-/** A question's colour and a decision's; and for the node an address names, which is no entry
- *  of the list, the grey G's outline gives a node it draws for its context (`NodeRow.tsx`). */
-function toneOf(entry: DecisionsEntry | NamedEntry): Tone {
-  switch (entry.kind) {
-    case "ask":
-      return "question";
-    case "decision":
-      return "decision";
-    case "named":
-      return "context";
-  }
-}
 
 /**
  * That a person declined this question, under it (R2: "a declined ask reads as a question the
@@ -448,17 +540,17 @@ function Declined({
   const own = by.reader && note !== undefined;
   return (
     <div
-      className={`mt-1 flex min-w-0 flex-col ${own ? pageOwnWordsRule : ""}`}
+      className={`mt-1 flex min-w-0 flex-col ${own ? "border-l-2 border-text pl-3" : ""}`}
       data-ask-declined=""
     >
-      <p
-        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-5 ${pageQuietText}`}
-      >
+      <p className="flex min-w-0 flex-wrap items-center gap-x-2 type-meta text-text-muted">
         <span className="inline-flex items-center gap-1" data-declined-by="">
           <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.authors[by.kind]} />
-          <span className={by.reader ? `font-semibold ${pageInkText}` : ""} {...authorText}>
-            {by.name}
-          </span>
+          <Person
+            avatar={false}
+            className={by.reader ? "font-semibold [&>span]:text-text" : undefined}
+            value={{ dataAttributes: authorText, kind: by.kind, name: by.name }}
+          />
         </span>
         {/* A space between the two, so the line reads as one sentence to a reader who hears it
             or copies it: the gap the line draws is no character. */}{" "}
@@ -466,7 +558,7 @@ function Declined({
       </p>
       {note === undefined ? null : (
         <div
-          className={`text-[15px] leading-6 ${own ? pageInkText : pageWordsText}`}
+          className="type-prose text-text"
           data-declined-note=""
           {...authorText}
         >
@@ -503,7 +595,7 @@ function EntryParentLine({ parent }: { parent: ParentLine }): ReactNode {
   }
   return (
     <p
-      className={`flex min-w-0 items-baseline gap-1 text-xs leading-5 ${pageQuietText}`}
+      className="flex min-w-0 items-baseline gap-1 type-meta text-text-muted"
       data-node-parent-line=""
       data-parent-id={parent.id}
       data-parent-type={parent.type}
@@ -517,69 +609,3 @@ function EntryParentLine({ parent }: { parent: ParentLine }): ReactNode {
   );
 }
 
-/**
- * The change a person asked of this decision, under its words (the tester's F6: "the change
- * must be drawn under, or tied to, the decision it changes"): who asked and when, as every
- * author is drawn (R9), what they wrote, and a link to it in the conversation, where it is
- * replied to. What they wrote is drawn as a person's answer under an ask is (`NodeRow.tsx`'s
- * `AskAnswer`), by the row's own reader (`RowText`): from the server's reading of it, and where
- * the read sent none from the page's own parse of it. The reader's own words carry the ink rule
- * (R34). A change its author edited says ` · edited` after the words (`EditedMark`, deleted-post
- * R2), in the page's own words; a deleted one is no change of the decision (`decisionChanges`)
- * and is not drawn here.
- */
-function Changed({
-  by,
-  change,
-  focused,
-}: {
-  by: RowPerson;
-  change: DecisionChange;
-  /** Whether the row holds the focus (`RowText`'s `focused`). */
-  focused: boolean;
-}): ReactNode {
-  return (
-    <div
-      className={`mt-1 flex min-w-0 flex-col ${by.reader ? pageOwnWordsRule : ""}`}
-      data-change-id={change.id}
-      data-decision-change=""
-    >
-      <p
-        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-5 ${pageQuietText}`}
-      >
-        <Link
-          className="dispatch-inline-link underline decoration-page-hair underline-offset-[3px]"
-          data-change-link=""
-          tabIndex={-1}
-          to={change.path}
-          {...pageChrome}
-        >
-          {DECISIONS_WORDS.change}
-        </Link>
-        <span className="inline-flex items-center gap-1" data-change-by="">
-          <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.authors[by.kind]} />
-          <span className={by.reader ? `font-semibold ${pageInkText}` : ""} {...authorText}>
-            {by.name}
-          </span>
-        </span>
-        <span {...pageChrome}>·</span>
-        <span className="whitespace-nowrap" {...authorText}>
-          {shortDay(change.at)}
-        </span>
-      </p>
-      <div
-        className={`text-[15px] leading-6 ${by.reader ? pageInkText : pageWordsText}`}
-        data-change-words=""
-        {...authorText}
-      >
-        <RowText
-          focused={focused}
-          markdown={change.body}
-          source={change.source}
-          tree={change.tree}
-        />
-        <EditedMark at={change.editedAt} marks={pageChrome} />
-      </div>
-    </div>
-  );
-}

@@ -1583,6 +1583,7 @@ function landingParent(
 export function focusedNodeOf(node: TreeNode): FocusedNode {
   const item = conversationItem(node);
   return {
+    ...(node.at === undefined ? {} : { at: node.at }),
     ...(node.author === undefined ? {} : { author: node.author }),
     id: node.id,
     ...(item === undefined ? {} : { item }),

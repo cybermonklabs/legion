@@ -1,6 +1,9 @@
 import { Chip } from "@legion/design/components/Chip";
+import { Row } from "@legion/design/components/Row";
+import { TREE_ITEM, TreeRoot, treeNavigationAction } from "@legion/design/components/Tree";
 import { useKeymap } from "@legion/design/shell/keymap";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import { SIZES } from "@legion/design/theme/tokens";
 import { useQueries } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -266,17 +269,14 @@ export function PlanFilterBody({
     [leaves]
   );
   const drawnBody = (
-    <div
-      className="mt-3 mb-[120px] flex w-full min-w-0 flex-col max-[761px]:mt-0"
-      data-plan-body=""
-    >
+    <div className="mt-3 mb-8 flex w-full min-w-0 flex-col max-[761px]:mt-0" data-plan-body="">
       {/* Each line, one in the page's words with a Retry that asks its read alone again, over
           the tree (`FailedReadLine`), each in an element that names its read. The stage the view
           is drawn in keeps the focus in the view when a line leaves with the focus in it, and
           hands a focus on the empty tree to a Retry or to the rows once they come
           (`slots/stage.tsx`). */}
       {failedLines.map((line) => (
-        <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
+        <div className="mb-2" data-plan-unreadable={line.key} key={line.key}>
           <FailedReadLine
             failure={line.failure}
             message={line.message}
@@ -285,17 +285,13 @@ export function PlanFilterBody({
           />
         </div>
       ))}
-      {/* The one control: the chart of time, or the ordered steps. A plan with no task has
-          nothing to switch between. The box is 22 px under the view row, and 10 px at 760 px
-          and below, as the prototype's `.plan` is: the issue's column already stands 10 px
-          under the row (`pt-2.5` of `[data-testid="issue-column"]`), so the box adds 12 px, and
-          nothing at 760 px and below. The 120 px above the page's foot are the box's, so the
-          steps keep them as the chart does. */}
+      {/* The chart and ordered steps keep the same sheet spacing. A plan with no task has
+          nothing to switch between. */}
       {empty ? null : (
         // biome-ignore lint/a11y/useSemanticElements: two toggles of one control; a fieldset would draw a frame the picture has none of.
         <div
           aria-label={PRESET_NAMES.plan}
-          className="mb-2.5 flex min-w-0 flex-wrap gap-1.5"
+          className="mb-2 flex min-w-0 flex-wrap gap-2"
           data-plan-switch=""
           role="group"
         >
@@ -327,16 +323,15 @@ export function PlanFilterBody({
         // for its first answer or running again (`PlanReads`' `out`), and not while each read
         // not yet answered is refused and waits, for its Retry or for the network.
         <div className="mb-3 flex min-w-0 flex-col" ref={treeBox}>
-          <div
+          <TreeRoot
             aria-busy={reads.state === "waiting" || (reads.state === "failed" && reads.out)}
             aria-describedby={saysEmpty ? emptyLineId : undefined}
             aria-label={CONTROL_LABELS.tree}
             className="flex min-w-0 flex-col"
-            role="tree"
             tabIndex={-1}
           />
           {saysEmpty ? (
-            <p className={`py-1 text-sm ${textMutedOnCanvas}`} id={emptyLineId} {...pageChrome}>
+            <p className={`py-1 type-body ${textMutedOnCanvas}`} id={emptyLineId} {...pageChrome}>
               {emptyLine}
             </p>
           ) : null}
@@ -403,15 +398,15 @@ function cycleIds(tasks: readonly TreeNode[]): string {
  *  any link does: a task of a cycle is reached by the keyboard in both drawings. */
 function CycleLine({ cycle, inChart = false }: { cycle: PlanCycle; inChart?: boolean }): ReactNode {
   return (
-    <p
-      className={`mb-2.5 flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm leading-5 ${pageMutedText}`}
+    <Row
+      className={`mb-2 flex min-w-0 flex-wrap items-baseline gap-x-2 type-body ${pageMutedText}`}
       data-plan-cycle=""
     >
       <span {...pageChrome}>{PLAN_WORDS.cycle}</span>
       {cycle.tasks.map((task) => (
         <TaskLink inChart={inChart} key={task.id} task={task} />
       ))}
-    </p>
+    </Row>
   );
 }
 
@@ -474,7 +469,7 @@ function TaskLink({ inChart, task }: { inChart: boolean; task: TreeNode }): Reac
     </span>
   ) : (
     <Link
-      className={`dispatch-inline-link min-w-0 break-words underline decoration-page-hair underline-offset-[3px] ${pageMutedText}`}
+      className={`dispatch-inline-link min-w-0 break-words underline decoration-border underline-offset-2 ${pageMutedText}`}
       {...(inChart ? { tabIndex: -1 } : {})}
       to={href}
       {...line.marks}
@@ -485,23 +480,17 @@ function TaskLink({ inChart, task }: { inChart: boolean; task: TreeNode }): Reac
   );
 }
 
-/** The chart's three columns, as the prototype's `.prow` divides them: the step, the time, and
- *  what the step serves; at 1240 px and below the checkpoint's narrower outer columns. At 760 px
- *  and below the head row is not drawn and each row is a card that lays its parts out itself
- *  (`BarRow`, `.pitem`). "And below" is one pixel over the width: Tailwind writes an arbitrary
- *  `max-[N]:` as `(width < N)`, so `max-[1241px]:` and `max-[761px]:` take 1240 px and 760 px
- *  themselves, as the header's `(max-width: 760px)` does (`NodeRow.tsx`'s `NODE_ROW_LAYOUT`). */
-const CHART_COLUMNS =
-  "grid min-w-0 grid-cols-[330px_minmax(0,1fr)_320px] max-[1241px]:grid-cols-[260px_minmax(0,1fr)_220px]";
+/** The chart's step, time and served-statement columns. The time track gets twice the room
+ *  of either words column. Below 761 px each row lays out its own stacked card. */
+const CHART_COLUMNS = "grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)]";
 
 /** A column heading, in the prototype's `.cap`. */
-const CAP = `text-xs leading-4 font-semibold tracking-[0.08em] uppercase ${pageQuietText}`;
+const CAP = `type-meta font-semibold ${pageQuietText}`;
 
-/** The row the reader is on, a step's or a cycle's, as the prototype's `.prow.focused` draws
- *  it, and at 760 px and below its card as `.pitem.focused` does: a ring of ink outside a gap of
- *  paper, on the card's own paper, so the mark is not the tint alone. */
+/** The focused row keeps a visible interaction mark as well as the sheet's hover fill.
+ *  A narrow card also keeps the sheet focus ring. */
 const FOCUSED =
-  "bg-page-step-tint shadow-[inset_3px_0_0_var(--color-page-step)] max-[761px]:bg-page-paper max-[761px]:shadow-[0_0_0_2px_var(--color-page-paper),0_0_0_4px_var(--color-page-ink)]";
+  "bg-surface-hover shadow-[inset_var(--space-1)_0_0_var(--color-accent)] max-[761px]:bg-bg max-[761px]:ring-2 max-[761px]:ring-accent max-[761px]:ring-offset-2";
 
 /** Every row of the chart, a step's and a cycle's, in the order it is drawn. */
 const CHART_ROW = "[data-plan-bar-row], [data-plan-cycle-row]";
@@ -732,20 +721,21 @@ function PlanChart({
     document.activeElement === null ||
     document.activeElement === document.body ||
     at(items()) !== -1;
-  /** The first bar's row of `held` past `from`, going `by` rows at a time, or `from` itself
-   *  where there is none, so a move key at the chart's end stays on the row it is on, as the
-   *  outline's move keys stop at its ends: the keys that move the reader pass over a cycle's
-   *  row. */
-  const barFrom = (held: readonly HTMLElement[], from: number, by: 1 | -1): number => {
-    for (let index = from + by; index >= 0 && index < held.length; index += by) {
-      if (held[index]?.hasAttribute("data-plan-bar-row") === true) return index;
-    }
-    return from;
-  };
+  // A cycle remains a row with links of its own, but the page's named traversal passes it.
+  // The foundation owns all movement between those stops, including clamping at either end.
+  const navigationRows = useMemo(
+    () => rows.map((place) => ({ level: 1, traversable: place.row.kind === "bar" })),
+    [rows]
+  );
   /** The outline's move to the `index`th of `held` (`useTreeKeymap.ts`'s `moveToRow`). */
   const moveTo = (held: readonly HTMLElement[], index: number): void => {
     const target = held[index];
     if (target !== undefined) moveToRow(target, { preventScroll: true });
+  };
+  const navigateRows = (key: string): void => {
+    const held = items();
+    const action = treeNavigationAction(key, navigationRows, at(held));
+    if (action?.kind === "focus") moveTo(held, action.index);
   };
   useKeymap("issue", [
     // The chart is one tab stop: Tab from the page itself enters it at that stop, the row the
@@ -758,10 +748,7 @@ function PlanChart({
       keys: ["j", "ArrowDown"],
       label: "Move to the next row",
       palette: false,
-      run: () => {
-        const held = items();
-        moveTo(held, barFrom(held, at(held), 1));
-      },
+      run: () => navigateRows("ArrowDown"),
       when: () => reading() && items().length > 0,
     },
     {
@@ -771,11 +758,7 @@ function PlanChart({
       keys: ["k", "ArrowUp"],
       label: "Move to the previous row",
       palette: false,
-      run: () => {
-        const held = items();
-        const on = at(held);
-        moveTo(held, on === -1 ? barFrom(held, -1, 1) : barFrom(held, on, -1));
-      },
+      run: () => navigateRows("ArrowUp"),
       when: () => reading() && items().length > 0,
     },
     {
@@ -784,10 +767,7 @@ function PlanChart({
       keys: "Home",
       label: "Move to the first row",
       palette: false,
-      run: () => {
-        const held = items();
-        moveTo(held, barFrom(held, -1, 1));
-      },
+      run: () => navigateRows("Home"),
       when: () => at(items()) !== -1,
     },
     {
@@ -796,10 +776,7 @@ function PlanChart({
       keys: "End",
       label: "Move to the last row",
       palette: false,
-      run: () => {
-        const held = items();
-        moveTo(held, barFrom(held, held.length, -1));
-      },
+      run: () => navigateRows("End"),
       when: () => at(items()) !== -1,
     },
     {
@@ -868,7 +845,7 @@ function PlanChart({
 
   return (
     <div
-      className={`relative min-w-0 rounded-[10px] border pb-2 max-[761px]:rounded-none max-[761px]:border-0 max-[761px]:pb-0 ${pageLineBorder} ${pagePaperBg}`}
+      className={`relative min-w-0 rounded-card border pb-2 max-[761px]:rounded-none max-[761px]:border-0 max-[761px]:pb-0 ${pageLineBorder} ${pagePaperBg}`}
       data-plan-chart=""
       ref={chart}
     >
@@ -881,17 +858,17 @@ function PlanChart({
         className={`${CHART_COLUMNS} min-h-10 items-center max-[761px]:hidden`}
         data-plan-head=""
       >
-        <span className={`px-3.5 ${CAP}`} {...pageChrome}>
+        <span className={`px-4 ${CAP}`} {...pageChrome}>
           {PLAN_WORDS.steps}
         </span>
         <div className="relative min-w-0 self-stretch">
           <Units end={end} />
         </div>
-        <span className={`px-3.5 ${CAP}`} {...pageChrome}>
+        <span className={`px-4 ${CAP}`} {...pageChrome}>
           {PLAN_WORDS.serves}
         </span>
       </div>
-      <div aria-label={CONTROL_LABELS.tree} className="min-w-0" onBlur={releaseFocus} role="tree">
+      <TreeRoot aria-label={CONTROL_LABELS.tree} className="min-w-0" onBlur={releaseFocus}>
         {rows.map((place) =>
           place.row.kind === "cycle" ? (
             <CycleRow
@@ -914,7 +891,7 @@ function PlanChart({
             />
           )
         )}
-      </div>
+      </TreeRoot>
       {/* Decoration over the rows: the words on each row say what a step needs. The lines of
           the step the reader is on are drawn heavier in the step's colour, as the prototype's
           are, and the rest in the quiet grey: the prototype's ink marks its longest path, which
@@ -934,7 +911,7 @@ function PlanChart({
               data-plan-link={path.of.join(" ")}
               fill="none"
               key={path.of.join(" ")}
-              stroke={mine ? "var(--color-page-step)" : "var(--color-page-quiet)"}
+              stroke={mine ? "var(--color-accent)" : "var(--color-text-muted)"}
               strokeWidth={mine ? 2 : 1.4}
             />
           );
@@ -970,9 +947,10 @@ function CycleRow({
   const ref = useRef<HTMLDivElement | null>(null);
   const press = useRowOnScreen(ref, focused);
   return (
-    <div
+    <Row
+      {...TREE_ITEM}
       aria-level={1}
-      className={`border-t px-3.5 pt-2 outline-none max-[761px]:border-0 max-[761px]:px-0 ${pageLineBorder} ${
+      className={`border-t px-4 pt-2 outline-none max-[761px]:border-0 max-[761px]:px-0 ${pageLineBorder} ${
         focused ? FOCUSED : ""
       }`}
       data-node-id={task.id}
@@ -982,11 +960,10 @@ function CycleRow({
       onFocus={onFocus}
       onPointerDown={press}
       ref={ref}
-      role="treeitem"
       tabIndex={tabStop ? 0 : -1}
     >
       <CycleLine cycle={cycle} inChart />
-    </div>
+    </Row>
   );
 }
 
@@ -1004,7 +981,7 @@ const Units = memo(function Units({ end }: { end: number }): ReactNode {
     >
       {Array.from({ length: end + 1 }, (_unused, tick) => (
         <i
-          className="absolute inset-y-0 w-px bg-page-line"
+          className="absolute inset-y-0 w-px bg-border"
           // A line is its unit and nothing else, so the unit is its key.
           key={tick}
           style={tick === end ? { right: 0 } : { left: `${tick * unit}%` }}
@@ -1036,8 +1013,8 @@ const Units = memo(function Units({ end }: { end: number }): ReactNode {
  * box, the columns' own boxes give their parts to it (`display: contents`), and the first line
  * and the track each take a line of their own ahead of the rest (`order`), so the track, which
  * says nothing to a screen reader, is the one part drawn out of the document's order. The track
- * stands 8 px under the first line and over the line under it: 3 px of its own margin and the
- * card's 5 px between two lines, which is also what parts the chips' lines where they wrap.
+ *  stands under the first line and over the wrapping facts, with the sheet's 4 px spacing
+ *  between their groups.
  *
  * A focus inside the row, on one of its statement links as well as on the row, takes the focus
  * for it (`PlanChart`). The focused row places itself on screen, clear of the band that stays at
@@ -1121,9 +1098,10 @@ function BarRow({
     return words === "" ? [] : [{ marks, needed, words }];
   });
   return (
-    <div
+    <Row
+      {...TREE_ITEM}
       aria-level={1}
-      className={`${CHART_COLUMNS} min-h-[54px] items-center border-t outline-none max-[761px]:my-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:gap-x-1.5 max-[761px]:gap-y-[5px] max-[761px]:rounded-lg max-[761px]:border max-[761px]:border-l-4 max-[761px]:border-l-page-step max-[761px]:px-3 max-[761px]:py-2.5 ${pageLineBorder} ${
+      className={`${CHART_COLUMNS} min-h-14 items-center border-t outline-none max-[761px]:my-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:gap-x-2 max-[761px]:gap-y-1 max-[761px]:rounded-card max-[761px]:border max-[761px]:border-l-4 max-[761px]:border-l-text-muted max-[761px]:px-3 max-[761px]:py-2 ${pageLineBorder} ${
         focused ? FOCUSED : ""
       }`}
       data-node-id={task.id}
@@ -1134,12 +1112,11 @@ function BarRow({
       onFocus={onFocus}
       onPointerDown={press}
       ref={ref}
-      role="treeitem"
       tabIndex={tabStop ? 0 : -1}
     >
-      <div className="min-w-0 px-3.5 py-2 max-[761px]:contents">
+      <div className="min-w-0 px-4 py-2 max-[761px]:contents">
         <p
-          className={`text-[15px] leading-[22px] break-words ${pageInkText} max-[761px]:-order-2 max-[761px]:min-w-0 max-[761px]:basis-full`}
+          className={`type-prose break-words ${pageInkText} max-[761px]:-order-2 max-[761px]:min-w-0 max-[761px]:basis-full`}
           data-node-words=""
           {...line.marks}
         >
@@ -1147,7 +1124,7 @@ function BarRow({
           {line.words}
         </p>
         <p
-          className={`mt-px flex min-w-0 flex-wrap gap-x-1.5 text-xs leading-[18px] ${pageQuietText} max-[761px]:contents`}
+          className={`mt-px flex min-w-0 flex-wrap gap-x-2 type-meta ${pageQuietText} max-[761px]:contents`}
           data-plan-facts=""
         >
           <span data-plan-no-size="" {...pageChrome}>
@@ -1165,31 +1142,28 @@ function BarRow({
           )}
         </p>
       </div>
-      <div className="relative h-[54px] min-w-0 max-[761px]:-order-1 max-[761px]:my-[3px] max-[761px]:h-2.5 max-[761px]:basis-full max-[761px]:rounded-[5px] max-[761px]:bg-page-mark">
+      <div className="relative h-14 min-w-0 max-[761px]:-order-1 max-[761px]:my-1 max-[761px]:h-2 max-[761px]:basis-full max-[761px]:rounded-control max-[761px]:bg-surface-hover">
         <Units end={end} />
         <span
           aria-hidden="true"
-          className="absolute top-4 block h-[22px] rounded-[5px] border-[1.5px] border-dashed border-page-step bg-page-step-tint max-[761px]:top-0 max-[761px]:h-full"
+          className="absolute top-4 block h-6 rounded-control border-dashed border-text-muted bg-surface max-[761px]:top-0 max-[761px]:h-full"
           data-plan-bar={task.id}
-          style={{ left: `${bar.start * unit}%`, width: `${unit}%` }}
+          style={{
+            borderWidth: SIZES.markStroke,
+            left: `${bar.start * unit}%`,
+            width: `${unit}%`,
+          }}
         />
       </div>
       <div
-        className="flex min-w-0 flex-wrap items-start gap-[5px] px-3.5 py-2 max-[761px]:contents"
+        className="flex min-w-0 flex-wrap items-start gap-1 px-4 py-2 max-[761px]:contents"
         data-plan-serves=""
       >
         {serves.map((one) => {
           const href = one.route === undefined ? undefined : referenceHref(one.route);
-          // The chip is a box of its own, `data-plan-serve` for either kind, which draws its
-          // border and padding and wraps a long first word inside the column rather than run past
-          // it. A linked chip's link inside it draws none: below 1280 px a
-          // `dispatch-inline-link` takes 6 px of padding above and below (`styles.css`), which an
-          // inline link inside the box's 18 px line takes without growing the box. The chip draws
-          // a border and padding around its link, so the link is stretched over the whole box, its
-          // border included (the link's `::after`, laid over the box it is `relative` to): a press
-          // anywhere on the chip opens the statement, where a press on its edge would land on the
-          // row and give the row the focus.
-          const look = `min-w-0 rounded-[5px] border px-1.5 text-xs leading-[18px] font-semibold text-page-statement [overflow-wrap:anywhere] ${pageHairBorder}`;
+          // The box draws its border and padding once. Its link stretches over that whole box,
+          // so pressing an edge follows the statement rather than focusing the containing row.
+          const look = `min-w-0 rounded-control border px-2 type-meta font-semibold text-text [overflow-wrap:anywhere] ${pageHairBorder}`;
           return href === undefined ? (
             <span className={look} data-plan-serve="" key={one.key} {...authorText}>
               {one.line}
@@ -1208,6 +1182,6 @@ function BarRow({
           );
         })}
       </div>
-    </div>
+    </Row>
   );
 }

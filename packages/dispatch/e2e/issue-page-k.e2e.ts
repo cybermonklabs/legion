@@ -18,6 +18,7 @@ import {
   createNamedVersion,
   createProject,
   getArtifact,
+  getArtifactBlocks,
   getIssue,
 } from "./api";
 import { expectStillOnBody, scrollOffsets } from "./frames";
@@ -28,8 +29,9 @@ import {
   type WholeIssueSeed,
 } from "./issue-layout-seed";
 import { PLAN_ORDER_TASKS, requirementBlockId, specBlockRef } from "./issue-layout-seed-text";
-import { gotoIssue, issuePage, openDetails, phase, presetToggle } from "./issue-page";
+import { gotoIssue, issuePage, marginShell, openDetails, phase, presetToggle } from "./issue-page";
 import {
+  type BoxPixels,
   DESKTOP,
   drawnRows,
   expectIssuePageDrawn,
@@ -48,11 +50,14 @@ import { focusedNodeId, focusInside, idsOf, onScreen } from "./issue-page-i";
 import {
   chromeTexts,
   headLayout,
+  PLAN_ROW_MARK_TASKS,
   planBody,
   planChart,
   planChartRows,
+  planRowMarkPaint,
   planView,
   seedPlanMarks,
+  seedPlanRowMark,
   stepLayouts,
 } from "./issue-page-k";
 import { withIssuePage } from "./issue-page-option";
@@ -81,6 +86,10 @@ import { asUser } from "./users";
  * reads at 390 px that a card the keys move to stands clear of what stays at the top of the
  * screen, whose height the page publishes for the rows to be placed below
  * (`--issue-identity-height`).
+ *
+ * The row-mark counterpart reads `seedPlanRowMark` at the desktop width alone, with the
+ * original unit fixture's order and dependencies checked against the server and chart.
+ * It records actual gutter pixels, not a class, beside the existing style and geometry readings.
  */
 
 /** The phone every row reads: 390 px wide, and as tall as the iPhone 13's viewport. */
@@ -1125,6 +1134,148 @@ test("the Plan view's chart is reached in order with the keyboard @phone", async
       "f on the focused first card leaves its link off the screen at 390 px",
       link
     );
+  });
+});
+
+// The unit case keeps the curve/Details/press contract; this counterpart reads the four
+// painted marks from the same task's gutter, against that task's unmarked pixels.
+// SLOW(>=2s): writes three tasks, opens Details and reads four real rendered-paint transitions.
+test("the Plan chart's painted row mark leaves at blur or after a held press", async ({
+  browser,
+}, testInfo) => {
+  await phase(browser, seedPlanRowMark, async (page, seeded) => {
+    const planSlug = (await getArtifact(seeded.planArtifactId)).slug;
+    const step = (id: string) => blockNodeId(planSlug, id);
+    const blocks = (await getArtifactBlocks(seeded.planArtifactId)).filter(
+      (block) => block.type === "plan_task"
+    );
+    expect(
+      blocks.map((block) => block.id),
+      "the seed changed the unit case's written order"
+    ).toEqual(["t3", "t1", "t2"]);
+    await gotoIssue(page, planPath(seeded.key));
+    await expectOpeningLanded(page);
+    await expect
+      .poll(async () => (await planChartRows(page)).map(({ id, needs }) => ({ id, needs })))
+      .toEqual([
+        { id: step("t1"), needs: [] },
+        { id: step("t3"), needs: [step("t1")] },
+        { id: step("t2"), needs: [step("t3")] },
+      ]);
+    for (const task of PLAN_ROW_MARK_TASKS) {
+      await expect(nodeRow(page, step(task.id)).locator("[data-node-words]")).toHaveText(task.text);
+    }
+    const chart = planView(page, "chart");
+    // Opening the Plan view lands focus on t1; moving to Chart before opening Details clears t1's
+    // retained Details facts so the unmarked baseline starts on the issue's own facts.
+    await chart.focus();
+    await openDetails(page);
+    const facts = marginShell(page).getByTestId("focused-node-facts");
+    const row = nodeRow(page, step("t2"));
+    const curve = planChart(page).locator(
+      `svg[data-plan-links] path[data-plan-link="${step("t3")} ${step("t2")}"]`
+    );
+    const readings: Record<string, unknown>[] = [];
+    const take = async (stage: string): Promise<BoxPixels> => {
+      const reading = await planRowMarkPaint(page, step("t2"));
+      const { png, ...paint } = reading.paint;
+      readings.push({ layout: reading.layout, paint, stage });
+      await testInfo.attach(`plan-row-mark-${stage}`, { body: png, contentType: "image/png" });
+      return reading.paint;
+    };
+    const expectMarkPaint = (baseline: BoxPixels, current: BoxPixels, stage: string) => {
+      expect(current.clip, `${stage}: the same row's gutter moved`).toEqual(baseline.clip);
+      expect([current.width, current.height]).toEqual([baseline.width, baseline.height]);
+      let changed = 0;
+      const changedRows = new Set<number>();
+      for (let at = 0; at < baseline.pixels.length; at += 4) {
+        if (baseline.pixels[at + 3] === 0 || current.pixels[at + 3] === 0) continue;
+        if (
+          [0, 1, 2].every(
+            (channel) => baseline.pixels[at + channel] === current.pixels[at + channel]
+          )
+        ) {
+          continue;
+        }
+        changed += 1;
+        changedRows.add(Math.floor(at / 4 / current.width));
+      }
+      readings.push({ changedPixels: changed, changedRows: changedRows.size, stage });
+      // A visible row mark reaches down the gutter, not just one antialiased corner or a
+      // different PNG encoding. All pixels are the browser's actual composed paint.
+      expect(
+        changed,
+        `${stage}: the row paints no mark against its own unmarked baseline`
+      ).toBeGreaterThanOrEqual(Math.ceil(current.height / 2));
+      expect(
+        changedRows.size,
+        `${stage}: the mark has no visible vertical extent`
+      ).toBeGreaterThanOrEqual(Math.ceil(current.height / 2));
+    };
+    try {
+      await chart.focus();
+      await expect(facts).toHaveAttribute("data-focused-node", seeded.key);
+      await expect(curve).toHaveCSS("stroke-width", "1.4px");
+      const baseline = await take("unmarked-baseline");
+
+      await row.focus();
+      await expect(row).toBeFocused();
+      await expect(curve).toHaveCSS("stroke-width", "2px");
+      await expect(facts).toHaveAttribute("data-focused-node", step("t2"));
+      const focused = await take("row-focused");
+      expectMarkPaint(baseline, focused, "row focused");
+
+      await chart.focus();
+      await expect(curve).toHaveCSS("stroke-width", "1.4px");
+      await expect(facts).toHaveAttribute("data-focused-node", seeded.key);
+      const blurred = await take("chart-focused");
+      expect(blurred.pixels, "the mark remains after focus leaves without a press").toEqual(
+        baseline.pixels
+      );
+
+      await row.focus();
+      const button = await boxOf(chart, "Chart");
+      await page.mouse.move(button.x + button.width / 2, button.y + button.height / 2);
+      await page.mouse.down();
+      await expect(chart).toBeFocused();
+      await expect(curve).toHaveCSS("stroke-width", "2px");
+      const held = await take("pointer-held-on-chart");
+      expectMarkPaint(baseline, held, "pointer held on Chart");
+      expect(
+        held.pixels,
+        "ordinary row focus, rather than the retained mark, supplied the paint"
+      ).toEqual(focused.pixels);
+
+      await page.mouse.up();
+      await page.evaluate(async () => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        setTimeout(resolve, 0);
+        await promise;
+      });
+      await expect(curve).toHaveCSS("stroke-width", "1.4px");
+      await expect(facts).toHaveAttribute("data-focused-node", seeded.key);
+      const released = await take("pointer-released");
+      expect(released.pixels, "the mark remains after the release task").toEqual(baseline.pixels);
+    } finally {
+      await testInfo.attach("plan-row-mark-readings", {
+        body: JSON.stringify(
+          {
+            driver: "issue-page-k.e2e.ts",
+            test: "the Plan chart's painted row mark leaves at blur or after a held press",
+            key: seeded.key,
+            planArtifactId: seeded.planArtifactId,
+            planSlug,
+            readings,
+            seed: PLAN_ROW_MARK_TASKS,
+            storedBlocks: blocks,
+            viewport: DESKTOP,
+          },
+          null,
+          2
+        ),
+        contentType: "application/json",
+      });
+    }
   });
 });
 
