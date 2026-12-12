@@ -3018,7 +3018,7 @@ The two callers pass their own names through the `job` input so the shared file 
 matching job for each caller.
 
 The unit is `dispatch-memory-group/dispatch-memory-group`, which the job names as its `CONFIGURED_GROUP`.
-Its patterns are the `dispatch-memory-group` configuration's in `.github/ci/configurations.json`: `//packages/envoy/cmd/dispatch:dispatch_test` and `//.github/ci/jobs:dispatch-memory-group_steps`, run natively on amd64 with a deadline of 20 minutes, the job's `timeout-minutes`.
+Its patterns, `//packages/envoy/cmd/dispatch:dispatch_test` and `//.github/ci/jobs:dispatch-memory-group_steps`, are the `dispatch-memory-group` configuration's in `.github/ci/configurations.json`, which runs them natively on amd64 with a deadline of 20 minutes, the job's `timeout-minutes`.
 The step target declares the native command's sources, root workspace files, local actions and PostgreSQL settings helper.
 The configured plan selects the unit. The admitted job runs the anchored Go command natively, outside the arm64 memory-tag suite:
 
