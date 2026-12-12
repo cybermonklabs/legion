@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/components/Button";
 import { ChevronIcon } from "@legion/design/components/DisclosureToggle";
 import { disclosureButtonText, textSecondaryOnCanvas } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
@@ -34,12 +35,12 @@ export function GroupHeading({
 }): ReactNode {
   return (
     <div data-agent-fold={group} data-testid={`agents-group-${group}`}>
-      <button
+      <Button
         aria-expanded={expanded}
-        className={`flex min-h-11 items-center gap-1 text-sm font-medium ${textSecondaryOnCanvas}`}
+        className={`gap-1 ${textSecondaryOnCanvas}`}
         data-testid={`agents-group-toggle-${group}`}
-        onClick={onToggle}
-        type="button"
+        onPress={onToggle}
+        variant="ghost"
       >
         <span data-testid={`agents-group-name-${group}`}>{AGENT_GROUP_LABELS[group]}</span>
         {counted ? (
@@ -50,7 +51,7 @@ export function GroupHeading({
         <span className={disclosureButtonText}>
           <ChevronIcon expanded={expanded} />
         </span>
-      </button>
+      </Button>
     </div>
   );
 }

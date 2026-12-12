@@ -721,6 +721,7 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
   });
 
   try {
+    const user = userEvent.setup();
     const region = await screen.findByRole("region", { name: "Agents" });
     const planner = card(region, "Planner");
     const needsYou = await within(planner).findByRole("link", { name: "Needs you 2" });
@@ -741,7 +742,9 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
     const waiting = within(builderCard).getByRole("link", { name: "Waiting on agent 2" });
     // The filter cleared, so the list it opens holds the question it counted whoever holds it.
     expect(waiting).toHaveAttribute("href", "/?agent=builder-session&assignee=everyone");
-    expect(waiting.getAttribute("title")).toContain("Builder");
+    await user.hover(waiting);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Builder");
+    await user.unhover(waiting);
 
     const reviewer = card(region, "Reviewer");
     // Every card carries the Open action; what this card must not carry is a whose-turn pill.
@@ -3439,7 +3442,7 @@ test("Restore draft refuses, and says why on screen, while the composer holds a 
     await user.clear(message());
     expect(restore).toHaveAttribute("aria-disabled", "true");
     await user.click(restore);
-    expect(planner).toHaveProperty("checked", true);
+    expect(planner).toBeChecked();
     expect(message()).toHaveProperty("value", "");
 
     // With nothing begun, the refused send's message and selection come back.
@@ -3448,7 +3451,7 @@ test("Restore draft refuses, and says why on screen, while the composer holds a 
     expect(within(sends).queryByText(reason)).not.toBeInTheDocument();
     await user.click(restore);
     expect(message()).toHaveProperty("value", "Keep this.");
-    expect(planner).toHaveProperty("checked", true);
+    expect(planner).toBeChecked();
     expect(screen.queryByRole("region", { name: "Sends" })).not.toBeInTheDocument();
   } finally {
     page.view.unmount();
@@ -4483,7 +4486,7 @@ test("the header checkbox follows the filters and its count never hides a select
     expect(within(region).queryByRole("button", { name: /^Select all/ })).not.toBeInTheDocument();
     const header = within(region).getByRole("checkbox", {
       name: "Select all matching agents",
-    }) as HTMLInputElement;
+    });
     const search = within(region).getByRole("searchbox", { name: "Search agents" });
     expect(within(region).getByText("2 matching")).toBeTruthy();
 
@@ -4505,7 +4508,7 @@ test("the header checkbox follows the filters and its count never hides a select
     expect(
       within(region).getByText("1 of 1 matching selected · 1 more selected outside the filter")
     ).toBeTruthy();
-    expect(header.checked).toBe(true);
+    expect(header).toBeChecked();
     const broadcast = within(region).getByRole("region", { name: "Broadcast" });
     expect(
       within(broadcast).getByRole("heading", { name: "Broadcast to 1 of 2 selected" })
@@ -4515,8 +4518,8 @@ test("the header checkbox follows the filters and its count never hides a select
     // read like an empty one.
     await user.click(header);
     expect(within(region).getByText("1 matching · 1 selected outside the filter")).toBeTruthy();
-    expect(header.checked).toBe(false);
-    expect(header.indeterminate).toBe(false);
+    expect(header).not.toBeChecked();
+    expect(header).not.toBePartiallyChecked();
     const chips = within(broadcast).getByRole("list", { name: "Selected agents" });
     expect(
       within(chips)
@@ -4527,14 +4530,14 @@ test("the header checkbox follows the filters and its count never hides a select
     // Widening the filter shows the unticked row beside the ticked one: the header turns mixed.
     await user.clear(search);
     await waitFor(() => expect(within(region).getByText("1 of 2 matching selected")).toBeTruthy());
-    expect(header.checked).toBe(false);
-    expect(header.indeterminate).toBe(true);
+    expect(header).not.toBeChecked();
+    expect(header).toBePartiallyChecked();
 
     // Clear selection empties the whole selection, the header with it.
     await user.click(within(region).getByRole("button", { name: "Clear selection" }));
     expect(within(region).getByText("2 matching")).toBeTruthy();
-    expect(header.indeterminate).toBe(false);
-    expect(header.checked).toBe(false);
+    expect(header).not.toBePartiallyChecked();
+    expect(header).not.toBeChecked();
     expect(within(region).queryByRole("region", { name: "Broadcast" })).not.toBeInTheDocument();
     expect(
       within(region).queryByRole("button", { name: "Clear selection" })
@@ -4574,7 +4577,7 @@ test("Clear selection hands its focus to the select-all checkbox, and never to t
     // Every row selected, then a search that matches none of them: the checkbox is disabled.
     await user.click(header);
     await type(user, search, "nothing matches this");
-    await waitFor(() => expect(header).toBeDisabled());
+    await waitFor(() => expect(header).toHaveAttribute("aria-disabled", "true"));
     act(() => {
       clear().focus();
     });

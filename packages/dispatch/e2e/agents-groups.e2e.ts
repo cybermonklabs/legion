@@ -457,7 +457,8 @@ test("an agent row carries its state, its name, its age, its directory and its p
     const age = row.locator("time");
     await expect(age).toHaveText(/minutes? ago$/);
     const directory = row.locator("[data-agent-dir]");
-    await expect(directory).toHaveAttribute("title", "talker-host · /workspaces/talker");
+    await directory.hover();
+    await expect(page.getByRole("tooltip")).toHaveText("talker-host · /workspaces/talker");
     await expect(directory).toContainText("talker-host");
     const pin = row.getByRole("button", { exact: true, name: "Pin Talker" });
     await expect(pin).toBeVisible();
