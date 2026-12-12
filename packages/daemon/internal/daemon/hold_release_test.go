@@ -408,14 +408,14 @@ func (c *positionCounter) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact)
 	return intake.Result{}, nil
 }
 
-// count is how many position facts committed.
+// count is how many recorded position facts committed.
 func (c *positionCounter) count() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.floors)
 }
 
-// shortOf is the ack floors of the committed position facts below target.
+// shortOf is the ack floors below target of the recorded position facts that committed.
 func (c *positionCounter) shortOf(target int64) []int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
