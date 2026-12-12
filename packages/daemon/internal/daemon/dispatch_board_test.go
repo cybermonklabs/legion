@@ -40,16 +40,21 @@ const liveRepo = "acme/widgets"
 // the record's issue (putExperiment) and the plan of each run (putPlan) from the daemon's own
 // session alone, as Dispatch's routes take them, and refuses a write whose id names another issue's
 // record or plan 409 STEP_OTHER_ISSUE or PLAN_OTHER_ISSUE, as Dispatch's store
-// does, keeping nothing of it. It keeps no document: the read of close-wait.md's token answers a
-// missing document's 404, an upload of close-wait.md answers the slug Dispatch files it under,
-// keeping nothing (takeCloseWait), and the results read answers an issue with no Verification
-// document, so no check, with or without ?at=. It also stores the Dispatch events a test gives it,
-// by issue and id, and answers the daemon's read-back of one (GET
-// /api/v1/issues/{key}/events?ids=<id>, readEvent) as Dispatch's feed does. Its global log
-// (readLog) includes project events and ends at the test's safe horizon. It serves the event log
-// of an issue a test feeds (logAfter), answers its parked listing (parkedListing), and can hold
-// document reads, status writes and delivery-rank reads (holdDocument, holdWrites, holdRankReads).
-// Anything else fails the test as workflowConfig's stand-in does.
+// does, keeping nothing of it. It keeps no document the daemon writes: the read of close-wait.md's
+// token answers a missing document's 404, an upload of close-wait.md answers the slug Dispatch
+// files it under, keeping nothing (takeCloseWait), and the results read answers the checks a test
+// showed of an issue (showResults), and an issue with none shown as one with no Verification
+// document, so no check, with or without ?at=. It answers the reviews and version 1 of a shown
+// Verification document (serveVerification). It serves an issue's retained event log, the events
+// a test retained (retainStatusChange, retainIssueUpdate, retainCue) and the status writes it
+// retained (takeStatusWrite), as Dispatch pages it, and the empty log of every other issue
+// (serveEvents). It also stores the Dispatch events a test gives it, by issue and id, and answers
+// the daemon's read-back of one (GET /api/v1/issues/{key}/events?ids=<id>, readEvent) as
+// Dispatch's feed does. Its global log (readLog) includes project events and ends at the test's
+// safe horizon. It serves the event log of an issue a test feeds (logAfter), answers its parked
+// listing (parkedListing), and can hold document reads, status writes and delivery-rank reads
+// (holdDocument, holdWrites, holdRankReads). Anything else is a call a live proof does not expect,
+// and fails the test as workflowConfig's stand-in does.
 type liveDispatch struct {
 	t       *testing.T
 	project string
@@ -58,7 +63,10 @@ type liveDispatch struct {
 	// lists is whether GET /api/v1/issues answers the issues the board holds or an empty list.
 	// The idle rig sets it, because its daemon's boot lingers closed every recorded issue the
 	// listing does not hold; a live proof leaves it false, seeding its own admission instead, so
-	// the boot's reconcile admits nothing of its own behind the driver's back.
+	// the boot's reconcile admits nothing of its own behind the driver's back, until a restart
+	// proof turns it on (listing) while no daemon runs, for the next boot's listing to read, or a
+	// mirror-only todo proof turns it on while the daemon runs, after its real close, for the
+	// next controller turn's listing to read.
 	lists bool
 	mu    sync.Mutex
 	// issues is each issue as this board holds it, the daemon's writes applied.
@@ -102,10 +110,10 @@ type liveDispatch struct {
 	// dispatch.Client.ParkedLabelled, answer every root the board holds handed to Legion at one of
 	// those statuses, whether or not the board lists (lists).
 	parkedListing bool
-	// fed is each issue whose event log the board serves (feed), with the last_seq its reads
-	// answer where the issue's own sequence (sequence) is no newer: GET
-	// /api/v1/issues/{key}/events?after=<seq> answers the events it stores of the issue, and every
-	// other issue's log stays empty.
+	// fed is each issue whose stored event log the board serves (feed), with the last_seq its
+	// reads answer where the issue's own sequence (sequence) is no newer. GET
+	// /api/v1/issues/{key}/events?after=<seq> answers the events it stores of the issue. Every other
+	// issue's log is its retained log (serveEvents), empty where none was retained.
 	fed map[string]int64
 	// reviewLists is the review list of each document a test shows one of (showReviews), as GET
 	// /api/v1/artifacts/{id}/reviews answers it; every other document's list is Dispatch's 404.
@@ -118,6 +126,24 @@ type liveDispatch struct {
 	markdown  string
 	texts     map[string]string
 	documents string
+	// retained is the event log a test retained of an issue (retainIssueUpdate), by its key,
+	// oldest first, which serveEvents pages for an issue the board does not feed.
+	retained map[string][]liveDispatchEvent
+	// retainedWrites opts an issue into retaining the actual status requests as issue events.
+	// Every other issue's unmarked status write retains no event and is answered {}; a marked
+	// write is retained for every issue (takeStatusWrite).
+	retainedWrites map[string]bool
+	// results is the answer a test shows for an issue's checks; absent means no Verification.
+	results map[string]dispatch.IssueResults
+	// replyHolds pauses one actual status response after the board has retained its write.
+	replyHolds map[string]*liveStatusReplyHold
+}
+
+// liveDispatchEvent is one event of an issue's retained event log: its sequence, and the event as
+// GET /api/v1/issues/{key}/events serves it.
+type liveDispatchEvent struct {
+	seq int64
+	raw json.RawMessage
 }
 
 // approve shows a person's approval of version approved of artifact at its latest version latest.
@@ -180,13 +206,18 @@ func (s *shownApprovals) serve(w http.ResponseWriter, req *http.Request) bool {
 
 // liveDispatchIssue is one issue as the board holds it: its status, its parent ("" for none),
 // whether it is handed to Legion, which its labels say, its priorities, nil for an issue the
-// test gave none, its board rank and event sequence, "" and 0 for an issue the test gave none
-// (sequence), which the board answers as rank U at sequence 1, and the keys its blocked_by links
-// name, nil for an issue the test linked to none (block), whose answer then carries no such key.
+// test gave none, the sequence the listing reports for its event log, 0 where the listing reports
+// the sequence every other read of the issue reports (issueBody): retainIssueUpdate sets it to the
+// event it retains, trackStatusWrites sets it, retainCue and a retained status write
+// (takeStatusWrite) advance it, and place and every other status write leave it; its board rank
+// and event sequence, "" and 0 for an issue the test gave none (sequence), which the board
+// answers as rank U at sequence 1; and the keys its blocked_by links name, nil for an issue the
+// test linked to none (block), whose answer then carries no such key.
 type liveDispatchIssue struct {
 	status, parent string
 	handed         bool
 	priority       *liveDispatchPriority
+	listedSeq      int64
 	rank           string
 	seq            int64
 	blockedBy      []string
@@ -227,7 +258,8 @@ type liveDispatchWrite struct {
 func newLiveDispatch(t *testing.T, project string) *liveDispatch {
 	t.Helper()
 	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffs: map[string]map[string]any{},
-		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}}
+		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}, retained: map[string][]liveDispatchEvent{},
+		retainedWrites: map[string]bool{}, results: map[string]dispatch.IssueResults{}, replyHolds: map[string]*liveStatusReplyHold{}}
 	server := httptest.NewServer(b)
 	t.Cleanup(server.Close)
 	b.url = server.URL
@@ -292,12 +324,51 @@ func (b *liveDispatch) prioritize(key string, priority liveDispatchPriority) {
 	b.issues[key] = issue
 }
 
-// liveDispatchLabels is an issue's labels: Legion's when it is handed to Legion, none otherwise.
-func liveDispatchLabels(handed bool) []string {
-	if handed {
-		return []string{dispatch.LegionLabel}
+// listing makes GET /api/v1/issues answer every issue the board holds from now on (lists).
+func (b *liveDispatch) listing() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.lists = true
+}
+
+// retainStatusChange keeps in key's event log on the board Dispatch's issue.updated event at seq of
+// a move of key to status under parent, and moves the board's key with it as place does: written by
+// the daemon's own session where daemon is set and by a person otherwise, its payload naming status
+// as the field the move changed. Dispatch keeps every event of an issue in that log whether or not
+// its stream still carries the event, so a test that publishes no envelope of a move shows the
+// daemon that move in the log alone (serveEvents). Each event of key's log comes after the one
+// before it. The listing then reports key's log run to seq, as Dispatch's listing reports each
+// issue's last_seq; the board's other reads of key report its board sequence or the sequence its
+// log is fed at, 1 for neither, except where the board retains key's status writes, where every
+// read reports the listed sequence (issueBody).
+func (b *liveDispatch) retainStatusChange(key string, seq int64, status, parent string, daemon bool) {
+	b.retainIssueUpdate(key, seq, status, parent, daemon, "status")
+}
+
+// retainIssueUpdate retains an issue.updated as retainStatusChange does, with the fields changed
+// by the update in its payload. No fields means a same-status write; "title" is an ordinary edit.
+// Neither grants the status-change authority a real move's "status" proves.
+func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent string, daemon bool, changed ...string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	issue, held := b.issues[key]
+	if !held {
+		b.t.Fatalf("retain an event of %s, an issue the Dispatch stand-in does not hold", key)
 	}
-	return []string{}
+	issue.status, issue.parent, issue.listedSeq = status, parent, seq
+	b.issues[key] = issue
+	actor := map[string]string{"kind": "user", "id": "operator"}
+	if daemon {
+		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}
+	}
+	payload := map[string]any{
+		"key": key, "status": status, "title": key, "parent": parent, "rank": "U", "labels": liveDispatchLabels(issue.handed),
+		"last_seq": seq, "project": b.project, "resolved_repo": liveRepo, "external_links": []any{},
+	}
+	if len(changed) > 0 {
+		payload["changed"] = changed
+	}
+	b.keepEvent(key, seq, "issue.updated", actor, payload)
 }
 
 // handoff seeds version 1 of key's handoff record of phase word, written by session, as a worker's
@@ -325,6 +396,9 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if b.approvals.serve(w, req) {
 		return
 	}
+	if b.serveVerification(w, req) {
+		return
+	}
 	if b.serveRank(w, req) {
 		return
 	}
@@ -346,9 +420,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events") && b.feeds(key):
 		b.logAfter(key, req, w)
 	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events"):
-		// The outbox reads an issue's events to see whether its message is already posted; this
-		// board keeps none, so every message the daemon decides to post is posted.
-		_, _ = io.WriteString(w, `[]`)
+		b.serveEvents(key, req, w)
 	// The issue's own path, exactly: a path under an issue that this board does not model — a
 	// message read, say — falls through to the default arm and is reported, rather than being
 	// answered with an issue body the caller would read as an empty field and carry on with. A
@@ -369,32 +441,25 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/artifacts/"+record.CloseWaitDocumentSlug+"/text":
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"code":"`+dispatch.ArtifactNotFound+`","error":"document \"`+record.CloseWaitDocumentSlug+`\" not found by slug"}`)
-	// The read of an issue's checks for its close (dispatch.Client's IssueResults and
-	// IssueResultsAt): this board holds no Verification document, so the issue has no check, as
-	// Dispatch answers for such an issue.
+	// An issue with no shown results has no Verification document and no check.
 	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/results":
-		if err := json.NewEncoder(w).Encode(map[string]any{"checks": []any{}, "issue": key, "verification_artifact_id": ""}); err != nil && !clientGone(req, err) {
+		b.mu.Lock()
+		answer, shown := b.results[key]
+		b.mu.Unlock()
+		if !shown {
+			answer = dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}
+		}
+		if err := json.NewEncoder(w).Encode(answer); err != nil && !clientGone(req, err) {
 			b.t.Errorf("write the Dispatch results of %s: %v", key, err)
 		}
 	case req.Method == http.MethodPost && key != "" && path == "/api/v1/issues/"+key+"/artifacts":
 		b.takeCloseWait(key, req, w)
 	case req.Method == http.MethodPost && strings.HasSuffix(path, "/messages"):
 		b.record(liveDispatchWrite{Issue: key, Body: b.decode(req, w)}, w)
+	case req.Method == http.MethodPost && key != "" && path == "/api/v2/issues/"+key+"/status-writes":
+		b.takeStatusWrite(key, true, req, w)
 	case req.Method == http.MethodPatch && key != "" && path == "/api/v1/issues/"+key:
-		write := liveDispatchWrite{Issue: key, Status: b.decode(req, w)}
-		b.mu.Lock()
-		issue := b.issues[key]
-		issue.status = write.Status
-		b.issues[key] = issue
-		b.mu.Unlock()
-		// Dispatch's keyed layer names a keyed request's Idempotency-Key back on its answer, and the
-		// daemon's client reads an answer that names no key back as no answer of that request
-		// (dispatch.HTTPClient's requestKeyed): sign_off and close_root send their status write
-		// under a key.
-		if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
-			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
-		}
-		b.record(write, w)
+		b.takeStatusWrite(key, false, req, w)
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/handoffs/"):
 		b.showHandoff(strings.TrimPrefix(path, "/api/v1/handoffs/"), req, w)
 	// The reconcile of a tree's news of its approved design reads what changed between two
@@ -442,10 +507,11 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
-// listIssues answers Dispatch's project listing: every issue the board holds when it lists, and
-// an empty list otherwise; and, where the board serves its parked listing (parkedListing), a
-// listing filtered by status answers every root handed to Legion at one of those statuses, as
-// Dispatch's filter by project, label and status does.
+// listIssues answers Dispatch's project listing: every issue the board holds when it lists, each
+// at its listed sequence (liveDispatchIssue's listedSeq) where it has one, and an empty list
+// otherwise; and, where the board serves its parked listing (parkedListing), a listing filtered by
+// status answers every root handed to Legion at one of those statuses, as Dispatch's filter by
+// project, label and status does.
 func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -458,11 +524,88 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 				listed = append(listed, b.issueBody(key))
 			}
 		case b.lists:
-			listed = append(listed, b.issueBody(key))
+			body := b.issueBody(key)
+			if issue.listedSeq > 0 {
+				body["last_seq"] = issue.listedSeq
+			}
+			listed = append(listed, body)
 		}
 	}
 	if err := json.NewEncoder(w).Encode(listed); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch issue list: %v", err)
+	}
+}
+
+// liveEventPage is the most events one page of an issue's event log holds, and the page's size
+// when the read names none, as Dispatch pages it (maxEventPage in
+// packages/envoy/internal/dispatch/api/events.go).
+const liveEventPage = 200
+
+// serveEvents answers GET /api/v1/issues/{key}/events. An issue whose event log a test retained
+// (retainIssueUpdate) is served that log as Dispatch's route pages it (parseEventListOptions and
+// readEvents in packages/envoy/internal/dispatch/api/events.go): with after, the events above that
+// sequence, oldest first; with order=desc or before, the events below before, or all of them where
+// before is not given, newest first; at most limit of them, liveEventPage where limit is not given.
+// A sequence or a limit it cannot read, and after with before or order=desc, are refused 400
+// INVALID_QUERY. A read with types left out is a call this fixture does not model.
+// ServeHTTP sends event-id lookups to readEvent before selecting this retained-log handler.
+// Every other issue, and every key a path names no issue by, is served the empty log whatever the
+// query: the outbox's read of whether its message is already posted finds none, so every message
+// the daemon decides to post is posted.
+func (b *liveDispatch) serveEvents(key string, req *http.Request, w http.ResponseWriter) {
+	b.mu.Lock()
+	log := slices.Clone(b.retained[key])
+	b.mu.Unlock()
+	page := []json.RawMessage{}
+	if len(log) > 0 {
+		query := req.URL.Query()
+		if query.Has("ids") || query.Has("exclude_types") {
+			b.t.Errorf("Dispatch request = %s %s, a read of a retained event log this board does not model", req.Method, req.URL)
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		// position reads after or before as Dispatch does: absent or blank is 0, but a before
+		// given blank, and anything but a whole number from 0 up, is no position.
+		position := func(field string) (int64, bool) {
+			raw := query.Get(field)
+			if strings.TrimSpace(raw) == "" {
+				return 0, field != "before" || !query.Has(field)
+			}
+			value, err := strconv.ParseInt(raw, 10, 64)
+			return value, err == nil && value >= 0
+		}
+		after, afterRead := position("after")
+		before, beforeRead := position("before")
+		limit, limitRead := liveEventPage, true
+		if raw := query.Get("limit"); strings.TrimSpace(raw) != "" {
+			parsed, err := strconv.Atoi(raw)
+			limit, limitRead = parsed, err == nil && parsed >= 1 && parsed <= liveEventPage
+		}
+		order := strings.TrimSpace(query.Get("order"))
+		descending := order == "desc" || query.Has("before")
+		switch {
+		case !afterRead || !beforeRead || !limitRead || order != "" && order != "asc" && order != "desc":
+			answerRefusal(w, http.StatusBadRequest, "INVALID_QUERY", "after and before must be integers from 0, limit from 1 to 200, and order asc or desc")
+			return
+		case query.Has("after") && descending:
+			answerRefusal(w, http.StatusBadRequest, "INVALID_QUERY", "after cannot be combined with before or order=desc")
+			return
+		}
+		if descending {
+			slices.Reverse(log)
+		}
+		for _, event := range log {
+			if len(page) == limit {
+				break
+			}
+			if descending && query.Has("before") && event.seq >= before || !descending && event.seq <= after {
+				continue
+			}
+			page = append(page, event.raw)
+		}
+	}
+	if err := json.NewEncoder(w).Encode(page); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the Dispatch event log of %s: %v", key, err)
 	}
 }
 
@@ -509,9 +652,12 @@ func (b *liveDispatch) takeCloseWait(key string, req *http.Request, w http.Respo
 }
 
 // issueBody is one issue as Dispatch answers it, the listing's row, the row read and the detail
-// read alike, with its three priority keys only where the test gave it priorities (prioritize).
-// Its last_seq is the newer of its sequence (sequence) and the one its log is fed at (feed), as
-// Dispatch answers an issue at its newest event. The caller holds the lock.
+// read alike, with its three priority keys only where the test gave it priorities (prioritize),
+// and its primary document where it has one. Its last_seq is the newer of its sequence (sequence)
+// and the one its log is fed at (feed), as Dispatch answers an issue at its newest event, except
+// that an issue whose status writes the board retains (retainedWrites) is sent at last_seq
+// max(listedSeq, 1) with an empty external_links; only a retained issue carries external_links.
+// The caller holds the lock.
 func (b *liveDispatch) issueBody(key string) map[string]any {
 	issue := b.issues[key]
 	var parent any
@@ -525,6 +671,10 @@ func (b *liveDispatch) issueBody(key string) map[string]any {
 	body := map[string]any{
 		"key": key, "project": b.project, "title": key, "status": issue.status, "parent": parent, "rank": rank,
 		"labels": liveDispatchLabels(issue.handed), "last_seq": lastSeq, "resolved_repo": liveRepo,
+	}
+	if b.retainedWrites[key] {
+		body["last_seq"] = max(issue.listedSeq, 1)
+		body["external_links"] = []any{}
 	}
 	if issue.priority != nil {
 		maps.Copy(body, issue.priority.fields())
@@ -780,19 +930,15 @@ func (b *liveDispatch) putPlan(key, id string, req *http.Request, w http.Respons
 	}
 }
 
-// decode is the write's status or body, whichever the daemon sent.
+// decode is the body of the message the daemon posted.
 func (b *liveDispatch) decode(req *http.Request, w http.ResponseWriter) string {
 	var write struct {
-		Status string `json:"status"`
-		Body   string `json:"body"`
+		Body string `json:"body"`
 	}
 	if err := json.NewDecoder(req.Body).Decode(&write); err != nil {
 		b.t.Errorf("decode the Dispatch write to %s: %v", req.URL.Path, err)
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return ""
-	}
-	if write.Status != "" {
-		return write.Status
 	}
 	return write.Body
 }
