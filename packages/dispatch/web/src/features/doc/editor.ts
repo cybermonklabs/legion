@@ -8,6 +8,7 @@ import type {
 } from "@legion/proof-editor";
 
 import type { BlockSchema } from "../../api/types";
+import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { requestCodeHighlighting } from "../refs/code-highlighting";
 import { gitHubSnippetPreviews } from "../refs/github-snippets";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
@@ -95,6 +96,7 @@ export const createEditor: CreateEditor = async (root, options) => {
   // `createProofEditor`'s two phases, run here so the caller holds the construction between
   // them (`onConstructed`).
   const construction = await constructProofEditor(root, {
+    scrollerLabels: SCROLLER_LABELS,
     ...options,
     beforeBuild: (view) => {
       installTypedBlocks(

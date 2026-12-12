@@ -4,8 +4,9 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 // queuePlaceUnread is whether pr's queue place was not read at Head. The loader marks UnreadQueue
@@ -29,15 +30,14 @@ func queuedAndRead(pr PullRequest) bool {
 // base (Conflicting) is then not ready, whatever its approval, so it holds nothing.
 //
 // In review mode a reviews fact that was not read then answers Unread. An approval counts only
-// with a ready Approval.Proof: the evaluator proves independent resolution reads and a clean
-// suffix to Head. The pull request is ready since the earliest of those standing approvals that a
-// record dates (Approval.At); a historical read alone (ApprovalReads) makes it neither ready nor
-// ready since any time.
+// with a ready Approval.Proof: the evaluator proves that every commit since it merges the base,
+// including merges that resolved conflicts. The pull request is ready since the earliest of
+// those standing approvals that a record dates (Approval.At).
 //
 // In check mode approval is only the approval check's run by its App at Head, concluded success
-// (PullRequest.ApprovalCheck), and the pull request is ready since that run completed. Reviews,
-// their proofs and their history supply nothing, and an unread reviews fact holds nothing, while
-// an unread approval check answers Unread. No approval carries across a merge of the base: the
+// (PullRequest.ApprovalCheck), and the pull request is ready since that run completed. Reviews
+// and their proofs supply nothing, and an unread reviews fact holds nothing, while an unread
+// approval check answers Unread. No approval carries across a merge of the base: the
 // check's writer posts the check at the resulting head.
 //
 // With an approval, in either mode, a checks fact must have been read at Head, since a view of an
@@ -130,23 +130,27 @@ func reviewApproval(pr PullRequest) Readiness {
 }
 
 // checkApproval is check mode's approval of pr, ready since its run completed: the run of approval
-// by its App at Head (PullRequest.ApprovalCheck), concluded success. A run of another App, a run at
-// an older head and a run that has not passed supply none, and the refusal names the check, the
-// App or the run's state, and Head (short).
+// by its App at Head (PullRequest.ApprovalCheck), whose conclusion's class is a pass
+// (cievidence.Conclusion.Class), as success alone is. A run of another App, a run at an older head
+// and a run that has not passed supply none, and the refusal names the check, the App or the run's
+// state, and Head (short): still running for a conclusion that has not completed, the conclusion
+// for any other.
 func checkApproval(pr PullRequest, approval ApprovalCheck, short string) Readiness {
 	if slices.Contains(pr.Unread, UnreadApprovalCheck) {
 		return Readiness{Unread: fmt.Sprintf("the approval check of #%d at %s", pr.Number, short)}
 	}
 	run := pr.ApprovalCheck
-	switch {
-	case run == nil || run.Head != pr.Head || run.AppID != approval.AppID:
+	if run == nil || run.Head != pr.Head || run.AppID != approval.AppID {
 		return Readiness{Reason: fmt.Sprintf("no run of the approval check %s by App %d at %s", approval.Name, approval.AppID, short)}
-	case run.Conclusion == "":
+	}
+	switch cievidence.Conclusion(run.Conclusion).Class() {
+	case cievidence.ClassPass:
+		return Readiness{Ready: true, Basis: fmt.Sprintf("approval check %s passed at %s", approval.Name, short), Since: run.CompletedAt}
+	case cievidence.ClassNotCompleted:
 		return Readiness{Reason: fmt.Sprintf("the approval check %s is still running at %s", approval.Name, short)}
-	case run.Conclusion != "success":
+	default:
 		return Readiness{Reason: fmt.Sprintf("the approval check %s concluded %s at %s", approval.Name, run.Conclusion, short)}
 	}
-	return Readiness{Ready: true, Basis: fmt.Sprintf("approval check %s passed at %s", approval.Name, short), Since: run.CompletedAt}
 }
 
 // requiredChecksRefusal names the first name of required, in its order, that has not passed at
@@ -173,25 +177,6 @@ func requiredChecksRefusal(pr PullRequest, required []string, approvalCheck stri
 			stands = "has no passing run"
 		}
 		return "the required check " + name + " " + stands
-	}
-	return ""
-}
-
-// normalizedLogin compares the account spellings GitHub gives reviews and commits.
-// Reviews can name an App without the [bot] suffix that the same App's commit actor carries.
-func normalizedLogin(login string) string {
-	return strings.TrimSuffix(strings.ToLower(login), "[bot]")
-}
-
-// approvalRefusal names merge m where its actors do not permit this source approval.
-// A missing account link is a settled refusal, not a failed read that a later pass can answer.
-func approvalRefusal(m conflictMerge, approval Approval) string {
-	short := m.Commit[:min(7, len(m.Commit))]
-	if m.Author == "" || m.Committer == "" {
-		return fmt.Sprintf("merge %s resolved a conflict, and GitHub links its author or committer to no account", short)
-	}
-	if reviewer := normalizedLogin(approval.Reviewer); reviewer == normalizedLogin(m.Author) || reviewer == normalizedLogin(m.Committer) {
-		return fmt.Sprintf("approved at %s by %s, who made merge %s, which resolved a conflict", approval.Commit[:min(7, len(approval.Commit))], approval.Reviewer, short)
 	}
 	return ""
 }
