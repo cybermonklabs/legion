@@ -22,6 +22,8 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
+import { drawnField, readAtHostWidth, readBylineName, type SplitWord } from "./ask-header-reader";
+import { CARD_BYLINE } from "./ask-header-rows";
 import { asSession } from "./inbox-threads";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
@@ -638,91 +640,64 @@ test("d4 CR-21: a citation keeps its run of separators on one line, so no line o
   }
 });
 
-/** Two Legion roles' titles, each ending in an issue key, read in a byline at 390 px: in the first
- *  the first word alone is wider than the run the byline cuts, and in the second the run ends in
- *  a later word. */
+/** The issue key's run both bylines' titles end in, which the name draws apart from the role's
+ *  words. */
+const BYLINE_KEY_RUN = "· HAC-1196";
+
+/** Two Legion roles' titles, each ending in the issue key, read in a byline at 390 px. The first
+ *  word of the first, `splits`, is wider than the asker's line there, so it can stand only split
+ *  across lines; every word of the second fits the line, so none of them is split. */
 const BYLINE_TITLES = [
-  [
-    "the byline whose first word is too wide",
-    "Overnight-dashboard-build-and-verification-runner reads the ledger · HAC-1196",
-  ],
-  [
-    "the byline cut at a later word",
-    "Legion reviewer of the ledger's quarterly cap and its mirror replay · HAC-1196",
-  ],
+  {
+    named: "the byline whose first word is wider than the line",
+    splits: "Overnight-dashboard-build-and-verification-runner",
+    title: "Overnight-dashboard-build-and-verification-runner reads the ledger · HAC-1196",
+  },
+  {
+    named: "the byline whose every word fits the line",
+    splits: null,
+    title: "Legion reviewer of the ledger's quarterly cap and its mirror replay · HAC-1196",
+  },
 ] as const;
 
-/** A one-line name's cut run as the page draws it: whether the run is cut, and each word whose
- *  part the line draws across the run's clip edge. A word drawn as text is clipped at that edge,
- *  whether the run or an inline element inside it holds the text. `text-overflow` clips the
- *  line's first character or atomic box rather than hiding it; later atomic boxes across the
- *  edge are hidden whole, and the line draws "…" in their place (CSS Overflow 3). Hidden or
- *  transparent words and words clipped to nothing (`clip-path: inset(50%)`, the clip of
- *  `sr-only`) do not count as drawn. */
-async function wordsCutInside(name: Locator) {
-  return name.evaluate((node) => {
-    const run = node.querySelector("[data-name-cut]");
-    if (run === null) return { cut: false, inside: ["the name draws no cut run"] };
-    const edge = run.getBoundingClientRect().right;
-    const across = (rect: DOMRect) =>
-      rect.width > 0 && rect.left < edge - 1 && rect.right > edge + 1;
-    const range = document.createRange();
-    const inside: string[] = [];
-    let itemBefore = false;
-    // The line's parts in `parent`, in order: its text, its atomic boxes and the parts of each
-    // inline element it holds.
-    const readLine = (parent: Element): void => {
-      const drawn = parent.checkVisibility({ opacityProperty: true, visibilityProperty: true });
-      for (const child of parent.childNodes) {
-        if (child.nodeType === Node.TEXT_NODE) {
-          if (!drawn) continue;
-          const text = child.textContent ?? "";
-          for (const word of text.matchAll(/\S+/gu)) {
-            const start = word.index ?? 0;
-            range.setStart(child, start);
-            range.setEnd(child, start + word[0].length);
-            const rects = [...range.getClientRects()];
-            if (rects.some(across)) inside.push(word[0]);
-            if (rects.some((rect) => rect.width > 0 && rect.height > 0)) itemBefore = true;
-          }
-        } else if (child instanceof HTMLElement) {
-          const { clipPath, display } = getComputedStyle(child);
-          if (display === "inline-block") {
-            if (
-              !itemBefore &&
-              clipPath !== "inset(50%)" &&
-              child.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
-              across(child.getBoundingClientRect())
-            ) {
-              inside.push(child.textContent ?? "");
-            }
-            itemBefore = true;
-          } else if (display === "inline" && clipPath !== "inset(50%)") {
-            readLine(child);
-          }
-        }
-      }
-    };
-    readLine(run);
-    return { cut: run.scrollWidth > run.clientWidth + 1, inside };
-  });
+/** Each break inside a word of `split` that the byline refuses: any break inside the issue key,
+ *  which reads as another issue, and a break inside any other word anywhere but directly after
+ *  one of its own hyphens, which falls between two letters. */
+function wordBreakFaults(split: readonly SplitWord[]): string[] {
+  const faults: string[] = [];
+  for (const { key, parts, word } of split) {
+    if (key) {
+      faults.push(`the issue key "${word}" breaks inside itself: ${parts.join(" | ")}`);
+      continue;
+    }
+    for (const part of parts.slice(0, -1)) {
+      if (!part.endsWith("-")) faults.push(`"${word}" breaks after "${part}", not after a hyphen`);
+    }
+  }
+  return faults;
 }
 
-// "No age, name, word or issue key breaks inside itself on a phone": the byline's agent name
-// gives way after a whole word, its first word included, and keeps the key its title ends in.
+// "No age, name, word or issue key breaks inside itself on a phone": the byline draws an
+// agent's name whole, with no ellipsis, no clamp and no run cut on one line, none of it clipped
+// by its box and none of it past the byline's right edge. Where the name takes more than one
+// line it wraps between whole words, and the issue key its title ends in stands whole on one
+// line. A word wider than the line, which no break between words can fit, breaks only directly
+// after one of its own hyphens, never between two letters, and the row records where it breaks
+// on each project. The name is read as rows 25 and 63 of `header-ask-card.e2e.ts` read it
+// (`readBylineName`).
 // SLOW(>=2s): two sessions and two questions seeded, then each record loaded at 390 px.
-test("d4 CR-17: a byline's agent name gives way after a whole word, its first word too @phone", async ({
+test("d4 CR-17: a byline draws an agent's name whole, a word wider than the line breaking only after its own hyphen @phone", async ({
   page,
 }) => {
   await project();
-  const sessions = BYLINE_TITLES.map(([, title], index) => ({
+  const sessions = BYLINE_TITLES.map(({ title }, index) => ({
     last_seen: Date.now(),
     session_id: `d4-byline-${index}`,
     title,
   }));
   await setLiveSessions(sessions);
   const issue = await newIssue("The ledger's renewal, asked by two roles");
-  for (const [index, [named, title]] of BYLINE_TITLES.entries()) {
+  for (const [index, { named, splits, title }] of BYLINE_TITLES.entries()) {
     const session = sessions[index];
     if (session === undefined) throw new Error(`${named}: no session seeded`);
     const ask = await createAsk(
@@ -735,10 +710,53 @@ test("d4 CR-17: a byline's agent name gives way after a whole word, its first wo
       asSession(session)
     );
     const card = await threadsCard(page, { askId: ask.id, issueKey: issue.key }, 390);
-    const name = card.locator("[data-ask-byline] [data-agent-name]").first();
-    await expect(name, `${named}: the whole name is the byline's own text`).toContainText(title);
-    const read = await wordsCutInside(name);
-    expect.soft(read.cut, `${named}: the name is cut at 390 px`).toBe(true);
-    expect.soft(read.inside, `${named}: words cut inside themselves`).toEqual([]);
+    const says = (read: string) => `${named}: ${read}`;
+    const byline = card.locator("[data-ask-byline]").first();
+    const name = byline.locator("[data-agent-name]").first();
+    await expect(name, says("the whole name is the byline's own text")).toContainText(title);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const read = await readBylineName(byline);
+    const splitWords = read.split.map(({ word }) => word);
+    if (splits === null) {
+      expect.soft(splitWords, says("no line breaks inside a word")).toEqual([]);
+    } else {
+      // Recorded before the assertions below, so a run records the break whatever they find.
+      const broken = read.split.find(({ word }) => word === splits);
+      const where =
+        broken === undefined
+          ? `${JSON.stringify(splits)} stands on one line`
+          : broken.parts.map((part) => JSON.stringify(part)).join(" | ");
+      const info = test.info();
+      info.annotations.push({
+        description: `${info.project.name}: ${where}`,
+        type: "cr17-break",
+      });
+      console.log(`cr17-break ${info.project.name}: ${where}`);
+      expect
+        .soft(splitWords, says("its first word, wider than the line, is split"))
+        .toContain(splits);
+    }
+
+    // The whole name is drawn: no ellipsis or clamp, no run cut on one line, none of it clipped.
+    expect
+      .soft(read.cut, says("nothing in the asker's box draws an ellipsis or clamps it"))
+      .toEqual([]);
+    const cutRun = byline.locator("[data-ask-asker-name] [data-name-cut]");
+    await expect.soft(cutRun, says("the name draws no run cut on one line")).toHaveCount(0);
+    const reading = await readAtHostWidth(byline, CARD_BYLINE);
+    const asker = drawnField(reading, "asker");
+    expect
+      .soft(asker.drawn, says("the name's whole text is drawn, none of it clipped by its box"))
+      .toBeGreaterThanOrEqual(asker.whole - 0.5);
+    expect
+      .soft(asker.span.right, says("nothing of the name passes the byline's right edge"))
+      .toBeLessThanOrEqual(reading.head.right + 1);
+    expect
+      .soft(read.key, says("the issue key stands whole on one line"))
+      .toEqual({ lines: 1, text: BYLINE_KEY_RUN });
+    const faults = wordBreakFaults(read.split);
+    expect
+      .soft(faults, says("each break inside a word falls directly after one of its own hyphens"))
+      .toEqual([]);
   }
 });

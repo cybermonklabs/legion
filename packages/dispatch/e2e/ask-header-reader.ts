@@ -6,6 +6,8 @@
 // host of that width would draw it; a switch-width row is that reading at the widths a layout
 // switches at alone; and a host-width row is one reading at its host's width. Each reading fails
 // on shared geometry, ordered byline groups, and the question/mark guard where requested.
+// `readBylineName` reads a byline's asker name word by word: each line break inside a word or
+// its issue key, the part of the word each line draws, and what in the asker's box cuts it.
 // Every named field must be drawn; `ask-header-rows.ts` names the shared frame and byline parts.
 // `ask-header-rows.ts`, which holds what both share: this module is what they read with, and
 // holds no row.
@@ -839,6 +841,114 @@ export async function readAtHostWidth(header: Locator, drawn: Drawn): Promise<Re
   const [reading] = await readHeaders(header, drawn, null);
   if (reading === undefined) throw new Error("the header was read at no width");
   return reading;
+}
+
+/** A word of a byline's asker name that the name's lines break inside: the word, the part of it
+ *  each line draws, in order, and whether it is an issue key. A break directly after one of the
+ *  word's own hyphens leaves a part that ends in "-", as "Overnight-dashboard-build-and-" |
+ *  "verification-runner" does. */
+export interface SplitWord {
+  readonly key: boolean;
+  readonly parts: readonly string[];
+  readonly word: string;
+}
+
+/** What `readBylineName` reads of a byline's asker name, besides what `readAtHostWidth` reads of
+ *  it: the name drawn whole, and every wrapped line of the byline at the avatar's 28 px indent,
+ *  as `ask-header-sweep.e2e.ts` holds it. */
+export interface BylineName {
+  /** Each place a line of the name breaks inside a word or inside the issue key. A word breaks
+   *  where its own text rectangles stand on more than one line, as `ask-body-today.e2e.ts`'s
+   *  `wordFaults` reads a word; the key a title ends in (`data-name-key`) breaks where its
+   *  rectangles do, as row 43 of `header-ask-card.e2e.ts` reads the Claimed by row's key. A word
+   *  that holds an issue key is named as the key, since a title can hold its key among its
+   *  words. */
+  readonly breaks: readonly string[];
+  /** Each element of the asker's box, the box included, that draws an ellipsis or clamps its
+   *  lines, as `ask-card-badge-notooltips.e2e.ts` reads who asked. */
+  readonly cut: readonly string[];
+  /** The run of the issue key the name's title ends in (`data-name-key`, which
+   *  `refs/SessionName.tsx` draws apart from the role's words): its text, trimmed, and how many
+   *  lines it stands on; null where the name draws no key run. */
+  readonly key: { readonly lines: number; readonly text: string } | null;
+  /** Each word that `breaks` names a break inside, with the part of it each line draws. */
+  readonly split: readonly SplitWord[];
+}
+
+/** Reads what the byline's asker name draws, word by word (`BylineName`). Rows 25 and 63 of
+ *  `header-ask-card.e2e.ts` hold the name to no break inside a word; `ask-card-d4.e2e.ts`'s
+ *  CR-17 lets a word wider than the line break directly after one of its own hyphens, and
+ *  records where. */
+export async function readBylineName(byline: Locator): Promise<BylineName> {
+  return byline.evaluate((root) => {
+    const asker = root.querySelector("[data-ask-asker-name]");
+    const name = asker?.querySelector("[data-agent-name]");
+    if (asker == null || name == null) {
+      return { breaks: ["the byline draws no asker's name"], cut: [], key: null, split: [] };
+    }
+    const lines = (range: Range) =>
+      new Set(
+        [...range.getClientRects()]
+          .filter((rect) => rect.width > 0)
+          .map((rect) => Math.round(rect.top))
+      ).size;
+    // The part of a word each line draws, in order: its characters grouped by the line each one
+    // stands on, so a break reads as the text before it and the text after it. A character that
+    // draws no box stays with the part before it.
+    const partsOf = (text: Node, start: number, word: string): string[] => {
+      const parts: { line: number | null; text: string }[] = [];
+      let at = start;
+      for (const character of word) {
+        const range = document.createRange();
+        range.setStart(text, at);
+        range.setEnd(text, at + character.length);
+        at += character.length;
+        const rect = [...range.getClientRects()].find((each) => each.width > 0);
+        const line = rect === undefined ? null : Math.round(rect.top);
+        const last = parts.at(-1);
+        if (last === undefined || (line !== null && last.line !== null && line !== last.line)) {
+          parts.push({ line, text: character });
+        } else {
+          last.text += character;
+          last.line ??= line;
+        }
+      }
+      return parts.map((part) => part.text);
+    };
+    const breaks: string[] = [];
+    const split: SplitWord[] = [];
+    const texts = document.createTreeWalker(name, NodeFilter.SHOW_TEXT);
+    for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+      for (const word of (text.textContent ?? "").matchAll(/\S+/gu)) {
+        const range = document.createRange();
+        range.setStart(text, word.index);
+        range.setEnd(text, word.index + word[0].length);
+        if (lines(range) > 1) {
+          const keyWord = /[A-Z][A-Z0-9]*-\d+/u.test(word[0]);
+          const inside = keyWord ? "the issue key" : "the word";
+          breaks.push(`inside ${inside} "${word[0]}"`);
+          split.push({ key: keyWord, parts: partsOf(text, word.index, word[0]), word: word[0] });
+        }
+      }
+    }
+    const keyRun = name.querySelector("[data-name-key]");
+    let key: { lines: number; text: string } | null = null;
+    if (keyRun !== null) {
+      const range = document.createRange();
+      range.selectNodeContents(keyRun);
+      key = { lines: lines(range), text: (keyRun.textContent ?? "").trim() };
+      if (key.lines > 1) breaks.push(`inside the key "${key.text}"`);
+    }
+    const cut: string[] = [];
+    for (const each of [asker, ...asker.querySelectorAll("*")]) {
+      const style = getComputedStyle(each);
+      const part = each === asker ? "the asker's box" : `its ${each.tagName.toLowerCase()}`;
+      const clamp = style.getPropertyValue("-webkit-line-clamp");
+      if (clamp !== "" && clamp !== "none") cut.push(`${part} clamps the name to ${clamp} lines`);
+      if (style.textOverflow === "ellipsis") cut.push(`${part} draws an ellipsis`);
+    }
+    return { breaks, cut: [...new Set(cut)], key, split };
+  });
 }
 
 /** One failure, at the width it was read at. */
