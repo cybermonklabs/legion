@@ -177,10 +177,12 @@ func TestReadyPullRequest(t *testing.T) {
 				t.Fatalf("Ready = %+v: names the fact %q, want %q for its words", got, got.Fact, want)
 			}
 			failed := map[string]string{
-				"required failed":      "ci-ok",
-				"code scanning failed": "CodeQL",
-				"required running":     "ci-ok",
-				"required has no run":  "ci-ok",
+				"required failed":                              "ci-ok",
+				"code scanning failed":                         "CodeQL",
+				"required running":                             "ci-ok",
+				"required has no run":                          "ci-ok",
+				"carried approval with running required check": "ci-ok",
+				"carried approval with missing required check": "ci-ok",
 			}[row.name]
 			if got.Failed != failed {
 				t.Fatalf("Ready = %+v: names the failed check %q, want %q", got, got.Failed, failed)
