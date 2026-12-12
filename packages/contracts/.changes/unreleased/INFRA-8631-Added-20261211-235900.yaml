@@ -29,8 +29,19 @@ body: |-
   `Envoy-Session-Contexts`, the fan-out marker header with the marker's id
   (`buildFanoutMarkerHeader`, `fanoutMarkerId`) and service frames, decodes frames (a registration
   marker with the registration record it stands for) and catch-up gaps, and states the copy header
-  and service-frame bounds as functions of the context cap and the stage budgets; and
-  `src/envoy-native-receipts.ts` encodes and decodes the
+  and service-frame bounds as functions of the context cap and the stage budgets, with
+  `NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES`, 87,197 bytes, the least source limit of
+  ENVOY_NOTIFICATIONS, which admits a sourced head of 82,589 bytes under a 4,608-byte header
+  block, its subject not counted; `src/envoy-native-context-records.ts` builds the keys of a
+  context's records in `envoy_context_records` and their subjects (the head key `h.<sid>.<ctx>`,
+  as long as its head subject, the sync key `h.sync`, and `<ckey>.topic.<topic>`,
+  `<ckey>.authority.<n>` and `<ckey>.staged.<change>.<n>`, where `<ckey>` is the length-prefixed
+  SHA-256 of `envoy-context-key-v1`, the session id and the context id, and `<topic>` the topic
+  digest, the length-prefixed SHA-256 of `envoy-topic-v1` and the topic, `envoyTopicDigest`), and
+  encodes and decodes the context operation's commit answer, part request, manifest, part answer
+  and refusal answer, each within its maximum (293, 524,288, 42,609 with 512 topics, 81 and 120
+  bytes); `retirementRequestSubject` and `ENVOY_CONTEXT_SYNC_SUBJECT` name the
+  retirement-request and sync subjects; and `src/envoy-native-receipts.ts` encodes and decodes the
   role-receipt answer. A session id is a NATS KV key token of `-`, `/`, `_`, `=` and ASCII letters
   and digits: on the native path at most `ENVOY_NATIVE_SESSION_ID_MAX_BYTES`, 3,926 bytes, the
   largest for which every session subject fits `SUBJECT_MAX_BYTES` (`isNativeSessionId`), and on

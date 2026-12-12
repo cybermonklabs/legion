@@ -7,6 +7,7 @@ import {
   ENVOY_COPY_FENCE_PREFIX,
   ENVOY_DEAD_LETTER_PREFIX,
   ENVOY_MAILBOX_FENCE_PREFIX,
+  ENVOY_RETIRE_PREFIX,
   ENVOY_ROLE_MAILBOX_PREFIX,
   ENVOY_SESSION_MAILBOX_PREFIX,
   ENVOY_TRANSFERS_BUCKET,
@@ -175,6 +176,7 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   { family: `${ENVOY_COPY_FENCE_PREFIX}>`, read: none },
   { family: `${ENVOY_DEAD_LETTER_PREFIX}>`, read: none },
   { family: AGENT_INPUT_CUT_SUBJECT, read: none },
+  { family: `${ENVOY_RETIRE_PREFIX}>`, read: none },
   { family: `$KV.${ENVOY_TRANSFERS_BUCKET}.>`, read: none },
 ];
 

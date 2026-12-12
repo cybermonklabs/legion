@@ -37,8 +37,18 @@ export const ENVOY_SESSION_LIVE_PREFIX = "envoy.live.session." as const;
 export const ENVOY_AUTHORITY_RECORD_PREFIX = "notifications.envoy.authority.repository." as const;
 /** The authority writer's pass record, one subject for every pass. */
 export const ENVOY_AUTHORITY_PASS_SUBJECT = "notifications.envoy.authority.pass" as const;
-/** A session context's own control record: `<prefix><sid>.<ctx>`. */
+/** A session context's head subject, where the source of `envoy_context_records` stores each
+ *  value of the context's head key: `<prefix><sid>.<ctx>`. */
 export const ENVOY_CONTEXT_PREFIX = "notifications.envoy.context." as const;
+/** The token after ENVOY_CONTEXT_PREFIX of the sync subject, and after the head key's `h.` of the
+ *  sync key. It is one token where a head subject or head key holds two, so neither names a head. */
+export const ENVOY_CONTEXT_SYNC_TOKEN = "sync" as const;
+/** The sync subject, where the source stores each value of the sync key, which a reader writes to
+ *  learn that the source has passed every head written before it. */
+export const ENVOY_CONTEXT_SYNC_SUBJECT =
+  `${ENVOY_CONTEXT_PREFIX}${ENVOY_CONTEXT_SYNC_TOKEN}` as const;
+/** A fan-out partition owner's request to retire a context: `<prefix><partition>`. */
+export const ENVOY_RETIRE_PREFIX = "notifications.envoy.retire." as const;
 /** The copy fence of one fan-out partition on the source stream: `<prefix><partition>`. */
 export const ENVOY_COPY_FENCE_PREFIX = "notifications.envoy.fanout.owner." as const;
 /** A session context's dead letters: `<prefix><sid>.<ctx>`. */
@@ -53,10 +63,11 @@ export const ENVOY_DAEMON_INBOX_PREFIX = "_INBOX_envoy.daemon." as const;
 /** The barrier the operator's `agent-input-cut` verb publishes, a named control family of
  *  ENVOY_NOTIFICATIONS that answers no project. */
 export const AGENT_INPUT_CUT_SUBJECT = "notifications.envoy.agentinput.cut" as const;
-/** The KV buckets of presence, session positions and transfers. */
+/** The KV buckets of presence, session positions, transfers and context records. */
 export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
 export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
 export const ENVOY_TRANSFERS_BUCKET = "envoy_transfers" as const;
+export const ENVOY_CONTEXT_RECORDS_BUCKET = "envoy_context_records" as const;
 /** What a private project's lane begins with, before the project and the public subject. */
 export const PRIVATE_PROJECT_SUBJECT_PREFIX = "private." as const;
 /** The name of the stream behind a KV bucket is this prefix and the bucket's name. */
@@ -247,8 +258,17 @@ export function repositoryAuthoritySubject(owner: string, repo: string): string 
   return bounded(`${ENVOY_AUTHORITY_RECORD_PREFIX}${key.join(".")}`);
 }
 
+/** A session context's head subject, `notifications.envoy.context.<sid>.<ctx>`: exactly as long
+ *  as its head key's subject (`contextHeadKeySubject` in envoy-native-context-records.ts), since
+ *  the source's subject transform copies the key's two tokens and both prefixes are 28 bytes. */
 export function contextSubject(sid: string, ctx: string): string {
   return `${ENVOY_CONTEXT_PREFIX}${sessionAndContext(sid, ctx)}`;
+}
+
+/** A fan-out partition owner's request to retire a context of the partition:
+ *  `notifications.envoy.retire.<partition>`, the partition the uint64 the fence subjects take. */
+export function retirementRequestSubject(partition: number | bigint): string {
+  return `${ENVOY_RETIRE_PREFIX}${partitionToken(partition)}`;
 }
 
 /** A session context's catch-up request: `envoy.catchup.v1.<verb>.session.<sid>.<ctx>`. */
@@ -301,6 +321,7 @@ export function envoyNativeFamilies(): string[] {
     `${ENVOY_COPY_FENCE_PREFIX}>`,
     `${ENVOY_DEAD_LETTER_PREFIX}>`,
     AGENT_INPUT_CUT_SUBJECT,
+    `${ENVOY_RETIRE_PREFIX}>`,
   ];
 }
 

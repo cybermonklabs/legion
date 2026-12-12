@@ -13,8 +13,14 @@ body: |-
   marker's id (`BuildFanoutMarkerHeader`, `FanoutMarkerID`), the copy header's and the service
   frame's bounds as functions of the context cap (`CopyHeaderMaxBytes`,
   `ServiceFrameHeaderMaxBytes`) and the stage budgets (`MailboxMaxMsgSize`, the republish growth,
-  the stored-read page budget), the service-frame builder and decoder, which reads a registration
-  marker's registration record (`MarkerSource`), and the role-receipt answer. A session id is a
+  the stored-read page budget) with the least source limit `NotificationsSourceLimitMinBytes`,
+  87,197 bytes, the service-frame builder and decoder, which reads a registration
+  marker's registration record (`MarkerSource`), the role-receipt answer, the keys of a context's
+  records in `envoy_context_records` and their subjects (`ContextHeadKey`, `ContextSyncKey`,
+  `ContextTopicKey`, `ContextAuthorityKey`, `ContextStagedKey`, `ContextCkey`, `TopicDigest`),
+  `RetirementRequestSubject` and `ContextSyncSubject`, and the codecs of the context operation
+  (`EncodeContextCommitAnswer`, `EncodeContextPartRequest`, `EncodeContextManifest`,
+  `EncodeContextPartAnswer`, `EncodeContextRefusal` and their decoders). A session id is a
   NATS KV key token: on the native path of at most `NativeSessionIDMaxBytes`, 3,926 bytes, the
   largest for which every session subject fits `SubjectMaxBytes` (`ValidNativeSessionID`), and on
   the legacy path, `<sid>.legacy`, of at most `LegacySessionIDMaxBytes`, 253
