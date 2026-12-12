@@ -13,7 +13,6 @@ import { basename, dirname, join } from "node:path";
 import type { ErrorObject, ValidateFunction } from "ajv";
 import { Ajv2020 } from "ajv/dist/2020";
 import addFormats from "ajv-formats";
-import { replayDirectory } from "../../contracts/scripts/contracts-replay";
 
 /** The OpenAPI formats that take any value, as the readers' checks take them
  * (`packages/contracts/scripts/contracts-ajv.ts`): a JSON number is a TypeScript number, and an
@@ -327,7 +326,9 @@ export function cases(path: string, fn: (input: unknown) => unknown): void {
  * An id with no recordings fails instead of passing without exercising its reader.
  */
 export function replay(id: string, read: (recording: Uint8Array) => unknown): void {
-  const directory = replayDirectory(id);
+  // The directory `replayDirectory` (packages/contracts/scripts/contracts-replay.ts) names for an
+  // id with no pin, written out since this package imports no workspace package.
+  const directory = `contracts/replay/${id}`;
   const recordings: string[] = [];
   let root = "";
   let problem: unknown;

@@ -15,6 +15,9 @@ The files under `docs/testing/` at the repository root hold the rules these help
 
 - `postgres.ts`: a PostgreSQL database of a test's own, never the shared database the environment names.
 
+- `contracts.ts`: the TypeScript twin of the Go package `packages/envoy/contracttest`, which a test of another package imports as `@legion/test-fixtures/contracts`.
+  `answer` checks a stand-in's answer against a server's emitted OpenAPI document, `cases` runs a case table both languages share, and `replay` runs a reader over the recordings under `contracts/replay/<id>/`.
+
 ## Dependency rules
 
 - This package depends on no workspace package, and each other TypeScript package directly under `packages/` depends on it as a devDependency.
