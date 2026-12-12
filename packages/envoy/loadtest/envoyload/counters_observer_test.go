@@ -1939,6 +1939,41 @@ func TestTheRecordsEachCausedEventMustCauseAreReadFromTheRun(t *testing.T) {
 	})
 }
 
+// A program the run file lists once for each machine, as a listener on two machines, numbers its
+// generations across those entries in the file's order: the lifetime map holds each one once.
+func TestTheRunsLifetimeMapNumbersAProgramsGenerationsAcrossItsMachines(t *testing.T) {
+	t.Parallel()
+	run := &EffectiveRun{Run: RunFile{Programs: []RunProgram{
+		{Program: programListener, MachineID: "machine-0", Generations: []RunGeneration{
+			{InstanceID: "machine-0-a", InboxPrefix: "_INBOX.machine-0-a", NATSUser: "listener-machine-0-a"},
+			{InstanceID: "machine-0-b", InboxPrefix: "_INBOX.machine-0-b", NATSUser: "listener-machine-0-b"},
+		}},
+		{Program: programListener, MachineID: "machine-1", Generations: []RunGeneration{
+			{InstanceID: "machine-1-a", InboxPrefix: "_INBOX.machine-1-a", NATSUser: "listener-machine-1-a"},
+		}},
+		{Program: programDispatch, Generations: []RunGeneration{
+			{InstanceID: "dispatch-a", InboxPrefix: "_INBOX.dispatch-a", NATSUser: "dispatch-a"},
+		}},
+	}}}
+	lifetimes, err := runLifetimes(run, HarnessObserverIdentity{Name: "harness", NATSUser: "harness", InboxPrefixes: []string{"_INBOX.harness"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]ProgramGeneration{}
+	for _, g := range lifetimes.Generations() {
+		got[g.InstanceID] = g.ProgramGeneration
+	}
+	want := map[string]ProgramGeneration{
+		"machine-0-a": {Program: programListener, Generation: 1},
+		"machine-0-b": {Program: programListener, Generation: 2},
+		"machine-1-a": {Program: programListener, Generation: 3},
+		"dispatch-a":  {Program: programDispatch, Generation: 1},
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("the lifetime map numbers %v, want %v", got, want)
+	}
+}
+
 // A listener generation's process id is the process id of its relay log records, and where it
 // wrote none, the lifetime id its /metrics serves (envoy_jetstream_api_lifetime_id, the relay
 // log's process_id): its four parts, each eight hexadecimal digits, in order. A generation whose

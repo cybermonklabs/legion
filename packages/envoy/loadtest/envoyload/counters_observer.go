@@ -2352,15 +2352,18 @@ func (s countersSettleSource) Scrape(ctx context.Context) (SettleScrape, error) 
 	return scrape, nil
 }
 
-// runLifetimes is the program lifetime map of run: each generation of each program, with the
-// identities the run file gives it and, from started, the host's reading before its exec, and the
-// harness's observer identity.
+// runLifetimes is the program lifetime map of run: each generation of each program, numbered in
+// the run file's order across every entry of that program (a listener lists one entry for each
+// machine), with the identities the run file gives it and, from started, the host's reading before
+// its exec, and the harness's observer identity.
 func runLifetimes(run *EffectiveRun, observer HarnessObserverIdentity, started map[string]time.Time) (*ProgramLifetimes, error) {
 	var generations []ProgramLifetime
+	ordinals := map[string]int{}
 	for _, p := range run.Run.Programs {
-		for i, g := range p.Generations {
+		for _, g := range p.Generations {
+			ordinals[p.Program]++
 			generations = append(generations, ProgramLifetime{
-				ProgramGeneration: ProgramGeneration{Program: p.Program, Generation: i + 1},
+				ProgramGeneration: ProgramGeneration{Program: p.Program, Generation: ordinals[p.Program]},
 				MachineID:         p.MachineID, InstanceID: g.InstanceID, NATSUser: g.NATSUser,
 				InboxPrefixes: []string{g.InboxPrefix}, ConnectionNames: []string{programConnectionName(p, g)}, Started: started[g.InstanceID],
 			})
