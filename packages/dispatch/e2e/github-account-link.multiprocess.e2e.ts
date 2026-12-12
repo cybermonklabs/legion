@@ -649,6 +649,67 @@ test("wrong expired replayed or switched-person completion is refused", async ({
   });
 });
 
+// SLOW(>=2s): holds Bob's and Alice's callbacks, opens Bob's code under Alice's state, then links Bob's own callback.
+test("a callback carrying another flow's authorization code is refused", async ({ page }) => {
+  const alice = githubUsers.alice;
+  const bob = githubUsers.bob;
+  const origin = dispatchOrigin();
+  await seedGithubLinking([alice, bob]);
+  const bobBrowser = await verifiedBrowser(page, verifiedPeople.bob);
+  try {
+    const bobPage = await bobBrowser.newPage();
+    await expectUnlinked(page.context());
+    await expectUnlinked(bobBrowser);
+    const { held: bobHeld } = await startHeldFlow(bobPage, bob.login, origin);
+    const { held: aliceHeld } = await startHeldFlow(page, alice.login, origin);
+    const injected = new URL(aliceHeld);
+    const other = new URL(bobHeld);
+    const code = other.searchParams.get("code");
+    expect(code, "Bob's own held code").toBeTruthy();
+    expect(injected.searchParams.get("code"), "Alice's own held code").toBeTruthy();
+    expect(code, "the codes belong to different flows").not.toBe(injected.searchParams.get("code"));
+    expect(injected.searchParams.get("state"), "Alice's valid held state").toBeTruthy();
+    expect(other.searchParams.get("state"), "the flows have distinct states").not.toBe(
+      injected.searchParams.get("state")
+    );
+    injected.searchParams.set("code", code ?? "");
+
+    const before = await fakeGithubOAuth();
+    await test.step("Alice's valid state with Bob's code", async () => {
+      // Do not call expectRefusedCallback here because the fake increments counts.token_code
+      // before it checks PKCE.
+      const result = await settleCallback(page, () => page.goto(injected.href));
+      expectRelayedCompletion(result, origin);
+      expect(
+        result.status,
+        "a callback carrying Bob's code: the terminal answer"
+      ).toBeGreaterThanOrEqual(400);
+      expect(result.status, "a callback carrying Bob's code: no server error").toBeLessThan(500);
+      await expectUnlinked(page.context());
+      await expectUnlinked(bobBrowser);
+      const after = await fakeGithubOAuth();
+      expect(
+        after.exchanges.slice(before.exchanges.length),
+        "the fake GitHub refused the mismatched PKCE verifier"
+      ).toEqual([{ login: bob.login, outcome: "pkce_mismatch", pkce: false }]);
+      expect(
+        after.access_tokens.length - before.access_tokens.length,
+        "new access tokens issued for the mismatched callback"
+      ).toBe(0);
+    });
+
+    await test.step("Bob's own held callback still completes", async () => {
+      const completed = await settleCallback(bobPage, () => bobPage.goto(bobHeld));
+      expectRelayedCompletion(completed, origin);
+      expect(completed.status, "Bob's own completion answer").toBeLessThan(400);
+      await expectLinked(bobBrowser, bob);
+      await expectUnlinked(page.context());
+    });
+  } finally {
+    await bobBrowser.close();
+  }
+});
+
 /** Every Dispatch answer and address `page` sees from now on, for the token scans. */
 function pageTraffic(page: Page): { readonly urls: string[]; readonly bodies: string[] } {
   const urls = requestedUrls(page);

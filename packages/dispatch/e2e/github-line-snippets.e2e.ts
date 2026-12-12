@@ -664,7 +664,6 @@ test("private and internal reader authority", async ({ page }) => {
       [href, internalHref, `The vault opens at ${sentence} inside a sentence.`].join("\n\n"),
       talk
     );
-    const bobPage = await bob.newPage();
     for (const surface of ["comment", "ask", "message", "document", "agent"] as const) {
       const aliceScope = await openSurface(page, surface, written);
       const drawn = snippet(aliceScope, href);
@@ -674,27 +673,55 @@ test("private and internal reader authority", async ({ page }) => {
       await expect(drawnInternal, `alice's ${surface}, INTERNAL`).toHaveCount(1);
       await expect(drawnInternal.locator("pre code")).toHaveText(tenToTwelve.join("\n"));
       await expect(snippet(aliceScope, sentence)).toHaveCount(0);
+      const bobPage = await bob.newPage();
+      const answers = snippetAnswers(bobPage);
       const bobScope = await openSurface(bobPage, surface, written);
       await expect(bobScope.locator(`a[href="${href}"]`).first(), `bob's ${surface}`).toBeVisible();
       await expect(
         bobScope.locator(`a[href="${internalHref}"]`).first(),
         `bob's ${surface}, INTERNAL`
       ).toBeVisible();
+      const asked = [href, internalHref].map(linkKey);
+      await expect
+        .poll(
+          () => asked.filter((key) => answers.some((answer) => answer.key === key)).length,
+          `bob's ${surface} snippet answers, one for each PRIVATE and INTERNAL query`
+        )
+        .toBe(asked.length);
+      for (const key of asked) {
+        for (const answer of answers.filter((each) => each.key === key)) {
+          expect(answer.body, `bob's ${surface} answer for ${key}`).toEqual({ snippet: null });
+        }
+      }
+      await test.info().attach(`bob-${surface}-snippet-answers`, {
+        body: JSON.stringify(answers.filter((answer) => asked.includes(answer.key))),
+        contentType: "application/json",
+      });
       await expect(bobScope.locator("figure[data-github-snippet]"), `bob's ${surface}`).toHaveCount(
         0
       );
+      expect(
+        answers.filter(
+          (answer) => JSON.stringify(answer.body) !== JSON.stringify({ snippet: null })
+        ),
+        `every answer bob's ${surface} read`
+      ).toEqual([]);
+      await bobPage.close();
     }
   } finally {
     await bob.close();
   }
 });
 
-// SLOW(>=2s): bob points his own project, issue, link and a pull request at alice's private source.
+// SLOW(>=2s): bob points his own project, issue, link and a pull request at PRIVATE and INTERNAL sources through both versions.
 test("metadata edits cannot grant private source", async ({ page }) => {
-  const sources = await seedSources([
-    { label: "metadata-v1", visibility: "PRIVATE" },
-    { label: "metadata-v2", visibility: "PRIVATE" },
-  ]);
+  const specs = [
+    { label: "metadata-private-v1", visibility: "PRIVATE" as const },
+    { label: "metadata-private-v2", visibility: "PRIVATE" as const },
+    { label: "metadata-internal-v1", visibility: "INTERNAL" as const },
+    { label: "metadata-internal-v2", visibility: "INTERNAL" as const },
+  ];
+  const sources = await seedSources(specs);
   for (const source of sources) await projectNaming(source.repo, "alice");
   await seedGithubLinking([
     withReads(
@@ -709,9 +736,10 @@ test("metadata edits cannot grant private source", async ({ page }) => {
     await createProject({ key: "BOBS", name: "Bob's" }, { login: "bob" });
     const issue = await createIssue({ project: "BOBS", title: "Bob's work" }, { login: "bob" });
     for (const [index, source] of sources.entries()) {
-      const version = index === 0 ? 1 : 2;
+      const version = index % 2 === 0 ? 1 : 2;
+      const visibility = specs[index]?.visibility ?? "PRIVATE";
       await expectReads(page.context(), source, version, "lines", "alice, whom GitHub permits");
-      await expectReads(bob, source, version, "none", "bob before his edits");
+      await expectReads(bob, source, version, "none", `bob before his edits (${visibility})`);
       await putProjectDefaultRepository("BOBS", source.repo, { login: "bob" });
       await patchIssue(issue.key, { repo: source.repo }, { login: "bob" });
       await insertExternalLink(issue.key, linkTo(source));
@@ -731,7 +759,7 @@ test("metadata edits cannot grant private source", async ({ page }) => {
         source,
         version,
         "none",
-        "bob after pointing his metadata at the repository"
+        `bob after pointing his metadata at the ${visibility} repository`
       );
     }
   } finally {
@@ -801,15 +829,25 @@ test("warm and in-flight source never grants another reader", async ({ page }) =
         // waits on the one durable read claim of it, so Bob's reads, sent while her proof is held,
         // are answered once it returns: each reaches its process before the proof is released.
         await resetProxyRequests();
-        const bobReads = bothLines(bob, source, version);
+        const counter = await previewCounter(source.repo);
+        let bobAnswered = false;
+        const bobReads = bothLines(bob, source, version).finally(() => {
+          bobAnswered = true;
+        });
         await expect
           .poll(async () => (await snippetUpstreams()).sort(), "bob's reads at both processes")
           .toEqual(["a", "b"]);
+        expect(await counter.reads(), "GitHub reads sent while alice's proof is held").toEqual([]);
+        expect(bobAnswered, "bob's reads answered while alice's proof is held").toBe(false);
         await proof.release();
         expect(await bobReads, `bob while alice's proof is in flight, /api/v${version}`).toEqual([
           null,
           null,
         ]);
+        expect(
+          (await counter.reads()).filter((read) => read.kind === "proof").map(({ token }) => token),
+          "the authority bob's read asked GitHub for once alice's proof returned"
+        ).toEqual([`user:${githubUsers.bob.id}`]);
         expect((await aliceRead).lines, "alice's read once her proof returned").toEqual(
           tenToTwelve
         );
