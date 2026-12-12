@@ -22,8 +22,14 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
-import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
+import { useDraftUpload } from "../artifacts/ArtifactUpload";
+import {
+  MentionField,
+  type MentionFieldHandle,
+  sharedDraftKey,
+} from "../conversation/MentionField";
+import { appendToDraft, appendUploadText } from "../conversation/textarea-edit";
+import { resetTextareaHistory } from "../conversation/textarea-history";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
@@ -39,7 +45,6 @@ import {
   useFieldTextarea,
   useQuoteIntake,
   useQuotePlacement,
-  withQuote,
 } from "../threads/quote-reply";
 import { threadLayout } from "../threads/thread-layout";
 import type { ThreadOrder } from "../threads/thread-order";
@@ -341,17 +346,23 @@ export function AskReplyComposer({
   const tooltips = useTooltips();
   const settled = takesReply(ask);
   const [draft, setDraft] = useReplyDraft(ask.id, settled);
+  const fieldHandle = useRef<MentionFieldHandle | null>(null);
   // The uploads behind the reply, held by the composer rather than by the box it writes in, as
   // the ask card holds its answer's (`AskCard.tsx`): the send is this composer's, so what holds
   // the send is too. A file's text joins the draft of the ask it was pasted or dropped under,
   // which its press carries (`useDraftUpload`): a host may draw this composer for another ask
   // before it lands.
   const upload = useDraftUpload(
-    (text: string, { askId, settled: pastedSettled }: ReplyUploadDraft) =>
-      setReplyDraft(askId, (current) => ({
-        text: appendToDraft(current.text, text),
-        writtenSettled: pastedSettled,
-      }))
+    (text: string, { askId, settled: pastedSettled }: ReplyUploadDraft) => {
+      // The box takes the text as a native edit only while it shows the upload's draft.
+      const field = askId === ask.id ? (fieldHandle.current?.textarea() ?? null) : null;
+      appendUploadText(field, draft.text, text, () =>
+        setReplyDraft(askId, (current) => ({
+          text: appendToDraft(current.text, text),
+          writtenSettled: pastedSettled,
+        }))
+      );
+    }
   );
   const uploading = upload.pending > 0;
   const question = useQuestionLabel(ask);
@@ -362,8 +373,8 @@ export function AskReplyComposer({
   // A Quote reply's words go at the end of the draft, and the cursor waits on the empty line
   // under them once the field holds them (`useQuotePlacement`): one handed over while this box
   // is mounted wakes it, and one that opened the box (`AskThreadDisclosure`) is taken as it
-  // mounts.
-  const fieldHandle = useRef<MentionFieldHandle | null>(null);
+  // mounts. The draft records them as any write of it does, with whether the ask was settled
+  // (`useReplyDraft`).
   const placeQuote = useQuotePlacement(
     useFieldTextarea(fieldHandle),
     draft.text,
@@ -371,18 +382,14 @@ export function AskReplyComposer({
     takeQuoteFocus
   );
   const quoteName = quoteKey === undefined ? undefined : hashKey(quoteKey);
-  useQuoteIntake(quoteName, (blocks) => {
-    setDraft((current) => {
-      const quoted = withQuote(current, blocks);
-      if (quoted === null) return current;
-      placeQuote(quoted);
-      return quoted.text;
-    });
-  });
+  useQuoteIntake(quoteName, (blocks) => placeQuote(blocks, setDraft));
   // What a reply's landing clears and reads again, inside an Inbox and outside it: its draft, and
   // the ask's thread.
   const landReply = (press: ReplyPress) => {
-    clearReplyDraft(press.ask.id, press.text);
+    // A reply's landing empties its draft in whichever box shows it: a write of the whole draft.
+    if (clearReplyDraft(press.ask.id, press.text)) {
+      resetTextareaHistory(sharedDraftKey({ askId: press.ask.id, store: "reply" }), "");
+    }
     void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
   };
   // The form shows a refused reply itself, with Retry, under the draft it kept. Each press
@@ -402,7 +409,9 @@ export function AskReplyComposer({
     // A reply a reload kept lands from its Retry here: the draft it was sent from goes, as a
     // press's own landing lets it go, and the thread shows the reply.
     onKeptSuccess: (comment) => {
-      if (comment !== null) clearReplyDraft(ask.id, comment.body);
+      if (comment !== null && clearReplyDraft(ask.id, comment.body)) {
+        resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "reply" }), "");
+      }
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
     },
     refreshesUnanswered: (press) => press.inboxSend,
@@ -512,6 +521,7 @@ export function AskReplyComposer({
             labelClassName={
               tooltips ? `block text-sm font-medium ${textSecondaryOnCanvas}` : undefined
             }
+            sharedDraft={{ askId: ask.id, store: "reply" }}
             writing={dispatchWritingBox("ask-thread-reply", "comment")}
           />
         )}

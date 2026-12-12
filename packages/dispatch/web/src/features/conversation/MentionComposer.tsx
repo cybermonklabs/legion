@@ -72,12 +72,7 @@ import { type DraftParties, draftParties } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { textSourceOf } from "../refs/text-references";
-import {
-  useFieldTextarea,
-  useQuoteIntake,
-  useQuotePlacement,
-  withQuote,
-} from "../threads/quote-reply";
+import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import {
   retriesUnderItsKey,
   SendExpiredError,
@@ -190,6 +185,7 @@ import {
   unedited,
   waitsBesideComment,
 } from "./send-request";
+import { resetTextareaHistory } from "./textarea-history";
 import { useUnsentDrafts } from "./unsent-drafts";
 import { useAgents } from "./useAgents";
 import { useComposerEscape } from "./useComposerEscape";
@@ -992,28 +988,25 @@ export function MentionComposer({
    *  with the request that supplied them - where the reader did not type it, so their next edit
    *  is measured from here (`previousBody`). */
   const replaceDraft = useCallback((draft: Draft) => {
+    resetTextareaHistory(field.current?.textarea() ?? null, draft.body);
+    resetTextareaHistory(replacementField.current?.textarea() ?? null, draft.replacement ?? "");
     setBody(draft.body);
     previousBody.current = draft.body;
     followedBlocks.current = followEdit(followedBlocks.current, draft.body, undefined, undefined);
     setReplacement(draft.replacement ?? "");
   }, []);
   /** A Quote reply's words (`threads/quote-reply.ts`), at the end of the draft, with the cursor on
-   *  the empty line under them once the field holds them (`useQuotePlacement`). */
+   *  the empty line under them once the field holds them (`useQuotePlacement`). The composer
+   *  records them as it records a draft it puts in the field, not as the reader's edit
+   *  (`onBodyChange`), so the reader's next edit is measured from here. */
   const placeQuote = useQuotePlacement(useFieldTextarea(field), body);
   const insertQuote = useCallback(
-    (blocks: readonly string[]) => {
-      const quoted = withQuote(previousBody.current, blocks);
-      if (quoted === null) return;
-      previousBody.current = quoted.text;
-      followedBlocks.current = followEdit(
-        followedBlocks.current,
-        quoted.text,
-        undefined,
-        undefined
-      );
-      setBody(quoted.text);
-      placeQuote(quoted);
-    },
+    (blocks: readonly string[]) =>
+      placeQuote(blocks, (quoted) => {
+        previousBody.current = quoted;
+        followedBlocks.current = followEdit(followedBlocks.current, quoted, undefined, undefined);
+        setBody(quoted);
+      }),
     [placeQuote]
   );
   const [askOptions, setAskOptions] = useState<AskOptionDraft[]>(() => askOptionRows(initial.ask));
@@ -1250,7 +1243,7 @@ export function MentionComposer({
   endTargetNow.current = endTarget;
   const closeOrAskNow = useRef(closeOrAsk);
   closeOrAskNow.current = closeOrAsk;
-  const appendToField = useAppendToField(setBody, previousBody);
+  const appendToField = useAppendToField(field, setBody, previousBody);
   // Whether this composer edits is the host's (`hostEdit`), whatever body the editor read since.
   const homes = useDraftHomes(owner, hostEdit !== undefined, appendToField);
   const { upload } = homes;

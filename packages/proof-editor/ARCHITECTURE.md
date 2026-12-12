@@ -11,6 +11,8 @@
 
 - `src/transport.ts`: the document's live connection and its store of unsent edits.
 
+- `src/textarea-history.ts`: the view-free undo history of a native text box and the editor's undo key rule.
+
 - `src/lib-headless.ts`: the DOM-free parse and serialize engine, which `exports` serves as `@legion/proof-editor/headless`.
 
 - `src/block-schema.ts`: the typed-block grammar, whose shape is the one the server declares in `packages/contracts/schemas/block-schema.schema.json`; `src/editor/schema/block-ids.ts`: the block ids.

@@ -1760,6 +1760,7 @@ export function AgentsPage(): ReactNode {
               body={draft}
               chosenOpen={chosenOpen}
               delivery={delivery}
+              fieldRef={composition.field}
               mode={{
                 composed: composedBroadcast(
                   { ...composition, delivery },

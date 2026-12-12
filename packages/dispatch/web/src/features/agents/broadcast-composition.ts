@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { type RefObject, useRef, useState } from "react";
 
 import type { Agent, MessageDeliveryMode } from "../../api/types";
 import { newSendKey } from "../../lib/send-key";
 import { broadcastDelivery } from "../conversation/delivery";
+import type { MentionFieldHandle } from "../conversation/MentionField";
+import { resetTextareaHistory } from "../conversation/textarea-history";
 import { retriesUnderItsKey } from "../writes/keyed-write";
 import type { RestoredBroadcast } from "./broadcast-plan";
 import type { BroadcastSend } from "./broadcast-queue";
@@ -13,6 +15,8 @@ export interface BroadcastComposition {
    *  the selection takes (`broadcastDelivery`). */
   readonly delivery: MessageDeliveryMode | null;
   readonly draft: string;
+  /** The composer's message box, which a Restore draft starts afresh (`restore`). */
+  readonly field: RefObject<MentionFieldHandle | null>;
   /** A refused send's whole request and the key it goes under again, put back by Restore draft
    *  and dropped by the first edit. */
   readonly restored: RestoredBroadcast | null;
@@ -23,7 +27,8 @@ export interface BroadcastComposition {
   readonly setDraft: (draft: string) => void;
   readonly setSelected: (update: (current: ReadonlySet<string>) => ReadonlySet<string>) => void;
   /** Restore draft: a refused send's message, mode, selection and request come back; `refusal`,
-   *  what ended it, decides the key a re-send goes under (`retriesUnderItsKey`). */
+   *  what ended it, decides the key a re-send goes under (`retriesUnderItsKey`). The message
+   *  replaces the whole draft, so the box's undo history starts afresh at it. */
   readonly restore: (send: BroadcastSend, refusal: Error) => void;
   /** Send handed the request to the queue: the composer empties, and the next send gets a key. */
   readonly sent: () => void;
@@ -35,7 +40,7 @@ export interface BroadcastComposition {
 
 type CompositionState = Omit<
   BroadcastComposition,
-  "pressed" | "restore" | "sent" | "setDelivery" | "setDraft" | "setSelected"
+  "field" | "pressed" | "restore" | "sent" | "setDelivery" | "setDraft" | "setSelected"
 >;
 
 /**
@@ -80,10 +85,13 @@ export function useBroadcastComposition(): BroadcastComposition {
     selected: new Set(),
     sendKey: newSendKey(),
   }));
+  const field = useRef<MentionFieldHandle | null>(null);
   return {
     ...state,
+    field,
     pressed: () => setState((current) => ({ ...current, sendKey: newSendKey() })),
-    restore: (send, refusal) =>
+    restore: (send, refusal) => {
+      resetTextareaHistory(field.current?.textarea() ?? null, send.input.body);
       setState((current) => ({
         ...current,
         delivery: send.picked ? send.input.delivery : null,
@@ -93,7 +101,8 @@ export function useBroadcastComposition(): BroadcastComposition {
           key: retriesUnderItsKey(refusal) ? send.key : newSendKey(),
         },
         selected: new Set(send.selected),
-      })),
+      }));
+    },
     sent: () =>
       setState((current) => ({
         ...current,

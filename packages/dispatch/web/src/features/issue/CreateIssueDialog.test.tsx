@@ -243,6 +243,34 @@ test("a create answered KEY_COMMITTED drops the draft, says the issue was made, 
   }
 });
 
+// The spec box stays as the dialog drops a made create's draft, and the write that empties it
+// replaces the whole draft: words typed into it and taken back with Ctrl+Z before the create do
+// not come back on Ctrl+Shift+Z after it.
+test("a create answered KEY_COMMITTED leaves nothing to redo in the spec box", async () => {
+  const view = renderDialog(userEvent.setup(), async () => {
+    throw new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+  });
+  try {
+    await projectPicked();
+    await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+    await view.user.paste("Made once");
+    const spec = screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Spec/ });
+    await view.user.click(spec);
+    await view.user.keyboard("abc");
+    await view.user.keyboard("{Control>}z{/Control}");
+    expect(spec.value).toBe("");
+    // The form's own submit: user-event has no form for it.
+    fireEvent.submit(screen.getByRole("dialog", { name: "Create issue" }));
+    await screen.findByTestId("landed-without-answer");
+
+    await view.user.click(spec);
+    await view.user.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+    expect(spec.value).toBe("");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a possible duplicate names the candidate and Create anyway forces the create", async () => {
   const calls: CreateIssueInput[] = [];
   const view = renderDialog(userEvent.setup(), async (input) => {

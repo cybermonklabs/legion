@@ -176,21 +176,28 @@ export function clearAnswerQuestionBack(askId: string, sent: string, login?: str
 /** Lets an ask's words go once a write of them lands, only while its text is still the text sent:
  *  words the reader typed into the box since stay theirs (`clearReplyDraft`). The pick stays: a
  *  question back leaves the reader's answer half-made, and the card goes on offering it. A
- *  landing after a lapse can name the owner before their draft has been taken up. */
-export function clearAnswerDraft(askId: string, sent: string, login?: string): void {
-  const clear = (current: AnswerDraft): AnswerDraft =>
-    current.text.trim() === sent.trim() ? { ...current, held: false, text: "" } : current;
+ *  landing after a lapse can name the owner before their draft has been taken up. Says whether
+ *  it let the words go. */
+export function clearAnswerDraft(askId: string, sent: string, login?: string): boolean {
+  let cleared = false;
+  const clear = (current: AnswerDraft): AnswerDraft => {
+    if (current.text.trim() !== sent.trim()) return current;
+    cleared = true;
+    return { ...current, held: false, text: "" };
+  };
   if (login === undefined) store.set(askId, clear);
   else store.updateKept(login, askId, clear);
+  return cleared;
 }
 
 /** Drops an ask's draft whole, its words and its pick: what an answer of the ask leaves behind.
  *  Given `sent`, only while the box still holds those words: words the reader typed there since
  *  are theirs, and stay with their pick. The form's unmount passes the box as `onSuccess` left
- *  it, `""`, so it drops only a box empty after trimming. */
-export function dropAnswerDraft(askId: string, sent?: string): void {
-  if (sent !== undefined && store.read(askId).text.trim() !== sent.trim()) return;
+ *  it, `""`, so it drops only a box empty after trimming. Says whether it dropped the draft. */
+export function dropAnswerDraft(askId: string, sent?: string): boolean {
+  if (sent !== undefined && store.read(askId).text.trim() !== sent.trim()) return false;
   store.set(askId, EMPTY_ANSWER_DRAFT);
+  return true;
 }
 
 /** Who is signed in now: another person's sign-in forgets every answer draft, since each is the
