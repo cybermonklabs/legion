@@ -28,7 +28,7 @@ Needs:
 
 - `go` at the version `packages/envoy/go.mod` names (or a `GOTOOLCHAIN` that fetches it) and `bun` at the version `.bun-version` pins, on `PATH`; the CI browser image holds neither, so add them
 
-- `git`, `tar`, `node`, `jq`, `cmp`, `sha256sum`, `openssl`, `python3` and `psql` on `PATH`
+- `git`, `tar`, `node`, `jq`, `cmp`, `sha256sum`, `realpath`, `openssl`, `python3` and `psql` on `PATH`
 
 - the network to the npm registry and the Go module proxy
 
@@ -36,6 +36,8 @@ Needs:
 
 - the commit `--commit` names, in the checkout.
   A one-commit clone holds `HEAD`; fetch any other commit first with `git fetch --depth 1 origin <sha>`
+
+- no `.env` file and no `bunfig.toml` that git does not track in the checkout's root, in `packages/<name>` or in `packages/<name>/<dir>`: Bun reads them in the directory it runs in, including in the Bun processes the harness starts, so the run refuses them
 
 It runs in a `builds-linux` Job, and in no CI job.
 
@@ -48,32 +50,37 @@ Each item below names an input and its default, then what it means.
 - `--out` — required
 
   an absent or empty directory, where the run keeps its evidence whatever the run did ([What it keeps](#what-it-keeps)).
+  The run refuses `packages/dispatch/web/dist` and every directory inside it, read with every link resolved, before it makes anything: it replaces that directory with the web app it builds.
 
 - `DISPATCH_E2E_PG_BIN` — the directory `pg_config --bindir` prints
 
-  the directory of PostgreSQL 18's `initdb`, `pg_ctl` and `pg_config`.
+  the directory of PostgreSQL 18's `initdb`, `pg_ctl` and `pg_config`; a relative path is read from the directory the run starts in, and the run hands the harness its absolute path.
 
 ## What it runs
 
 In order:
 
-1. It compares the running file's bytes with `HEAD`'s `scripts/e2e/list-delete-stays-production.sh`, with `git cat-file blob` and `cmp`, and writes the SHA-256 of both.
+1. After it reads its arguments and checks `--out`, it compares the running file's bytes with `HEAD`'s `scripts/e2e/list-delete-stays-production.sh`, with `git cat-file blob` and `cmp`, and writes the SHA-256 of both.
    A file whose bytes differ, a copy or a local edit, exits 3 here and builds nothing.
 
-2. It refuses, with exit 2: a root user, a tool not on `PATH`, a PostgreSQL that is not 18 or lacks pgvector, pg_textsearch or the preload line, a checkout whose tracked files differ from `HEAD`, and a `--commit` the checkout does not hold.
+2. It refuses, with exit 2, a checkout whose tracked files differ from `HEAD`, whose `scripts/e2e/lib/run-verdict.sh` is not `HEAD`'s, or that holds a `.env` file or a `bunfig.toml` git does not track where Bun reads one, before it sources `lib/run-verdict.sh` from the checkout.
+   It then refuses a root user, a tool not on `PATH`, a PostgreSQL that is not 18 or lacks pgvector, pg_textsearch or the preload line, and a `--commit` the checkout does not hold.
 
-3. It drops every variable it inherited whose name starts with `DISPATCH_`, `ENVOY_` or `NATS_`, and `PLAYWRIGHT_BASE_URL`, `DATABASE_URL`, `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`.
+3. It drops every variable it inherited whose name starts with `DISPATCH_`, `ENVOY_` or `NATS_`, and `PLAYWRIGHT_BASE_URL`, `DATABASE_URL`, `PGHOSTADDR`, `PGSERVICE`, `PGSERVICEFILE`, `BUN_OPTIONS` and `NODE_OPTIONS`.
+   An `--env-file` or a preload in `BUN_OPTIONS` or `NODE_OPTIONS` would set the others again in every Bun or Node process the run starts.
+   Each `bun` command runs with `--no-env-file`, and Playwright's CLI runs under `node`, which reads no `.env` file.
    So no row reaches a deployed server, a database the harness did not start or the caller's Dispatch, listener or bus.
 
 4. It takes the tree of `--commit` with `git archive` into a work directory under `TMPDIR`, and checks with `git get-tar-commit-id` that the archive carries that commit's id.
-   There it takes the steps of the commit's image build (`packages/envoy/docker/Dockerfile`): `bun install --frozen-lockfile --ignore-scripts`, the contracts' `bun run gen:go`, `bun run build:web` in `packages/dispatch`, and `go build -ldflags "-X main.buildCommit=<commit>" ./cmd/dispatch` in `packages/envoy`.
-   It checks with `go version -m` that the server carries that stamp.
+   There it takes the steps of the commit's image build (`packages/envoy/docker/Dockerfile`): `bun install --frozen-lockfile --ignore-scripts`, the contracts' `bun run gen:go`, `bun run build:web` in `packages/dispatch` with `DISPATCH_BUILD=<commit>`, and `go build -ldflags "-X main.buildCommit=<commit>" ./cmd/dispatch` in `packages/envoy`.
+   `DISPATCH_BUILD` is the web app's build stamp, which would otherwise take `GITHUB_SHA` or the clock (`packages/dispatch/web/vite.config.ts`).
+   It checks with `go version -m` that the server carries its stamp, and records whether the web app's entry chunk holds the commit.
    It does not use `packages/envoy/scripts/build-dispatch-build.sh`, whose full build refuses a commit unless it can show that the commit is an ancestor of `HEAD` and no older than a release tag, which a one-commit clone cannot show.
 
-5. It installs the checkout's harness (`bun install --frozen-lockfile --ignore-scripts` and `bun run build:contracts` in `packages/dispatch`).
+5. It installs the checkout's harness (`bun install --frozen-lockfile --ignore-scripts` and `bun run build:contracts` in `packages/dispatch`), and finds Playwright's CLI there with `node -p 'require.resolve("@playwright/test/cli")'`.
    It overwrites the checkout's `packages/dispatch/web/dist` with the web app it built, since Dispatch A always serves that directory, and names the server it built to the harness as `DISPATCH_E2E_SERVER_BIN`, which reaches every Dispatch process.
 
-6. It runs Playwright from `packages/dispatch`, in Chromium, with one worker, no retry, the `list` and `json` reporters and its own `--output`: `e2e/list-delete-stays.e2e.ts`, then `e2e/list-delete-stays.multiprocess.e2e.ts` with `DISPATCH_E2E_PROCESSES=2`.
+6. It runs `node <Playwright's CLI> test` from `packages/dispatch`, in Chromium, with one worker, no retry, the `list` and `json` reporters and its own `--output`: `e2e/list-delete-stays.e2e.ts`, then `e2e/list-delete-stays.multiprocess.e2e.ts` with `DISPATCH_E2E_PROCESSES=2`.
    The second run starts whatever the first did.
    A run passes when Playwright exits 0 and its JSON report counts at least one row and none unexpected, flaky or skipped.
 
@@ -84,9 +91,9 @@ The harness's fakes stand in for the Envoy listener, GitHub, the model and the s
 
 `--out` holds:
 
-- `driver.sha256`: the SHA-256 of the running file, in `sha256sum`'s form, written before any check that can fail
+- `driver.sha256`: the SHA-256 of the running file, in `sha256sum`'s form, written once the arguments and `--out` are read and before the byte comparison, so a run the comparison stops keeps it too
 
-- `provenance.txt`: `HEAD`, the running file's SHA-256 and `HEAD`'s, the outcome of the byte comparison, the commit built and whether it is `HEAD`, the PostgreSQL version, the commit id the archive carries, and the SHA-256 of the built server and of its web app's `index.html`
+- `provenance.txt`: `HEAD`, the running file's SHA-256 and `HEAD`'s, the outcome of the byte comparison, the commit built and whether it is `HEAD`, the PostgreSQL version, the commit id the archive carries, the SHA-256 of the built server, of its web app's `index.html` and of the entry chunk `index.html` names, with whether that chunk holds the commit, and the path of Playwright's CLI
 
 - `build.log`: the output of the four build steps
 
@@ -100,11 +107,11 @@ The work directory, which holds the commit's tree and its builds, is removed at 
 
 ## How it fails
 
-- exit 0: both runs passed every row; the last line is `list delete stays production e2e: PASS in <n>s (evidence: <dir>)`
+- exit 0: both runs passed every row, and `driver.sha256` and `provenance.txt` are still in `--out`; the last line is `list delete stays production e2e: PASS in <n>s (evidence: <dir>)`
 
-- exit 1: a build step failed, or a run failed a row or ran none; the last line names the step, and `summary.txt` and the logs under `--out` say what failed
+- exit 1: a build step failed, a run failed a row or ran none, or `--out` lost `driver.sha256` or `provenance.txt`; the last line names the step, and `summary.txt` and the logs under `--out` say what failed
 
-- exit 2: the run refused to start, before it built anything ([What it runs](#what-it-runs), step 2), or `--commit` or `--out` was missing or bad
+- exit 2: the run refused to start, before it built anything ([What it runs](#what-it-runs), step 2), or `--commit` or `--out` was missing or bad, or `--out` is in `packages/dispatch/web/dist`
 
 - exit 3: the running file's bytes are not `HEAD`'s driver, so the run is no evidence; it built nothing
 
