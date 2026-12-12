@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -625,116 +624,6 @@ func TestAChangeRefusesNonScopeWordsAndKeepsTheTokensScopes(t *testing.T) {
 				t.Errorf("the writing token is kept in %q after the change, want agent_tokens", table)
 			}
 		})
-	}
-}
-
-// Limited credentials keep their route restrictions even when their grants are broader.
-// Read the credential built by the real broker verifier, not an introspection route that
-// refuses these token classes before its handler runs.
-func TestLimitedBrokerCredentialsHoldOnlyTheirDeclaredScopes(t *testing.T) {
-	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{})
-	caller := newBrokerCaller(t)
-	for _, row := range []struct {
-		name        string
-		answer      ciphertoken.Introspection
-		scopes      []string
-		approveOnly bool
-		resultsOnly bool
-	}{
-		{
-			name: "approve-only", answer: approveOnlyAnswer(caller.jkt), approveOnly: true,
-			scopes: []string{
-				"inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results", "approve",
-			},
-		},
-		{
-			name: "results-only", answer: resultsOnlyToken(caller.jkt, brokerTestProject), resultsOnly: true,
-			scopes: []string{},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			token := "a-limited-token-" + row.name
-			rig.broker.Says(token, row.answer)
-			actor, human, err := rig.served.brokerTokenActor(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
-			if err != nil || human {
-				t.Fatalf("brokerTokenActor = %+v, human %v, %v; want the session's actor", actor, human, err)
-			}
-			if actor.Kind != "session" || actor.ID != row.answer.Session || !actor.Proven {
-				t.Fatalf("actor = %s:%s (proven %v), want the proven session %s", actor.Kind, actor.ID, actor.Proven, row.answer.Session)
-			}
-			if actor.Owner == nil || *actor.Owner != row.answer.Person || actor.Service != nil {
-				t.Fatalf("actor = %+v, want the session acting for %s and no service", actor, row.answer.Person)
-			}
-			credential := actor.Credential
-			if credential == nil || credential.Session != row.answer.Session {
-				t.Fatalf("credential = %+v, want one naming the session %s", credential, row.answer.Session)
-			}
-			if credential.ApproveOnly != row.approveOnly || credential.ResultsOnly != row.resultsOnly ||
-				credential.ReadOnly || credential.SignInApprove {
-				t.Fatalf("credential = %+v, want approve-only %v, results-only %v, and neither read-only nor a confirmed sign-in",
-					credential, row.approveOnly, row.resultsOnly)
-			}
-			if credential.ProjectScope != row.answer.ProjectScope || !slices.Equal(credential.Projects, row.answer.Projects) {
-				t.Fatalf("credential project scope = %q %v, want %q %v",
-					credential.ProjectScope, credential.Projects, row.answer.ProjectScope, row.answer.Projects)
-			}
-			if row.resultsOnly {
-				if credential.CI == nil || actor.Project == nil || *actor.Project != brokerTestProject {
-					t.Fatalf("actor = %+v, credential = %+v; want the results run and its project %s", actor, credential, brokerTestProject)
-				}
-			} else if credential.CI != nil || actor.Project != nil {
-				t.Fatalf("actor = %+v, credential = %+v; want no CI run or project on the approve-only token", actor, credential)
-			}
-			if !slices.Equal(credential.Scopes, row.scopes) {
-				t.Errorf("credential scopes = %v, want %v", credential.Scopes, row.scopes)
-			}
-			for _, scope := range []string{
-				"inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results", "approve", "p0",
-			} {
-				if got, want := credential.Holds(scope), slices.Contains(row.scopes, scope); got != want {
-					t.Errorf("credential.Holds(%q) = %v, want %v", scope, got, want)
-				}
-			}
-		})
-	}
-}
-
-// The approve-only token reaches its real review route and records the grants it held,
-// not the broker's one-word approve scope or the legacy person marker.
-func TestAnApproveOnlyReviewRecordsEveryScopeOfB1(t *testing.T) {
-	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{})
-	caller := newBrokerCaller(t)
-	const token = "an-approve-only-token-recording-its-scopes"
-	rig.broker.Says(token, approveOnlyAnswer(caller.jkt))
-	issue := createInteractionIssue(t, rig.handler, "ASB", "Record the approval's scopes", "A document to approve.\n")
-
-	response := rig.serve(caller.presenting(t, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews", token, map[string]any{"state": "approved"}))
-	if response.Code != http.StatusCreated {
-		t.Fatalf("the approve-only token's review = %d %s; want 201", response.Code, response.Body.String())
-	}
-	review := decodeBody[model.ArtifactReview](t, response)
-	if review.State != "approved" || review.ArtifactID != issue.PrimaryArtifactID {
-		t.Fatalf("review = %+v, want an approval of %s", review, issue.PrimaryArtifactID)
-	}
-	requirePersonActor(t, "the approve-only review's", review.Actor, brokerTestPerson)
-	if !review.Actor.Proven {
-		t.Fatalf("the review's actor = %+v, want its person proven", review.Actor)
-	}
-	act := review.Actor.Act
-	if act == nil || act.Session != brokerTestSession || !act.SessionProven || act.TokenID != "" || act.TokenName != "" {
-		t.Fatalf("the review's act = %+v, want the broker's proven session %s and no personal token row", act, brokerTestSession)
-	}
-	want := []string{
-		"inbox", "asks", "messages", "people", "subscribers",
-		"documents", "comments", "credentials", "claims", "results", "approve",
-	}
-	if !slices.Equal(act.Scopes, want) {
-		t.Fatalf("the review's act scopes = %v, want %v and no other scope", act.Scopes, want)
 	}
 }
 

@@ -692,6 +692,31 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			projectScope: ciphertoken.ProjectScopePerson,
 		},
 		{
+			name: "a Dispatch sign-in consenting person, issue-create and p0",
+			call: func() *httptest.ResponseRecorder {
+				caller := newBrokerCaller(t)
+				rig.broker.Says("the-consented-person-issue-create-and-p0-token", consentedToken(caller.jkt, "person issue-create p0"))
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "the-consented-person-issue-create-and-p0-token", nil))
+			},
+			kind: "agent",
+			scopes: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "issue-create", "p0",
+			},
+			projectScope: ciphertoken.ProjectScopePerson,
+		},
+		{
+			name: "a Dispatch sign-in consenting issue-create alone",
+			call: func() *httptest.ResponseRecorder {
+				caller := newBrokerCaller(t)
+				rig.broker.Says("the-consented-issue-create-token", consentedToken(caller.jkt, "issue-create"))
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "the-consented-issue-create-token", nil))
+			},
+			kind:         "agent",
+			scopes:       []string{"issue-create"},
+			projectScope: ciphertoken.ProjectScopePerson,
+		},
+		{
 			name: "a named broker token",
 			call: func() *httptest.ResponseRecorder {
 				caller := newBrokerCaller(t)

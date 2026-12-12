@@ -1,10 +1,10 @@
 // approve_only_token_test.go holds Dispatch's side of a person's approvals through the secrets
 // broker's proxy: the broker mints a token of the one scope approve for a person's approve grant,
 // binds it to its own pod's key and spends it for the session, never releasing it. Dispatch serves
-// that token, an approve-only one, as its person with all ten resource scopes and approve on the
-// routes its approve list names and on caller-introspection routes, and refuses it on every other
-// route before the route runs. Every test here runs Dispatch's real registered server
-// (newBrokerTokenRigOn), its real verifier and its real route table.
+// that token, an approve-only one, as its person with all ten resource scopes, approve and
+// issue-create on the routes its approve list names and on caller-introspection routes, and
+// refuses it on every other route before the route runs. Every test here runs Dispatch's real
+// registered server (newBrokerTokenRigOn), its real verifier and its real route table.
 package api
 
 import (
@@ -125,10 +125,10 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 			if review.Actor.Kind != "user" || review.Actor.ID != brokerTestPerson || review.State != "approved" {
 				t.Fatalf("the review = %+v; want an approval by %s", review, brokerTestPerson)
 			}
-			// The act records the credential's whole set: all ten resource scopes and approve,
-			// never p0, which the approve-only token does not hold.
-			if review.Actor.Act == nil || !slices.Equal(review.Actor.Act.Scopes, credentialResourceScopes(model.ScopeApprove)) {
-				t.Fatalf("the review's act = %+v; want all ten resource scopes and approve, with no p0", review.Actor.Act)
+			// The act records the credential's whole set: all ten resource scopes, approve and
+			// issue-create, never p0, which the approve-only token does not hold.
+			if review.Actor.Act == nil || !slices.Equal(review.Actor.Act.Scopes, credentialResourceScopes(model.ScopeApprove, model.ScopeIssueCreate)) {
+				t.Fatalf("the review's act = %+v; want all ten resource scopes, approve and issue-create, with no p0", review.Actor.Act)
 			}
 
 			comment, tokenName := "an approve-only token's comment on "+version.prefix, "minted through the proxy on "+version.prefix

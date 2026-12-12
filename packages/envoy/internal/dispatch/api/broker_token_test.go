@@ -1846,11 +1846,11 @@ func TestAJobTokenWritesOnlyAsItsOwnSession(t *testing.T) {
 // identity the same trade without read would have, and holds less. For each answer of the golden
 // file the broker's own test holds its narrowed answers to, the actor is the session it names,
 // with the person or the service it names; a token narrowed from a named one names its one
-// project; a read-person token that names its person holds the person scope alone; every other
-// holds no scope. Each is marked read-only with the cut its answer names, and none holds approve
-// or carries the word read among its scopes. The control is the machine login's answer with the
-// project scope person and no read: the same identity, holding both scopes and not read-only, so
-// approve is withheld by the narrowing.
+// project; a read-person token that names its person holds the ten resource scopes alone; every
+// other holds no scope. Each is marked read-only with the cut its answer names, and none holds
+// approve or issue-create or carries the word read among its scopes. The control is the machine
+// login's answer with the project scope person and no read: the same identity, holding the writing
+// expansion set and not read-only, so issue-create is withheld by the narrowing.
 func TestANarrowedTokenActsAsItsIdentityAndOnlyReads(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1870,7 +1870,7 @@ func TestANarrowedTokenActsAsItsIdentityAndOnlyReads(t *testing.T) {
 		readOnly                bool
 		cut                     time.Time
 	}
-	personOnly := credentialResourceScopes()
+	resources := credentialResourceScopes()
 	want := map[string]identity{
 		"pod-entry":                     {owner: &ada, project: &acme, readOnly: true},
 		"pod-entry-no-person":           {service: &account, readOnly: true},
@@ -1878,9 +1878,9 @@ func TestANarrowedTokenActsAsItsIdentityAndOnlyReads(t *testing.T) {
 		"workflow-entry":                {owner: &ada, project: &acme, readOnly: true},
 		"google-identity-no-person":     {service: &fleet, readOnly: true},
 		"google-identity-with-a-person": {owner: &ada, project: &acme, readOnly: true},
-		"person-sign-in":                {owner: &ada, scopes: personOnly, readOnly: true},
-		"machine-login":                 {owner: &ada, scopes: personOnly, readOnly: true},
-		"machine-login-with-a-cut":      {owner: &ada, scopes: personOnly, readOnly: true, cut: cut},
+		"person-sign-in":                {owner: &ada, scopes: resources, readOnly: true},
+		"machine-login":                 {owner: &ada, scopes: resources, readOnly: true},
+		"machine-login-with-a-cut":      {owner: &ada, scopes: resources, readOnly: true, cut: cut},
 	}
 	if kinds := slices.Sorted(maps.Keys(answers)); !slices.Equal(kinds, slices.Sorted(maps.Keys(want))) {
 		t.Fatalf("the golden file answers for %v, and this test names the actor of %v", kinds, slices.Sorted(maps.Keys(want)))
@@ -1888,9 +1888,10 @@ func TestANarrowedTokenActsAsItsIdentityAndOnlyReads(t *testing.T) {
 	writer := answers["machine-login"]
 	writer.ProjectScope, writer.Scope = ciphertoken.ProjectScopePerson, ""
 	rows := map[string]ciphertoken.Introspection{"the machine login's token with no read": writer}
-	// The same token without read writes: it holds all ten resource scopes, as an ordinary
-	// person-scoped broker token does (brokerPersonScopes), and it is not read-only.
-	want["the machine login's token with no read"] = identity{owner: &ada, scopes: personOnly}
+	// The same token without read writes: it holds the writing expansion set, the ten resource
+	// scopes and issue-create, as an ordinary person-scoped broker token does (brokerPersonScopes),
+	// and it is not read-only.
+	want["the machine login's token with no read"] = identity{owner: &ada, scopes: credentialResourceScopes(model.ScopeIssueCreate)}
 	maps.Copy(rows, answers)
 
 	same := func(got, want *string) bool { return (got == nil) == (want == nil) && (got == nil || *got == *want) }
@@ -1922,6 +1923,83 @@ func TestANarrowedTokenActsAsItsIdentityAndOnlyReads(t *testing.T) {
 			}
 			if !credential.Cut.Equal(expected.cut) || credential.Cut.Location() != time.UTC {
 				t.Fatalf("credential cut = %v, want %v in UTC", credential.Cut, expected.cut)
+			}
+		})
+	}
+}
+
+// TestTheBrokerBuildsEachLimitedTokensGrantSet reads the credential the real broker verifier
+// (brokerTokenActor) builds for each limited token, not an introspection route, which refuses
+// both classes before its handler runs: the approve-only token holds the ten resource scopes,
+// approve and issue-create, never p0, with its ApproveOnly mark; the results-only token holds no
+// resource scope, no approve, no p0 and no issue-create. Each keeps its route restrictions
+// (refuseLimitedToken) however broad its grants.
+func TestTheBrokerBuildsEachLimitedTokensGrantSet(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{})
+	caller := newBrokerCaller(t)
+	for _, row := range []struct {
+		name        string
+		answer      ciphertoken.Introspection
+		scopes      []string
+		approveOnly bool
+		resultsOnly bool
+	}{
+		{
+			name: "approve-only", answer: approveOnlyAnswer(caller.jkt), approveOnly: true,
+			scopes: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve", "issue-create",
+			},
+		},
+		{
+			name: "results-only", answer: resultsOnlyToken(caller.jkt, brokerTestProject), resultsOnly: true,
+			scopes: []string{},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			token := "a-limited-token-" + row.name
+			rig.broker.Says(token, row.answer)
+			actor, human, err := rig.served.brokerTokenActor(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+			if err != nil || human {
+				t.Fatalf("brokerTokenActor = %+v, human %v, %v; want the session's actor", actor, human, err)
+			}
+			if actor.Kind != "session" || actor.ID != row.answer.Session || !actor.Proven {
+				t.Fatalf("actor = %s:%s (proven %v), want the proven session %s", actor.Kind, actor.ID, actor.Proven, row.answer.Session)
+			}
+			if actor.Owner == nil || *actor.Owner != row.answer.Person || actor.Service != nil {
+				t.Fatalf("actor = %+v, want the session acting for %s and no service", actor, row.answer.Person)
+			}
+			credential := actor.Credential
+			if credential == nil || credential.Session != row.answer.Session {
+				t.Fatalf("credential = %+v, want one naming the session %s", credential, row.answer.Session)
+			}
+			if credential.ApproveOnly != row.approveOnly || credential.ResultsOnly != row.resultsOnly ||
+				credential.ReadOnly || credential.SignInApprove {
+				t.Fatalf("credential = %+v, want approve-only %v, results-only %v, and neither read-only nor a confirmed sign-in",
+					credential, row.approveOnly, row.resultsOnly)
+			}
+			if credential.ProjectScope != row.answer.ProjectScope || !slices.Equal(credential.Projects, row.answer.Projects) {
+				t.Fatalf("credential project scope = %q %v, want %q %v",
+					credential.ProjectScope, credential.Projects, row.answer.ProjectScope, row.answer.Projects)
+			}
+			if row.resultsOnly {
+				if credential.CI == nil || actor.Project == nil || *actor.Project != brokerTestProject {
+					t.Fatalf("actor = %+v, credential = %+v; want the results run and its project %s", actor, credential, brokerTestProject)
+				}
+			} else if credential.CI != nil || actor.Project != nil {
+				t.Fatalf("actor = %+v, credential = %+v; want no CI run or project on the approve-only token", actor, credential)
+			}
+			if !slices.Equal(credential.Scopes, row.scopes) {
+				t.Errorf("credential scopes = %v, want %v", credential.Scopes, row.scopes)
+			}
+			for _, scope := range []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve", "p0", "issue-create",
+			} {
+				if got, want := credential.Holds(scope), slices.Contains(row.scopes, scope); got != want {
+					t.Errorf("credential.Holds(%q) = %v, want %v", scope, got, want)
+				}
 			}
 		})
 	}

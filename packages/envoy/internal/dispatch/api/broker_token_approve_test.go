@@ -2,7 +2,8 @@
 // routes, whatever its project scope, while the browser session of the person it names is
 // answered as before. A confirmed box sign-in holds approve, but Dispatch refuses its token on
 // the routes and states that create or approve credentials. The broker proxy's approve-only
-// token is covered by approve_only_token_test.go.
+// token is covered by approve_only_token_test.go, and the grant set its review records by
+// TestAnApproveOnlyTokensReviewRecordsItsGrantSet here.
 // The answer to an approval request checks approve inside its handler, and its tests are the broker
 // rows of TestAnsweringAnApprovalAskNeedsTheApproveScope, on /api/v1 and on /api/v2, and of
 // TestTheV2NoOpAnswerOfAnApprovalAskNeedsTheApproveScope, for the same approval sent again. A
@@ -209,8 +210,8 @@ func TestABoxSignInsApproveTokenActsWithPersonAndApproveAndNeverP0(t *testing.T)
 		t.Run(path, func(t *testing.T) {
 			response := rig.serve(caller.presenting(t, http.MethodGet, path, token, nil))
 			got := decodeBody[whoamiAnswer](t, response).Scopes
-			if response.Code != http.StatusOK || !slices.Equal(got, credentialResourceScopes(model.ScopeApprove)) {
-				t.Fatalf("%s under a confirmed box sign-in = %d %s, want 200 with all ten resource scopes and approve, never p0", path, response.Code, response.Body.String())
+			if response.Code != http.StatusOK || !slices.Equal(got, credentialResourceScopes(model.ScopeApprove, model.ScopeIssueCreate)) {
+				t.Fatalf("%s under a confirmed box sign-in = %d %s, want 200 with all ten resource scopes, approve and issue-create, never p0", path, response.Code, response.Body.String())
 			}
 		})
 	}
@@ -238,6 +239,44 @@ func TestABoxSignInsApproveTokenActsWithPersonAndApproveAndNeverP0(t *testing.T)
 			rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+issue.Key, token, map[string]any{"priority": 0})),
 			model.ScopeP0)
 	})
+}
+
+// TestAnApproveOnlyTokensReviewRecordsItsGrantSet: the approve-only token reaches its real review
+// route, and the act recorded beside the review holds the token's whole grant set, the ten
+// resource scopes, approve and issue-create, never p0: not the broker's one-word approve scope or
+// the legacy person word.
+func TestAnApproveOnlyTokensReviewRecordsItsGrantSet(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{})
+	caller := newBrokerCaller(t)
+	const token = "an-approve-only-token-recording-its-scopes"
+	rig.broker.Says(token, approveOnlyAnswer(caller.jkt))
+	issue := createInteractionIssue(t, rig.handler, "ASB", "Record the approval's scopes", "A document to approve.\n")
+
+	response := rig.serve(caller.presenting(t, http.MethodPost,
+		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews", token, map[string]any{"state": "approved"}))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("the approve-only token's review = %d %s; want 201", response.Code, response.Body.String())
+	}
+	review := decodeBody[model.ArtifactReview](t, response)
+	if review.State != "approved" || review.ArtifactID != issue.PrimaryArtifactID {
+		t.Fatalf("review = %+v, want an approval of %s", review, issue.PrimaryArtifactID)
+	}
+	requirePersonActor(t, "the approve-only review's", review.Actor, brokerTestPerson)
+	if !review.Actor.Proven {
+		t.Fatalf("the review's actor = %+v, want its person proven", review.Actor)
+	}
+	act := review.Actor.Act
+	if act == nil || act.Session != brokerTestSession || !act.SessionProven || act.TokenID != "" || act.TokenName != "" {
+		t.Fatalf("the review's act = %+v, want the broker's proven session %s and no personal token row", act, brokerTestSession)
+	}
+	want := []string{
+		"inbox", "asks", "messages", "people", "subscribers",
+		"documents", "comments", "credentials", "claims", "results", "approve", "issue-create",
+	}
+	if !slices.Equal(act.Scopes, want) {
+		t.Fatalf("the review's act scopes = %v, want %v and no other scope", act.Scopes, want)
+	}
 }
 
 // credentialCreationRows is the fixed inventory. A nil state list marks a whole row.
