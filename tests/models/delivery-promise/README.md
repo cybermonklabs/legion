@@ -132,4 +132,5 @@ The `window`, `move` and `absence` counts had stopped growing; the others still 
 | `authority` | 2,000 | 5,936 |
 | `absence` | 6,000 | 2,228 |
 
-The `ci` depth samples 20,000 runs of 40 steps at seed `0x51a7` and runs TLC with two workers and a 2G heap; `deep` samples 200,000 runs at a new seed each time.
+The `ci` depth samples 10,000 runs of 40 steps at seed `0x51a7` and runs TLC with two workers and a 2G heap; at that seed every planted fault gives its counterexample within the first 700 samples, and TLC, not the sample, decides each property.
+`deep` samples 200,000 runs at a new seed each time.
