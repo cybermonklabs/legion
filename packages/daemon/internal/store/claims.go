@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 var _ supervise.Store = (*Store)(nil)
@@ -610,7 +611,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	}
 	var wakePlace []byte
 	if c.WakePlace != nil {
-		wakePlace, err = json.Marshal(c.WakePlace)
+		wakePlace, err = json.Marshal(storedWakePlace{SavedPlace: *c.WakePlace, ClaimState: string(c.State), ClaimGeneration: int64(c.Generation)})
 		if err != nil {
 			return refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its wake position: %w", c.Token, err)
 		}
@@ -742,9 +743,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		step_suspended = excluded.step_suspended,
 		launch_failure_times = excluded.launch_failure_times,
 		readmissions = excluded.readmissions,
-		wake_place = case when excluded.wake_place is null then null else
-			jsonb_set(excluded.wake_place, '{revision}',
-				to_jsonb(coalesce((claims.wake_place->>'revision')::bigint, 0) + 1)) end,
+		wake_place = excluded.wake_place,
 		-- The four activity columns (activity_at, activity_background, activity_kinds,
 		-- activity_next_reminder_at) and the eight step columns (step_at, turn_started_at,
 		-- step_tool, step_call_id, step_args_bytes, step_args_hash, step_started_at,
@@ -1511,6 +1510,17 @@ func fencedRefusal(ctx context.Context, tx pgx.Tx, token claim.Token, write stri
 	}
 }
 
+// storedWakePlace is a claim's wake_place column: the saved position, stamped with the state and
+// generation the same write gave the claim (upsertClaim). A release before the column leaves it as
+// it stands when it moves a claim to another state or generation, so a read drops a position whose
+// stamp no longer matches its row (scanClaim). The check is on the read, so a claim write reads
+// nothing more for it.
+type storedWakePlace struct {
+	wakepace.SavedPlace
+	ClaimState      string `json:"claim_state"`
+	ClaimGeneration int64  `json:"claim_generation"`
+}
+
 func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	var (
 		c                           supervise.Claim
@@ -1607,8 +1617,12 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		return supervise.Claim{}, fmt.Errorf("read claim: %w", err)
 	}
 	if len(wakePlace) != 0 {
-		if err := json.Unmarshal(wakePlace, &c.WakePlace); err != nil {
+		var stored storedWakePlace
+		if err := json.Unmarshal(wakePlace, &stored); err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s wake position: %w", token, err)
+		}
+		if stored.ClaimState == state && stored.ClaimGeneration == generation {
+			c.WakePlace = &stored.SavedPlace
 		}
 	}
 	// An empty array is a claim no row has given a task, which the supervisor holds as no slice at

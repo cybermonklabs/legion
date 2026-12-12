@@ -58,6 +58,7 @@ go_library(
         "//packages/daemon/internal/tlsalert",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
+        "//packages/daemon/internal/wakepace",
         "//packages/envoy/pgdsn",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

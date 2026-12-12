@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -609,37 +610,54 @@ func TestPutClaimOverwritesTheClaimItNames(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), second)
 }
 
-func TestAClaimsWakePlaceRoundTripsAndOldStateWritesClearIt(t *testing.T) {
+// A claim's wake place round-trips through this release's writes, whatever state they move the
+// claim through, and a store opened again after a restart reads it back. A write of the release
+// before the column moves the claim's state or generation and leaves wake_place as it stands:
+// the read then drops the position that write made stale, though the column still holds it.
+func TestAClaimsWakePlaceSurvivesItsWritesAndAnOldReleasesWriteDropsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
+	place := wakepace.SavedPlace{Boot: 7, Sequence: 3, Queue: wakepace.Second, JoinedAt: at(2), Joined: 1}
 	want := tmuxClaim("legion-LEGION-209-implementer")
 	want.State = supervise.StateRetired
-	want.WakePlace = &wakepace.SavedPlace{Boot: 7, Sequence: 3, Queue: wakepace.Second, JoinedAt: at(2), Joined: 1}
+	want.WakePlace = &place
 	if err := st.PutClaim(ctx, want); err != nil {
 		t.Fatal(err)
 	}
 	sameClaim(t, onlyClaim(t, st), want)
-	want.State = supervise.StateQueued
+	want.State, want.Generation = supervise.StateQueued, want.Generation+1
 	if err := st.PutClaim(ctx, want); err != nil {
 		t.Fatal(err)
 	}
 	sameClaim(t, onlyClaim(t, st), want)
-	if _, err := st.Pool().Exec(ctx, "update claims set state = 'retired' where token = $1", string(want.Token)); err != nil {
-		t.Fatal(err)
+	restarted := secondStore(t, st, func(*pgxpool.Config) {})
+	sameClaim(t, onlyClaim(t, restarted), want)
+
+	stale := func(name, statement string) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, statement, string(want.Token)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var held bool
+		if err := st.Pool().QueryRow(ctx, "select wake_place is not null from claims where token = $1", string(want.Token)).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if !held {
+			t.Fatalf("%s cleared wake_place; the case needs the stale position still stored", name)
+		}
+		sameClaim(t, onlyClaim(t, restarted), want)
 	}
+	// Each statement is what a write of the release before the column does to these columns.
 	want.State, want.WakePlace = supervise.StateRetired, nil
-	sameClaim(t, onlyClaim(t, st), want)
-	want.WakePlace = &wakepace.SavedPlace{Boot: 7, Sequence: 3, Queue: wakepace.Second, JoinedAt: at(2), Joined: 1}
+	stale("the old release's state write", "update claims set state = 'retired' where token = $1")
+	want.State, want.WakePlace = supervise.StateQueued, &place
 	if err := st.PutClaim(ctx, want); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Pool().Exec(ctx, "update claims set generation = generation + 1 where token = $1", string(want.Token)); err != nil {
-		t.Fatal(err)
-	}
-	want.Generation++
-	want.WakePlace = nil
-	sameClaim(t, onlyClaim(t, st), want)
+	sameClaim(t, onlyClaim(t, restarted), want)
+	want.Generation, want.WakePlace = want.Generation+1, nil
+	stale("the old release's launch write", "update claims set generation = generation + 1 where token = $1")
 }
 
 func TestWakePlaceMigrationRollsBackAndForwards(t *testing.T) {
