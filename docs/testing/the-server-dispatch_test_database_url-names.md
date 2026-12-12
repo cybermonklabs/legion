@@ -32,12 +32,14 @@ If the container is still there at the end of those ten seconds, or a lookup fai
 A lookup whose output the launcher cannot read counts as failed.
 Docker may still finish a removal that did not answer in time, so the report of a container still there says that an empty listing means the removal finished.
 When the reaper has reported its removal, the launcher's lookup only confirms it: if that lookup fails or does not answer, as on a slow daemon, the launcher says the removal is unconfirmed and prints the inspect command, but keeps the command's exit status.
-From the moment the run ends, whether the command returned, the launcher stopped on an error or a signal ended it, HUP, INT and TERM are ignored until cleanup sets its own handling, so a signal in that instant cannot skip cleanup.
+From the moment the run ends, whether the command returned, the launcher reported an error, a command it runs outside its functions failed under `set -e`, or HUP, INT or TERM ended it, those three signals are ignored until cleanup sets its own handling, so one of them in that instant cannot skip cleanup.
+A second signal that arrived together with the one that ended the run cannot cut cleanup's waits short either.
 Cleanup ignores HUP and TERM and waits for Docker, also for a reaper whose daemon does not answer.
 The first interrupt during cleanup says so; a second one stops waiting, prints `docker ps -a --filter label=<this run's label>` and exits 130, while a live reaper and the Docker calls already sent go on.
 Further interrupts, however fast they come, change nothing after that second one.
 Bash itself is the exception: under thousands of interrupts sent back to back, far faster than anyone presses Ctrl-C, Bash 5.2.21 crashed with a segmentation fault in 2 of 900 test floods, and the launcher ended with no report.
 A live reaper still removes the container and the scratch directory then; if the reaper has died too, the container stays and nothing reports it.
+Since cleanup ignores SIGTERM, a supervisor that sends only SIGTERM, as systemd, `timeout` and Kubernetes do, cannot stop a cleanup that waits for a reaper whose Docker never answers; two SIGINTs stop it, and a SIGKILL leaves the removal to the reaper, if it still runs.
 To investigate leftovers, list `docker ps -a --filter label=legion.test-postgres.pid`, inspect the full label and check that its launcher PID is gone in the launcher's own PID namespace before removing the exact container with `docker rm -f -v <container-id>`.
 That PID is not reliable from a different PID namespace.
 Do not remove a live run or a container merely because its name matches a substring.
