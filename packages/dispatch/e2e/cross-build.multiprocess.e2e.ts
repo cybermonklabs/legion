@@ -10,9 +10,8 @@ import {
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_RETRY_DELAYS_MS,
 } from "@legion/contracts";
-
-import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
@@ -21,8 +20,8 @@ import {
   createAsk,
   createComment,
   createIssue,
-  createProject,
   createPriority,
+  createProject,
   e2eAgentToken,
   editComment,
   getAsk,
@@ -30,8 +29,8 @@ import {
   getIssueArtifactText,
   getIssueEvents,
   listComments,
-  rotateLiveSockets,
   listPriorities,
+  rotateLiveSockets,
 } from "./api";
 import { splitContext } from "./cross-build-context";
 import { expectBuildlessPageRefused } from "./cross-build-live";
@@ -78,15 +77,7 @@ import { refuseLabelSave } from "./refused-label-write";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
 import { liveWindowSeconds, restoreRetiredBuilds, retireTheStoppedBuild } from "./seed";
 import { navigateInApp } from "./sends";
-import {
-  type Browser,
-  type BrowserContext,
-  expect,
-  type Locator,
-  type Page,
-  test,
-  type WebSocket,
-} from "./test";
+import { expect, type Locator, type Page, test, type WebSocket } from "./test";
 import { pairVerdict, readDist } from "./two-builds-pair";
 import { signIn } from "./users";
 
@@ -314,7 +305,6 @@ const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00
 test.beforeEach(async () => {
   expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
 });
-
 
 /** The frames the page's live socket sends and receives, from the moment it opens. Both builds
  *  run every live subscription of a page over one `/ws/live` socket, with the same frames
@@ -591,7 +581,8 @@ for (const pageProcess of dispatchProcesses) {
               node.classList.contains("ProseMirror-trailingBreak") ||
               node.classList.contains("ProseMirror-separator") ||
               node.classList.contains("proof-collab-cursor")
-            ) return null;
+            )
+              return null;
             return {
               tag: node.tagName,
               ...(node instanceof HTMLAnchorElement ? { href: node.getAttribute("href") } : {}),
@@ -620,10 +611,14 @@ for (const pageProcess of dispatchProcesses) {
         await ownPage.keyboard.press("Enter");
         await ownPage.keyboard.type("Own-build save control.");
         await ownEditor.blur();
-        await expect.poll(async () =>
-          (await listPriorities({}, { process: "b" })).priorities
-            ?.find(({ id }) => id === control.id)?.description
-        ).toContain("Own-build save control.");
+        await expect
+          .poll(
+            async () =>
+              (await listPriorities({}, { process: "b" })).priorities?.find(
+                ({ id }) => id === control.id
+              )?.description
+          )
+          .toContain("Own-build save control.");
         await ownPage.reload();
         await expect(ownEditor.locator("p").last()).toHaveText("Own-build save control.");
         keptByB = (await drawn(ownEditor)).slice(0, -1);
@@ -631,11 +626,16 @@ for (const pageProcess of dispatchProcesses) {
         await expect(documentEditor(ownPage).locator("p").last()).toHaveText("a b c");
         await expect(connectedDot(ownPage)).toHaveText("connected");
         await typeAtEnd(ownPage, "Own-build document control.");
-        await expect.poll(async () =>
-          (await getIssueArtifactText(controlIssue.key, "spec", { process: "b" })).markdown
-        ).toContain("Own-build document control.");
+        await expect
+          .poll(
+            async () =>
+              (await getIssueArtifactText(controlIssue.key, "spec", { process: "b" })).markdown
+          )
+          .toContain("Own-build document control.");
         await ownPage.reload();
-        await expect(documentEditor(ownPage).locator("p").last()).toHaveText("Own-build document control.");
+        await expect(documentEditor(ownPage).locator("p").last()).toHaveText(
+          "Own-build document control."
+        );
         documentKeptByB = (await drawn(documentEditor(ownPage))).slice(0, -1);
       } finally {
         await ownContext.close();
@@ -645,20 +645,27 @@ for (const pageProcess of dispatchProcesses) {
       const description = page.getByRole("textbox", { exact: true, name: "Description" });
       await expect(description.locator("p").last()).toHaveText("a b c");
       const initial = await drawn(description);
-      expect(await page.locator('head > script[type="module"][src^="/assets/"]').getAttribute("src"))
-        .toBe(entryChunkOf(webDistOf(pageProcess)));
+      expect(
+        await page.locator('head > script[type="module"][src^="/assets/"]').getAttribute("src")
+      ).toBe(entryChunkOf(webDistOf(pageProcess)));
       await placeCaretAtEnd(description);
       await page.keyboard.press("Enter");
       await page.keyboard.type("Priority save from the other build.");
       await description.blur();
       for (const reader of dispatchProcesses) {
-        await expect.poll(async () =>
-          (await listPriorities({}, { process: reader })).priorities
-            ?.find(({ id }) => id === priority.id)?.description
-        ).toContain("Priority save from the other build.");
+        await expect
+          .poll(
+            async () =>
+              (await listPriorities({}, { process: reader })).priorities?.find(
+                ({ id }) => id === priority.id
+              )?.description
+          )
+          .toContain("Priority save from the other build.");
       }
       await page.reload();
-      await expect(description.locator("p").last()).toHaveText("Priority save from the other build.");
+      await expect(description.locator("p").last()).toHaveText(
+        "Priority save from the other build."
+      );
       expect((await drawn(description)).slice(0, -1)).toEqual(initial);
       expect((await drawn(description)).slice(0, -1)).toEqual(keptByB);
       await page.goto(`/issues/${issue.key}/spec`);
@@ -668,16 +675,23 @@ for (const pageProcess of dispatchProcesses) {
       const original = await drawn(documentEditor(page));
       await typeAtEnd(page, "Document save from the other build.");
       for (const reader of dispatchProcesses) {
-        await expect.poll(async () =>
-          (await getIssueArtifactText(issue.key, "spec", { process: reader })).markdown
-        ).toContain("Document save from the other build.");
+        await expect
+          .poll(
+            async () =>
+              (await getIssueArtifactText(issue.key, "spec", { process: reader })).markdown
+          )
+          .toContain("Document save from the other build.");
       }
       await page.reload();
-      await expect(documentEditor(page).locator("p").last()).toHaveText("Document save from the other build.");
+      await expect(documentEditor(page).locator("p").last()).toHaveText(
+        "Document save from the other build."
+      );
       expect((await drawn(documentEditor(page))).slice(0, -1)).toEqual(original);
       expect((await drawn(documentEditor(page))).slice(0, -1)).toEqual(documentKeptByB);
-      const saves = (await proxiedRequests()).filter(({ method, path }) =>
-        method !== "GET" && (path.includes(`/priorities/${priority.id}`) || path.includes(`/artifacts/`))
+      const saves = (await proxiedRequests()).filter(
+        ({ method, path }) =>
+          method !== "GET" &&
+          (path.includes(`/priorities/${priority.id}`) || path.includes(`/artifacts/`))
       );
       expect(saves.length).toBeGreaterThan(0);
       expect(saves.filter(({ upstream }) => upstream !== server)).toEqual([]);
