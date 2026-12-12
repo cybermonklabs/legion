@@ -127,8 +127,8 @@ and fails naming each package the list misses, with the targets that link it, or
 links any longer. It fails too naming each module file the build reads that no listed path
 covers: the go.mod of each first-party module it links, and go.work. ci.yaml's lint job holds the
 list to what the release builds legion from (.github/scripts/check-legion-release-paths.sh) on
-every change from which Bazel reaches the targets of its go_notices step gate (the lint job's
-`BAZEL_TARGETS` for its go-notices unit), and runs it after the go-notices restore of the module
+every change from which Bazel reaches the targets of its go_notices step gate (the `lint/go-notices`
+pattern set in `.github/ci/configurations.json`), and runs it after the go-notices restore of the module
 cache: it reads the step that
 expands LEGION_VERSION_ARGS as GitHub Actions runs it, the paths release-push.sh parses out of it,
 and the files git reads them as, so it also holds go.work, the release scripts and the target list,
@@ -520,15 +520,15 @@ or replaces its image under the rule in
 ## Why the worker image call declares every scope worker-image.yaml names
 
 No `secrets:`: the called workflow reads the cache secrets only in the Bazel steps of ci.yaml's
-call, which passes the three cache secrets by name and which this call skips, and otherwise
+calls, which pass the three cache secrets by name and which this call skips, and otherwise
 reads only GITHUB_TOKEN, which it receives automatically; `inherit` would hand every secret the
 run can read to a job that runs a PR-authored Dockerfile. This job's permissions must cover
 every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the
 `attest` job this call skips: its workflow-level
 block, which applies to the build (packages: write, actions: read and checks: write for the
-ci-ok report its build runs only on ci.yaml's merge_group call,
-.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only, id-token:
-write for the Bazel cache of that call's Bazel steps,
+ci-ok report its build receives on ci.yaml's merge-group and daily calls,
+.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-and-the-daily-full-run, id-token:
+write for the Bazel cache of those calls' Bazel steps,
 .github/ci-notes/ci-caches.md#the-remote-cache, and attestations:
 read for its kept step's read of the image's attestations on a release build), and the block its `attest` job
 declares for itself (id-token and attestations: write, for the image's GitHub attestation).

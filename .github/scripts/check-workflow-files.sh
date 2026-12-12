@@ -22,9 +22,7 @@
 #   5. a file calling more than 46 unique reusable workflows. GitHub allows 50 from a single
 #      workflow file, counting every tree of nested calls. This check follows only the calls to
 #      this repository's own workflows (`./.github/workflows/…`) and counts a call to another
-#      repository's workflow as one call. ci.yaml calls 44 today, and large-pr-lanes.yaml, which
-#      calls ci.yaml, 45: ci.yaml itself and its whole tree. That is the limit, which keeps four
-#      below GitHub's cap for a surprise and holds ci.yaml to 45, since its caller counts one more;
+#      repository's workflow as one call. That limit keeps four below GitHub's cap for a surprise;
 #      a job split in two calls the file it was split from, and a new job calls the file of a job
 #      like it
 #      (.github/ci-notes/ci.md#two-jobs-that-call-one-file);
@@ -59,8 +57,7 @@
 #      them). GitHub refuses a run whose calling job grants less than the called workflow's jobs
 #      declare, whatever their `if:`, and refuses it at startup, with no job and no check run, so
 #      a scope added to a called workflow alone stops every run of its caller with no signal on the
-#      head: .github/workflows/large-pr-lanes.yaml, which calls ci.yaml on an approval, is the
-#      caller this was written for. A caller with no `permissions` anywhere passes GitHub's
+#      head. A caller with no `permissions` anywhere passes GitHub's
 #      default, which this check cannot read, so it is refused too.
 #   9. a job that a check main's ruleset requires is named for, read from its `name:` or, where it
 #      has none, its job id, as GitHub names it: named so as a plain word while it carries an
@@ -91,8 +88,6 @@
 #      review of a pull request's workflow files holds back a hostile one. And a workflow
 #      that calls ci.yaml must name a job for ci-ok: its call posts `<job> / ci-ok`, which no
 #      ruleset reads, so only a job of its own holds the queue while the call runs.
-#      .github/workflows/large-pr-lanes.yaml is the file this was written for, where a `lead` that
-#      admits an approval its ci-ok does not runs every slow suite with no ci-ok holding the queue.
 #  10. in ci.yaml and every workflow of this repository it reaches through its calls (the run a
 #      pull request and the merge queue get), a line of a step's `run:` that runs `bun test`, or
 #      `bun run` of a script whose name starts with `test`, other than under
@@ -134,7 +129,7 @@
 #      changes job's ref step says whether the run is of main;
 #  13. a job of ci.yaml whose `if:` lacks the term that skips it on a re-run attempt of a
 #      merge-group run, and a job named for a required check that carries one;
-#  14. a cache family the fill workflows (ci-caches.yaml, ci-caches-changes.yaml) save under
+#  14. a cache family the fill workflow (ci-caches.yaml) saves under
 #      another key or other paths than its restores name, one nothing in ci.yaml's run restores
 #      (a composite action's restore counts), a restore of a family no save writes, a fill's
 #      own restore of the wrong shape, a path under runner.temp, github.workspace or ~ of a

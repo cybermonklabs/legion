@@ -2,18 +2,19 @@ name: CI job envoy-go-build
 
 # The steps of `.github/workflows/ci.yaml#envoy-go-build` and its stable OpenAPI proof job.
 # ci.yaml's job of the same id calls this file and keeps `needs: changes` and the `if:` that
-# decides whether it runs. The proof job's own `if:` permits evaluation after a producer failure.
+# decides whether the call runs; the envoy-go-build job's own `if:` skips it on a pull request.
+# The proof job's own `if:` permits evaluation after a producer failure.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
-# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # envoy's Go build, vet, format, generated-code and migration checks, and the package tests that
-# need no database: the half of the old envoy-go-checks job a pull request runs. Its script
-# tests are envoy-go-checks' and run in the merge queue only
+# need no database: held on pull requests, run in the merge group and on the daily run. Its
+# script tests are envoy-go-checks', which a pull request runs when Bazel reaches them
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
 # Four of the job's commands run through .github/scripts/harness-pool.sh, beside its Bazel steps:
@@ -84,6 +85,7 @@ env:
 jobs:
   envoy-go-build:
     name: envoy-go-build-share
+    if: github.event_name != 'pull_request'
     # ubuntu-24.04, the runner release-envoy-listener.yaml builds the release's listener archives
     # on. The pack step below builds those archives as the release does, with no CGO_ENABLED, and
     # Go turns cgo on for a native build where gcc is present and off for a cross build: on this
@@ -105,40 +107,13 @@ jobs:
       JOB_TIMEOUT_MINUTES: 24 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # openapi_check and guard_repository repeat the OpenAPI and spec-file guard steps below;
       # packing and Go formatting run only in the harness pool.
-      BAZEL_UNIT: envoy-go-build/envoy-go-build
-      BAZEL_TARGETS: >-
-        //packages/envoy/internal/dispatch/architecture/notes:notes_test
-        //packages/envoy/internal/runnerlog:runnerlog_test
-        //packages/envoy/internal/dispatch/specgraph:specgraph_test
-        //packages/envoy/cmd/architecture-check:architecture-check_test
-        //packages/envoy/cmd/spec-check:spec-check_test
-        //packages/envoy/cmd/ci-report:ci-report_test
-        //packages/envoy/cmd/dispatch-readme-guard:dispatch-readme-guard_test
-        //packages/envoy/listenerwire:listenerwire_test
-        //packages/envoy/internal/wirecheck:wirecheck_test
-        //packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test
-        //packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test
-        //packages/contracts:check_go
-        //packages/envoy/internal/dispatch/pmdoc/gen:check
-        //packages/envoy/internal/dispatch/pmdoc/gen:typecheck
-        //packages/envoy/internal/dispatch/pmdoc/gen:differential_test
-        //packages/envoy/cmd/dispatch:openapi_check
-        //packages/envoy/cmd/spec-check:guard_repository
-        //.github/ci/jobs:envoy-go-build_steps
-      BAZEL_UNIT_2: envoy-go-build/vet-darwin
-      BAZEL_TARGETS_2: //packages/envoy:go_vet_darwin
+      CONFIGURED_GROUP: envoy-go-build/envoy-go-build
+      CONFIGURED_GROUP_2: envoy-go-build/vet-darwin
       # The build step's unit: the services, and the four envoy packages whose listener calls
       # listenerwire's clients test type-checks with go list -deps -export. Bazel writes its own
       # outputs, not the host Go build cache that go list reads, so this build checks that they
       # compile, and the test compiles the export data that cache lacks itself.
-      BAZEL_UNIT_3: envoy-go-build/services
-      BAZEL_TARGETS_3: >-
-        //packages/envoy/cmd/dispatch:dispatch
-        //packages/envoy/cmd/listener:listener
-        //packages/envoy/internal/cipher/wake:wake
-        //packages/envoy/internal/dispatch/envoy:envoy
-        //packages/envoy/internal/testnats/cmd/refillrig:refillrig
-        //packages/envoy/loadtest/listenerclient:listenerclient
+      CONFIGURED_GROUP_3: envoy-go-build/services
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -332,7 +307,6 @@ jobs:
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-go-build
-          flags: --test_timeout=600
       # ci_unit_results.py runs the command and writes its real exit status to a receipt, which
       # the `unit envoy-go-build/openapi` job below reads. A step that did not run, or a command
       # that did not finish, leaves no receipt that proves it.
@@ -360,7 +334,6 @@ jobs:
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: services
-          command: build
       # A migration a database may already have run must keep its identity or declare -- replaces:
       # lines (internal/pgmigrate, Reconcile). Building and running the binary keeps exit code 2.
       - name: Check that no migration a database may have run is edited without its replaces line
@@ -380,7 +353,6 @@ jobs:
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: vet-darwin
-          flags: --test_timeout=1800
       # The verdict on the commands the steps above queued: it waits for the last of them, prints
       # each one's log in a group of its own with its wall and CPU seconds, and fails naming each
       # command that failed (.github/scripts/harness-pool.sh). A job that passed every step to here
@@ -527,7 +499,7 @@ jobs:
   unit-openapi:
     name: unit envoy-go-build/openapi
     needs: envoy-go-build
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.envoy-go-build.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
