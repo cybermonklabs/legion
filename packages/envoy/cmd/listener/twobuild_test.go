@@ -26,6 +26,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -114,24 +115,129 @@ func tbRegister(t *testing.T, pod *mpPod, serving *mpNATSSession, targets []mpTa
 	}
 }
 
-// tbKill SIGKILLs the pod between two publishes, once every message published so far has reached
-// its session and the durable holds none unacknowledged, and resumes publishing a second after the
-// pod has exited. A message a killed pod holds is TestTwoPodsSIGKILLHandsOverInOrderWithin15s's;
+// tbQuiesce runs fault between two publishes once nothing is in flight (mpPublisher.quiesce: every
+// message published so far has reached its session, and the machine's durable and each session's
+// own consumer hold none unacknowledged), so a signal in fault cuts no delivery. A frame in flight
+// at a stop can reach its session twice under the same id: the stopping pod gives the server back
+// every frame whose `done` it has not taken yet, and the next pod delivers it again. The spec
+// allows that repeat and c-client-repeat proves a session handles it once; this row's exactly-once
+// count would read it as a double. fault gets each session published to. A message the previous
+// steps skipped is named first, by awaitAll, rather than by quiesce's bounded wait.
+func tbQuiesce(t *testing.T, publisher *mpPublisher, serving *mpNATSSession, fault func(sessions []string)) {
+	t.Helper()
+	serving.awaitAll(t, publisher.all(), 30*time.Second)
+	// quiesce holds the publisher's lock across fault, so fault reads sent directly.
+	publisher.quiesce(t, serving, func() { fault(mpSessionsOf(publisher.sent)) })
+}
+
+// tbKill SIGKILLs the pod between two publishes (tbQuiesce), and resumes publishing a second after
+// the pod has exited. A message a killed pod holds is TestTwoPodsSIGKILLHandsOverInOrderWithin15s's;
 // here the kill is the hand-over from one build to the other. Nor is a message sent over core
 // NATS, which the server hands the killed pod before it sees that pod's connection close,
 // publishable then: a core message is delivered at most once, and the second after the exit is
-// the server's to drop the dead pod's subscription. A message the previous steps skipped is
-// named here, by awaitAll, before the kill.
+// the server's to drop the dead pod's subscription.
 func tbKill(t *testing.T, publisher *mpPublisher, serving *mpNATSSession, pod *mpPod) time.Time {
 	t.Helper()
-	publisher.mu.Lock()
-	defer publisher.mu.Unlock()
-	serving.awaitAll(t, slices.Clone(publisher.sent), 30*time.Second)
-	mpEventually(t, 10*time.Second, "the durable to hold no message unacknowledged", func() bool { return publisher.ackPending() == 0 })
-	killed := pod.kill(t)
-	pod.WaitExit(t, "SIGKILL")
-	time.Sleep(time.Second)
+	var killed time.Time
+	tbQuiesce(t, publisher, serving, func([]string) {
+		killed = pod.kill(t)
+		pod.WaitExit(t, "SIGKILL")
+		time.Sleep(time.Second)
+	})
 	return killed
+}
+
+// tbStop is a pod tbTerminate stopped: when it sent the SIGTERM, and how much the pod had logged
+// before it.
+type tbStop struct {
+	pod       *mpPod
+	signalled time.Time
+	logged    int
+}
+
+// tbTerminate SIGTERMs the pod between two publishes (tbQuiesce), and resumes publishing once the
+// pod has logged a hand-back line for each session or has exited, whichever comes first
+// (tbAwaitHandBacks). A message a gracefully stopping pod holds is
+// TestTwoPodsGracefulStopDeliversWithin10s's; here the stop is the hand-over from one build to the
+// other.
+func tbTerminate(t *testing.T, publisher *mpPublisher, serving *mpNATSSession, pod *mpPod) tbStop {
+	t.Helper()
+	stop := tbStop{pod: pod}
+	tbQuiesce(t, publisher, serving, func(sessions []string) {
+		stop.logged = pod.Output.Len()
+		stop.signalled = pod.Terminate(t)
+		tbAwaitHandBacks(t, stop, sessions)
+	})
+	return stop
+}
+
+// waitExit waits for the stopped pod to exit, and fails the test on any hand-back line it logged
+// since the SIGTERM whose returned is above 0, one written after publishing resumed included.
+func (s tbStop) waitExit(t *testing.T) {
+	t.Helper()
+	s.pod.WaitExit(t, "SIGTERM")
+	tbRequireNothingReturned(t, s.pod, tbHandBacks(s.pod.Output.String()[s.logged:]), "between its SIGTERM and its exit")
+}
+
+// tbAwaitHandBacks waits until the stopped pod has logged, since the SIGTERM, a hand-back line for
+// every one of sessions or has exited, whichever comes first, and fails the test on a hand-back line
+// whose returned is above 0: tbQuiesce left nothing in flight to give back. A hand-back line is the
+// line a session's relay writes at its stop, each of whose four texts starts "session relay
+// stopped;" (relayHandOverLines), in this build and in the released one, with the session_id and
+// the count of messages it gave the server back (returned). A run that held no pull at the stop
+// writes none, so the pod's exit ends the wait as well.
+func tbAwaitHandBacks(t *testing.T, stop tbStop, sessions []string) {
+	t.Helper()
+	var handBacks map[string]int
+	mpEventually(t, 60*time.Second, stop.pod.instance+" to log a hand-back line for every session or to exit", func() bool {
+		exited := false
+		select {
+		case <-stop.pod.Exited:
+			exited = true
+		default:
+		}
+		// Exited closes only once the output is whole, so a read after it is final.
+		handBacks = tbHandBacks(stop.pod.Output.String()[stop.logged:])
+		if exited {
+			return true
+		}
+		for _, sessionID := range sessions {
+			if _, ok := handBacks[sessionID]; !ok {
+				return false
+			}
+		}
+		return true
+	})
+	tbRequireNothingReturned(t, stop.pod, handBacks, "with none in flight")
+	t.Logf("%s logged hand-back lines for %d of %d sessions, none returning a message", stop.pod.instance, len(handBacks), len(sessions))
+}
+
+// tbRequireNothingReturned fails the test when a session's hand-back lines, by session id, gave the
+// server back a message; when says which part of the stop the lines came from.
+func tbRequireNothingReturned(t *testing.T, pod *mpPod, handBacks map[string]int, when string) {
+	t.Helper()
+	for _, sessionID := range slices.Sorted(maps.Keys(handBacks)) {
+		if returned := handBacks[sessionID]; returned > 0 {
+			t.Fatalf("%s's stop gave the server back %d message(s) of %s %s; want none: %v", pod.instance, returned, sessionID, when, handBacks)
+		}
+	}
+}
+
+// tbHandBacks is the returned count of each session's hand-back lines in output, by session id.
+func tbHandBacks(output string) map[string]int {
+	handBacks := map[string]int{}
+	for line := range strings.SplitSeq(output, "\n") {
+		var record struct {
+			Msg       string `json:"msg"`
+			SessionID string `json:"session_id"`
+			Returned  int    `json:"returned"`
+		}
+		if json.Unmarshal([]byte(line), &record) != nil || !strings.HasPrefix(record.Msg, "session relay stopped;") {
+			continue
+		}
+		handBacks[record.SessionID] += record.Returned
+	}
+	return handBacks
 }
 
 // tbRequireEachOnce waits for every message to reach its session, then past the ack wait for any
@@ -155,8 +261,9 @@ func tbRequireEachOnce(t *testing.T, publisher *mpPublisher, serving *mpNATSSess
 // stream subject more, through a graceful and a hard take-over in each direction. The plain build is
 // active and the other build standby; a SIGTERM of the plain pod makes the other build active; a
 // plain pod starts as its standby; a SIGKILL of the other build makes the plain build active again.
-// A message is published every 40 ms throughout, on each subject the plain build's stream stores
-// (tbTargets), each to a session of its own: each session takes each of its messages exactly once.
+// A message is published every 40 ms on each subject the plain build's stream stores (tbTargets),
+// each to a session of its own, but not across a signal: publishing pauses for each SIGTERM and
+// SIGKILL (tbTerminate, tbKill). Each session takes each of its messages exactly once.
 // The subject only the other build adds has no session here: a session following it is
 // TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures's.
 func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
@@ -181,12 +288,12 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 		mpWaitStandby(t, extraB, 30*time.Second)
 		time.Sleep(3 * time.Second)
 
-		signalled := plainA.Terminate(t)
+		stopped := tbTerminate(t, publisher, serving, plainA)
 		// A pre-lease build keeps the durable through its shutdown, and the standby binds
 		// only after it.
 		mpWaitActive(t, extraB, 60*time.Second)
-		t.Logf("%s (envoy_twobuild) took over %s after %s's SIGTERM", extraB.instance, time.Since(signalled).Round(time.Millisecond), plainA.instance)
-		plainA.WaitExit(t, "SIGTERM")
+		t.Logf("%s (envoy_twobuild) took over %s after %s's SIGTERM", extraB.instance, time.Since(stopped.signalled).Round(time.Millisecond), plainA.instance)
+		stopped.waitExit(t)
 		time.Sleep(3 * time.Second)
 
 		plainC := mpStartPod(t, plain, uri, "pod-c")
@@ -208,22 +315,22 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 // delivering from the durable; this build's pod starts as its standby and waits on the old
 // build's push binding of the durable, its /healthz 200 with role "standby" and receive
 // receiveAwaitingBinding's text; a SIGTERM of the old pod hands the machine's delivery to this
-// build. A message is published every tbEvery throughout, on each subject tbTargets names, each to
-// a session of its own, which the old pod registered: each session takes each of its messages
-// exactly once (tbRequireEachOnce).
+// build. A message is published every tbEvery on each subject tbTargets names, each to a session
+// of its own, which the old pod registered, publishing paused across the SIGTERM (tbTerminate):
+// each session takes each of its messages exactly once (tbRequireEachOnce).
 //
 // ENVOY_LISTENER_OLD_BINARY names a listener built from the commit production's
 // dispatch-listener image was built from. Without it the row skips, naming the variable, so CI's
 // listener-multiprocess job, which sets none, skips it, and a run that skips proves nothing.
 //
-// The row waits for this build's pod to wait on the binding or to be active. The !waiting check
-// after tbRequireEachOnce is what fails a build that did not wait out the old build's binding:
-// every session here is on consumer delivery (tbRegister), whose messages the durable's handler,
-// in this build and in the old build, leaves to the relay of the session's consumer (delivery.go:
-// agentSubjectDelivery's session.AgentHasRecord and fanoutDelivery's relayed), and two pods'
-// relays pulling one session consumer split its
-// messages rather than copy them, so a build that subscribed beside the binding doubles no
-// message here. tbRequireEachOnce catches any message missing or doubled.
+// The row waits for this build's pod to wait on the binding or to be active, and fails there,
+// before the SIGTERM, when the pod is active instead: it did not wait out the old build's binding.
+// That check, not a count, fails such a build: every session here is on consumer delivery
+// (tbRegister), whose messages the durable's handler, in this build and in the old build, leaves
+// to the relay of the session's consumer (delivery.go: agentSubjectDelivery's
+// session.AgentHasRecord and fanoutDelivery's relayed), and two pods' relays pulling one session
+// consumer split its messages rather than copy them, so a build that subscribed beside the binding
+// doubles no message here. tbRequireEachOnce catches any message missing or doubled.
 func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *testing.T) {
 	// Not parallel: this build's pod must take over within 60 s of the old pod's SIGTERM, and every
 	// message must reach its session within 30 s of the last publish (tbRequireEachOnce).
@@ -253,23 +360,28 @@ func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *tes
 	})
 	t.Logf("%s with %s running: /healthz %d, status %v, role %v, receive %v",
 		newB.instance, oldA.instance, code, health["status"], health["role"], health["receive"])
-	time.Sleep(5 * time.Second)
-
-	signalled := oldA.Terminate(t)
-	// The old build keeps its binding until its main client's drain, the last part of its stop,
-	// which ends within its stop budget (stopBudget) of the SIGTERM; this build's wait reads
-	// the durable every durableBindPoll.
-	mpWaitActive(t, newB, 60*time.Second)
-	t.Logf("%s took over %s after %s's SIGTERM", newB.instance, time.Since(signalled).Round(time.Millisecond), oldA.instance)
-	oldA.WaitExit(t, "SIGTERM")
-	time.Sleep(3 * time.Second)
-	stop()
-
-	tbRequireEachOnce(t, publisher, serving)
 	if !waiting {
 		t.Fatalf("%s answered /healthz %d, status %v, role %v, receive %v with %s running; want 200, role standby, receive %q: it did not wait on the old build's binding of the durable",
 			newB.instance, code, health["status"], health["role"], health["receive"], oldA.instance, receiveAwaitingBinding.String())
 	}
+	time.Sleep(5 * time.Second)
+
+	stopped := tbTerminate(t, publisher, serving, oldA)
+	// The old build keeps its binding until its main client's drain, the last part of its stop,
+	// which ends within its stop budget (stopBudget) of the SIGTERM; this build's wait reads
+	// the durable every durableBindPoll. tbTerminate waited for the old pod's hand-back lines or
+	// its exit first, so the 60 s are counted from the SIGTERM.
+	left := 60*time.Second - time.Since(stopped.signalled)
+	if left <= 0 {
+		t.Fatalf("%s did not take over within 60 s of %s's SIGTERM: the wait for its hand-back lines or its exit took them all", newB.instance, oldA.instance)
+	}
+	mpWaitActive(t, newB, left)
+	t.Logf("%s took over %s after %s's SIGTERM", newB.instance, time.Since(stopped.signalled).Round(time.Millisecond), oldA.instance)
+	stopped.waitExit(t)
+	time.Sleep(3 * time.Second)
+	stop()
+
+	tbRequireEachOnce(t, publisher, serving)
 }
 
 // While two builds serve the machine during a roll, the older build delivers a message on a topic
