@@ -16,11 +16,6 @@ feed keep the issue, Inbox, documents, and sidebar current.
 The issue outline keeps held content when a source refresh fails.
 A source read that fails before its first answer shows its own Retry.
 
-The new issue page acknowledges a view choice with the selected view name and `<View> · Opening view…`.
-The destination mounts a frame and a task later.
-The view menu closes and returns focus to its chooser in the choice's task.
-It does not arm an internal control-removal focus hand-off, since no choice leaves that panel open.
-
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
 conversation and the Activity tab holds the issue's whole event history. The Spec document
