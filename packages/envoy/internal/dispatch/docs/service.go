@@ -2031,12 +2031,7 @@ func ArtifactVersionEventPayload(
 // id it changed. Its caller decides from a read of its own whether any id needs repair, so a
 // document that needs none opens no transaction, and records the stamped asks
 // (recordStampedAskBlocks) once it holds the room's state lock, which no Yjs transaction takes.
-// The stamp changes block ids alone, so the stamped tree holds every element and every `minutes`
-// value the fragment holds, each block under the id the stamp gives it, and it is written judged
-// against itself (writeStamped). Judged against the fragment, whose blocks still carry the ids it
-// replaced, a sized task it gave an id would read as a task whose size the write sets, refused
-// where this build cannot create size or the count lies outside the bound, and the settlement
-// would fail the room on it.
+// The stamp changes block ids alone, so it writes the stamped tree through writeJudged.
 func stampBlockIDs(doc *crdt.Doc, origin any) (*pmdoc.Node, int, []stampedAsk, error) {
 	minted := 0
 	var stamped []stampedAsk
@@ -2047,14 +2042,8 @@ func stampBlockIDs(doc *crdt.Doc, origin any) (*pmdoc.Node, int, []stampedAsk, e
 			stamped = stampedAskBlocks(before, askBlockOrder(live))
 		}
 		return minted > 0
-	}, writeStamped)
+	}, writeJudged)
 	return tree, minted, stamped, err
-}
-
-// writeStamped writes live, a tree whose block ids alone a stamp changed, into fragment, judged
-// against live itself (pmdoc.UpdateHolding): the write sets nothing the fragment does not hold.
-func writeStamped(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, live *pmdoc.Node) error {
-	return pmdoc.UpdateHolding(transaction, fragment, live, live)
 }
 
 // settlementVersionCredit is whom a settlement's version credits, taken before the tree it records:

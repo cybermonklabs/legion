@@ -657,12 +657,13 @@ func unknownBeside(doc *Node, err error) error {
 // no element, and reading a stored tree or stored markdown never refuses one. held is the document
 // the write starts from, nil for a write that starts from nothing: an element held already holds
 // is not created by the write, which keeps what a newer build wrote and edits beside it. A
-// `minutes` value is judged first, on the block it stands on (refuseSetMinutes): one a block of
-// its id and type in held holds already is kept, and any other is refused where this build cannot
-// create the attribute yet, or lies outside the bound where it can. That judgement runs in a test
-// process told to create what the manifest stages (CreateStagedForTest), which refuses no other
-// element. held is called only when nodes hold an element or a value to compare; the one that
-// reads a document (heldInFragment) reads it once.
+// `minutes` value is judged first, on the block it stands on (refuseSetMinutes): one the block of
+// held paired with that block by its place among the blocks of its id and type holds already is
+// kept, and any other is refused where this build cannot create the attribute yet, or lies outside
+// the bound where it can. That judgement runs in a test process told to create what the manifest
+// stages (CreateStagedForTest), which refuses no other element. held is called only when nodes
+// hold an element or a value to compare; the one that reads a document (heldInFragment) reads it
+// once.
 func refuseUncreatable(nodes []*Node, held func() *Node) error {
 	if err := refuseSetMinutes(nodes, held); err != nil {
 		return err

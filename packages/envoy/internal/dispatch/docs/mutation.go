@@ -1054,22 +1054,15 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		// run twice, stripping each anchor and adding it back: a tombstone per anchor per upload
 		// that the room keeps for the document's life, even where the upload left the anchored text
 		// unchanged. pmdoc.Update leaves the text it finds unchanged as it is, so writing the tree
-		// with its anchors leaves the anchored text the upload did not touch alone.
-		//
-		// Both writes below are judged against the tree they write (pmdoc.UpdateHolding). The parse
-		// judged every element and `minutes` value of target against current, under the ids its
-		// markdown names, and refused each one the upload adds, sets or changes (refuseUncreatable).
-		// After that judgement the parse's id repair gives a block that repeats another's id a fresh
-		// one (EnsureBlockIDs), and the scratch marks the open anchors again, so neither write holds
-		// an element or a value the parse did not judge, as settlement's stamp holds none
-		// (writeStamped). Judged against current or the fragment, a sized block the repair gave a
-		// fresh id would read as a block whose size the write sets, and be refused.
+		// with its anchors leaves the anchored text the upload did not touch alone. Both writes below
+		// go through writeJudged: the parse judged target against current, and only ids and marks
+		// change after it.
 		write := target
 		if len(reanchors) > 0 {
 			scratch := newDocumentCopy()
 			scratchFragment := scratch.GetXmlFragment(fragmentName)
 			if err := scratch.TransactE(func(txn *crdt.Transaction) error {
-				if err := pmdoc.UpdateHolding(txn, scratchFragment, target, target); err != nil {
+				if err := writeJudged(txn, scratchFragment, target); err != nil {
 					return err
 				}
 				// One finder over target and one writer over the scratch fragment serve every row, so
@@ -1120,13 +1113,13 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		}
 		var updateErr error
 		transact(func(transaction *crdt.Transaction) {
-			// A repair keeps nothing of the unreadable tree, which pmdoc.UpdateHolding would
-			// otherwise diff against node by node, reading text content - an embed a crafted client
-			// wrote into a paragraph, say - that it refuses.
+			// A repair keeps nothing of the unreadable tree, which pmdoc.Update would otherwise
+			// diff against node by node, reading text content - an embed a crafted client wrote
+			// into a paragraph, say - that it refuses.
 			if length := fragment.Len(); repairing && length > 0 {
 				fragment.Delete(transaction, 0, length)
 			}
-			updateErr = pmdoc.UpdateHolding(transaction, fragment, write, write)
+			updateErr = writeJudged(transaction, fragment, write)
 		})
 		return updateErr
 	})
@@ -2510,14 +2503,11 @@ func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc
 // the outcome the route answers with, read back where the batch changed the document. tree is the
 // document the batch started from, the one this edit stamped the missing and repeated block ids on
 // (stampAskBlockIDs), and the document returned is the one the route stores. The route writes it
-// judged against tree (pmdoc.UpdateDocument), not against the fragment, whose blocks still
-// carry the ids the stamp replaced: a sized task the stamp gave an id would read there as a task
-// whose size the write sets. tree holds every value the fragment holds, each under the id the
-// write gives its block, so a size an operation sets or changes is still refused, as each
-// operation's own transform refuses it against the tree it starts from. by is who writes the batch
-// (dropperOf): one that is not a person's own may not drop or retype an answered ask's block
-// either, and a person's own records each it drops or retypes as their removal
-// (refuseBatchDroppedAskBlocks).
+// judged against tree (pmdoc.UpdateDocument), which carries the ids the stamp gave, for the reason
+// writeJudged gives, and a size an operation sets or changes is refused there as by the
+// operation's own transform. by is who writes the batch (dropperOf): one that is not a person's own
+// may not drop or retype an answered ask's block either, and a person's own records each it drops
+// or retypes as their removal (refuseBatchDroppedAskBlocks).
 // Changed lists and table cells first take their derived read-back attributes, from the
 // read-backs the batch's checks made of their blocks where they made one (editBatch.backs). The
 // returned rendering supplies both the response's excerpts and the stored text.

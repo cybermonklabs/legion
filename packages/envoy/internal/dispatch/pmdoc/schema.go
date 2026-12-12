@@ -499,24 +499,27 @@ func minutesDigits(value any) string {
 }
 
 // refuseSetMinutes is the step of refuseUncreatable that judges each `minutes` value nodes hold on
-// the block it stands on, naming the first it refuses in document order, or nil. A value that a
-// block of the same id and type in held, the document the write starts from, holds already, in
-// either spelling, is kept, any count among them: where held holds that id on two such blocks, as
-// a browser's copy of a block leaves them until a settlement stamps the copy, either one's value.
-// Where this build cannot create the attribute yet, every other value is refused: one on a block
-// whose id such a block holds a count under, naming the count the first of them holds, which the
-// write may give again or remove (heldMinutesRefusal), and one on a block that holds none
+// the block it stands on, naming the first it refuses in document order, or nil. Each block is
+// paired with the block of held, the document the write starts from, that stands at its place
+// among the blocks of its id and type, counted in document order on both sides (heldMinutes): a
+// block whose id is its own is paired with the block of that id, and the copies of a block a
+// browser's paste leaves under one id until a settlement stamps them are paired in their order. A
+// value the paired block holds already, in either spelling, is kept, any count among them. Where
+// this build cannot create the attribute yet, every other value is refused: one whose paired block
+// holds another count, naming that count, which the write may give again or remove
+// (heldMinutesRefusal), and one whose paired block holds none, or that has no paired block
 // (uncreatableRefusal). So until the raise that creates plan_task's size, no API or markdown write
-// sets or changes one, even in a document that holds sizes. The room takes a browser's Yjs update
-// unchecked, though, so a page of the version-16 build that stored the form sets and changes sizes
-// until it reloads. That build, which reads no size written in the plain form, meets none all the
-// same: every rendering writes a value of an attribute this build cannot create as its count
-// followed by one `m` (encodeTypedAttribute). Where this build creates the attribute, a value set
-// or changed outside 1..contracts.MinutesAttributeMax is refused as the parse of a write refuses
-// any other value (parseTypedAttributeValue). held answers nil for a write that starts from
-// nothing, and is called only where nodes hold a value to compare.
+// sets or changes one, even in a document that holds sizes, and a write that moves one copy past
+// another is refused where their counts differ. The room takes a browser's Yjs update unchecked,
+// though, so a page of the version-16 build that stored the form sets and changes sizes until it
+// reloads. That build, which reads no size written in the plain form, meets none all the same:
+// every rendering writes a value of an attribute this build cannot create as its count followed by
+// one `m` (encodeTypedAttribute). Where this build creates the attribute, a value set or changed
+// outside 1..contracts.MinutesAttributeMax, one the paired block does not hold, is refused as the
+// parse of a write refuses any other value (parseTypedAttributeValue). held answers nil for a
+// write that starts from nothing, and is called only where nodes hold a value to compare.
 func refuseSetMinutes(nodes []*Node, held func() *Node) error {
-	var kept map[string][]*Node
+	var kept, written map[typedBlockKey][]*Node
 	var refusal error
 	for _, root := range nodes {
 		Walk(root, func(node *Node) bool {
@@ -539,13 +542,14 @@ func refuseSetMinutes(nodes []*Node, held func() *Node) error {
 				}
 				if kept == nil {
 					kept = heldTypedBlocks(held)
+					written = typedBlocksByKey(nodes...)
 				}
-				counts := heldMinutes(kept, node, attribute.Name)
+				before, holds := heldMinutes(kept, written, node, attribute.Name)
 				after, ok := heldMinutesValue(value)
 				switch {
-				case ok && slices.Contains(counts, after):
-				case !creates && len(counts) > 0:
-					refusal = heldMinutesRefusal(node, attribute.Name, counts[0])
+				case holds && ok && before == after:
+				case !creates && holds:
+					refusal = heldMinutesRefusal(node, attribute.Name, before)
 				case !creates:
 					refusal = uncreatableRefusal(element)
 				default:
@@ -564,46 +568,58 @@ func refuseSetMinutes(nodes []*Node, held func() *Node) error {
 	return nil
 }
 
-// heldTypedBlocks is each typed block held holds, by its id, every holder of an id in document
-// order; an empty map for a nil held or one that answers nil.
-func heldTypedBlocks(held func() *Node) map[string][]*Node {
-	blocks := map[string][]*Node{}
-	if held == nil {
-		return blocks
+// typedBlockKey is a typed block's id and type: the blocks of one key are counted in document
+// order to pair a write's blocks with the ones the document it starts from holds (heldMinutes).
+type typedBlockKey struct{ id, typ string }
+
+// typedBlocksByKey is each typed block of roots that has an id, by its id and type, in document
+// order.
+func typedBlocksByKey(roots ...*Node) map[typedBlockKey][]*Node {
+	blocks := map[typedBlockKey][]*Node{}
+	for _, root := range roots {
+		Walk(root, func(node *Node) bool {
+			if id, named := node.Attrs.BlockID.Get(); named && IsTypedBlock(node.Type) {
+				key := typedBlockKey{id: id, typ: node.Type}
+				blocks[key] = append(blocks[key], node)
+			}
+			return true
+		})
 	}
-	Walk(held(), func(node *Node) bool {
-		if id, named := node.Attrs.BlockID.Get(); named && IsTypedBlock(node.Type) {
-			blocks[id] = append(blocks[id], node)
-		}
-		return true
-	})
 	return blocks
 }
 
-// heldMinutes is each count the blocks of node's id and type in kept (heldTypedBlocks) hold under
-// their `minutes` attribute name, in document order; none for a node that has no id.
-func heldMinutes(kept map[string][]*Node, node *Node, name string) []float64 {
+// heldTypedBlocks is typedBlocksByKey of the document held answers; an empty map for a nil held
+// or one that answers nil.
+func heldTypedBlocks(held func() *Node) map[typedBlockKey][]*Node {
+	if held == nil {
+		return map[typedBlockKey][]*Node{}
+	}
+	return typedBlocksByKey(held())
+}
+
+// heldMinutes is the count the block paired with node holds under its `minutes` attribute name,
+// and whether it holds one. node is the i-th block of its id and type in written, the write's
+// blocks (typedBlocksByKey), and is paired with the i-th such block in kept, the blocks of the
+// document the write starts from (heldTypedBlocks). A node with no id, or with no i-th such block
+// in kept, is paired with none and holds none.
+func heldMinutes(kept, written map[typedBlockKey][]*Node, node *Node, name string) (float64, bool) {
 	id, named := node.Attrs.BlockID.Get()
 	if !named {
-		return nil
+		return 0, false
 	}
-	var counts []float64
-	for _, prior := range kept[id] {
-		if prior.Type != node.Type {
-			continue
-		}
-		if count, holds := heldMinutesValue(prior.Attrs.Block[name]); holds {
-			counts = append(counts, count)
-		}
+	key := typedBlockKey{id: id, typ: node.Type}
+	place := slices.Index(written[key], node)
+	holders := kept[key]
+	if place < 0 || place >= len(holders) {
+		return 0, false
 	}
-	return counts
+	return heldMinutesValue(holders[place].Attrs.Block[name])
 }
 
 // heldMinutesRefusal is the refusal of a write that changes count, the `minutes` value attribute
-// name of node's block holds already (the first of them, where two blocks hold node's id), where
-// this build cannot create the attribute yet. It names the block and the count, which the write
-// may give again or remove: an attribute edit gives the count as the number, and markdown in either
-// spelling.
+// name of the block paired with node holds already (heldMinutes), where this build cannot create
+// the attribute yet. It names the block and the count, which the write may give again or remove:
+// an attribute edit gives the count as the number, and markdown in either spelling.
 func heldMinutesRefusal(node *Node, name string, count float64) error {
 	digits := strconv.FormatUint(uint64(count), 10)
 	return fmt.Errorf("%w: typed block %q of type %q holds attribute %q as %s, and this Dispatch build cannot change it yet: give it %s (in markdown, %s or %sm), or remove it",

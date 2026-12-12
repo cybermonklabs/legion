@@ -1448,9 +1448,8 @@ func (b editBatch) writes(candidates map[string]struct{}) []map[string]struct{} 
 }
 
 // outcome is the batch's verdict, taken once the caller has stamped the block ids the write
-// carries, beside the validated tree it took the verdict's token from, which the caller writes
-// with pmdoc.UpdateDocument, judged against the tree the batch started from (finishBatch), and
-// which nothing changes between the two. It compares the document token,
+// carries, beside the validated tree it took the verdict's token from, which the caller hands to
+// pmdoc.UpdateDocument: nothing changes that tree between the two. It compares the document token,
 // the same semantic identity the precondition machinery uses:
 // canonical markdown renders no anchor mark, so a batch that orphans a human's comment anchor
 // while leaving the words alone is a change here. Whether it becomes a version is the caller's:

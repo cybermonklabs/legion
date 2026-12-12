@@ -1752,15 +1752,11 @@ func TestAcceptSuggestionRefusesCodeWithAPipeAfterABackslashInATableCell(t *test
 // with an id of its own), the reject of a browser insert, and an upload of the document's own text
 // are taken as they were before the repeated-id check, and the accept and the reject leave the
 // repeat as they found it. The upload stores what the base did: the id repair every upload runs
-// keeps the id for the first block in document order. It does so too where the repeat is a
-// browser's copy of a sized plan_task, which holds the size the original holds: the upload's
-// writes are judged against what they write, so the copy keeps its size under the id the repair
-// gives it.
+// keeps the id for the first block in document order.
 func TestWritesBesideALiveRepeatedBlockIDAreTaken(t *testing.T) {
 	// Not parallel: it sets pmdoc's block ID generator, which every parse in the process draws from
 	// (pmdoc.SetBlockIDGenerator in installCounterIDs).
 	const seed = ":::callout{#note}\nOriginal.\n:::\n\n:::callout{kind=\"warning\"}\nCopy.\n:::\n\nThe quick brown fox\n"
-	const plan = ":::plan_task{#a}\nOriginal.\n:::\n\n:::plan_task{#b}\nCopy.\n:::\n\nThe quick brown fox\n"
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	accept := func(quote, replacement string) func(*testing.T, *Service, string) error {
 		return func(t *testing.T, service *Service, artifactID string) error {
@@ -1772,31 +1768,10 @@ func TestWritesBesideALiveRepeatedBlockIDAreTaken(t *testing.T) {
 			return joinedAcceptSuggestion(service, artifactID, "rep", replacement, alice)
 		}
 	}
-	upload := func(t *testing.T, service *Service, artifactID string) error {
-		current, err := service.Text(context.Background(), artifactID)
-		if err != nil {
-			return err
-		}
-		installCounterIDs(t, "minted")
-		_, err = joinedReplaceText(service, artifactID, current+"\nAn added line.\n", alice)
-		return err
-	}
-	// uploaded is the document an upload of before's own text stores, where before opens two
-	// typed blocks with the id opening names: the original's paragraph, unchanged, keeps its id,
-	// so the copy takes the first id minted.
-	uploaded := func(opening string) func(before string) string {
-		return func(before string) string {
-			copied := strings.LastIndex(before, opening)
-			return before[:copied] + "{#minted-1 " + before[copied+len(opening):] + "\nAn added line.\n"
-		}
-	}
 	for _, test := range []struct {
 		name string
-		// sized seeds plan in place of seed, and repeats a sized task: a browser's copy of task a,
-		// holding size 90 as a does.
-		sized bool
-		act   func(*testing.T, *Service, string) error
-		want  func(before string) string
+		act  func(*testing.T, *Service, string) error
+		want func(before string) string
 	}{
 		{name: "an inline accept", act: accept("brown", "red"),
 			want: func(before string) string { return strings.Replace(before, "quick brown", "quick red", 1) }},
@@ -1809,32 +1784,31 @@ func TestWritesBesideALiveRepeatedBlockIDAreTaken(t *testing.T) {
 			browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "quick ", testInsertMarkAttrs("ins", "user:bob"))
 			return joinedRejectSuggestion(service, artifactID, "ins", alice)
 		}, want: func(before string) string { return strings.Replace(before, "quick brown", "brown", 1) }},
-		{name: "an upload of the document's own text", act: upload, want: uploaded("{#note ")},
-		{name: "an upload of a plan's own text beside a sized task's copy", sized: true, act: upload, want: uploaded("{#a ")},
+		{name: "an upload of the document's own text", act: func(t *testing.T, service *Service, artifactID string) error {
+			current, err := service.Text(context.Background(), artifactID)
+			if err != nil {
+				return err
+			}
+			installCounterIDs(t, "minted")
+			_, err = joinedReplaceText(service, artifactID, current+"\nAn added line.\n", alice)
+			return err
+		}, want: func(before string) string {
+			// The original's paragraph, unchanged, keeps its id, so the copy takes the first id minted.
+			copied := strings.LastIndex(before, "{#note ")
+			return before[:copied] + "{#minted-1 " + before[copied+len("{#note "):] + "\nAn added line.\n"
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
-			repeated := "{#note "
-			if test.sized {
-				repeated = "{#a "
-				seedServiceText(t, service, artifactID, plan)
-				setLiveAttribute(t, service, artifactID, "a", "size", float64(90))
-				setLiveAttribute(t, service, artifactID, "b", "size", float64(90))
-				setLiveAttribute(t, service, artifactID, "b", pmdoc.BlockIDAttr, "a")
-			} else {
-				seedServiceText(t, service, artifactID, seed)
-				repeatLiveBlockID(t, service, artifactID)
-			}
+			seedServiceText(t, service, artifactID, seed)
+			repeatLiveBlockID(t, service, artifactID)
 			before, err := service.Text(context.Background(), artifactID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Count(before, repeated) != 2 {
+			if strings.Count(before, "{#note ") != 2 {
 				t.Fatalf("the live document does not repeat the id: %q", before)
-			}
-			if test.sized && strings.Count(before, repeated+`size="90m"}`) != 2 {
-				t.Fatalf("the live document's two tasks do not each hold size 90: %q", before)
 			}
 			if err := test.act(t, service, artifactID); err != nil {
 				t.Fatalf("%s beside a live repeated id: %v", test.name, err)
