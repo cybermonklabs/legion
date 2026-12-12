@@ -178,10 +178,12 @@ function withSafeText(
  * The writer's judgement of a first line, over `reader`, the engine's own reader, and
  * `opensGoldmarkOnlyFirstLine`, goldmark's first-line openings beyond micromark's, from
  * `./hard-break-before-html`. It judges the whole line as written, including following syntax.
- */
+ * `discardWriting` drops HTML judgements derived from the first writing before the safe rewrite,
+ * whose text can change whether a later HTML line would end the paragraph. */
 export function firstLineJudge(
   reader: FirstLineReader,
-  opensGoldmarkOnlyFirstLine: (line: string) => boolean
+  opensGoldmarkOnlyFirstLine: (line: string) => boolean,
+  discardWriting: (state: State) => void
 ): FirstLineHtml {
   /** The textblocks of the tree each writer state writes (`firstLineTextblocks`): none where the
    *  writing starts below the tree's root. */
@@ -238,6 +240,7 @@ export function firstLineJudge(
       if (value === undefined) return written;
       const line = written.split(LINE_ENDING, 1)[0] ?? "";
       if (!line.startsWith(value) || !opensHtmlBlock(line)) return written;
+      discardWriting(state);
       if (keptAfterEmptyLink(value)) {
         return EMPTY_LINK + withSafeText(write, node, parent, state, info);
       }

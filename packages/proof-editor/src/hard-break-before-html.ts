@@ -312,7 +312,8 @@ function writesLineEnding(node: Phrasing, parent: Parent, state: State, info: In
   );
 }
 
-/** Each html node's writing, by the writer's state, which a writing of its siblings again reads. */
+/** Each html node's writing, by the writer's state, which a writing of its siblings again reads.
+ *  `firstLineHtml` drops these when it discards a block's first writing for a safe rewrite. */
 const htmlWritten = new WeakMap<State, WeakMap<Html, string>>();
 
 /**
@@ -365,7 +366,9 @@ const engineReader = applyParseRemarkPlugins(unified().use(remarkParse), {
 
 /** The judgement of inline HTML that opens a textblock's first line (`./html-first-line`), over the
  *  engine's own reader and goldmark's first-line rule (`opensGoldmarkOnlyFirstLine`). */
-export const firstLineHtml = firstLineJudge(engineReader, opensGoldmarkOnlyFirstLine);
+export const firstLineHtml = firstLineJudge(engineReader, opensGoldmarkOnlyFirstLine, (state) => {
+  htmlWritten.delete(state);
+});
 
 /** Whether the engine reads `line` right after `above` as one more line of the paragraph `above`
  *  continues, neither ending it nor making a heading or a table of the lines above. The two stand
