@@ -123,14 +123,12 @@ export function usePendingLanding<T>({
  * pick hid the row they picked with the list, so the view takes the focus: its scroller by
  * default, the focus stop `l` moves to beside the list, where the next Enter reaches the answer
  * box, and never the view's Back, whose own Enter closes the view. Beside the list (`columns`) a
- * pick lands nowhere: the reader stays in the list. A target the view keeps out of sight is
- * reached through `reach`, which shows it before the landing acts on it.
+ * pick lands nowhere: the reader stays in the list.
  */
 export function useReadingViewLanding({
   columns,
   open,
   openId,
-  reach,
   viewRef,
 }: {
   columns: boolean;
@@ -138,8 +136,6 @@ export function useReadingViewLanding({
   open: (id: string) => void;
   /** The row the reading view shows this commit (`PaneSelection.id`). */
   openId: string | undefined;
-  /** Acts on an element of the view once the reader can see it. */
-  reach: (element: HTMLElement, act: (element: HTMLElement) => void) => void;
   /** The reading view, or the column beside the list: where the target is looked up. */
   viewRef: RefObject<HTMLElement | null>;
 }): (id: string, target?: ReadingViewTarget) => void {
@@ -148,8 +144,8 @@ export function useReadingViewLanding({
       const landing = landingIn(view, want.id, want.target);
       if (landing === null) return null;
       return "press" in landing
-        ? () => reach(landing.press, (control) => control.click())
-        : () => reach(landing.focus, (stop) => stop.focus({ preventScroll: true }));
+        ? () => landing.press.click()
+        : () => landing.focus.focus({ preventScroll: true });
     },
     openId,
     rootRef: viewRef,

@@ -2281,7 +2281,6 @@ function InboxBody({
       paneSelection.open(id);
     },
     openId: paneSelection.id,
-    reach,
     viewRef: paneRef,
   });
   const { slot: openTiming, start: startOpenTiming } = useInboxOpenTiming(
