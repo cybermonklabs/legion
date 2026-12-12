@@ -18,24 +18,23 @@ package api
 // Together mark alone selects concurrent execution; older plugins can send the same per-role
 // completions and read the unchanged state and refusal shapes. No API floor changes.
 //
-// Deployment TypeReview roles keep the shared-copy adoption exemption and each works in its own
-// clone. The built-in reviewer keeps its path; custom review roles use validated _<role> siblings.
-// A task branch keeps its branch identity but uses the review role's private checkout, never a
-// writer's task working copy. Review-head reads carry the role and the claim's token: they read
-// the pull request of the task of the step the token's agent runs (Issue.StepOfClaimAgent), and
-// only where that step runs as the role.
-// LEGION_REVIEW_CLONE=1 is a runtime-owned pod signal by which the image's git wrapper applies the
-// review safety rule; role-init recognizes a review clone by its LEGION_WORKSPACE layout and checks
-// it against the step's role, LEGION_ROLE. An older daemon sends no signal; a new image still
-// recognizes the built-in reviewer. Custom review starts wait for an old pod's normal
-// update round until its recorded contract carries DaemonAPIReviewRoles, rather than falling back
-// to the shared checkout. This is a targeted capability, not a project-wide API floor increase.
-// Workspace reads through any isolated review role use the launcher's shared-workspace read.
-// Cleanup waits for all claims of the issue to retire before removing any of its review clones.
+// Deployment TypeReview roles review as the built-in reviewer does, in the issue's shared
+// workspace, and adopt no working copy for their phase tasks. Review-head reads carry the role and
+// the claim's token: they read the pull request of the task of the step the token's agent runs
+// (Issue.StepOfClaimAgent), and only where that step runs as the role; the base tip is read for
+// that same pull request. A launch tells such a role that head and base as LEGION_REVIEW_HEAD and
+// LEGION_REVIEW_BASE, and a pod made at or above this entry runs a role-init that prepares those
+// recorded review commits, and tells LEGION_REVIEW_GIT, for every role told LEGION_REVIEW_HEAD,
+// not for the built-in reviewer alone (DaemonAPIReviewRoles). A pod made below it prepares them for
+// the built-in reviewer only, so a custom review role's start, tasks and held messages wait there
+// for the pod's normal update round. This is a targeted capability, not a project-wide API floor
+// increase, and the built-in reviewer waits on nothing here.
 const joinedStepReportsContract = 20261206090929
 
-// DaemonAPIReviewRoles is the first pod capability that isolates deployment-defined review roles.
-// It gates only those starts; the project's general API floor and built-in reviewer stay unchanged.
+// DaemonAPIReviewRoles is the first pod capability whose role-init prepares the recorded review
+// commits for every role the daemon tells LEGION_REVIEW_HEAD, the review roles a deployment defines
+// among them. It gates only those roles' starts; the project's general API floor and the built-in
+// reviewer stay unchanged.
 func DaemonAPIReviewRoles() int { return entryNumber(joinedStepReportsContract) }
 
 func init() {

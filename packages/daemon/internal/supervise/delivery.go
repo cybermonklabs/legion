@@ -324,8 +324,8 @@ type Delivery struct {
 	// promptResulted), so a send refused before then records nothing, and a task the issue
 	// has left is dropped before it. A task of no step's agent — an operator's own, a resume — carries "".
 	Agent plan.AgentID
-	// StartAt is where this task starts the working copy before it is sent: a task of a next change
-	// written before the generation's start at the branch ran,
+	// StartAt is where this task starts the working copy every role of its issue shares before it
+	// is sent: a task of a next change written before the generation's start at the branch ran,
 	// whose start row names the issue's branch and the base the branch moved to
 	// (RequestDeliver.StartAt). Its send asks the runtime to start the working copy there
 	// (Runtime.StartAtBranch) before the adoption and the prompt, under the adoption's hold
@@ -564,8 +564,16 @@ type sentences struct{ abandoned, ended bool }
 // delivery the release before this one stored, whose text can end with words of the same shape
 // that no review recorded, or a task an operator wrote. Its reviewer reads the whole change and
 // keeps the entry of its round. It is the fact and never the task's text that tells the two
-// apart, since two such texts can be the same word for word. The relaunch's record is no task, and
-// is sent as it is.
+// apart, since two such texts can be the same word for word. The relaunch's record is no task,
+// and gets no such sentences.
+//
+// Each prompt to a review role — the reviewer, or a review role the deployment defines
+// (RoleReviewsRecordedHead), the roles whose launch records a head — names the recorded head its
+// process was launched at (Claim.ReviewLaunchHead, the commit LEGION_REVIEW_HEAD names and the
+// optional `legion review-read` helper reads), where that is a full commit ID: a reviewer's task
+// names it just before its two closing sentences, which reviewround.Split finds, another task at
+// its end, and the relaunch's record after its sentence, so the process a head move started knows
+// the head it reviews.
 //
 // One case still sends a stale note: the previous release's upsert carries no out_of_memory
 // column, so if an image rollback takes a marked task back again for another end, the row keeps
@@ -576,8 +584,17 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if relaunch && c.EndedWork.Tells() {
 		text, carried.ended = RelaunchSentence(c.EndedWork), true
 	}
-	if !relaunch && !d.RoundNamed && c.Role == claim.RoleReviewer {
+	if c.Role == claim.RoleReviewer && !relaunch && !d.RoundNamed {
 		text += reviewround.Sentences("", 0)
+	}
+	if reviewround.IsHead(c.ReviewLaunchHead) {
+		recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."
+		if relaunch {
+			text += recorded
+		} else {
+			body, footer, _ := reviewround.Split(text)
+			text = body + recorded + footer
+		}
 	}
 	again := !relaunch && c.sentAgain(d)
 	var prefix string
@@ -1068,8 +1085,8 @@ func (c Claim) openRoundHoldsTask() bool {
 // from the record), a task carrying news of the approved design still has some to say
 // (currentNews, which renders it again from the record), the root of a root architect's task of a
 // run has an architect to hear it, the claim's connection is registered, and — for a
-// task that adopts the shared working copy (adopts) — no other claim holds adoption
-// (Deps.IssueInTurn). A missing connection is not a failure —
+// task that adopts the working copy the issue's roles share (adopts) — no other claim of the
+// issue is in a turn or has a prompt on its way to one. A missing connection is not a failure —
 // the shim's next hello sends it. A delivery an earlier daemon may have sent is sent again only
 // after the agent says it is not already in a turn; if it is, that turn is taken as the
 // delivery's — except for a root architect's task of a run, which may be a task nobody has sent at
@@ -1198,18 +1215,18 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		return nil
 	}
 	// Nor is a claim whose task the daemon holds back for a reason the claim does not record
-	// (Deps.DeliveryWaits): a reviewer whose process runs in a pod below the contract floor is
-	// handed its task in the pod that replaces it, once its process runs there and is ready.
+	// (Deps.DeliveryWaits): a review role a deployment defines whose process runs in a pod whose
+	// role-init prepares no recorded review commits for it is handed its task in the pod that
+	// replaces it, once its process runs there and is ready.
 	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim) != nil {
 		return nil
 	}
-	// Nor is a reviewer handed anything by a process launched at another head than the one its
-	// record holds now: its clone stands where that launch made it, and a reviewer would read the
-	// old head's files and fetch the new head's history lazily (reviewHeadHolds). The task waits,
-	// unsent and charged nothing, while the process is replaced at the record's head, and goes to
-	// the process that replacement starts once it is ready. A record that does not answer holds the
-	// task too, and the next decision asks again.
-	if holds, err := m.reviewHeadHolds(ctx); err != nil {
+	// Nor is a reviewer handed anything by a process launched for a head other than the one its
+	// record holds now (reviewHeadHolds). The task waits, unsent and charged nothing, while the
+	// process is replaced for the record's head, and goes to the process that replacement starts
+	// once it is ready. A record that does not answer holds the task too, and the next decision
+	// asks again.
+	if holds, err := m.reviewHeadHolds(ctx, false); err != nil {
 		m.log.Warn("supervise: the record did not answer which head the reviewer's task is for; the task waits", "delivery", p.ID, "error", err)
 		return nil
 	} else if !holds {
@@ -1411,9 +1428,9 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return m.confirmByQuestion(ctx, news)
 		}
 	}
-	// A task that must still start the working copy at its issue's branch (Delivery.StartAt)
-	// waits on adoptionHeld, whatever adopts answers: the start moves the shared checkout
-	// whether or not this daemon mints the role's identity.
+	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
+	// held the same way, whatever adopts answers: the start moves that one working copy too, and
+	// the branch moved whether or not this daemon mints the role's identity.
 	if m.adopts(*p) || p.StartAt.owed() {
 		held, err := m.adoptionHeld(ctx, conn, *p, askAgent)
 		if err != nil || held {
@@ -1567,12 +1584,14 @@ func unacknowledgedLook(d Delivery) bool { return d.CheckLook.Look > 0 && d.Deli
 // may be a task nobody has sent, a task carrying news no acknowledged prompt carried
 // (unsentNews), a task of a next change, written before the generation's start at the branch ran,
 // whose start no answer was kept for (unsentStart), a production check look task no prompt of its
-// own carried to an acknowledgement (unacknowledgedLook), and an adopting phase task no prompt
-// carried to an acknowledgement. The confirmation of each of the first three tells something — a
-// person's decisions, the news, a task over a working copy it started — so only a turn a send of
-// this machine's own started may confirm it.
+// own carried to an acknowledgement (unacknowledgedLook), and an adopting phase task or a review
+// role's phase task (RoleReviewsRecordedHead) no prompt carried to an acknowledgement. The
+// confirmation of each of the first three tells something — a person's decisions, the news, a
+// task over a working copy it started — so only a turn a send of this machine's own started may
+// confirm it.
 func (m *Machine) askFirstNeverTakes(d Delivery) bool {
-	return m.asksRoot(d) || unsentNews(d) || unsentStart(d) || unacknowledgedLook(d) || (m.adopts(d) && d.DeliveredAt.IsZero())
+	review := RoleReviewsRecordedHead(m.deps.RoleCommits, m.claim.Role) && d.Phase != ""
+	return m.asksRoot(d) || unsentNews(d) || unsentStart(d) || unacknowledgedLook(d) || ((m.adopts(d) || review) && d.DeliveredAt.IsZero())
 }
 
 // rootHears asks whether the root of this claim's tree has an architect to hear the task now
@@ -2513,8 +2532,7 @@ func (m *Machine) currentWorkingCopy(ctx context.Context) error {
 
 // RoleCommitsInPhase reports whether role commits to the shared working copy in its phase.
 // It reads commits when set, or the built-in plan.Deployment.CommitsInPhase policy otherwise.
-// It selects phase-task adoption. ClaimUsesSharedWorkspace also accounts for legacy review
-// processes when protecting that checkout from adoption by another claim.
+// It selects phase-task adoption (adopts).
 func RoleCommitsInPhase(commits func(claim.Role) bool, role claim.Role) bool {
 	if commits != nil {
 		return commits(role)
@@ -2522,50 +2540,30 @@ func RoleCommitsInPhase(commits func(claim.Role) bool, role claim.Role) bool {
 	return (plan.Deployment{}).CommitsInPhase(role)
 }
 
-// RoleReviewsInOwnClone selects the review workers from the deployment's commit policy.
-func RoleReviewsInOwnClone(commits func(claim.Role) bool, role claim.Role) bool {
+// RoleReviewsRecordedHead selects the review workers from the deployment's commit policy, as
+// plan.Deployment.ReviewsRecordedHead does: the reviewer and every review role the deployment
+// defines, never the controller or an architect.
+func RoleReviewsRecordedHead(commits func(claim.Role) bool, role claim.Role) bool {
 	return role != claim.RoleController && role != claim.RoleArchitect && !RoleCommitsInPhase(commits, role)
 }
 
-// ClaimUsesSharedWorkspace reports whether c can still work in the shared checkout.
-// A review role is isolated only when its launch evidence names its current, nonzero generation.
-// Older or unmatched evidence cannot exempt a live process from shared-checkout protection.
-func ClaimUsesSharedWorkspace(commits func(claim.Role) bool, c *Claim) bool {
-	if RoleCommitsInPhase(commits, c.Role) {
-		return true
-	}
-	return c.Role != claim.RoleController &&
-		(c.ReviewLaunchGeneration == 0 || c.ReviewLaunchGeneration != c.Generation)
-}
-
-// ClaimHoldsAdoption reports whether view's claim holds another claim's phase-task adoption of the
-// shared checkout, the one rule the daemon's claimInTurn answers Deps.IssueInTurn by. A claim that
-// does not use that checkout (ClaimUsesSharedWorkspace) holds nothing. One that does holds it with
-// a send in flight, whatever its role, and with a turn in flight unless it is an architect's: an
-// architect's live turn supervises the phase while its worker runs.
-func ClaimHoldsAdoption(commits func(claim.Role) bool, view *ClaimView) bool {
-	if !ClaimUsesSharedWorkspace(commits, &view.Claim) {
-		return false
-	}
-	return view.SendInFlight || (view.Role != claim.RoleArchitect && view.State == StateWorking)
-}
-
 // adopts is whether sending d hands the claim's working copy the role's App identity first
-// (adopt): a task of an issue phase whose role commits in its phase (RoleCommitsInPhase). Every
-// other prompt adopts nothing — a message another role sent, a notice, a reminder, an operator's
-// own task, the controller's start, or a phase task of a role that commits nothing (the reviewer
-// and any review role the deployment defines, which work in a clone of their own at the head under
-// review rather than writing the shared working copy). A daemon with no GitHub Apps
-// (Deps.Identity nil) adopts nothing at all.
+// (adopt): a task of an issue phase whose role commits in its phase (RoleCommitsInPhase), which
+// is the work this role commits for. Every other prompt adopts nothing — a message another role
+// sent, a notice, a reminder, an operator's own task, the controller's start — because the role is
+// not about to commit for a phase, and the working copy is the issue's rather than this claim's:
+// an adoption made for a prompt that writes no phase commit only takes the workspace from
+// whichever role is working in it (dispatch://INFRA-714). A daemon with no GitHub Apps adopts
+// nothing. The controller has no checkout, and a review role (the reviewer, or a review role the
+// deployment defines) reads evidence without writing a phase commit to the issue's workspace.
 func (m *Machine) adopts(d Delivery) bool {
 	return m.deps.Identity != nil && d.Phase != "" && RoleCommitsInPhase(m.deps.RoleCommits, m.claim.Role)
 }
 
-// issueInTurn names another claim of this claim's issue whose turn or send holds this claim's
-// adoption (ClaimHoldsAdoption), if any. Deps.IssueInTurn identifies the holding turns and sends
-// from the machines' own state, rather than a second record of who is in a turn. That state moves
-// with everything that ends a turn, including an agent's end, a process found dead, a suspension
-// or a close.
+// issueInTurn names another claim whose turn or send holds this claim's adoption, if any.
+// Deps.IssueInTurn identifies the holding turns and sends from the machines' own state,
+// rather than a second record of who is in a turn. That state moves with everything that
+// ends a turn, including an agent's end, a process found dead, a suspension or a close.
 func (m *Machine) issueInTurn() (claim.Token, bool) {
 	if m.deps.IssueInTurn == nil || m.claim.Issue == "" {
 		return "", false
@@ -2604,12 +2602,13 @@ func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locat
 	return nil
 }
 
-// startAtBranch starts the working copy at the issue's branch before d, a task of a next change
-// written before the generation's start at the branch ran, reaches the agent (Delivery.StartAt).
-// The runtime asks the claim's shim (Runtime.StartAtBranch). Who starts, and when, is startSend
-// and sendPending's hold, which waits while another claim holds adoption. A start the shim
-// answers is logged here, once, at Info, with the commit the working copy left and the one it
-// stands on now. A refusal is logged where the send's outcome is (refused).
+// startAtBranch starts the working copy every role of the issue shares at the issue's branch
+// before d, a task of a next change written before the generation's start at the branch ran,
+// reaches the agent (Delivery.StartAt): the runtime asks the claim's shim (Runtime.StartAtBranch).
+// Who starts, and when, is startSend and sendPending's hold, which holds the start while another
+// claim of the issue is in a turn. A start the shim answers is logged here, once, at Info, with
+// the commit the working copy left and the one it stands on now. A refusal is logged where the
+// send's outcome is (refused).
 func (m *Machine) startAtBranch(ctx context.Context, token claim.Token, loc *runtime.Locator, d *Delivery) (runtime.StartedAt, error) {
 	if loc == nil {
 		return runtime.StartedAt{}, fmt.Errorf("start the working copy of %s at %s: the claim has no locator", token, d.StartAt.Bookmark)

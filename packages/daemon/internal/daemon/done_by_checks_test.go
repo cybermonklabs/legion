@@ -12,13 +12,18 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -27,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -1234,4 +1240,192 @@ func productionOf(issue api.Issue) *api.CloseWaitProductionView {
 		return nil
 	}
 	return issue.CloseWait.Production
+}
+
+// A fresh generation-2 read passes a before_merge check outside the production look's set while
+// its after_merge check still has no result, so the production repair stays open. The admitted
+// case awaits gate registration; the held case stops its planner's task through the owner's route.
+// Both keep the production failure and unfinished task at the read, then ordinary gate
+// registration or the owner's replan starts the repair on its own new PR.
+func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []struct {
+		name string
+		held bool
+	}{
+		{name: "admitted"},
+		{name: "held", held: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+			var holdReads atomic.Bool
+			holdReads.Store(true)
+			var spec string
+			var failure record.Defect
+			r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
+				tune: func(o *overrides) {
+					o.controllerTicks = make(chan time.Time)
+					o.holdOutbox = func(row record.OutboxRow) bool {
+						return row.Kind == record.OutboxKindCloseRead && holdReads.Load()
+					}
+				},
+				beforeBoot: func(r *doneByChecksRig, made []madeIssue) {
+					spec = made[0].spec
+					failure = r.seedProductionRepair()
+				},
+				issues: []doneByChecksIssueSpec{{title: doneByChecksTitle, verification: doneByChecksBothChecks,
+					number: doneByChecksPull, head: stepRecordsHead, mergedAs: doneByChecksMergeCommit, mergedBase: "main"}},
+			})
+			owner := &ownerStepsRig{stepRecordsRig: r.stepRecordsRig}
+			registerGate := func() {
+				status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
+					"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": 1}, false)
+				if status != http.StatusOK {
+					t.Fatalf("register the repair's approved gate = %d %s, want 200", status, body)
+				}
+				r.awaitIssue(r.key, "ordinary admission after gate registration", inPhase(phase.Planning))
+			}
+			readFailure := func() record.Defect {
+				var got *record.Defect
+				if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
+					got, err = r.records.Defect(ctx, tx, r.key, failure.ID)
+					return err
+				}); err != nil {
+					t.Fatalf("read the repair's production failure: %v", err)
+				}
+				if got == nil {
+					t.Fatal("the repair lost its production failure")
+				}
+				return *got
+			}
+			r.worker(claim.RoleTester)
+			if scenario.held {
+				registerGate()
+				planner := r.worker(claim.RolePlanner)
+				r.taskOf(planner)
+				stopTheTask(r.stepRecordsRig)
+				planner.endTurn()
+				r.awaitIssue(r.key, "the owner's stop of the repair", inPhase(phase.Held))
+				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the stopped planner to be suspended", func() bool {
+					return r.d.claim(planner.token).State == "suspended"
+				})
+				owner.holds(r.key, record.HoldTaskStopped)
+			} else {
+				r.awaitIssue(r.key, "the repair awaiting its gate registration", inPhase(phase.Admitted))
+			}
+			before := r.issueRow(r.key)
+			taskBefore, err := owner.storedPlan(r.key, 2).Task()
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantState := record.TaskWaiting
+			if scenario.held {
+				wantState = record.TaskStopped
+			}
+			if before.Generation != 2 || before.NextChange != 2 || taskBefore.State != wantState ||
+				!reflect.DeepEqual(readFailure(), failure) {
+				t.Fatalf("the repair before the read = %+v, task %+v, failure %+v; want change 2 with its unfinished task and original production failure",
+					before, taskBefore, readFailure())
+			}
+			if before.Merge.Number != doneByChecksPull || before.Merge.SHA != doneByChecksMergeCommit ||
+				before.NextChangeFollows != doneByChecksPull || before.NextChangeFollowsRepo != liveRepo {
+				t.Fatalf("the repair retains merge %+v and follows %s#%d, want predecessor %s#%d at %s", before.Merge,
+					before.NextChangeFollowsRepo, before.NextChangeFollows, liveRepo, doneByChecksPull, doneByChecksMergeCommit)
+			}
+			checkBefore := readProductionCheck(t, r.st.Pool(), r.records, r.key)
+			if checkBefore.Generation != 1 || checkBefore.Outcome != record.CheckDefect || checkBefore.Open() {
+				t.Fatalf("the predecessor's production check = %+v, want generation 1's failed check, closed", checkBefore)
+			}
+			shown := r.d.state().Issues[r.key]
+			if pr := shown.PullRequest; pr != nil {
+				t.Fatalf("the repair already has a pull request row: %+v, want none beyond the retained predecessor merge", pr)
+			}
+
+			// This pass is of the outside-set before_merge check at the predecessor's final
+			// head; the production-look after_merge check still has no result. Its real
+			// Dispatch event asks for the fresh generation-2 read; releasing the outbox lets
+			// the daemon apply it and run judgeOpenChange before the assertions below.
+			resultAt := r.awaitResultFact(r.recordCheck(doneByChecksBeforeCheck, "pass", stepRecordsHead))
+			holdReads.Store(false)
+			read := r.awaitCloseRead(r.key, "the independent Verification result", resultAt, func(read doneByChecksRead) error {
+				if err := namesMerge(doneByChecksCheck, doneByChecksMergeCommit)(read); err != nil {
+					return err
+				}
+				if err := passesAt(doneByChecksBeforeCheck, stepRecordsHead)(read); err != nil {
+					return err
+				}
+				if block, held := read.check(doneByChecksCheck); !held ||
+					block.PassStands.Answer != dispatch.PassStandsNo || block.PassStands.Reason != dispatch.PassStandsReasonNoResult {
+					return fmt.Errorf("%s answers %+v (present %t), want no for reason no_result", doneByChecksCheck, block.PassStands, held)
+				}
+				return nil
+			})
+			if read.generation != 2 {
+				t.Fatalf("the applied read was for generation %d, want the repair's generation 2", read.generation)
+			}
+			after := r.issueRow(r.key)
+			taskAfter, err := owner.storedPlan(r.key, 2).Task()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Generation != before.Generation || after.NextChange != before.NextChange || after.NextChanges != before.NextChanges ||
+				after.Phase != before.Phase || after.Status != before.Status || !reflect.DeepEqual(taskAfter, taskBefore) {
+				t.Fatalf("the check read completed or moved the unperformed production repair: before generation %d change %d phase %s task %+v; after generation %d change %d phase %s task %+v",
+					before.Generation, before.NextChange, before.Phase, taskBefore, after.Generation, after.NextChange, after.Phase, taskAfter)
+			}
+			if wait := r.storedWait(r.key); wait.Unread != nil {
+				t.Fatalf("the repair survived only because the applied read did not count: %+v", wait.Unread)
+			}
+			if !reflect.DeepEqual(after.Hold, before.Hold) || !reflect.DeepEqual(readFailure(), failure) {
+				t.Fatalf("the check read changed the repair's hold or failure: hold %+v -> %+v, failure %+v -> %+v",
+					before.Hold, after.Hold, failure, readFailure())
+			}
+			if got := readProductionCheck(t, r.st.Pool(), r.records, r.key); !reflect.DeepEqual(got, checkBefore) {
+				t.Fatalf("the check read reopened production on the predecessor: before %+v, after %+v", checkBefore, got)
+			}
+			var checks, looks int
+			if err := r.st.Pool().QueryRow(context.Background(), `select
+				(select count(*) from production_checks where issue = $1),
+				(select count(*) from outbox where issue = $1 and kind = 'supervise' and (payload->>'checkLook')::int > 0)`,
+				r.key).Scan(&checks, &looks); err != nil {
+				t.Fatal(err)
+			}
+			if checks != 1 || looks != 0 {
+				t.Fatalf("the repair has %d production checks and %d queued looks, want only the predecessor's failed check and no new look", checks, looks)
+			}
+
+			if scenario.held {
+				// Replacing the stopped task is the supported release; no store edit or
+				// forced execution stands in for the owner's decision.
+				owner.givePlan("implementer", "tester")
+			} else {
+				registerGate()
+				r.walkPlanning()
+			}
+			r.awaitIssue(r.key, "the repair's ordinary start of implementation", inPhase(phase.Implementing))
+			if row := r.issueRow(r.key); row.Generation != 2 || row.NextChange != 2 || row.Hold != nil {
+				t.Fatalf("the repair's implementation = %+v, want the same change 2, with no hold", row)
+			}
+			implementer := r.worker(claim.RoleImplementer)
+			r.taskOf(implementer)
+			base := r.standIn.head("main")
+			if head := r.standIn.head(claim.IssueBranch(r.key)); head != base {
+				t.Fatalf("the repair's branch starts at %s, want main's %s before its new commit", head, base)
+			}
+			r.standIn.open(doneByChecksSecondPull, claim.IssueBranch(r.key), doneByChecksSecondHead)
+			opened := r.publishPull(doneByChecksSecondPull, "opened")
+			r.awaitProcessed("github", opened)
+			r.awaitIssue(r.key, "the repair's own nonempty pull request", func(issue api.Issue) error {
+				if pr := issue.PullRequest; pr == nil || pr.Number != doneByChecksSecondPull || pr.Head != doneByChecksSecondHead ||
+					pr.State != string(record.PullRequestOpen) || pr.Head == base || pr.Head == before.Merge.Head {
+					return fmt.Errorf("the repair's pull request = %+v, want its own open #%d at a new head above %s", pr, doneByChecksSecondPull, base)
+				}
+				return nil
+			})
+			r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "repaired the widget cache", Commit: doneByChecksSecondHead}, phase.Testing)
+			if row := r.issueRow(r.key); row.Generation != 2 || row.NextChange != 2 || !reflect.DeepEqual(readFailure(), failure) {
+				t.Fatalf("the repair after implementation = %+v, failure %+v; want the same change and carried failure until its own merge", row, readFailure())
+			}
+		})
+	}
 }

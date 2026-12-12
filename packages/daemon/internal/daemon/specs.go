@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -163,18 +162,18 @@ type specs struct {
 	// issue's workspace a launch finds missing, not checked out, or still carrying a checkout
 	// marker there (outbox.ensureWorkspace, through the workflow); nil for a daemon with no
 	// workflow, whose launches work no repository.
-	hostWorkspaces    bool
-	ensureWorkspace   func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
-	reviewsInOwnClone func(claim.Role) bool
-	// ensureReviewClone provisions each isolated review role's private clone on the daemon host
-	// at its task PR head. ensureWorkspace first makes sure the shared source clone exists.
-	// Tmux starts that role in the private directory (reviewerGit).
-	// Nil means no workflow and no repository work.
-	ensureReviewClone func(ctx context.Context, issue string, repo ghrepo.Repository, role claim.Role, defaultBranch, head string) error
-	// reviewHead reads the current task PR head for an isolated review claim, or "" for none.
-	// Host provisioning and pod role-init must place the clone there or refuse the launch.
-	// Nil means no workflow.
-	reviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
+	hostWorkspaces      bool
+	ensureWorkspace     func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
+	reviewsRecordedHead func(claim.Role) bool
+	// prepareReview fills the issue workspace's shared object store with the two commits a tmux
+	// review role's launch reads, base and head, where it lacks them (outbox.ensureReviewObjects,
+	// through the workflow); nil for a daemon with no workflow. reviewGit is the compiled Git
+	// used for both preparation and the review role's reads.
+	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
+	reviewGit     string
+	// reviewCommits binds the recorded head of a review claim's task pull request and the forge's
+	// base tip to one launch (workflowRuntime.reviewCommits); "" for a claim that reviews no head.
+	reviewCommits func(ctx context.Context, issue string, role claim.Role, token claim.Token) (head, base string, err error)
 	// mergedHeads is the merged heads an issue's record names at the launch, read from the
 	// daemon's own store (launchMergedHeads, over store.Store.MergedHeads): what a worker's launch
 	// carries (runtime.SpawnSpec.MergedHeads) for the read the Sandbox runtime makes before a
@@ -284,9 +283,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if s.roleOf != nil {
 		role, defined = s.roleOf(c.Role)
 	}
-	reviews := (stepplan.Deployment{}).ReviewsInOwnClone(c.Role)
-	if s.reviewsInOwnClone != nil {
-		reviews = s.reviewsInOwnClone(c.Role)
+	reviews := (stepplan.Deployment{}).ReviewsRecordedHead(c.Role)
+	if s.reviewsRecordedHead != nil {
+		reviews = s.reviewsRecordedHead(c.Role)
 	}
 	promptPaths, err := s.rolePromptPaths(c, defined)
 	if err != nil {
@@ -319,23 +318,23 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		}
 	}
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
-	if reviews && s.reviewHead != nil && !spec.Repository.IsZero() {
-		if spec.ReviewHead, err = s.reviewHead(ctx, c.Issue, c.Role, c.Token); err != nil {
-			return runtime.SpawnSpec{}, fmt.Errorf("the head %s reviews: %w", c.Token, err)
+	if reviews && s.reviewCommits != nil && !spec.Repository.IsZero() {
+		spec.ReviewHead, spec.ReviewBase, err = s.reviewCommits(ctx, c.Issue, c.Role, c.Token)
+		if err != nil {
+			return runtime.SpawnSpec{}, fmt.Errorf("the commits %s reviews: %w", c.Token, err)
 		}
 	}
 	// Every launch, not only a claim's first: a claim resumed, relaunched or recovered on this host
 	// may have no workspace here — its issue ran in another runtime's pods before, or its tree's
 	// linger removed it — and a pane cannot start without one. Provisioning checks out the issue's
-	// branch legion/<KEY> when GitHub has it, so whatever the claim pushed is there. A reviewer
-	// works in a clone of its own, made from that workspace's shared clone (reviewerGit).
+	// branch legion/<KEY> when GitHub has it, so whatever the claim pushed is there.
 	var reviewerEnv map[string]string
 	if s.hostWorkspaces && s.ensureWorkspace != nil && !spec.Repository.IsZero() {
 		if err := s.ensureWorkspace(ctx, c.Issue, spec.Repository, spec.DefaultBranch); err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the workspace of %s: %w", c.Token, err)
 		}
 		if reviews {
-			if reviewerEnv, err = s.reviewerGit(ctx, c, spec.Repository, spec.DefaultBranch, spec.ReviewHead); err != nil {
+			if reviewerEnv, err = s.reviewerEnvironment(ctx, c, spec); err != nil {
 				return runtime.SpawnSpec{}, err
 			}
 		}
@@ -398,70 +397,102 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.Env = id.Env()
 		spec.Env[runtime.RoleIdentitiesVariable] = runtime.RoleIdentities(identities)
 	}
-	// Identity replaces spec.Env, so merge the isolated review role's hardened Git environment
-	// afterward. SpawnSpec then adds stall limits to every launch.
+	// After the git identity, which replaces spec.Env rather than merging into it: the review
+	// role's launch inputs are merged into whatever map the launch holds by then. The stall limits
+	// are merged after the fork, onto every launch (SpawnSpec).
 	maps.Copy(spec.Env, reviewerEnv)
 	return spec, nil
 }
 
-// reviewerGit provisions an isolated review role's tmux clone and hardened Git environment.
-// The clone stands at its task PR head, in the directory the runtime starts
-// (workspace.ReviewLocation). InstallReviewGit installs the shim at each launch.
-// It precedes the daemon's PATH, behind the launcher's forwarding wrapper.
-// Global and system configuration are disabled. Sandbox Git pairs precede ReviewGitConfig: the
-// fsmonitor off, the hooks at /dev/null and no automatic maintenance, which git reads last and so
-// takes. legion gh hands its child git only a caller's pairs that are one of either list
-// (cmd/legion's ghChildGitConfig), so that git, which runs in the role's clone, reads them too.
-// Pods receive the equivalent environment from mainEnvironment, which refuses spec overrides.
-func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, defaultBranch, head string) (map[string]string, error) {
-	if s.ensureReviewClone != nil {
-		if err := s.ensureReviewClone(ctx, c.Issue, repo, c.Role, defaultBranch, head); err != nil {
-			return nil, fmt.Errorf("the review clone of %s: %w", c.Token, err)
+// reviewerEnvironment prepares the recorded objects and supplies the optional verified reader's
+// launch inputs. Ordinary Git keeps the runtime's normal PATH and configuration.
+func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec runtime.SpawnSpec) (map[string]string, error) {
+	var executable string
+	if s.prepareReview != nil && spec.ReviewHead != "" {
+		executable = s.reviewGit
+		if executable == "" {
+			return nil, fmt.Errorf("prepare review of %s: review requires a compiled Git executable; set LEGION_GIT_PATH to its absolute path", c.Token)
+		}
+		if err := s.prepareReview(ctx, c.Issue, spec.Repository, executable, spec.ReviewBase, spec.ReviewHead); err != nil {
+			return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
 		}
 	}
-	git, err := workspace.InstallReviewGit(workspace.ReviewGitDir(s.stateDir))
-	if err != nil {
-		return nil, fmt.Errorf("the reviewer's git of %s: %w", c.Token, err)
-	}
-	return git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs()), nil
+	return map[string]string{
+		workspace.ReviewHeadEnv:    spec.ReviewHead,
+		workspace.ReviewBaseEnv:    spec.ReviewBase,
+		workspace.ReviewGitExecEnv: executable,
+	}, nil
 }
 
-// reviewHead reads the pull request head of the running step of token's agent
-// (record.Issue.StepOfClaimAgent), provided the step runs as role. A claim that runs no step of a
-// plan reads no head. With no plan rows, it reads the no-plan-rows task, as before plans.
-// A task branch never borrows the issue PR's head.
-func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error) {
-	var head string
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+// recordedReviewPR reads the pull request whose head a claim of role reviews: that of the task of
+// the running step of token's agent (record.Issue.StepOfClaimAgent), provided the step runs as
+// role. With no plan rows, or no record of the issue at all, it reads the no-plan-rows task's, as
+// before plans. reviews is false for a claim that runs no step of its plan as role, which reviews
+// no head; pr is nil where the store records no pull request of the task. A task branch never
+// borrows the issue PR's head.
+func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, role claim.Role, token claim.Token) (pr *record.PullRequest, reviews bool, err error) {
+	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		pr, reviews = nil, false
 		recorded, err := w.records.Issue(ctx, tx, issue)
-		if err != nil || recorded == nil {
-			return err
-		}
-		planned, err := w.records.HasPlan(ctx, tx, issue, recorded.Generation)
 		if err != nil {
 			return err
 		}
 		task := ""
-		if planned {
-			_, agent, _ := token.Cut()
-			step, running := recorded.StepOfClaimAgent(agent)
-			if !running || step.Role != role {
-				return nil
+		if recorded != nil {
+			planned, err := w.records.HasPlan(ctx, tx, issue, recorded.Generation)
+			if err != nil {
+				return err
 			}
-			task = step.Task
+			if planned {
+				_, agent, _ := token.Cut()
+				step, running := recorded.StepOfClaimAgent(agent)
+				if !running || step.Role != role {
+					return nil
+				}
+				task = step.Task
+			}
 		}
+		reviews = true
 		pulls, err := w.records.TaskPullRequestRows(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
 		if at := slices.IndexFunc(pulls, func(pr record.PullRequest) bool { return pr.Task == task }); at >= 0 {
-			head = pulls[at].HeadSHA
+			pr = &pulls[at]
 		}
 		return nil
-	}); err != nil {
-		return "", fmt.Errorf("read the pull request head of %s: %w", issue, err)
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("read the pull request head of %s: %w", issue, err)
 	}
-	return head, nil
+	return pr, reviews, nil
+}
+
+// reviewHead reads the local record to fence delivery to a review claim (supervise's
+// Deps.ReviewHead): the head of its task's pull request (recordedReviewPR), "" for a claim that
+// reviews no head or whose task records no pull request. It does not call GitHub.
+func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error) {
+	pr, _, err := w.recordedReviewPR(ctx, issue, role, token)
+	if err != nil || pr == nil {
+		return "", err
+	}
+	return pr.HeadSHA, nil
+}
+
+// reviewCommits is the head of a review claim's task pull request (recordedReviewPR) and the base
+// tip GitHub answers for that pull request (readReviewBase), "" and "" for a claim that runs no
+// step of its plan as role. A claim that reviews a task whose pull request the store does not
+// record is refused.
+func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, role claim.Role, token claim.Token) (head, base string, err error) {
+	pr, reviews, err := w.recordedReviewPR(ctx, issue, role, token)
+	if err != nil || !reviews {
+		return "", "", err
+	}
+	if pr == nil {
+		return "", "", fmt.Errorf("no pull request is recorded for %s", issue)
+	}
+	base, err = w.readReviewBase(ctx, *pr)
+	return pr.HeadSHA, base, err
 }
 
 // roleIdentities is the table of every role's identity a launch of c carries
@@ -628,10 +659,17 @@ var stallLimitVariables = []string{
 
 // stalePluginInstall is spec.Plugins for c's launch (LEGION-164): the daemon's resolved pair,
 // with Contract already api.DaemonAPIVersion, iff the launch runs on Oh My Pi, the runtime is
-// Kubernetes, c has registered a session, and its recorded contract differs from this daemon's —
-// never for a launch that is not replacing a process on another plugin contract, and never when
-// the daemon knows no pair (s.plugins nil, the degraded mode). A fresh copy, so a caller mutating
-// one launch's spec never reaches another's.
+// Kubernetes, and either c has registered a session whose recorded contract differs from this
+// daemon's, or c's launch follows a forget whose resume the runtime refused in a kept pod that
+// cannot show its Oh My Pi takes --resume-in-cwd (supervise.SessionLossResumeDirectoryUnknown) —
+// never for another launch that is not replacing a process on another plugin contract, and never
+// when the daemon knows no pair (s.plugins nil, the degraded mode). A fresh copy, so a caller
+// mutating one launch's spec never reaches another's.
+//
+// The fresh agent of that forget records no session yet, and the kept pod's image carries an
+// older plugin: its launch installs the pair (runtime.SpawnSpec.InPlaceOfResume), so it registers
+// on this daemon's contract and no stale-plugin relaunch, a Resume the runtime would refuse again,
+// follows it.
 //
 // backend is the launch's, as SpawnSpec resolved it (launchBackend). A Claude Code launch gets
 // nothing: that install is `@sjawhar/pi-legion` and `@sjawhar/pi-envoy` from npm
@@ -642,10 +680,10 @@ var stallLimitVariables = []string{
 // controller runs on Oh My Pi (runtime.Backends runs Claude Code for phase workers alone), so its
 // launch is covered here exactly as before.
 func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *runtime.PluginInstall {
-	if runtime.Of(backend) == runtime.BackendClaude {
+	if runtime.Of(backend) == runtime.BackendClaude || s.runtimeName != "kubernetes" || s.plugins == nil {
 		return nil
 	}
-	if s.runtimeName != "kubernetes" || c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || s.plugins == nil {
+	if (c.Session == "" || c.PluginContract == api.DaemonAPIVersion()) && c.SessionLost != supervise.SessionLossResumeDirectoryUnknown {
 		return nil
 	}
 	install := *s.plugins
@@ -805,6 +843,11 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 	case supervise.SessionLossClaudeNoFile:
 		fragment += fmt.Sprintf(" This Claude Code claim recorded the session %q with no transcript file, so the launch could not resume it and this is a new session: "+
 			"the turns, tool calls and subagents of your earlier work are not in it, and only what you pushed and committed survives. ", c.Abandoned.Session) + readFirst
+	case supervise.SessionLossResumeDirectoryUnknown:
+		fragment += fmt.Sprintf(" The pod you run in, which an earlier release made on another worker image, cannot show that its Oh My Pi resumes a session in its launch directory, "+
+			"so the session %q this claim recorded was not resumed: it could have run in the directory it was saved in rather than this workspace. "+
+			"The session and the workspace's files are kept, but this is a new session: the turns, tool calls and subagents of your earlier work are not in it, "+
+			"and you know only what the workspace, your pushes and Dispatch hold. ", c.Abandoned.Session) + readFirst
 	default:
 		fragment += " The session this claim recorded was found in no session store, so this is a new session: " +
 			"the turns, tool calls and subagents of your earlier work are gone, and only what you pushed and committed survives. " + readFirst

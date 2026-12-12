@@ -284,8 +284,9 @@ type Options struct {
 	// (internal/daemon's sandboxRuntime, appauth.GitHubBundles). Nil is a deployment that
 	// defines no role.
 	DeploymentApps appauth.DeploymentApps
-	// ReviewClone selects the deployment's review roles. Nil selects the built-in reviewer only.
-	ReviewClone func(claim.Role) bool
+	// ReviewRole selects the deployment's review roles (plan.Deployment.ReviewsRecordedHead), each
+	// told the recorded commits it reviews. Nil selects the built-in reviewer only.
+	ReviewRole func(claim.Role) bool
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
 	// overlays a role alone names in PI_CONFIG_FILES, by role, after the operator's own (Pod.Env's
 	// PI_CONFIG_FILES), so each outranks those (mainEnvironment, roleOperatorEnv), and the shim

@@ -409,11 +409,15 @@ func TestAPhaseTaskDoesNotWaitOnBackgroundWorkOfAProcessFoundGone(t *testing.T) 
 	}
 }
 
-func TestLegacyReviewProcessesProtectTheSharedCheckoutUntilAPrivateLaunch(t *testing.T) {
+// A review role — the reviewer, or a review role the deployment defines — works in the issue's one
+// workspace, as every role does, so its turn and its background job hold a writer's adoption of
+// that working copy whatever launch it records (supervise.Claim.ReviewLaunchGeneration): the
+// tester's phase task waits until the turn ends and the job reports it ran out.
+func TestReviewProcessesProtectTheSharedCheckout(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleReviewer, "security-reviewer", "critic"} {
 		for _, launchGeneration := range []uint64{0, 1, 2} {
-			t.Run(fmt.Sprintf("%s/clone-launch=%d", role, launchGeneration), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/launch=%d", role, launchGeneration), func(t *testing.T) {
 				t.Parallel()
 				rig := newBackgroundRig(t)
 				deployment := stepplan.Deployment{Roles: stepplan.BuiltinRoles()}
@@ -433,30 +437,24 @@ func TestLegacyReviewProcessesProtectTheSharedCheckoutUntilAPrivateLaunch(t *tes
 				}
 				rig.conns.Register(token, fake.NewConn())
 				rig.reports.put(token, c.Generation, supervise.ActivityReport{At: rig.clock.Now(), Background: true, Kinds: []string{"async-job"}})
-				private := launchGeneration == c.Generation
-				if got, holds := rig.sup.claimInTurn(c.Issue, rig.tester); holds == private || (holds && got != token) {
-					t.Fatalf("turn holder = %s, %t, private=%t", got, holds, private)
+				if got, holds := rig.sup.claimInTurn(c.Issue, rig.tester); !holds || got != token {
+					t.Fatalf("turn holder = %s, %t, want the review process %s", got, holds, token)
 				}
-				if got, err := rig.sup.claimBackgroundWork(rig.ctx, c.Issue); err != nil || (got.Holder != "") == private ||
-					(got.Holder != "" && got.Holder != token) {
-					t.Fatalf("background holder = %+v, %v, private=%t", got, err, private)
+				if got, err := rig.sup.claimBackgroundWork(rig.ctx, c.Issue); err != nil || got.Holder != token {
+					t.Fatalf("background holder = %+v, %v, want the review process %s", got, err, token)
 				}
 				rig.deliverTesterTask()
-				if private {
-					rig.requireTesterSent("while a proven private review clone had a turn and background job")
-					return
-				}
-				rig.requireHeld("a legacy review process still had a turn in the shared checkout")
+				rig.requireHeld("a review process had a turn in the shared checkout")
 				if err := holder.Handle(rig.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 					t.Fatal(err)
 				}
 				holder.Wait()
 				rig.wake()
-				rig.requireHeld("the legacy review turn ended but its background job still ran")
+				rig.requireHeld("the review turn ended but its background job still ran")
 				rig.clock.advance(time.Minute)
 				rig.reports.put(token, c.Generation, supervise.ActivityReport{At: rig.clock.Now()})
 				rig.wake()
-				rig.requireTesterSent("after the legacy process ended its turn and reported no background work")
+				rig.requireTesterSent("after the review process ended its turn and reported no background work")
 			})
 		}
 	}

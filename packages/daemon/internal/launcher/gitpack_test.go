@@ -1820,14 +1820,13 @@ func TestRefPackAtTheFirstRoleStartWhereTheDirectoryIsNoWorkspace(t *testing.T) 
 // runs in a nested unprivileged user namespace where those covers are locked, so a link to one of
 // them names an empty filesystem there and git cannot unmount one. Two markers each hold one line
 // no other file holds (newMarkedPackClone): one under the cover's roles directory, as a role's
-// private file is, and one under the volume's reviews directory, in the reviewer's clone's .git:
-// every role's namespace covers that directory, and a review role's binds back only its own clone,
-// so no role's namespace but the reviewer's sees the marker. For each marker and each path of the
-// inventory's path axis (fixturegit.GitLayout), a row plants a symlink to the marker at that path
-// in the clone, or to the marker's directory where that path is a directory, with the directories
-// above it made inside .git and what the clone held there taken away first, and with the
-// configuration under which alone git opens that path, where it has any
-// (fixturegit.GitPath.Configure): extensions.worktreeConfig for config.worktree.
+// private file is, and one under the volume's reviews directory, in a retired review clone's .git,
+// which every role's namespace covers. For each marker and each path of the inventory's path axis
+// (fixturegit.GitLayout), a row plants a symlink to the marker at that path in the clone, or to the
+// marker's directory where that path is a directory, with the directories above it made inside .git
+// and what the clone held there taken away first, and with the configuration under which alone git
+// opens that path, where it has any (fixturegit.GitPath.Configure): extensions.worktreeConfig for
+// config.worktree.
 //
 // An empty packed-refs.new at the top of .git, which git cannot create while it is there, fails
 // every pack that starts, so the launcher's line quotes the end of what git printed; git 2.47.3

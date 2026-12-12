@@ -40,7 +40,11 @@ var heldStarts = map[string]heldStart{
 	"(*" + launcherPackage + ".pidGuard).start -> (*os/exec.Cmd).Start":    {1, "the guard itself: it records the child's pid under the lock every reap holds"},
 	"(*" + launcherPackage + ".roleProcess).start -> (*os/exec.Cmd).Start": {1, "a generation: its manager records the pid under its own lock as it starts it, and the orphan reaper skips every manager's child"},
 	launcherPackage + ".runRoleShim -> (*os/exec.Cmd).Start":               {1, "role-init's shim, in role-init's own process: role-init's reaper skips its pid"},
-	launcherPackage + ".reviewSetupStarter$1 -> (*os/exec.Cmd).Start":      {1, "each review role's clone, made by role-init before runRoleShim, whose loop is role-init's first reap"},
+	// A review role's role-init fills the launch commits the shared object store lacks
+	// (prepareReviewObjects) with the workspace package's runner, started through roleSetupStarter,
+	// before it starts the shim, and role-init reaps nothing until the shim runs (runRoleShim's
+	// loop), so no reap can take the exit of a git it waits for.
+	launcherPackage + ".roleSetupStarter -> (*os/exec.Cmd).Start": {1, "each review role's launch-commit fetch, made by role-init before runRoleShim, whose loop is role-init's first reap"},
 	// The launcher's workspace read runs its jj in a process of its own, `legion launcher
 	// workspace-read`, PID 1 of its own PID namespace, which reaps nothing: the launcher's process
 	// never calls nestedReadStarter, and the walk reaches it only as a Starter procgroup.Run may be

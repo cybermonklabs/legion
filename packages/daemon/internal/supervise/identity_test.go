@@ -643,9 +643,10 @@ func TestADeliveryThatIsNoPhaseTaskAdoptsNothingAndWaitsForNoTurn(t *testing.T) 
 	}
 }
 
-// A review role takes its phase task without adoption beside the tester's turn.
-// A current private-clone launch also exempts its turn from writer adoption holds.
-// Every shared-checkout role still adopts and holds other adoptions while working.
+// A review role takes its phase task without adoption beside the tester's turn. It works in the
+// issue's one workspace, as every role does, so its own turn holds the adoption a writer's phase
+// task makes, as the daemon's claimInTurn reads every non-architect turn and every send in flight.
+// Every other role still adopts and holds other adoptions while working.
 func TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn(t *testing.T) {
 	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
 	deployment.Roles["security-reviewer"] = plan.RoleDef{Name: "security-reviewer", Type: plan.TypeReview}
@@ -668,7 +669,7 @@ func TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn(t *testing.T) {
 			if view.Token == except || view.Issue != of {
 				continue
 			}
-			if ClaimHoldsAdoption(commits, &view) {
+			if view.SendInFlight || (view.Role != claim.RoleArchitect && view.State == StateWorking) {
 				return view.Token, true
 			}
 		}
@@ -735,13 +736,24 @@ func TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn(t *testing.T) {
 	deployRev.wantState(StateWorking)
 
 	// 3. The tester's turn ends while the reviewer and the deployment review role remain in their
-	// turns. Their turns hold no other claim's adoption: the tester's next phase task is adopted and
-	// sent at once, and once that turn ends, so is the implementer's next phase task.
+	// turns. Their turns hold the shared checkout: the tester's next phase task waits with no
+	// adoption until both turns end, and is then adopted and sent once. Once that turn ends, the
+	// implementer's next phase task is adopted and sent at once.
 	tester.must(StreamTurnEnd{Claim: testerToken})
 
 	tester.must(RequestDeliver{Claim: testerToken, Task: "test the head again", Phase: phase.Testing, Generation: 5})
+	tester.wantPrompts(1)
+	tester.wantCalls("AdoptWorkingCopy", 1)
+
+	reviewer.must(StreamTurnEnd{Claim: reviewerToken})
+	tester.must(IssueTurnEnded{Claim: testerToken})
+	tester.wantPrompts(1)
+	tester.wantCalls("AdoptWorkingCopy", 1)
+
+	deployRev.must(StreamTurnEnd{Claim: deployRevToken})
+	tester.must(IssueTurnEnded{Claim: testerToken})
 	if prompts := tester.wantPrompts(2); prompts[1].Message != "test the head again" {
-		t.Fatalf("the tester was prompted %+v while only review roles were in turns, want its phase task at once", prompts)
+		t.Fatalf("the tester was prompted %+v once the review roles' turns ended, want its phase task", prompts)
 	}
 	tester.wantCalls("AdoptWorkingCopy", 2)
 	tester.must(StreamTurnStart{Claim: testerToken})
@@ -750,7 +762,7 @@ func TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn(t *testing.T) {
 
 	implementer.must(RequestDeliver{Claim: testToken, Task: "address findings", Phase: phase.Implementing, Generation: 5})
 	if prompts := implementer.wantPrompts(2); prompts[1].Message != "address findings" {
-		t.Fatalf("the implementer was prompted %+v while only review roles were in turns, want its phase task at once", prompts)
+		t.Fatalf("the implementer was prompted %+v while no role was in a turn, want its phase task at once", prompts)
 	}
 	implementer.wantCalls("AdoptWorkingCopy", 2)
 	implementer.must(StreamTurnStart{Claim: testToken})
@@ -788,37 +800,6 @@ func TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn(t *testing.T) {
 		tester.wantCalls("AdoptWorkingCopy", testerAdoptions)
 		tester.must(StreamTurnStart{Claim: testerToken})
 		tester.must(StreamTurnEnd{Claim: testerToken})
-	}
-}
-
-func TestReviewLaunchProvenanceProtectsSharedTurnsAndSends(t *testing.T) {
-	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
-	deployment.Roles["security-reviewer"] = plan.RoleDef{Name: "security-reviewer", Type: plan.TypeReview}
-	for _, role := range []claim.Role{claim.RoleReviewer, "security-reviewer", claim.RoleTester, claim.RoleArchitect, claim.RoleController} {
-		for _, cloneGeneration := range []uint64{0, 1, 2} {
-			for _, state := range []ClaimState{StateReady, StateWorking} {
-				for _, sending := range []bool{false, true} {
-					view := ClaimView{Claim: Claim{Role: role, State: state, Generation: 2, ReviewLaunchGeneration: cloneGeneration},
-						SendInFlight: sending}
-					shared := role != claim.RoleController &&
-						(role == claim.RoleTester || role == claim.RoleArchitect || cloneGeneration != 2)
-					// An architect's live turn supervises the phase and holds no adoption; its send in
-					// flight still holds.
-					turnHolds := state == StateWorking && role != claim.RoleArchitect
-					if got := ClaimHoldsAdoption(deployment.CommitsInPhase, &view); got != (shared && (turnHolds || sending)) {
-						t.Errorf("role=%s clone-generation=%d state=%s sending=%t holds=%t, shared=%t",
-							role, cloneGeneration, state, sending, got, shared)
-					}
-				}
-			}
-		}
-	}
-	// The nil callback retains the built-in policy and still protects an unproven reviewer.
-	for _, generation := range []uint64{0, 1} {
-		view := ClaimView{Claim: Claim{Role: claim.RoleReviewer, State: StateWorking, Generation: 1, ReviewLaunchGeneration: generation}}
-		if got := ClaimHoldsAdoption(nil, &view); got != (generation == 0) {
-			t.Errorf("built-in fallback at clone-generation=%d holds=%t", generation, got)
-		}
 	}
 }
 

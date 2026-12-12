@@ -991,6 +991,11 @@ A launch of a configured role reads these parts in order:
 
 The replacement omits `core/common.md`, `core/<role>.md` and `roles/<role>.md`.
 It keeps `go/worker-common.md`.
+A replaced reviewer keeps the workspace and evidence instructions in `go/reviewer.md`.
+It can use normal Git, jj, shell, file, build, test and debug tools in the ordinary writable issue workspace.
+Those instructions require the recorded head, base and range, and distinguish recorded-commit reads from locally edited runs.
+They also require coordination of shared writes and preservation of other roles' work.
+The reviewer creates no commit and pushes nothing.
 The backend's own prompt part, claim addressing and deployment instructions follow as usual.
 If an operator supplies `--prompt-file` to `legion claims spawn`, that file still takes the place of all these role parts for that claim.
 Roles without an entry keep their default prompts.
@@ -1229,6 +1234,22 @@ provider_keys:
   every launch of that role fail. `docs/kubernetes.md` ("Operator configuration") has the rest of
   the key's rules. Every pane runs as the daemon's Unix user, so each role can read every role's
   overlay file; only loading is per role, so never put a secret in one.
+- **A resumed pane keeps its launch directory.** Every Oh My Pi resume a pane makes carries
+  `--resume-in-cwd` after `--resume=<file>`, whether the claim recorded the file or only the
+  session's id, so the session runs in the directory the pane starts it in, an issue role's issue
+  workspace, and not in the directory it was saved in while that directory still exists. The flag picks the
+  directory alone: it grants no permission and adds no mount or command filter. A fresh pane
+  carries no such flag. An Oh My Pi that does not take the flag stops at it, so after the plugin
+  gate passes, the boot gate reads one `--help` of the configured invocation, under the pane
+  environment, and refuses the boot where that help lists no `--resume-in-cwd` or could not be
+  read (`boot gate: the configured Oh My Pi invocation <invocation>, version <version>, does not
+  take --resume-in-cwd …`, or `boot gate: the daemon could not read whether …`). The refusal
+  names the version, or that it could not be read, and the invocation as the daemon shows it
+  with `omp_launch_prefix`: the prefix's program and how many arguments follow, never an
+  argument. Every deployment reads it, since the architect runs on Oh My Pi alone. Install an
+  Oh My Pi that takes the flag (the cybermonklabs/oh-my-pi releases from
+  `v18.18.6-sami.20261203-024609`; the one this release's `.omp-pin` names takes it) and point
+  `omp_invocation` or `LEGION_OMP_PATH` at it.
 - **A role's system prompt is a file.** Each launch's composed system prompt — the role's prompt
   files, the sentence that says which claim it is, an owner's `plan_guidance` where the deployment
   sets one, the deployment's `instructions`, then each drawn arm's — is written to
@@ -1491,147 +1512,61 @@ then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreacha
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
 
-The reviewer and each deployment role of type `review` work in their own clones, not the issue workspace.
-At every launch the daemon makes or refreshes that role's clone at its current task PR's recorded head.
-The reviewer's path stays `<state_dir>/reviews/<owner>/<repo>/<issue, lowercased>`.
-A custom review role uses `<state_dir>/reviews/<owner>/<repo>/<issue, lowercased>_<role>`.
-The role's pane starts there (`workspace.ProvisionReviewClone`, `workspace.ReviewLocation`).
-Each provision uses a temporary jj home and an empty jj configuration, never a role's configuration.
-A new clone starts empty (`git init`), with origin the issue's shared clone over that clone's `file://` URL and the upload-pack
-`git -c uploadpack.allowFilter=true -c pack.window=0 -c pack.threads=1 -c "uploadpack.packObjectsHook=f() { \"\$@\" --no-reuse-object; }; f" upload-pack`
-recorded as the clone's own `remote.origin.uploadpack` and named on the command line of every
-fetch from the shared clone, and with one fetch refspec, the default branch's record at origin
-(`+refs/remotes/origin/<default>:refs/remotes/origin/<default>`), or none where the daemon names no
-default branch. Over `file://` git copies each
-object it reads through `upload-pack` and checks it against its name, so the review clone shares
-no object file with the shared clone, which every other role writes; a clone from a plain path
-would hard-link the object files and ignore `--filter`. That upload-pack takes object filters,
-and its `pack-objects` reuses no object from the shared clone's packs and searches no delta: a
-`pack-objects` that reuses objects builds the reverse index of the pack it reuses from, and on a
-copy of a shared clone of 15.5 million objects, whose one large pack has no `.rev` file, that cost
-at least about 500 MiB whatever the fetch sent, where the trees of a head took 22 MiB without it.
-The clone's own `core.abbrev` is set at every launch to the length git abbreviates object ids to
-by itself in the shared clone, read from the object counts of the shared clone's pack indexes
-(loose objects left out, as git's own count leaves them out): the review clone holds a bounded
-history, so git's own length there would be shorter than the one a clone of the whole repository
-prints, 9 hex digits where that clone printed 12 on a shared clone of 15.5 million objects, and
-the reviewer's `git log`, `git show` and `git show --remerge-diff` would print other ids.
-The review clone holds a bounded history of commits alone
-(`--filter=tree:0`): origin's branches as the shared clone records them and the head, each tip
-fetched alone (`--depth=1`), and below them, fetched deeper by each shallow root's id until it
-is whole, the history the review reads: the head's merge bases with the default branch, the
-common ancestors jj merges for each of those that is a merge and for each merge from them to the
-head, every commit on a path from the head or the default branch down to those, and the parents
-of each of the head's merge bases. git and jj read the history as stopping at the clone's
-shallow roots (`.git/shallow`): a read below them (`git log`, `jj log`, `git blame`) stops there.
-A git read by id of a commit the clone does not hold (`git show <id>`, `git diff <id> <head>`,
-`git merge-base --is-ancestor <id> <head>`) does not stop: git's lazy fetch, which sends no
-`have` line, takes that commit and every commit and tree of its history from the shared clone
-(a `--filter=tree:0 --depth=1` clone over `file://` that held 1 commit held 51 commits and 50
-trees after `git show <tip~250>`, git 2.53.0), and on a repository of millions of commits such
-a read can need more memory than the pod has free, and the pod's memory guard may stop it. So
-the reviewer reads a commit the clone does not hold, and older history, from GitHub (`gh api
-repos/<owner>/<repo>/commits/<commit>` for one commit,
-`gh api repos/<owner>/<repo>/compare/<base>...<head>` for what `<head>` changed since its merge
-base with `<base>` (`git diff <base>...<head>`), or GraphQL `blame`), as its role prompt
-(`packages/daemon/internal/prompts/roles/reviewer.md`) tells it, and tests for a commit without
-fetching it (`GIT_NO_LAZY_FETCH=1 git cat-file -e <commit>^{commit}`). A later round reads the
-whole change when `GIT_NO_LAZY_FETCH=1 git merge-base --is-ancestor <commit> <head>` does not
-exit 0, including when the clone does not hold the last reviewed commit or a rewrite left it
-out of the head's ancestry. That test fetches nothing. git's own `git fetch --deepen=<n>` is no
-way to more of it: it marks each commit n below an old shallow root as a root whether or not the
-clone holds that commit's parents through another path, so it can cut history the clone holds. The
-clone's one fetch refspec makes a bare `git fetch origin` in it fetch only the shared clone's
-record of the default branch, never the shared clone's HEAD, a local branch of the issue's
-workspace, with that commit's whole history; with none, where the daemon names no default branch,
-such a fetch takes that HEAD into `FETCH_HEAD`, with that commit's whole history where it passes
-through no commit the clone holds above its shallow roots.
-The clone's remote `github`, the issue's repository
-on GitHub, which gh reads as its default repository (`remote.github.gh-resolved base`), is set
-again at every launch with one fetch refspec too, the default branch's
-(`+refs/heads/<default>:refs/remotes/github/<default>`), or none where the daemon names no
-default branch: `git remote add`'s `+refs/heads/*:refs/remotes/github/*` would make a bare `git
-fetch github`, `git fetch --all` or `git remote update` fetch from GitHub the whole history of
-each branch whose history passes through no commit the clone holds, with every tree and blob.
-No whole history of a large repository fits beside
-a pod's other roles: a clone of every commit and tree (`--filter=blob:none`) of a repository of
-15 million objects peaked above 3.9 GB and the pod's memory guard ended it, and on a synthetic history of
-1.1 million commits a clone of the commits alone peaked at 1112 MiB and jj's import of them at
-1947 MiB, about 1.8 KiB a commit. So a review clone holds at most 100,000 commits, about 180 MiB
-of jj's import: a new clone whose history needs more is refused, naming its count and the bound,
-rather than cut, and a clone already there that holds more, as an earlier release's clone of
-every commit does, is made again beside it, with a log line naming its count and the bound, and
-replaces it once whole. The clone holds the trees of the commits jj's reads of the review read,
-fetched from the shared clone in one transfer when the clone is made and at each refresh: the
-head's merge bases with the default branch, the commits from them to the head (the 1000 nearest
-the head, with a log line where there are more), the head, the default branch and each local
-branch with their parents, and the common ancestors jj merges for each merge among them; and
-only the blobs the review reads. git fetches any other tree or blob from the shared clone at its
-first read. Provisioning's jj fetches none: provisioning's runner gives every command it starts
-`GIT_ALLOW_PROTOCOL=https`, which only its git commands replace, so jj, and the git jj starts to
-fetch, may use https alone, and the shared clone is a local path, which git reaches over its file
-transport alone. So those trees, and the blobs of the head's tree, are fetched before
-provisioning's jj reads them. A refresh builds jj's index again (`jj debug
-reindex`) before it moves the working copy to the head: jj keeps each shallow root it imported as a
-root until then, and would neither show the history a refresh fetched below it nor find a common
-ancestor there.
-It then runs `jj workspace update-stale` before `jj new <head>`: a provision cut off after its jj
-recorded an operation and before it updated the working copy leaves that working copy stale, and
-jj refuses `jj new` there, so every later launch of the reviewer would fail. Where jj cannot update
-it, as where @ was moved to a commit whose files the clone lacks, which provisioning's jj cannot
-fetch, the clone is made again beside it, with a log line, and replaces it once whole.
-After each fetch the provision walks every ref of the clone once, fetching nothing (`GIT_NO_LAZY_FETCH=1 git rev-list --count --missing=print --all`), and takes the clone's count of commits for the bound from that walk.
-Where a ref reaches a commit the clone lacks, as where the clone holds a branch's tip and its parent without the commit below them and no shallow root stops the walk there, git's walk of that ref fails and jj's import refuses it, so the reviewer could not start.
-The provision then names each such commit and every ref that reaches it (`git for-each-ref`, then `git rev-list --count --missing=print <ref> --` for each ref), and a clone already there is made again beside it, with a log line naming them, and replaces it once whole.
-The new clone holds origin's branches as the shared clone records them (`refs/remotes/origin/*`), each fetched again from the shared clone, and the ref of the head under review, so no ref of the head under review, the default branch or the issue's branch is dropped, and the next launch refreshes it in place; what the reviewer wrote in the old clone, a branch of its own (`refs/heads/*`) among them, goes with it.
-A new clone that lacks such a commit is refused with the same names, and so is a clone made again: a provision makes a clone again at most once, and the clone already there then stays as it was.
-A provision whose context has ended makes no clone again, whatever its refresh failed on.
-The head is the recorded head of the role's current task PR, including a task branch.
-If the shared clone lacks the head, the provision fetches it directly from GitHub into a clone made for it.
-It uses the implement App's read token, never the shared clone's configuration.
-It also fetches each missing parent until those commits meet the shared clone's history.
-That fetch takes `--filter=blob:limit=1g`, which leaves out no blob GitHub serves but
-keeps its pack a promisor pack, so git accepts the trees GitHub leaves out as those of commits
-the clone holds, and the provision fetches them from the shared clone after. git records GitHub's
-URL as a promisor remote in the clone's configuration at that fetch, and the provision removes it
-after, so the shared clone stays the clone's one promisor remote: no later read of a tree or blob
-the clone lacks goes to GitHub, and none needs a network or a credential. Where the
-daemon records no pull request, the head is the issue's branch as the shared clone last fetched it,
-or else the default branch. The launch is refused, naming both commits, where `git rev-parse HEAD`
-in the clone is not that head. Every git command the reviewer runs reads no global or system
-configuration, runs with `core.fsmonitor` off, `core.hooksPath=/dev/null`, `gc.auto=0` and
-`maintenance.auto=false`, and a diff, log, show, format-patch, whatchanged, blame, annotate or
-`reflog show` runs with `--no-ext-diff --no-textconv`; a command that names `--ext-diff` or
-`--textconv`, a `range-diff` and a `format-patch --range-diff` are refused
-(`workspace/reviewgit.go`, the shim at `<state_dir>/review-git/bin/git`). `gc.auto=0` and
-`maintenance.auto=false` hold whatever the clone's own configuration says: the clone is a
-repository of its own, which neither the shared clone's configuration nor the provision's settings
-reach, and each fetch the reviewer's git runs, a first read of a tree or blob among them, would
-otherwise start `git maintenance run --auto`, whose `git gc --auto` repacks the whole clone and
-takes its ref locks while jj exports refs.
-Every review clone goes with the issue's workspace only after all its claims retire.
-Cleanup also finishes validated `.removing` siblings left by an interrupted removal.
-Other issues' clones and malformed siblings remain untouched.
+The reviewer's pane, and the pane of each deployment role of type `review`, starts in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
+Fresh and resumed review roles use the same workspace launch path as other issue roles.
+A resume uses the backend's ordinary session-resume path, with no reviewer-specific directory or flag check.
+A review role can inspect and edit tracked and untracked files, build, run tests and debug with normal tools.
 
-Every isolated review role can outlive its round, and nothing moves its clone while its process runs.
-Before a task or held merge-forward message is delivered, the daemon reads that role's current task PR head again.
-A process launched at another head is restarted on its session first (`supervise.ReviewHeadMoved`).
-That launch brings the clone to the recorded head before delivery.
-The claim stores both `claims.review_launch_head` and `claims.review_launch_generation`.
-An unchanged head and matching nonzero launch generation let a restarted daemon reuse that private-clone process.
-When a task PR head is recorded, delivery also requires matching launch-generation evidence.
-A process without it waits for a current-head launch before receiving another task or held message.
-An in-flight legacy turn may finish.
-Its turn, send and background work still hold writer adoption of the shared checkout until current-generation launch evidence proves isolation.
-Review roles themselves adopt no shared working copy.
-A relaunch that still receives no head is not repeated for that head.
-The delivery waits, with one error line, until the record holds another head.
+The recorded head is the head of the review role's current task pull request: the pull request of the task whose step the claim's agent runs as that role, a task branch's included.
+A claim whose agent runs no step of its plan as that role is given no head.
+The daemon takes the pull request's base tip from the same GitHub response that confirms its recorded head.
+Before it starts the review role, the daemon fills missing commits in the issue's object store with the existing read credential.
+It fetches each commit by its full ID, never by a branch, so the last head of a merged pull request whose branch was deleted is still read.
+The fetch does not change shared refs, the index or the working tree.
+On tmux, preparation and verified reads use the same compiled Git executable.
+If the daemon's workspace Git is a wrapper, the review uses the first compiled Git on the daemon's absolute `PATH` entries.
+If none is available, the review role's launch stops and names `LEGION_GIT_PATH`.
+
+Review evidence identifies the recorded head in `LEGION_REVIEW_HEAD`, the base tip in `LEGION_REVIEW_BASE`, and the exact range.
+The reviewer can read recorded files with `git show "$LEGION_REVIEW_HEAD:<path>"` and the full change with `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"`.
+It reads the repository rules at the recorded base, for example with `git show "$LEGION_REVIEW_BASE:<path>"`.
+For each build, test or debug run, it records the command, output, source commit and tracked or untracked local edits.
+Output from a locally edited checkout is not evidence from the untouched recorded commit.
+Shared writes require coordination, and a kept session does not preserve uncommitted files or running jobs.
+
+The optional `legion review-read` helper reads recorded files, paths and diffs.
+`legion review-read file --base <path>` and `legion review-read ls --base` read the recorded base.
+The helper verifies the Git objects it reads without loading workspace Git configuration or running repository programs.
+Its input bounds and verification checks apply to the helper alone.
+A helper failure does not prevent ordinary inspection, testing or a verdict supported by those tools.
+
+The reviewer uses the runtime's normal Git path and configuration, without a reviewer-only shim or command filter.
+Ordinary Git configuration can select external diff commands and text conversions.
+Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone (`configureIssueCloneMaintenance`); the launcher packs its refs.
+Tmux shared clones keep Git's automatic maintenance for every role, the reviewer included.
+In issue pods, reviewers have no separate contract-floor launch or delivery wait; the general paced update round replaces a below-floor pod for every role ([Contract discipline](kubernetes.md#contract-discipline)).
+A deployment role of type `review` starts, and receives tasks and held messages, only in a pod whose role-init prepares its recorded review commits; a pod made before that support waits for its normal update round ([Contract discipline](kubernetes.md#contract-discipline)).
+The ordinary credential routing, commit trailers and push leak checks remain unchanged.
+The `ready_for_update` signal reads the remote bookmark without taking a Jujutsu snapshot of the working copy.
+A review role's phase task adopts no working copy, and its turns, sends and background work hold another role's adoption of the shared working copy as every role's do.
+
+Before the daemon sends a review task or a merge-forward message, it compares the recorded head with the head the current review role process received.
+If the head moved, the daemon starts a new process in the same session before sending the message.
+The daemon also compares the head when a review role's own turn ends.
+A replacement process uses the daemon's recorded head, which can lag GitHub after a push.
+The claim's row keeps the head each launch was given
+(`claims.review_launch_head`), so a daemon that restarts goes on sending a live review role its tasks
+in the pane it found while the head has not moved; only a pane an earlier release launched, whose
+row records no head, is started again at its next task. The task or message goes to the new pane
+once it is ready, and the old pane is sent nothing. A relaunch whose launch still gives the
+review role another head is not raised a second time for that head: the task waits, with one error
+line, until the record holds another head.
 
 When Dispatch moves an admitted issue onto another repository, the daemon corrects its record
 ([An issue's repository](kubernetes.md#operator-configuration)) and replaces nothing here, because
 a pane runs in no pod: each pane goes on in the workspace of the repository the issue left until
-its next launch, which provisions the new repository's workspace, as above, and the reviewer's
-own clone of it. Whatever that pane never pushed stays in the old workspace directory.
+its next launch, which provisions the new repository's workspace.
+Whatever that pane never pushed stays in the old workspace directory.
 
 ## Moving a project onto tmux
 

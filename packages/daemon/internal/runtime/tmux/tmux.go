@@ -67,8 +67,6 @@ type Options struct {
 	// StateDir is the daemon's state directory: the secrets live under it, and the panes' XDG base
 	// directories under its `home`.
 	StateDir string
-	// ReviewClone selects the deployment's review roles. Nil selects the built-in reviewer only.
-	ReviewClone func(claim.Role) bool
 	// StreamAddress is the worker stream listener's address, `unix://<path>` or `tcp://host:port`,
 	// passed to every pane's shim as `--connect`.
 	StreamAddress string
@@ -200,7 +198,6 @@ type Options struct {
 type Runtime struct {
 	socket           string
 	stateDir         string
-	reviewClone      func(claim.Role) bool
 	streamAddress    string
 	daemonURL        string
 	envoyURL         string
@@ -380,7 +377,6 @@ func New(opts Options) (*Runtime, error) {
 	r := &Runtime{
 		socket:                  "legion-" + opts.Project,
 		stateDir:                opts.StateDir,
-		reviewClone:             opts.ReviewClone,
 		streamAddress:           opts.StreamAddress,
 		daemonURL:               opts.DaemonURL,
 		envoyURL:                opts.EnvoyURL,

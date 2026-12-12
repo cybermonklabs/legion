@@ -226,12 +226,9 @@ const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was
 // read that answers for a base push already recorded clears the push's mark, the two having been
 // read together.
 //
-// A read that answers for another head than the record stands at is dropped whole, and logged: a
-// push landed between GitHub's answer and this apply, so the verdict is about a tree the record
-// has moved past, and an approval must never advance on it. Nothing is lost by dropping it - that
-// push is itself a fact that asks for a read of the head it left (askMergeState). The read time
-// goes with it: a stamp is never recorded against a head the record has already left, since it
-// would say that head's state was read when it was another head's that was.
+// A read that answers for another head than the record stands at is dropped whole, and logged.
+// Either GitHub or the record may have moved since the other was read. An approval must never
+// advance on another head's verdict, and its read time must not stamp the recorded head.
 //
 // A read GitHub answered before the read the record holds of its head
 // (record.PullRequest.StateReadAt) is dropped whole as well, and logged: nothing is written,
@@ -271,7 +268,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 		"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", fact.HeadSHA, "recordedHead", pr.HeadSHA,
 		"base", base, "baseSha", fact.BaseSHA, "mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState), "readAt", fact.ReadAt)
 	if fact.HeadSHA != pr.HeadSHA {
-		e.logOnCommit(ctx, "workflow: GitHub's merge state answered for a head the pull request has moved past; the read is dropped",
+		e.logOnCommit(ctx, "workflow: GitHub's merge state answered for a head the record does not hold; the read is dropped",
 			"issue", pr.Issue, "pullRequest", pr.Number, "answered", fact.HeadSHA, "head", pr.HeadSHA,
 			"mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState))
 		return intake.Result{}, nil
@@ -655,9 +652,15 @@ func namedConclusions(shown map[string]string) string {
 // it as a pass (dispatch://INFRA-4135 R1).
 const skippedRanNothing = "a skipped check ran nothing on this head"
 
+// neutralWord is GitHub's word for a check run that ran and proved nothing. The listener groups such
+// a run skipped, by the one table of conclusion classes, so the decoder gives it the conclusion
+// skipped beside its word; the texts name it by its word, neutral, and never say it ran nothing.
+const neutralWord = "neutral"
+
 // skippedClause is what settledChecks and headChecks add after the commit statuses where they name
 // any check skipped, by GitHub's word or by the daemon's conclusion, the two being spelled alike
-// (record.RunSkipped); "" where they name none, so a line with no skipped check reads as before.
+// (record.RunSkipped); "" where they name none, so a line with no skipped check reads as before. A
+// run the skipped group names with the word neutral is named neutral (shownAs) and adds no clause.
 func skippedClause(shown map[string]string) string {
 	for _, word := range shown {
 		if word == string(record.RunSkipped) {
@@ -1915,8 +1918,9 @@ func toldFinding(r round) record.StuckTold {
 // askMergeState asks the daemon to read GitHub's merge state for the pull request fact is of,
 // when the fact owes that read (mergeStateOwed, Config.ReadMergeState): the round the fact has
 // just been applied to waits for GitHub's answer, a technical review is recorded at a confirmed
-// conflict, the fact moves the head of an active issue's open pull request, or it is a settlement
-// of the head that settlementRedecidesConflict owes a read for.
+// conflict, the fact moves the head of an active issue's open pull request, a CI settlement
+// names another head than the record holds, or a settlement of the recorded head owes a read
+// by settlementRedecidesConflict.
 // It is the engine's own account of what the round is owed rather than a second reading of
 // the record beside it, and it runs on the commit, so the fact's transaction waits for no GitHub
 // call.
@@ -1924,9 +1928,9 @@ func toldFinding(r round) record.StuckTold {
 // Every fact that can change GitHub's answer asks, and the list is this function's switch rather
 // than calls spread through the handlers: pull request events, a push, a review, a CI settlement,
 // a reviewer's completion, and a push to the base.
-// It also names which events move the head: a pull request opened or reopened, and a
-// synchronize, which is the fact that moves the head a push to the
-// branch carries (its case says why the push is not one). Apply calls it once, after the handler,
+// It names a head move for an opened or reopened pull request, a synchronize, and a CI settlement
+// of a head the record does not hold. A push to the branch leaves its head move to its synchronize
+// (its case says why the push is not one). Apply calls it once, after the handler,
 // so a handler's own early return cannot drop the read and no handler recomputes the round
 // settleRound has just computed (dispatch://INFRA-714 R3). GitHub's own answer does not ask - the
 // fact a read applies is mergeability, and a read that asked for another would read the same head
@@ -1990,8 +1994,11 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		return err
 	}
 	if pr != nil {
-		if settled != "" && settled == pr.HeadSHA {
-			cause = causeHeadSettled
+		if settled != "" {
+			cause = causeMove
+			if settled == pr.HeadSHA {
+				cause = causeHeadSettled
+			}
 		}
 		prs = append(prs, *pr)
 	}
@@ -2015,12 +2022,12 @@ type mergeStateCause int
 
 const (
 	// causeOther moves neither the head nor the base and settles no checks of the head the record
-	// stands at: a push, a review, a review request, a reviewer's completion, or a CI settlement
-	// of another head. It owes a read where a technical review at a confirmed conflict or the
-	// review round waits on GitHub.
+	// stands at: a push, a review, a review request, or a reviewer's completion.
+	// It owes a read where a technical review at a confirmed conflict or the review round waits
+	// on GitHub.
 	causeOther mergeStateCause = iota
-	// causeMove moves the head (an opened, a reopen, a synchronize) or the base (basePush). It
-	// owes a read for every issue in the workflow.
+	// causeMove moves the head (an opened, a reopen, a synchronize), reports checks settled at
+	// an unrecorded head, or moves the base (basePush). It owes a read in every workflow phase.
 	causeMove
 	// causeHeadSettled is a CI settlement of the head the record stands at
 	// (intake.PullRequestChecks). It owes what causeOther owes, and the read
@@ -2030,9 +2037,10 @@ const (
 
 // mergeStateOwed reports whether the pull request needs a read, and returns the issue it read,
 // if any. A read is owed only when the issue exists and is in the workflow. It is owed when
-// the head or base moves, when a new fact can change whether a reviewed conflict needs a merge,
-// when a settlement owes one (settlementRedecidesConflict), or when a review needs an updated
-// merge state to advance. cause is what the fact did to the pull request (mergeStateCause).
+// the head or base moves, a CI settlement names a head the record does not hold, a new fact can
+// change whether a reviewed conflict needs a merge, a settlement of the recorded head owes one
+// (settlementRedecidesConflict), or a review needs an updated merge state to advance. cause is
+// what the fact did to the pull request (mergeStateCause).
 func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, cause mergeStateCause) (bool, *record.Issue, error) {
 	if pr.State != record.PullRequestOpen {
 		return false, nil, nil
