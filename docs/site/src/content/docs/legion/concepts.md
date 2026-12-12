@@ -185,9 +185,10 @@ first phase, so a child it files stops the child's phase in this way.
 
 ## Phase workers
 
-The daemon starts each phase's worker itself, one phase at a time, and runs only the phases of the
-steps the issue's [plan](#the-plan-of-an-issue) names, in the order the plan names them; the table
-below lists them in the order of the default steps. A role keeps
+The daemon starts each phase's worker itself and runs only the phases of the steps the issue's
+[plan](#the-plan-of-an-issue) names, each task's in the order the plan names them, so the tasks of
+a plan that do not wait for each other run at one time; the table below lists them in the order of
+the default steps. A role keeps
 its session between its assignments, and also after its issue leaves the workflow, so its next task reaches
 the same session. Under the Kubernetes runtime the pod is shorter-lived than the session: the
 daemon releases an issue's pod once no role of it has a turn in progress or a turn due for ten
@@ -233,11 +234,11 @@ own required checks.
 
 The table is the line of the **default steps**. Each architect of a tree, the root's or a
 sub-architect's, is an owner of each issue that stands in that tree now, and can give an issue a
-**plan** that picks which of these steps it runs and in what order: one task whose steps are
-some of `planner implementer tester reviewer acceptance:owner`, in the order the owner names them,
-with `implementer` among them and before each `tester`, `reviewer` and `acceptance:owner` step,
-since each of those reads the pull request the implementer opens,
-where `acceptance:owner` is the architect's own acceptance in `accepting`.
+**plan**: one or more tasks, each running some of `planner implementer tester reviewer acceptance:owner`
+in the order the owner names them, where `acceptance:owner` is the architect's own acceptance in `accepting`.
+A task that needs no other task has `implementer` among its steps, before each `tester`, `reviewer`
+and `acceptance:owner` step, since each of those reads the pull request the implementer opens.
+A task that needs other tasks may have no `implementer` (below).
 Any other step may carry a key after its role, as in `planner:a implementer:a tester reviewer`,
 which records that one agent works the steps of that key.
 A key holds lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes.
@@ -248,16 +249,16 @@ key and the name of its agent, but still runs each step in the
 agent of its role. A key keeps the name it held in an earlier version, and any other agent takes
 the name of its first step's role, so a later version that needs a name another agent or key
 holds is refused. The owner writes
-the plan as the issue's `plan.md` document, with one `plan_task` block such as
-`:::plan_task{#a steps="implementer reviewer"}` whose text says what the task must deliver, and
+the plan as the issue's `plan.md` document, with a `plan_task` block for each task, such as
+`:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
 starts: for a child, before `release_children` releases it, since a released child can start its
 first step in the same admission pass. Legion holds a plan given for a child it has not recorded
 yet, and the child's first step takes the newest plan its owner gave. Legion runs only those steps,
-in the order the plan names them, then the merge with the retro beside it, so an issue with that plan runs no
+each task's in the order the plan names them, then the merge with the retro beside it, so an issue with that plan runs no
 planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
 rule it checks, among them the roles and their order, the keys `acceptance` and the other roles
-take, a key's 32 bytes and a name another agent or key holds. The answer holds the
+take, a key's 32 bytes, a name another agent or key holds, and the rules of a plan of several tasks (below). The answer holds the
 first reasons of each kind of cause, and one more reason for each kind with more that counts the
 rest of it. Each reason quotes the plan's words and lists its task ids within a bound of bytes,
 and a task id outside the form Dispatch records a step's task under (lowercase letters, digits and
@@ -287,6 +288,17 @@ Each version it deletes is logged as
 It is not logged as an earlier owner's plan.
 The step tells them in one `plan-not-taken` notice, which names each version and the group and
 offers no `register_plan`.
+
+A plan may hold several tasks.
+A task's block names in `needs`, by their ids, the tasks it needs, and the task starts once each of them passed its last step, on a branch and working copy of its own that hold their work.
+A task with no implementation step, such as `:::plan_task{#t needs="a b" steps="tester reviewer"}`, attests the work of the implementation tasks its needs reach, directly or through tasks that implement nothing, or of those among them its block names in `attests`.
+Legion opens its pull request on that joined work, and each of its `tester` and `reviewer` steps reads that work and reports on each of those tasks: a failed report names in `failed_tasks` each task it fails, and every other task it attests passed that read.
+Legion sends each failed task that is not done back to its own last implementation step with the report, then joins the work again and has the step read it again in its own session.
+A task that is done keeps its verdicts, and a later failure of a step that attests it is a defect of the issue, which Legion records.
+A task whose only step is `acceptance:owner` and that needs other tasks is the owner's acceptance of their joined work, at its own head.
+The task that no task needs is the one that merges: the pass of its last step starts the merger and the retro.
+Legion refuses, among other plans, a plan with a `needs` or `attests` word that names no task of the plan, a `needs` word that names another issue, an `attests` word for a task the task does not reach through its needs, tasks that need each other or waits that form a cycle, an implementation task that no step attests, a step that attests a task while it names the key of that task's implementation step, a step that attests a task that merges by itself while its task needs a task that waits for that merge, a task whose only step is `acceptance:owner` and that needs no task, and a step a later version adds that attests a task that is done.
+This release carries out one task that no task needs and one task that merges, and refuses a plan with more of either.
 
 A deployment can define roles of its own in `legion.yaml`: `roles` names each one with its `type`
 (one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types`
