@@ -451,6 +451,7 @@ async function writeValue(
       )
     );
   }
+  const guarded = engineRead(tool.engine, `[]()${value.html}\n\nAfter\n`);
   return {
     live: encodeWritings(sites.live, written.live),
     headless: encodeWritings(sites.headless, written.headless),
@@ -459,6 +460,7 @@ async function writeValue(
       live: encodeVerdicts(opensInEngine.live),
       headless: encodeVerdicts(opensInEngine.headless),
     },
+    guarded: "tree" in guarded ? { tree: withoutBlockIds(guarded.tree) } : guarded,
   };
 }
 

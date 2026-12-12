@@ -24,6 +24,9 @@
  * row's probe, where the rest of the writing is the probe's; as one string where every row's head
  * is that string; and whole (`{ whole }`) where the writing does not keep the probe's bytes around
  * the head. A verdict is a string of one `0` or `1` per row, left out where every one is `0`.
+ * Each golden also holds its reader's complete tree or refusal for []()+value+"\n\nAfter\n",
+ * for every original value, pending ones included. The original JSON string preserves its UTF-8
+ * bytes. Full profiles retain token extents that whole-node keep bits cannot distinguish.
  */
 
 import { existsSync, readFileSync } from "node:fs";
@@ -113,6 +116,7 @@ export interface Population {
     readonly go: Writings;
     readonly opensInGo: Lines;
     readonly evidence?: ReaderEvidence;
+    readonly guarded?: { readonly tree?: DocumentJSON; readonly refused?: string };
   }[];
 }
 
@@ -120,6 +124,7 @@ export interface PopulationBrowserValue {
   readonly live: Writings;
   readonly headless: Writings;
   readonly opensInEngine: Lines;
+  readonly guarded: { readonly tree?: DocumentJSON; readonly refused?: string };
 }
 
 /** testdata/html-first-line-population-browser.json: the Go golden's `inputs` and Go's probe

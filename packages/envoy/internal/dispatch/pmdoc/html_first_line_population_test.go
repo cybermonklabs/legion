@@ -285,6 +285,9 @@ func (p *firstLinePopulation) witnessCombinations(t testing.TB) []int {
 // engine's (headless) line of each row, whether Go's block parse opens a block of HTML on that
 // line: one "0" or "1" per row, left out where every one is "0". evidence is Go's evidence on a
 // value with a candidate (htmlFirstLinePopulationReading).
+// guarded retains Go's full reading or refusal of []()+value+"\n\nAfter\n" for every original
+// value, pending ones included. Its matching engine profile is in the browser golden: a keep bit
+// alone cannot show different token extents where neither reader keeps the whole value.
 //
 // inputs is the SHA-256, in hex, of the golden's JSON (encoding/json, compact) before any writing,
 // verdict or evidence is set in it; the browser golden carries the inputs it was written from.
@@ -318,11 +321,25 @@ type htmlFirstLinePopulationLines struct {
 	Headless string `json:"headless,omitempty"`
 }
 
+type htmlFirstLinePopulationGuarded struct {
+	Tree    *jsonNode `json:"tree,omitempty"`
+	Refused string    `json:"refused,omitempty"`
+}
+
+func htmlFirstLinePopulationGuardedOf(value string) htmlFirstLinePopulationGuarded {
+	tree, err := Parse("[]()" + value + "\n\nAfter\n")
+	if err != nil {
+		return htmlFirstLinePopulationGuarded{Refused: err.Error()}
+	}
+	return htmlFirstLinePopulationGuarded{Tree: tree.toJSON()}
+}
+
 type htmlFirstLinePopulationGoldenValue struct {
 	HTML      string                          `json:"html"`
 	Go        any                             `json:"go"`
 	OpensInGo htmlFirstLinePopulationLines    `json:"opensInGo"`
 	Evidence  *htmlFirstLinePopulationReading `json:"evidence,omitempty"`
+	Guarded   *htmlFirstLinePopulationGuarded `json:"guarded,omitempty"`
 }
 
 // htmlFirstLinePopulationBrowserGolden is testdata/html-first-line-population-browser.json, which
@@ -767,6 +784,8 @@ func TestEachWriterKeepsTheFirstLinePopulationAsBothReadersReadIt(t *testing.T) 
 						Live:     encodeHTMLFirstLinePopulationVerdicts(rows.live),
 						Headless: encodeHTMLFirstLinePopulationVerdicts(rows.headless),
 					}
+					guarded := htmlFirstLinePopulationGuardedOf(p.values[index].HTML)
+					entry.Guarded = &guarded
 					if p.values[index].Candidate != "" {
 						reading := htmlFirstLinePopulationReadingOf(p.values[index].HTML)
 						entry.Evidence = &reading
