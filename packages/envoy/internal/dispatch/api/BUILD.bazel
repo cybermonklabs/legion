@@ -1686,6 +1686,7 @@ go_test(
         "rls_subscribers_test.go",
         "rls_system_calls_test.go",
         "rls_test_helpers_test.go",
+        "rls_thread_followers_test.go",
         "rls_world_test.go",
         "rls_write_callers_test.go",
         "role_document_kind_test.go",

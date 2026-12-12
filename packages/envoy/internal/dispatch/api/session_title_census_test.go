@@ -459,6 +459,14 @@ var sessionTitleCensus = map[string]titleCensusReview{
 			row:    titleRowAgentThread,
 		}},
 	},
+	"internal/dispatch/api/thread_followers.go readCommentThreadFollowers delivery.ResolveSessionTitles#1": {
+		reads: "the title of each session a comment thread's followers list names, once the sessions its reader does not see are left out",
+		answers: []titleCensusAnswer{{
+			answer: "GET /api/v1/comments/{id}/followers and GET /api/v2/comments/{id}/followers: followers[].title",
+			mask:   "api.hiddenDeliverySessions",
+			row:    "TestAThreadFollowerItsReaderDoesNotSeeIsLeftOutOfTheList",
+		}},
+	},
 	"internal/dispatch/delivery/groups.go sessionsTitled delivery.ResolveSessionTitles#1": {
 		reads: "the title of each session the population names, which a group's name may not be outside the group",
 		answers: []titleCensusAnswer{

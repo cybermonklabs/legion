@@ -258,11 +258,11 @@ type commentThreadFollowers struct {
 // comment {id} reaches by the thread itself, in the order the outbox reads them
 // (threadreach.RecipientsQuery), then, while the comment's issue has no route and no session
 // claimant, every other session the issue's spec credits (threadreach.HowSpec), less the sessions
-// whose leave of the thread stands (threadreach.LeavesQuery), each with its stored title
-// (readCommentThreadFollowers). A comment of a project the caller does not read answers as one
-// that does not exist (readsProjectOf). A comment of an ask's thread is refused 409 ASK_THREAD, and
-// one whose thread reaches no root comment 409 THREAD_ROOTLESS, as the follow and the leave refuse
-// them.
+// whose leave of the thread stands (threadreach.LeavesQuery) and every session the caller does not
+// see, each with its stored title (readCommentThreadFollowers). A comment of a project the caller
+// does not read answers as one that does not exist (readsProjectOf). A comment of an ask's thread
+// is refused 409 ASK_THREAD, and one whose thread reaches no root comment 409 THREAD_ROOTLESS, as
+// the follow and the leave refuse them.
 func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Request) {
 	ctx, pool, id := r.Context(), s.deps.Store.Pool, r.PathValue("id")
 	missing := errorf(apicode.CommentNotFound, "no comment has the id %s", id)
@@ -314,10 +314,16 @@ const commentIssueReachQuery = `
 // session claimant (commentIssueReachQuery, threadreach.ReachesSpecCredits), the sessions the
 // issue's spec credits that those rows do not name (specCredits); less the sessions of
 // threadreach.LeavesQuery, spec credits included, as the outbox leaves them out (threadLeave);
-// then the stored title of each (delivery.ResolveSessionTitles). Each session is listed once, by
-// the first way that names it. The thread's recipients, its leaves and its issue's reach go in one
-// batch, each read from root; the spec's read follows it, since its issue and whether it runs at
-// all are the batch's answer. It answers an empty list, never nil, for a thread nobody follows.
+// less each session the request's viewer does not see; then the stored title of each
+// (delivery.ResolveSessionTitles). Each session is listed once, by the first way that names it.
+// The thread's recipients, its leaves and its issue's reach go in one batch, each read from root;
+// the spec's read follows it, since its issue and whether it runs at all are the batch's answer.
+// The viewer's sight is read once the list is whole, for every way it names a session
+// (hiddenDeliverySessions: the session rule access.SessionClause, which the subscriber and
+// collaborator lists keep too), through q under that viewer: a hidden session is left out, as a
+// session id no way names is, whichever way names it. With no viewer, or one that sees every
+// project, it reads nothing and leaves nobody out. It answers an empty list, never nil, for a
+// thread nobody follows.
 func readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]commentThreadFollower, error) {
 	followers := []commentThreadFollower{}
 	left := map[string]bool{}
@@ -361,6 +367,12 @@ func readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]
 	for index, follower := range followers {
 		sessions[index] = follower.SessionID
 	}
+	hidden, err := hiddenDeliverySessions(ctx, q, sessions)
+	if err != nil {
+		return nil, fmt.Errorf("read which followers of the thread of comment %s the viewer sees: %w", root, err)
+	}
+	followers = slices.DeleteFunc(followers, func(follower commentThreadFollower) bool { return hidden[follower.SessionID] })
+	sessions = slices.DeleteFunc(sessions, func(session string) bool { return hidden[session] })
 	titles, err := delivery.ResolveSessionTitles(ctx, q, sessions)
 	if err != nil {
 		return nil, fmt.Errorf("read the titles of the followers of the thread of comment %s: %w", root, err)

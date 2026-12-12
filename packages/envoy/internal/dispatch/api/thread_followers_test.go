@@ -328,7 +328,12 @@ func TestTheThreadFollowersReadListsEachSessionTheThreadReachesToTheSharedToken(
 // naming the ask's followers route, and a comment no row holds with 404 COMMENT_NOT_FOUND. Once the
 // comment's project is private and the shared token does not read it, a comment of it, one in an
 // ask's thread among them, answers exactly as one that does not exist, and the project's owner
-// still reads the followers of the thread that is no ask's.
+// still reads the followers of the thread that is no ask's. While a project is private the list
+// names a session to a reader only where the session rule passes it (access.SessionClause,
+// readCommentThreadFollowers): by the projects the session acted in, once Dispatch has filled
+// those ties at start (session_projects_filled). A reply through the shared token records no tie,
+// so the row writes the reply's tie to the project and the filled mark, as that fill does, before
+// the owner reads.
 func TestTheThreadFollowersReadRefusesAnAsksThreadAMissingCommentAndAProjectTheCallerCannotRead(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -356,6 +361,14 @@ func TestTheThreadFollowersReadRefusesAnAsksThreadAMissingCommentAndAProjectTheC
 		update projects set owner = 'alice', visibility = 'private' where key = (select project_key from issues where key = $1)
 	`, f.issue); err != nil {
 		t.Fatalf("make the issue's project private: %v", err)
+	}
+	if _, err := f.database.Pool.Exec(context.Background(), `
+		insert into session_projects (session_id, project_key) select $1, project_key from issues where key = $2
+	`, answersSession, f.issue); err != nil {
+		t.Fatalf("tie %s to the project it replied in: %v", answersSession, err)
+	}
+	if _, err := f.database.Pool.Exec(context.Background(), `insert into session_projects_filled default values`); err != nil {
+		t.Fatalf("mark the session ties filled: %v", err)
 	}
 	for _, version := range versions {
 		absent := dispatchRequestBearer(t, f.handler, version+"/comments/"+missing+"/followers")

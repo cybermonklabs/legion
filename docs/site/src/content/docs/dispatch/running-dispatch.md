@@ -1629,6 +1629,7 @@ Each item below names an answer a write or a read about a session can get, then 
   A stop of such a session's turn (`POST /api/v1/agents/{session_id}/interrupts`, `POST /api/v2/agents/{session_id}/interrupts`) answers `409 AGENT_NO_ANSWER`, as a stop of such an id does, and Dispatch sends the session no stop request.
   A mention of or a message to a role whose holder the reader does not see reads as one to a role nobody holds.
   A broadcast (`POST /api/v1/broadcasts`, `POST /api/v2/broadcasts`) lists a session its writer does not see under `excluded`, with the reason `no live session` and no title, as it lists an id no session store holds, and sends it nothing.
+  `GET /api/v1/comments/{id}/followers` and `GET /api/v2/comments/{id}/followers` leave such a session out of a comment thread's followers, whichever way it follows the thread: as one of its writers, through a document's or the issue spec's credit, or by its own follow.
 
 - `no live session` for a session the reader does not see, as an actor, an act, a role holder or a claim's holder
 

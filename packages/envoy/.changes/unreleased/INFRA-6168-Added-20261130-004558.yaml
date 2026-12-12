@@ -38,6 +38,8 @@ body: |-
   An issue's collaborators, on both API versions, list no session the reader may not see: such a
   session has no row, no title and no Legion entry, and no other session's entry names it as the
   session that took its role.
+  A comment thread's followers, on both API versions, list no session the reader may not see,
+  whichever way the session follows the thread.
   Bus copies use the API's issue-reference mask. A session copy names only issues that session
   sees. Topic copies keep the event's own project and public projects. Kept-role copies also
   respect each listed limited member. Topic and kept-role payloads list shortened or omitted
