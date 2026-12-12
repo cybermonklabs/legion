@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+    The worker image pins the shared public check at `leak-check-v46` (`ARG LEAK_CHECK_TAG`),
+    in place of `leak-check-v45`. `legion gh`'s reads are proven against `leak-check-v46`
+    (`ghroute.ReadsProvenCheckTag`, `ghroute.ReadsProvenCheckSHA256`).
+
+    In pre-push mode, `push_records` also compares eligible jj conflict copies with held versions
+    at their exact original paths. This applies only to copies under top-level
+    `.jjconflict-base-N/` or `.jjconflict-side-N/` directories, where N is a number.
+    It skips a copy whose exact blob is already held at its original path.
+    For other eligible copies, it applies the existing line, credential-match and Rocq-code
+    comparisons at the original path too. A new matching credential, private-code fragment or
+    name remains refused when neither eligible path holds it. Marker-only secrets and Rocq
+    comments keep their existing limits.
+
+    The launcher (`public-leak-check.sh`), its `--help` output, `must-pass-lines.txt` and the
+    `gh` read rule are unchanged from `leak-check-v45`.
+    A deployment that names the manifest digest (`leak_check.manifest_sha256` in `legion.yaml`,
+    or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) must set it to
+    `329e1cd15641061aeeba0c53d4eb4f38fecf2cca40253d72c3d6f55a3a1f5990`
+    in the same change as the image. Under the old digest, a pod on this image starts no role agent.
+time: 2026-12-12T00:53:33Z
+custom:
+    Issue: pr0
