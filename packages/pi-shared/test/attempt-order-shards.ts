@@ -3,9 +3,10 @@
  * the variant's transition cover and the seeded random orders of two seeds, the fixed seed and a
  * second one. Each Bazel order target of a host runs one shard. The eighth and the second seed
  * come from the SHA-256 digest of the host's order targets' own Bazel inputs, which a file beside
- * the test holds (ATTEMPT_ORDERS_DIGEST_FILE): a change to any input draws another eighth and
- * another second seed, while a test result stays a pure function of its inputs, so Bazel's cache
- * holds.
+ * the test holds (ATTEMPT_ORDERS_DIGEST_FILE): a change to any input the digest holds (the
+ * targets' srcs and data and the Bun macro's pins, install inputs and runner) gives another digest,
+ * and so most likely another eighth and another second seed, while a test result stays a pure
+ * function of its inputs, so Bazel's cache holds.
  *
  * The partition is fixed and part of the test. Eighth `e` holds each cover order whose index in
  * the cover leaves `e` when divided by 8 (`all` holds the whole cover), and shard `index` of

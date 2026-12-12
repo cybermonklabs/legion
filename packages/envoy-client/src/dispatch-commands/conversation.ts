@@ -562,8 +562,8 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
     let latest: number | undefined;
     if (actor.kind === "session") {
       const thread = await client.getMessageThread(inReplyTo, actor.id).catch(() => undefined);
-      // The read checks no shape, so an answer that holds no message names no attempt: the reply
-      // then names attempt 1, as it does when the read fails.
+      // The read checks no shape, so an answer with no `message` member names no attempt through
+      // it; where its replies name none either, the reply names attempt 1, as for a failed read.
       const message =
         thread?.message?.id === inReplyTo
           ? thread.message

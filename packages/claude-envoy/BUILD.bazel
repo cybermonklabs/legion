@@ -255,11 +255,11 @@ bun_test(
     ],
 )
 
-# The digest of a host's order targets' inputs, which gives their eighth of the transition cover
-# and their second seed (packages/pi-shared/test/attempt-order-shards.ts): the SHA-256 of one line
-# per input file, its content's SHA-256 and its path with any bazel-out/<config>/bin/ prefix
-# removed, the lines sorted, so the digest is the same in every build configuration. A directory
-# among the inputs (a tree artifact) gives a line for each file under it. It is the command of
+# The digest of the order targets' inputs, which gives their eighth of the transition cover and
+# their second seed (packages/pi-shared/test/attempt-order-shards.ts): the SHA-256 of one line per
+# input file, its content's SHA-256 and its path with any bazel-out/<config>/bin/ prefix removed,
+# the lines sorted, so the digest is the same in every build configuration. A directory among the
+# inputs (a tree artifact) gives a line for each file under it. It is the command of
 # packages/pi-envoy/BUILD.bazel's digest of the Oh My Pi order targets.
 _ORDER_INPUTS_DIGEST = """
 set -euo pipefail
@@ -276,18 +276,29 @@ _ORDER_SHARDS = {
     "codex": 1,
 }
 
-# Each host's digest of the inputs its order targets name, their srcs and data, which each target
-# reads through ATTEMPT_ORDERS_DIGEST_FILE. _PACKAGE holds the transitions file too, and Bazel
-# refuses a label named twice in srcs, so each is named once.
-[
-    genrule(
-        name = "attempt_orders_%s_digest" % host,
-        srcs = {f: None for f in ["tests/attempt-orders-%s-transitions.ts" % host] + _TEST_DATA}.keys(),
-        outs = ["attempt-orders-%s.sha256" % host],
-        cmd = _ORDER_INPUTS_DIGEST,
-    )
-    for host in _ORDER_SHARDS
+# The inputs every Bun test target holds through its macro (bazel/bun/defs.bzl's _PINS and
+# _INSTALL, and its runner), all source files: the digest holds them too, so a change to the
+# install, the Bun version, the Bazel pins or the runner draws another eighth as well. It leaves
+# out @bun//:bun, a binary that differs by platform, and @bun_deps//:package.json, which bun.lock
+# decides.
+_ORDER_DIGEST_MACRO_INPUTS = [
+    "//:.bun-version",
+    "//:bazel_pins",
+    "//:bun_install_inputs",
+    "//bazel/bun:runner.sh",
 ]
+
+# The digest of the inputs the Claude Code and Codex order targets name, their srcs and data, and
+# the macro's inputs above, which each target reads through ATTEMPT_ORDERS_DIGEST_FILE. _PACKAGE
+# holds both transitions files, so both hosts' targets name the same inputs and share one digest,
+# and the two hosts draw the same eighth and second seed. Bazel refuses a label named twice in
+# srcs, so each is named once.
+genrule(
+    name = "attempt_orders_digest",
+    srcs = {f: None for f in _TEST_DATA + _ORDER_DIGEST_MACRO_INPUTS}.keys(),
+    outs = ["attempt-orders.sha256"],
+    cmd = _ORDER_INPUTS_DIGEST,
+)
 
 # The Claude Code and Codex order targets, which the pi-shared population runs
 # (.github/ci/configurations.json, configuration pi-shared, job pi-shared of
@@ -295,18 +306,18 @@ _ORDER_SHARDS = {
 # target, outside normal Bun discovery. On a run that changes a host's targets' inputs, its targets
 # together run one eighth of the host's transition cover and the seeded orders of two seeds: 2471,
 # which each target's env passes, and a second seed. The eighth and the second seed come from the
-# digest of the targets' own inputs (attempt_orders_<host>_digest above), so a test result is a
+# digest of the targets' own inputs (attempt_orders_digest above), so a test result is a
 # pure function of its inputs and Bazel's cache holds. Each script keeps its single named test's
-# 480000 ms guard, and the population's flags give a "long" test a 480 s bound
-# (--test_timeout=60,300,480,3600).
+# 480000 ms guard for a run outside Bazel, and the population's flags give a "long" test a 300 s
+# bound (--test_timeout=60,300,300,3600), which fires first inside the pi-shared job.
 [
     bun_test(
         name = "bun_test_orders_%s_%d" % (host, shard),
         timeout = "long",
         srcs = ["tests/attempt-orders-%s-transitions.ts" % host],
-        data = _TEST_DATA + [":attempt_orders_%s_digest" % host],
+        data = _TEST_DATA + [":attempt_orders_digest"],
         env = {
-            "ATTEMPT_ORDERS_DIGEST_FILE": "attempt-orders-%s.sha256" % host,
+            "ATTEMPT_ORDERS_DIGEST_FILE": "attempt-orders.sha256",
             "ATTEMPT_ORDERS_SEED": "2471",
             "ATTEMPT_ORDERS_SHARD": "%d/%d" % (shard, count),
         },

@@ -3732,11 +3732,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               return reserved;
             };
             const delivery = rendered.delivery;
-            // The refusal is posted as one action on the attempt's owner, as every reply on it
-            // is, and that action reads what is saved of the Send again first: a Stop's
-            // withdrawal, a native write or its confirmation, a command record or Oh My Pi's
-            // hold of the Send saved while the post waited accounts for it. Nothing is posted
-            // then, and the frame goes back to the listener to take the path that outcome gives.
+            // The refusal is posted as one action on the attempt's owner, as every reply on an
+            // attempt the session reserved is, and that action reads what is saved of the Send
+            // again first: a Stop's withdrawal, a native write or its confirmation, a command
+            // record or Oh My Pi's hold of the Send saved while the post waited accounts for it.
+            // Nothing is posted then, and the frame goes back to the listener to take the path
+            // that outcome gives.
             const refuseAtBound = async (): Promise<void> => {
               owner.waitingHandoffs.delete(held);
               held.release();

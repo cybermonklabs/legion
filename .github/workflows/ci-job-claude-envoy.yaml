@@ -37,7 +37,7 @@ jobs:
     name: claude-envoy-share
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-claude-envoy-jobs-12-minute-limit
-    timeout-minutes: 12 # 335 s in the run at 012247a8, < 576 s, 80% of 720 s
+    timeout-minutes: 12 # 403 s in the run at 193bf73e, < 576 s, 80% of 720 s
     env:
       JOB_TIMEOUT_MINUTES: 12 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       CONFIGURED_GROUP: claude-envoy/claude-envoy

@@ -1402,7 +1402,7 @@ cd packages/claude-envoy && LEGION_TEST_CLAUDE="$TMPDIR/claude-code/node_modules
 The attempt-order transition covers and seeded orders run outside every package's `bun run test`, in Bazel targets of their own.
 A CI run that changes their inputs runs the model rows of each host whole (`//packages/pi-shared:bun_test_models_<host>`, for `claude`, `codex` and `pi`) and, for each host whose order targets' inputs changed, those order targets: `//packages/claude-envoy:bun_test_orders_claude_<index>` (6 shards), `//packages/claude-envoy:bun_test_orders_codex_0` (1 shard) and `//packages/pi-envoy:bun_test_orders_pi_<index>` (4 shards).
 Together a host's order targets run one eighth of the host's transition cover and the seeded orders of two seeds: 2471, which each target's `env` sets, and a second seed.
-The eighth and the second seed come from the SHA-256 digest of the targets' own Bazel inputs, which a genrule beside them writes (`attempt_orders_<host>_digest`), so a test result is a pure function of its inputs and Bazel's cache holds.
+The eighth and the second seed come from the SHA-256 digest of the targets' own Bazel inputs, which a genrule beside them writes over their srcs and data and the Bun macro's pins, install inputs and runner (`attempt_orders_digest`, which Claude Code's and Codex's targets share, since they name the same inputs, and `attempt_orders_pi_digest`), so a test result is a pure function of its inputs and Bazel's cache holds.
 The eighth is the digest's first 8 hex digits as an integer modulo 8, and the second seed its next 8 hex digits as an unsigned 32-bit integer (`packages/pi-shared/test/attempt-order-shards.ts`).
 So one change runs one eighth of each cover, and the next change to the same inputs most likely another.
 

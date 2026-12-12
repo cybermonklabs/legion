@@ -121,7 +121,7 @@ bun_test(
 # line per input file, its content's SHA-256 and its path with any bazel-out/<config>/bin/ prefix
 # removed, the lines sorted, so the digest is the same in every build configuration. A directory
 # among the inputs (a tree artifact) gives a line for each file under it. It is the command of
-# packages/claude-envoy/BUILD.bazel's digests of the Claude Code and Codex order targets.
+# packages/claude-envoy/BUILD.bazel's digest of the Claude Code and Codex order targets.
 _ORDER_INPUTS_DIGEST = """
 set -euo pipefail
 for f in $(SRCS); do
@@ -130,12 +130,21 @@ done | xargs -0 sha256sum | sed -E 's#^([0-9a-f]{64})  bazel-out/[^/]+/bin/#\\1 
   LC_ALL=C sort -u | sha256sum | cut -d ' ' -f 1 > $@
 """
 
-# The digest of the inputs the Oh My Pi order targets name, their srcs and data, which each target
-# reads through ATTEMPT_ORDERS_DIGEST_FILE. _TEST_DATA holds the transitions file too, and Bazel
-# refuses a label named twice in srcs, so each is named once.
+# The digest of the inputs the Oh My Pi order targets name, their srcs and data, and the inputs
+# every Bun test target holds through its macro (bazel/bun/defs.bzl's _PINS and _INSTALL, and its
+# runner), all source files, so a change to the install, the Bun version, the Bazel pins or the
+# runner draws another eighth as well; it leaves out @bun//:bun, a binary that differs by
+# platform, and @bun_deps//:package.json, which bun.lock decides. Each target reads it through
+# ATTEMPT_ORDERS_DIGEST_FILE. _TEST_DATA holds the transitions file too, and Bazel refuses a label
+# named twice in srcs, so each is named once.
 genrule(
     name = "attempt_orders_pi_digest",
-    srcs = {f: None for f in ["test/attempt-orders-pi-transitions.ts"] + _TEST_DATA}.keys(),
+    srcs = {f: None for f in ["test/attempt-orders-pi-transitions.ts"] + _TEST_DATA + [
+        "//:.bun-version",
+        "//:bazel_pins",
+        "//:bun_install_inputs",
+        "//bazel/bun:runner.sh",
+    ]}.keys(),
     outs = ["attempt-orders-pi.sha256"],
     cmd = _ORDER_INPUTS_DIGEST,
 )

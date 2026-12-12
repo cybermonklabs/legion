@@ -48,8 +48,8 @@ bun_test(
 
 # Job pi-shared (unit pi-shared/pi-shared): the test script's second command (`bun run test:jj`:
 # src/jj-attribution.test.ts alone, at --timeout 240000, which the package's `"//"` note sizes).
-# It runs the host's jj (on PATH), refusing on GitHub Actions without one. Its Bazel timeout, 480 s
-# for a "long" test under the pi-shared configuration's --test_timeout=60,300,480,3600, is above
+# It runs the host's jj (on PATH), refusing on GitHub Actions without one. Its Bazel timeout, 300 s
+# for a "long" test under the pi-shared configuration's --test_timeout=60,300,300,3600, is above
 # that guard, so a hung row ends at the guard the note sizes.
 bun_test(
     name = "bun_test_jj_attribution",
@@ -64,8 +64,9 @@ bun_test(
 # configuration pi-shared, job pi-shared of .github/workflows/ci-job-pi-shared.yaml) beside the
 # Claude Code and Codex order targets: each host's model rows and /order-cell witnesses, whole,
 # outside normal Bun discovery. Each target runs the one `test:models` script, and its
-# ATTEMPT_ORDERS_MODEL_HOST alone selects the host. The script sets a 480000 ms row guard, but the
-# population's flags bound a "long" test to 480 s (`--test_timeout=60,300,480,3600`), a bound that
+# ATTEMPT_ORDERS_MODEL_HOST alone selects the host. The script sets a 480000 ms row guard for a run
+# outside Bazel, but the population's flags bound a "long" test to 300 s
+# (`--test_timeout=60,300,300,3600`), a bound that
 # starts before Bun does, so it ends a hung row first. :test_support leaves out the model rows and
 # their reference driver, so each target names the rows' file in srcs and
 # test/attempt-orders-reference.ts in data. The rows' other imports, test/attempt-orders.ts,
