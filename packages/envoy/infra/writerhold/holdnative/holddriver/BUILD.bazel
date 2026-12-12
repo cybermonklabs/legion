@@ -76,6 +76,7 @@ go_test(
         "exclusion_test.go",
         "observer_topology_test.go",
         "ports_test.go",
+        "report_refusal_outcome_test.go",
         "unenforcing_replica_outcome_test.go",
         "unenforcing_replica_test.go",
         "verdicts_test.go",
@@ -102,6 +103,7 @@ go_test(
         "requires-network",
     ],
     deps = [
+        "//packages/envoy/infra/writerhold",
         "//packages/envoy/infra/writerhold/holdnative",
         "//packages/envoy/infra/writerhold/internal/dialobserve",
         "//packages/envoy/internal/bus",

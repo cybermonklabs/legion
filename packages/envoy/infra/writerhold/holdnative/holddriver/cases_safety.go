@@ -882,8 +882,6 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 	ev["hold_status_phase"] = st.Phase
 
 	changed := snapshotErr == nil && (d1.Streams["KV_"+bus.CIStateBucket].Present || d1.Digest != d0.Digest)
-	refusal := unenforcingReplicaProbeRefusal(stderr)
-	ev["probe_admission_refusal"] = refusal
 	var windows []authorizationWindow
 	var supplied map[uint64]bool
 	outside := false
@@ -898,7 +896,11 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 			}
 		}
 	}
-	outcome := authorizationOutcome(changed, windows, outside, supplied, st.Phase, code, refusal)
+	outcome, refusal := unenforcingReplicaDetectionOutcome(unenforcingReplicaDetectionObservation{
+		Changed: changed, Windows: windows, Outside: outside, Supplied: supplied,
+		Phase: st.Phase, Exit: code, Stderr: stderr,
+	})
+	ev["probe_admission_refusal"] = refusal
 	if changed {
 		return ev, outcome, "unchanged-protected-state",
 			fmt.Sprintf("callback changed protected data despite unenforcing auth replica: ci_state_created=%t d0=%s d1=%s",

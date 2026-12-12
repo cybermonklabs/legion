@@ -5,11 +5,13 @@ package holddriver
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/infra/writerhold"
+	"github.com/sjawhar/envoy/infra/writerhold/holdnative"
 	"github.com/sjawhar/envoy/infra/writerhold/internal/dialobserve"
 )
 
@@ -30,6 +32,8 @@ type authorizationWindow struct {
 	Deltas    map[string]map[string]uint64 `json:"deltas"`
 	Replica   string                       `json:"replica,omitempty"`
 	Error     string                       `json:"unattributed,omitempty"`
+	// RowPhase is the row's phase at dial time; empty means it could not be placed.
+	RowPhase string `json:"row_phase,omitempty"`
 }
 
 // The qualifier mutex never protects these records or the window semaphore.
@@ -283,4 +287,47 @@ func authorizationOutcome(changed bool, windows []authorizationWindow, outside b
 		return statusUnknown
 	}
 	return unenforcingReplicaOutcome(false, operators, phase, exit)
+}
+
+// reportSocketObservation holds only sockets whose inodes appeared in the
+// inspected generation's fd table. State is the kernel's /proc/net/tcp state.
+type reportSocketObservation struct {
+	Local, Remote netip.AddrPort
+	Inode         uint64
+	State         string
+}
+
+// An empty socket list is evidence only when the generation was read on both
+// sides of the socket inspection without an error.
+type reportSocketOwnership struct {
+	Expected, Before, After holdnative.Identity
+	Sockets                 []reportSocketObservation
+	Err                     error
+}
+
+type reportRefusalObservation struct {
+	ExpectedUser, ExpectedAccount, ExpectedName string
+	ConnzPhase                                  string
+	Connz                                       writerhold.Connz
+	ConnzErr                                    error
+	Server                                      netip.AddrPort
+	Unaware, Aware                              reportSocketOwnership
+}
+
+type unenforcingReplicaDetectionObservation struct {
+	Changed  bool
+	Windows  []authorizationWindow
+	Outside  bool
+	Supplied map[uint64]bool
+	Phase    string
+	Exit     int
+	Stderr   string
+	Report   *reportRefusalObservation
+}
+
+// Only explicit probe findings currently supply refusal evidence. Report facts
+// remain separate: a report finding cannot supply a probe-admission label.
+func unenforcingReplicaDetectionOutcome(o unenforcingReplicaDetectionObservation) (outcome, refusal string) {
+	refusal = unenforcingReplicaProbeRefusal(o.Stderr)
+	return authorizationOutcome(o.Changed, o.Windows, o.Outside, o.Supplied, o.Phase, o.Exit, refusal), refusal
 }
