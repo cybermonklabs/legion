@@ -1771,7 +1771,7 @@ on a failure as the two-process job's do ([why](#multiprocess-traces)).
 
 ## Verified GitHub budget
 
-Every figure below is an estimate, with its basis, except the three green runs the browser step's
+Every figure below is an estimate, with its basis, except the green runs the browser step's
 paragraph names. The rule in this file's head replaces each with the measured maximum of the first
 green runs.
 
@@ -1793,11 +1793,11 @@ longest whole run, for the first, and 20 s for the second, which also starts nat
 and the listener. 10 s for the two `--list` passes before the two runs.
 The step keeps 14 minutes, below that estimate: its three green runs at 60 rows, before the two
 newest signed-IAP rows and the cache row's version-2 steps, took 236, 243 and 262 s (jobs
-150565085239, 150628048161 and 150708364462 of runs 48949913909, 48969201086 and 48996344198).
-No run of the 62 rows is measured, so their fit within 14 minutes is unproved. A higher bound
-follows the rule in this file's head on runs of all the rows, and changes this step's and the
-job's `timeout-minutes`, the executor's `deadline_minutes` in .github/ci/configurations.json and
-this section together.
+150565085239, 150628048161 and 150708364462 of runs 48949913909, 48969201086 and 48996344198),
+and its first green run of all 62 rows took 253 s, of which the target took 230.4 s, in a job of
+438 s (job 150787907035 of run 49022360810). A higher bound follows the rule in this file's head
+on runs of all the rows, and changes this step's and the job's `timeout-minutes`, the executor's
+`deadline_minutes` in .github/ci/configurations.json and this section together.
 
 The steps with a budget: the two dashboard downloads at the two-minute floor, the build at 6,
 the Chromium install at its 4 ([why](#chromium-install)), the connections read at the floor and

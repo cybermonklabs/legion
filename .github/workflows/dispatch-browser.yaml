@@ -640,7 +640,7 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#verified-github-rows
       - name: Browser-test verified GitHub snippets, accounts and shared cache
         if: inputs.ci-ok-changes != ''
-        timeout-minutes: 14 # Kept below the 15-min row estimate: 60 rows took at most 262 s.
+        timeout-minutes: 14 # Kept below the 15-min row estimate: the 62 rows took 253 s.
         uses: ./.github/actions/bazel-test
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
