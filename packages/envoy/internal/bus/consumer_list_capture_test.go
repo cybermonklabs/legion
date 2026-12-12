@@ -127,7 +127,7 @@ func TestCaptureTheConsumerListAnswers(t *testing.T) {
 			info, err := wake.Info(ctx)
 			return info.AckFloor.Stream, err == nil && info.AckFloor.Stream == first
 		})
-		reply, err := owner.Connection().RequestWithContext(forgedWait(t), consumerListSubject, []byte(`{"offset":0}`))
+		reply, err := owner.Connection().RequestWithContext(rowWait(t), consumerListSubject, []byte(`{"offset":0}`))
 		if err != nil {
 			t.Fatalf("read the consumer list: %v", err)
 		}
@@ -153,7 +153,7 @@ func TestCaptureTheConsumerListAnswers(t *testing.T) {
 		}
 		conn := testnats.Connect(t, up)
 		reply := testwait.Until(t, "the hub's consumer list to name svc-lone missing", func() ([]byte, bool) {
-			reply, err := conn.RequestWithContext(forgedWait(t), consumerListSubject, []byte(`{"offset":0}`))
+			reply, err := conn.RequestWithContext(rowWait(t), consumerListSubject, []byte(`{"offset":0}`))
 			if err != nil {
 				return nil, false
 			}

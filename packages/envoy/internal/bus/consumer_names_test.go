@@ -94,7 +94,7 @@ func TestCaptureConsumerNamesPages(t *testing.T) {
 	conn := testnats.Connect(t, testnats.URL(t))
 	page := func(offset int) json.RawMessage {
 		t.Helper()
-		answer, err := conn.RequestWithContext(forgedWait(t), StreamConsumerNamesSubject, fmt.Appendf(nil, `{"offset":%d}`, offset))
+		answer, err := conn.RequestWithContext(rowWait(t), StreamConsumerNamesSubject, fmt.Appendf(nil, `{"offset":%d}`, offset))
 		if err != nil {
 			t.Fatalf("read the page at offset %d: %v", offset, err)
 		}

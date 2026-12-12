@@ -13,6 +13,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -139,14 +140,23 @@ func storedFrontier(t *testing.T, kv natsgo.KeyValue) (Frontier, uint64) {
 
 // useKV moves s onto a handle of its bucket whose legacy calls wrap answers, as a connection that
 // loses an answer does, with a watcher of its own over the same bucket: the store's handle is its
-// watcher's, so every read and write goes through wrap from here on. The replaced watcher is ended
-// first.
+// watcher's, so every read and write goes through wrap from here on. A write sent under its
+// caller's context goes through the handle's jetstream handle (bus.KeyValue.UpdateWithin, as the
+// floor's head is), so a wrapper with a jetstream twin (kvchunktest.HeadFailing.Watching) has the
+// twin installed there too. The replaced watcher is ended first.
 func useKV(t *testing.T, s *Store, wrap func(natsgo.KeyValue) natsgo.KeyValue) {
 	t.Helper()
 	old := s.watch()
 	kv := old.KV()
 	old.End(testwait.Context(t))
-	wrapped := bus.NewKeyValue(wrap(kv.Legacy()), kv.WatchHandle(), kv.Streams())
+	legacy := wrap(kv.Legacy())
+	watch := kv.WatchHandle()
+	if twin, ok := legacy.(interface {
+		Watching(inner jetstream.KeyValue) jetstream.KeyValue
+	}); ok {
+		watch = twin.Watching(watch)
+	}
+	wrapped := bus.NewKeyValue(legacy, watch, kv.Streams())
 	s.openMu.Lock()
 	s.watcher = kvwatch.New(storeName, wrapped, cache{s}, kvwatch.WithLogger(s.log))
 	s.watcher.Start()

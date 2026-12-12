@@ -173,6 +173,7 @@ go_test(
         "proxy_test.go",
         "relay_test.go",
         "reply_hold_relay_test.go",
+        "reply_test.go",
         "responsetimer_test.go",
         "silent_websocket_test.go",
         "stall_test.go",
