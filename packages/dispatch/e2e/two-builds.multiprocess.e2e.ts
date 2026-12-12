@@ -271,6 +271,29 @@ async function seedEveryRoute(): Promise<Seeded> {
     content: `# Math notes\n\n${shown.mathDocument}\n`,
     name: "math-notes.md",
   });
+  // The math document holds what a later writer already stored, not a Markdown write this
+  // release may create: it keeps its own Yjs history and prose, and both services release their
+  // cached rooms before the fixture's update is appended, so either process loads the native
+  // nodes from storage. Only a page whose build draws math opens it (`drawsMath`). The release
+  // of the rooms also clears every agent-stream answer, so it comes before the live turn below
+  // is published.
+  const math = (
+    JSON.parse(
+      readFileSync(
+        new URL("../../envoy/internal/dispatch/pmdoc/testdata/math-fixtures.json", import.meta.url),
+        "utf8"
+      )
+    ) as Pick<PmdocFixture, "name" | "yjs_update_v1_b64">[]
+  ).find((fixture) => fixture.name === "math-marks");
+  if (!math) throw new Error("the shared math-marks reader fixture is missing");
+  await quiesceDocuments({ process: "a" });
+  await quiesceDocuments({ process: "b" });
+  await sql(`
+    insert into doc_updates (artifact_id, version, update)
+    select '${mathDocument.artifact.id}'::uuid, coalesce(max(version), 0) + 1,
+           decode('${math.yjs_update_v1_b64}', 'base64')
+    from doc_updates where artifact_id = '${mathDocument.artifact.id}'::uuid
+  `);
   const document = await createProjectDocument("CORE", {
     content: `# Handbook\n\n${shown.document}\n`,
     name: "handbook.md",
@@ -326,27 +349,6 @@ async function seedEveryRoute(): Promise<Seeded> {
   );
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
   await seedDeliveryFixture();
-  // The math document holds what a later writer already stored, not a Markdown write this
-  // release may create: it keeps its own Yjs history and prose, and both services release their
-  // cached rooms before the fixture's update is appended, so either process loads the native
-  // nodes from storage. Only a page whose build draws math opens it (`drawsMath`).
-  const math = (
-    JSON.parse(
-      readFileSync(
-        new URL("../../envoy/internal/dispatch/pmdoc/testdata/math-fixtures.json", import.meta.url),
-        "utf8"
-      )
-    ) as Pick<PmdocFixture, "name" | "yjs_update_v1_b64">[]
-  ).find((fixture) => fixture.name === "math-marks");
-  if (!math) throw new Error("the shared math-marks reader fixture is missing");
-  await quiesceDocuments({ process: "a" });
-  await quiesceDocuments({ process: "b" });
-  await sql(`
-    insert into doc_updates (artifact_id, version, update)
-    select '${mathDocument.artifact.id}'::uuid, coalesce(max(version), 0) + 1,
-           decode('${math.yjs_update_v1_b64}', 'base64')
-    from doc_updates where artifact_id = '${mathDocument.artifact.id}'::uuid
-  `);
   return {
     agentArtifact,
     broadcast: broadcast.id,

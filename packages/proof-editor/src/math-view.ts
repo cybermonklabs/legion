@@ -296,9 +296,9 @@ export function mathViewPlugin(scrollerLabels: ScrollerLabels | undefined) {
           }
           if (target === undefined) return false;
           view.dispatch(
-            // ProseMirror's own transaction flag shows the caret the reader just moved, not the page's place.
             view.state.tr
               .setSelection(TextSelection.create(view.state.doc, target))
+              // ProseMirror's own transaction flag shows the caret the reader just moved, not the page's place.
               .scrollIntoView()
           );
           return true;
