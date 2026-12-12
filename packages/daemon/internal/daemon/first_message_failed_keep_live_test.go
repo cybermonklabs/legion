@@ -35,6 +35,12 @@ func TestAFailedKeepDoesNotStartARole(t *testing.T) {
 				opts.listenerPublishDeny = []string{"notifications.envoy.kept.>"}
 			}
 			r := startRig(t, opts)
+			defer func() {
+				if t.Failed() {
+					natsLog, _ := os.ReadFile(r.nats.log)
+					t.Logf("listener output:\n%s\nNATS output:\n%s", r.listener.Output(), natsLog)
+				}
+			}()
 			dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Failed keep proof"}, nil)
 			var created struct {
 				Key string `json:"key"`
