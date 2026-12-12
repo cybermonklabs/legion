@@ -130,6 +130,9 @@ func repairWait(ctx context.Context, delay time.Duration) bool {
 func (c *Consumers) repairGap(ctx context.Context, epoch record.IntakeEpoch, handlers []Handler) error {
 	switch epoch.Consumer {
 	case dispatchConsumerName(c.spec.Project):
+		if seededDispatchGap(epoch) {
+			return errors.New("the seeded Dispatch gap awaits the boot listing and catch-up")
+		}
 		return c.repairDispatch(ctx, epoch, handlers)
 	case githubConsumerName(c.spec.Project):
 		if c.spec.RepairGitHub == nil {
