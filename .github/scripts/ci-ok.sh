@@ -106,10 +106,11 @@
 # run, including producers and legs inside a successful mixed caller. Whole-caller skips are
 # accepted like other unselected skips, but are not passes. After either verdict each held
 # producer gets its own `not run at this head` line, apart from the jobs that ran and passed.
-# The job summary and one notice annotation repeat those lines so the pull request's checks
-# show what a green ci-ok did not run. The explanation states that the merge group requests
-# every required eligible target and native Bazel caches decide reuse. A run that held
-# nothing back writes no summary or notice; merge-group reports therefore write neither.
+# The job summary and notice annotations repeat those lines, each notice as many whole lines as
+# GitHub keeps, so the pull request's checks show what a green ci-ok did not run. The
+# explanation states that the merge group requests every required eligible target and native
+# Bazel caches decide reuse. A run that held nothing back writes no summary or notice;
+# merge-group reports therefore write neither.
 #
 # Run from anywhere:
 #   NEEDS=... EVENT=... SELECTED_BY=... PULL_REQUEST_ONLY=... PULL_REQUEST_ON_SCHEDULE=... \
@@ -320,11 +321,35 @@ if [ "${#not_run[@]}" -gt 0 ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "**Ran and passed at this head:** $passed_text"
   } >>"$GITHUB_STEP_SUMMARY"
 fi
-# The same jobs as one notice annotation (the header says why). One annotation for all of them:
-# Actions keeps at most ten notices a step. %0A is a workflow command's newline.
+# GitHub cuts an annotation's message at 4,096 characters, and Actions keeps ten notices a step.
 if [ "${#not_run[@]}" -gt 0 ]; then
-  notice=$(printf '%s%%0A' "${not_run[@]}")
-  echo "::notice title=ci-ok did not run every job the tool reached at this head::${notice%\%0A}"
+  title='ci-ok did not run every job the tool reached at this head'
+  messages=()
+  starts=()
+  length=0
+  for i in "${!not_run[@]}"; do
+    line=${not_run[i]}
+    if [ "${#messages[@]}" -gt 0 ] && [ $((length + 1 + ${#line})) -le 4096 ]; then
+      messages[-1]+="%0A$line"
+      length=$((length + 1 + ${#line}))
+    else
+      messages+=("$line")
+      starts+=("$i")
+      length=${#line}
+    fi
+  done
+  if [ "${#messages[@]}" -gt 10 ]; then
+    left_out="These notices leave out $((${#not_run[@]} - starts[9])) of the ${#not_run[@]} callers, jobs"
+    left_out+=" and legs not run at this head; the job summary and this step's log list every one of them."
+    messages=("${messages[@]:0:9}" "$left_out")
+  fi
+  if [ "${#messages[@]}" -eq 1 ]; then
+    echo "::notice title=$title::${messages[0]}"
+  else
+    for i in "${!messages[@]}"; do
+      echo "::notice title=$title ($((i + 1)) of ${#messages[@]})::${messages[i]}"
+    done
+  fi
 fi
 
 if [ "${#errors[@]}" -gt 0 ]; then
