@@ -21,14 +21,17 @@ package legion
 // store the project's cursor drops runs on the runner too, and applies nothing (cursor.drops). A
 // project keeps at most stateMaxWaiting messages waiting on its runner: a message past that runs
 // on a key of its own beside the runner and makes no read (judgeCrowded), and what the read in
-// flight then leaves owed is cursor.afterRead's rule. A project has at most one whole read in
-// flight, since its reads run on its runner, and at most one owed (cursor.readReasons), and the
-// intake has at most stateMaxReads in flight, every project's together. One rule decides whether a
-// call for a read makes it now or owes it, and which message holds an owed read (cursor.readFor),
-// and a project's whole reads start ReadRetryAfter apart at the least, whatever their reasons, the
-// starting read included. legion_event_cursors says how far the project's observations have
-// followed its daemon (cursor), and legion_event_parts holds the messages of a transaction the
-// daemon split over several until the last one arrives (part).
+// flight then leaves owed is cursor.afterRead's rule. A read made where no sequence gap stands,
+// which keeps the cursor where it stands, is cut short and owed again once stateKeepWaiting
+// messages wait behind it (messageKey), so its messages run in their order rather than past the
+// cap. A project has at most one whole read in flight, since its reads run on its runner, and at
+// most one owed (cursor.readReasons), and the intake has at most stateMaxReads in flight, every
+// project's together. One rule decides whether a call for a read makes it now or owes it, and
+// which message holds an owed read (cursor.readFor), and a project's whole reads start
+// ReadRetryAfter apart at the least, whatever their reasons, the starting read included.
+// legion_event_cursors says how far the project's observations have followed its daemon (cursor),
+// and legion_event_parts holds the messages of a transaction the daemon split over several until
+// the last one arrives (part).
 //
 // This file holds the intake's lifecycle and wiring: the durable and its policy, the intake's run,
 // its take-over and its starting points, each message's key and delivery and what an attempt at it
@@ -568,11 +571,16 @@ func (in *Intake) startBlocked(ctx context.Context, reason string) (bool, error)
 // project's messages one at a time, and counts it among the messages that wait on that runner
 // (waiting). A message that arrives while stateMaxWaiting of its project's messages wait is keyed
 // by the project's crowded key instead (crowdedKey), and is not counted: it waits on no read of the
-// project (judgeCrowded). A message of a snapshot answer, one that carries a snapshot, is keyed by
-// its project's snapshot key (snapshotKey) and is not counted either: it goes to the read that
-// waits for it, which waits on the project's runner (deliverPart). A message whose envelope or
-// payload does not decode, or that names no project, is keyed by its subject, and deliver reports
-// it.
+// project (judgeCrowded). A message keyed to the runner that brings the messages waiting there to
+// stateKeepWaiting or more while a whole read made where no sequence gap stands holds the runner
+// cuts that read short, once (readInFlight.cut, readCut): the read is owed again and the messages
+// behind it run in their order, so none of them reaches the crowded key while such a read is in
+// flight, unless stateKeepWaiting more arrive between the cut and the moment the runner has drained
+// below stateMaxWaiting (Intake.readWhole). A message of a snapshot answer, one that carries a
+// snapshot, is keyed by its project's snapshot key (snapshotKey) and is not counted either: it goes
+// to the read that waits for it, which waits on the project's runner (deliverPart). A message whose
+// envelope or payload does not decode, or that names no project, is keyed by its subject, and
+// deliver reports it.
 func (in *Intake) messageKey(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 	var envelope contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
@@ -595,6 +603,13 @@ func (in *Intake) messageKey(msg *natsgo.Msg) (string, *contracts.Envelope, bool
 	}
 	in.waiting.projects[head.Project]++
 	in.waiting.keyed[msg] = head.Project
+	if waiting := in.waiting.projects[head.Project]; waiting >= stateKeepWaiting {
+		if flight, reading := in.reading[head.Project]; reading && flight.cut != nil {
+			flight.cut(readCut{waiting: waiting})
+			flight.cut = nil
+			in.reading[head.Project] = flight
+		}
+	}
 	return head.Project, &envelope, true
 }
 

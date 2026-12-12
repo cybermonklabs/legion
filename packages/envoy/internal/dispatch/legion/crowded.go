@@ -21,8 +21,23 @@ import (
 // is acknowledged, a message handed back with a delay included. So a project in a read holds
 // stateMaxWaiting messages that wait and one that holds the owed read, 17 of the 256, and at most
 // stateMaxReads projects are in a read at once, which stateMaxReads says leaves the window room for
-// the parts those reads wait for.
+// the parts those reads wait for. A whole read made where no sequence gap stands is cut short once
+// stateKeepWaiting messages wait behind it (Intake.messageKey), so a message of its project past
+// the cap comes only where stateKeepWaiting more arrive between the cut and the moment the runner
+// has drained below the cap.
 const stateMaxWaiting = 16
+
+// stateKeepWaiting is how many of a project's messages waiting on its runner, the one running
+// included, cut short a whole read made where no sequence gap stands (owedRead.noGap) that holds
+// the runner (Intake.messageKey, readInFlight.cut). Such a read keeps the cursor where it stands so
+// that each move the stream holds past it is recorded as its own change, and a message past
+// stateMaxWaiting would instead be acknowledged unapplied beside the runner and leave a gap read
+// owed that records its snapshot over those moves (judgeCrowded, cursor.afterRead). The read cut
+// short is owed again, and the messages behind it run in their order. The message the read was
+// cut for is keyed to the runner as any, and the crowded key still takes a message only at
+// stateMaxWaiting, so a project still holds at most 17 messages of the window and the arithmetic
+// of stateMaxWaiting and stateMaxReads is unchanged.
+const stateKeepWaiting = stateMaxWaiting / 2
 
 // crowdedKeyPrefix begins each project's crowded key (crowdedKey). Its first byte is not UTF-8, so
 // no project and no subject is a key that begins with it: messageKey decodes a project from JSON,

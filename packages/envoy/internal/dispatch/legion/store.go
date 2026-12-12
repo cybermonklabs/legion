@@ -95,8 +95,10 @@ func (s ReadSource) typed() bool {
 // address has no legion_settings row a write could lock, and one with no cursor yet no cursor row
 // either (lockCursor's insert), so the rows' own locks cannot order them. Shared, it orders no
 // two applies of one project, which take turns on the cursor row. The lock of the address's row
-// (`for share`) stays beside it for a write of an earlier build, which takes no such lock. Two
-// projects whose keys hash alike take turns needlessly, and nothing else.
+// (`for share`) stays beside it for a write of an earlier build, which takes no such lock. The
+// record of a good read over the bus, which may retire the address and so write its row, takes the
+// lock alone first (lockRecord). Two projects whose keys hash alike take turns needlessly, and
+// nothing else.
 const (
 	lockReadSourceShared = `select pg_advisory_xact_lock_shared(hashtext('legion-read-source'), hashtext($1))`
 	lockReadSourceWrite  = `select pg_advisory_xact_lock(hashtext('legion-read-source'), hashtext($1))`
@@ -449,9 +451,10 @@ func settingWritten(ctx context.Context, tx pgx.Tx, project, before, stateURL st
 }
 
 // retireAddress retires project's typed address inside tx (retired_at), the transaction of the good
-// snapshot read that retires it (recordWhole), and reports whether it retired one: an address a
-// read retired before is left as it is. The row stays, so the address is still the project's
-// identity and its read's fallback (ReadSource).
+// snapshot read that retires it (recordWhole), which holds the project's read-source lock alone
+// (lockRecord), and reports whether it retired one: an address a read retired before is left as it
+// is. The row stays, so the address is still the project's identity and its read's fallback
+// (ReadSource).
 func retireAddress(ctx context.Context, tx pgx.Tx, project string) (bool, error) {
 	tag, err := tx.Exec(ctx, `update legion_settings set retired_at = now() where project = $1 and retired_at is null`, project)
 	if err != nil {

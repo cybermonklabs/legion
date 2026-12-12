@@ -661,6 +661,251 @@ func TestAnAddressReadInsideTheMinuteOfTheLastReadIsDeferredAndMade(t *testing.T
 	}
 }
 
+// heldAnswer is a daemon's answer that accepts a snapshot request (part 0) and holds its body back,
+// for the test to publish (rig.mustPublishSnapshot) or never.
+func heldAnswer(request snapshotRequestSeen) []map[string]any {
+	return []map[string]any{partZero(request, rigRun)}
+}
+
+// busyAnswer is a daemon's answer to a snapshot request that is the error busy
+// (contracts.LegionStateSnapshotBusy): another snapshot of the daemon is in flight.
+func busyAnswer(request snapshotRequestSeen) []map[string]any {
+	return []map[string]any{errorAnswer(request, rigRun, contracts.LegionStateSnapshotBusy)}
+}
+
+// takeOverAfterTheRelease opens a rig whose INFRA address is typed, which a first intake reads at
+// 10 (planning) while INFRA's daemon answers no snapshot request. That intake stops, and the daemon
+// takes the release that answers the request: it answers each request from then on with answers
+// in turn, and every request past them with the last. A second intake then takes over, a minute
+// after the starting read, and its take-over calls for the address read. It answers the rig, the
+// responder and the rows the starting read stored.
+func takeOverAfterTheRelease(t *testing.T, answers ...snapshotAnswer) (*intakeRig, *snapshotDaemons, []string) {
+	t.Helper()
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
+	seedTypedProject(t, rig.database, "INFRA", daemon.URL)
+	daemons := rig.snapshotDaemons()
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+	read := storedRows(t, rig.database, "INFRA")
+	rig.stop()
+
+	var mu sync.Mutex
+	daemons.answer("INFRA", func(request snapshotRequestSeen) []map[string]any {
+		mu.Lock()
+		answer := answers[0]
+		if len(answers) > 1 {
+			answers = answers[1:]
+		}
+		mu.Unlock()
+		return answer(request)
+	})
+	rig.acceptBound = 20 * time.Second
+	rig.start()
+	return rig, daemons, read
+}
+
+// publishMove publishes INFRA-1's move to the phase "move <seq>" as INFRA's message at seq, and
+// answers the row the move stores (storedRows).
+func (r *intakeRig) publishMove(seq int) string {
+	r.t.Helper()
+	phase := fmt.Sprintf("move %d", seq)
+	r.publish("INFRA", change(seq, "INFRA-1", moved("phase", phase)))
+	return fmt.Sprintf("INFRA-1/phase=%q", phase)
+}
+
+// TestAnAddressReadTheMessagesBehindItWouldPushPastTheCapIsCutShortAndSkipsNoMove: an address read
+// is made where no sequence gap stands, so each move the stream holds past the cursor is recorded
+// as its own change, however many arrive while the read is in flight (stateKeepWaiting). INFRA's
+// address is typed and read at 10, and its daemon takes the release that answers the snapshot
+// request (takeOverAfterTheRelease): the take-over's address read is in flight, the daemon
+// accepting the request and holding its answer back. INFRA publishes 22 moves meanwhile, 11 to 32,
+// each to a phase of its own, and each once the one before waits on INFRA's runner behind a read
+// in flight or has been applied or judged, so that the runner keeps up with them once no read
+// holds it; then the answer comes, at 32. The read is cut short once stateKeepWaiting messages wait
+// on INFRA's runner behind it, its request named in cutReadLine, so the answer comes too late for
+// it: nothing of it is recorded, the cursor owes the address read again, and the moves run in their
+// order. Every move is in the stored history in order, none is acknowledged unapplied beside the
+// runner (crowdedLine) and no read owes a gap, and the cursor stands at 32, the first move holding
+// the owed read. Once the read is due, that message makes it: the daemon now answers whole at 33,
+// past the cursor, so the read keeps the cursor and retires the address, and the move at 33
+// records the snapshot after itself, which writes nothing more. A read held past the cap would
+// have left the moves past it acknowledged unapplied and a gap read owed, whose snapshot records
+// their last value alone.
+func TestAnAddressReadTheMessagesBehindItWouldPushPastTheCapIsCutShortAndSkipsNoMove(t *testing.T) {
+	t.Parallel()
+	rig, daemons, read := takeOverAfterTheRelease(t, heldAnswer)
+	held := rig.awaitRequests(daemons.taken, 2)[1]
+
+	want := slices.Clone(read)
+	var holder uint64
+	for seq := 11; seq <= 32; seq++ {
+		want = append(want, rig.publishMove(seq))
+		if seq == 11 {
+			holder = rig.lastStreamSeq()
+		}
+		rig.waitFor(20*time.Second, func() bool {
+			_, judged := rig.judgedOrWaiting("INFRA")
+			return judged && (rig.waitingOn("INFRA") == 0 || rig.intake.readsNow("INFRA"))
+		}, func() string {
+			read, _ := rig.judgedOrWaiting("INFRA")
+			return fmt.Sprintf("INFRA's move at %d neither waits behind a read in flight nor was applied or judged: %s", seq, read)
+		})
+	}
+	body := daemonState("INFRA", 32, inPhase("move 32"))
+	rig.mustPublishSnapshot("INFRA", bodyMessages(held, rigRun, gzipPieces(t, strings.NewReader(body), 1), len(body), 32)...)
+	rig.settledHolding(1)
+
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("INFRA's stored rows are\n%v\nwant\n%v", got, want)
+	}
+	if reads := wholeReadsOf(t, rig.database, "INFRA"); len(reads) != 1 {
+		t.Errorf("INFRA's whole reads are %v, want the starting read alone: the address read was cut short, and no gap read was owed", reads)
+	}
+	if crowded := rig.logRecords(crowdedLine); len(crowded) != 0 {
+		t.Errorf("messages acknowledged unapplied beside INFRA's runner: %v, want none", crowded)
+	}
+	if c := cursorOf(t, rig.database, "INFRA"); c.lastSeq == nil || *c.lastSeq != 32 || !slices.Equal(c.readReasons, []string{ReadReasonAddress}) ||
+		c.readHolder == nil || uint64(*c.readHolder) != holder {
+		t.Errorf("INFRA's cursor is %s, want it at 32 owing the address read again, held by the move at 11 (stream sequence %d)", c, holder)
+	}
+	if cut := rig.logRecords(cutReadLine); len(cut) != 1 || cut[0]["project"] != "INFRA" || cut[0]["reasons"] != ReadReasonAddress ||
+		cut[0]["waiting"] != float64(stateKeepWaiting) || cut[0]["request"] != held.id {
+		t.Errorf("the cut lines are %v, want one naming INFRA, the address read, %d messages waiting and the request %s", cut, stateKeepWaiting, held.id)
+	}
+	if retiredAt(t, rig.database, "INFRA") != nil {
+		t.Errorf("INFRA's address retired at a read that was cut short")
+	}
+
+	daemons.answer("INFRA", wholeAnswer(t, daemonState("INFRA", 33, inPhase("move 33")), 33, 1))
+	rig.clock.advance(ReadRetryAfter + time.Second)
+	reads := rig.awaitWholeReadsOf("INFRA", 2)
+	requireWholeRead(t, reads[1], ReadReasonAddress, true)
+	want = append(want, rig.publishMove(33))
+	rig.settled()
+
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("INFRA's stored rows after the address read are\n%v\nwant\n%v", got, want)
+	}
+	if retiredAt(t, rig.database, "INFRA") == nil {
+		t.Errorf("INFRA's address is typed after its daemon answered, want it retired")
+	}
+	if reads := wholeReadsOf(t, rig.database, "INFRA"); len(reads) != 2 {
+		t.Errorf("INFRA's whole reads are %v, want the starting read and the address read alone", reads)
+	}
+	if seq, found := pendingSeqOf(t, rig.database, "INFRA"); found {
+		t.Errorf("INFRA's snapshot is still pending at %d after the move that reached it, want it recorded and gone", seq)
+	}
+	if c := cursorOf(t, rig.database, "INFRA"); c.lastSeq == nil || *c.lastSeq != 33 || c.readOwed || c.readHolder != nil {
+		t.Errorf("INFRA's cursor is %s, want it at 33 with nothing owed and no holder", c)
+	}
+}
+
+// TestAnAddressReadAnsweredBusyIsOwedAgainAndItsRetryKeepsTheCursor: a failed address read is owed
+// again for the address, not for retry, so the read after it is made where no sequence gap stands
+// too, and records each move the stream holds past the cursor as its own change. INFRA's address is
+// typed and read at 10, and its daemon takes the release that answers the snapshot request
+// (takeOverAfterTheRelease): it answers the take-over's address read busy, a failed read, after
+// which the cursor owes the address read and nothing else, and no message holds it. A minute on,
+// INFRA's move at 11 makes the owed read, and the daemon accepts it and holds its answer back while
+// INFRA moves at 12, 13 and 14, each to a phase of its own; it then answers whole at 14. The read
+// keeps the cursor at 10 and retires the address, and the four moves are applied after it: the
+// stored history is the starting read's rows, then each move, and nothing else. A read owed for
+// retry would have recorded its snapshot at 14 and moved the cursor there, so the history would
+// hold the last move alone.
+func TestAnAddressReadAnsweredBusyIsOwedAgainAndItsRetryKeepsTheCursor(t *testing.T) {
+	t.Parallel()
+	rig, daemons, read := takeOverAfterTheRelease(t, busyAnswer, heldAnswer)
+	reads := rig.awaitWholeReadsOf("INFRA", 2)
+	requireWholeRead(t, reads[1], ReadReasonAddress, false)
+	requireFailedWith(t, "the take-over's address read", reads[1], ErrSnapshotBusy)
+	rig.drained("INFRA")
+	if c := cursorOf(t, rig.database, "INFRA"); c.lastSeq == nil || *c.lastSeq != 10 ||
+		!slices.Equal(c.readReasons, []string{ReadReasonAddress}) || c.readHolder != nil {
+		t.Errorf("INFRA's cursor after the busy answer is %s, want it at 10 owing the address read again, not a retry, with no holder", c)
+	}
+	if retiredAt(t, rig.database, "INFRA") != nil {
+		t.Fatalf("INFRA's address retired at a read its daemon answered busy")
+	}
+
+	rig.clock.advance(ReadRetryAfter + time.Second)
+	want := append(slices.Clone(read), rig.publishMove(11))
+	retry := rig.awaitRequests(daemons.taken, 3)[2]
+	for seq := 12; seq <= 14; seq++ {
+		want = append(want, rig.publishMove(seq))
+	}
+	rig.waitFor(20*time.Second, func() bool { return rig.waitingOn("INFRA") == 4 }, func() string {
+		return fmt.Sprintf("%d of INFRA's messages wait on its runner, want the move at 11, whose read is in flight, and the three behind it", rig.waitingOn("INFRA"))
+	})
+	body := daemonState("INFRA", 14, inPhase("move 14"))
+	rig.mustPublishSnapshot("INFRA", bodyMessages(retry, rigRun, gzipPieces(t, strings.NewReader(body), 1), len(body), 14)...)
+	rig.settled()
+
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("INFRA's stored rows are\n%v\nwant\n%v", got, want)
+	}
+	reads = wholeReadsOf(t, rig.database, "INFRA")
+	if len(reads) != 3 {
+		t.Fatalf("INFRA's whole reads are %v, want the starting read, the busy address read and its retry", reads)
+	}
+	requireWholeRead(t, reads[2], ReadReasonAddress, true)
+	if retiredAt(t, rig.database, "INFRA") == nil {
+		t.Errorf("INFRA's address is typed after its daemon answered the retry, want it retired")
+	}
+	if c := cursorOf(t, rig.database, "INFRA"); c.lastSeq == nil || *c.lastSeq != 14 || c.readOwed || c.readHolder != nil {
+		t.Errorf("INFRA's cursor is %s, want it at 14 with nothing owed and no holder", c)
+	}
+	if seq, found := pendingSeqOf(t, rig.database, "INFRA"); found {
+		t.Errorf("INFRA's snapshot is still pending at %d after the move that reached it, want it recorded and gone", seq)
+	}
+}
+
+// TestAnAddressReadAGapJoinsIsNotCutShortAndIsOwedForRetry: a read is cut short for the messages
+// behind it, and owed again for its own reasons when it fails, only where every reason it is made
+// for is one made where no sequence gap stands; one that a gap joins is the catch-up the gap calls
+// for. INFRA's address is typed and read at 10, and its daemon answers the take-over's address
+// read busy (takeOverAfterTheRelease), so the cursor owes the address read. A minute on, INFRA's
+// message at 13 comes past a gap and makes the read, for the address and the gap; the daemon
+// accepts it and holds its answer back while stateKeepWaiting+2 more messages wait on INFRA's
+// runner behind it, and then answers busy. The read is recorded, failed, under the address with
+// both its reasons, and no cut is logged: it was in flight until the answer. The cursor owes it for
+// retry, and the gap the messages behind it call for after that, and the message at 13 holds it.
+func TestAnAddressReadAGapJoinsIsNotCutShortAndIsOwedForRetry(t *testing.T) {
+	t.Parallel()
+	rig, daemons, _ := takeOverAfterTheRelease(t, busyAnswer, heldAnswer)
+	rig.awaitWholeReadsOf("INFRA", 2)
+	rig.drained("INFRA")
+	if c := cursorOf(t, rig.database, "INFRA"); !slices.Equal(c.readReasons, []string{ReadReasonAddress}) {
+		t.Fatalf("control: INFRA's cursor after the busy answer is %s, want it owing the address read", c)
+	}
+
+	rig.clock.advance(ReadRetryAfter + time.Second)
+	rig.publishMove(13)
+	request := rig.awaitRequests(daemons.taken, 3)[2]
+	behind := stateKeepWaiting + 2
+	for seq := 14; seq < 14+behind; seq++ {
+		rig.publishMove(seq)
+	}
+	rig.waitFor(20*time.Second, func() bool { return rig.waitingOn("INFRA") == 1+behind }, func() string {
+		return fmt.Sprintf("%d of INFRA's messages wait on its runner, want the message at 13, whose read is in flight, and the %d behind it", rig.waitingOn("INFRA"), behind)
+	})
+	rig.mustPublishSnapshot("INFRA", busyAnswer(request)...)
+	reads := rig.awaitWholeReadsOf("INFRA", 3)
+	rig.settledHolding(1)
+
+	requireWholeRead(t, reads[2], ReadReasonAddress, false)
+	requireFailedWith(t, "the read the address and the gap joined", reads[2], ErrSnapshotBusy)
+	if line := rig.wholeReadLinesOf("INFRA", 3)[2]; line["reasons"] != ReadReasonAddress+","+ReadReasonGap {
+		t.Errorf("the read's line = %v, want it made for the address and the gap", line)
+	}
+	if cut := rig.logRecords(cutReadLine); len(cut) != 0 {
+		t.Errorf("the cut lines are %v, want none: a read a gap joins is never cut short", cut)
+	}
+	if c := cursorOf(t, rig.database, "INFRA"); !slices.Equal(c.readReasons, []string{ReadReasonRetry, ReadReasonGap}) || c.readHolder == nil {
+		t.Errorf("INFRA's cursor is %s, want it owing the read for retry, then the gap the messages behind it call for, held by the message at 13", c)
+	}
+}
+
 // awaitQueuedBehind waits for a backend to queue behind a lock holder's transaction owns
 // (storetest.LockWaiters), and fails the test where done answers first: what it waits for, which
 // what names, never waited for holder.
@@ -806,6 +1051,63 @@ func TestAPutWhileASnapshotProjectAppliesWaitsForIt(t *testing.T) {
 			t.Errorf("the apply read BET's source %+v (%v), want the address the write committed", got.source, got.err)
 		}
 	})
+}
+
+// TestARetiringRecordAndAMessageJudgedBesideTheRunnerTakeTurns: the record of a good snapshot read
+// that retires the project's typed address and a message judged beside the project's runner
+// (judgeCrowded) both lock the project's position, and both complete. INFRA's address is typed,
+// and its cursor follows it at 10 in the rig's store. A transaction opens as such a record opens
+// (lockRecord, retiring), and a second opens beside it as judgeCrowded opens (lockCursor) and then
+// commits. The second waits for the first, which retires the address and commits: neither is
+// aborted as a deadlock (40P01), and the address is retired. A record that opened as lockCursor
+// alone would share the address's row (`for share`) with the second, which would wait on the
+// cursor the record holds while the record waited to update that row.
+func TestARetiringRecordAndAMessageJudgedBesideTheRunnerTakeTurns(t *testing.T) {
+	t.Parallel()
+	const address = "http://daemon.internal.example"
+	database := storetest.Open(t)
+	seedTypedProject(t, database, "INFRA", address)
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into legion_event_cursors (project, state_url, run, last_seq, state_id) values ('INFRA', $1, $2, 10, $3)
+	`, address, rigRun, rigStateID); err != nil {
+		t.Fatalf("write INFRA's cursor: %v", err)
+	}
+	record, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("open the record's transaction: %v", err)
+	}
+	t.Cleanup(func() { _ = record.Rollback(context.Background()) })
+	source, current, found, err := lockRecord(t.Context(), record, "INFRA", true)
+	if err != nil || !found || !source.typed() || !current.follows(address) {
+		t.Fatalf("INFRA's position under the record is %+v, %+v (found %v, %v), want its typed address followed", source, current, found, err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		tx, err := database.Pool.Begin(context.Background())
+		if err != nil {
+			done <- err
+			return
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		if _, _, _, err := lockCursor(context.Background(), tx, "INFRA"); err != nil {
+			done <- err
+			return
+		}
+		done <- tx.Commit(context.Background())
+	}()
+	awaitQueuedBehind(t, record, "the crowded judgement of INFRA", done)
+	if retired, err := retireAddress(t.Context(), record, "INFRA"); err != nil || !retired {
+		t.Fatalf("retire INFRA's address while the crowded judgement waits: retired %v, %v", retired, err)
+	}
+	if err := record.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the record: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Errorf("the crowded judgement of INFRA: %v, want it to lock the position once the record committed", err)
+	}
+	if retiredAt(t, database, "INFRA") == nil {
+		t.Errorf("INFRA's address is typed after the record committed, want it retired")
+	}
 }
 
 // TestADeleteForgetsASnapshotRecordedProject: a delete forgets the project's daemon, and the

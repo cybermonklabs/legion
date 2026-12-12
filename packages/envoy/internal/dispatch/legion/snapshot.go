@@ -42,19 +42,22 @@ const (
 )
 
 // stateMaxReads is how many whole reads the intake has in flight at once, every project's
-// together (Intake.takeRead); a read past them is a failed read at once, owed for retry as every
-// failed read is (ErrReadsInFlight). It is what leaves the durable's window room for the parts a
-// read waits for. A read holds its project's runner from its request's publish until its last
-// part, its error, or the address read in its place, and the parts reach it through the same
-// durable, behind every message the stream holds before them. A project with a read in flight
-// holds at most stateMaxWaiting messages waiting on its runner and one message beside it that
-// holds the read after (judgeCrowded, inFlight): 17 of the window's stateMaxAckPending, 256. So
-// the reads in flight hold at most 8 × 17 = 136 messages of the window, whatever the number of
-// projects, and 120 are left. Of those, a project that owes a read and has none in flight holds
-// one message, the one that holds its read (cursor.readFor); every other message is acknowledged
-// once it is applied; and a part is acknowledged as soon as it is handed to its read
-// (deliverPart), so the parts need one free slot at a time. The parts of every read in flight
-// therefore reach it while fewer than 120 projects at once hold a message for a read they owe.
+// together (Intake.takeRead); a read past them is a failed read at once, owed again as every
+// failed read is (ErrReadsInFlight, cursor.afterRead). It is what leaves the durable's window room
+// for the parts a read waits for. A read holds its project's runner from its request's publish
+// until its last part, its error, or the address read in its place, and the parts reach it through
+// the same durable, behind every message the stream holds before them. A project with a read in
+// flight holds at most stateMaxWaiting messages waiting on its runner and one message beside it
+// that holds the read after (judgeCrowded, inFlight): 17 of the window's stateMaxAckPending, 256.
+// A read made where no sequence gap stands is cut short once stateKeepWaiting messages wait behind
+// it (Intake.messageKey), and the crowded key still takes a message only at stateMaxWaiting, so the
+// bound is the same for it. So the reads in flight hold at most 8 × 17 = 136 messages of the
+// window, whatever the number of projects, and 120 are left. Of those, a project that owes a read
+// and has none in flight holds one message, the one that holds its read (cursor.readFor); every
+// other message is acknowledged once it is applied; and a part is acknowledged as soon as it is
+// handed to its read (deliverPart), so the parts need one free slot at a time. The parts of every
+// read in flight therefore reach it while fewer than 120 projects at once hold a message for a
+// read they owe.
 // With fewer than nine projects the bound refuses no read; past that, a take-over that reads every
 // project reads eight at once, and the reads past them fail and are owed.
 const stateMaxReads = 8
