@@ -60,15 +60,18 @@ The secrets broker (`cmd/cipherd`) supports these types for `agent-secrets secre
 - `google-login`: stores an `authorized_user` credential; releases a Google access token, not the refresh token.
 
 - `azure-login`: stores `{"tenant_id":"<tenant>","client_id":"<client>"}`;
-  releases JSON with `tenant_id`, `client_id`, `federated_token` and `expires_at` (RFC3339 UTC, from the token's JWT `exp`).
-  Set `BROKER_AZURE_LOGIN_SECRET` to the one agent-secret name allowed to release that token; unset, every Azure release is refused.
-  It names the stored secret, and a profile of that secret releases the token under its own name too; a profile of another secret never does.
-  The configured secret must be human tier in the policy snapshot checked for each release, and its grant decision must record a person's approval, never an automatic grant.
-  Retagging another secret to `azure-login`, or retagging the configured secret to agent tier, releases no Azure token.
-  Each release reads the broker pod's projected ServiceAccount token from `BROKER_AZURE_TOKEN_FILE`, default `/var/run/secrets/azure/tokens/azure-identity-token`.
+  releases JSON with `tenant_id`, `client_id`, `federated_token` and `expires_at` (RFC3339 UTC, the token's own expiry).
+  Each such secret signs in as its own Kubernetes ServiceAccount: each release asks the cluster's TokenRequest API for a one-hour token, with audience `api://AzureADTokenExchange`, of the ServiceAccount named after the stored secret in the namespace `cipher-azure`, and the broker makes that ServiceAccount at the secret's first release.
+  A profile of the secret signs in as the stored secret's ServiceAccount, whatever its own name, so an Entra identity whose federated credential names the subject `system:serviceaccount:cipher-azure:<secret name>` trusts that one secret alone.
+  The secret's name must be a ServiceAccount name (lowercase letters, digits, `-` and `.`, as `azure.example.probe`), else the release is refused; its tier is its owner's choice, so an agent-tier secret releases on its owner's automatic grant, as other types do.
+  Set `BROKER_AZURE_ISSUER` to the issuer of the cluster's tokens, an absolute `https` URL; unset, these releases are refused, and a token whose `iss` is not that value is refused.
+  The broker reaches the cluster's API as its pod does (`KUBERNETES_SERVICE_HOST`, `KUBERNETES_SERVICE_PORT`, the pod's mounted ServiceAccount token and CA, read again at each release), and its only calls there get and create a ServiceAccount in `cipher-azure` and create a token of one: its Role there needs `get` and `create` on `serviceaccounts` and `create` on `serviceaccounts/token`.
+  `BROKER_AZURE_LOGIN_SECRET` names one stored secret that releases the broker pod's own projected token instead, and makes no Kubernetes call; a profile of that secret releases it under its own name too, and a profile of another secret never does.
+  That secret must be human tier in the policy snapshot checked for each release, and its grant decision must record a person's approval, never an automatic grant; retagged to agent tier, it releases no Azure token.
+  Each of its releases reads the projected token from `BROKER_AZURE_TOKEN_FILE`, default `/var/run/secrets/azure/tokens/azure-identity-token`.
   Unreadable, malformed or expired tokens refuse the release; token bytes never enter an error or log.
   Mount the token read-only in the broker container alone, with audience `api://AzureADTokenExchange` and a one-hour lifetime.
-  Exactly one Entra identity may trust that ServiceAccount subject, since a released token can sign in to every identity that trusts it.
+  Exactly one Entra identity may trust that projected token's ServiceAccount subject, since a released token can sign in to every identity that trusts it.
 
 - `google-service-account`: stores `{"service_account":"<id>@<project>.iam.gserviceaccount.com"}`;
   releases a bare Google access token for that account, minted by impersonating it with the broker's own credential, good for one hour.
@@ -184,20 +187,27 @@ entry. With the variable unset, each call generates its own.
 questions for Dispatch: `POST /v1/conflicts` asks whether landing a pull request's head, on top of
 the layer below it in a stack, adds a conflict to another pull request's head, by the method of
 `.github/scripts/priority-conflicts.sh` at `MethodVersion`; `POST /v1/forward-merges` asks
-whether a head's new commits only merge the base in, each one a merge whose other parents the base
-holds; `GET /livez` answers while it serves. A request carries at most 64 questions or pairs, and
+whether a head's new commits only merge the base in; `GET /livez` answers while it serves.
+A request carries at most 64 questions or pairs, and
 the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not
 `<owner>/<name>` in GitHub's characters, or a commit that is not a full 40-digit SHA, is refused
 `400` before any git runs.
 Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares the same production `conflicts.Client` instance as the merge window evaluator to answer one pair against a freshly resolved base branch commit.
 
+For each forward-merge pair, both rules require `from` to be an ancestor of `to`.
+They examine the commits reachable from `to` that neither `from` nor `base` reaches (`git rev-list from..to ^base`).
+Each commit must have exactly two parents, at least one of which `base` reaches, in either parent position.
+`forward_merge_only` is true only when every re-merge of those parents is clean and writes the commit's recorded tree.
+`base_merges_only` also accepts two-parent base merges whose parents conflict when re-merged.
+Both rules reject ordinary commits, clean merges with an edited tree, and merges of three or more parents.
+
 A forward-merge request may carry `deadline`, an RFC 3339 time when its caller stops waiting.
 For a future deadline, the worker returns all completed pairs five seconds before it, or sooner if every pair has finished.
 It responds immediately if fewer than five seconds remain.
-Each unfinished pair gets an error naming the deadline, with `forward_merge_only` false and `conflict_merges` null.
+Each unfinished pair gets an error naming the deadline, with both `forward_merge_only` and `base_merges_only` false and `conflict_merges` null.
 The worker cancels the remaining pair work, which stops at its next cancellation point; a stopped re-merge keeps no verdict.
 A request with no deadline, or one already past, waits for every pair as before.
-An older worker ignores the new field.
+A worker built before `deadline` was added ignores it.
 The Go client sends its context's deadline and retains completed requests' answers.
 Each pair in a failed, malformed-length or unsent request gets an error answer, and the client returns the combined error beside the answers.
 The worker kills a git command when its context ends.
@@ -383,6 +393,21 @@ A free-form role under a project (`PRIV.lead-reviewer`) is that project's own cl
 every other name keeps its bare role name as its key.
 `POST /v1/roles/set` refuses with `400`, naming both projects, a Legion role under any project but the one its own name gives, and the edge's role and publish rules read a role's project by that function too.
 A role message on a lane in the form that names a project, for a Legion role of another project (`notifications.role.PRIV.legion-infra-reviewer`), reaches no holder: the role lane drops it with the delivery exception `no_holder` on the lane's exception twin, as for any role message that reaches no holder, and `POST /v1/messages/publish` refuses it with `400` naming the role's own project (`roleLaneProjectError`).
+
+`POST /v1/roles/set-if-holder` claims a role only when it is unheld, held by `session_id`,
+or held by the caller's `previous_session_id`.
+It accepts `if_holder_session_id` when that value matches `session_id` after whitespace is trimmed.
+It cannot be combined with `if_claim_revision`.
+A third holder is refused with status 409 and, where the caller may see it, the holder's session ID.
+The listener does not authenticate the caller-named predecessor against the worker's registration.
+The worker keeps that predecessor fixed across retries. The condition prevents an accidental
+takeover of a third session; a caller can already make an unconditional `POST /v1/roles/set`.
+`POST /v1/roles/set` refuses `if_holder_session_id`; the separate route lets a client identify an older listener that cannot enforce the condition.
+The starting gate and a claim refused for contention or an unrecorded takeover answer 503 with
+`code: role_claim_not_written`: that request wrote no claim. `handover_unrecorded` instead means
+the claim landed but its replaced-session handover was not recorded. Other 503s do not establish
+whether the claim landed.
+An unreadable role claim returns 500 rather than a retryable 503, and the stored record is unchanged.
 
 ## The relay socket
 

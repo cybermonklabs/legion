@@ -195,6 +195,7 @@ go_test(
         "request_not_stored_test.go",
         "request_refused_send_hooks_test.go",
         "request_refused_send_test.go",
+        "request_state_table_test.go",
         "restart_test.go",
         "role_lane_limits_test.go",
         "role_lane_test.go",

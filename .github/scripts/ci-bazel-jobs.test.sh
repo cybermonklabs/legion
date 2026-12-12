@@ -524,6 +524,27 @@ AUDITED_GO_SCRIPTS = {
         "d784d8689e33c189020f1eb706119ec4cb198fa58f6ad90252c85c5c83e315f9", (),
         "the matches are its refusal messages, which tell a person to run go test in packages/daemon; "
         "its subprocess calls run git alone"),
+    ".github/scripts/go-envoy-race-fill-build.sh": AuditedScript(
+        "dc8f959b17845509ce232f8aed8d0eeb8634ec65620ea431471ccea08da4e0ab",
+        (("packages/envoy", "go test -count=1 -race -tags testhooks -run '^$' "
+          "./internal/dispatch/delivery/... ./internal/dispatch/store/... ./internal/bus/ ./cmd/listener/ "
+          "./internal/store/ ./internal/session/ ./internal/kvwatch/... ./natscred/ "
+          "./internal/cipher/natscallout/ ./internal/oidc/ ./internal/testnats/ "
+          "./internal/dispatch/api/ ./internal/dispatch/docs/"),),
+        "ci-caches.yaml's envoy-race step runs it in packages/envoy; its one go test names testhooks "
+        "and runs no test, and its only other command runs the connections sizing program",
+        ((".github/workflows/ci-caches.yaml",
+          "6c8a931912d0412cb85bf8d87ec73e0ba97d6915b39508c68fa82bb5f2403193"),)),
+    ".github/scripts/go-envoy-infra-fill-build.sh": AuditedScript(
+        "792c39f2973714d37072c2c398a258cb39180f5bff954992fc9519c96f16e0a0",
+        (("packages/envoy/infra", "go vet -tags pulumilive,natslive ./..."),
+         ("packages/envoy/infra", 'GOOS=darwin GOARCH=arm64 go vet "$flag" ./...'),
+         ("packages/envoy/infra", "go test -c -o /dev/null ./...")),
+        "ci-caches.yaml's envoy-infra step runs it in packages/envoy/infra, not packages/envoy. "
+        "It vets pulumilive,natslive, then every Darwin flag set go_build_tags.py prints, "
+        "and compiles the untagged tests only on RUNNER_ARCH=X64",
+        ((".github/workflows/ci-caches.yaml",
+          "6c8a931912d0412cb85bf8d87ec73e0ba97d6915b39508c68fa82bb5f2403193"),)),
     ".github/scripts/go_build_tags.py": AuditedScript(
         "a95e580c71ab8a73e4ec510db778dee29f3261ab096f18d91099c014beddf225", (),
         'go() runs ["go", *args] with its three callers\' argv alone: env GOROOT, tool dist list and '
