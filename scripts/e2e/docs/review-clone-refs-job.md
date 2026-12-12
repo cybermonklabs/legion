@@ -25,6 +25,8 @@ Do not name a current shared-workspace binary as a clone-era fixed candidate.
 The Job writes one JSON result and its complete log to `<prefix>/<run>.json` and `<prefix>/<run>.log` under `--out`.
 The pod's own credential uploads these files.
 The driver reads both files because the worker deletes the Job's pods seconds after the Job ends.
+Each read has a cap: 1 MiB for the result and for each object's metadata, and 4 MiB for the log.
+An object read back from `--out` that ran past its cap ends the run with exit 2 and prints none of it.
 It prints one `PASS` or `FAIL` line for each row of [The checks](#the-checks).
 It exits 0 only when every row passes.
 
