@@ -1,42 +1,161 @@
 {
   "daemon-go": {
-    "daemon-go-legs": [1, 3],
-    "daemon-go-race-legs": null,
-    "daemon-go-race-rest": null
+    "held": {
+      "daemon-go-legs": [1, 3],
+      "daemon-go-race-legs": null,
+      "daemon-go-race-rest": null
+    },
+    "readings": {
+      "daemon-go-legs": {
+        "1": 823,
+        "3": 835
+      },
+      "daemon-go-race-legs": {
+        "1": 1146,
+        "2": 821,
+        "3": 1148
+      },
+      "daemon-go-race-rest": 853
+    }
   },
-  "step-models-chain": null,
-  "pi-legion": null,
+  "step-models-chain": {
+    "held": null,
+    "readings": {
+      "step-models-chain": 701
+    }
+  },
+  "pi-legion": {
+    "held": null,
+    "readings": {
+      "pi-legion": 1051
+    }
+  },
   "dispatch-browser": {
-    "shard": null
+    "held": {
+      "shard": null
+    },
+    "readings": {
+      "shard": {
+        "1": 1443,
+        "2": 1468,
+        "3": 1485,
+        "4": 1498,
+        "5": 1490,
+        "6": 1476
+      }
+    }
   },
-  "envoy-infra-go": null,
+  "envoy-infra-go": {
+    "held": null,
+    "readings": {
+      "envoy-infra-go": 679
+    }
+  },
   "envoy-go": {
-    "envoy-go-alone": null,
-    "envoy-go-race-impossible": null
+    "held": {
+      "envoy-go-alone": null,
+      "envoy-go-race-impossible": null
+    },
+    "readings": {
+      "envoy-go-alone": 820,
+      "envoy-go-race-impossible": 651
+    }
   },
   "envoy-go-race": {
-    "envoy-go-race-forced-order": null
+    "held": {
+      "envoy-go-race-forced-order": null
+    },
+    "readings": {
+      "envoy-go-race-forced-order": 838
+    }
   },
-  "envoy-go-race-api": null,
-  "envoy-go-claim-model": null,
+  "envoy-go-race-api": {
+    "held": null,
+    "readings": {
+      "envoy-go-race-api-legs": {
+        "1": 621,
+        "2": 723,
+        "3": 2727
+      }
+    }
+  },
+  "envoy-go-claim-model": {
+    "held": null,
+    "readings": {
+      "envoy-go-claim-model": 661
+    }
+  },
   "envoy-go-race-docs": {
-    "envoy-go-race-docs-legs": [1, 2]
+    "held": {
+      "envoy-go-race-docs-legs": [1, 2]
+    },
+    "readings": {
+      "envoy-go-race-docs-legs": {
+        "1": 607,
+        "2": 635
+      }
+    }
   },
   "dispatch-memory": {
-    "dispatch-memory": null
+    "held": {
+      "dispatch-memory": null
+    },
+    "readings": {
+      "dispatch-memory": 676
+    }
   },
-  "dispatch-two-builds": null,
-  "envoy-smoke": null,
+  "dispatch-two-builds": {
+    "held": null,
+    "readings": {
+      "dispatch-two-builds": 1617
+    }
+  },
+  "envoy-smoke": {
+    "held": null,
+    "readings": {
+      "envoy-smoke": 1117
+    }
+  },
   "envoy-go-build": {
-    "envoy-go-build": null
+    "held": {
+      "envoy-go-build": null
+    },
+    "readings": {
+      "envoy-go-build": 792
+    }
   },
   "dispatch-ui": {
-    "dispatch-ui": null
+    "held": {
+      "dispatch-ui": null
+    },
+    "readings": {
+      "dispatch-ui": 818
+    }
   },
-  "text-checks": null,
-  "envoy-session-stall": null,
-  "envoy-refill": null,
+  "text-checks": {
+    "held": null,
+    "readings": {
+      "text-checks": 676
+    }
+  },
+  "envoy-session-stall": {
+    "held": null,
+    "readings": {
+      "envoy-session-stall": 654
+    }
+  },
+  "envoy-refill": {
+    "held": null,
+    "readings": {
+      "envoy-refill": 646
+    }
+  },
   "lint": {
-    "lint": null
+    "held": {
+      "lint": null
+    },
+    "readings": {
+      "lint": 831
+    }
   }
 }
