@@ -61,6 +61,7 @@ export function useInboxHandOff({
   leftByReader,
   listScroller,
   mode,
+  owedLanding,
   ownSendLeaving,
   paneRef,
   paneScroller,
@@ -75,6 +76,10 @@ export function useInboxHandOff({
   leftByReader: (id: string) => boolean;
   listScroller: RefObject<HTMLElement | null>;
   mode: "cards" | "columns" | "list" | "reading";
+  /** Whether the list owes item `id`'s row a focus landing it has not made yet: the selection's
+   *  return to a row the Dismissed window has not drawn, which lands once the row is drawn
+   *  (`DismissedWindowHandle`'s `focusTarget`). */
+  owedLanding: (id: string) => boolean;
   /** Whether the reader's own write on item `id` lets it leave (`InboxOwnSend.leaving`): a form
    *  that write takes away lands through the Inbox's own-send landing (`landAfterOwnSend`). */
   ownSendLeaving: (id: string) => boolean;
@@ -187,6 +192,10 @@ export function useInboxHandOff({
     // A later press must not take responsibility for a loss we decline now.
     itemPlace.current = null;
     if (!lostInSight(place.element) || !focusLost()) return false;
+    // The selection's return to that item's row (`usePaneSelection`) still owes it the focus,
+    // and lands it once the Dismissed window draws the row: the loss is that return's, so
+    // nothing here moves the focus first.
+    if (place.kind === "pane" && owedLanding(place.id)) return true;
     // A row the reader's own write took away and a form it took from the pane land by the
     // Inbox's own-send rule (`landAfterOwnSend`). Keep that ownership until its queued landing
     // places focus, or the press ends: the held-control watcher must not place focus first.

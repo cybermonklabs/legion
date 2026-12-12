@@ -1983,6 +1983,7 @@ function InboxBody({
     answerRecorded,
     listScroller,
     mode,
+    owedLanding: (id) => dismissedWindow.current?.focusTarget() === id,
     ownSendLeaving: (id) => ownSend.leaving(id),
     paneRef,
     paneScroller,
