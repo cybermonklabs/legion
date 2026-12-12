@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -31,18 +32,9 @@ func TestAResetHoldWithASourceCatchesOnlyThatSourcesRequests(t *testing.T) {
 		observeAPIEvent(request(owner))
 		close(returned)
 	}()
-	var parked observationEvent
-	for parked.Kind == "" {
-		events, next := listenerObservation.eventsAfter(0)
-		for _, event := range events {
-			if event.Kind == "api-reset-request-parked" && event.Hold == hold.ID {
-				parked = event
-			}
-		}
-		if parked.Kind == "" {
-			testwait.Receive(t, "the owner's reset request to park at its hold", next)
-		}
-	}
+	parked := awaitObservedEvent(t, listenerObservation, 0, "the owner's reset request to park at its hold", func(event observationEvent) bool {
+		return event.Kind == listenertest.EventAPIResetParked && event.Hold == hold.ID
+	})
 	if parked.Source != owner || parked.API == nil || parked.API.Source != owner || parked.API.Subject != subject {
 		t.Fatalf("the parked event names point source %q and report %+v; want source %q and subject %q", parked.Source, parked.API, owner, subject)
 	}
@@ -59,7 +51,7 @@ func TestAResetHoldWithASourceCatchesOnlyThatSourcesRequests(t *testing.T) {
 			continue
 		}
 		switch {
-		case event.Kind == "api-reset-request-arrived":
+		case event.Kind == listenertest.EventAPIResetArrived:
 			arrived[event.API.Source]++
 		case event.Hold == hold.ID && event.API.Source != owner:
 			t.Fatalf("the owner's hold caught a reset request of source %q: %+v", event.API.Source, event)

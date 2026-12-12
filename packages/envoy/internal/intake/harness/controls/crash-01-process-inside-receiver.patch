@@ -87,7 +87,7 @@
 -		},
 +			githubLane,
 +			contracts.SlackSubject("*", "*", ">"),
-+		}, intakeOrderedConsumerCalls("OBJ_"+bus.IntakeBodiesBucket)...),
++		}, intakeOrderedConsumerCalls(stream)...),
  		Subscribe: []string{bus.IntakeReceiverInbox + ".>"},
  	}
  }

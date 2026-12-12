@@ -132,19 +132,26 @@ func (r *liveAPIRig) recordedPrefix(t *testing.T, prefix string) int {
 	return r.recorder.Counts()[prefix]
 }
 
+// bracketedLiveCut is a scrape between two recorder snapshots: the cut, the background prefix's
+// requests by family before and after the scrape, and its requests by subject after it.
 type bracketedLiveCut struct {
-	cut      listenertest.APICut
-	bgBefore map[string]uint64
-	bgAfter  map[string]uint64
+	cut             listenertest.APICut
+	bgBefore        map[string]uint64
+	bgAfter         map[string]uint64
+	bgSubjectsAfter map[string]uint64
 }
 
-func (r *liveAPIRig) recordedSnapshot(t *testing.T) (total map[string]uint64, bg map[string]uint64) {
+// recordedSnapshot is the recorder's requests once it has recorded every request the server
+// received by now: every listener prefix's by family, the background prefix's by family, and the
+// background prefix's by subject.
+func (r *liveAPIRig) recordedSnapshot(t *testing.T) (total, bg, bgSubjects map[string]uint64) {
 	t.Helper()
 	if err := r.recorder.Flush(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	total = make(map[string]uint64)
 	bg = make(map[string]uint64)
+	bgSubjects = make(map[string]uint64)
 	bgPrefix := r.prefixes[0]
 	for prefix, subjects := range r.recorder.Subjects() {
 		if !slices.Contains(r.prefixes, prefix) {
@@ -155,10 +162,11 @@ func (r *liveAPIRig) recordedSnapshot(t *testing.T) (total map[string]uint64, bg
 			total[fam]++
 			if prefix == bgPrefix {
 				bg[fam]++
+				bgSubjects[subject]++
 			}
 		}
 	}
-	return total, bg
+	return total, bg, bgSubjects
 }
 
 // readRecordedAPICut never returns an invalid cut. On rejection, the parser's
@@ -181,16 +189,16 @@ func readRecordedAPICut(t *testing.T, body string, recorded map[string]uint64) l
 
 func (r *liveAPIRig) cutBracketed(t *testing.T) bracketedLiveCut {
 	t.Helper()
-	before, bgBefore := r.recordedSnapshot(t)
+	before, bgBefore, _ := r.recordedSnapshot(t)
 	body := r.listener.Metrics(t)
-	after, bgAfter := r.recordedSnapshot(t)
+	after, bgAfter, bgSubjectsAfter := r.recordedSnapshot(t)
 	cut := readRecordedAPICut(t, body, after)
 	for family, total := range cut.Families {
 		if total.R > after[family] || before[family] > total.A-total.F {
 			t.Fatalf("%s: answers %d <= recorder [%d,%d] <= A-F %d failed", family, total.R, before[family], after[family], total.A-total.F)
 		}
 	}
-	return bracketedLiveCut{cut: cut, bgBefore: bgBefore, bgAfter: bgAfter}
+	return bracketedLiveCut{cut: cut, bgBefore: bgBefore, bgAfter: bgAfter, bgSubjectsAfter: bgSubjectsAfter}
 }
 
 func (r *liveAPIRig) cut(t *testing.T) listenertest.APICut {
@@ -1225,40 +1233,23 @@ var resetFamilies = []string{"CONSUMER.CREATE", "CONSUMER.DURABLE.CREATE", "CONS
 type ownedLiveKey struct{ Source, Subject, Kind, Code, Status string }
 
 // ownedLiveCut is a bracketed scrape joined to the api-cut-copied report of its own cut: the owner
-// ledger at that cut (cutOwnedReport), and the recorder's requests under the background prefix by
-// subject once the scrape has returned.
+// ledger at that cut (cutOwnedReport).
 type ownedLiveCut struct {
 	bracketedLiveCut
-	owned           map[ownedLiveKey]uint64
-	bgSubjectsAfter map[string]uint64
+	owned map[ownedLiveKey]uint64
 }
 
-// cutOwned is a bracketed scrape (cutBracketed) joined to its cut's report: the control stream's
-// number before the scrape, the scrape, then the stream's events after that number, of which
-// exactly one api-cut-copied report names the scrape's cut timestamp.
-func (r *liveAPIRig) cutOwned(t *testing.T) ownedLiveCut {
+// cutOwned is a bracketed scrape (cutBracketed) joined to its cut's report: of the control stream's
+// events after seq, a number read before the scrape, exactly one api-cut-copied report names the
+// scrape's cut timestamp.
+func (r *liveAPIRig) cutOwned(t *testing.T, seq uint64) ownedLiveCut {
 	t.Helper()
-	seq := r.listener.Control.Seq(t)
 	bracket := r.cutBracketed(t)
 	owned, err := cutOwnedReport(r.listener.Control.Events(t, seq), bracket.cut.At)
 	if err != nil {
 		t.Fatalf("join the scrape at %.9f to its cut's report: %v", bracket.cut.At, err)
 	}
-	return ownedLiveCut{bracketedLiveCut: bracket, owned: owned, bgSubjectsAfter: r.recordedSubjects(t, r.prefixes[0])}
-}
-
-// recordedSubjects is the recorder's requests under prefix by subject, once it has recorded every
-// request the server received by now.
-func (r *liveAPIRig) recordedSubjects(t *testing.T, prefix string) map[string]uint64 {
-	t.Helper()
-	if err := r.recorder.Flush(testwait.Context(t)); err != nil {
-		t.Fatal(err)
-	}
-	counts := make(map[string]uint64)
-	for _, subject := range r.recorder.Subjects()[prefix] {
-		counts[subject]++
-	}
-	return counts
+	return ownedLiveCut{bracketedLiveCut: bracket, owned: owned}
 }
 
 // cutOwnedReport is the owner ledger of the one api-cut-copied report among events whose CutAt is
@@ -1524,7 +1515,7 @@ func (r *liveAPIRig) runResetGenerationsCase(t *testing.T, adminJS jetstream.Jet
 	t.Logf("J10 %s ordered consumer=%s subscribed and initial message drained", clientID, started.Consumer)
 
 	seq := r.listener.Control.Seq(t)
-	opening := r.cutOwned(t)
+	opening := r.cutOwned(t, seq)
 	// The hold selects the fixture's own source, so the listener's background resets pass it.
 	parkHold := r.listener.Control.Arm(t, listenertest.BarrierAPIResetRequestParked, listenertest.Selector{Origin: "sdk", Source: clientPrefix})
 	released := false
@@ -1612,7 +1603,7 @@ func (r *liveAPIRig) runResetGenerationsCase(t *testing.T, adminJS jetstream.Jet
 		}
 	}
 
-	closing := r.cutOwned(t)
+	closing := r.cutOwned(t, r.listener.Control.Seq(t))
 	deleteCount := byFamily["CONSUMER.DELETE"]
 	createCount := byFamily["CONSUMER.CREATE"] + byFamily["CONSUMER.DURABLE.CREATE"]
 	if deleteCount == 0 || createCount < uint64(len(wireGenerations)) {
