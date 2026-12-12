@@ -1,0 +1,11 @@
+{
+  "source": "captured",
+  "command": "go test -count=1 -run '^TestCaptureConsumerListFixtures/all-offline$' ./internal/bus/ -args -capture-consumer-list-dir testdata/consumer-list",
+  "server_version": "2.15.1",
+  "topology": "A cluster of 3 nats-servers in this test process (n1, n2 and n3) holding the stream ENVOY_NOTIFICATIONS at 3 copies in memory and the durable s-ses_all_offline at 1 copy on member n1, which was stopped, leaving 2 of 3 running so the stream and the meta group kept their quorum; the list was asked from its start through member n2.",
+  "request": {
+    "subject": "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
+    "data": "{\"offset\":0}"
+  },
+  "answer": "{\"type\":\"io.nats.jetstream.api.v1.consumer_list_response\",\"total\":1,\"offset\":0,\"limit\":256,\"consumers\":[{\"stream_name\":\"\",\"name\":\"\",\"created\":\"2026-12-12T04:16:50.466462114Z\",\"config\":{\"durable_name\":\"s-ses_all_offline\",\"name\":\"s-ses_all_offline\",\"deliver_policy\":\"all\",\"ack_policy\":\"explicit\",\"ack_wait\":30000000000,\"max_deliver\":-1,\"replay_policy\":\"instant\",\"max_waiting\":512,\"max_ack_pending\":1000,\"num_replicas\":1,\"metadata\":{\"_nats.req.level\":\"0\"}},\"delivered\":{\"consumer_seq\":0,\"stream_seq\":0},\"ack_floor\":{\"consumer_seq\":0,\"stream_seq\":0},\"num_ack_pending\":0,\"num_redelivered\":0,\"num_waiting\":0,\"num_pending\":0,\"cluster\":{\"name\":\"envoy-test\",\"raft_group\":\"C-R1M-1mEgRatY\",\"replicas\":[{\"name\":\"n1\",\"current\":false,\"offline\":true,\"active\":0,\"peer\":\"fjFyEjc1\"}]},\"ts\":\"2026-12-12T04:16:50.484731029Z\"}],\"missing\":[\"s-ses_all_offline\"]}"
+}

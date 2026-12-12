@@ -104,6 +104,7 @@ go_test(
         "connected_test.go",
         "connection_changed_test.go",
         "connection_name_test.go",
+        "consumer_list_capture_test.go",
         "consumer_update_test.go",
         "core_permission_test.go",
         "count_connection_event_test.go",

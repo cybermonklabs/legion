@@ -1,0 +1,12 @@
+{
+  "source": "source-built",
+  "command": "go test -count=1 -run '^TestCaptureConsumerListFixtures/missing-only$' ./internal/bus/ -args -capture-consumer-list-dir testdata/consumer-list",
+  "server_version": "v2.15.1",
+  "topology": "Not captured: a clustered meta leader answers so when consumer info replies do not all come within its fixed 4 s timeout, from hosts it still counts online; no nats-server option or API sets that timeout or makes a host withhold its reply, so the answer is json.Marshal of nats-server's own JSApiConsumerListResponse, filled as that branch fills it for three consumers none of whose replies came.",
+  "producer": "nats-server v2.15.1 server/jetstream_cluster.go:12042-12045 (consumers begins as an empty array), 12110-12124 (the info-reply timeout puts each name not answered in missing), 12144-12148 (total, limit, offset and missing)",
+  "request": {
+    "subject": "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
+    "data": "{\"offset\":0}"
+  },
+  "answer": "{\"type\":\"io.nats.jetstream.api.v1.consumer_list_response\",\"total\":3,\"offset\":0,\"limit\":256,\"consumers\":[],\"missing\":[\"s-ses_a\",\"s-ses_b\",\"s-ses_c\"]}"
+}
