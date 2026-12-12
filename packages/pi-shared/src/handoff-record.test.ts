@@ -1532,7 +1532,7 @@ test.skipIf(withoutJj)(
   "the pane's report reads the working copy the tool names, and the pane's own workspace where it names none",
   async () => {
     const root = scratchDir("fix");
-    const childEnv = isolatedHome(root);
+    const childEnv = await isolatedHome(root);
     const workspace = path.join(root, "workspace");
     const fixDir = path.join(root, "workspace-fix");
     for (const dir of [workspace, fixDir])
