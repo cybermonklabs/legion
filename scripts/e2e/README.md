@@ -125,6 +125,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ### [Release-owned fixture seed](docs/lib/two-tree-seed.md)
 
+## [completion-rollback.sh](docs/completion-rollback.md)
+
 ## [role-holders-real-sessions.sh](docs/role-holders-real-sessions.md)
 
 ## [busy-relaunch-delivery.sh](docs/busy-relaunch-delivery.md)

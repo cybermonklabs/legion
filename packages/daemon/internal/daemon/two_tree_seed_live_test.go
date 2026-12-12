@@ -87,6 +87,6 @@ func (r *lateCompletionLive) seedWithRelease(build twoTreeBuild) {
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
 		writePrompt(t, r.cfg, r.token(role))
 	}
-	r.note("release-owned seed ref=%s commit=%s archive-tree=%s source-sha256=%s binary-sha256=%s; no H migrations or seeded boot credentials",
+	r.note("release-owned seed ref=%s commit=%s archive-tree=%s source-sha256=%s binary-sha256=%s; architect and implementer queued through native workflow starts, no H migrations or seeded boot credentials",
 		build.Ref, build.Commit, build.Tree, build.Digests["seed-source"], build.Digests["seed-binary"])
 }

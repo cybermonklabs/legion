@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -27,22 +28,30 @@ import (
 )
 
 type twoTreeBuild struct {
-	Ref      string            `json:"ref"`
-	Commit   string            `json:"commit"`
-	Tree     string            `json:"tree"`
-	Stamp    string            `json:"stamp"`
-	Contract int               `json:"contract"`
-	Root     string            `json:"root"`
-	Legion   string            `json:"legion"`
-	Seed     string            `json:"seed"`
-	Entries  string            `json:"entries"`
-	Digests  map[string]string `json:"digests"`
+	Ref            string            `json:"ref"`
+	Commit         string            `json:"commit"`
+	Tree           string            `json:"tree"`
+	Stamp          string            `json:"stamp"`
+	Contract       int               `json:"contract"`
+	SourceContract int               `json:"sourceContract"`
+	Root           string            `json:"root"`
+	Legion         string            `json:"legion"`
+	Seed           string            `json:"seed"`
+	Version        string            `json:"version"`
+	Entries        string            `json:"entries"`
+	SourceEvidence string            `json:"sourceEvidence"`
+	Digests        map[string]string `json:"digests"`
 }
 
 type twoTreeInputs struct {
-	Server, Client                                                 twoTreeBuild
-	Old                                                            *twoTreeBuild
-	Row, Backend, ExpectedServerTree, ExpectedClientTree, Receipts string
+	Server, Client                           twoTreeBuild
+	Old                                      *twoTreeBuild
+	Row, Backend, Receipts                   string
+	ExpectedServerCommit, ExpectedServerTree string
+	ExpectedClientCommit, ExpectedClientTree string
+	ExpectedOldCommit, ExpectedOldTree       string
+	Controls                                 map[string]string
+	ObservedBuilds                           []map[string]any `json:"-"`
 }
 
 func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
@@ -59,29 +68,128 @@ func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
 	if err := json.Unmarshal(body, &input); err != nil {
 		t.Fatalf("read two-tree input %s: %v", path, err)
 	}
-	if input.Server.Tree != input.ExpectedServerTree || input.Client.Tree != input.ExpectedClientTree {
-		t.Fatalf("tree-identities: server %s tree %s, declared %s; client %s tree %s, declared %s",
-			input.Server.Commit, input.Server.Tree, input.ExpectedServerTree, input.Client.Commit, input.Client.Tree, input.ExpectedClientTree)
+	expected := []struct {
+		build        *twoTreeBuild
+		commit, tree string
+	}{
+		{&input.Server, input.ExpectedServerCommit, input.ExpectedServerTree},
+		{&input.Client, input.ExpectedClientCommit, input.ExpectedClientTree},
 	}
-	for _, build := range []twoTreeBuild{input.Server, input.Client} {
-		if build.Stamp == "" || build.Commit == "" || build.Tree == "" || build.Contract == 0 {
+	if input.Old != nil {
+		expected = append(expected, struct {
+			build        *twoTreeBuild
+			commit, tree string
+		}{input.Old, input.ExpectedOldCommit, input.ExpectedOldTree})
+	}
+	for _, want := range expected {
+		if want.commit == "" || want.tree == "" || want.build.Commit != want.commit || want.build.Tree != want.tree {
+			t.Fatalf("tree-identities: selected %s commit=%s tree=%s, independently declared commit=%s tree=%s",
+				want.build.Ref, want.build.Commit, want.build.Tree, want.commit, want.tree)
+		}
+	}
+	if status := twoTreeCommandOutput(t, "git", "-C", input.Client.Root, "status", "--porcelain=v1", "--untracked-files=all"); status != "" {
+		t.Fatalf("dirty-source: the client/plugin source is not its committed tree:\n%s", status)
+	}
+	if commit := strings.TrimSpace(twoTreeCommandOutput(t, "git", "-C", input.Client.Root, "rev-parse", "HEAD")); commit != input.ExpectedClientCommit {
+		t.Fatalf("dirty-source: client HEAD moved to %s, declared %s", commit, input.ExpectedClientCommit)
+	}
+	builds := []*twoTreeBuild{&input.Server, &input.Client}
+	if input.Old != nil {
+		builds = append(builds, input.Old)
+	}
+	for _, build := range builds {
+		if build.Stamp == "" || build.Commit == "" || build.Tree == "" || build.Contract == 0 || build.SourceContract == 0 || build.SourceEvidence == "" {
 			t.Fatalf("tree-identities: incomplete build identity: %+v", build)
 		}
-		if got := twoTreeDigest(t, build.Legion); got != build.Digests["legion"] {
-			t.Fatalf("tree-identities: %s binary digest %s, declared %s", build.Ref, got, build.Digests["legion"])
+		digest := twoTreeDigest(t, build.Legion)
+		if digest != build.Digests["legion"] {
+			t.Fatalf("tree-identities: %s binary digest %s, declared %s", build.Ref, digest, build.Digests["legion"])
 		}
-		fmt.Printf("   build ref=%s commit=%s tree=%s contract=%d stamp=%s legion=%s sha256=%s\n%s\n",
-			build.Ref, build.Commit, build.Tree, build.Contract, build.Stamp, build.Legion, build.Digests["legion"], build.Entries)
+		if got := twoTreeDigest(t, build.SourceEvidence); got != build.Digests["source-contracts"] {
+			t.Fatalf("tree-identities: %s source evidence digest %s, declared %s", build.Ref, got, build.Digests["source-contracts"])
+		}
+		body, err := os.ReadFile(build.SourceEvidence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var source struct {
+			Commit, Tree, Stamp, Entries, MainBasis string
+			Contract                                int
+		}
+		if err := json.Unmarshal(body, &source); err != nil {
+			t.Fatalf("tree-identities: decode %s: %v", build.SourceEvidence, err)
+		}
+		if source.Commit != build.Commit || source.Tree != build.Tree || source.Stamp != build.Stamp ||
+			source.Contract != build.SourceContract || source.MainBasis == "" {
+			t.Fatalf("tree-identities: %s source evidence %+v differs from build %+v", build.Ref, source, build)
+		}
+		version := twoTreeCommandOutput(t, build.Legion, "version")
+		first := strings.Fields(strings.SplitN(version, "\n", 2)[0])
+		if len(first) != 4 || first[0] != "legion" || first[2] != "commit" || first[3] != build.Commit || version != build.Version {
+			t.Fatalf("tree-identities: %s executable version %q, declared %q at source %s", build.Ref, version, build.Version, build.Commit)
+		}
+		entries := twoTreeCommandOutput(t, build.Legion, "version", "--contracts")
+		header := strings.Fields(strings.SplitN(entries, "\n", 2)[0])
+		observedContract := 0
+		if len(header) == 2 && header[0] == "contract" {
+			observedContract, err = strconv.Atoi(header[1])
+			if err != nil {
+				t.Fatalf("tree-identities: %s executable contract header %q: %v", build.Ref, header, err)
+			}
+		}
+		if entries != build.Entries || entries != source.Entries || observedContract != build.Contract ||
+			observedContract != build.SourceContract || !strings.HasPrefix(entries, fmt.Sprintf("contract %d\norder stamped\n", observedContract)) {
+			t.Fatalf("tree-identities: %s executable contract map differs from its declared/source map\nactual:\n%s\ndeclared:\n%s\nsource:\n%s",
+				build.Ref, entries, build.Entries, source.Entries)
+		}
+		input.ObservedBuilds = append(input.ObservedBuilds, map[string]any{
+			"ref": build.Ref, "commit": first[3], "sourceTree": source.Tree, "executable": build.Legion,
+			"sha256": digest, "version": version, "contract": observedContract, "entries": entries,
+			"sourceContract": source.Contract, "sourceEvidence": build.SourceEvidence,
+			"sourceEvidenceSha256": build.Digests["source-contracts"],
+		})
+		fmt.Printf("   build ref=%s commit=%s tree=%s observed-contract=%d source-contract=%d stamp=%s legion=%s observed-sha256=%s source-evidence=%s source-sha256=%s\n%s%s",
+			build.Ref, build.Commit, build.Tree, observedContract, source.Contract, build.Stamp, build.Legion, digest,
+			build.SourceEvidence, build.Digests["source-contracts"], version, entries)
 	}
 	return &input
+}
+
+func twoTreeCommandOutput(t *testing.T, path string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(path, args...)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("tree-identities: %s %v: %v", path, args, err)
+	}
+	return string(out)
 }
 
 type twoTreePane struct {
 	Session                     string
 	PanePID, ShimPID, BridgePID int
 	ShimDigest, BridgeDigest    string
-	PluginDigests               map[string]string
-	Claim                       api.OperatorClaim
+	HostPID                     int
+	HostStart, PluginCommit     string
+	PluginPaths                 map[string]string
+	Packages                    map[string]twoTreePackage
+	// PluginDigests hashes launch-selected files, not bytes attested by the loaded JavaScript.
+	PluginDigests map[string]string
+	Claim         api.OperatorClaim
+}
+
+type twoTreeObservation struct {
+	Kind         string    `json:"kind"`
+	At           time.Time `json:"at"`
+	Boot         int       `json:"boot"`
+	ServerCommit string    `json:"serverCommit"`
+	ServerPID    int       `json:"serverPID"`
+	Data         any       `json:"data"`
+}
+
+type twoTreeSeenPane struct {
+	boot int
+	pane twoTreePane
 }
 
 type twoTreeHarness struct {
@@ -93,22 +201,23 @@ type twoTreeHarness struct {
 	logs                           *syncBuffer
 	daemon                         *daemon
 	helper                         twoTreeBuild
-	pluginDigests                  map[string]string
 	environment                    []string
 	socket                         *os.File
 	currentServer                  twoTreeBuild
 	profiles                       map[string]twoTreeProfile
-	loaded                         map[int]map[string]string
-	active                         twoTreeProfile
+	ompLauncher, claudeLauncher    string
 	initialPause                   bool
 	claude                         tmux.ClaudeLaunch
+	bootCount, logCursor           int
+	observations                   []twoTreeObservation
+	seenPanes                      map[claim.Token]twoTreeSeenPane
 }
 
 func newTwoTreeHarness(t *testing.T, cfg config.Config, home, profile, proxy, ca string) *twoTreeHarness {
 	t.Helper()
 	h := &twoTreeHarness{t: t, cfg: cfg, home: home, profile: profile + "-active", proxy: proxy, ca: ca, work: t.TempDir(),
 		socket:   takeHeldSocket(t, "127.0.0.1:"+strconv.Itoa(cfg.Port)),
-		profiles: map[string]twoTreeProfile{}, loaded: map[int]map[string]string{}}
+		profiles: map[string]twoTreeProfile{}, seenPanes: map[claim.Token]twoTreeSeenPane{}}
 	t.Cleanup(h.close)
 	return h
 }
@@ -133,9 +242,12 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		h.t.Fatal("two-tree boot: stop the current daemon first")
 	}
 	h.currentServer = server
+	h.bootCount++
+	h.logCursor = 0
 	h.predictFreshRegistrations(server, helpers, runtime.Of(h.cfg.BackendFor(claim.RoleImplementer)))
 	gate := h.prepareProfile(server)
 	client := h.prepareProfile(helpers)
+	h.prepareLaunchers()
 	h.activateProfile(gate)
 	for _, name := range []string{"tmux", "jj", "bun"} {
 		if _, err := exec.LookPath(name); err != nil {
@@ -195,14 +307,14 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	env := append(fixtureenv.Isolated(h.home), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"HOME="+h.home, "OMP_PROFILE="+h.profile, "TMUX_TMPDIR="+h.cfg.StateDir, "TMUX=",
 		"HTTPS_PROXY="+h.proxy, "HTTP_PROXY="+h.proxy, "NO_PROXY=127.0.0.0/8,localhost,::1", "SSL_CERT_FILE="+h.ca,
-		"GIT_SSL_CAINFO="+h.ca, "LEGION_OMP_PATH="+os.Getenv(liveOmpPathEnv))
+		"GIT_SSL_CAINFO="+h.ca, "LEGION_OMP_PATH="+h.ompLauncher)
 	if extraEnvironment != nil {
 		h.environment = extraEnvironment
 	}
 	env = append(env, h.environment...)
 	env = append(env, "LEGION_LISTEN_FD=3", toolEnv("gh")+"="+gh)
 	if h.claude.Binary != "" {
-		env = append(env, "LEGION_CLAUDE_PATH="+h.claude.Binary, "LEGION_BUN_PATH="+h.claude.Bun,
+		env = append(env, "LEGION_CLAUDE_PATH="+h.claudeLauncher, "LEGION_BUN_PATH="+h.claude.Bun,
 			"LEGION_CLAUDE_PLUGIN_DIR="+filepath.Join(h.work, "claude-active"))
 	}
 	cmd := exec.Command(path, "start", "--config", cfg)
@@ -245,7 +357,25 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 			return false
 		}
 		defer resp.Body.Close()
-		return resp.StatusCode == http.StatusOK
+		if resp.StatusCode != http.StatusOK {
+			return false
+		}
+		contract, err := strconv.Atoi(resp.Header.Get("Legion-Daemon-Contract"))
+		if err != nil || contract != server.Contract {
+			h.t.Fatalf("tree-identities: running daemon /healthz states contract %q, executable reports %d: %v",
+				resp.Header.Get("Legion-Daemon-Contract"), server.Contract, err)
+		}
+		var health api.Health
+		if err := json.NewDecoder(resp.Body).Decode(&health); err != nil {
+			h.t.Fatalf("tree-identities: decode daemon /healthz: %v", err)
+		}
+		if health.Project != h.cfg.Project || health.Status != "ok" {
+			h.t.Fatalf("tree-identities: running daemon health %+v, want project %s", health, h.cfg.Project)
+		}
+		h.observe("daemon-boot", map[string]any{"pid": cmd.Process.Pid, "executableSha256": actual,
+			"binaryContract": server.Contract, "sourceContract": server.SourceContract, "healthContract": contract,
+			"health": health, "helpersSelected": helpers.Commit, "helperSha256Selected": helpers.Digests["legion"]})
+		return true
 	})
 	h.activateProfile(client)
 	if h.initialPause {
@@ -293,6 +423,7 @@ func (h *twoTreeHarness) stop() {
 		return
 	}
 	stopLegion(h.process, h.exited)
+	h.captureServerObservations()
 	h.process = nil
 }
 
@@ -325,7 +456,7 @@ func (h *twoTreeHarness) pane(token claim.Token) twoTreePane {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	pane := twoTreePane{Session: found.Session, PanePID: pid, Claim: found, PluginDigests: h.pluginDigests}
+	pane := twoTreePane{Session: found.Session, PanePID: pid, Claim: found}
 	for _, process := range h.descendants(pid) {
 		body, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", process))
 		if err != nil {
@@ -344,12 +475,7 @@ func (h *twoTreeHarness) pane(token claim.Token) twoTreePane {
 			pane.BridgeDigest = twoTreeDigest(h.t, fmt.Sprintf("/proc/%d/exe", process))
 		}
 	}
-	if previous := h.loaded[pane.ShimPID]; previous != nil {
-		pane.PluginDigests = previous
-	} else {
-		pane.PluginDigests = h.active.digests
-		h.loaded[pane.ShimPID] = pane.PluginDigests
-	}
+	h.observePaneProfile(&pane)
 	want := pane.PluginDigests["helper-legion"]
 	if pane.ShimPID == 0 || pane.ShimDigest != want {
 		h.t.Fatalf("pane-identities: %s shim %+v, want helper %s", token, pane, want)
@@ -357,7 +483,22 @@ func (h *twoTreeHarness) pane(token claim.Token) twoTreePane {
 	if pane.BridgePID != 0 && pane.BridgeDigest != want {
 		h.t.Fatalf("pane-identities: %s bridge digest %s, want %s", token, pane.BridgeDigest, want)
 	}
-	fmt.Printf("   pane claim=%s session=%s panePID=%d shimPID=%d shim-sha256=%s bridgePID=%d bridge-sha256=%s plugins=%v\n", token, pane.Session, pane.PanePID, pane.ShimPID, pane.ShimDigest, pane.BridgePID, pane.BridgeDigest, pane.PluginDigests)
+	fmt.Printf("   pane claim=%s session=%s panePID=%d shimPID=%d shim-sha256=%s bridgePID=%d bridge-sha256=%s hostPID=%d host-start=%s launch-plugin-commit=%s launch-package-paths=%v launch-package-sha256=%v registered-contract=%d loaded-bundle-sha256=unavailable\n",
+		token, pane.Session, pane.PanePID, pane.ShimPID, pane.ShimDigest, pane.BridgePID, pane.BridgeDigest,
+		pane.HostPID, pane.HostStart, pane.PluginCommit, pane.PluginPaths, pane.PluginDigests, found.PluginContract)
+	h.observe("pane", map[string]any{
+		"claim": twoTreeClaimEvidence(found), "panePID": pane.PanePID, "shimPID": pane.ShimPID,
+		"shimSha256": pane.ShimDigest, "bridgePID": pane.BridgePID, "bridgeSha256": pane.BridgeDigest,
+		"hostPID": pane.HostPID, "hostStart": pane.HostStart, "launchPluginCommit": pane.PluginCommit,
+		"packagePaths": pane.PluginPaths, "installedFileSha256": pane.PluginDigests, "packages": pane.Packages,
+		"loadedBundleSha256": nil,
+	})
+	seen := h.seenPanes[token]
+	if seen.pane.ShimPID != pane.ShimPID || seen.pane.Session != pane.Session {
+		seen.boot = h.bootCount
+	}
+	seen.pane = pane
+	h.seenPanes[token] = seen
 	return pane
 }
 
@@ -390,6 +531,65 @@ func (h *twoTreeHarness) completionLogs(want func(loggedRecord) bool) []loggedRe
 	return found
 }
 
+func twoTreeClaimEvidence(c api.OperatorClaim) map[string]any {
+	return map[string]any{"token": c.Token, "tree": c.Tree, "issue": c.Issue, "role": c.Role,
+		"generation": c.Generation, "state": c.State, "session": c.Session, "sessionFile": c.SessionFile,
+		"pluginContract": c.PluginContract, "locator": c.Locator, "updateRound": c.UpdateRound,
+		"processGone": c.ProcessGone}
+}
+
+func (h *twoTreeHarness) observe(kind string, data any) {
+	observation := twoTreeObservation{Kind: kind, At: time.Now().UTC(), Boot: h.bootCount,
+		ServerCommit: h.currentServer.Commit, Data: data}
+	if h.process != nil {
+		observation.ServerPID = h.process.Process.Pid
+	}
+	h.observations = append(h.observations, observation)
+	body, err := json.Marshal(observation)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	fmt.Printf("   two-tree-observation %s\n", body)
+}
+
+func (h *twoTreeHarness) captureServerObservations() {
+	if h.logs == nil {
+		return
+	}
+	lines := loggedMessages(h.t, h.logs.String(), "")
+	for _, line := range lines[h.logCursor:] {
+		var kind string
+		switch line["msg"] {
+		case "api: claim registered":
+			kind = "registration-accepted"
+		case "api: refused a claim request":
+			if line["request"] == "register" {
+				kind = "registration-refused"
+			}
+		case "supervise: the process speaks another plugin contract; relaunching it onto the current plugin":
+			kind = "stale-plugin-relaunch"
+		case "supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end":
+			kind = "stale-plugin-held"
+		case "api: refused a call from a process on another plugin contract":
+			kind = "stale-call-refused"
+		case lateCompletionAnswered:
+			kind = "completion-answer"
+		}
+		if kind == "" {
+			continue
+		}
+		fields := map[string]any{}
+		for _, key := range []string{"time", "msg", "claim", "generation", "session", "pluginContract", "daemonApiVersion",
+			"request", "reason", "incarnation", "trigger", "route", "issue", "role", "handoffId", "handoffVersion", "commit", "status", "code", "took", "started"} {
+			if value, ok := line[key]; ok {
+				fields[key] = value
+			}
+		}
+		h.observe(kind, fields)
+	}
+	h.logCursor = len(lines)
+}
+
 // recordTwoTreePairing appends this row's receipt once its assertions passed. It judges no
 // coverage: one row cannot cover the rollback-promise inventory, so two-tree-required-pairings.py
 // reads every row's receipts together once the matrix has run.
@@ -398,6 +598,33 @@ func (r *lateCompletionLive) recordTwoTreePairing() {
 	if input == nil {
 		return
 	}
+	h := r.twoTree
+	controls := map[string]string{}
+	for name, value := range input.Controls {
+		if value != "" {
+			controls[name] = value
+		}
+	}
+	for _, name := range []string{"TWO_TREE_CONTROL", "COMPLETION_ROLLBACK_CONTROL"} {
+		if value := os.Getenv(name); value != "" {
+			controls[name] = value
+		}
+	}
+	h.captureServerObservations()
+	if len(controls) != 0 {
+		h.observe("control-unexpected-pass", controls)
+		r.t.Fatalf("control-unexpected-pass: %v reached the receipt boundary; no compatibility pass receipt written", controls)
+	}
+	if r.t.Failed() {
+		r.t.Fatal("pairing-receipt: a failed proof cannot write a pass receipt")
+	}
+	r.observeTwoTreeRuntimeBuild()
+	var claims []map[string]any
+	for _, c := range h.daemon.claims() {
+		claims = append(claims, twoTreeClaimEvidence(c))
+	}
+	h.observe("claims-snapshot", claims)
+	h.captureServerObservations()
 	resolutions := json.RawMessage("[]")
 	if supplied := os.Getenv("LATE_COMPLETION_PROMISE_RESOLUTIONS"); supplied != "" {
 		resolutions = json.RawMessage(supplied)
@@ -408,7 +635,16 @@ func (r *lateCompletionLive) recordTwoTreePairing() {
 	}
 	body, err := json.Marshal(map[string]any{"row": input.Row, "status": "pass", "backend": input.Backend,
 		"server": input.Server, "client": client, "nextClient": input.Client, "resolutions": resolutions,
-		"evidenceKind": "source-rebuild", "daemonLog": os.Getenv(liveDaemonLogEnv)})
+		"evidenceKind": "source-rebuild", "daemonLog": os.Getenv(liveDaemonLogEnv),
+		"clientPackages":       r.twoTree.profiles[client.Digests["legion"]].packages,
+		"nextClientPackages":   r.twoTree.profiles[input.Client.Digests["legion"]].packages,
+		"pluginDigestEvidence": "launch-selected package files; no runtime bundle digest surface", "controls": controls,
+		"expectedBuilds": map[string]any{
+			"server": map[string]string{"commit": input.ExpectedServerCommit, "tree": input.ExpectedServerTree},
+			"client": map[string]string{"commit": input.ExpectedClientCommit, "tree": input.ExpectedClientTree},
+			"old":    map[string]string{"commit": input.ExpectedOldCommit, "tree": input.ExpectedOldTree},
+		},
+		"observations": map[string]any{"schemaVersion": 1, "executables": input.ObservedBuilds, "events": h.observations}})
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -425,4 +661,45 @@ func (r *lateCompletionLive) recordTwoTreePairing() {
 		r.t.Fatal(closeErr)
 	}
 	r.note("receipt %s appended to %s", input.Row, input.Receipts)
+}
+
+func (r *lateCompletionLive) observeTwoTreeRuntimeBuild() {
+	h := r.twoTree
+	before := h.pane(r.token(claim.RoleImplementer))
+	result, _ := r.repeatCompletion(claim.RoleImplementer, "record the actual plugin runtime build for this pairing", map[string]any{"op": "read_build"})
+	h.observe("read-build-result", map[string]any{"claim": twoTreeClaimEvidence(before.Claim),
+		"hostPID": before.HostPID, "hostStart": before.HostStart, "toolError": result.isError, "raw": result.text})
+	pane := h.pane(r.token(claim.RoleImplementer))
+	if pane.Session != before.Session || pane.PanePID != before.PanePID || pane.ShimPID != before.ShimPID ||
+		pane.BridgePID != before.BridgePID || pane.HostPID != before.HostPID || pane.HostStart != before.HostStart ||
+		pane.ShimDigest != before.ShimDigest || pane.BridgeDigest != before.BridgeDigest ||
+		!reflect.DeepEqual(pane.PluginPaths, before.PluginPaths) || !reflect.DeepEqual(pane.PluginDigests, before.PluginDigests) {
+		r.t.Fatalf("runtime-build-identity: the pane changed while read_build ran: before %+v after %+v", before, pane)
+	}
+	var read struct {
+		Plugin         string `json:"plugin"`
+		Version        string `json:"version"`
+		PluginContract int    `json:"pluginContract"`
+		DaemonContract *int   `json:"daemonContract"`
+	}
+	if result.isError {
+		r.t.Fatalf("runtime-build-identity: read_build failed: %s", result.text)
+	}
+	if err := json.Unmarshal([]byte(result.text), &read); err != nil {
+		r.t.Fatalf("runtime-build-identity: decode captured read_build result: %v", err)
+	}
+	pkg := "pi-legion"
+	if pane.BridgePID != 0 {
+		pkg = "claude-envoy"
+	}
+	installed := pane.Packages[pkg]
+	if read.Plugin != installed.Name || read.Version != installed.Version ||
+		read.PluginContract != pane.Claim.PluginContract || installed.ManifestContract == nil ||
+		read.PluginContract != *installed.ManifestContract || read.DaemonContract == nil || *read.DaemonContract != h.currentServer.Contract {
+		r.t.Fatalf("runtime-build-identity: actual read_build %+v, launch-selected manifest %+v, registered contract %d, server contract %d",
+			read, installed, pane.Claim.PluginContract, h.currentServer.Contract)
+	}
+	h.observe("runtime-build-identity", map[string]any{"claim": twoTreeClaimEvidence(pane.Claim),
+		"plugin": read.Plugin, "version": read.Version, "pluginContract": read.PluginContract,
+		"daemonContract": *read.DaemonContract, "launchSelectedPackage": installed, "loadedBundleSha256": nil})
 }

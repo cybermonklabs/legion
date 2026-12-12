@@ -4,10 +4,9 @@ package daemon
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
 	"net/http"
 	"reflect"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,7 +18,6 @@ import (
 
 type twoTreeOldTurn struct {
 	merger, retro twoTreePane
-	retroCall     *paneCall
 }
 
 func (r *lateCompletionLive) holdOldRetro() *paneCall {
@@ -36,7 +34,7 @@ func (r *lateCompletionLive) upgradeHeldOldPanes(retro *paneCall) *twoTreeOldTur
 	}
 	r.heldTurn(claim.RoleImplementer, phase.Retro, retro)
 	h := r.twoTree
-	before := &twoTreeOldTurn{merger: h.pane(r.token(claim.RoleMerger)), retro: h.pane(r.token(claim.RoleImplementer)), retroCall: retro}
+	before := &twoTreeOldTurn{merger: h.pane(r.token(claim.RoleMerger)), retro: h.pane(r.token(claim.RoleImplementer))}
 	old := r.twoTreeInputs.Old
 	r.note("OLD panes held mid-turn: build %s contract %d; merger %+v; early retro %+v", old.Commit, old.Contract, before.merger, before.retro)
 	h.stop()
@@ -101,8 +99,9 @@ func (r *lateCompletionLive) finishOldPaneUpgrade(before *twoTreeOldTurn) {
 		actual := h.pane(token)
 		observed := false
 		for _, line := range loggedMessages(r.t, h.logs.String(), "") {
-			if line["claim"] == string(token) && strings.Contains(strings.ToLower(fmt.Sprint(line)), "plugin") &&
-				(strings.Contains(strings.ToLower(fmt.Sprint(line)), "refus") || strings.Contains(strings.ToLower(fmt.Sprint(line)), "relaunch")) {
+			if line["claim"] == string(token) &&
+				line["msg"] == "supervise: the process speaks another plugin contract; relaunching it onto the current plugin" &&
+				line["pluginContract"] == float64(old.Contract) && line["daemonApiVersion"] == float64(current.Contract) {
 				r.note("actual stale-plugin lifecycle: %v", line)
 				observed = true
 			}
@@ -120,5 +119,15 @@ func (r *lateCompletionLive) finishOldPaneUpgrade(before *twoTreeOldTurn) {
 	if result.isError {
 		r.t.Fatalf("old-plugins-next-task: %s", result.text)
 	}
-	r.note("the next task reached the observed plugin pane and its real read_build answered: %s", result.text)
+	var build struct {
+		PluginContract int  `json:"pluginContract"`
+		DaemonContract *int `json:"daemonContract"`
+	}
+	if err := json.Unmarshal([]byte(result.text), &build); err != nil {
+		r.t.Fatalf("old-plugins-next-task: read_build is not its actual JSON response: %v: %s", err, result.text)
+	}
+	if build.PluginContract != current.Contract || build.DaemonContract == nil || *build.DaemonContract != h.currentServer.Contract {
+		r.t.Fatalf("old-plugins-next-task: loaded plugin/server contracts %+v, want %d/%d: %s", build, current.Contract, h.currentServer.Contract, result.text)
+	}
+	r.note("the next task's real read_build reports loaded plugin contract %d and server contract %d: %s", build.PluginContract, *build.DaemonContract, result.text)
 }

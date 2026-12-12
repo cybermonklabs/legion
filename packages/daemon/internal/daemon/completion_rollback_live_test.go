@@ -156,14 +156,9 @@ func proveCompletionRollback(t *testing.T, backend runtime.Backend) {
 					return line["claim"] == string(token) && generation > float64(original.Claim.Generation)
 				})
 			})
-			if _, err := os.Stat(fmt.Sprintf("/proc/%d", original.PanePID)); errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("retained-session-pids-at-support: original pane PID %d no longer exists after the observed support replacement launch; session was %s", original.PanePID, original.Session)
-			} else if err != nil {
-				t.Fatalf("retained-session-pids-at-support: cannot observe original pane PID %d: %v", original.PanePID, err)
-			}
 		}
 		time.Sleep(liveSettle)
-		r.rollbackRetained(original, r.twoTree.pane(r.token(claim.RoleImplementer)))
+		r.rollbackRetained(original)
 	})
 	r.step("support-record-completion-and-next-start", func() {
 		r.rollbackRecord(claim.RoleImplementer, phase.Implementing, "support-record")
@@ -217,8 +212,14 @@ func proveCompletionRollback(t *testing.T, backend runtime.Backend) {
 	r.recordTwoTreePairing()
 }
 
-func (r *lateCompletionLive) rollbackRetained(before, after twoTreePane) {
+func (r *lateCompletionLive) rollbackRetained(before twoTreePane) {
 	r.t.Helper()
+	if _, err := os.Stat(fmt.Sprintf("/proc/%d", before.PanePID)); errors.Is(err, os.ErrNotExist) {
+		r.t.Fatalf("retained-session-pids-at-support: original pane PID %d no longer exists at support; session was %s", before.PanePID, before.Session)
+	} else if err != nil {
+		r.t.Fatalf("retained-session-pids-at-support: cannot observe original pane PID %d: %v", before.PanePID, err)
+	}
+	after := r.twoTree.pane(before.Claim.Token)
 	if before.Session != after.Session || before.PanePID != after.PanePID || before.ShimPID != after.ShimPID ||
 		before.BridgePID != after.BridgePID || before.ShimDigest != after.ShimDigest || before.BridgeDigest != after.BridgeDigest ||
 		before.Claim.Generation != after.Claim.Generation || before.Claim.PluginContract != after.Claim.PluginContract ||

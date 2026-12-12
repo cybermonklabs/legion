@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -65,7 +66,7 @@ func (r *lateCompletionLive) twoTreeClaude(launch tmux.ClaudeLaunch, work string
 	}
 	var script strings.Builder
 	script.WriteString("#!/bin/sh\ncase \"${LEGION_ROLE:-}\" in\n")
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
 		pane := r.panes[r.token(role)]
 		fmt.Fprintf(&script, "%s)\n", role)
 		for _, pair := range claudeStandinEnvironment(pane.url) {
@@ -94,4 +95,56 @@ func (r *lateCompletionLive) canonicalLocalWorkspace() {
 		}
 		return located.Dir
 	}
+}
+
+func (r *lateCompletionLive) assertPaneBackend(role claim.Role) {
+	r.t.Helper()
+	token := r.token(role)
+	want := runtime.Of(r.cfg.BackendFor(role))
+	if got := r.panes[token].harness; got != want {
+		r.t.Fatalf("pane-backend: %s stand-in speaks %s, configured %s", token, got, want)
+	}
+	var environment []string
+	if r.twoTree != nil {
+		pane := r.twoTree.pane(token)
+		if (pane.BridgePID != 0) != (want == runtime.BackendClaude) {
+			r.t.Fatalf("pane-backend: %s bridge PID %d, want %s", token, pane.BridgePID, want)
+		}
+		body, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pane.HostPID))
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		environment = strings.Split(string(body), "\x00")
+	} else {
+		launches := r.rt.LaunchesOf(token)
+		if len(launches) == 0 {
+			r.t.Fatalf("pane-backend: %s registered with no local runtime launch", token)
+		}
+		for _, launch := range launches {
+			if got := runtime.Of(launch.Backend); got != want {
+				r.t.Fatalf("pane-backend: %s launched on %s, want %s", token, got, want)
+			}
+		}
+		r.rt.mu.Lock()
+		environment = append([]string(nil), r.rt.panes[token].cmd.Env...)
+		r.rt.mu.Unlock()
+	}
+	values := make(map[string]string)
+	for _, pair := range environment {
+		key, value, _ := strings.Cut(pair, "=")
+		values[key] = value
+	}
+	if want == runtime.BackendClaude {
+		if got := values["ANTHROPIC_BASE_URL"]; got != r.panes[token].url {
+			r.t.Fatalf("pane-backend: %s Claude model endpoint %q, want %q", token, got, r.panes[token].url)
+		}
+	} else {
+		if got := values["ANTHROPIC_BASE_URL"]; got != "" {
+			r.t.Fatalf("pane-backend: %s OMP launch inherited Claude endpoint %q", token, got)
+		}
+		if want := strings.Join(r.overlays[token], ":"); want == "" || !strings.HasSuffix(values["PI_CONFIG_FILES"], want) {
+			r.t.Fatalf("pane-backend: %s OMP overlays %q, want role overlays %q last", token, values["PI_CONFIG_FILES"], want)
+		}
+	}
+	r.note("pane backend claim=%s backend=%s role=%s model endpoint and launch environment verified", token, want, role)
 }

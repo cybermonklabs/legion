@@ -24,21 +24,29 @@ func (r *lateCompletionLive) mergerCompletesLate() {
 	t := r.t
 	earlyRetro := r.holdOldRetro()
 	architect := r.token(claim.RoleArchitect)
-	if !slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == architect }) {
-		r.d.spawn(api.SpawnRequest{Issue: r.key, Tree: r.key, Role: claim.RoleArchitect})
+	r.await("the workflow-started architect to register", 2*time.Minute, func() bool {
+		return slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == architect && c.Session != "" })
+	})
+	if r.twoTree != nil {
+		r.twoTree.observeRegistration(architect)
 	}
+	r.assertPaneBackend(claim.RoleArchitect)
 	result, _ := r.repeatCompletion(claim.RoleArchitect, "accept the reviewed issue", map[string]any{"op": "sign_off", "issue": r.key})
 	if result.isError {
 		t.Fatalf("ordinary-merge-transition: architect sign_off: %s", result.text)
 	}
-	r.waitPhase(phase.Merging)
+	merging := r.waitPhase(phase.Merging)
 	held := r.heldTurn(claim.RoleMerger, phase.Merging, r.mergerCall)
+	if held.Pending == nil || held.Pending.Phase != phase.Merging {
+		t.Fatalf("merger-run-entry: claim %+v holds no merging task", held)
+	}
 	var generation uint64
 	var entry int64
-	if err := r.st.Pool().QueryRow(context.Background(), `select i.generation, p.entry from issues i join phases p on p.issue = i.key where i.key = $1 and p.role = $2`, r.key, claim.RoleMerger).Scan(&generation, &entry); err != nil {
+	if err := r.st.Pool().QueryRow(context.Background(), `select generation, entry from pending_task_deliveries
+		where claim_token = $1 and delivery_id = $2 and phase = $3`, held.Token, held.Pending.ID, phase.Merging).Scan(&generation, &entry); err != nil {
 		t.Fatal(err)
 	}
-	if generation == 0 || entry == 0 || held.Pending == nil || held.Pending.Phase != phase.Merging {
+	if generation == 0 || entry == 0 || generation != merging.Generation || entry != merging.PhaseEntry {
 		t.Fatalf("merger-run-entry: claim %+v run %d entry %d", held, generation, entry)
 	}
 	oldPanes := r.upgradeHeldOldPanes(earlyRetro)

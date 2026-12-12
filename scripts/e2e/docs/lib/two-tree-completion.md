@@ -1,7 +1,9 @@
 # lib/two-tree-completion.sh
 
-`two_tree_resolve ROOT REF` fetches a named tag and resolves `REF^{commit}` in `ROOT`.
-An unresolved ref returns 2 before a host starts.
+`two_tree_resolve ROOT REF` fetches a selected tag by name when that local tag exists or `REF` does not already resolve locally, then resolves `REF^{commit}` in `ROOT`.
+An already-resolved object or branch with no tag of that name needs no tag fetch, so a 40-hex H commit is not mistaken for a required tag.
+An unresolved ref or refused selected-tag fetch returns 2 before a host starts.
+A stale local tag is never a fallback for a failed fetch.
 
 `two_tree_prepare ROOT SERVER_REF PLUGINS_REF BACKEND EVIDENCE` prepares the separate-process builds for [late-completion.sh](../late-completion.md) and the rollback driver.
 `ROOT` is the current client checkout.
@@ -12,24 +14,89 @@ Its stdout is the absolute path of `EVIDENCE/two-tree-input.json`; build and sou
 The helper obtains main's history before computing the release stamps.
 It archives each selected release under a private `TMPDIR` directory, installs that archive's dependencies, and builds its actual `legion` command with its own stamp linked into `api.contractOrder`.
 The client build uses the current checkout and its HEAD stamp.
-A patched checkout is development evidence only: a final compatibility row needs the actual committed client tree.
+Explicit-tree mode refuses tracked or untracked source changes before builds, rechecks the client source before plugin installation, and refuses a changed HEAD.
+No-flag hosted mode does not take this explicit-tree preflight.
 
-The input's `server`, `client` and optional `old` objects record `ref`, `commit`, `tree`, `stamp`, `contract`, `root`, `legion`, `entries` and `digests`.
-`entries` is that rebuilt command's `version --contracts` output.
+The input's `server`, `client` and optional `old` objects record `ref`, `commit`, `tree`, `stamp`, `sourceContract`, `contract`, `root`, `legion`, `version`, `entries`, `sourceEvidence` and `digests`.
+`sourceContract` is computed from the resolved source; `contract` is parsed from that actual rebuilt executable's `version --contracts` output.
+The two must agree.
+`version` and `entries` are that command's `version` and `version --contracts` output.
 `digests.legion` is its SHA-256.
-`main-basis.txt` records the main ref used to calculate those stamps, and `server-api-paths.txt` lists the selected server's actual API sources.
+The live constructor hashes and invokes all three selected executables, including `old` when present.
+It requires the executable's commit, contract number and stamped map to match the input and its source evidence.
+It prints the command output it just observed, not a declaration substituted for that output.
+
+`sourceEvidence` names a separate `source-contracts.json`, hashed as `digests.source-contracts`.
+The helper generates its entry/number/slug map from the resolved commit's API paths and release-order stamp, and requires the actual executable's map to match it.
+The artifact binds that map to the source commit, tree, contract number and main basis and records the capture commands.
+`EVIDENCE/build-identities/server/`, `client/` and optional `old/` keep each build's `build.json`, `version.txt`, `entries.txt`, `source-api-paths.txt` and `source-contracts.json`.
+`main-basis.txt` records the main ref used to calculate the stamps, and `server-api-paths.txt` lists the selected server's actual API sources.
 These are source rebuild identities, not published archive digests.
 
-`expectedServerTree` and `expectedClientTree` declare the row independently of its observed binaries.
-The caller may set `TWO_TREE_EXPECT_SERVER_TREE` and `TWO_TREE_EXPECT_CLIENT_TREE` to supply those tree ids.
+`prepareProfile` uses the normal pack/install helpers and verifies the package paths that `omp plugin list --json` reports.
+Each build installs in a fresh staging HOME, then moves only its uniquely named profile into the runtime HOME, whose native module links already exist.
+The runtime HOME's own `omp plugin list --json` must still resolve both enabled packages to that build's canonical package paths.
+It reads the built `pi-legion/package.json` and, for Claude runs, `claude-envoy/package.json`, and requires each actual `legion.daemonApiVersion` to equal that build's observed Go contract number.
+It records `pi-envoy`'s manifest as shipped, without adding a contract field; dependency code bundled from `pi-shared` gets no invented package contract.
+Each `<package>-identity.json` beside the source evidence records the source commit, actual manifest field (`null` when absent), package name/version, canonical file paths, and manifest/bundle SHA-256 values.
+The driver also prints these records and includes the client and next-client package records in a passing receipt.
+The JavaScript packages retain their normal contents; the source-bound generated entry/order map remains separate.
+
+The caller must independently declare `TWO_TREE_EXPECT_SERVER_COMMIT`, `TWO_TREE_EXPECT_SERVER_TREE`, `TWO_TREE_EXPECT_CLIENT_COMMIT` and `TWO_TREE_EXPECT_CLIENT_TREE`.
+An OLD row also requires `TWO_TREE_EXPECT_OLD_COMMIT` and `TWO_TREE_EXPECT_OLD_TREE`.
+The matrix supplies H's values from its pushed-candidate record and R/OLD's from the retained inventory before the Job starts, not from the refs selected inside that Job.
+The helper checks every selected commit/tree against those declarations before building.
+The live constructor repeats the check against `expectedServerCommit`/`expectedServerTree`, `expectedClientCommit`/`expectedClientTree` and optional `expectedOldCommit`/`expectedOldTree`.
+An H/H row can intentionally declare equal trees; an R/H row's retained R declaration rejects an accidental H server.
 `TWO_TREE_CONTROL=server-is-client` replaces the prepared server identity and build with the client's while retaining the expected server tree.
 A cross-tree control run must fail the driver's named `tree-identities` assertion.
 
 `LEGION_E2E_TWO_TREE_INPUT` names this input for the live-test constructor.
 The Go launcher exposes `twoTreeBuild`, `twoTreeInputs`, `newTwoTreeHarness`, `boot`, `stop`, `pane`, and `close` in `packages/daemon/internal/daemon/two_tree_live_test.go`.
 `stop` leaves the isolated tmux server alive; `close` stops that server during teardown.
-The pane observation records session ids, pane and helper PIDs, executable digests and loaded plugin digests.
+The pane observation records session ids, pane, helper and host PIDs, the host's process start time, executable digests, and launch-selected package paths and file digests.
+Harness launchers resolve the selected Oh My Pi profile before exec and pin Claude's plugin directories and MCP bundle path before exec.
+The pane reader obtains those immutable profile/package paths from the actual host environment or command line and requires a Claude MCP process on the canonical bundle path.
+It never assigns a retained process the profile selected when the reader first notices it.
+It rehashes the selected package files and compares the real registration's contract number with their build.
+`PluginDigests` is the retained-comparison field for these launch-selected files, not an attestation of loaded JavaScript bytes.
+Registration proves the contract the session reported; the shipped `read_build` reports package name, version and contract numbers.
+Neither surface reports a bundle digest or source commit, so exact loaded bundle bytes remain unobserved.
+The driver prints `loaded-bundle-sha256=unavailable` rather than inventing that evidence.
 The existing boot, worker stream and registration routes mint and redeem each pane's real credentials.
+
+Before a passing receipt, the implementer's actual tool runs `read_build`.
+The driver records its raw result before parsing it and requires the same session, pane/helper/host processes and package paths/hashes on both sides of the call.
+It compares the reported package name, version and plugin contract with that process's launch-selected manifest and registered contract, and its daemon contract with the observed server contract.
+This is runtime metadata evidence, not loaded-byte attestation.
+
+## Receipt observations
+
+`observations.schemaVersion` is `1`.
+`observations.executables` contains the loader's actual version output, contract map, contract number and executable digest, beside explicitly labelled `sourceTree`, `sourceContract` and source-artifact identity.
+`observations.events` is ordered by capture.
+Every event has `kind`, `at`, `boot`, `serverCommit`, `serverPID` and `data`.
+The event's `at` is capture time; a captured daemon log also retains its own `data.time`.
+
+| kind | observed data |
+| :--- | :--- |
+| `registration-prediction` | role/backend, actual build contract numbers, the tmux source predicates and the prediction for a fresh registration if attempted; no claim that a retained pane registered again |
+| `daemon-boot` | daemon PID and `/proc` executable digest, executable/source contract numbers, actual `/healthz` project/status and `Legion-Daemon-Contract` header; helper selection is labelled as selection |
+| `registration-accepted`, `registration-refused` | selected fields from the daemon's exact registration log messages, not credentials or a claimed capture of its full HTTP response |
+| `registration-outcome` | safe claim snapshot, fresh prediction, observed acceptance or retained/refused lifecycle, and separate `freshAcceptanceRequired`/`freshAcceptanceObserved` flags |
+| `pane` | safe claim snapshot, pane/shim/bridge/host PIDs, host process start time, helper executable digests, canonical package paths, actual manifest/package provenance and rehashed installed-file digests |
+| `stale-plugin-held`, `stale-plugin-relaunch`, `stale-call-refused` | selected fields from the daemon's exact stale-lifecycle log messages, including contracts and incarnation/trigger where the message supplies them; a generic crash relaunch is not relabelled as stale evidence |
+| `completion-answer` | the daemon's actual claim, role, record, commit, status/code, duration and next-start fields |
+| `read-build-result`, `runtime-build-identity` | raw real-tool result, then checked package/version/contracts associated with the unchanged implementer process and its actual selected manifest |
+| `claims-snapshot` | final safe API claim snapshots, including registered contracts, sessions, generations and locators |
+
+Safe claim snapshots omit grants, boot tokens, secrets and task text.
+`loadedBundleSha256` stays `null` because no runtime surface supplies it.
+The receipt also retains `expectedBuilds` separately from observed values.
+Source predictions, installed files, daemon logs, claims and the real tool result remain distinct evidence sources.
+
+Any nonempty `TWO_TREE_CONTROL` or `COMPLETION_ROLLBACK_CONTROL` is retained in the input's `controls`.
+A control that reaches the receipt boundary fails `control-unexpected-pass` and writes no compatibility pass receipt, even if its environment marker was cleared after preparation.
 
 `LATE_COMPLETION_RECEIPTS` names the receipt file written into the input, by default `EVIDENCE/receipts.jsonl`.
 See [required pairing receipts](two-tree-required-pairings.md).
