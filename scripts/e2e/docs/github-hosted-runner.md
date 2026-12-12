@@ -49,6 +49,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `HANDOFF_RECORDS_EVIDENCE_DIR`
 
+- `ISSUE_BRANCH_AFTER_MERGE_EVIDENCE_DIR`
+
 - `ISSUE_CREATE_EVIDENCE_DIR`
 
 - `ISSUE_POD_START_EVIDENCE_DIR`
@@ -88,6 +90,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `RETRO_AFTER_CLOSE_EVIDENCE_DIR`
 
 - `REVIEW_RANGE_EVIDENCE_DIR`
+
+- `ROLE_PROFILE_KIND_EVIDENCE_DIR`
 
 - `ROLE_PROMPT_RULE_EVIDENCE_DIR`
 

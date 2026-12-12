@@ -15,16 +15,12 @@
   "workspaces": {
     ".": {
       "entry": [
-        // bun test runs each: scripts/*.test.ts, scripts/approval-eval and scripts/dispatch in
+        // bun test runs each: scripts/*.test.ts and scripts/dispatch in
         // .github/workflows/ci-job-test.yaml, scripts/e2e/lib in package.json's test:e2e-lib and
         // .github/workflows/ci-job-lint.yaml, scripts/conflicts in
         // .github/workflows/ci-job-conflicts-script.yaml, scripts/sessions in
         // .github/workflows/ci-job-sessions-script.yaml.
         "scripts/**/*.test.ts",
-        // scripts/approval-eval/s10-decision.ts preloads it into each child it runs.
-        "scripts/approval-eval/decision-preload.ts",
-        // scripts/approval-eval/s10_judge.py runs it.
-        "scripts/approval-eval/s10-judged-check.ts",
         // scripts/conflicts/README.md gives its commands.
         "scripts/conflicts/measure.ts",
         // scripts/dispatch/README.md gives its command.
