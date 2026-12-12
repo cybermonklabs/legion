@@ -127,6 +127,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ### [Released-image mode](docs/next-change-reasons.md#released-image-mode)
 
+## [message-refused-rig.sh](docs/message-refused-rig.md)
+
 ## [mode-switch.sh](docs/mode-switch.md)
 
 ## [stalled-work.sh](docs/stalled-work.md)

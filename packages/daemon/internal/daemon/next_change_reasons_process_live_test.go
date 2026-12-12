@@ -319,6 +319,16 @@ if [ "$#" -eq 4 ] && [ "$1" = config ] && [ "$2" = get ] && [ "$3" = retry.model
   printf '%s\n' '{"key":"retry.modelFallback","value":false,"type":"boolean"}'
   exit 0
 fi
+# The boot gate's reads of Oh My Pi (capabilities.ReadOmpSessionFlags, ReadOmpVersion): its help
+# defines the --resume-in-cwd that every pane resume carries.
+if [ "$#" -eq 1 ] && [ "$1" = --help ]; then
+  printf 'omp v18.18.6\n\nFLAGS\n      --resume-in-cwd       Resume in the current working directory\n'
+  exit 0
+fi
+if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
+  printf 'omp/18.18.6\n'
+  exit 0
+fi
 { printf 'unexpected omp invocation, argv:'; printf ' [%s]' "$@"; printf '\n'; } >> "$HOME/agent-launch-refused"
 exit 97
 `), 0700); err != nil {
