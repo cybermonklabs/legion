@@ -1218,21 +1218,34 @@ func cutIdentities(response displaymodel.SearchResponse) []string {
 }
 
 // cutHitsVisible fails the test on each of results that actor, a visibility argument
-// (refs.VisibilityArg), may not see.
+// (refs.VisibilityArg), may not see. The probes go in one batch, one statement for each result in
+// its order, so that a page's checks cost one round trip.
 func cutHitsVisible(t *testing.T, database *store.Store, results []displaymodel.SearchResult, actor any, label string) {
 	t.Helper()
+	if len(results) == 0 {
+		return
+	}
+	batch := &pgx.Batch{}
 	for _, result := range results {
 		kind, address := result.Kind, "$1"
 		if kind == "document" {
 			kind, address = "artifact", "(select ref_key from public.artifacts where id = $1::uuid)"
 		}
+		batch.Queue("select "+refs.VisibleKind(kind, address, "$2"), result.ID, actor)
+	}
+	answers := database.Pool.SendBatch(t.Context(), batch)
+	for _, result := range results {
 		var visible bool
-		if err := database.Pool.QueryRow(t.Context(), "select "+refs.VisibleKind(kind, address, "$2"), result.ID, actor).Scan(&visible); err != nil {
+		if err := answers.QueryRow().Scan(&visible); err != nil {
+			_ = answers.Close()
 			t.Fatalf("read whether %s %s is visible: %v", result.Kind, result.ID, err)
 		}
 		if !visible {
 			t.Errorf("%s: returned the hidden %s %s", label, result.Kind, result.ID)
 		}
+	}
+	if err := answers.Close(); err != nil {
+		t.Fatalf("%s: close the visibility reads: %v", label, err)
 	}
 }
 
