@@ -210,45 +210,50 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		checks[check.Issue] = append(checks[check.Issue], checkView(check))
 	}
 	// The five facts each issue's view reads of its own rows — its phase rows, its open runs, its
-	// entry runs, its pull requests and its design gates — are each read once for every issue the
-	// state lists, before the loop below, which looks each issue up in the answers and makes no
-	// statement of its own. Each bulk read answers an issue what its read by key answers it of what
-	// this state reads (record.Store.AllPhases beside Phases, OpenRuns and EntryRuns of every issue
-	// at once, ProjectionPullRequests beside PullRequestSetsOf, MergePullRequest and
-	// PullRequestOfTask, Gates beside GatesOf), and leaves the rest out: the phase rows are read for
-	// the issues of project alone, as the assignments above are, with only the columns this state
-	// reads of them (record.Store.AllPhases); the open runs name the role that works each issue's
-	// phase and the worker on each role's step (the claim of the run the role works, below), and the
-	// entry runs each role's row now; and ProjectionPullRequests loads none of what each pull request
-	// remembers of its settled heads, since the state shows none of it and writes no record back. An
-	// issue holding no row has no entry, which reads as the empty list, the empty set, the nil merge,
-	// no task's pull request and the empty gates.
+	// entry runs, its pull requests and its design gates — are each read in one statement before the
+	// loop below, which looks each issue up in the answers and makes no statement of its own: the
+	// entry runs and the gates of every issue the state lists, and the open runs and the pull requests
+	// of every issue it shows (shownKeys). Each bulk read answers an issue what its read by key
+	// answers it of what this state reads (record.Store.AllPhases beside Phases, OpenRuns and
+	// EntryRuns of many issues at once, ProjectionPullRequests beside PullRequestSetsOf,
+	// MergePullRequest and PullRequestOfTask, Gates beside GatesOf), and leaves the rest out: the
+	// phase rows are read for the issues of project alone, as the assignments above are, with only the
+	// columns this state reads of them (record.Store.AllPhases); the open runs name the role that
+	// works each issue's phase and the worker on each role's step (the claim of the run the role
+	// works, below), and the entry runs each role's row now; and ProjectionPullRequests loads none of
+	// what each pull request remembers of its settled heads, since the state shows none of it and
+	// writes no record back. An issue holding no row has no entry, which reads as the empty list, the
+	// empty set, the nil merge, no task's pull request and the empty gates.
 	phases, err := in.Store.AllPhases(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err
 	}
-	// Every issue's set of pull requests, its merge and each task's own pull request, by issue key,
-	// from one read of their rows for the whole state (record.Store.ProjectionPullRequests). The set
-	// is each pull request on the branch of its plan's task and each pull request it links, in any
-	// repository (dispatch://INFRA-5910 D2), which the issue serves under `pullRequests`. The merge is
-	// the own pull request of the task that merges, or of the issue where it has no plan rows: what
-	// the issue serves as its own pull request, open or merged, the pull request whose round's wait it
-	// serves where none of its set is open (issuePullRequest), and the one pull request of the set
-	// whose decision is the reviewer's row's (reviewerOn). Each task's own pull request is what that
-	// task's view serves (taskView): the one the latest run of the task's place names, an ended run's
-	// too, and, before the place has a run, the one the record ranks for the task.
-	pullKeys := keys
+	// shownKeys are the recorded issues whose views the state builds: every one, or the one a
+	// record's projection is for (Inputs.Issue), and none where the record holds no such issue.
+	shownKeys := keys
 	if in.Issue != "" {
-		pullKeys = nil
+		shownKeys = nil
 		if _, recorded := knownIssues[in.Issue]; recorded {
-			pullKeys = []string{in.Issue}
+			shownKeys = []string{in.Issue}
 		}
 	}
-	pullRequests, err := in.Store.ProjectionPullRequests(ctx, in.Tx, pullKeys)
+	// The set of pull requests, the merge and each task's own pull request of every shown issue, by
+	// issue key, from one read of their rows (record.Store.ProjectionPullRequests). The set is each
+	// pull request on the branch of its plan's task and each pull request it links, in any repository,
+	// which the issue serves under `pullRequests`. The merge is the own pull request of the task that
+	// merges, or of the issue where it has no plan rows: what the issue serves as its own pull
+	// request, open or merged, the pull request whose round's wait it serves where none of its set is
+	// open (issuePullRequest), and the one pull request of the set whose decision is the reviewer's
+	// row's (reviewerOn). Each task's own pull request is what that task's view serves (taskView): the
+	// one the latest run of the task's place names, an ended run's too, and, before the place has a
+	// run, the one the record ranks for the task.
+	pullRequests, err := in.Store.ProjectionPullRequests(ctx, in.Tx, shownKeys)
 	if err != nil {
 		return api.State{}, err
 	}
-	runs, err := in.Store.OpenRuns(ctx, in.Tx, keys)
+	// The open runs of every shown issue, which name the role that works its phase and the worker on
+	// each role's step (record.Store.OpenRuns).
+	runs, err := in.Store.OpenRuns(ctx, in.Tx, shownKeys)
 	if err != nil {
 		return api.State{}, err
 	}

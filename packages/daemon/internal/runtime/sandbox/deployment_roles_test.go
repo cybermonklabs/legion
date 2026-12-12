@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -20,10 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -44,65 +41,43 @@ func deploymentRig(t *testing.T, options ...rigOption) *rig {
 	}, options...)...)
 }
 
-// keyedReviewerAtADroppedStep stores, in a migrated database of the rig's issue, a configured
-// role's slot whose keyed claim is at a step of the checker, a role the deployment drops. Key k's
-// first step was the reviewer's, so k took the name reviewer. A later version removed that task
-// and gave k a step of the checker, and k kept its name. A new implementation key took
-// implementer-2, since a retired key holds implementer. The reviewer's claim holds k's session at
-// the checker's step. The rig option it answers has the runtime read the plan's agents
+// droppedCheckerRig is the sandbox rig of a deployment that defines the critic and no longer the
+// checker, with the daemon's own gh answers built over that map and, where keyed is set, the
+// reviewer's claim stored as a key's at a step of the checker (keyedReviewerAtADroppedStep). It
+// sets the map itself rather than through deploymentRig: withProjectTokens reads
+// Options.DeploymentApps as it is applied, so the map must be set before it.
+func droppedCheckerRig(t *testing.T, keyed bool) *rig {
+	t.Helper()
+	options := []rigOption{
+		withOptions(func(o *Options) { o.DeploymentApps = appauth.DeploymentApps{"critic": appauth.Review} }),
+		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}),
+	}
+	if keyed {
+		options = append(options, keyedReviewerAtADroppedStep(t))
+	}
+	return newRig(t, nil, options...)
+}
+
+// keyedReviewerAtADroppedStep answers a rig option whose runtime reads the plan's agents
 // (Store.PlanAgents, through storedPlanSlots) and the claims that hold its pods' slots
-// (Store.IssuesClaims, slotHolders) from that database, as the daemon reads them. The store's
-// selector gives the retained name reviewer no named slot: it is the reviewer's own claim identity
-// (pods.ClaimNameReserved), and agentSlots keeps a runtime role's name for that role's slot as well.
+// (Store.IssuesClaims, slotHolders) from a database where key k first ran a step of the reviewer
+// and later a step of the checker, a role the deployment drops, and where the reviewer's claim
+// holds k's session at the checker's step. So k keeps the name reviewer, the name of the
+// reviewer's own claim (pods.ClaimNameReserved), which therefore gets no named slot, and a fresh
+// implementation key takes implementer-2.
 func keyedReviewerAtADroppedStep(t *testing.T) rigOption {
 	t.Helper()
 	st := keptPodStore(t)
-	records := record.NewStore()
 	ctx := t.Context()
-	architect, err := claim.NewToken(testProject, testTree, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
 	reviewer, err := claim.NewToken(testProject, testTree, claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	version := record.PlanVersion{Issue: testTree, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
-		Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: rigNow}
-	var check record.PlanStep
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		review := record.PlanTask{Issue: testTree, Generation: 1, Task: "review", PlanVersion: 1,
-			BlockText: "Review it.", State: record.TaskWaiting}
-		earlier := record.NameAgents(nil, nil, nil, []record.PlanStep{
-			{Issue: testTree, Generation: 1, Task: review.Task, Position: 1, Role: "reviewer", Type: "review", AgentKey: "k"},
-			{Issue: testTree, Generation: 1, Task: review.Task, Position: 2, Role: "implementer", Type: "implementation", AgentKey: "retired"},
-		})
-		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{review}, earlier); err != nil {
-			return err
-		}
-		held, err := records.KeyNames(ctx, tx, testTree)
-		if err != nil {
-			return err
-		}
-		if err := records.DeleteTasks(ctx, tx, testTree, 1, []string{review.Task}); err != nil {
-			return err
-		}
-		next := record.NameAgents(nil, held, nil, []record.PlanStep{
-			{Issue: testTree, Generation: 1, Task: "check", Position: 1, Role: "checker", Type: "testing", AgentKey: "k"},
-			{Issue: testTree, Generation: 1, Task: "work", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "work"},
-		})
-		if next[0].Agent != "reviewer" || next[1].Agent != "implementer-2" {
-			t.Fatalf("retained/fresh names = %s/%s, want reviewer/implementer-2", next[0].Agent, next[1].Agent)
-		}
-		check = next[0]
-		version.Version = 2
-		return records.PutPlan(ctx, tx, version, []record.PlanTask{
-			{Issue: testTree, Generation: 1, Task: "check", PlanVersion: 2, BlockText: "Check it.", State: record.TaskWaiting},
-			{Issue: testTree, Generation: 1, Task: "work", PlanVersion: 2, BlockText: "Implement it.", State: record.TaskWaiting},
-		}, next)
-	}); err != nil {
-		t.Fatalf("store the keyed plan: %v", err)
+	_, next := keyRetainedPlan(t, st, "reviewer", "review", "check", "checker")
+	if next[0].Agent != "reviewer" || next[1].Agent != "implementer-2" {
+		t.Fatalf("retained/fresh names = %s/%s, want reviewer/implementer-2", next[0].Agent, next[1].Agent)
 	}
+	check := next[0]
 	if err := st.PutClaim(ctx, supervise.Claim{Token: reviewer, Project: testProject, Tree: testTree, Issue: testTree,
 		Role: claim.Role(check.Role), Generation: 1, State: supervise.StateIdle, SessionAgent: check.PlanAgent().ID()}); err != nil {
 		t.Fatalf("store the reviewer's claim at the checker's step: %v", err)
@@ -169,29 +144,28 @@ func TestABuildWritesTheSlotOfAClaimWhoseRoleNamesNoAppAsOneNoClaimRunsIn(t *tes
 	}
 
 	t.Run("the reviewer's slot, whose keyed claim is stored at a step of the dropped checker", func(t *testing.T) {
-		lease := "first"
-		tokens := generationTokens{refusingOwnerTokens: refusingOwnerTokens{refuse: new(atomic.Bool)}}
-		tokens.lease.Store(&lease)
-		g := newRig(t, nil,
+		keyedTokens := generationTokens{refusingOwnerTokens: refusingOwnerTokens{refuse: new(atomic.Bool)}}
+		keyedTokens.lease.Store(&first)
+		keyedRig := newRig(t, nil,
 			withOptions(func(o *Options) { o.DeploymentApps = appauth.DeploymentApps{"critic": appauth.Review} }),
-			withProjectTokens(&tokens),
+			withProjectTokens(&keyedTokens),
 			keyedReviewerAtADroppedStep(t))
-		name := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree)).Sandbox.Name
-		if built, want := templateRoles(g.sandbox(name)), append(slices.Clone(claim.Roles), "critic", "implementer-2"); !slices.Equal(built, want) {
+		keyedName := keyedRig.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree)).Sandbox.Name
+		if built, want := templateRoles(keyedRig.sandbox(keyedName)), append(slices.Clone(claim.Roles), "critic", "implementer-2"); !slices.Equal(built, want) {
 			t.Errorf("the pod's template binds the slots %v, want %v: the reviewer's own slot, the plan's implementer-2 and no checker", built, want)
 		}
-		if got := slotHostsToken(t, g, name, claim.RoleReviewer); got != initialReview {
+		if got := slotHostsToken(t, keyedRig, keyedName, claim.RoleReviewer); got != initialReview {
 			t.Errorf("the build wrote %q into the reviewer slot, want the review App's %q, as into a slot no claim runs in", got, initialReview)
 		}
-		if launched := g.secret(roleSecretName(name, claim.RoleReviewer)).Annotations[launchedRoleAnnotation]; launched != "" {
+		if launched := keyedRig.secret(roleSecretName(keyedName, claim.RoleReviewer)).Annotations[launchedRoleAnnotation]; launched != "" {
 			t.Errorf("the reviewer slot's Secret records the launch %q, want none", launched)
 		}
 		for _, slot := range []claim.Role{claim.RoleImplementer, "implementer-2"} {
-			if got := slotHostsToken(t, g, name, slot); got != "ghs_implement_first_sjawhar" {
+			if got := slotHostsToken(t, keyedRig, keyedName, slot); got != "ghs_implement_first_sjawhar" {
 				t.Errorf("the build wrote %q into the %s slot, want the implement App's lease", got, slot)
 			}
 		}
-		if secret := g.secret(roleSecretName(name, checker)); secret != nil {
+		if secret := keyedRig.secret(roleSecretName(keyedName, checker)); secret != nil {
 			t.Errorf("the Sandbox owns the Secret %s, of a checker slot", secret.Name)
 		}
 	})
@@ -645,14 +619,7 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIsRefusedNamingTheRole(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			options := []rigOption{
-				withOptions(func(o *Options) { o.DeploymentApps = appauth.DeploymentApps{"critic": appauth.Review} }),
-				withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}),
-			}
-			if keyed {
-				options = append(options, keyedReviewerAtADroppedStep(t))
-			}
-			g := newRig(t, nil, options...)
+			g := droppedCheckerRig(t, keyed)
 			g.launcher(reviewer)
 			_, err = g.r.Spawn(g.ctx, testSpec(t, reviewer, checker, testTree))
 			if want := "write the github credential for reviewer: the role checker is none of Legion's"; err == nil || !strings.Contains(err.Error(), want) {
@@ -762,14 +729,7 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart(t
 			if err != nil {
 				t.Fatal(err)
 			}
-			options := []rigOption{
-				withOptions(func(o *Options) { o.DeploymentApps = dropped }),
-				withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}),
-			}
-			if keyed {
-				options = append(options, keyedReviewerAtADroppedStep(t))
-			}
-			g := newRig(t, nil, options...)
+			g := droppedCheckerRig(t, keyed)
 			kept := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 			g.launcher(reviewer)
 			_, err = g.r.Spawn(g.ctx, testSpec(t, reviewer, checker, testTree))
@@ -788,66 +748,61 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart(t
 			}
 		})
 	}
-	for _, tc := range []struct {
-		name     string
-		deployed appauth.DeploymentApps
-		waits    bool
-		keyed    bool
-		refusal  string
-	}{
-		{name: "the launcher waiting for no credential, the checker dropped", deployed: dropped,
-			refusal: "write its slot's github credential: the role checker is none of Legion's"},
-		{name: "its control, the checker still defined",
-			deployed: appauth.DeploymentApps{checker: appauth.Implement, "critic": appauth.Review}},
-		{name: "the launcher waiting for its credential, the checker dropped", deployed: dropped, waits: true,
-			refusal: "write its slot's github credential: the role checker is none of Legion's"},
-		{name: "its control, the checker still defined", waits: true,
-			deployed: appauth.DeploymentApps{checker: appauth.Implement, "critic": appauth.Review}},
-		{name: "the reviewer's keyed claim at the checker's step, the launcher waiting for no credential, the checker dropped",
-			deployed: dropped, keyed: true, refusal: "write its slot's github credential: the role checker is none of Legion's"},
-		{name: "its control, the reviewer's keyed claim with the checker still defined", keyed: true,
-			deployed: appauth.DeploymentApps{checker: appauth.Implement, "critic": appauth.Review}},
-		{name: "the reviewer's keyed claim at the checker's step, the launcher waiting for its credential, the checker dropped",
-			deployed: dropped, waits: true, keyed: true, refusal: "write its slot's github credential: the role checker is none of Legion's"},
-		{name: "its control, the reviewer's keyed claim with the checker still defined", waits: true, keyed: true,
-			deployed: appauth.DeploymentApps{checker: appauth.Implement, "critic": appauth.Review}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			agent := checker
-			var options []rigOption
-			if tc.keyed {
-				agent = claim.RoleReviewer
-				options = append(options, keyedReviewerAtADroppedStep(t))
+	const noAppRefusal = "write its slot's github credential: the role checker is none of Legion's"
+	defined := appauth.DeploymentApps{checker: appauth.Implement, "critic": appauth.Review}
+	for _, keyed := range []bool{false, true} {
+		for _, tc := range []struct {
+			name     string
+			deployed appauth.DeploymentApps
+			waits    bool
+			refusal  string
+		}{
+			{name: "the launcher waiting for no credential, the checker dropped", deployed: dropped, refusal: noAppRefusal},
+			{name: "its control, the checker still defined, the launcher waiting for no credential", deployed: defined},
+			{name: "the launcher waiting for its credential, the checker dropped", deployed: dropped, waits: true, refusal: noAppRefusal},
+			{name: "its control, the checker still defined, the launcher waiting for its credential", deployed: defined, waits: true},
+		} {
+			name := tc.name
+			if keyed {
+				name += ", for the reviewer's claim stored as a key's at the checker's step under its plan"
 			}
-			token, err := claim.NewToken(testProject, testTree, agent)
-			if err != nil {
-				t.Fatal(err)
-			}
-			g := deploymentRig(t, options...)
-			loc := g.spawn(testSpec(t, token, checker, testTree))
-			restarted := secondRuntime(t, g, func(o *Options) {
-				*o = g.opts
-				o.DeploymentApps = tc.deployed
-				withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(g, o)
-			})()
-			launcher := redialWaiting(t, g, token, 0, false, tc.waits)
-			again, err := restarted.Spawn(g.ctx, nextGeneration(testSpec(t, token, checker, testTree), 2))
-			if tc.refusal == "" {
-				if err != nil || again.Sandbox == nil || again.Sandbox.PodUID != loc.Sandbox.PodUID {
-					t.Fatalf("Spawn of generation 2 as the checker = %+v, %v, want it started in the kept pod %s", again.Sandbox, err, loc.Sandbox.PodUID)
+			t.Run(name, func(t *testing.T) {
+				agent := checker
+				var options []rigOption
+				if keyed {
+					agent = claim.RoleReviewer
+					options = append(options, keyedReviewerAtADroppedStep(t))
 				}
-				if got := launcher.commands(); got != "start 2" {
-					t.Errorf("the launcher of %s received %q, want start 2", token, got)
+				token, err := claim.NewToken(testProject, testTree, agent)
+				if err != nil {
+					t.Fatal(err)
 				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), tc.refusal) {
-				t.Fatalf("Spawn of generation 2 as the checker = %v, want it refused with %q", err, tc.refusal)
-			}
-			if got := launcher.commands(); got != "" {
-				t.Errorf("the refused launch sent the launcher of %s %q, want nothing", token, got)
-			}
-		})
+				g := deploymentRig(t, options...)
+				loc := g.spawn(testSpec(t, token, checker, testTree))
+				restarted := secondRuntime(t, g, func(o *Options) {
+					*o = g.opts
+					o.DeploymentApps = tc.deployed
+					withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(g, o)
+				})()
+				launcher := redialWaiting(t, g, token, 0, false, tc.waits)
+				again, err := restarted.Spawn(g.ctx, nextGeneration(testSpec(t, token, checker, testTree), 2))
+				if tc.refusal == "" {
+					if err != nil || again.Sandbox == nil || again.Sandbox.PodUID != loc.Sandbox.PodUID {
+						t.Fatalf("Spawn of generation 2 as the checker = %+v, %v, want it started in the kept pod %s", again.Sandbox, err, loc.Sandbox.PodUID)
+					}
+					if got := launcher.commands(); got != "start 2" {
+						t.Errorf("the launcher of %s received %q, want start 2", token, got)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+					t.Fatalf("Spawn of generation 2 as the checker = %v, want it refused with %q", err, tc.refusal)
+				}
+				if got := launcher.commands(); got != "" {
+					t.Errorf("the refused launch sent the launcher of %s %q, want nothing", token, got)
+				}
+			})
+		}
 	}
 }
 

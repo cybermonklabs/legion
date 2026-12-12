@@ -51,12 +51,12 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 
 	composed := r.composedTask(claim.RoleReviewer, 3)
 	want := r.issuesCopy()
-	if told, ok := taskStepOf(shimwire.Prompt{Message: composed}); !ok || (toldCopy{branch: told.branch, dir: told.dir}) != want {
+	if told, ok := taskStepOf(shimwire.Prompt{Message: composed}); !ok || told.copy() != want {
 		t.Fatalf("the task this release composed for the reviewer of %s names the working copy %s in %s, want the issue's own, %s in %s. Its task: %q",
 			r.key, told.branch, told.dir, want.branch, want.dir, composed)
 	}
 	reviewer, review := r.nextStep("the reviewer's step of " + r.key)
-	if review.phase != string(phase.Reviewing) || (toldCopy{branch: review.branch, dir: review.dir}) != want {
+	if review.phase != string(phase.Reviewing) || review.copy() != want {
 		t.Fatalf("the reviewer %s of %s was given %s step %d on %s in %s, want its review on the issue's own %s in %s",
 			reviewer.token, r.key, review.phase, review.place, review.branch, review.dir, want.branch, want.dir)
 	}

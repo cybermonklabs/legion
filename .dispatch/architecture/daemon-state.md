@@ -15,5 +15,3 @@ The first task to start takes the issue branch, and other tasks take distinct br
 A replacement of the sole task in a plan that has only given branches to sole tasks continues on the issue branch.
 
 `step_starts` records each step run's task, generation, place and start count as its `StepRef`.
-The stored run retains its worker claim, role, entry and pull request independently of sibling tasks.
-Task effects use the `TaskID` read from the store, and delayed run effects keep the original `StepRef`.

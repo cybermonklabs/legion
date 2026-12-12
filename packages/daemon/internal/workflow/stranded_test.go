@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -231,11 +232,7 @@ func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stranded: %v", err)
 	}
-	var tokens []claim.Token
-	for _, c := range got {
-		tokens = append(tokens, c.Token)
-	}
-	if !reflect.DeepEqual(tokens, []claim.Token{keyedToken}) {
+	if tokens := tokensOf(got); !reflect.DeepEqual(tokens, []claim.Token{keyedToken}) {
 		t.Fatalf("stranded = %v, want the step's worker %s alone", tokens, keyedToken)
 	}
 }
@@ -247,18 +244,10 @@ func TestStrandedReadsEachTasksStepsAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Implementing)
-	seedKeyed(t, pool, root.Key, root.Generation,
-		keyedTask{id: "a", steps: []string{"implementer:impl-a", "tester"}, state: record.TaskRunning, place: stepPlace(1)},
-		keyedTask{id: "b", steps: []string{"tester", "implementer:impl-b"}, state: record.TaskRunning, place: stepPlace(2)})
 	own := strandedClaim(t, root.Key, root.Key, claim.RoleImplementer, supervise.StateFailed)
 	implA, implB := own, own
 	implA.Token, implB.Token = agentClaim(t, root.Key, "impl-a"), agentClaim(t, root.Key, "impl-b")
-	runs := []record.Run{
-		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
-			implA.Token, record.RunEntry{Entry: 1}, stepClock, true),
-		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
-			implB.Token, record.RunEntry{Entry: 2}, stepClock.Add(time.Minute), true),
-	}
+	runs := seedTwoImplementerTasks(t, pool, root, implA.Token, implB.Token, "", "")
 	issue := issueRecord(t, pool, root.Key)
 	if issue == nil || len(issue.Running) != 2 {
 		t.Fatalf("the stored issue = %+v, want both tasks' running steps", issue)
@@ -287,12 +276,26 @@ func TestStrandedReadsEachTasksStepsAgent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stranded: %v", err)
 	}
-	var tokens []claim.Token
-	for _, c := range got {
-		tokens = append(tokens, c.Token)
-	}
-	if want := []claim.Token{implA.Token, implB.Token}; !reflect.DeepEqual(tokens, want) {
+	if tokens, want := tokensOf(got), []claim.Token{implA.Token, implB.Token}; !reflect.DeepEqual(tokens, want) {
 		t.Fatalf("stranded = %v, want each task's failed implementer once and no role-own claim %s: %v", tokens, own.Token, want)
+	}
+}
+
+// seedTwoImplementerTasks seeds on root a plan of two running tasks, each at a step of the
+// implementer's role: a, `implementer:impl-a tester`, at its step 1, and b,
+// `tester implementer:impl-b`, at its step 2. It seeds an open run of each of those steps, under
+// implA and implB, whose entries name the tasks entryA and entryB, b's started a minute after a's,
+// and answers the two runs, a's first.
+func seedTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, root record.Issue, implA, implB claim.Token, entryA, entryB string) []record.Run {
+	t.Helper()
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "a", steps: []string{"implementer:impl-a", "tester"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "b", steps: []string{"tester", "implementer:impl-b"}, state: record.TaskRunning, place: stepPlace(2)})
+	return []record.Run{
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
+			implA, record.RunEntry{Entry: 1, Task: entryA}, stepClock, true),
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
+			implB, record.RunEntry{Entry: 2, Task: entryB}, stepClock.Add(time.Minute), true),
 	}
 }
 
@@ -543,6 +546,15 @@ func names(claims []supervise.Claim) []string {
 		out[i] = c.Issue + " " + string(c.Role) + " " + string(c.State)
 	}
 	return out
+}
+
+// tokensOf is the token of each of claims, in their order.
+func tokensOf(claims []supervise.Claim) []claim.Token {
+	var tokens []claim.Token
+	for _, c := range claims {
+		tokens = append(tokens, c.Token)
+	}
+	return tokens
 }
 
 // A large fleet has hundreds of suspended claims after an operator action. Stranded reads their

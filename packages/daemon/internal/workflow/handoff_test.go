@@ -582,6 +582,7 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 				seedReviveTree(t, pool, phase.Implementing)
 				seedIssuesArchitect(t, pool, key, "failed", "")
 			}
+			token := wakeTokenOf(t, key, tc.role)
 			if tc.held || tc.busy {
 				stepRoot(t, pool, tc.at)
 			} else {
@@ -591,17 +592,17 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 				seedAt(t, pool, reviveIssue(reviveChild, phase.Implementing, "in_progress"), phase.Implementing)
 				seedKeyed(t, pool, key, 1,
 					keyedTask{id: "a", steps: []string{"implementer", "tester"}, state: record.TaskRunning, place: stepPlace(2)})
-				seedRunAt(t, pool, key, 1, stepPlace(2).StepPlace("a"), wakeTokenOf(t, key, tc.role),
+				seedRunAt(t, pool, key, 1, stepPlace(2).StepPlace("a"), token,
 					record.RunEntry{Entry: 1}, stepClock, true)
 			}
 			if tc.busy {
 				seedKeyed(t, pool, key, 1,
 					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 					keyedTask{id: "y", steps: []string{"planner", "implementer:k"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
-				seedRunAt(t, pool, key, 1, stepPlace(1).StepPlace("y"), wakeTokenOf(t, key, tc.role),
+				seedRunAt(t, pool, key, 1, stepPlace(1).StepPlace("y"), token,
 					record.RunEntry{Entry: 1}, stepClock, true)
 			}
-			run := claimRunOf(t, pool, key, 1, wakeTokenOf(t, key, tc.role))
+			run := claimRunOf(t, pool, key, 1, token)
 			// A PR write names only the open runs on its branch, so use the stored run's branch.
 			pr := record.PullRequest{Issue: key, Repo: "sjawhar/legion", Number: 42, Branch: run.Branch, State: record.PullRequestOpen, HeadSHA: headOne}
 			if tc.merged {

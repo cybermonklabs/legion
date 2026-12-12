@@ -131,17 +131,9 @@ func TestASilenceReadsEachSweptWorkersOwnTaskAndStepRow(t *testing.T) {
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Implementing)
-	seedKeyed(t, pool, root.Key, root.Generation,
-		keyedTask{id: "a", steps: []string{"implementer:impl-a", "tester"}, state: record.TaskRunning, place: stepPlace(1)},
-		keyedTask{id: "b", steps: []string{"tester", "implementer:impl-b"}, state: record.TaskRunning, place: stepPlace(2)})
 	implA := walkSecondAgent(t, root.Key, claim.RoleImplementer)
 	implB := agentClaim(t, root.Key, claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber+1))
-	runs := []record.Run{
-		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
-			implA, record.RunEntry{Entry: 1, Task: "work of a"}, stepClock, true),
-		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
-			implB, record.RunEntry{Entry: 2, Task: "work of b"}, stepClock.Add(time.Minute), true),
-	}
+	runs := seedTwoImplementerTasks(t, pool, root, implA, implB, "work of a", "work of b")
 	for _, want := range runs {
 		t.Run(want.Ref.Place().Task, func(t *testing.T) {
 			seedRecord(t, pool, func(tx pgx.Tx) error {

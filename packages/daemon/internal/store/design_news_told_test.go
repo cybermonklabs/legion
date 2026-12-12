@@ -786,17 +786,22 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 	}
 
 	write("close the gate", func(ctx context.Context, tx pgx.Tx) error { return records.CloseOpenings(ctx, tx, toldRoot) })
+	// returning is the reviewer's record after the close, the one its return below keeps.
+	var returning record.DesignTold
 	for _, agent := range []claim.Agent{reviewer, tester} {
-		if got := read(agent); got.OpeningOwed || got.OpeningMark <= standing.OpeningMark {
+		got := read(agent)
+		if got.OpeningOwed || got.OpeningMark <= standing.OpeningMark {
 			t.Fatalf("the %s's record after the close owes %t at mark %d, want no opening owed at a mark above %d",
 				agent, got.OpeningOwed, got.OpeningMark, standing.OpeningMark)
+		}
+		if agent == reviewer {
+			returning = got
 		}
 	}
 
 	// The tester's later settlement owes the opening, while the returning reviewer keeps the
 	// earlier close. A baseline that marks the reviewer's return as a new opening write would
 	// hide the tester's settlement when a member with no running step folds its records.
-	returning := read(reviewer)
 	settle(tester, true)
 	later := read(tester)
 	if !later.OpeningOwed || later.OpeningMark <= returning.OpeningMark {

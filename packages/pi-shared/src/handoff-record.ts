@@ -378,7 +378,7 @@ function taskDir(
       `the daemon serves the step on ${JSON.stringify(bookmark)}, which is not a branch of ${own.bookmark}`
     );
   }
-  return `${issueWorkspace}.${part}`;
+  return `${workspace}.${part}`;
 }
 
 function stepWorkspace(

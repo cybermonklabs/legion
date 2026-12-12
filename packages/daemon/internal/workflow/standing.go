@@ -73,10 +73,10 @@ func WorkingCopy(issue record.Issue, dir WorkspaceDir) Standing {
 	return workingCopyOf(issue, issue.Phase, issue.Key, dir)
 }
 
-// taskWorkingCopy is the standing of a start of issue's task on branch (Walk.Branch), whose worker
-// works at. Its directory is the issue's for the issue branch, or the task's own working copy
-// beside it for a distinct task branch, for every role, the reviewer included.
-// A branch of another issue, or of no task, is refused.
+// taskWorkingCopy is the standing of a start of issue's task on branch (Walk.Branch) for the
+// worker of phase at, its working copy line alone: WorkingCopy's line for "" and for the issue's
+// own branch, and for a task's own branch the line of that task's working copy beside the issue's,
+// for every role, the reviewer included. A branch of another issue, or of no task, is refused.
 func taskWorkingCopy(issue record.Issue, at phase.Phase, branch string, dir WorkspaceDir) (Standing, error) {
 	if branch == "" {
 		return workingCopyOf(issue, at, issue.Key, dir), nil

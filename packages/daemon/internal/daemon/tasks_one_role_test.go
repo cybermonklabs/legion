@@ -72,9 +72,6 @@ func TestThreeTasksOfOneRoleRunAtOneTime(t *testing.T) {
 			t.Fatalf("the directory %s task %s was told holds a working copy on %s, want its branch %s", told.dir, task, on, told.branch)
 		}
 		want := r.taskDir(told.branch)
-		if told.branch == claim.IssueBranch(r.key) {
-			want = r.issueDir()
-		}
 		if told.dir != want {
 			t.Fatalf("task %s was told the directory %s for %s, want that branch's working copy %s", task, told.dir, told.branch, want)
 		}

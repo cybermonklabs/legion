@@ -494,12 +494,12 @@ func (p *tasksPod) adoptionDir(token claim.Token, branch string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	if branch == "" || branch == claim.IssueBranch(spec.Issue) {
-		return issueDir, nil
-	}
 	dir, err := workspace.TaskDir(issueDir, branch)
 	if err != nil {
 		return "", err
+	}
+	if dir == issueDir {
+		return issueDir, nil
 	}
 	if _, made := p.copies[branch]; made {
 		return dir, nil
@@ -842,9 +842,9 @@ func taskStepOf(prompt shimwire.Prompt) (taskStep, bool) {
 	return step, true
 }
 
-// role is the role a step of a task runs, read off its phase (record.TodaysRole).
-func (s taskStep) role() string {
-	return string(record.TodaysRole(phase.Phase(s.phase)))
+// copy is the working copy the step's line names.
+func (s taskStep) copy() toldCopy {
+	return toldCopy{branch: s.branch, dir: s.dir}
 }
 
 // copyFor is the working copy a step on branch is told, for every role: workspace.TaskDir
@@ -903,8 +903,8 @@ func (r *tasksRig) attach() {
 // the one from, that claim's launch before it, gave. The daemon keeps a reviewer's process at the
 // head it was launched to review, and starts it again on its session at the head the record holds
 // before it hands it a task at another (supervise's reviewHeadHolds; specs.workerSpawnSpec reads
-// the head, reviewHead). It is the one launch again of a claim that the rigs take as the agent
-// they play going on in its session (attach, liveTasksRun.attachOn, liveTasksRun.onePodOf).
+// the head through reviewCommits). It is the one launch again of a claim that the rigs take as the
+// agent they play going on in its session (attach, liveTasksRun.attachOn, liveTasksRun.onePodOf).
 func reviewerRestart(session string, from, spec runtime.SpawnSpec) bool {
 	return spec.Role == claim.RoleReviewer && resumedSession(spec) == session && spec.ReviewHead != from.ReviewHead
 }
@@ -1113,7 +1113,7 @@ func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) 
 	r.walked = append(r.walked, walkedStep{taskStep: step, token: c.token, session: c.session, tasks: r.taskRows()})
 	if step.place == 1 && step.phase != string(phase.Retro) && step.phase != string(phase.Merging) {
 		if _, ok := r.told[step.task]; !ok {
-			r.told[step.task] = toldCopy{branch: step.branch, dir: step.dir}
+			r.told[step.task] = step.copy()
 			r.conflictsAtStart[step.task] = r.joinConflicts(step.task)
 		}
 	}

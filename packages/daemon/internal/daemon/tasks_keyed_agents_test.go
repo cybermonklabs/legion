@@ -86,7 +86,7 @@ func TestKeyedAgentsWorkAcrossTheTasksOfOnePlan(t *testing.T) {
 
 		branches := r.branchesOfTasks()
 		for _, step := range r.walked {
-			if want := r.copyFor(branches[step.task]); (toldCopy{branch: step.branch, dir: step.dir}) != want {
+			if want := r.copyFor(branches[step.task]); step.copy() != want {
 				t.Fatalf("the %s step %d of task %s was told the working copy %s in %s, want its own task's, %s in %s",
 					step.phase, step.place, step.task, step.branch, step.dir, want.branch, want.dir)
 			}

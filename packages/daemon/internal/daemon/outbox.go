@@ -7588,9 +7588,9 @@ func branchRefusedNotice(refusal record.BranchRefusal) record.Notice {
 
 // removeWorkspace removes each task's working copy (workspace.TaskCopies), whichever generation
 // made it, then the issue's own and any legacy review clone, after the close has retired every
-// claim. The removal belongs to the tree whose linger queued it and to that linger's root generation: adoption or
-// re-admission since leaves the workspaces alone. An older row naming no tree is fenced by
-// its linger alone against the issue's current tree.
+// claim. The removal belongs to the tree whose linger queued it and to that linger's root
+// generation: adoption or re-admission since leaves the workspaces alone. An older row naming no
+// tree is fenced by its linger alone against the issue's current tree.
 func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payload record.WorkspaceRemove) error {
 	if r.supervisor == nil {
 		return errors.New("workspace removal has no claim supervisor")

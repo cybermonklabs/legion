@@ -904,13 +904,12 @@ function recordKey(segments: readonly string[]): string | undefined {
 }
 
 /** The answer to one request: net/http's 400 for a path it cannot unescape, then the POST routes
- * `handle` serves, then the three GET routes and the 404 for other requests.
- * `claim` is the claim token the request's query names
- * (`?claim=`), null for none: the record of the claim's own issue read for the claim's own token
- * carries the completion metadata the daemon serves it, `completionPhase` (PHASE, the phase the
- * claim's role works there, or, for the architect, the phase its issue stands in) and
- * `completionRetroReport` false, since the stand-in runs no retro of no phase. Any other read
- * carries neither, as the daemon's does. */
+ * `handle` serves, then the three GET routes and the 404 for other requests. `claim` is the claim
+ * token the request's query names (`?claim=`), null for none: the record of the claim's own issue
+ * read for the claim's own token carries the completion metadata the daemon serves it,
+ * `completionPhase` (PHASE, the phase the claim's role works there, or, for the architect, the
+ * phase its issue stands in) and `completionRetroReport` false, since the stand-in runs no retro of
+ * no phase. Any other read carries neither, as the daemon's does. */
 async function answer(
   method: string,
   route: string,

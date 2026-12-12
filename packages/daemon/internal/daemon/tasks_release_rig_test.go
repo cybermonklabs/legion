@@ -440,7 +440,7 @@ func (r *leftIssueRig) onTheIssuesCopy() {
 	r.t.Helper()
 	want := r.issuesCopy()
 	for _, step := range r.walked {
-		if (toldCopy{branch: step.branch, dir: step.dir}) != want {
+		if step.copy() != want {
 			r.t.Fatalf("the %s step %d of task %s (%s) was told the working copy %s in %s, want the issue's %+v",
 				step.phase, step.place, step.task, step.token, step.branch, step.dir, want)
 		}

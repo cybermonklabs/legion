@@ -12,7 +12,6 @@ Each issue pod provisions one clone that the issue's working copy and every task
 Every role receives that issue working copy as `LEGION_WORKSPACE`.
 The shim's `adoptionDir` derives the step's working copy from its branch through `TaskDir`.
 The issue's own branch uses the issue working copy; another task branch uses a sibling directory named for the lower-case branch without `legion/`.
-Independent tasks run concurrently in those separate working copies within the same issue pod.
 
 `ProvisionTask` fetches the task's branch and registers its working copy as a jj workspace of the existing clone.
 Each adoption provisions it again so an interrupted checkout can finish before the step runs.
