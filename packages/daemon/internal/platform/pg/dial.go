@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Conn is a counted connection outside the pool. Its driver connection stays in this package.
@@ -13,6 +14,7 @@ type Conn struct {
 	conn    *pgx.Conn
 	counter *classCounter
 	once    sync.Once
+	pooled  *pgxpool.Conn
 }
 
 // Dial opens a connection in class outside the pool and records its wait and use in counts.
@@ -22,7 +24,17 @@ func Dial(ctx context.Context, config *pgx.ConnConfig, class Class, counts *Coun
 	if counts != nil {
 		started = time.Now()
 	}
-	conn, err := pgx.ConnectConfig(ctx, config)
+	var conn *pgx.Conn
+	var pooled *pgxpool.Conn
+	var err error
+	if class == ClassHold && counts != nil {
+		pooled, err = counts.pool.pool.Acquire(ctx)
+		if err == nil {
+			conn = pooled.Conn()
+		}
+	} else {
+		conn, err = pgx.ConnectConfig(ctx, config)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -32,13 +44,17 @@ func Dial(ctx context.Context, config *pgx.ConnConfig, class Class, counts *Coun
 		counter.observe(time.Since(started))
 		counter.inUse.Add(1)
 	}
-	return &Conn{conn: conn, counter: counter}, nil
+	return &Conn{conn: conn, counter: counter, pooled: pooled}, nil
 }
 
 func (c *Conn) release() {
 	c.once.Do(func() {
 		if c.counter != nil {
 			c.counter.inUse.Add(-1)
+		}
+		if c.pooled != nil {
+			c.pooled.Release()
+			c.pooled = nil
 		}
 	})
 }
