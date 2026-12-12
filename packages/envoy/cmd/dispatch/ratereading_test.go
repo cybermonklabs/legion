@@ -385,6 +385,12 @@ func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer,
 	}
 	cancel()
 	testwait.Receive(t, "the rate reading to return after cancellation", done)
+	return readingLines(t, written)
+}
+
+// readingLines is the rate reading's own lines (githubrate.Msg) among the JSON lines of written.
+func readingLines(t *testing.T, written *logtest.Buffer) []map[string]any {
+	t.Helper()
 	lines := logtest.JSONLines(t, written.String())
 	readings := lines[:0]
 	for _, line := range lines {
@@ -578,6 +584,71 @@ func TestAPassThatEndsInsideALastMinuteItBeganOutsideReadsItAtOnce(t *testing.T)
 	}
 	if clock.waits[1] != 10*time.Minute {
 		t.Errorf("the pass after the last-minute one was due %s later, want the interval, 10m0s", clock.waits[1])
+	}
+}
+
+// The reading waits for each next pass on the clock readRates is handed, and on no other. Its first
+// pass runs at once, with the fake standing where the test started it; the next is armed on the
+// fake at the instant githubrate.NextWithin chose, 45 s before installation 101's core reset 70 s
+// out, and runs only once the fake is moved forward to it. In that pass installation 103's GraphQL
+// read takes 25 s, so the pass ends inside the last minute of installation 102's core reset, which
+// it read outside that minute: the next pass is due at a time the fake has already reached, and
+// runs at once with no wait armed, reading 102 first. The one after it is armed the interval away,
+// and ending the reading's context while it waits ends readRates and leaves no wait armed.
+func TestTheRateReadingSleepsOnItsClockUntilTheNextPass(t *testing.T) {
+	t.Parallel()
+	start := time.Now().Truncate(time.Second)
+	fake := clocktest.New(start)
+	github, _ := newRateReadingGitHub(t, start.Add(time.Hour), start.Add(time.Hour),
+		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, graphQLLimit: 5000,
+			coreReset: start.Add(70 * time.Second).Unix()},
+		rateInstallation{id: 102, owner: "example-org", repository: "example-org/gadgets", coreLimit: 5000, graphQLLimit: 5000,
+			coreReset: start.Add(100 * time.Second).Unix()},
+		rateInstallation{id: 103, owner: "example-user", repository: "example-user/tools", coreLimit: 5000, graphQLLimit: 5000},
+	)
+	beforeReset := start.Add(70*time.Second - githubrate.BeforeReset)
+	slowReadEnd := beforeReset.Add(25 * time.Second)
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		github.serve(w, r)
+		if r.URL.Path == "/rate_limit" && strings.Contains(r.Header.Get("Authorization"), "ghs_example_103_") && fake.Now().Equal(beforeReset) {
+			fake.Set(slowReadEnd)
+		}
+	}})
+	var written logtest.Buffer
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		readRates(ctx, rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), fake, githubrate.BeforeReset)
+	}()
+
+	if armed := fake.AwaitArmedAt(t, "the reading's wait for its pass before installation 101's core reset", beforeReset); len(armed) != 1 {
+		t.Fatalf("the reading's clock holds %v, want its one wait, for %s", armed, beforeReset)
+	}
+	if got := installationsOf(readingLines(t, &written)); !slices.Equal(got, []string{"101", "102", "103"}) {
+		t.Fatalf("with its clock not moved the reading read installations %v, want its first pass at once, of 101, 102 and 103, and nothing more while its wait is armed", got)
+	}
+
+	// Forward from start, where nothing has moved the fake since the test began: a Set would move
+	// it back over the handler's move to slowReadEnd were the pass it wakes to run before the move
+	// returned.
+	fake.Advance(beforeReset.Sub(start))
+	next := slowReadEnd.Add(githubrate.Interval)
+	if armed := fake.AwaitArmedAt(t, "the reading's wait for its pass the interval after its third", next); len(armed) != 1 {
+		t.Fatalf("the reading's clock holds %v, want its one wait, for %s", armed, next)
+	}
+	if got, want := installationsOf(readingLines(t, &written)), []string{"101", "102", "103", "101", "102", "103", "102", "101", "103"}; !slices.Equal(got, want) {
+		t.Fatalf("the reading read installations %v, want %v: the second pass once its clock reached the wait's end, and the third at once, 102 in its last minute first", got, want)
+	}
+	if now := fake.Now(); !now.Equal(slowReadEnd) {
+		t.Fatalf("the reading's clock stands at %s, want %s, where installation 103's slow read left it: the third pass was due at a time already reached and waited nothing", now, slowReadEnd)
+	}
+
+	cancel()
+	testwait.Receive(t, "readRates to return once its context ended", done)
+	if armed := fake.Armed(); len(armed) != 0 {
+		t.Errorf("the ended reading left %v armed on its clock, want nothing", armed)
 	}
 }
 

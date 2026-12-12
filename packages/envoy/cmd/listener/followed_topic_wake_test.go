@@ -116,7 +116,7 @@ func reapFollowedSession(t *testing.T, rig *sessionConsumerRig, ids ...string) {
 			return cached
 		})
 	}
-	if _, err := reaper.Reap(func(id string) (bool, error) { return sessionMayBeLive(rig.deps.clk(), rig.harness.sessions, id) }, store.InterestReapGrace); err != nil {
+	if _, err := reaper.Reap(func(id string) (bool, error) { return sessionMayBeLive(rig.deps.clk(), rig.harness.sessions, id) }, interestLastWrite(reaper), store.InterestReapGrace); err != nil {
 		t.Fatalf("reap interests: %v", err)
 	}
 	for _, id := range ids {

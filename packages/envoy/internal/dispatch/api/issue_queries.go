@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -300,9 +301,10 @@ var listingValuesWalked = listingValues{
 	` + refs.IssuePriorityJoin,
 }
 
-// listingValuesResolved read them from each row's own row of issue_resolved, joined once
-// (issueResolvedJoin), with the project's default repository as refs.IssueRepoJoin reads it, and
-// comp from issueComponentsTermsResolved. The stored row holds the walks' answers,
+// listingValuesResolved read them from each row's stored resolution in listed_resolved for the
+// general listing and indexed pages, joined once (issueResolvedJoin), with the project's default
+// repository as refs.IssueRepoJoin reads it, and comp from issueComponentsTermsResolved.
+// The stored row holds the walks' answers,
 // refs.IssueRepoTerms' `owned` and `too_deep` and refs.IssuePriorityTerms' `priority` and
 // `source`, so the repository columns are refs' own rule over it (refs.IssueRepoColumnsOver) and
 // the priority columns read it as refs.IssuePriorityColumns reads the walk: a row the walk
@@ -315,9 +317,18 @@ var listingValuesResolved = listingValues{
 	` + issueResolvedJoin,
 }
 
-// issueResolvedJoin attaches the issue aliased `i`'s row of issue_resolved, and its project's row
+// issueResolvedTerms reads the subjects' stored resolutions once for both comp_owner and the
+// final priority and repository join. Materializing only these columns keeps the shared read
+// local to this statement; missing rows still leave both consumers' left joins null.
+const issueResolvedTerms = `listed_resolved as materialized (
+		select r.issue_key, r.priority, r.priority_source, r.repo, r.repo_too_deep, r.component_owner
+		from issue_resolved r
+		where r.issue_key in (select key from subjects)
+	)`
+
+// issueResolvedJoin attaches the issue aliased `i`'s row of listed_resolved, and its project's row
 // for its default repository, as refs.IssueRepoJoin attaches the project's.
-const issueResolvedJoin = `left join issue_resolved res on res.issue_key = i.key
+const issueResolvedJoin = `left join listed_resolved res on res.issue_key = i.key
 	` + refs.IssueRepoDefaultJoin
 
 // issueListingQuery is issueSummaryQuery over filters, the where clause of `matched`, which
@@ -407,7 +418,7 @@ func listingReadsOf(source issueListingSource, seed string) listingReads {
 		reads.walk, reads.valueTerms = walked(issueComponentsTermsOn)
 	case listingResolved:
 		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
-		reads.values, reads.valueTerms = listingValuesResolved, issueComponentsTermsResolved
+		reads.values, reads.valueTerms = listingValuesResolved, issueResolvedTerms+`, `+issueComponentsTermsResolved
 	case listingAtCut:
 		reads.filterTerms = prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsAtCut
 		reads.advancesTerms = issueAdvancesTermsOn(chain, issueAdvancesLiveAtCut)
@@ -929,10 +940,16 @@ var (
 // issue resolves to and its source behind those. values names the columns of the resolved
 // priority and repository (listingValues), over the walk or over issue_resolved.
 func issueSummaryColumns(advances string, values listingValues) string {
+	return issueSummaryColumnsWithMoved(advances, issueMovedColumns, values)
+}
+
+// issueSummaryColumnsWithMoved is issueSummaryColumns with moved in place of issueMovedColumns,
+// so statements that never read backlog moves can select null constants without a lateral join.
+func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) string {
 	return `i.key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
 	       coalesce(blockers.keys, '{}'),
 	       ` + advances + `,
-	       ` + issueMovedColumns + `,
+	       ` + moved + `,
 	       ` + values.priorityColumns + `,
 	       i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
@@ -958,6 +975,13 @@ const issueMovedColumns = `moved.created_at, moved.actor`
 // have been moved there, since the cells say how the issue came to stand where it stands.
 var issueMovedJoin = backlogMoveLateral("i", `$14::boolean and i.status in (`+store.QuoteLiterals(priorityBacklogStatuses)+`)`)
 
+// issueSummaryPrimaryArtifactJoin attaches each issue's primary artifact, if it has one.
+const issueSummaryPrimaryArtifactJoin = `left join (
+		select a.issue_key, a.id::text as id
+		from artifacts a
+		where a.is_primary
+	) spec on spec.issue_key = i.key`
+
 // issueSummaryJoins resolve the eight values a listing row carries beside the issue's own
 // columns, each for every issue of `subjects` at once rather than for one row at a time, and the
 // move a request asked for (moved: issueMovedJoin for a listing text), one issue at a time. The
@@ -980,11 +1004,7 @@ func issueSummaryJoins(readAdvances bool, values listingValues, moved string) st
 		where l.kind = 'blocked_by' and l.issue_key in (select key from subjects)
 		group by l.issue_key
 	) blockers on blockers.issue_key = i.key
-	left join (
-		select a.issue_key, a.id::text as id
-		from artifacts a
-		where a.is_primary and a.issue_key in (select key from subjects)
-	) spec on spec.issue_key = i.key
+	` + issueSummaryPrimaryArtifactJoin + `
 	left join (
 		select a.issue_key, count(*) as total
 		from asks a
@@ -1100,12 +1120,20 @@ type claimScan struct {
 func (c *claimScan) targets() []any { return []any{&c.actor, &c.at} }
 
 func (c *claimScan) resolve(key string) (*model.IssueClaim, error) {
+	return c.resolveWith(key, nil)
+}
+
+func (c *claimScan) resolveWith(key string, actors actorDecodeCache) (*model.IssueClaim, error) {
 	if len(c.actor) == 0 || c.at == nil {
 		return nil, nil
 	}
-	claim := model.IssueClaim{At: *c.at}
-	if err := json.Unmarshal(c.actor, &claim.Actor); err != nil {
+	actor, err := actors.decode(c.actor)
+	if err != nil {
 		return nil, fmt.Errorf("decode issue %s claim actor: %w", key, err)
+	}
+	claim := model.IssueClaim{At: *c.at}
+	if actor != nil {
+		claim.Actor = *actor
 	}
 	return &claim, nil
 }
@@ -1147,10 +1175,16 @@ func (a *advancesScan) targets() []any { return []any{&a.ids, &a.revision, &a.in
 
 // resolve answers one entry per priority the issue advances, in the byte order of the id: the
 // issue's own marked Inherited false, the rest true. An id the issue holds both ways is one entry
-// marked own, since a write of this issue's set states and retracts that one. Both lists arrive
-// in that byte order whatever the database's collation (issueAdvancesTerms' `collate "C"`), which
-// is the order `<=` compares in, so this is one merge rather than a sort.
+// marked own, since a write of this issue's set states and retracts that one. The arrays may arrive
+// unsorted from other_adv (priorityPageAllQuery), so each is sorted in byte order before the
+// merge, the same order Go's `<=` and issueAdvancesTerms' `collate "C"` compare in.
 func (a *advancesScan) resolve() []model.IssueAdvance {
+	if len(a.ids) > 1 {
+		slices.Sort(a.ids)
+	}
+	if len(a.inherited) > 1 {
+		slices.Sort(a.inherited)
+	}
 	entries := make([]model.IssueAdvance, 0, len(a.ids)+len(a.inherited))
 	own, inherited := a.ids, a.inherited
 	for len(own) > 0 || len(inherited) > 0 {
@@ -1298,6 +1332,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	project := strings.TrimSpace(query.Get("project"))
 	statuses := parseStatusFilter(query["status"])
 	parent := strings.TrimSpace(query.Get("parent"))
+	warnOfALoneCR(r, "label", query["label"]...)
 	labels, err := normalizeLabels(query["label"], labelFilterLimit)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1384,15 +1419,15 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	// At a cut the request carries no pinned filter (refuseListingFilterAtCut), and the listing
 	// walks the relations at the cut, which priority_members does not hold.
 	_, atCut := asof.CutFrom(r.Context())
-	// A page of one priority's issues and nothing else reads priority_members' index in the
-	// listing's order with no sort once its fills are done (priorityPageQuery), and answers what
-	// the listing's text answers; a cursor (`after`) pages that statement alone.
-	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); inSQL && !atCut && onePriority {
+	// A listing of one priority's issues and nothing else reads priority_members' index in the
+	// listing's order once its fills are done (priorityPageQuery), with no limit unless a page
+	// was requested. A cursor (`after`) pages that statement alone.
+	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); !atCut && onePriority {
 		if source, served := s.priorityPageSource(r.Context()); served {
-			s.listPriorityPage(w, r, source, priority, open, *page)
+			s.listPriorityPage(w, r, source, priority, open, page)
 			return
 		}
-		if page.after != nil {
+		if page != nil && page.after != nil {
 			writeError(w, r, apicode.InvalidQuery, priorityPageAfterUnserved)
 			return
 		}
@@ -1478,7 +1513,7 @@ func (s *server) finishIssueListing(
 			s.writeHandlerError(w, r, err)
 			return nil, false
 		}
-	} else if routed := slices.ContainsFunc(issues, func(issue model.IssueSummary) bool { return issue.Route != nil }); routed {
+	} else if issueSummariesRouted(issues) {
 		judged := routeStatus != "" && routeStatus != model.RouteUnknown
 		var roster routeRoster
 		if judged {
@@ -1515,11 +1550,362 @@ func (s *server) finishIssueListing(
 	return issues, true
 }
 
+// actorDecodeCache decodes each distinct raw JSONB actor payload once per listing response and
+// clones the cached value so every returned row owns independent Actor storage.
+type actorDecodeCache map[string]*model.Actor
+
+func (c actorDecodeCache) decode(raw []byte) (*model.Actor, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if c != nil {
+		if cached, ok := c[string(raw)]; ok {
+			return cloneActor(cached), nil
+		}
+	}
+	var decoded *model.Actor
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return nil, err
+	}
+	if c != nil {
+		c[string(raw)] = decoded
+	}
+	return cloneActor(decoded), nil
+}
+
+type ownedActor struct {
+	actor  model.Actor
+	origin model.ActorOrigin
+	act    model.ActorAct
+}
+
+func cloneActor(src *model.Actor) *model.Actor {
+	if src == nil {
+		return nil
+	}
+	buf := &ownedActor{actor: *src}
+	if src.Origin != nil {
+		buf.origin = *src.Origin
+		buf.actor.Origin = &buf.origin
+	}
+	if src.Owner != nil {
+		owner := *src.Owner
+		buf.actor.Owner = &owner
+	}
+	if src.Service != nil {
+		service := *src.Service
+		buf.actor.Service = &service
+	}
+	if src.Project != nil {
+		project := *src.Project
+		buf.actor.Project = &project
+	}
+	if src.Act != nil {
+		buf.act = *src.Act
+		if src.Act.Scopes != nil {
+			buf.act.Scopes = slices.Clone(src.Act.Scopes)
+		}
+		buf.actor.Act = &buf.act
+	}
+	if src.Credential != nil {
+		credential := *src.Credential
+		credential.Scopes = slices.Clone(src.Credential.Scopes)
+		credential.Projects = slices.Clone(src.Credential.Projects)
+		if src.Credential.CI != nil {
+			run := *src.Credential.CI
+			credential.CI = &run
+		}
+		buf.actor.Credential = &credential
+	}
+	if src.Viewer != nil {
+		viewer := *src.Viewer
+		viewer.Sees = slices.Clone(src.Viewer.Sees)
+		viewer.Lists = slices.Clone(src.Viewer.Lists)
+		buf.actor.Viewer = &viewer
+	}
+	return &buf.actor
+}
+
+func issueSummariesRouted(issues []model.IssueSummary) bool {
+	for index := range issues {
+		if issues[index].Route != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// writeIssueSummariesJSON encodes issues identically to WriteJSON(w, status, issues) without
+// reflect-based struct marshaling on each row, reusing entryJSON and appendJSONString from
+// legion_board_json.go so every string, timestamp, field order and omitempty matches
+// encoding/json byte-for-byte.
+func writeIssueSummariesJSON(w http.ResponseWriter, status int, issues []model.IssueSummary) {
+	if issues == nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		if _, err := w.Write([]byte("null\n")); err != nil {
+			slog.Warn("dispatch: write json failed", "error", err)
+		}
+		return
+	}
+	enc := entryJSON{out: make([]byte, 0, max(len(issues)*1024, 64))}
+	enc.out = append(enc.out, '[')
+	for index := range issues {
+		if index > 0 {
+			enc.out = append(enc.out, ',')
+		}
+		writeIssueSummaryJSON(&enc, &issues[index])
+		if enc.err != nil {
+			WriteJSON(w, status, issues)
+			return
+		}
+	}
+	enc.out = append(enc.out, ']', '\n')
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if _, err := w.Write(enc.out); err != nil {
+		slog.Warn("dispatch: write json failed", "error", err)
+	}
+}
+
+func appendJSONStringPtr(out []byte, p *string) []byte {
+	if p == nil {
+		return append(out, "null"...)
+	}
+	return appendJSONString(out, *p)
+}
+
+func appendJSONIntPtr(out []byte, p *int) []byte {
+	if p == nil {
+		return append(out, "null"...)
+	}
+	return strconv.AppendInt(out, int64(*p), 10)
+}
+
+func appendJSONStringSlice(out []byte, items []string) []byte {
+	if items == nil {
+		return append(out, "null"...)
+	}
+	out = append(out, '[')
+	for i, item := range items {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out = appendJSONString(out, item)
+	}
+	return append(out, ']')
+}
+
+func appendActorJSON(out []byte, actor *model.Actor) []byte {
+	if actor == nil {
+		return append(out, "null"...)
+	}
+	out = append(out, `{"kind":`...)
+	out = appendJSONString(out, actor.Kind)
+	out = append(out, `,"id":`...)
+	out = appendJSONString(out, actor.ID)
+	if actor.Origin != nil {
+		out = append(out, `,"origin":{`...)
+		o := actor.Origin
+		first := true
+		writeField := func(name, val string) {
+			if val == "" {
+				return
+			}
+			if !first {
+				out = append(out, ',')
+			}
+			first = false
+			out = append(out, name...)
+			out = appendJSONString(out, val)
+		}
+		writeField(`"host":`, o.Host)
+		writeField(`"machine":`, o.Machine)
+		writeField(`"cwd":`, o.Cwd)
+		writeField(`"tmux":`, o.Tmux)
+		writeField(`"pane":`, o.Pane)
+		writeField(`"session_title":`, o.SessionTitle)
+		out = append(out, '}')
+	}
+	if actor.Owner != nil {
+		out = append(out, `,"owner":`...)
+		out = appendJSONString(out, *actor.Owner)
+	}
+	if actor.Service != nil {
+		out = append(out, `,"service":`...)
+		out = appendJSONString(out, *actor.Service)
+	}
+	if actor.Project != nil {
+		out = append(out, `,"project":`...)
+		out = appendJSONString(out, *actor.Project)
+	}
+	if actor.Act != nil {
+		out = append(out, `,"act":{`...)
+		a := actor.Act
+		first := true
+		comma := func() {
+			if !first {
+				out = append(out, ',')
+			}
+			first = false
+		}
+		if a.Session != "" {
+			comma()
+			out = append(out, `"session":`...)
+			out = appendJSONString(out, a.Session)
+		}
+		if a.SessionProven {
+			comma()
+			out = append(out, `"session_proven":true`...)
+		}
+		if a.TokenID != "" {
+			comma()
+			out = append(out, `"token_id":`...)
+			out = appendJSONString(out, a.TokenID)
+		}
+		if a.TokenName != "" {
+			comma()
+			out = append(out, `"token_name":`...)
+			out = appendJSONString(out, a.TokenName)
+		}
+		if len(a.Scopes) > 0 {
+			comma()
+			out = append(out, `"scopes":`...)
+			out = appendJSONStringSlice(out, a.Scopes)
+		}
+		out = append(out, '}')
+	}
+	if actor.Proven {
+		out = append(out, `,"proven":true`...)
+	}
+	return append(out, '}')
+}
+
+func appendProgressCountJSON(out []byte, p *model.ProgressCount) []byte {
+	if p == nil {
+		return append(out, "null"...)
+	}
+	out = append(out, `{"done":`...)
+	out = strconv.AppendInt(out, int64(p.Done), 10)
+	out = append(out, `,"total":`...)
+	out = strconv.AppendInt(out, int64(p.Total), 10)
+	return append(out, '}')
+}
+
+func writeIssueSummaryJSON(w *entryJSON, issue *model.IssueSummary) {
+	w.out = append(w.out, `{"key":`...)
+	w.out = appendJSONString(w.out, issue.Key)
+	w.out = append(w.out, `,"title":`...)
+	w.out = appendJSONString(w.out, issue.Title)
+	w.out = append(w.out, `,"status":`...)
+	w.out = appendJSONString(w.out, issue.Status)
+	w.out = append(w.out, `,"priority":`...)
+	w.out = appendJSONIntPtr(w.out, issue.Priority)
+	w.out = append(w.out, `,"resolved_priority":`...)
+	w.out = appendJSONIntPtr(w.out, issue.ResolvedPriority)
+	w.out = append(w.out, `,"priority_from":`...)
+	w.out = appendJSONStringPtr(w.out, issue.PriorityFrom)
+	w.out = append(w.out, `,"rank":`...)
+	w.out = appendJSONString(w.out, issue.Rank)
+	w.out = append(w.out, `,"labels":`...)
+	w.out = appendJSONStringSlice(w.out, issue.Labels)
+	w.out = append(w.out, `,"parent":`...)
+	w.out = appendJSONStringPtr(w.out, issue.Parent)
+	w.out = append(w.out, `,"blocked_by":`...)
+	w.out = appendJSONStringSlice(w.out, issue.BlockedBy)
+	w.out = append(w.out, `,"advances":`...)
+	if issue.Advances == nil {
+		w.out = append(w.out, "null"...)
+	} else {
+		w.out = append(w.out, '[')
+		for i, adv := range issue.Advances {
+			if i > 0 {
+				w.out = append(w.out, ',')
+			}
+			w.out = append(w.out, `{"id":`...)
+			w.out = appendJSONString(w.out, adv.ID)
+			if adv.Inherited {
+				w.out = append(w.out, `,"inherited":true}`...)
+			} else {
+				w.out = append(w.out, `,"inherited":false}`...)
+			}
+		}
+		w.out = append(w.out, ']')
+	}
+	w.out = append(w.out, `,"advances_revision":`...)
+	w.out = strconv.AppendInt(w.out, issue.AdvancesRevision, 10)
+	if issue.MovedAt != nil {
+		w.out = append(w.out, `,"moved_at":`...)
+		w.time(*issue.MovedAt)
+	}
+	if issue.MovedBy != nil {
+		w.out = append(w.out, `,"moved_by":`...)
+		w.out = appendActorJSON(w.out, issue.MovedBy)
+	}
+	w.out = append(w.out, `,"assignee":`...)
+	w.out = appendJSONStringPtr(w.out, issue.Assignee)
+	w.out = append(w.out, `,"claim":`...)
+	if issue.Claim == nil {
+		w.out = append(w.out, "null"...)
+	} else {
+		w.out = append(w.out, `{"actor":`...)
+		w.out = appendActorJSON(w.out, &issue.Claim.Actor)
+		w.out = append(w.out, `,"at":`...)
+		w.time(issue.Claim.At)
+		w.out = append(w.out, '}')
+	}
+	w.out = append(w.out, `,"components":{"mode":`...)
+	w.out = appendJSONString(w.out, issue.Components.Mode)
+	w.out = append(w.out, `,"ids":`...)
+	w.out = appendJSONStringSlice(w.out, issue.Components.IDs)
+	w.out = append(w.out, `,"unknown":`...)
+	w.out = appendJSONStringSlice(w.out, issue.Components.Unknown)
+	w.out = append(w.out, `,"reason":`...)
+	w.out = appendJSONStringPtr(w.out, issue.Components.Reason)
+	w.out = append(w.out, `,"inherited_from":`...)
+	w.out = appendJSONStringPtr(w.out, issue.Components.InheritedFrom)
+	w.out = append(w.out, `},"route":`...)
+	w.out = appendJSONStringPtr(w.out, issue.Route)
+	w.out = append(w.out, `,"repo":`...)
+	w.out = appendJSONStringPtr(w.out, issue.Repo)
+	w.out = append(w.out, `,"resolved_repo":`...)
+	w.out = appendJSONStringPtr(w.out, issue.ResolvedRepo)
+	w.out = append(w.out, `,"due_date":`...)
+	w.out = appendJSONStringPtr(w.out, issue.DueDate)
+	w.out = append(w.out, `,"route_status":`...)
+	w.out = appendJSONStringPtr(w.out, issue.RouteStatus)
+	w.out = append(w.out, `,"route_holder":`...)
+	w.out = appendJSONStringPtr(w.out, issue.RouteHolder)
+	w.out = append(w.out, `,"route_status_reason":`...)
+	w.out = appendJSONStringPtr(w.out, issue.RouteStatusReason)
+	w.out = append(w.out, `,"created_by":`...)
+	w.out = appendActorJSON(w.out, issue.CreatedBy)
+	w.out = append(w.out, `,"created_at":`...)
+	w.time(issue.CreatedAt)
+	w.out = append(w.out, `,"updated_at":`...)
+	w.time(issue.UpdatedAt)
+	w.out = append(w.out, `,"closed_at":`...)
+	w.moment(issue.ClosedAt)
+	w.out = append(w.out, `,"last_seq":`...)
+	w.out = strconv.AppendInt(w.out, int64(issue.LastSeq), 10)
+	w.out = append(w.out, `,"primary_artifact_id":`...)
+	w.out = appendJSONString(w.out, issue.PrimaryArtifactID)
+	w.out = append(w.out, `,"open_asks":`...)
+	w.out = strconv.AppendInt(w.out, int64(issue.OpenAsks), 10)
+	w.out = append(w.out, `,"progress":{"tasks":`...)
+	w.out = appendProgressCountJSON(w.out, issue.Progress.Tasks)
+	w.out = append(w.out, `,"children":`...)
+	w.out = appendProgressCountJSON(w.out, issue.Progress.Children)
+	w.out = append(w.out, "}}"...)
+}
+
 // issueSummaryRow holds one listing row as the statement answers it. Scanning and resolving are
 // two steps because a paged read answers one row that is no part of its page (issueSummaryQuery
 // says why), and resolving that row would refuse a page over a parent chain of its own.
 type issueSummaryRow struct {
 	issue      model.IssueSummary
+	createdBy  []byte
+	movedBy    []byte
 	advances   advancesScan
 	claim      claimScan
 	progress   progressScan
@@ -1532,8 +1918,8 @@ type issueSummaryRow struct {
 func (r *issueSummaryRow) targets(leading ...any) []any {
 	targets := append(leading, &r.issue.Key, &r.issue.Title, &r.issue.Status, &r.issue.Priority, &r.issue.Rank, &r.issue.Labels, &r.issue.Parent, &r.issue.BlockedBy)
 	targets = append(targets, r.advances.targets()...)
-	targets = append(targets, &r.issue.MovedAt, &r.issue.MovedBy, &r.issue.ResolvedPriority, &r.issue.PriorityFrom)
-	targets = append(targets, &r.issue.Assignee, &r.issue.Route, &r.issue.UpdatedAt, &r.issue.LastSeq, &r.issue.CreatedBy, &r.issue.CreatedAt, &r.issue.PrimaryArtifactID)
+	targets = append(targets, &r.issue.MovedAt, &r.movedBy, &r.issue.ResolvedPriority, &r.issue.PriorityFrom)
+	targets = append(targets, &r.issue.Assignee, &r.issue.Route, &r.issue.UpdatedAt, &r.issue.LastSeq, &r.createdBy, &r.issue.CreatedAt, &r.issue.PrimaryArtifactID)
 	targets = append(targets, r.claim.targets()...)
 	targets = append(targets, &r.issue.OpenAsks)
 	targets = append(targets, r.progress.targets()...)
@@ -1542,15 +1928,21 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt)
 }
 
-// resolve turns the scanned row into the summary the response carries, refusing an issue whose
+// resolveWith turns the scanned row into the summary the response carries, refusing an issue whose
 // parent chain the repository walk could not finish (repoScan.resolve).
-func (r *issueSummaryRow) resolve() (model.IssueSummary, error) {
+func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (model.IssueSummary, error) {
 	issue := r.issue
 	var err error
+	if issue.CreatedBy, err = actors.decode(r.createdBy); err != nil {
+		return model.IssueSummary{}, fmt.Errorf("decode issue %s created_by actor: %w", issue.Key, err)
+	}
+	if issue.MovedBy, err = actors.decode(r.movedBy); err != nil {
+		return model.IssueSummary{}, fmt.Errorf("decode issue %s moved_by actor: %w", issue.Key, err)
+	}
 	if issue.Repo, issue.ResolvedRepo, err = r.repo.resolve(issue.Key); err != nil {
 		return model.IssueSummary{}, err
 	}
-	claim, err := r.claim.resolve(issue.Key)
+	claim, err := r.claim.resolveWith(issue.Key, actors)
 	if err != nil {
 		return model.IssueSummary{}, err
 	}
@@ -1571,12 +1963,15 @@ func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, argum
 	}
 	defer rows.Close()
 	issues := []model.IssueSummary{}
+	actors := make(actorDecodeCache)
+	var row issueSummaryRow
+	targets := row.targets()
 	for rows.Next() {
-		var row issueSummaryRow
-		if err := rows.Scan(row.targets()...); err != nil {
+		row = issueSummaryRow{}
+		if err := rows.Scan(targets...); err != nil {
 			return nil, err
 		}
-		issue, err := row.resolve()
+		issue, err := row.resolveWith(actors)
 		if err != nil {
 			return nil, err
 		}
@@ -1597,17 +1992,20 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 	}
 	defer rows.Close()
 	issues := []model.IssueSummary{}
+	actors := make(actorDecodeCache)
 	total := 0
+	var row issueSummaryRow
+	var inPage bool
+	targets := row.targets(&total, &inPage)
 	for rows.Next() {
-		var row issueSummaryRow
-		var inPage bool
-		if err := rows.Scan(row.targets(&total, &inPage)...); err != nil {
+		row = issueSummaryRow{}
+		if err := rows.Scan(targets...); err != nil {
 			return nil, 0, err
 		}
 		if !inPage {
 			continue
 		}
-		issue, err := row.resolve()
+		issue, err := row.resolveWith(actors)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -1943,6 +2341,12 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.referencedByCount && !atCut {
+		// The count's selectivity varies greatly by issue. Its custom plan sees the
+		// actual key, and extra sort memory avoids spilling large tuple histories. Both
+		// settings are local to this batch's implicit transaction; work_mem is per sort
+		// or hash operation, not a bound on the whole read.
+		first.Queue(`set local plan_cache_mode = force_custom_plan`)
+		first.Queue(`set local work_mem = '8MB'`)
 		if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
 			return issueRead{}, err
 		}

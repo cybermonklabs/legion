@@ -119,11 +119,11 @@ export interface OutstandingAnswerWrite<TVariables> extends SubjectWrites {
  * `ask.resolved` event, and at most `SEND_DEADLINE_MS`): one asked before could be answered with
  * the row still in it. The Inbox lists the asks other people open, so the hold ends on the event
  * rather than wait out an answer that is late. A write that leaves the row alone - a change to a
- * recorded answer, a question back, a reply, and an Inbox Send, whose row leaves with the read of
- * the Inbox after it - takes nothing out and holds no read. The write is inline: the surface
- * shows a refusal itself, over what the reader wrote, so the shell's indicator carries the write
- * only while it is out. Each press keeps the press it began under (`pressOfWrite`), which its
- * landing hands on.
+ * recorded answer, a question back, a reply, and an Inbox Send, whose row the Inbox's read after
+ * it takes away for an answer and keeps for a reply - takes nothing out and holds no read. The
+ * write is inline: the surface shows a refusal itself, over what the reader wrote, so the shell's
+ * indicator carries the write only while it is out. Each press keeps the press it began under
+ * (`pressOfWrite`), which its landing hands on.
  */
 function outstandingAnswerWrite<TData, TVariables extends AskPress>(
   queryClient: QueryClient,

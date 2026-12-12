@@ -15,11 +15,7 @@ import (
 
 // statusWriteIDsVersion is the version of 20261207052802_status_write_ids, the migration this file
 // tests, so the test can migrate through everything before it whatever lands beside it. Its header
-// carries the way back of the release that keeps the identities of a next change's writes, and
-// internal/textcheck's TestTheStatusWriteIDsWayBackIsOneTextInTheHeaderAndTheRollbackFile holds that
-// block to the one docs/rollbacks/20261207052802_status_write_ids.md gives. This file reads the
-// header alone, so the rollback file stays out of this package's CI filter.
-// A rollback runs 20261208143936_step_commits before this release's way back where it needs both.
+// carries the way back of the release that keeps the identities of a next change's writes.
 const statusWriteIDsVersion = 20261207052802
 
 // statusWriteIDsRelease names the release whose way back the migration's header carries, as a

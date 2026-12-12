@@ -482,8 +482,8 @@ var announceDocumentChangeStatement = `select ` + announceDocumentHead(
 // transaction wrote, never one before it.
 //
 // It is a statement, not a trigger on doc_updates, and there is no queue table: a trigger or a
-// table would need a migration, and Dispatch's pre-deploy census refuses a migration touching a
-// table at or above 1 GiB, which doc_updates is. Nothing durable is wanted either. What a process
+// table would need a migration that locks doc_updates, a table at or above 1 GiB. Nothing durable
+// is wanted either. What a process
 // does with this - catch up the room it holds - is worth nothing once that process is gone, so
 // rows nobody would ever read back are the whole cost of a table.
 func announceDocumentChange(ctx context.Context, tx pgx.Tx, room, processID string) error {

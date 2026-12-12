@@ -27,6 +27,7 @@ import (
 	ygows "github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // openDocsTestServer is a Dispatch as the drive meets it: the issue create and the artifact read
@@ -434,7 +435,7 @@ type openDocsTestRun struct {
 
 // openDocsTestDrive runs loadgen open-docs against s with the server's token, project OD and an
 // -out of its own, then args. stdout, when not nil, is the drive's stdout.
-func openDocsTestDrive(ctx context.Context, t *testing.T, s *openDocsTestServer, stdout *syncBuffer, args ...string) openDocsTestRun {
+func openDocsTestDrive(ctx context.Context, t *testing.T, s *openDocsTestServer, stdout *logtest.Buffer, args ...string) openDocsTestRun {
 	t.Helper()
 	dir := t.TempDir()
 	tokenFile := filepath.Join(dir, "token")
@@ -443,9 +444,9 @@ func openDocsTestDrive(ctx context.Context, t *testing.T, s *openDocsTestServer,
 	}
 	out := filepath.Join(dir, "out")
 	if stdout == nil {
-		stdout = &syncBuffer{}
+		stdout = &logtest.Buffer{}
 	}
-	var stderr syncBuffer
+	var stderr logtest.Buffer
 	all := append([]string{"-url", s.url, "-token-file", tokenFile, "-project", "OD", "-out", out}, args...)
 	err := openDocsDriveRunWith(ctx, all, openDocsDriveDeps{stdout: stdout, stderr: &stderr})
 	run := openDocsTestRun{err: err, stdout: stdout.String(), stderr: stderr.String()}
@@ -718,7 +719,7 @@ func TestOpenDocsDriveHoldsForItsWarmupAndDuration(t *testing.T) {
 		mix := openDocsTestMix(t, openDocsMixRow{Bytes: 1500, Sockets: 2})
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		stdout := &syncBuffer{}
+		stdout := &logtest.Buffer{}
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -775,7 +776,7 @@ func TestOpenDocsDriveReconnectsAClosedSocket(t *testing.T) {
 	mix := openDocsTestMix(t, openDocsMixRow{Bytes: 1500, Sockets: 2}, openDocsMixRow{Bytes: 300, Sockets: 1})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	stdout := &syncBuffer{}
+	stdout := &logtest.Buffer{}
 	var closedAt time.Time
 	done := make(chan struct{})
 	go func() {

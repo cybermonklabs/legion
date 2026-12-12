@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -18,7 +17,6 @@ import (
 const (
 	beforeIssuesSearchSpec  = 20261103070013
 	issuesSearchSpec        = 20261105145242
-	issuesSearchSpecTrig    = 20261105145243
 	issuesSearchLatest      = 20261124034909
 	embeddingsEnqueueLatest = 20261128062654
 )
@@ -247,18 +245,11 @@ func countEmbeddingsEnqueues(t *testing.T, ctx context.Context, store *Store) {
 
 // 20261128062654 makes one statement that inserts many versions of an issue's primary document
 // enqueue the issue's embedding text once, where 0140's trigger enqueued it for each version, every
-// time over the same latest version, and the census admits it to ship. The test opens two
-// databases, one at the schema before the migration and one at the latest, and its subtests run in
-// order on them, so the template of the schema before, which whichever test asks for it first
-// builds, is paid in this setup and in no subtest. The two databases are the test's own and it
-// touches nothing another test shares, so it runs in parallel with the package's other tests.
-//
-// The census comes first, on the schema before, where the migration is the one pending. It is one
-// function's body and nothing else, so with the limit injected at one byte, above which every table
-// of the schema lies, the census finds no table of it to size or to wait on, refuses nothing, and
-// says the migration touches no existing table. It still reads the statements as create function
-// alone, the kind that would exempt the migration from the limit had it named a table, so a
-// statement added to it that reads rows shows here before a deploy meets it.
+// time over the same latest version. The test opens two databases, one at the schema before the
+// migration and one at the latest, and its subtests run in order on them, so the template of the
+// schema before, which whichever test asks for it first builds, is paid in this setup and in no
+// subtest. The two databases are the test's own and it touches nothing another test shares, so it
+// runs in parallel with the package's other tests.
 //
 // Each insert case then writes an issue of its own in both databases, and counts the calls of
 // embeddings_enqueue its insert makes for that issue (countEmbeddingsEnqueues). The issue's
@@ -269,7 +260,7 @@ func countEmbeddingsEnqueues(t *testing.T, ctx context.Context, store *Store) {
 // document already holds: it enqueues nothing, where the old body enqueued the stored latest
 // version's text again, which embeddings_enqueue skipped since its hash was unchanged; no writer
 // inserts below the latest.
-func TestTheEnqueueOnceMigrationPassesTheCensusAndEnqueuesAMultiVersionInsertOnce(t *testing.T) {
+func TestTheEnqueueOnceMigrationEnqueuesAMultiVersionInsertOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	before := openMigratedTestStore(t, embeddingsEnqueueLatest-1)
@@ -278,27 +269,6 @@ func TestTheEnqueueOnceMigrationPassesTheCensusAndEnqueuesAMultiVersionInsertOnc
 		seedCoreWithADefaultAssignee(t, store)
 		countEmbeddingsEnqueues(t, ctx, store)
 	}
-
-	t.Run("the census admits the migration at any table size", func(t *testing.T) {
-		report, err := census(ctx, before.Pool.Config().ConnString(),
-			migrationsThrough(t, embeddingsEnqueueLatest), pgmigrate.CensusOptions{TableLimit: 1})
-		if err != nil {
-			t.Fatalf("census: %v", err)
-		}
-		if report.Refused() {
-			t.Errorf("the issue-enqueue body was refused: %v", refusals(report))
-		}
-		if len(report.Pending) != 1 || report.Pending[0].Migration.Version != embeddingsEnqueueLatest ||
-			len(report.Pending[0].Tables) != 0 || report.Pending[0].TableSizeExemption != "create function" {
-			t.Errorf("pending = %+v, want 20261128062654 alone, touching no table, its statements create function alone", report.Pending)
-		}
-		const name = "20261128062654_embeddings_enqueue_issue_spec_latest"
-		if out := reportText(report); !strings.Contains(out, "census: "+name+".up.sql touches no existing table\n") ||
-			!strings.Contains(out, "census: "+name+".up.sql census ("+name+".census.sql): 0\n") ||
-			!strings.HasSuffix(out, "census: ok\n") {
-			t.Errorf("report:\n%s", out)
-		}
-	})
 
 	type embedding struct{ text, hash string }
 	for i, test := range []struct {
@@ -366,39 +336,11 @@ func TestTheEnqueueOnceMigrationPassesTheCensusAndEnqueuesAMultiVersionInsertOnc
 	}
 }
 
-// 20261105145243 is a function and a trigger and nothing else, which is what lets it ship: the
-// pre-deploy census refuses a migration that locks a table above its size limit, and the trigger's
-// table, artifact_versions, is 5.2 GiB in production. Neither statement reads a row, so the time
-// the migration holds its lock does not grow with the table and the limit does not apply to it
-// (pgmigrate tableSizeExemption). This is why the re-index of the rows already stored is
-// 20261105145242's and not this migration's: an update is not such a statement, and one in this
-// file would cost the exemption and refuse every deploy carrying it. The limit is injected at one
-// byte so the test needs no gigabyte.
-func TestCensusExemptsTheIssuesSearchTriggerFromTheTableLimit(t *testing.T) {
-	t.Parallel()
-	store := openMigratedTestStore(t, issuesSearchSpec)
-	report, err := census(context.Background(), store.Pool.Config().ConnString(),
-		migrationsThrough(t, issuesSearchSpecTrig), pgmigrate.CensusOptions{TableLimit: 1})
-	if err != nil {
-		t.Fatalf("census: %v", err)
-	}
-	if report.Refused() {
-		t.Errorf("the issues-search trigger was refused: %v", refusals(report))
-	}
-	if len(report.Pending) != 1 || report.Pending[0].TableSizeExemption != "create function and create trigger" {
-		t.Errorf("pending = %+v, want 20261105145243 alone, exempt as a function and a trigger", report.Pending)
-	}
-	if out := reportText(report); !strings.Contains(out, "touches artifact_versions: ") ||
-		!strings.Contains(out, "from which the migration is exempt because its statements are only create function and create trigger") {
-		t.Errorf("report:\n%s", out)
-	}
-}
-
-// What each of the migrations locks above ACCESS SHARE, read as the census reads it. The
-// re-index names issues alone: it reads each issue's latest primary version through 0140's
-// issue_embedding_spec, under ACCESS SHARE, which the census leaves out of a migration's tables on
-// purpose, so no deploy is refused over the size of artifact_versions. 20261124034909 replaces the
-// trigger's function body and 20261128062654 replaces 0140's, and neither names a table.
+// What each of the migrations locks above ACCESS SHARE, as pgmigrate.TouchedTables reads it from
+// the text. The re-index names issues alone: it reads each issue's latest primary version through
+// 0140's issue_embedding_spec, under ACCESS SHARE, which the reading leaves out of a migration's
+// tables. 20261124034909 replaces the trigger's function body and 20261128062654 replaces 0140's,
+// and neither names a table.
 func TestTheIssuesSearchSpecMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
 	t.Parallel()
 	for _, migration := range []struct {

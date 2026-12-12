@@ -687,9 +687,11 @@ func TestConfigurationInNeitherSideIsFailed(t *testing.T) {
 	tool := fakeRyl(t)
 	row := Execute(context.Background(), tool, env, changes)
 	requireStatus(t, row, StatusFailed)
-	requireReason(t, row, ".ryl.toml")
 	if len(tool.calls) != 0 {
 		t.Fatalf("the tool was called with no configuration: %v", tool.calls)
+	}
+	if want := "the configuration file .ryl.toml is in neither the base nor the head"; row.Reason != want {
+		t.Fatalf("configuration failure = %q, want the original error %q", row.Reason, want)
 	}
 }
 

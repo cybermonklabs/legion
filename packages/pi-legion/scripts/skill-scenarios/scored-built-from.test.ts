@@ -5,7 +5,7 @@ import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
-// A scored scenario's run (run-names.ts SCORED_SCENARIOS) is held to its label's model line. rig.sh
+// A scored scenario's run (scored-scenarios.ts SCORED_SCENARIOS) is held to its label's model line. rig.sh
 // keeps the label's built-from, which names the label's checkout, out of the run's directory, at
 // <work>/maps/built-from/<run> (rig.sh's header, "the map"), so that no path the run's agent sees
 // names its label; the run's directory is <work>/runs/<hex>, which the map's link

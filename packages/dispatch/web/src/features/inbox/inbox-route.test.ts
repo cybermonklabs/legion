@@ -103,14 +103,14 @@ test("the inbox's selected item carries a thread as well as an ask", () => {
 // Every one of these is absent while it holds its default, so the Inbox as it opens is `/`.
 test("the inbox's view and filters round-trip and leave their defaults out of the address", () => {
   const route = {
-    filters: { priority: ["P0", "none"], type: ["reply", "agent"] },
+    filters: { priority: ["P0", "none"], type: ["comment", "agent"] },
     group: "waiting-on",
     sort: "urgency",
     show: "done",
   } as const;
   const path = buildInboxPath(route);
   expect(path).toBe(
-    "/?show=done&sort=urgency&group=waiting-on&priority=P0%2Cnone&type=reply%2Cagent"
+    "/?show=done&sort=urgency&group=waiting-on&priority=P0%2Cnone&type=comment%2Cagent"
   );
   expect(parseInboxSearch(path.slice(1))).toEqual(route);
 
@@ -175,6 +175,18 @@ test("`answered_by` is read and written in Done alone, its two words in the orde
   expect(buildInboxPath({ answeredBy: ["agent"] })).toBe("/");
   const route: InboxRoute = { answeredBy: ["you"], q: "ship", show: "done" };
   expect(parseInboxSearch(buildInboxPath(route).slice(1))).toEqual(route);
+});
+
+// A saved Reply type addresses comment and issue-message threads, not the ask's thread types.
+test("an address carrying the old Reply type opens the list narrowed to Comment and Message", () => {
+  expect(parseInboxSearch("?type=reply")).toEqual({ filters: { type: ["comment", "message"] } });
+  expect(parseInboxSearch("?type=reply,agent")).toEqual({
+    filters: { type: ["comment", "message", "agent"] },
+  });
+  expect(parseInboxSearch("?type=message&type=reply")).toEqual({
+    filters: { type: ["message", "comment"] },
+  });
+  expect(buildInboxPath(parseInboxSearch("?type=reply"))).toBe("/?type=comment%2Cmessage");
 });
 
 // The Inbox's search text rides in the address like its other filters: `usePaneSelection`

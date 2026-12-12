@@ -525,32 +525,35 @@ func cacheView(cache sandbox.CacheStatus) api.CacheView {
 
 // checkWebhookApp is why Dispatch's GitHub App, the one GitHub sends repo's webhook events through
 // to Envoy, is not known to be installed on repo, "" when Dispatch answers that it is: not
-// installed, the check failed, or a Dispatch older than the check answers its route 404.
-func checkWebhookApp(ctx context.Context, client dispatch.Client, repo ghrepo.Repository) string {
+// installed, the check failed, or a Dispatch older than the check answers its route 404. Only a
+// failed lookup returns an error: a confirmed missing App and an older route are refusals.
+func checkWebhookApp(ctx context.Context, client dispatch.Client, repo ghrepo.Repository) (string, error) {
 	installed, err := client.WebhookAppInstalled(ctx, repo.String())
 	switch {
 	case dispatch.Missing(err):
-		return "this Dispatch does not answer the webhook App check"
+		return "this Dispatch does not answer the webhook App check", nil
 	case err != nil:
 		// legion state serves the gap's reason, so Dispatch's error is kept as any far side's
 		// error text is.
-		return "the webhook App check failed: " + storetext.FarSideError(err.Error())
+		return "the webhook App check failed: " + storetext.FarSideError(err.Error()), err
 	case !installed:
-		return fmt.Sprintf("Dispatch's GitHub App is not installed on %s: GitHub sends Legion none of its events, nothing redelivers them, and no periodic pass makes up for them, so its issues stand still until the App is installed", repo)
+		return fmt.Sprintf("Dispatch's GitHub App is not installed on %s: GitHub sends Legion none of its events, nothing redelivers them, and no periodic pass makes up for them, so its issues stand still until the App is installed", repo), nil
 	}
-	return ""
+	return "", nil
 }
 
 // checkWebhookAppOn asks Dispatch whether its webhook App is installed on repo (checkWebhookApp),
-// bounded by reads().attempt, and keeps the answer for repo (repositories.keepWebhookAnswer). A
-// check ctx's end cut short answered for the stop, not for Dispatch, so it keeps nothing.
-func (w *workflowRuntime) checkWebhookAppOn(ctx context.Context, repo ghrepo.Repository) {
+// bounded by reads().attempt, and keeps its diagnostic for repo (repositories.keepWebhookAnswer).
+// It returns that same lookup's diagnostic and error. A check ctx's end cut short answered for the
+// stop, not for Dispatch, so it keeps nothing.
+func (w *workflowRuntime) checkWebhookAppOn(ctx context.Context, repo ghrepo.Repository) (string, error) {
 	check, cancel := context.WithTimeout(ctx, w.reads().attempt)
-	gap := checkWebhookApp(check, w.dispatch, repo)
+	gap, err := checkWebhookApp(check, w.dispatch, repo)
 	cancel()
 	if ctx.Err() == nil {
 		w.repositories.keepWebhookAnswer(repo, gap)
 	}
+	return gap, err
 }
 
 // repositoryReadBounds are the bounds of the runtime's reads of GitHub and Dispatch for a
@@ -647,15 +650,19 @@ func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Rep
 // installation reads answered; read, GitHub's name and default branch of the repository read, where
 // that read answered or a record's branch was served in its place; limited, the read GitHub's rate
 // limit refused with no branch served in its place, nil for any other answer; and readError, why
-// the reads did not answer for the name, "" where every read made answered. changed is whether the
-// name's entry changed (keepRead), so a bad answer is logged once and not at every read again.
+// GitHub reads did not answer for the name, "" where every read made answered. changed is whether
+// the name's entry changed (keepRead), so a bad answer is logged once and not at every read again.
+// webhookApp and webhookError are the diagnostic and error from this preparation's own webhook
+// lookup, separate from readError because the webhook check never refuses repository admission.
 type nameAnswer struct {
-	under     ghrepo.Repository
-	missing   []appauth.AppRole
-	read      ghbranch.Repository
-	limited   *limitedRead
-	readError string
-	changed   bool
+	under        ghrepo.Repository
+	missing      []appauth.AppRole
+	read         ghbranch.Repository
+	limited      *limitedRead
+	readError    string
+	changed      bool
+	webhookApp   string
+	webhookError error
 }
 
 // refusal is why the name cannot be worked now, "" where it can: each role App GitHub answered is
@@ -718,7 +725,7 @@ func (w *workflowRuntime) prepareName(ctx context.Context, under, named ghrepo.R
 				if strings.EqualFold(read.Name.String(), under.String()) {
 					checked = read.Name
 				}
-				w.checkWebhookAppOn(ctx, checked)
+				answer.webhookApp, answer.webhookError = w.checkWebhookAppOn(ctx, checked)
 			}
 		}
 	}
@@ -911,7 +918,7 @@ func (w *workflowRuntime) rereadBadAnswers(ctx context.Context) {
 	reread, recheck, _ := w.repositories.badLive()
 	branches := w.onceRecordedBranches(ctx)
 	eachRepository(reread, func(repo ghrepo.Repository) { _, _ = w.prepareLive(ctx, repo, branches) })
-	eachRepository(recheck, func(served ghrepo.Repository) { w.checkWebhookAppOn(ctx, served) })
+	eachRepository(recheck, func(served ghrepo.Repository) { _, _ = w.checkWebhookAppOn(ctx, served) })
 	if w.backfillPending.Load() {
 		w.backfillLater(ctx)
 	}
@@ -1223,7 +1230,7 @@ func (w *workflowRuntime) refreshLive(ctx context.Context) error {
 		}
 		return err
 	}
-	eachRepository(w.repositories.uncheckedLive(before), func(repo ghrepo.Repository) { w.checkWebhookAppOn(ctx, repo) })
+	eachRepository(w.repositories.uncheckedLive(before), func(repo ghrepo.Repository) { _, _ = w.checkWebhookAppOn(ctx, repo) })
 	return nil
 }
 
@@ -2744,11 +2751,13 @@ func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, 
 // ConsumerSpec.PrepareArtifact), and is the event to apply. The workflow performs no I/O, and
 // decides from Dispatch's view of the issue the review is on whether a person's approval of a
 // parked labelled root's primary document queues that root (intake.DispatchArtifact.Issue), so for
-// an approval a person made that is not Dispatch's carry of an earlier one (CarriedApproval) the
-// view is read from Dispatch, one read per such event, a read that fails leaving the event to be
-// retried. Every other review or version event — a session's or Dispatch's own review, a changes
-// request, a carried approval, a version — asks Dispatch nothing and is applied as decoded, with no
-// view, which queues nothing.
+// a person's own approval that is no carry of an earlier one (intake.DispatchArtifact.PersonApproval:
+// Dispatch records it as a person's and its carries_version is unset) the view is read from
+// Dispatch, one read per such event, a read that fails leaving the event to be retried. Every other
+// review or version event — an approval Dispatch does not record as a person's, a changes request,
+// Dispatch's carry of an approval, a version — asks Dispatch nothing and is applied as decoded,
+// with no view, which queues nothing. An approval that is no person's is logged once, by the
+// workflow that applies it, so the preparation writes no line of it.
 //
 // The view is the issue's row in the listing of its project's parked labelled issues
 // (dispatch.Client.ParkedLabelled), the issues among which such an approval can queue a root, and

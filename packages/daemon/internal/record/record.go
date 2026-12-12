@@ -59,12 +59,14 @@ type AttemptRun struct {
 // succeeded, since it settles a commit only once every check it has seen there is terminal
 // (classify.ApplySettlement, which reads a candidate's Failing and Cancelled lists for it). A run
 // the settlement's skipped group names is skipped: GitHub concluded it skipped, so it ran nothing
-// on that head. Every decision takes a skipped run exactly as a succeeded one
-// (dispatch://INFRA-4135 R2): neither makes its name red, each is a run on the head GitHub
-// reported it on, and each makes its name green there (classify.GreenContexts), since GitHub's
-// branch protection takes a skipped required check as passing. Only the texts the roles read name
-// it differently, so no role is told that a check which never ran passed. "" is a run recorded
-// before the conclusion was kept beside the id.
+// on that head, or neutral, so it ran and proved nothing. The listener puts both in that group, by
+// the one table of conclusion classes, where a listener of an earlier release put a neutral run in
+// passed; GitHubConclusion tells the two apart. Every decision takes a skipped run exactly as a
+// succeeded one: neither makes its name red, each is a run on the head
+// GitHub reported it on, and each makes its name green there (classify.GreenContexts), since
+// GitHub's branch protection takes a skipped or neutral required check as passing. Only the texts
+// the roles read name it differently, so no role is told that a check which never ran, or proved
+// nothing, passed. "" is a run recorded before the conclusion was kept beside the id.
 type RunConclusion string
 
 const (
@@ -1662,11 +1664,12 @@ type PhaseRow struct {
 	// issue already in flight reads counts that add up to less than its Pass.
 	BackwardMoves map[string]int
 	// CapTold is the review_round_cap value this row last posted the cap's message and its
-	// pr-blocked notice for, 0 for a row that has posted none. It is what makes that telling go
-	// once for each value of the cap rather than on every round after the first that reaches it:
-	// the round that tells writes the cap it read here, and a later round compares the two.
-	// A new generation clears it (Store.ClearGeneration), so a tree sent back to the start
-	// tells again from its own first crossing.
+	// prompts for, 0 for a row that has posted none. It is what makes that telling go once for
+	// each value of the cap rather than on every round after the first that reaches it: the round
+	// that tells writes the cap it read here, and a later round compares the two. The architect's
+	// pr-blocked notice reads no mark: it goes at every counted round at or above the cap
+	// (workflow's recordRound). A new generation clears it (Store.ClearGeneration), so a tree sent
+	// back to the start tells again from its own first crossing.
 	CapTold int
 	Verdict string
 	// Summary is what the role reported with its completion, which the architect is told when the
@@ -2115,23 +2118,11 @@ type PullRequest struct {
 	//
 	// The store keeps it in a table of its own, pull_request_settled_heads, one row for each head
 	// of the pull request's repository and number (migration 20261120144241 says why, and
-	// 20261204192929 keys it by the repository and number), which only the whole reads load:
-	// PullRequest, PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
-	// PullRequestByNumber and OpenPullRequestsOnBranch. A list read and a row read (PullRequestRow,
-	// PullRequestRowOfTask, MergePullRequestRow, TaskPullRequestRows, TaskPullRequestRowsOf,
-	// PullRequestRowOnBranch, PullRequestRowByNumber, OpenPullRequestRowsOnBranch, LeftPullRequests,
-	// PullRequestsOf, PullRequestSetsOf, PullRequestSetsAndMergesOf, OpenPullRequests,
-	// OpenPullRequestsOnBase) load none of it and mark their records (readBy), which PutPullRequest
-	// refuses.
+	// 20261204192929 keys it by the repository and number), which only the whole reads load.
 	SettledHeads []Settlement
-	// readBy names the read that made the record with none of what it remembers - the list reads
-	// OpenPullRequests, OpenPullRequestsOnBase, OpenPullRequestRowsOnBranch, PullRequestsOf,
-	// PullRequestSetsOf, PullRequestSetsAndMergesOf, TaskPullRequestRows, TaskPullRequestRowsOf and
-	// LeftPullRequests, and the row reads PullRequestRow, PullRequestRowOfTask, MergePullRequestRow,
-	// PullRequestRowOnBranch and PullRequestRowByNumber - and is "" for a record one of the whole
-	// reads made, or that no read made. Such a read loads neither SettledHeads nor HeadRun.Settled,
-	// so a write of its record would delete every remembered head: PutPullRequest refuses it,
-	// naming the read.
+	// readBy names the read that made the record with none of what it remembers, and is "" for a
+	// record a whole read made, or that no read made. A write of such a record would delete every
+	// remembered head, so PutPullRequest refuses it, naming the read.
 	readBy string
 	// Pushes are the branch's pushes the daemon still reads: every push whose own move, its two
 	// heads, the record has not made (Moves) - a push still on its way from the head, a link of a
@@ -2328,12 +2319,30 @@ type PullRequest struct {
 	// which refuses a completion at MergeForward.Head once the record's head has moved off it, or
 	// at the head of any merge forward of Earlier the record's head is not
 	// (HANDOFF_HEAD_MERGED_FORWARD); and the merger's start task, which names the landed head as
-	// the head to merge once the checks the repository requires pass.
+	// the head to merge as MergedHeadApproval says.
 	//
 	// It is no part of a head run's judgement (Judgement), so a replay of the run and a move of
 	// the head leave it as it is (classify's replayRun, withJudgement and advance): the arrival of
 	// a new head is what Landed records, not a reason to drop the ask.
 	MergeForward *MergeForward
+	// ForwardRead is the newest head observed in merging and its one Dispatch forward-merge
+	// answer, nil while none was observed in this stretch of work. It is independent of the
+	// merge-forward ask: making, replacing, withdrawing or landing an ask never changes it,
+	// and recording a read or its answer never changes the ask.
+	//
+	// Who writes it: Engine.readForwardMerge, after a synchronize or changed-head reopen in
+	// merging, which replaces the observation with a new identity even at a previously observed
+	// head; and Engine.forwardMergeComputed, which records its answer and frozen Clean verdict
+	// once, only while its generation, task, repository, number, base, head and identity still
+	// match and the issue still stands in merging in a tree that does not linger.
+	// What clears it: any transition into implementing (dropMergeForward), a move into
+	// awaiting_children, the issue leaving the workflow (clearMergeForward), and a new generation
+	// (Store.ClearGeneration), which end the stretch of work. A close and same-head reopen keep it.
+	//
+	// Who reads it: workflow's ForwardMergeReadAt, the outbox executor's fence before a read,
+	// and Engine.forwardMergeComputed, which applies the same fence before recording the answer.
+	// Neither pending nor answered observations move a phase, start a role or send a message.
+	ForwardRead *ForwardRead
 	// ConflictNotice is the delivery state of the notice of a confirmed conflict that no merge
 	// forward covers (workflow's tellConfirmedConflict), nil while no notice was assigned. It
 	// names the head and the issue generation it is of, and stands for that head and generation
@@ -2760,6 +2769,16 @@ func IssueMerged(pr *PullRequest) bool {
 	return pr != nil && pr.State == PullRequestMerged && !pr.MergedIntoIssueBase
 }
 
+// MergedIntoIssueBranch reports whether pr records a merge into another Legion issue's branch
+// (MergedIntoIssueBase): merged, but no merge of the issue (IssueMerged). It is nil-safe: no pull
+// request recorded is no such merge. A retro of such an issue sends its findings to the tree's
+// root architect, since the issue never reaches a next change, and the two readers that say so
+// ask it: the task of the retro beside the merge (workflow's handRetroTask) and the report of a
+// start in retro (workflow's startReport).
+func MergedIntoIssueBranch(pr *PullRequest) bool {
+	return pr != nil && pr.State == PullRequestMerged && pr.MergedIntoIssueBase
+}
+
 // Mergeability is GitHub's lazily computed verdict for whether a pull request's head can be merged
 // into its base without a conflict, decoded from GitHub's nullable `mergeable` field
 // (daemon.readIssuePullRequest). "" (the zero value) means the record holds no verdict for its
@@ -3112,10 +3131,8 @@ func (step DesignStep) Valid() bool {
 	return slices.Contains(DesignSteps, step)
 }
 
-// Document is the document of its issue the step records, as a refusal or a task names it: the
-// words the architect's own guide uses for the steps (skill://legion-architect/references/
-// design-gate.md, "Which steps are gated"). The caller supplies the possessive it needs - the
-// issue's, or the architect's own.
+// Document is the document of its issue the step records, as a refusal or a task names it. The
+// caller supplies the possessive it needs - the issue's, or the architect's own.
 func (step DesignStep) Document() string {
 	if step == DesignStepCriteria {
 		return "Verification document"
@@ -3913,6 +3930,10 @@ type Store interface {
 	// and regardless of its set, for workflow.endsSlotBinding's number-only approval lookup.
 	PullRequestRepositoriesOfNumber(ctx context.Context, tx pgx.Tx, issue string, number int) ([]string, error)
 	OpenPullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error)
+	// PullRequestRowsOnBranch is each pull request of repo recorded on branch, whatever its state
+	// and its issue, open ones first, then the newest merge first, then in number order, repo
+	// compared without case, as rows alone.
+	PullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error)
 	// ClearedPullRequestClock is the clock (updated_at) of the newest lifecycle event pull request
 	// number of repo had applied when a new generation's clear deleted its row (ClearGeneration),
 	// repo compared without case as PullRequestByNumber compares it, and the zero time when no clear
@@ -3940,8 +3961,8 @@ type Store interface {
 	// records.
 	PullRequestSetsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, error)
 	// PullRequestSetsAndMergesOf is PullRequestSetsOf and PullRequestsOf of issues, by issue key,
-	// from one read of their rows, for a caller that serves both of every issue of a project. It
-	// loads no settled heads, and PutPullRequest refuses its records.
+	// from one read of their rows. The state reads every issue's set and merge; a record reads one.
+	// It loads no settled heads, and PutPullRequest refuses its records.
 	PullRequestSetsAndMergesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, map[string]PullRequest, error)
 	// PutPullRequest writes pr whole, what it remembers of its settled heads with it, as the row of
 	// its repository and number, in place of the row the record holds for them in any spelling of
@@ -4128,13 +4149,16 @@ type Store interface {
 	ProjectClaims(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]TreeClaim, error)
 	// HolderClaims is every role of the project's issues holding a slot, as a slot holder's
 	// state reads one (HolderClaim), in no order and never nil: each claim of the project on
-	// such an issue, with the oldest start of its role the outbox holds and the wake of a
-	// released pod coming back for it, and each role of such an issue the outbox holds a start
-	// of that no claim of the project is on. It is what the admission pass reads for the slots
-	// reading of the tick notice, and what the daemon's state source reads for its projection,
-	// so the two read a holder's roles through one statement. The slots are the ones the
-	// caller's transaction holds. project is the claim project token (claim.ProjectToken), as
-	// ProjectClaims takes it.
+	// such an issue, with the queued time of the task it holds that no turn has confirmed, the
+	// moment its start under way began where it has not reached its agent's ready, when a report
+	// first found gone the process it records and when the launch it is owed was raised, the
+	// oldest start that names the claim the outbox holds and the wake of a released pod coming
+	// back for it, both keyed by the claim, and each claim a start the outbox holds names on such
+	// an issue that the project holds no claims row of.
+	// It is what the admission pass reads for the slots reading of the tick notice, and what the
+	// daemon's state source reads for its projection, so the two read a holder's roles through
+	// one statement. The slots are the ones the caller's transaction holds. project is the claim
+	// project token (claim.ProjectToken), as ProjectClaims takes it.
 	HolderClaims(ctx context.Context, tx pgx.Tx, project string) ([]HolderClaim, error)
 	// HolderClaimsOfIssue is HolderClaims for one issue: its claims and its start-only claims where
 	// it holds a slot, and nothing where it holds none. One issue's record reads it (the record
@@ -4502,6 +4526,8 @@ type Store interface {
 	// KeepStartTotals keeps what the latest start of place on issue read of its agent, on the
 	// place's row, which the run's end reads with the start. The next start of the place clears it.
 	KeepStartTotals(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, start StartTotals) error
+	// KeepLaunch records an actual process start's profile once, without changing existing rows.
+	KeepLaunch(ctx context.Context, tx pgx.Tx, key LaunchKey, profile string) error
 	// AgentLaunches is the claim agent's generation now, whether its row records a process, and
 	// each of its launch rows from the generation since on (Postgres.AgentLaunches).
 	AgentLaunches(ctx context.Context, tx pgx.Tx, agent claim.Token, since uint64) (AgentLaunches, error)
@@ -4510,11 +4536,12 @@ type Store interface {
 	// (Postgres.AgentLaunchNow).
 	AgentLaunchNow(ctx context.Context, tx pgx.Tx, agent claim.Token) (AgentLaunches, error)
 	// KeepRead keeps read as the newest read of the launch key where its Read is above the one the
-	// store holds. A launch with no row gets its row.
+	// store holds. A launch with no row, one of a release before, gets its row with no profile.
 	KeepRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRead) error
 	// KeepFinal keeps final as the final totals of the launch key where the store holds none. A
-	// launch with no row gets its row.
-	KeepFinal(ctx context.Context, tx pgx.Tx, key LaunchKey, final LaunchRead) error
+	// launch with no row gets its row, with profile, the role profile the daemon started it on
+	// ("" for none known), which a later claim write of the launch leaves as it stands.
+	KeepFinal(ctx context.Context, tx pgx.Tx, key LaunchKey, final LaunchRead, profile string) error
 	// StepAgentClaims is each claim not retired whose agent a fact of issue can start or end a
 	// step of: the issue's own claims and the architect of its tree.
 	StepAgentClaims(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error)
@@ -5104,6 +5131,10 @@ type Store interface {
 	// lock and finds the acceptance recorded, so it writes nothing back (the outbox's
 	// overAcceptance).
 	DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error
+	// DropOutboxRow deletes row by id, kind and issue, returning whether it removed the row.
+	// It takes the row so a caller can wake its lane after deletion. The executor restrictions
+	// of DropOutboxRows apply here too.
+	DropOutboxRow(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error)
 	// DropOutboxRows deletes each outbox row of rows by id, a row a runner has leased included. Pass
 	// only rows whose executor reads its lease (OutboxLeased) before it acts, a notice or a status
 	// row: such a runner mid-attempt finishes the row with nothing done, and its finish then finds
@@ -5256,10 +5287,13 @@ type RoleClaim struct {
 	// Launch is the claim's launch (claims.generation, supervise.Claim.Generation). Its one reader
 	// is the move into merging, which tells the merger's launch the merge forward it owes
 	// (workflow's askMergerAtEntry).
-	Launch       uint64
-	Tree         string
-	SuspendedBy  supervise.SuspendSource
-	LastStartRow int64
+	Launch         uint64
+	Tree           string
+	Session        string
+	CompletedPhase supervise.PhaseCompletion
+	WorkRevision   supervise.WorkRevision
+	SuspendedBy    supervise.SuspendSource
+	LastStartRow   int64
 	// UpdateRound is the round the claim is in, "" when none is open: a pod round over its pod
 	// or its own plugin round (supervise.Claim.UpdateRound). A rule over a run reads it to tell
 	// a worker the round itself prompts, whose replacement is what starts it again, from one

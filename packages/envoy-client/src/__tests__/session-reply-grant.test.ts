@@ -148,7 +148,6 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a session's replies under its o
           deliver: (frame) => frame.done(),
           gap: () => undefined,
           log: () => undefined,
-          onTaskValue: () => undefined,
         },
         publish: (reply, body) => session.publish(reply, new TextEncoder().encode(body)),
         persist: () => true,

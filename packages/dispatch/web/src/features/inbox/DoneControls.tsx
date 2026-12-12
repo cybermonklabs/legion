@@ -58,7 +58,7 @@ export interface DoneView {
   readonly marks: DoneMarks;
   /** Opens the ask's card in its change form, with no page between: the row is selected and
    *  its card opens in the reading column, or in the reading view below its width. */
-  readonly changeAnswer: (answered: AnsweredAsk) => void;
+  readonly changeAnswer: (answered: AnsweredAsk, pressed: HTMLElement) => void;
   /** The ask whose card Change answer opened in its change form, and the press that opened it:
    *  each press opens the form anew, and the form takes the focus once (`takeFocus`). `open`
    *  holds while that change is on: from the press until the form it opened closes, or the card
@@ -208,7 +208,7 @@ export function DoneActLine({
       <button
         className={ACT_CONTROL}
         data-done-change={answered.id}
-        onClick={() => view?.changeAnswer(answered)}
+        onClick={(event) => view?.changeAnswer(answered, event.currentTarget)}
         type="button"
       >
         {DONE_WORDS.change}

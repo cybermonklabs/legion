@@ -22,9 +22,10 @@ import {
   inboxThreadsQuery,
   myAgreementsQuery,
   myAnswersQuery,
+  whoAmIQuery,
 } from "../../api/queries";
 import type { MyAgreementRow, MyReplyRow } from "../../api/types";
-import { useIsHuman } from "../../hooks/useIsHuman";
+import { isHuman } from "../../hooks/useIsHuman";
 import type { InboxShow } from "../refs/routes";
 import { doneRows } from "./done";
 import type { InboxListRow } from "./list-row";
@@ -86,12 +87,13 @@ export interface InboxThreadRows {
    *  **Select all** dismiss both carry. */
   readonly asOf: string | undefined;
   /** Whether `rows` are the answer of the read they come from: false while that read is out, was
-   *  refused with no answer before it, or is not asked (until the sign-in read says the reader is
-   *  a person), so nothing counted over them stands for a list not read yet. A count over them is
-   *  drawn only once that read has answered. In the Dismissed view the read is the pages read so
-   *  far, which are the rows the list holds and a filter narrows: it has answered once its first
-   *  page is in, and a count counts those pages while **Show more** has more to read. A list
-   *  narrowed to asks lists no thread whatever the read says, so its none is the answer. */
+   *  refused with no answer before it, or is not asked yet (until the sign-in read answers), so
+   *  nothing counted over them stands for a list not read yet. A count over them is drawn only
+   *  once that read has answered. In the Dismissed view the read is the pages read so far, which
+   *  are the rows the list holds and a filter narrows: it has answered once its first page is in,
+   *  and a count counts those pages while **Show more** has more to read. A list narrowed to asks
+   *  lists no thread whatever the read says, and a sign-in that is no person is asked for none
+   *  once the sign-in read says so, so for either one none is the answer. */
   readonly answered: boolean;
   /** Whether the list draws the completed outcome of its thread read: its rows or refusal have
    *  passed the list holds. A list that reads none - asks only, or a principal that is no person -
@@ -252,9 +254,10 @@ function useFetchRefusal(hash: string): boolean {
  * replied to (`doneRows`), with their Agree marks - and the pointer hold over whichever is showing.
  *
  * A thread stays in the Inbox, read or not, until it is dismissed explicitly or by an own
- * answer or reply. Reading a thread alone takes nothing away. The Dismissed read answers newest
- * dismissal first, `INBOX_DISMISSED_PAGE` rows at a time, and the answers read newest first, 50 at
- * a time. Scrolling near the end or pressing **Show more** reads whichever is behind.
+ * answer, review or decline of its ask. Reading a thread, or replying in it, takes nothing away.
+ * The dismissed read answers newest dismissal first, `INBOX_DISMISSED_PAGE` rows at a time,
+ * and the answers read newest first, 50 at a time. Scrolling near the end or pressing **Show more**
+ * reads whichever is behind.
  */
 export function useInboxThreadRows({
   asksOnly,
@@ -279,7 +282,8 @@ export function useInboxThreadRows({
   // The reader's own threads, in one unpaged read. The route needs the `person` scope, which a
   // signed-in browser holds, so the list only asks once the sign-in read says the principal is a
   // user; neither read is made for the view that is not showing.
-  const human = useIsHuman();
+  const principal = useQuery(whoAmIQuery()).data;
+  const human = isHuman(principal);
   const threads = useQuery({
     ...inboxThreadsQuery(),
     enabled: human && !asksOnly && show === "inbox",
@@ -368,7 +372,7 @@ export function useInboxThreadRows({
   const more = behind === "answers" ? answers : dismissed;
   return {
     adopting: read !== adoptedRows || outcome !== shownOutcome,
-    answered: asksOnly || shownOutcome?.rows !== undefined,
+    answered: asksOnly || (principal !== undefined && !human) || shownOutcome?.rows !== undefined,
     answersError: done && answers.isError ? answers.error : undefined,
     dismissedError: done && dismissed.isError ? dismissed.error : undefined,
     // Done's dismissed read supplies the snapshot a Move to Inbox narrowing carries.

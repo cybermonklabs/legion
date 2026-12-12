@@ -15,15 +15,28 @@ import (
 // RenderWithBlockOffsets) and the token a read answers beside it (EncodeTokenJSON). A stored
 // rendering is served in place of rendering the document again only while the version that stored
 // it was written by a build standing at this number (docs' TextWithToken), so a change to either
-// raises it and every stored rendering made before it is rendered again. The golden
-// testdata/renderer-version.json holds it beside a hash of the corpus's renderings and one of the
-// corpus's document tokens, and TestRendererVersionGoldenHoldsTheCorpus holds this build to both.
+// raises it and every stored rendering made before it is rendered again. The stamp does not
+// rewrite numbered historical versions. The golden testdata/renderer-version.json holds it beside
+// a hash of the corpus's renderings and one of the corpus's document tokens, and
+// TestRendererVersionGoldenHoldsTheCorpus holds this build to both.
 // A hash also moves when the corpus itself gains or loses a document, which changes nothing a
 // stored rendering holds: that writes the new hash and leaves this number where it is. Only a
 // change to what the renderer writes of a document raises it, whether or not the corpus holds such
 // a document, and a change to the parser can be one: the writer keeps a run's spelling only where
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
+//
+// Version 9 writes a lone carriage return in code, raw HTML and front matter as a line feed, where
+// every reader of stored text reads it as a line ending.
+//
+// Version 8 writes a carriage return as `&#13;` in a text node outside code, in a link or image
+// title and in an image alt, where earlier versions wrote the character, which a reader that
+// normalizes line endings (LineFeeds) reads as a line feed. It writes a literal backslash as `\\`
+// right before a carriage return in text, right before any control character in a destination and
+// right before white space in a footnote label, each written as a reference, so that the backslash
+// does not escape the reference's `&`.
+//
+// Version 7 writes a hard break before inline HTML in a setext heading as in a paragraph.
 //
 // Version 6 writes a paragraph line with its colon escaped where the browser editor's reading
 // would refuse it as a directive after whitespace it trims, such as a no-break space.
@@ -37,7 +50,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 6
+const RendererVersion = 9
 
 type renderer struct {
 	b                bytes.Buffer
@@ -62,13 +75,17 @@ type renderer struct {
 	// 0 before any such line.
 	htmlLine int
 	// breakLineHTML is each html node of the tree being written that stands on the line a hard
-	// break node opens, in a paragraph outside a table cell, in the tree as the caller gave it
-	// (htmlOnBreakLines): indentHTMLLine judges the line of those alone, and writeInlineHTML
-	// their later lines.
+	// break node opens, in a paragraph outside a table cell or in a heading of level 1 or 2, in the
+	// tree as the caller gave it (htmlOnBreakLines): indentHTMLLine judges the line of those alone,
+	// and writeInlineHTML their later lines.
 	breakLineHTML map[*Node]bool
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).
 	openers, escapedOpeners []angleOpener
+	// segments records cuts and spellings while a run is searched or written by segments.
+	segments *runSegments
+	// markRuns records delimiter runs beside text for the first writing's flanking check.
+	markRuns []markRun
 	// footnoteLineAt is where the last footnote definition's first line begins in the markdown,
 	// and footnoteLabel is its label as written, so that the line is read after a reference to it.
 	footnoteLineAt int
@@ -453,9 +470,9 @@ func (r *renderer) block(n *Node, prefix string) {
 		label := attrsOf[FootnoteAttrs](n.Attrs.Core).Label.Value()
 		r.footnoteLineAt, r.footnoteLabel = r.b.Len(), escapeFootnoteLabel(label)
 		if r.definitionOpensOnALaterLine() {
-			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]:\n" + prefix + definitionIndent)
+			r.writeSyntax("[^" + r.footnoteLabel + "]:\n" + prefix + definitionIndent)
 		} else {
-			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]: ")
+			r.writeSyntax("[^" + r.footnoteLabel + "]: ")
 		}
 		// The browser editor's parser reads the lines of a definition a list item holds as the
 		// item's, so in a tight item a blank line between two of its blocks would spread the item.
@@ -692,8 +709,9 @@ func opensWithEmptyParagraph(item *Node) bool {
 // ends in a paragraph a lazy line continues (blockEndsInParagraph), would be read as that
 // paragraph's own text - a paragraph taken into the quote before it, a list that interrupts no
 // paragraph read as text, an empty item's marker read as a setext underline. The item then reads
-// back spread, which a write refuses (RefuseMisreadDocument) and a rendering with no read-back -
-// a delete op, settlement - would otherwise store as a document holding less than it was given.
+// back spread. Whole-document writes refuse a tree that still holds the item tight
+// (RefuseMisreadDocument); an edit takes that spread before its stored text is judged
+// (SettleDerived, RefuseMisreadStored), while settlement stores its rendering unjudged.
 func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string, firstRule bool) {
 	otherMarkers := otherListMarkers(blocks)
 	for index, child := range blocks {
@@ -942,13 +960,13 @@ func escapeImageSource(src string, escapePipes bool) string {
 }
 
 // escapeDestination writes href as a destination that both readers, which decode a destination's
-// escapes and character references, read back as href: a backslash before ASCII punctuation or
-// ending href, which would escape what follows it, is escaped, an ampersand where it would open a
-// character reference (characterReferenceAt) is written as ampersand, an ASCII control character
-// (asciiControl), which ends a destination or is none to the engine's parser, is written as its
-// numeric reference, and a pipe in a table cell is escaped. An href holding a space or a
-// parenthesis is written between angle brackets, a `<` or `>` in it escaped; any other is written
-// bare, a `<` opening it escaped.
+// escapes and character references, read back as href: a backslash before ASCII punctuation,
+// before a character written as a reference or ending href, which would escape what follows it
+// (a reference by its `&`), is escaped, an ampersand where it would open a character reference
+// (characterReferenceAt) is written as ampersand, an ASCII control character (asciiControl), which
+// ends a destination or is none to the engine's parser, is written as its numeric reference, and
+// a pipe in a table cell is escaped. An href holding a space or a parenthesis is written between
+// angle brackets, a `<` or `>` in it escaped; any other is written bare, a `<` opening it escaped.
 func escapeDestination(href string, escapePipes bool, ampersand string) string {
 	angle := strings.ContainsAny(href, " ()")
 	var written strings.Builder
@@ -959,7 +977,7 @@ func escapeDestination(href string, escapePipes bool, ampersand string) string {
 	for index := range len(href) {
 		char := href[index]
 		switch {
-		case char == '\\' && (index+1 == len(href) || isASCIIPunctuation(href[index+1])),
+		case char == '\\' && (index+1 == len(href) || isASCIIPunctuation(href[index+1]) || asciiControl(rune(href[index+1]))),
 			char == '|' && escapePipes,
 			char == '<' && (angle || index == 0),
 			char == '>' && angle:
@@ -988,7 +1006,9 @@ func asciiControl(char rune) bool {
 // titleSuffix writes a link or image title, quoted, so that the browser editor's parser, which
 // decodes a title's escapes and character references, reads it back: a backslash and a quote are
 // escaped, an ampersand only where it would open a character reference (characterReferenceAt),
-// and in a table a pipe as well.
+// and in a table a pipe as well. A carriage return, which a reader that normalizes line endings
+// (LineFeeds) reads as a line feed and every reader of stored text reads as a line ending where it
+// is lone (loneCRAt), is written as its reference `&#13;`.
 func titleSuffix(title string, escapePipes bool) string {
 	if title == "" {
 		return ""
@@ -1005,6 +1025,9 @@ func titleSuffix(title string, escapePipes bool) string {
 			if _, _, ok := characterReferenceAt(title, index); ok {
 				written.WriteByte('\\')
 			}
+		case char == '\r':
+			written.WriteString("&#13;")
+			continue
 		}
 		written.WriteByte(char)
 	}
@@ -1028,9 +1051,10 @@ func escapeTableHTMLPipes(value string, escapePipes bool) string {
 
 // escapeFootnoteLabel writes label so that the browser editor's parser, which decodes a label's
 // escapes and character references, reads it back: a bracket, a pipe, and a backslash before ASCII
-// punctuation or at the label's end are escaped, an ampersand only where it opens a run shaped as a
-// character reference (characterReferenceLength), and white space, which no label holds as written,
-// is a numeric character reference.
+// punctuation, before white space or at the label's end are escaped, an ampersand only where it
+// opens a run shaped as a character reference (characterReferenceLength), and white space, which
+// no label holds as written, is a numeric character reference, whose `&` a backslash right before
+// it would escape.
 // A label that reads back as written stays as it is.
 func escapeFootnoteLabel(label string) string {
 	var written strings.Builder
@@ -1039,7 +1063,7 @@ func escapeFootnoteLabel(label string) string {
 		switch {
 		case char == '[' || char == ']' || char == '|':
 			written.WriteByte('\\')
-		case char == '\\' && (index+1 == len(label) || isASCIIPunctuation(label[index+1])):
+		case char == '\\' && (index+1 == len(label) || isASCIIPunctuation(label[index+1]) || unicode.IsSpace(firstRune(label[index+1:]))):
 			written.WriteByte('\\')
 		case char == '&' && characterReferenceLength(label, index) > 0:
 			written.WriteByte('\\')
@@ -1074,8 +1098,10 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 
 // asWritten is doc as its markdown writes it: without the marks the rendering does not write
 // (renderedMarkTypes) and with adjacent text runs under equal marks merged (writtenTree, which is
-// what StripAnchorMarks copies), with each line break its textblocks hold in the one form markdown
-// carries, and with each U+0000 as U+FFFD (nulsWrittenTree). The U+0000s are written last, once
+// what StripAnchorMarks copies), merging marks that differ only in an unwritten marker,
+// with each line break its textblocks hold in the one form markdown carries, with each U+0000 as
+// U+FFFD, and with each lone carriage return of code, raw HTML or front matter as a line feed
+// (charactersWrittenTree). Those characters are written last, once
 // every merge is decided, so each decision is taken on the values as they are: two runs whose
 // links differ only in a U+0000 and a U+FFFD stay two runs. The browser editor holds two more line
 // breaks. A soft line break it keeps from a paste (a hard break with isInline) it draws as a
@@ -1087,20 +1113,22 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 //
 // It never writes doc, and shares doc's nodes, their attributes and their marks wherever they are
 // written as they are: only a node written otherwise, and the nodes above it, is a copy, so a
-// document with no anchor mark, no line break to rewrite and no U+0000 is doc itself. What it
-// returns is only read.
+// document with no anchor mark, no line break to rewrite, no U+0000 and no lone carriage return in
+// a literal is doc itself. What it returns is only read.
 func asWritten(doc *Node) *Node {
-	return nulsWrittenTree(writtenTree(doc, true))
+	return charactersWrittenTree(writtenTree(doc, true, true), true)
 }
 
-// writtenTree is node as asWritten writes it but for the U+0000s under it, which nulsWrittenTree
-// writes after every merge is decided (childrenAsWritten); node itself where nothing under it is
+// writtenTree is node as asWritten writes it before charactersWrittenTree rewrites characters
+// after every merge is decided (childrenAsWritten); node itself where nothing under it is
 // written otherwise. lineBreaks is whether a paragraph or heading at or under node has its line
 // breaks written (writtenLineBreaks): not under a textblock or a code block, and under none of
 // them for StripAnchorMarks, which copies what it gives with lineBreaks false.
-func writtenTree(node *Node, lineBreaks bool) *Node {
+// alike also merges runs whose marks differ only in unwritten attributes.
+// StripAnchorMarks leaves those distinct because its result is a tree a write keeps.
+func writtenTree(node *Node, lineBreaks, alike bool) *Node {
 	marks, marksKept := renderedMarks(node.Marks)
-	children, childrenKept := childrenAsWritten(node, lineBreaks)
+	children, childrenKept := childrenAsWritten(node, lineBreaks, alike)
 	if marksKept && childrenKept {
 		return node
 	}
@@ -1133,10 +1161,9 @@ func renderedMarks(marks []Mark) ([]Mark, bool) {
 // slice. Each child is written (writtenTree), and adjacent text runs whose written marks are equal
 // merge into one that keeps the first's attributes and children. A paragraph or heading's children
 // then have their line breaks written where they hold one to rewrite (holdsLineBreakToWrite).
-// Nothing here writes a U+0000, which nulsWrittenTree writes after every one of these decisions is
-// taken, so each is taken on the values as they are: two runs whose links differ only in a U+0000
-// and a U+FFFD stay two runs.
-func childrenAsWritten(node *Node, lineBreaks bool) ([]*Node, bool) {
+// Nothing here writes a U+0000. charactersWrittenTree does that after every merge, so two runs
+// whose links differ only in a U+0000 and a U+FFFD stay two runs.
+func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 	textblock := lineBreaks && (node.Type == "paragraph" || node.Type == "heading")
 	childLineBreaks := lineBreaks && !textblock && node.Type != "code_block"
 	children := node.Children
@@ -1145,14 +1172,15 @@ func childrenAsWritten(node *Node, lineBreaks bool) ([]*Node, bool) {
 	var out []*Node
 	merged := false
 	for index, child := range children {
-		clean := writtenTree(child, childLineBreaks)
+		clean := writtenTree(child, childLineBreaks, alike)
 		var previous *Node
 		if out != nil {
 			previous = out[len(out)-1]
 		} else if index > 0 {
 			previous = children[index-1]
 		}
-		mergeable := previous != nil && previous.Type == "text" && clean.Type == "text" && marksEqual(previous.Marks, clean.Marks)
+		mergeable := previous != nil && previous.Type == "text" && clean.Type == "text" &&
+			(marksEqual(previous.Marks, clean.Marks) || alike && sameWrittenMarks(previous.Marks, clean.Marks))
 		if mergeable && merged {
 			previous.Text += clean.Text
 			continue
@@ -1251,10 +1279,21 @@ func attrsHoldNul(attrs map[string]any) bool {
 	return false
 }
 
-func nulsWrittenTree(node *Node) *Node {
+// charactersWrittenTree is node with each character under it that markdown cannot carry as the
+// tree holds it written as markdown reads it back: each U+0000 as U+FFFD (withNulsWritten), and
+// each lone carriage return of code, raw HTML or front matter as a line feed (literalLineFeeds),
+// and each code language's lines after its first as the code's first lines (codeBlockLineFeeds).
+// It is node itself where it writes none of them. literalBlocks is whether a code block or front
+// matter is written so too, as the rendering writes it (asWritten), or kept as the tree holds it,
+// as an exchange writes its text and attributes byte for byte (RenderExchange), which refuses
+// what it cannot write so (exchangeTreeError, exchangeAttributeFault).
+func charactersWrittenTree(node *Node, literalBlocks bool) *Node {
+	if !literalBlocks && exchangeBodyOf(node.Type) == exchangeTextBody {
+		return node
+	}
 	children, kept := node.Children, true
 	for index, child := range children {
-		written := nulsWrittenTree(child)
+		written := charactersWrittenTree(child, literalBlocks)
 		if written == child {
 			continue
 		}
@@ -1263,13 +1302,130 @@ func nulsWrittenTree(node *Node) *Node {
 		}
 		children[index] = written
 	}
-	if holdsNul(node) {
-		return withNulsWritten(node, children)
+	written := node
+	switch {
+	case holdsNul(node):
+		written = withNulsWritten(node, children)
+	case !kept:
+		written = &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children}
 	}
-	if kept {
-		return node
+	return literalLineFeeds(written)
+}
+
+// literalLineFeeds is node with each lone carriage return (loneCRAt) of a literal it holds - a
+// code span's text, raw HTML, a code block's text and language, front matter - written as a line
+// feed, and node itself where it holds none and no code language holds a line ending. Every reader
+// of stored text reads a raw lone carriage return as a line ending (parseMarkdown), and a literal
+// reads no character reference, so the writer writes the line feed, behind the prefix of the
+// containers around it as it writes every line feed of code. A carriage return a line feed follows
+// is half of a CR LF and stays. A code block's language ends at its first line ending, as the
+// fence's info string does, whichever ending that is, so the lines after it are the code's first
+// lines (codeBlockLineFeeds). Text outside code keeps its carriage return, which the writer escapes
+// as a character reference (needsInlineEscape).
+func literalLineFeeds(node *Node) *Node {
+	switch node.Type {
+	case "text":
+		if !HasMark(node, "inlineCode") || !HoldsALoneCR(node.Text) {
+			return node
+		}
+		return &Node{Type: node.Type, Attrs: node.Attrs, Text: LoneCRLineFeeds(node.Text), Marks: node.Marks, Children: node.Children}
+	case "html":
+		value, held := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Get()
+		if !held || !HoldsALoneCR(value) {
+			return node
+		}
+		attrs := node.Attrs
+		attrs.Core = HTMLAttrs{Value: Some(LoneCRLineFeeds(value))}
+		return &Node{Type: node.Type, Attrs: attrs, Text: node.Text, Marks: node.Marks, Children: node.Children}
+	case "frontmatter":
+		if children, changed := textLineFeeds(node.Children); changed {
+			return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children}
+		}
+	case "code_block":
+		return codeBlockLineFeeds(node)
 	}
-	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children}
+	return node
+}
+
+// codeBlockLineFeeds moves the lines after a language's first line ending into the code text.
+// They then take the code's container prefixes and count toward its fence length. They are the
+// whole code where the block holds none, and the code's first lines otherwise, ended by a line
+// feed.
+func codeBlockLineFeeds(node *Node) *Node {
+	children, changed := textLineFeeds(node.Children)
+	core := attrsOf[CodeBlockAttrs](node.Attrs.Core)
+	language, held := core.Language.Get()
+	if !held || !strings.ContainsAny(language, "\r\n") {
+		if !changed {
+			return node
+		}
+		return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children}
+	}
+	first, rest, _ := strings.Cut(LoneCRLineFeeds(language), "\n")
+	core.Language = Some(strings.TrimSuffix(first, "\r"))
+	attrs := node.Attrs
+	attrs.Core = core
+	moved := rest
+	if !emptyCode(node) {
+		moved += "\n"
+	}
+	switch {
+	case len(children) > 0 && children[0].Type == "text":
+		if !changed {
+			children = slices.Clone(children)
+		}
+		text := children[0]
+		children[0] = &Node{Type: text.Type, Attrs: text.Attrs, Text: moved + text.Text, Marks: text.Marks, Children: text.Children}
+	case moved != "":
+		children = append([]*Node{{Type: "text", Text: moved}}, children...)
+	}
+	return &Node{Type: node.Type, Attrs: attrs, Text: node.Text, Marks: node.Marks, Children: children}
+}
+
+// textLineFeeds is nodes with each text holding a lone carriage return written with a line feed
+// there, and whether any is: nodes itself where none is.
+func textLineFeeds(nodes []*Node) ([]*Node, bool) {
+	out, changed := nodes, false
+	for index, node := range nodes {
+		if node.Type != "text" || !HoldsALoneCR(node.Text) {
+			continue
+		}
+		if !changed {
+			out, changed = slices.Clone(nodes), true
+		}
+		out[index] = &Node{Type: node.Type, Attrs: node.Attrs, Text: LoneCRLineFeeds(node.Text), Marks: node.Marks, Children: node.Children}
+	}
+	return out, changed
+}
+
+// HoldsALoneCR reports whether text holds a carriage return no line feed follows (loneCRAt). It
+// reads text in place and makes no copy, so a write can refuse an identifier that holds a lone
+// carriage return before it trims or stores the identifier.
+func HoldsALoneCR(text string) bool {
+	for from := 0; ; {
+		index := strings.IndexByte(text[from:], '\r')
+		if index < 0 {
+			return false
+		}
+		if loneCRAt(text, from+index) {
+			return true
+		}
+		from += index + 1
+	}
+}
+
+// LoneCRLineFeeds is text with each carriage return that no line feed follows, a lone one,
+// written as a line feed (loneCRsAsLineFeeds). Both are one byte, so the result is as long as
+// text, and a CR LF stays the two bytes it is. Text that holds no lone carriage return
+// (HoldsALoneCR), text whose only carriage returns open CR LFs among it, is answered as it is,
+// with no copy.
+func LoneCRLineFeeds(text string) string {
+	if !HoldsALoneCR(text) {
+		return text
+	}
+	written := []byte(text)
+	loneCRsAsLineFeeds(written)
+	return string(written)
 }
 
 // withNulsWritten is a copy of node, which holds a U+0000 (holdsNul), holding children in place of

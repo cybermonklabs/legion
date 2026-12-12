@@ -14,6 +14,7 @@ import {
 } from "./api";
 import { documentEditor, holdFirstRequest } from "./editor";
 import { focusLabel } from "./focus";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import { doneControl, pressDone } from "./inbox-filter";
 import {
   answerCard,
@@ -28,7 +29,9 @@ import {
 } from "./inbox-pane";
 import { drawnIds } from "./inbox-view";
 import { showLoadedRow } from "./inbox-window";
+import { onBody } from "./keyboard-issue";
 import { answeredReplyPreview } from "./reference-surfaces";
+import { safariPress } from "./safari-press";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -164,10 +167,141 @@ test("a row Change answer puts the focus on the form it opens", async ({ page })
   await expect.poll(() => focusLabel(first, "Ship")).toBe("Ship");
 });
 
-// SLOW(>=2s): Two people need two contexts: alice's Done and bob's empty one are the same claim
-// from both sides, and each context pays its own sign-in and first load.
-// @pr: Create through answer to close: Done lists the answered asks, opens each ask and changes an answer, read from both people's side.
-test("Done lists a person's answered asks and replies, opens each ask, and changes an answer @pr", async ({
+// SLOW(>=2s): Hold the ask's thread read across a Safari-shaped press. In Done the row itself
+// is the press's focusable ancestor; its change form is drawn in the shared reading pane.
+test("a Safari pointer Change answer focuses its form when the press left focus on its row", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Safari change answer" });
+  const ask = await createAsk(issue.key, { options: shipOrHold, question: "Ship it?" }, session);
+  await answerAsk(ask.id, { expected_edited_at: null, selected: ["Hold"] });
+
+  const { held } = await holdFirstRequest(page, new RegExp(`/api/v1/asks/${ask.id}(?:\\?|$)`), {
+    method: "GET",
+  });
+  await page.goto("/answers");
+  const row = inboxRow(page, ask.id);
+  await expect(row).toContainText("Ship it?");
+  const change = row.getByRole("button", { name: "Change answer", exact: true });
+  const card = answerCard(page, ask.id);
+  await expect(page.getByRole("button", { name: "Save answer" })).toHaveCount(0);
+  await expect(card.getByRole("radio")).toHaveCount(0);
+  await safariPress(change);
+  const threadRead = await held;
+  await expect(row).toBeFocused();
+  await expect(change).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Save answer" })).toHaveCount(0);
+  await expect(card.getByRole("radio")).toHaveCount(0);
+  await threadRead.continue();
+
+  const first = card.getByRole("radio", { name: "Ship", exact: true });
+  await expect(card.getByRole("radio", { name: "Hold", exact: true })).toBeChecked();
+  await expect.poll(() => focusLabel(first, "Ship")).toBe("Ship");
+});
+
+// SLOW(>=2s): Hold one form's read while another answer changes and a later focus stop goes
+// away. Done keeps one row per ask, so replacing an answer intentionally keeps that row's new
+// Change answer. A native external focus stop exercises the removed-control handoff, while a
+// second Done surface checks the old answer's real Changed since record.
+test("Change answer leaves loose focus alone after the reader's later control goes away", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Change while another row updates" });
+  const opened = await createAsk(
+    issue.key,
+    { options: shipOrHold, question: "Ship the first route?" },
+    session
+  );
+  await answerAsk(opened.id, { expected_edited_at: null, selected: ["Hold"] });
+  const other = await createAsk(
+    issue.key,
+    { options: shipOrHold, question: "Ship the other route?" },
+    session
+  );
+  const otherAnswered = await answerAsk(other.id, {
+    expected_edited_at: null,
+    selected: ["Hold"],
+  });
+  const otherAt = otherAnswered.answer?.at;
+  if (otherAt === undefined) throw new Error("the other ask's answer has no at");
+
+  const observer = await page.context().newPage();
+  try {
+    await observer.setViewportSize({ height: 900, width: 1440 });
+    await openAnswered(observer, other.id);
+    await expect(answerEntries(observer, other.id)).toHaveCount(1);
+    // Neither hand holds the observer's row while its historical record changes.
+    await observer.mouse.move(0, 0);
+    await observer.getByRole("searchbox", { name: "Search asks" }).focus();
+    await page.bringToFront();
+    const { held } = await holdFirstRequest(
+      page,
+      new RegExp(`/api/v1/asks/${opened.id}(?:\\?|$)`),
+      { method: "GET" }
+    );
+    await page.goto("/answers");
+    const openedRow = inboxRow(page, opened.id);
+    await expect(openedRow).toContainText("Ship the first route?");
+    await openedRow.getByRole("button", { name: "Change answer", exact: true }).click();
+    const threadRead = await held;
+    await expect(page.getByRole("button", { name: "Save answer" })).toHaveCount(0);
+    await expect(answerCard(page, opened.id).getByRole("radio")).toHaveCount(0);
+    await expect(openedRow.getByRole("button", { name: "Change answer", exact: true })).toHaveCount(
+      1
+    );
+    await page.evaluate(() => {
+      const button = document.createElement("button");
+      button.dataset.answerLaterControl = "";
+      button.textContent = "A later control";
+      Object.assign(button.style, { left: "0", position: "fixed", top: "0" });
+      document.body.append(button);
+    });
+    const wentTo = page.locator("[data-answer-later-control]");
+    await wentTo.focus();
+    await expect(wentTo).toBeFocused();
+    await answerAsk(other.id, {
+      expected_answer_at: otherAt,
+      expected_edited_at: null,
+      selected: ["Ship"],
+    });
+    await expect(inboxRow(page, other.id).locator("[data-done-handled]")).toHaveText(
+      "Answer changed"
+    );
+    await observer.bringToFront();
+    await expect(
+      answerEntries(observer, other.id).filter({ hasText: "Changed since" })
+    ).toHaveCount(1);
+    await page.bringToFront();
+    await wentTo.focus();
+    await expect(wentTo).toBeFocused();
+    await wentTo.evaluate((element) => element.remove());
+    await expect(wentTo).toHaveCount(0);
+    await expect.poll(() => onBody(page)).toBe(true);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    await threadRead.continue();
+
+    const card = answerCard(page, opened.id);
+    await expect(card.getByRole("radio", { name: "Ship", exact: true })).toBeVisible();
+    await expect(card.getByRole("radio", { name: "Hold", exact: true })).toBeChecked();
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "a Change answer must not take the body's focus once its reader went elsewhere, even if that later control disappeared"
+    );
+  } finally {
+    await observer.close();
+  }
+});
+
+// SLOW(>=2s): Two people need two contexts: alice's Done view and bob's empty one are the same
+// route with different recorded answers, each read after a save.
+test("Done lists a person's answers and replies, opens each ask, and changes an answer @pr", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -425,7 +559,7 @@ test("changing a decision block's answer rewrites the block in the document", as
     const block = documentEditor(page).locator('[data-dispatch-ask-block="ship-decision"]');
     const hosted = block.locator("article[data-testid^=ask-]");
     await expect(hosted).toBeVisible();
-    await hosted.getByLabel("Your answer").fill("Release tonight.");
+    await hosted.getByLabel("Ask a question back").fill("Release tonight.");
     await hosted.getByRole("radio", { name: "Ship Release it" }).check();
     await hosted.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect(block).toContainText("Answered by alice");

@@ -2,7 +2,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useRef } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
@@ -18,6 +18,7 @@ import type {
   DecisionKeep,
   IssueDecisions,
 } from "../../../api/types";
+import { SCROLLER_LABELS } from "../../../components/scroller-labels";
 import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
 import { pageInkText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
@@ -25,10 +26,12 @@ import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { useKeymapScope } from "../../shell/keymap";
+import { focusPageMain } from "../../shell/roving";
 import type { OutlineRequest } from "../IssueTree";
 import { artifactsBySlug } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
+import { framesByHand } from "../outline-fixtures";
 import { OutlineRequestProvider } from "../outline-request";
 import { KEY_REPORTS, PAGE_CHROME_ATTRIBUTE } from "../page-structure";
 import {
@@ -45,6 +48,7 @@ import {
 } from "../page-words";
 import { presetView } from "../presets";
 import { blockReads, Publisher, publishedNames } from "../projection-fixture";
+import { useFollowingReaderActs } from "../reader-acts";
 import { ViewStage } from "../slots/stage";
 import { AppProviders } from "../slots/stage-fixtures";
 import { targetNaming } from "../target-naming";
@@ -196,7 +200,7 @@ function Where(): ReactNode {
 function PageChangeMain({ children }: { children: ReactNode }): ReactNode {
   const main = useRef<HTMLElement>(null);
   useEffect(() => {
-    main.current?.focus();
+    focusPageMain(main.current);
   }, []);
   return (
     <main ref={main} tabIndex={-1}>
@@ -207,7 +211,7 @@ function PageChangeMain({ children }: { children: ReactNode }): ReactNode {
 
 interface Drawn extends RenderResult {
   readonly client: QueryClient;
-  /** Draws the body again with other props, as the page does when its address moves. */
+  /** Draws the body again with other component props, without following a new router address. */
   readonly again: (props: BodyProps) => void;
 }
 
@@ -281,11 +285,25 @@ function publishedStatements(root: TreeNode): PublishedReferences {
   };
 }
 
+function FollowingBody({
+  inPage,
+  staged,
+  ...props
+}: ComponentProps<typeof DecisionsFilterBody> & {
+  readonly inPage: boolean;
+  readonly staged: boolean;
+}): ReactNode {
+  const addressActs = useFollowingReaderActs();
+  const body = <DecisionsFilterBody {...props} {...(inPage ? { addressActs } : {})} />;
+  return staged ? <ViewStage acts={addressActs}>{body}</ViewStage> : body;
+}
+
 /** The body over the issue whose tree holds `children`, with `asks`, `comments` and the
  *  decisions read of `made` as the cache holds them. `made` or `asks` null leaves that read out
  *  of the cache, as before it answers. It is drawn under the names store, with what the page
  *  publishes for the tree's statements published to it and handed to the body
- *  (`publishedStatements`), where a case gives nothing else, and with no names line. */
+ *  (`publishedStatements`), where a case gives nothing else, and with no names line.
+ *  The app-main and stage variants use the actual following's ref; the default body is standalone. */
 function renderBody(
   {
     asks = [],
@@ -368,10 +386,11 @@ function renderBody(
       view ??
       (grown === undefined ? decisionsView : presetView(tree, "decisions", "", new Set()).root);
     const list = drawn ? (
-      <DecisionsFilterBody
+      <FollowingBody
         artifacts={artifactsBySlug(issue)}
         emptyLine={EMPTY_LINE}
         holdsEscape={false}
+        inPage={main || stage}
         isClosed={isClosed}
         issue={issue}
         namesLine={NO_FAILED_READS}
@@ -380,11 +399,11 @@ function renderBody(
         {...(request === undefined ? {} : { request })}
         {...(reveal === undefined ? {} : { reveal })}
         root={tree}
+        staged={stage}
         view={shown}
       />
     ) : null;
-    const staged = stage ? <ViewStage>{list}</ViewStage> : list;
-    const held = main ? <PageChangeMain>{staged}</PageChangeMain> : staged;
+    const held = main ? <PageChangeMain>{list}</PageChangeMain> : list;
     return (
       <MemoryRouter>
         <AppProviders client={client}>
@@ -2205,6 +2224,39 @@ test("a list that holds only the foot, opened by a link inside the app with its 
   view.unmount();
 });
 
+test.each(["reader act", "unrelated focus loss"] as const)(
+  "a cached foot retake yields after a %s before its frame",
+  async (after) => {
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    const frames = framesByHand();
+    const elsewhere = document.createElement("button");
+    elsewhere.textContent = "Elsewhere";
+    let view: Drawn | undefined;
+    try {
+      view = renderBody(FOOT_ONLY, {}, { main: true, stage: true });
+      const main = view.getByRole("main");
+      expect(main, "the cached foot fixture did not reach the app's main focus").toHaveFocus();
+      if (after === "reader act") {
+        await userEvent.keyboard("{Shift}");
+      } else {
+        document.body.append(elsewhere);
+        act(() => elsewhere.focus());
+        expect(elsewhere).toHaveFocus();
+        act(() => elsewhere.remove());
+        expect(document.body).toHaveFocus();
+      }
+      for (let frame = 0; frame < 3; frame += 1) await frames.run();
+      expect(document.activeElement, "the cached foot retake ignored the expired following").toBe(
+        after === "reader act" ? main : document.body
+      );
+    } finally {
+      view?.unmount();
+      elsewhere.remove();
+      frames.restore();
+    }
+  }
+);
+
 // The tester's F6: a Change sent on a decision is a comment anchored to its words. Once it is
 // in the comments read the decision says a change was asked for, leaves the review list for
 // the reader's own decisions, draws no Keep or Change, and draws what the reader asked under
@@ -2495,11 +2547,58 @@ test("a focused row's wide code block keeps a tab stop, and another row's does n
     await act(async () => rowOf(view, D("first")).focus());
     await waitFor(() =>
       expect(code(D("first")), "the focused row's wide code block keeps no tab stop").toEqual({
-        label: CONTROL_LABELS.scrolls_code,
+        label: SCROLLER_LABELS.code,
         tabIndex: "0",
       })
     );
     expect(code(D("second"))).toEqual({ label: null, tabIndex: "-1" });
+    view.unmount();
+  } finally {
+    restore();
+    sheet.remove();
+  }
+});
+
+// The same for the words of a person's answer, which the row draws through `RowText` too
+// (`AskAnswer`): the row tells that text whether it holds the focus, so a wide code block of the
+// answer is a tab stop named by what it scrolls while its row holds the focus, and out of the tab
+// order while another row does. The answer's words are no `[data-node-words]` of the row, so the
+// rule that makes the block scroll is written here for them.
+test("a focused row's answer keeps its wide code block as a tab stop, and another row's does not", async () => {
+  await warmMarkdownRenderer();
+  const text = `Run it as one line.\n\n\`\`\`\n${"x".repeat(400)}\n\`\`\``;
+  const sheet = document.createElement("style");
+  sheet.textContent = "[data-answer-text] pre { overflow-x: auto; }";
+  document.head.append(sheet);
+  const restore = overflowing("[data-answer-text] pre");
+  try {
+    const view = renderBody({
+      children: [
+        statement("s1"),
+        answeredAsk("a-first", { at: "2026-11-14T09:00:00Z", text }),
+        answeredAsk("a-second", { at: "2026-11-14T09:00:00Z", text }),
+      ],
+    });
+    /** The code block of one row's answer: its name, and its place in the tab order. */
+    const code = (id: string) => {
+      const block = rowOf(view, id).querySelector("[data-answer-text] pre");
+      if (block === null) throw new Error(`the row of ${id} draws no code block in its answer`);
+      return { label: block.getAttribute("aria-label"), tabIndex: block.getAttribute("tabindex") };
+    };
+    await waitFor(() =>
+      expect(
+        code("a-first"),
+        "the unfocused row's answer block is not out of the tab order"
+      ).toEqual({ label: null, tabIndex: "-1" })
+    );
+    await act(async () => rowOf(view, "a-first").focus());
+    await waitFor(() =>
+      expect(code("a-first"), "the focused row's wide answer block keeps no tab stop").toEqual({
+        label: SCROLLER_LABELS.code,
+        tabIndex: "0",
+      })
+    );
+    expect(code("a-second")).toEqual({ label: null, tabIndex: "-1" });
     view.unmount();
   } finally {
     restore();
@@ -2637,3 +2736,90 @@ test("nothing the body draws is hidden at a width", async () => {
   ).toEqual([]);
   expect(view.container.querySelectorAll("[data-decisions-body] [hidden]").length).toBe(0);
 });
+
+test("the opening's foot does not take a Details focus that a live update removed after a question was drawn", async () => {
+  const question = openAsk("q-live", true);
+  const untied = decisionNode("untied");
+  const view = renderBody({ children: [question, untied], made: [decision("untied")] });
+  const control = document.createElement("button");
+  document.body.append(control);
+  try {
+    const foot = footControlOf(view);
+    expect(foot).not.toHaveFocus();
+    act(() => {
+      rowOf(view, question.id).focus();
+      control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      control.focus();
+    });
+    expect(control).toHaveFocus();
+    act(() => control.remove());
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => view.again({ children: [untied] }));
+    await act(nextFrame);
+    expect(footControlOf(view)).toBe(foot);
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    view.unmount();
+    control.remove();
+  }
+});
+
+test("a decision address whose row arrives after the reader's act and a live loss leaves focus on the body", async () => {
+  const answer = Promise.withResolvers<IssueDecisions>();
+  const read = spyOn(api, "getIssueDecisions").mockReturnValue(answer.promise);
+  const named = decisionNode("late");
+  const view = renderBody({ children: [], made: null }, { reveal: named.id });
+  const control = document.createElement("button");
+  document.body.append(control);
+  try {
+    act(() => {
+      control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      control.focus();
+    });
+    expect(control).toHaveFocus();
+    act(() => control.remove());
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => {
+      answer.resolve(decisionsRead([decision("late")]));
+      view.again({ children: [named], reveal: named.id });
+    });
+    await waitFor(() => expect(rowOf(view, named.id)).toBeDefined());
+    await act(nextFrame);
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    view.unmount();
+    control.remove();
+    read.mockRestore();
+  }
+});
+
+test.each(["reader stays", "reader act"] as const)(
+  "a page request followed by a late Decisions address respects a %s",
+  async (after) => {
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    let request: OutlineRequest = { focusBranch: false, id: D("minor"), seq: 1 };
+    const view = renderBody(wholeIssue(), {}, { stage: true });
+    try {
+      expect(rowsOfPart(view, "agents")).toEqual([]);
+      view.again({ request });
+      await waitFor(() => expect(focusedRow(view)).toBe(D("minor")));
+      if (after === "reader act") {
+        await userEvent.keyboard("{Shift}");
+        request = { focusBranch: false, id: "q-open", seq: 2 };
+        view.again({ request });
+        await waitFor(() => expect(focusedRow(view)).toBe("q-open"));
+      }
+      view.again({ request, reveal: D("replaced") });
+      await waitFor(() =>
+        expect(
+          focusedRow(view),
+          "the page request changed its following's address permission"
+        ).toBe(after === "reader stays" ? D("replaced") : "q-open")
+      );
+      expect(rowsOfPart(view, "agents")).toEqual([D("minor"), D("replaced")]);
+    } finally {
+      view.unmount();
+      view.client.clear();
+    }
+  }
+);

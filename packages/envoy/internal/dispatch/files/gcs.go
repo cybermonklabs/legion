@@ -127,13 +127,13 @@ func (s *GCS) Get(ctx context.Context, sha string) (*Object, error) {
 	}, nil
 }
 
-// Healthy reads the metadata of a key no upload writes, within healthTimeout, which needs only
+// Healthy reads the metadata of a key no upload writes, within HealthTimeout, which needs only
 // storage.objects.get: GCS answering that the object does not exist is a healthy bucket, while a
 // bucket that does not exist, a missing grant or a credential that does not work each fail here
 // rather than on the next upload alone. Reading the bucket's own metadata would need
 // storage.buckets.get, which the store's grant does not carry.
 func (s *GCS) Healthy(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
+	ctx, cancel := context.WithTimeout(ctx, HealthTimeout)
 	defer cancel()
 	_, err := s.objects.Get(s.bucket, Key(healthProbeSHA)).Fields("name").Context(ctx).Do()
 	if err == nil || isGCSNotFound(err) {

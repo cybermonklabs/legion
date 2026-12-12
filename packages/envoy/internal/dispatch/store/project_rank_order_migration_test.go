@@ -17,17 +17,11 @@ const (
 	rankOrderCarryVersion = 20261206233626
 )
 
-// rankOrderFiles and rankOrderCarryFiles are the files of each of the two, as the embedded set
-// names them, the forward migration first.
+// rankOrderFiles and rankOrderCarryFiles are the forward migration files of the two, as the
+// embedded set names them.
 var (
-	rankOrderFiles = []string{
-		"migrations/20261201141645_project_rank_order.up.sql",
-		"migrations/20261201141645_project_rank_order.census.sql",
-	}
-	rankOrderCarryFiles = []string{
-		"migrations/20261206233626_project_rank_orders_carry.up.sql",
-		"migrations/20261206233626_project_rank_orders_carry.census.sql",
-	}
+	rankOrderFiles      = []string{"migrations/20261201141645_project_rank_order.up.sql"}
+	rankOrderCarryFiles = []string{"migrations/20261206233626_project_rank_orders_carry.up.sql"}
 )
 
 // rankOrderFirstText is the first text of 20261201141645, which added projects.rank_order, byte for

@@ -88,13 +88,13 @@
 # nor the class that matched it, and two drive the rule file itself, absent and
 # unparseable, each of which refuses the write as a setup failure of its own.
 # The `check-built` cases pack a tar as a build job packs it (`tar -cf … -C
-# <tree> dist legion`) from a tree each one may doctor, and run it from an
-# empty directory outside any repository with an empty TMPDIR, checking it
-# writes nothing there or beside the tars. Each refusal — a symlink, a hard
-# link, a `..`, an absolute path, a member outside dist/ and legion/ or with
-# another character, an executable member (a skill script among them), a
-# missing bundle, manifest or agent, a tar that is not there and a second
-# argument — is named. The `extract-built` case runs it from inside a checkout
+# <tree> dist legion`) from a tree each one may doctor, holding the rebuilt plugins
+# under legion/roles/<role>/, and run it from an empty directory outside any repository
+# with an empty TMPDIR, checking it writes nothing there or beside the tars.
+# A rebuilt-only tar passes. Each refusal — a symlink, hard link, '..', absolute path,
+# member outside dist/ and legion/, invalid character, retired root plugin member,
+# executable member, missing bundle, manifest or agent, nonexistent tar and a
+# second argument — is named. The `extract-built` case runs it from inside a checkout
 # whose two directories, which nothing tracks, carry a file the build lacks:
 # on a refused tar nothing changes, and on a good one the directories become
 # exactly the tar's files. The `handed` cases fill a directory with the
@@ -1342,7 +1342,7 @@ check "with the checkout: the body keeps its notes and gets the digest under ## 
 echo
 echo "Case: release.yaml's worker_image_release names a version only once the image's attestation verifies"
 # worker_image_release names the worker image's version reference only once the digest
-# worker_image pushed has an attestation that verifies. Its verify step runs the consumers'
+# worker_image reported has an attestation that verifies. Its verify step runs the consumers'
 # `gh attestation verify` (docs/kubernetes.md, "Pin by digest, never by tag") over that digest and
 # refuses a digest with no attestation whatever result worker_image_attest reports, as when that
 # call's own attest job skipped. No step after it may carry an if: or a continue-on-error:, else
@@ -1361,10 +1361,13 @@ print(yaml.safe_load(open(sys.argv[1]))["jobs"][sys.argv[2]].get("if", ""), end=
 ' "$workflow" "$1")
   cond=${cond%.}
 }
-# attest_gate <condition>: "held" where the condition has no || at its top level and
-# needs.worker_image_attest.result == 'success' is one of its top-level conjuncts, so it is false
-# whenever that call did not succeed; else why not. The split is workflow_conditions.py's,
+# attest_gate <condition>: "held" where the condition has no || at its top level and the exact
+# success-or-skipped-and-kept gate is one of its top-level conjuncts; else why not. No other
+# result or skipped call without kept=true may pass. The split is workflow_conditions.py's,
 # the one check-release-credentials.sh reads an if: with.
+skipped_term="needs.worker_image_attest.result == 'skipped'"
+kept_term="needs.worker_image.outputs.kept == 'true'"
+attest_term="needs.worker_image_attest.result == 'success' || ($skipped_term && $kept_term)"
 attest_gate() {
   PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
 import sys
@@ -1381,11 +1384,27 @@ elif term not in conjuncts:
     print("no top-level conjunct " + term)
 else:
     print("held")
-' "$1" "needs.worker_image_attest.result == 'success'"
+' "$1" "$attest_term"
 }
 job_if worker_image_release
 release_if=$cond
-check "its if: runs it only when worker_image_attest succeeded" "$(is "$(attest_gate "$release_if")" held)"
+check "its if: requires worker_image_attest success or skipped together with kept=true" "$(is "$(attest_gate "$release_if")" held)"
+check "  the former success-only gate would not admit a kept image after a skipped call" \
+  "$(is "$(attest_gate "always() && needs.worker_image_attest.result == 'success'")" "no top-level conjunct $attest_term")"
+check "  the skipped alternative without the kept requirement is refused" \
+  "$(is "$(attest_gate "always() && (needs.worker_image_attest.result == 'success' || $skipped_term)")" "no top-level conjunct $attest_term")"
+check "  kept=true alone cannot admit a failed or cancelled call" \
+  "$(is "$(attest_gate "always() && (needs.worker_image_attest.result == 'success' || $kept_term)")" "no top-level conjunct $attest_term")"
+for result in failure cancelled; do
+  unsafe_gate=${attest_term/"$skipped_term"/"needs.worker_image_attest.result == '$result'"}
+  check "  an alternative admitting $result even with kept=true is refused" \
+    "$(is "$(attest_gate "always() && ($unsafe_gate)")" "no top-level conjunct $attest_term")"
+done
+for kept in false ''; do
+  unsafe_gate=${attest_term/"$kept_term"/"needs.worker_image.outputs.kept == '$kept'"}
+  check "  an alternative admitting skipped with kept='$kept' is refused" \
+    "$(is "$(attest_gate "always() && ($unsafe_gate)")" "no top-level conjunct $attest_term")"
+done
 check "  and an || after its last term, admitting a dispatch whatever that call's result, would not" \
   "$(is "$(attest_gate "$release_if || github.event_name == 'workflow_dispatch'")" "an || at its top level")"
 first_term='always() &&'
@@ -1395,39 +1414,39 @@ check "  nor an || true in an earlier term" \
   "$(is "$([ "$true_bypass" != "$release_if" ] && attest_gate "$true_bypass")" "an || at its top level")"
 check "  nor worker_image_attest's success grouped with an || true" \
   "$(is "$(attest_gate "always() && (needs.worker_image_attest.result == 'success' || true)")" \
-    "no top-level conjunct needs.worker_image_attest.result == 'success'")"
+    "no top-level conjunct $attest_term")"
 check "  while an || inside parentheses, as publish's success-or-failure is, leaves it held" \
-  "$(is "$(attest_gate "always() && (needs.publish.result == 'success' || needs.publish.result == 'failure') && needs.worker_image_attest.result == 'success'")" held)"
+  "$(is "$(attest_gate "always() && (needs.publish.result == 'success' || needs.publish.result == 'failure') && ($attest_term)")" held)"
 check "  parentheses around the whole condition leave it held" \
   "$(is "$(attest_gate "($release_if)")" held)"
 check "  and nested whole parentheses leave it held" \
   "$(is "$(attest_gate "(($release_if))")" held)"
 check "  whole parentheses do not hide an || bypass" \
-  "$(is "$(attest_gate "((always() && needs.worker_image_attest.result == 'success') || true)")" "an || at its top level")"
-split_expressions="\${{ always() }} && \${{ needs.publish.outputs.tag != '' && needs.worker_image_attest.result == 'success' }}"
+  "$(is "$(attest_gate "((always() && ($attest_term)) || true)")" "an || at its top level")"
+split_expressions="\${{ always() }} && \${{ needs.publish.outputs.tag != '' && ($attest_term) }}"
 one_expression="invalid condition: template text that is not exactly one complete \${{ }} expression with no text outside it"
 check "  separate template expressions are refused with the one-expression diagnostic, not a traceback" \
   "$(is "$(attest_gate "$split_expressions" 2>&1)" "$one_expression")"
 check "  an unquoted \${{ in a condition written whole is refused with the one-expression diagnostic" \
-  "$(is "$(attest_gate "always() \${{ && needs.worker_image_attest.result == 'success'")" "$one_expression")"
+  "$(is "$(attest_gate "always() \${{ && ($attest_term)")" "$one_expression")"
 check "  an unquoted }} is refused with the template-delimiter diagnostic" \
-  "$(is "$(attest_gate "always() }} && needs.worker_image_attest.result == 'success'")" "invalid condition: template delimiters outside a single-quoted literal")"
+  "$(is "$(attest_gate "always() }} && ($attest_term)")" "invalid condition: template delimiters outside a single-quoted literal")"
 check "  an unquoted \${{ inside one \${{ }} is refused with the template-delimiter diagnostic" \
-  "$(is "$(attest_gate "\${{ always() \${{ && needs.worker_image_attest.result == 'success' }}")" "invalid condition: template delimiters outside a single-quoted literal")"
+  "$(is "$(attest_gate "\${{ always() \${{ && ($attest_term) }}")" "invalid condition: template delimiters outside a single-quoted literal")"
 for literal in '||' '&&' '(' ')' ') && (' "\${{" '}}'; do
   check "  quoted $literal is literal text, not an operator, parenthesis or template delimiter" \
-    "$(is "$(attest_gate "\${{ (always() && '$literal' != '' && needs.worker_image_attest.result == 'success') }}")" held)"
+    "$(is "$(attest_gate "\${{ (always() && '$literal' != '' && ($attest_term)) }}")" held)"
 done
 for literal in '||' '&&' '(' ')' ') && (' '}}'; do
   check "  quoted $literal is literal text in a condition written whole too" \
-    "$(is "$(attest_gate "always() && '$literal' != '' && needs.worker_image_attest.result == 'success'")" held)"
+    "$(is "$(attest_gate "always() && '$literal' != '' && ($attest_term)")" held)"
 done
 # GitHub finds a template in an if: before it reads any quote, so a quoted ${{ opens one in a
 # condition written whole, and the whole becomes a string, true whatever it says, or no
 # expression at all.
 for template in "\${{" "\${{ true }}"; do
   check "  but a quoted $template in a condition written whole is refused with the one-expression diagnostic" \
-    "$(is "$(attest_gate "always() && '$template' != '' && needs.worker_image_attest.result == 'success'")" "$one_expression")"
+    "$(is "$(attest_gate "always() && '$template' != '' && ($attest_term)")" "$one_expression")"
 done
 # One ${{ }} is the expression only where it is the whole raw text: GitHub formats the expression
 # into a space or a newline outside it, and the string it makes is true whatever it says.
@@ -1488,7 +1507,7 @@ run_verify_step() {
   calls=$(<"$work/calls")
 }
 run_verify_step ok
-check "an attestation that verifies: the step exits 0, having verified the digest worker_image pushed, once" \
+check "an attestation that verifies: the step exits 0, having verified the digest worker_image reported, once" \
   "$(is "$rc|$(wc -l <<<"$calls")|$([[ $calls == "[attestation][verify][oci://$verify_image@$verify_digest]"* ]] && echo true || echo false)" "0|1|true")"
 for flag in "[--repo][example/repo]" "[--source-digest][$verify_sha]" \
   "[--cert-identity][https://github.com/example/repo/.github/workflows/worker-image.yaml@refs/heads/main]" \
@@ -1939,15 +1958,40 @@ pb="$work/built"
 tars="$pb/trees"
 mkdir -p "$tars"
 # plugin_tree <dir> <marker>: the files a build of the plugin holds, under <dir>/dist and
-# <dir>/legion, each naming itself and <marker>.
+# <dir>/legion, each naming itself and <marker>. Each row has its generated plugins under
+# legion/roles/<role>: Legion's own with agents and hooks, plus superpowers and
+# compound-engineering with their LICENSE. The implementer's superpowers plugin holds
+# executing-plans and subagent-driven-development, whose scripts a skill runs by their path, so
+# those alone are executable.
 plugin_tree() {
-  local dir=$1 marker=$2 file
-  for file in dist/envoy-channel.js dist/session-hook.js dist/session-title-hook.js dist/dispatch.js \
-    dist/THIRD_PARTY_NOTICES legion/.claude-plugin/plugin.json legion/skills/legion-worker/SKILL.md \
-    legion/agents/oracle.md legion/agents/deep-worker.md; do
-    mkdir -p "$dir/$(dirname "$file")"
+  local dir=$1 marker=$2 file role plugin
+  local helpers=legion/roles/implementer/superpowers/skills
+  local files=(dist/envoy-channel.js dist/session-hook.js dist/session-title-hook.js dist/dispatch.js
+    dist/THIRD_PARTY_NOTICES)
+  for role in architect planner implementer tester reviewer merger controller; do
+    for plugin in legion superpowers compound-engineering; do
+      files+=("legion/roles/$role/$plugin/.claude-plugin/plugin.json")
+    done
+    files+=("legion/roles/$role/superpowers/LICENSE" "legion/roles/$role/compound-engineering/LICENSE"
+      "legion/roles/$role/legion/hooks/hooks.json" "legion/roles/$role/legion/skills/legion-pr-state/SKILL.md"
+      "legion/roles/$role/legion/agents/spec-reviewer.md" "legion/roles/$role/legion/agents/deep-worker.md"
+      "legion/roles/$role/superpowers/skills/systematic-debugging/find-polluter.sh")
+  done
+  files+=("$helpers/executing-plans/SKILL.md" "$helpers/executing-plans/scripts/task-done"
+    "$helpers/executing-plans/scripts/task-start" "$helpers/subagent-driven-development/SKILL.md"
+    "$helpers/subagent-driven-development/scripts/review-package"
+    "$helpers/subagent-driven-development/scripts/sdd-repo"
+    "$helpers/subagent-driven-development/scripts/sdd-workspace"
+    "$helpers/subagent-driven-development/scripts/task-brief")
+  for file in "${files[@]}"; do
+    mkdir -p "$dir/${file%/*}"
     printf '%s %s\n' "$file" "$marker" > "$dir/$file"
   done
+  (cd "$dir" && chmod 644 -- "${files[@]}")
+  chmod 755 "$dir/$helpers/executing-plans/scripts/task-done" "$dir/$helpers/executing-plans/scripts/task-start" \
+    "$dir/$helpers/subagent-driven-development/scripts/review-package" \
+    "$dir/$helpers/subagent-driven-development/scripts/sdd-workspace" \
+    "$dir/$helpers/subagent-driven-development/scripts/task-brief"
 }
 # built_tar <name> <marker> [<mutation> [<tar argument>...]]: $tars/<name>.tar, from a tree
 # plugin_tree fills with <marker>, the shell text <mutation> then run in it, packed with the tar
@@ -1980,6 +2024,19 @@ check_refused() {
 built_tar good rebuilt
 check_built "$tars/good.tar"
 check "check-built, a good build: exits 0, printing nothing and writing nothing" "$(is "$rc|$out|$written" "0||0|true")"
+# A role's skill is copied whole, including files nested below its SKILL.md.
+built_tar nested rebuilt 'mkdir -p legion/roles/implementer/legion/skills/legion-pr-state/references && printf "x\n" > legion/roles/implementer/legion/skills/legion-pr-state/references/phases.md'
+nested_listing=$(tar -tf "$tars/nested.tar")
+check "the rebuilt-only tar holds a nested skill file, agents, hooks and a role manifest" \
+  "$(is "$(contains "$nested_listing" '^legion/roles/implementer/legion/skills/legion-pr-state/references/phases\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/agents/spec-reviewer\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/hooks/hooks\.json$')|$(contains "$nested_listing" '^legion/roles/architect/legion/\.claude-plugin/plugin\.json$')" "true|true|true|true")"
+check_built "$tars/nested.tar"
+check "check-built, rebuilt plugins with nested skill files: exits 0, printing nothing and writing nothing" "$(is "$rc|$out|$written" "0||0|true")"
+built_tar legacy-commands rebuilt 'mkdir legion/commands && printf "x\n" > legion/commands/run.md'
+check_built "$tars/legacy-commands.tar"
+check_refused "a member under legion/ that no role loads" "member legion/commands/ of .* is no part of a role's generated plugins"
+built_tar stray-hook rebuilt 'printf "{}\n" > legion/roles/tester/legion/hooks/session.json'
+check_built "$tars/stray-hook.tar"
+check_refused "an extra hook file in a role's Legion plugin" "member legion/roles/tester/legion/hooks/session\.json of .* is no part of a role's generated plugins"
 built_tar symlink rebuilt 'ln -s envoy-channel.js dist/link.js'
 check_built "$tars/symlink.tar"
 check_refused "a symlink member" "member dist/link\.js of .*symlink\.tar is a symlink"
@@ -2010,21 +2067,42 @@ check_refused "a member whose name holds another character, a space" 'member .\{
 built_tar executable rebuilt 'chmod +x dist/envoy-channel.js'
 check_built "$tars/executable.tar"
 check_refused "an executable member" "member dist/envoy-channel\.js of .*executable\.tar has the mode -rwx[-rwx]*, with an execute"
-built_tar skill-script rebuilt 'mkdir legion/skills/legion-worker/scripts && printf "x\n" > legion/skills/legion-worker/scripts/x.sh && chmod 755 legion/skills/legion-worker/scripts/x.sh'
+# A script a skill runs through its interpreter keeps no execute bit, though its package ships one.
+built_tar skill-script rebuilt 'chmod 755 legion/roles/tester/superpowers/skills/systematic-debugging/find-polluter.sh'
 check_built "$tars/skill-script.tar"
-check_refused "an executable skill script" "member legion/skills/legion-worker/scripts/x\.sh of .* has the mode -rwxr-xr-x, with an execute"
+check_refused "an executable skill script no skill runs by its path" "member legion/roles/tester/superpowers/skills/systematic-debugging/find-polluter\.sh of .* has the mode -rwxr-xr-x, with an execute"
+built_tar helper-group-write rebuilt 'chmod 775 legion/roles/implementer/superpowers/skills/executing-plans/scripts/task-start'
+check_built "$tars/helper-group-write.tar"
+check_refused "a script a skill runs by its path, writable by its group" "member legion/roles/implementer/superpowers/skills/executing-plans/scripts/task-start of .* has the mode -rwxrwxr-x, with an execute"
+built_tar helper-not-executable rebuilt 'chmod 644 legion/roles/implementer/superpowers/skills/subagent-driven-development/scripts/task-brief'
+check_built "$tars/helper-not-executable.tar"
+check_refused "a script a skill runs by its path, not executable" ".*helper-not-executable\.tar lacks legion/roles/implementer/superpowers/skills/subagent-driven-development/scripts/task-brief as a file every user may execute (-rwxr-xr-x)"
+built_tar helper-no-sibling rebuilt 'rm -r legion/roles/implementer/superpowers/skills/subagent-driven-development'
+check_built "$tars/helper-no-sibling.tar"
+check_refused "executing-plans without the skill whose scripts it runs" ".*helper-no-sibling\.tar gives the implementer the superpowers skill executing-plans without subagent-driven-development"
+built_tar community-hooks rebuilt 'mkdir legion/roles/tester/superpowers/hooks && printf "{}\n" > legion/roles/tester/superpowers/hooks/hooks.json'
+check_built "$tars/community-hooks.tar"
+check_refused "a hook in a community plugin" "member legion/roles/tester/superpowers/hooks/ of .* is no part of a role's generated plugins"
+built_tar stray-plugin rebuilt 'mkdir -p legion/roles/tester/other/.claude-plugin && printf "{}\n" > legion/roles/tester/other/.claude-plugin/plugin.json'
+check_built "$tars/stray-plugin.tar"
+check_refused "a plugin no role loads" "member legion/roles/tester/other/ of .* is no part of a role's generated plugins"
 built_tar no-channel rebuilt 'rm dist/envoy-channel.js'
 check_built "$tars/no-channel.tar"
 check_refused "a tar missing dist/envoy-channel.js" ".*no-channel\.tar lacks dist/envoy-channel\.js, a file every build of the plugin holds"
 built_tar no-dispatch rebuilt 'rm dist/dispatch.js'
 check_built "$tars/no-dispatch.tar"
 check_refused "a tar missing dist/dispatch.js" ".*no-dispatch\.tar lacks dist/dispatch\.js, a file every build of the plugin holds"
-built_tar no-manifest rebuilt 'rm legion/.claude-plugin/plugin.json'
+built_tar no-manifest rebuilt 'rm legion/roles/merger/superpowers/.claude-plugin/plugin.json'
 check_built "$tars/no-manifest.tar"
-check_refused "a tar missing legion/.claude-plugin/plugin.json" ".*no-manifest\.tar lacks legion/\.claude-plugin/plugin\.json"
-built_tar no-agents rebuilt 'rm -r legion/agents'
+check_refused "a tar missing a role's plugin manifest" ".*no-manifest\.tar lacks legion/roles/merger/superpowers/\.claude-plugin/plugin\.json"
+built_tar no-agents rebuilt 'rm -r legion/roles/planner/legion/agents'
 check_built "$tars/no-agents.tar"
-check_refused "a tar with no file under legion/agents/" ".*no-agents\.tar holds no file under legion/agents/"
+check_refused "a tar with no file under a role's agents/" ".*no-agents\.tar holds no file under legion/roles/planner/legion/agents/"
+for legacy_dir in .claude-plugin skills agents hooks; do
+  built_tar "legacy-$legacy_dir" rebuilt "mkdir -p legion/$legacy_dir && printf 'x\n' > legion/$legacy_dir/retired"
+  check_built "$tars/legacy-$legacy_dir.tar"
+  check_refused "a tar retaining the legacy $legacy_dir directory" "member legion/$legacy_dir/ of .* is no part of a role's generated plugins"
+done
 check_built "$tars/no-such.tar"
 check_refused "a tar that does not exist" "listing .*no-such\.tar failed"
 check_built "$tars/good.tar" extra
@@ -2047,7 +2125,7 @@ git -C "$xa" commit -q -m "seed"
 xbase=$(git -C "$xa" rev-parse HEAD)
 plugin_tree "$xa/packages/claude-envoy" seed
 printf 'stale\n' > "$xa/packages/claude-envoy/dist/stale.js"
-built_tar land rebuilt 'rm legion/agents/deep-worker.md && mkdir legion/skills/new-skill && printf "new\n" > legion/skills/new-skill/SKILL.md'
+built_tar land rebuilt 'rm legion/roles/tester/legion/agents/deep-worker.md && mkdir legion/roles/tester/legion/skills/new-skill && printf "new\n" > legion/roles/tester/legion/skills/new-skill/SKILL.md'
 # extract_built <tar> [<arg>...]: runs `release-push.sh extract-built <tar> [<arg>...]` from
 # $xa/packages; leaves its exit code in rc and its combined output in out.
 extract_built() {

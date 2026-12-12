@@ -156,8 +156,7 @@ func localeDatabase(t *testing.T, options string) (*Store, string) {
 // The reading of keys runs under the collation "C", and a reader of pull_request_heads that
 // compares repository names in any letter case compares them with lower() under the database's
 // own collation. The migration refuses a database where the two would differ, and one whose
-// encoding is not UTF8, with a line that names the cause, and its census answers 1 there, so the
-// pre-deploy census stops the deploy before a pod is replaced.
+// encoding is not UTF8, with a line that names the cause.
 // Production's database is UTF8 with the libc collation en_US.UTF8. Control in the same test:
 // lower('I') is 'i' in each admitted database and is not in the tr-TR one, so the condition
 // the guard reads differs where it must.
@@ -190,12 +189,8 @@ func TestTheMigrationRefusesADatabaseItCannotRead(t *testing.T) {
 				t.Errorf("lower('I') = 'i' is %v in this database, want %v (the control)", folds, tc.foldsI)
 			}
 
-			census := censusCount(t, store, pullRequestTextsVersion)
 			err := store.migrate(ctx, migrationsThrough(t, pullRequestTextsVersion))
 			if tc.refusal == "" {
-				if census != 0 {
-					t.Errorf("census = %d, want 0", census)
-				}
 				if err != nil {
 					t.Fatalf("the migration refused an admitted database: %v", err)
 				}
@@ -208,14 +203,11 @@ func TestTheMigrationRefusesADatabaseItCannotRead(t *testing.T) {
 				}
 				return
 			}
-			if census != 1 {
-				t.Errorf("census = %d, want 1", census)
-			}
 			if err == nil {
 				t.Fatal("the migration applied")
 			}
 			line := err.Error()
-			t.Logf("census %d; the migration refused: %s", census, line)
+			t.Logf("the migration refused: %s", line)
 			if !strings.Contains(line, "dispatch: database "+name) || !strings.Contains(line, tc.refusal) {
 				t.Errorf("the refusal %q does not name the database %s and %q", line, name, tc.refusal)
 			}

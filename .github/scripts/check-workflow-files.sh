@@ -22,9 +22,7 @@
 #   5. a file calling more than 46 unique reusable workflows. GitHub allows 50 from a single
 #      workflow file, counting every tree of nested calls. This check follows only the calls to
 #      this repository's own workflows (`./.github/workflows/…`) and counts a call to another
-#      repository's workflow as one call. ci.yaml calls 44 today, and large-pr-lanes.yaml, which
-#      calls ci.yaml, 45: ci.yaml itself and its whole tree. That is the limit, which keeps four
-#      below GitHub's cap for a surprise and holds ci.yaml to 45, since its caller counts one more;
+#      repository's workflow as one call. That limit keeps four below GitHub's cap for a surprise;
 #      a job split in two calls the file it was split from, and a new job calls the file of a job
 #      like it
 #      (.github/ci-notes/ci.md#two-jobs-that-call-one-file);
@@ -59,8 +57,7 @@
 #      them). GitHub refuses a run whose calling job grants less than the called workflow's jobs
 #      declare, whatever their `if:`, and refuses it at startup, with no job and no check run, so
 #      a scope added to a called workflow alone stops every run of its caller with no signal on the
-#      head: .github/workflows/large-pr-lanes.yaml, which calls ci.yaml on an approval, is the
-#      caller this was written for. A caller with no `permissions` anywhere passes GitHub's
+#      head. A caller with no `permissions` anywhere passes GitHub's
 #      default, which this check cannot read, so it is refused too.
 #   9. a job that a check main's ruleset requires is named for, read from its `name:` or, where it
 #      has none, its job id, as GitHub names it: named so as a plain word while it carries an
@@ -91,8 +88,6 @@
 #      review of a pull request's workflow files holds back a hostile one. And a workflow
 #      that calls ci.yaml must name a job for ci-ok: its call posts `<job> / ci-ok`, which no
 #      ruleset reads, so only a job of its own holds the queue while the call runs.
-#      .github/workflows/large-pr-lanes.yaml is the file this was written for, where a `lead` that
-#      admits an approval its ci-ok does not runs every slow suite with no ci-ok holding the queue.
 #  10. in ci.yaml and every workflow of this repository it reaches through its calls (the run a
 #      pull request and the merge queue get), a line of a step's `run:` that runs `bun test`, or
 #      `bun run` of a script whose name starts with `test`, other than under
@@ -134,11 +129,13 @@
 #      changes job's ref step says whether the run is of main;
 #  13. a job of ci.yaml whose `if:` lacks the term that skips it on a re-run attempt of a
 #      merge-group run, and a job named for a required check that carries one;
-#  14. a cache family the fill workflows (ci-caches.yaml, ci-caches-changes.yaml) save under
+#  14. a cache family the fill workflow (ci-caches.yaml) saves under
 #      another key or other paths than its restores name, one nothing in ci.yaml's run restores
 #      (a composite action's restore counts), a restore of a family no save writes, a fill's
-#      own restore of the wrong shape, and a path under runner.temp, github.workspace or ~ of a
-#      family a bare job saves and a `container:` job restores, which the container sees elsewhere;
+#      own restore of the wrong shape, a path under runner.temp, github.workspace or ~ of a
+#      family a bare job saves and a `container:` job restores, which the container sees
+#      elsewhere, and a save of the Bazel disk cache outside the fill workflows whose condition
+#      admits more than a pull request from this repository;
 #  15. a workflow other than ci.yaml that runs on merge_group;
 #  16. the job shapes ci-ok's accounting reads: no job ci-ok-classes.jq leaves unclassified, no
 #      old class list in the env, the report step last in every job but `changes` and the
@@ -821,6 +818,8 @@ SCOPE = ({ROUTER} | {Path(called) for called in unique_callees(ROUTER) if Path(c
 census = Census()
 
 bad_workflow_yaml = False
+# The workflow files rules 3 and 4 refuse, as ci_workflow_rules.check() reads their paths.
+refused_workflows = set()
 for path in targets:
     size = path.stat().st_size
     if size > GITHUB_CAP:
@@ -846,6 +845,7 @@ for path in targets:
     node, error = composed(path)
     if error is not None:
         bad_workflow_yaml = True
+        refused_workflows.add(path.as_posix())
         if isinstance(error, yaml.YAMLError):
             problem(
                 path,
@@ -861,6 +861,7 @@ for path in targets:
 
     if check_folded_keys(path, node):
         bad_workflow_yaml = True
+        refused_workflows.add(path.as_posix())
     check_timeout_variables(path, node, REACHERS)
     check_postgres_services(path, node, COMMAND, problem, runs_any)
     if path in SCOPE:
@@ -897,6 +898,9 @@ if census.jobs:
 # Rules 12 to 19, ci_workflow_rules.py's, over the tree at the working directory: each refusal
 # names the file it is about, as every refusal above does. Reuse the already-parsed workflow
 # documents only when every workflow parsed and constructed cleanly, with no refused keys.
+# check() also gets the workflow files rules 3 and 4 refused and the action files rule 11
+# refused: where its read of one of them fails, it adds no second refusal, and a failed read of
+# any other file adds its own.
 preloaded = (
     {path.as_posix(): documents.get(path) for path in targets}
     if not bad_workflow_yaml
@@ -907,6 +911,7 @@ preloaded = (
 router_problems, router_report = ci_workflow_rules.check(
     documents=preloaded,
     reported_inputs={path.as_posix() for path in actions if nodes[path][1] is not None},
+    refused_workflows=refused_workflows,
 )
 for annotation in router_problems:
     location = f" file={escape_property(annotation.file)}" if annotation.file else ""

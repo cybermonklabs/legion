@@ -289,7 +289,7 @@ func newSignInRigFor(t *testing.T, serverURL string, rule identity.SignInRule, h
 	}
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), rigClientID, "dispatch-secret", callback)
-	flow := oidc.NewCodeFlow(issuer.URL(), rigClientID, "dispatch-secret", hostedDomain)
+	flow := oidc.NewCodeFlow(issuer.URL(), rigClientID, "dispatch-secret", hostedDomain, oidc.WithWaitArm(testwait.BoundArm(t)))
 	rig := &signInRig{
 		issuer: issuer, people: newMemoryPeople(),
 		sessions: &memorySessionStore{generations: map[string]int64{}},
@@ -297,7 +297,10 @@ func newSignInRigFor(t *testing.T, serverURL string, rule identity.SignInRule, h
 	}
 	rig.people.sessions = rig.sessions
 	rig.people.now = rig.clock.Now
-	rig.membership = &identity.Membership{People: rig.people, Sessions: rig.sessions, SignIn: flow, Rule: rule}
+	rig.membership = &identity.Membership{
+		People: rig.people, Sessions: rig.sessions, SignIn: flow, Rule: rule,
+		Clock: clocktest.TimeoutsAtGiveUp(t, rig.clock),
+	}
 	rig.options = AppContextOptions{
 		SigningKey: testSigningKey,
 		People:     rig.people,
@@ -490,7 +493,7 @@ func TestSignInNamesThePersonByTheirUsernameNotTheEmailClaim(t *testing.T) {
 // the log; they get neither a session nor a recorded sign-in.
 func TestSignInRefusesSomeoneOutsideTheGroupWithPageAndLog(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
 	rig := newSignInRig(t, "")
@@ -537,7 +540,7 @@ func TestSignInAgainstAnUndiscoveredIssuerAnswers503(t *testing.T) {
 
 	rig.issuer.FailDiscovery(http.StatusServiceUnavailable)
 	options := rig.options
-	options.SignIn = oidc.NewCodeFlow(rig.issuer.URL(), rigClientID, "dispatch-secret", "")
+	options.SignIn = oidc.NewCodeFlow(rig.issuer.URL(), rigClientID, "dispatch-secret", "", oidc.WithWaitArm(testwait.BoundArm(t)))
 	ctx, err := BuildAppContext(withDocuments(t, options))
 	if err != nil {
 		t.Fatalf("build the undiscovered process's context: %v", err)
@@ -693,9 +696,9 @@ func googleClaims(subject string) map[string]any {
 }
 
 // captureRouterLogs sends slog's default logger to a buffer until t ends.
-func captureRouterLogs(t *testing.T) *bytes.Buffer {
+func captureRouterLogs(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 	return &logs
 }

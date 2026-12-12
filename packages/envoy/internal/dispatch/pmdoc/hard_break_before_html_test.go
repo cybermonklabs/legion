@@ -206,16 +206,79 @@ func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
 	}
 }
 
-// In a heading and in a table cell, Go writes a hard break before inline HTML as it writes any
-// hard break there, and the HTML as it is: neither the line the break opens nor a later line of
-// the HTML is judged (htmlOnBreakLines). Each tree holds the text `x`, a hard break and either
-// `<div>`, on which both readers open a block of HTML at a line's start, or HTML whose second
-// line, `- y`, opens a list there: in a heading of level 1 and in one of level 2, which Go writes
-// setext, the break a backslash and a line ending; in a heading of level 3 in a quote, which Go
-// writes ATX, the break a space; and in a table's body cell, the break a space.
+// In a heading of level 1 or 2 that holds a hard break, which both writers write setext, its lines
+// as a paragraph's, each writer writes a hard break before inline HTML as in a paragraph
+// (htmlOnBreakLines): a backslash and a line ending, then the HTML, four columns in where Go's
+// reader would refuse its line at the line's start, and each later line of the HTML judged by the
+// paragraph's rule. Each tree holds the text `x`, a hard break and `<div>`, on which both readers
+// open a block of HTML at a line's start; HTML whose second line, `- y`, opens a list there, so
+// both writers write that line four columns in and the line after it bare; or `<meta\ta="b">`, on
+// which goldmark opens one where nothing follows the tag on its line, as the underline on the next
+// line does not. Go writes the underline `===` or `---`, the browser editor as long as the
+// heading's last line. Go reads both writings back as the tree, each later line of the HTML
+// without its leading spaces. tests/hard-break-before-html.test.ts in packages/proof-editor pins
+// the same bytes for the browser editor's writers and has its engine read both writings back.
+func TestBothWritersKeepAHardBreakBeforeInlineHTMLInASetextHeadingAsInAParagraph(t *testing.T) {
+	t.Parallel()
+	// markdown reads as the heading, whose text the row's nodes replace; goWrites and editorWrites
+	// are what Go and the Proof editor write.
+	rows := []struct{ name, markdown, html, goWrites, editorWrites string }{
+		{"a block-level tag in a heading of level 1", "# h\n", "<div>", "x\\\n    <div>\n===\n", "x\\\n    <div>\n=========\n"},
+		{"a list on HTML's second line in a heading of level 1", "# h\n", "<span a=\"\n- y\n\">", "x\\\n<span a=\"\n    - y\n\">\n===\n", "x\\\n<span a=\"\n    - y\n\">\n==\n"},
+		{"a meta tag a tab ends in a heading of level 1", "# h\n", "<meta\ta=\"b\">", "x\\\n    <meta\ta=\"b\">\n===\n", "x\\\n    <meta\ta=\"b\">\n================\n"},
+		{"a block-level tag in a heading of level 2", "## h\n", "<div>", "x\\\n    <div>\n---\n", "x\\\n    <div>\n---------\n"},
+		{"a list on HTML's second line in a heading of level 2", "## h\n", "<span a=\"\n- y\n\">", "x\\\n<span a=\"\n    - y\n\">\n---\n", "x\\\n<span a=\"\n    - y\n\">\n--\n"},
+		{"a meta tag a tab ends in a heading of level 2", "## h\n", "<meta\ta=\"b\">", "x\\\n    <meta\ta=\"b\">\n---\n", "x\\\n    <meta\ta=\"b\">\n----------------\n"},
+	}
+	trees := make([]*Node, len(rows))
+	docs := make([]string, len(rows))
+	for index, row := range rows {
+		// A counter of the row's own stamps its blocks, so the JSON the editor is asked about is
+		// the same in every run.
+		tree, err := ParseWithBlockIDs(row.markdown, counterBlockIDs())
+		if err != nil {
+			t.Fatalf("%s: ParseWithBlockIDs(%q): %v", row.name, row.markdown, err)
+		}
+		firstNodeOfType(tree, "heading").Children = []*Node{
+			{Type: "text", Text: "x"},
+			{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}},
+			{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(row.html)}}},
+		}
+		encoded, err := tree.JSON()
+		if err != nil {
+			t.Fatalf("%s: the JSON of the tree: %v", row.name, err)
+		}
+		trees[index], docs[index] = tree, string(encoded)
+	}
+	editorWritings := liveProofWritings(t, docs)
+	for index, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			goWriting, err := Render(trees[index])
+			if err != nil {
+				t.Fatalf("Render: %v", err)
+			}
+			for _, writing := range []struct{ name, markdown, pinned string }{
+				{"Go", goWriting, row.goWrites},
+				{"the Proof editor", editorWritings[index], row.editorWrites},
+			} {
+				if writing.markdown != writing.pinned {
+					t.Errorf("%s writes the tree as %q, want %q", writing.name, writing.markdown, writing.pinned)
+				}
+				hardBreakGridReadsBack(t, writing.name+" writes the tree as", writing.markdown, trees[index])
+			}
+		})
+	}
+}
+
+// In a heading of level 3 to 6, which Go writes ATX, on one line, and in a table cell, Go writes a
+// hard break before inline HTML as it writes any hard break there, a space, and the HTML as it is:
+// neither the line the break opens nor a later line of the HTML is judged (htmlOnBreakLines). Each
+// tree holds the text `x`, a hard break and either `<div>`, on which both readers open a block of
+// HTML at a line's start, or HTML whose second line, `- y`, opens a list there: in a heading of
+// level 3 at the top level and in a quote, and in a table's body cell.
 // tests/hard-break-before-html.test.ts in packages/proof-editor holds the browser editor's writers
 // to the same rule.
-func TestInlineHTMLAfterAHardBreakInAHeadingOrATableCellIsWrittenAsItIs(t *testing.T) {
+func TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs(t *testing.T) {
 	t.Parallel()
 	values := [2]string{"<div>", "<span a=\"\n- y\n\">"}
 	// markdown reads as the block, whose text (a table cell's paragraph) the row's nodes replace;
@@ -224,8 +287,7 @@ func TestInlineHTMLAfterAHardBreakInAHeadingOrATableCellIsWrittenAsItIs(t *testi
 		name, markdown, block string
 		writes                [2]string
 	}{
-		{"a heading of level 1", "# h\n", "heading", [2]string{"x\\\n<div>\n===\n", "x\\\n<span a=\"\n- y\n\">\n===\n"}},
-		{"a heading of level 2", "## h\n", "heading", [2]string{"x\\\n<div>\n---\n", "x\\\n<span a=\"\n- y\n\">\n---\n"}},
+		{"a heading of level 3", "### h\n", "heading", [2]string{"### x <div>\n", "### x <span a=\"\n- y\n\">\n"}},
 		{"a heading of level 3 in a quote", "> ### h\n", "heading", [2]string{"> ### x <div>\n", "> ### x <span a=\"\n- y\n\">\n"}},
 		{"a table cell", "| a |\n| --- |\n| b |\n", "table_cell", [2]string{"| a |\n| --- |\n| x <div> |\n", "| a |\n| --- |\n| x <span a=\"\n- y\n\"> |\n"}},
 	} {

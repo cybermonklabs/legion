@@ -2,7 +2,7 @@
 
 // A reservation's socket is a descriptor, an int, which is a unix socket's type; on Windows a
 // socket is a syscall.Handle and this file does not compile, so it builds on unix alone. Every
-// caller of Reserve runs its tests on Linux (testnats's Gate, envoy-infra's reservePorts).
+// caller of Reserve runs its tests on Linux (testnats's Gate and HubProcess, envoy-infra's reservePorts).
 
 package testport
 
@@ -23,7 +23,7 @@ import (
 // inet_bind_conflict). A dial of the port is refused while nothing listens there, and a socket that
 // binds it without SO_REUSEADDR is refused. Another explicit SO_REUSEADDR listener can bind before
 // the intended server. A reservation therefore cannot guarantee that the server's later bind succeeds.
-// Each caller chooses which addresses it reserves (testnats's Gate, envoy-infra's reservePorts).
+// Each caller chooses which addresses it reserves (testnats's Gate and HubProcess, envoy-infra's reservePorts).
 //
 // Unlike Refused, the reservation sets SO_REUSEADDR, so a process the caller starts can bind the
 // port; Refused sets neither reuse option, so nothing can.

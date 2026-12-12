@@ -18,6 +18,9 @@
     },
     "through_token": {
       "$ref": "#/components/schemas/MyAgreementToken"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

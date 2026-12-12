@@ -527,7 +527,7 @@ func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*rec
 			paths[at].carrier = pr
 			continue
 		}
-		path, err := e.stackedMergePath(ctx, tx, pr, nil)
+		path, err := e.stackedMergePath(ctx, tx, pr)
 		if err != nil {
 			return nil, err
 		}

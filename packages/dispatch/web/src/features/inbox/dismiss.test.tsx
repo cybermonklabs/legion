@@ -18,14 +18,17 @@ import type { ReactNode } from "react";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
-import { answerAskSnoozes, answerInboxDismisses } from "../../__tests__/send-answers";
+import {
+  answerAskSnoozes,
+  answerInboxDismisses,
+  answerInboxDismissesByType,
+} from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
-  myAnswersQuery,
   myRepliesCountQuery,
   myRepliesKey,
   whoAmIQuery,
@@ -110,10 +113,15 @@ test("the body names either the rows with what the page drew in each or the list
   });
   // **Select all** of the paged view: the ids are not all loaded, so the narrowing and the list's
   // own `as_of` go instead - never both, which the route refuses - and it carries nothing drawn
-  // either, the server drawing the rows itself there.
-  expect(inboxDismissBody({ filters: { type: ["reply"] }, through: AS_OF })).toEqual({
+  // either, the server drawing the rows itself there. A Type filter that narrows the threads is
+  // named by type, for the route by type.
+  expect(inboxDismissBody({ filters: {}, through: AS_OF })).toEqual({
     dismiss_through: AS_OF,
-    kind: ["reply"],
+    kind: ["reply", "agent"],
+  });
+  expect(inboxDismissBody({ filters: { type: ["comment"] }, through: AS_OF })).toEqual({
+    dismiss_through: AS_OF,
+    type: ["comment"],
   });
 });
 
@@ -152,6 +160,39 @@ test("the row's Dismiss sends the row's own id and drawn version and takes it ou
   });
   settle.resolve({ dismissed: 1 });
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
+});
+
+// A row's id is its thread's kind, whatever type the row is drawn as: a Comment row and an
+// approval's thread row are each a `reply:` id, which the dismiss route takes.
+test("Dismiss on a Comment row and on an approval's thread row sends each row's reply: id", async () => {
+  const user = userEvent.setup();
+  const dismissed = answerInboxDismisses();
+  dismissed.mockResolvedValue({ dismissed: 1 });
+  // The approval's thread row reads its ask for its body, which no assertion here needs.
+  restores.push(spyOn(api, "getAsk").mockReturnValue(new Promise<never>(() => {})));
+  renderInbox(
+    seeded([
+      replyRow("c1", { kind: "comment" }),
+      replyRow("a1", { ask_type: "approval", kind: "ask" }),
+      replyRow("c9"),
+    ])
+  );
+
+  await waitFor(() => expect(rowIds().sort()).toEqual(["reply:a1", "reply:c1", "reply:c9"]));
+  const kindOf = (id: string) =>
+    document
+      .querySelector(`[data-inbox-row="${id}"] [data-inbox-kind]`)
+      ?.getAttribute("aria-label");
+  expect(kindOf("reply:a1")).toBe("Approval");
+  expect(kindOf("reply:c1")).toBe("Comment");
+  await user.click(dismissOf("reply:c1"));
+  await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
+  await user.click(dismissOf("reply:a1"));
+  await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(2));
+  expect(dismissed.mock.calls.map(([body]) => body)).toEqual([
+    { seen_replies: { "reply:c1": SEEN }, threads: ["reply:c1"] },
+    { seen_replies: { "reply:a1": SEEN }, threads: ["reply:a1"] },
+  ]);
 });
 
 /** A thread row's own Dismiss, by the row's id. */
@@ -729,10 +770,10 @@ test("Select all in Done's paged list sends the narrowing with its Dismissed rea
   });
 });
 
-/** Done over the answered question `ask-1`, which waits on bob now and whose reply thread the
- *  reader dismissed, and the dismissed Reply thread `c1`: each drawn under a Type filter and an
- *  Assignee selection of its own below. */
-function seededDone(): QueryClient {
+/** Done over the answered question `ask-1`, which waits on bob now and whose thread the reader
+ * dismissed, and the dismissed Comment thread `c1`. The answer history says question even when
+ * the thread was started by a typed Decision block. */
+function seededDone(askType: "question" | "decision" | "approval" = "question"): QueryClient {
   const client = seeded(
     [],
     [],
@@ -742,7 +783,7 @@ function seededDone(): QueryClient {
     pageParams: [undefined],
     pages: [
       threadsRead([
-        dismissedAskThread("ask-1", "2026-10-12T01:00:00Z"),
+        dismissedAskThread("ask-1", "2026-10-12T01:00:00Z", { ask_type: askType }),
         replyRow("c1", { dismissed_at: "2026-10-12T01:30:00Z" }),
       ]),
     ],
@@ -750,13 +791,19 @@ function seededDone(): QueryClient {
   return client;
 }
 
-/** Select all over Done's list at `address`, which draws `listed`, then Move to Inbox: answers
- *  what the press sent. */
-async function moveAllToInbox(address: string, listed: readonly string[]): Promise<unknown> {
+/** Select all over Done's list at `address`, which draws `listed`, then Move to Inbox: the
+ * one route and body the press sent. Counting both writers detects an unintended fallback too. */
+async function moveAllToInbox(
+  address: string,
+  listed: readonly string[],
+  askType: "question" | "decision" | "approval" = "question"
+): Promise<{ body: unknown; by: "kind" | "type" }> {
   const user = userEvent.setup();
-  const dismissed = answerInboxDismisses();
-  dismissed.mockResolvedValue({ dismissed: listed.length });
-  renderInbox(seededDone(), address);
+  const byKind = answerInboxDismisses();
+  const byType = answerInboxDismissesByType();
+  byKind.mockResolvedValue({ dismissed: listed.length });
+  byType.mockResolvedValue({ dismissed: listed.length });
+  renderInbox(seededDone(askType), address);
   await waitFor(() => expect(rowIds()).toEqual([...listed]));
   const first = document.querySelector<HTMLElement>(`[data-inbox-row="${listed[0]}"]`);
   await user.click(within(first as HTMLElement).getAllByRole("checkbox")[0] as HTMLElement);
@@ -764,28 +811,64 @@ async function moveAllToInbox(address: string, listed: readonly string[]): Promi
   await user.click(screen.getByRole("button", { name: "Select all" }));
   await screen.findByText("Every row selected");
   await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
-  await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
-  return dismissed.mock.calls[0]?.[0];
+  await waitFor(() => expect(byKind.mock.calls.length + byType.mock.calls.length).toBe(1));
+  const typed = byType.mock.calls[0];
+  return typed === undefined
+    ? { body: byKind.mock.calls[0]?.[0], by: "kind" }
+    : { body: typed[0], by: "type" };
 }
 
-// The narrowing a press names carries no Assignee value, and its kinds are the thread kinds the
-// Type filter names: no ask type, and an empty list read as both. So under any Type value, or an
-// Assignee selection naming anybody but the reader, the narrowing names threads the list hides -
-// every dismissed thread under Type = Question - and the press names the rows it has instead.
+// The by-type route can name exactly the Type-filtered threads, including an ask's thread.
+// The old Reply address is read as Comment and Message, never sent as a visible Reply type.
 test.each([
-  ["Type = Question", "/?show=done&type=question", ["reply:ask-1"]],
-  ["Type = Reply", "/?show=done&type=reply", ["reply:c1"]],
-  ["Type = Question and Reply", "/?show=done&type=question,reply", ["reply:c1", "reply:ask-1"]],
-  ["Assignee = another person only", "/?show=done&assignee=bob", ["reply:ask-1"]],
+  ["Type = Question", "/?show=done&type=question", ["reply:ask-1"], ["question"]],
+  ["Type = Comment", "/?show=done&type=comment", ["reply:c1"], ["comment"]],
+  ["the legacy Reply address", "/?show=done&type=reply", ["reply:c1"], ["comment", "message"]],
   [
-    "Assignee = the reader and another person",
+    "Type = Question and Comment",
+    "/?show=done&type=question,comment",
+    ["reply:c1", "reply:ask-1"],
+    ["question", "comment"],
+  ],
+  [
+    "the legacy Question and Reply address",
+    "/?show=done&type=question,reply",
+    ["reply:c1", "reply:ask-1"],
+    ["question", "comment", "message"],
+  ],
+] as const)(
+  "Select all in Done under %s moves only the drawn types back",
+  async (_case, address, listed, types) => {
+    expect(await moveAllToInbox(address, listed)).toEqual({
+      body: { dismiss_through: AS_OF, restore: true, type: [...types] },
+      by: "type",
+    });
+  }
+);
+
+test("Done keeps an answered Decision thread under Decision and restores only Decision threads", async () => {
+  expect(await moveAllToInbox("/?show=done&type=decision", ["reply:ask-1"], "decision")).toEqual({
+    body: { dismiss_through: AS_OF, restore: true, type: ["decision"] },
+    by: "type",
+  });
+});
+
+// The server narrowing carries no Assignee selection. A selection containing another person
+// therefore names the drawn ids rather than restoring hidden rows.
+test.each([
+  ["another person only", "/?show=done&assignee=bob", ["reply:ask-1"]],
+  [
+    "the reader and another person",
     "/?show=done&assignee=alice&assignee=bob",
     ["reply:c1", "reply:ask-1"],
   ],
 ] as const)(
-  "Select all in Done under %s moves the selected rows back by id",
+  "Select all in Done with Assignee = %s moves the selected rows back by id",
   async (_case, address, listed) => {
-    expect(await moveAllToInbox(address, listed)).toEqual({ restore: true, threads: [...listed] });
+    expect(await moveAllToInbox(address, listed)).toEqual({
+      body: { restore: true, threads: [...listed] },
+      by: "kind",
+    });
   }
 );
 
@@ -798,13 +881,85 @@ test.each([
   "Select all in Done with no Type and Assignee = %s sends the narrowing",
   async (_case, address) => {
     expect(await moveAllToInbox(address, ["reply:c1", "reply:ask-1"])).toEqual({
-      dismiss_through: AS_OF,
-      kind: ["reply", "agent"],
-      restore: true,
+      body: { dismiss_through: AS_OF, kind: ["reply", "agent"], restore: true },
+      by: "kind",
     });
   }
 );
 
+// Under a Type filter the paged view's Select all goes to the route by type, so moving Comment
+// rows to the Inbox puts back no ask's thread.
+test("Select all in Done under Comment sends the narrowing by type", async () => {
+  const user = userEvent.setup();
+  const byKind = answerInboxDismisses();
+  const byType = answerInboxDismissesByType();
+  byType.mockResolvedValue({ dismissed: 2 });
+  const client = seeded([]);
+  client.setQueryData(dismissedThreadsQuery().queryKey, {
+    pageParams: [undefined],
+    pages: [
+      threadsRead([
+        replyRow("c1", { dismissed_at: "2026-10-12T01:30:00Z" }),
+        replyRow("q1", { ask_type: "question", dismissed_at: "2026-10-12T01:15:00Z", kind: "ask" }),
+        replyRow("c9", { dismissed_at: "2026-10-12T01:00:00Z" }),
+      ]),
+    ],
+  });
+  renderInbox(client, "/?show=done&type=comment");
+
+  await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
+  await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
+  await screen.findByText("1 selected");
+  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await screen.findByText("Every row selected");
+  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await waitFor(() => expect(byType).toHaveBeenCalledTimes(1));
+  expect(byType.mock.calls[0]?.[0]).toEqual({
+    dismiss_through: AS_OF,
+    restore: true,
+    type: ["comment"],
+  });
+  expect(byKind).not.toHaveBeenCalled();
+});
+
+// A server that serves no route by type refuses the press. The rows return with the refusal;
+// the request never falls back to the broader route by kind.
+test("an old server's 404 refuses the Move to Inbox by type and puts the rows back", async () => {
+  const user = userEvent.setup();
+  const byKind = answerInboxDismisses();
+  const byType = answerInboxDismissesByType();
+  byType.mockRejectedValue(
+    new ApiError(404, {
+      code: "NOT_FOUND",
+      error: "no route for POST /api/v1/me/inbox/dismiss-by-type",
+    })
+  );
+  const client = seeded([]);
+  client.setQueryData(dismissedThreadsQuery().queryKey, {
+    pageParams: [undefined],
+    pages: [
+      threadsRead([
+        replyRow("c1", { dismissed_at: "2026-10-12T01:30:00Z" }),
+        replyRow("c9", { dismissed_at: "2026-10-12T01:00:00Z" }),
+      ]),
+    ],
+  });
+  renderInbox(client, "/?show=done&type=comment");
+
+  await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
+  await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
+  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await screen.findByText("Every row selected");
+  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await waitFor(() => expect(byType).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(document.querySelector("[data-inbox-dismiss-refused]")?.textContent).toContain(
+      "Could not move 2 threads back to the Inbox"
+    )
+  );
+  expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
+  expect(byKind).not.toHaveBeenCalled();
+});
 /** The test DOM's window, whose viewport `matchMedia` answers from: from 1280 px the Inbox draws
  *  short rows beside a reading column, below it cards. */
 const testWindow = window as unknown as {

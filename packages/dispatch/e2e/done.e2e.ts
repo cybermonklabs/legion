@@ -1089,10 +1089,10 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       main: "features/inbox/Inbox.tsx:1574-1579,2984-2988",
       reach: async () => {
         await done();
-        await toggleFieldValue(page, "type", /^Repl/);
+        await toggleFieldValue(page, "type", /^Comment/);
         await expect(row(page, thread(0).id)).toBeVisible();
         await expect(row(page, seed.target)).toHaveCount(0);
-        await toggleFieldValue(page, "type", /^Repl/);
+        await toggleFieldValue(page, "type", /^Comment/);
         await expect(row(page, seed.target)).toBeVisible();
       },
     },

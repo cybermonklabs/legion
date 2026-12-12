@@ -1,7 +1,6 @@
 package duty_test
 
 import (
-	"bytes"
 	"context"
 	"log/slog"
 	"os"
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -48,7 +48,7 @@ func TestTheLinesAboutATickNameItsDueAndItsPeriod(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	leases := leasesOf(t, database)
-	var logs bytes.Buffer
+	var logs markedLog
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	ctx := context.Background()
 	const name, period = "search-term-stats", time.Hour
@@ -335,7 +335,7 @@ func TestExclusiveFreesTheLeaseWhenShutdownInterruptsThePeriodRead(t *testing.T)
 	// after the span and the rollback, letting the defect pass.
 	database := storetest.Open(t)
 	leases := leasesOf(t, database)
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	ctx := testwait.Context(t)
 	const name = "search-term-stats"

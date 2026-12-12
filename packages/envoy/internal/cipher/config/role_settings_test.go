@@ -88,6 +88,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_HOLD_REQUIRES_DEADLINE":        givesNone("an on/off switch: it decides which of Dispatch's answers the hold gate serves, and names no account"),
 	"BROKER_AZURE_TOKEN_FILE":              givesNone("a file path"),
 	"BROKER_AZURE_LOGIN_SECRET":            givesNone("a secret's name"),
+	"BROKER_AZURE_ISSUER":                  givesNone("an issuer's URL"),
 	"BROKER_K8S_OIDC_ISSUER":               givesNone("an issuer"),
 	"BROKER_K8S_OIDC_AUDIENCE":             givesNone("audiences"),
 	"BROKER_GOOGLE_OIDC_ISSUER":            givesNone("an issuer"),
@@ -110,11 +111,14 @@ var settingRoles = map[string]settingRole{
 
 	"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL": givesNone("a test-only duration"),
 
-	"BROKER_SECRETS_KMS_KEY_ARN":    givesNone("a KMS key"),
-	"BROKER_SECRETS_KMS_KEY_NAME":   givesNone("a KMS key"),
-	"BROKER_MEMORY_SECRETS_FILE":    givesNone("a file path"),
-	"BROKER_AIRLOCK_CLUSTER_RANGES": givesNone("address ranges"),
-	"BROKER_PROXY_PRIVATE_UPSTREAM": givesNone("a host and a URL"),
+	"BROKER_SECRETS_KMS_KEY_ARN":        givesNone("a KMS key"),
+	"BROKER_SECRETS_KMS_KEY_NAME":       givesNone("a KMS key"),
+	"BROKER_MEMORY_SECRETS_FILE":        givesNone("a file path"),
+	"BROKER_ONEPASSWORD_VAULT":          givesNone("a 1Password vault id"),
+	"BROKER_ONEPASSWORD_TOKEN_FILE":     givesNone("a file path"),
+	"BROKER_ONEPASSWORD_DAILY_REQUESTS": givesNone("a count of requests"),
+	"BROKER_AIRLOCK_CLUSTER_RANGES":     givesNone("address ranges"),
+	"BROKER_PROXY_PRIVATE_UPSTREAM":     givesNone("a host and a URL"),
 
 	"BROKER_SERVICES": givesARole(
 		"a BROKER_SERVICES entry names its login service",

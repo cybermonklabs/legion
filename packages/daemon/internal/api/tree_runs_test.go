@@ -50,6 +50,11 @@ func (projectedState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, 
 	return observed, nil, err
 }
 
+// Claim answers no claim: the state this source answers holds none.
+func (projectedState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
+}
+
 // The served `treeRuns` is the daemon's own answer to whether a root's tree runs (record.TreeRuns,
 // dispatch://INFRA-3320, R4), on every root it records, read through the route a session reads
 // its record from, over the state the projection builds from a real store. Five roots, each a

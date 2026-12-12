@@ -175,16 +175,18 @@ func TestARootArchitectsTaskAPromptOfWhichAwaitsItsResultIsNotSuperseded(t *test
 	h.wantPrompts(sent)
 }
 
-// The rule is a tree's root architect's, and only for a request that carries an entry it raised
-// and a held task that carries an entry of its own: in every other case an unconfirmed pending
-// task refuses a newer one, as it did before. A phase worker's claim holding a task of the run
-// before is refused, which this test is the one to pin: the daemon's
-// TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask starts with no entry, so it never
-// reaches the role test. So is a root architect's request of no entry, which hands the architect
-// no newer entry's work, and a root architect's request of a newer entry behind a wake's task,
-// which carries no entry (the workflow's wakeRow): it is the sentence that says why the pod came
-// back, which no entry's task says, so no entry's task takes its place (Delivery.SupersededBy).
-// In each the older task is the one the agent is sent once it comes up.
+// The root architect's rule holds only for a request that carries an entry it raised and a held
+// task that carries an entry of its own. A phase worker's untaken task gives way to a newer start
+// only by the plan-task rule (Delivery.SupersededByPlanTask,
+// TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask), which every row here misses: no
+// task names a plan task. So in each row the unconfirmed pending task refuses the newer one, as it
+// did before. A phase worker's claim holding a task of the run before is refused, which this test
+// is the one to pin: the daemon's TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask starts
+// with no entry, so it never reaches the role test. So is a root architect's request of no entry,
+// which hands the architect no newer entry's work, and a root architect's request of a newer entry
+// behind a wake's task, which carries no entry (the workflow's wakeRow): it is the sentence that
+// says why the pod came back, which no entry's task says, so no entry's task takes its place
+// (Delivery.SupersededBy). In each the older task is the one the agent is sent once it comes up.
 func TestAnUnconfirmedTaskTheRuleDoesNotReachStillRefusesANewerOne(t *testing.T) {
 	for _, held := range holdings {
 		for _, c := range []struct {

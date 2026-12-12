@@ -1,13 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -122,24 +121,6 @@ func TestAFreshStartWhoseSelectionRefusesSaysSoOnHealthz(t *testing.T) {
 	}
 }
 
-// syncBuffer is a log the bind writes from its goroutine and the test reads.
-type syncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncBuffer) count(text string) int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return strings.Count(b.buf.String(), text)
-}
-
 // The start's bind logs the sentinel's refusal once per change, not once per attempt: one line,
 // naming the reason, across every attempt over an absent sentinel, and one more once the operator
 // writes the sentinel and the durable binds. The control is the bind's own retry line, which names
@@ -147,7 +128,7 @@ func (b *syncBuffer) count(text string) int {
 func TestTheBindLogsTheSentinelsRefusalOncePerChange(t *testing.T) {
 	t.Parallel()
 	client, conn := startingSentinelRig(t, func(*testing.T, *natsgo.Conn) {})
-	var log syncBuffer
+	var log logtest.Buffer
 	logger := logging.NewWithWriter("test", &log)
 	durable := bus.ListenerDurable("starting-sentinel-" + id.New())
 	done := make(chan error, 1)
@@ -156,13 +137,13 @@ func TestTheBindLogsTheSentinelsRefusalOncePerChange(t *testing.T) {
 		done <- err
 	}()
 	const waits, cleared = "the listener's durable waits on the selection bucket's sentinel", "no longer refuses the listener's durable"
-	for deadline := time.Now().Add(10 * time.Second); log.count(waits) == 0; time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); strings.Count(log.String(), waits) == 0; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("the bind logged no sentinel refusal within 10 s: %s", log.buf.String())
+			t.Fatalf("the bind logged no sentinel refusal within 10 s: %s", log.String())
 		}
 	}
 	time.Sleep(300 * time.Millisecond) // about fifteen more attempts over the same absent sentinel
-	if log.count("subscribe failed, retrying") == 0 {
+	if strings.Count(log.String(), "subscribe failed, retrying") == 0 {
 		t.Fatal("control: the bind's own retry line is missing")
 	}
 	writeSentinel(consumernames.SessionFamily)(t, conn)
@@ -174,7 +155,7 @@ func TestTheBindLogsTheSentinelsRefusalOncePerChange(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("the bind did not end within 20 s of the sentinel's write")
 	}
-	if got := log.count(waits); got != 1 || log.count(`"reason":"absent"`) != 1 || log.count(cleared) != 1 {
-		t.Fatalf("the bind logged the refusal %d times and its end %d times; want each once:\n%s", got, log.count(cleared), log.buf.String())
+	if got := strings.Count(log.String(), waits); got != 1 || strings.Count(log.String(), `"reason":"absent"`) != 1 || strings.Count(log.String(), cleared) != 1 {
+		t.Fatalf("the bind logged the refusal %d times and its end %d times; want each once:\n%s", got, strings.Count(log.String(), cleared), log.String())
 	}
 }

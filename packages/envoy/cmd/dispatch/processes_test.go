@@ -274,8 +274,17 @@ func uniqueProjectKey(t *testing.T, prefix string) string {
 // createProject creates the project key, which the rows that make issues need first.
 func (p *dispatchProcess) createProject(t *testing.T, key, name string) {
 	t.Helper()
-	p.call(t, http.MethodPost, "/api/v1/projects",
+	if err := p.tryCreateProject(key, name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// tryCreateProject is createProject for a goroutine other than the test's: it answers the failure
+// as its error and never fails the test.
+func (p *dispatchProcess) tryCreateProject(key, name string) error {
+	_, err := p.tryCall(http.MethodPost, "/api/v1/projects",
 		fmt.Sprintf(`{"key":%q,"name":%q}`, key, name), http.StatusCreated)
+	return err
 }
 
 // createIssueIn creates an issue in project with title and spec, and returns its key and its spec
@@ -287,16 +296,30 @@ func (p *dispatchProcess) createProject(t *testing.T, key, name string) {
 // passes force in the same way.
 func (p *dispatchProcess) createIssueIn(t *testing.T, project, title, spec string) (key, artifactID string) {
 	t.Helper()
+	key, artifactID, err := p.tryCreateIssueIn(project, title, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, artifactID
+}
+
+// tryCreateIssueIn is createIssueIn for a goroutine other than the test's: it forces the create
+// past the near-copy gate in the same way, answers the failure as its error, and never fails the
+// test.
+func (p *dispatchProcess) tryCreateIssueIn(project, title, spec string) (key, artifactID string, err error) {
 	body := fmt.Sprintf(`{"project":%q,"title":%q,"spec":%q,"force":true}`, project, title, spec)
-	created := p.call(t, http.MethodPost, "/api/v1/issues", body, http.StatusCreated)
+	created, err := p.tryCall(http.MethodPost, "/api/v1/issues", body, http.StatusCreated)
+	if err != nil {
+		return "", "", err
+	}
 	var issue struct {
 		Key               string `json:"key"`
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}
 	if err := json.Unmarshal(created, &issue); err != nil || issue.Key == "" {
-		t.Fatalf("create issue: %v: %s", err, created)
+		return "", "", fmt.Errorf("create issue: %v: %s", err, created)
 	}
-	return issue.Key, issue.PrimaryArtifactID
+	return issue.Key, issue.PrimaryArtifactID, nil
 }
 
 // documentText is the markdown GET /api/v1/artifacts/{id}/text answers a reader of this build

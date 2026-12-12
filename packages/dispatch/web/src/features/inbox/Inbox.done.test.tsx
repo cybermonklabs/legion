@@ -593,6 +593,39 @@ test("a Change answer whose ask is still being read leaves the focus where the r
   }
 });
 
+test("a Change answer leaves body focus alone after the reader's later control is removed", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  doneReads({ answers: () => answersPage([answerEntry()]) });
+  const held = Promise.withResolvers<AskRead>();
+  restores.push(spyOn(api, "getAsk").mockImplementation(() => held.promise));
+  // A focus stop elsewhere on the page can disappear independently of this Inbox's stable
+  // rows. Its native removal drops focus to body without a new focusin event.
+  const later = document.createElement("button");
+  later.textContent = "A later control";
+  document.body.append(later);
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    await user.click(within(row("ask-1")).getByRole("button", { name: "Change answer" }));
+    act(() => later.focus());
+    expect(later).toHaveFocus();
+    act(() => later.remove());
+    expect(document.body).toHaveFocus();
+    await act(async () => {
+      held.resolve(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]));
+      await held.promise;
+    });
+    const pane = await screen.findByTestId("inbox-pane");
+    expect(await within(pane).findByRole("button", { name: "Save answer" })).toBeTruthy();
+    expect(document.body).toHaveFocus();
+  } finally {
+    later.remove();
+    unmount();
+    widthWas();
+  }
+});
+
 // The fields the Answered by you page drew of each answer and reply, in the opened row's record.
 test("the record draws each answer's chosen options from their trees, its text, and the Agree mark", async () => {
   const widthWas = widenToReadingPane();

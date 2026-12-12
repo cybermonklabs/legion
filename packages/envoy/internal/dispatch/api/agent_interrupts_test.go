@@ -241,6 +241,34 @@ func TestTheStopRouteAnswersEachOutcomeTheSessionGives(t *testing.T) {
 	}
 }
 
+// A stop reaches the session through the agent stream as a frame with no event, and a write's
+// recipients are read from its events alone, so each answer the session gives calls the audience
+// unknown: a stop that withdrew nothing, one that withdrew a message, whose withdrawal event names
+// only some of what the stop reached, and a stop the session could not make.
+func TestEveryStopTheSessionAnswersCallsItsAudienceUnknown(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	handler, _, _ := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		stop := func(answer string) {
+			t.Helper()
+			response := dispatchRequest(t, handler, http.MethodPost, prefix+interruptTestPath, agentInterruptInput{TurnID: "turn"}, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: the stop the session answered %s = %d %s, want 200", prefix, answer, response.Code, response.Body)
+			}
+			if recipients := decodeBody[writeRecipientFields](t, response).Recipients; recipients == nil || recipients.Known {
+				t.Errorf("%s: the stop the session answered %s named the recipients %+v, want an unknown audience", prefix, answer, recipients)
+			}
+		}
+		setStopped(t, stream, interruptTestSession)
+		stop("stopped, with nothing withdrawn")
+		setStopped(t, stream, interruptTestSession, sendWithdrawalMessage(t, handler, "", interruptTestSession).ID)
+		stop("stopped, with a message withdrawn")
+		stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"This session cannot stop its turns."}`))
+		stop("cannot_stop")
+	}
+}
+
 type interruptSource struct {
 	agentstream.Source
 	answer func(send, reply context.Context, session, turn string) (agentstream.Frame, error)
@@ -272,7 +300,7 @@ func awaitStopWork(t *testing.T, s *server) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.detached.wait()
+		s.detached.Wait()
 	}()
 	testwait.Receive(t, "the Stop background work to finish", done)
 }
@@ -1146,7 +1174,7 @@ func TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage(t *testing.T)
 	if got := readWithdrawnMessage(t, handler, other.ID).Deliveries[0].WithdrawnAt; got != nil {
 		t.Fatalf("attempt to another session was withdrawn at %v", got)
 	}
-	served.detached.wait()
+	served.detached.Wait()
 	lines := slices.Collect(strings.Lines(logs.Lines("dispatch: agent stop")))
 	if len(lines) != 1 || !strings.Contains(lines[0], "withdrawn_recorded=0 withdrawn_skipped=3") {
 		t.Fatalf("stop logs = %v, want zero recorded and three skipped", lines)
@@ -1384,16 +1412,16 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	testwait.Receive(t, "the Stop handler to return while the registry GET is held", returned)
 	expectInterrupt(t, personResponse, "person-turn", agentstream.Stopped, []string{message.ID}, "")
 	release()
-	served.detached.wait()
+	served.detached.Wait()
 	request := brokerRequest(t, http.MethodPost, "/api/v2"+interruptTestPath+"?session=acting-session", agentInterruptInput{TurnID: "agent-turn"}, "Bearer "+token, "")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	expectInterrupt(t, response, "agent-turn", agentstream.Stopped, []string{message.ID}, "")
-	served.detached.wait()
+	served.detached.Wait()
 	registryDown.Store(true)
 	stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":2,"outcome":"stopped"}`))
 	expectStopRefusal(t, postInterrupt(t, handler, "bad-answer"), apicode.AgentNoAnswer, "invalid stop answer")
-	served.detached.wait()
+	served.detached.Wait()
 	registryDown.Store(false)
 	seedExec(t, database, "an attempt that refuses its withdrawal update", `
 		alter table message_deliveries add constraint test_withdrawal_refused
@@ -1406,7 +1434,7 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: "refused-turn"}, ""); response.Code < 400 {
 		t.Fatalf("unauthenticated stop reached the relay: %d %s", response.Code, response.Body)
 	}
-	served.detached.wait()
+	served.detached.Wait()
 	lines := slices.Collect(strings.Lines(logs.Lines("dispatch: agent stop")))
 	if len(lines) != 4 || strings.Contains(logs.String(), message.Body) || strings.Contains(logs.String(), "private registry diagnostic") {
 		t.Fatalf("expected four stop lines without message or registry bodies: %v", lines)
