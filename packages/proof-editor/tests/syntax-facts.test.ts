@@ -218,7 +218,8 @@ test("a list item's tab-indented and zero-width continuations record where their
 
 /** The content columns each node of `type` in `markdown` carries, in document order. */
 async function contentColumnsOf(markdown: string, type: string): Promise<unknown[]> {
-  return (await syntaxOf(markdown))
+  const { parseSyntax } = await createHeadlessProof({});
+  return nodesOf(parseSyntax(markdown))
     .filter((node) => node.type === type)
     .map((node) => node.facts?.contentColumns);
 }
@@ -237,7 +238,10 @@ test("each content start carries the column the run of spaces and tabs there rea
 // the tab, and the run there reaches the second tab's stop at column eight.
 test("a content start inside a tab carries the column the parse counts for the rest of it", async () => {
   const markdown = "  :::note\n\t\tx\n  :::";
-  const directive = (await syntaxOf(markdown)).find((node) => node.type === "containerDirective");
+  const { parseSyntax } = await createHeadlessProof({});
+  const directive = nodesOf(parseSyntax(markdown)).find(
+    (node) => node.type === "containerDirective"
+  );
   expect(directive?.facts?.directive?.contentStarts).toEqual([11]);
   expect(directive?.facts?.contentColumns).toEqual([8]);
 });
@@ -259,6 +263,12 @@ test("a code block's and a code span's lines carry where and how their spaces an
   const span = "> a `x\n>\ty`";
   expect(await valueLeadsOf(span, "inlineCode")).toEqual([[[9], [{ lead: 2, rest: 2 }]]]);
   expect(await valueLeadsOf("```\ncode\n```", "code")).toEqual([[undefined, undefined]]);
+});
+
+// A code span's line of a tab alone ends before the space its closing padding takes, which the run
+// of spaces and tabs the line starts with reaches too: four columns of the tab, then that space.
+test("a code span's line of spaces and tabs alone carries the padding space its run reaches", async () => {
+  expect(await valueLeadsOf("a `\n\t `", "inlineCode")).toEqual([[[4], [{ lead: 5, rest: 0 }]]]);
 });
 
 // The header row and each body row carry their dividers; an escaped `|` divides nothing, and a

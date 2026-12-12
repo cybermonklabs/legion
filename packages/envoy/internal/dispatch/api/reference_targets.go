@@ -484,7 +484,10 @@ func blockTextMode(target refs.Target) pmdoc.DisplayMode {
 // takes off each line between them the columns the parser took (columnsOff): as many as the
 // opening fence stands in, from the place the parser started each line's content. With an opener
 // at column 0 every line is as written: under a fence two spaces in, a line four spaces in is an
-// indented code block, as the item reads it, and a line at column 0 stays at column 0.
+// indented code block, as the item reads it, and a line at column 0 stays at column 0. A cut
+// that keeps a tab a line of a code span starts with is held to the block's own reading: where the
+// cut's parse gives it other nodes (readsAsBlock), since the tab reaches another stop, the block
+// is cut again with that line's spaces and tabs written as spaces.
 //
 // Of either kind, the blank lines at the start and at the end of the content are no part of it,
 // so a block that holds nothing has no content; nor are the lines of only spaces and tabs, one or
@@ -522,15 +525,54 @@ func blockTextContent(whole string, document bool, cuts []int) (string, error) {
 		(document && fences.Opening.Start != 0) {
 		return whole, nil
 	}
-	cut, cutOK := columnsOff(whole, first+1, last+1, fences.Opening.Start, fences.ContentStarts, block.Data.ContentColumns, containerFactsOf(syntax))
-	if !cutOK {
+	facts := containerFactsOf(syntax)
+	cut := func(spanTabs bool) (content string, shifted, ok bool) {
+		lines, shifted, ok := columnsOff(whole, first+1, last+1, fences.Opening.Start, fences.ContentStarts, block.Data.ContentColumns, facts, spanTabs)
+		if !ok {
+			return "", false, false
+		}
+		content = withoutBlankEnds(lines)
+		if first, _, _ := strings.Cut(content, "\n"); strings.TrimRight(first, " \t") == "---" {
+			content = "***" + content[len("---"):]
+		}
+		return content, shifted, true
+	}
+	content, shifted, ok := cut(true)
+	if ok && shifted {
+		same, err := readsAsBlock(block, content)
+		if err != nil {
+			return "", err
+		}
+		if !same {
+			content, _, ok = cut(false)
+		}
+	}
+	if !ok {
 		return whole, nil
 	}
-	content := withoutBlankEnds(cut)
-	if first, _, _ := strings.Cut(content, "\n"); strings.TrimRight(first, " \t") == "---" {
-		return "***" + content[len("---"):], nil
-	}
 	return content, nil
+}
+
+// readsAsBlock reports whether content, a typed block's cut content, reads with the blocks and
+// inline nodes that block, the block's syntax node in its own text, holds: each node of the same
+// type, holding as many children, all the way down. An error is the Markdown engine's failure.
+func readsAsBlock(block *pmdoc.SyntaxNode, content string) (bool, error) {
+	tree, err := pmdoc.ReadSyntax(content)
+	if err != nil {
+		if pmdoc.EngineFailed(err) {
+			return false, err
+		}
+		return false, nil
+	}
+	return sameShape(block.Children, tree.Children), nil
+}
+
+// sameShape reports whether two lists of syntax nodes are of the same types, in the same order,
+// each holding a list of the same shape.
+func sameShape(a, b []pmdoc.SyntaxNode) bool {
+	return slices.EqualFunc(a, b, func(x, y pmdoc.SyntaxNode) bool {
+		return x.Type == y.Type && sameShape(x.Children, y.Children)
+	})
 }
 
 // columnsOff is the lines of text from from to to, the lines of a typed block between its fences,
@@ -550,7 +592,9 @@ func blockTextContent(whole string, document bool, cuts []int) (string, error) {
 // block's code, or a code span's characters after a line ending, start inside such a run, only the
 // columns before the code are written as spaces, and the code as the parser reads it, a tab in it
 // kept (containerFacts.writeCodeLead): a code span holds the spaces and tabs a line of it starts
-// with as a code block's line does.
+// with as a code block's line does. But a code span's run that holds a tab is written so only
+// where spanTabs is true, and shifted reports whether one was: the tab can reach another stop in
+// the cut, so its caller holds such a cut to the block's own reading.
 //
 // The parser measures every tab from the column it stands at, after a list marker and after `>`
 // too. Kept as a tab, a tab past columns would reach another stop once the line starts columns
@@ -560,9 +604,9 @@ func blockTextContent(whole string, document bool, cuts []int) (string, error) {
 // reaches the column it reaches in the stored text, less the columns taken off the line's start,
 // so it moves nothing after it. A tab the parser reads as text, in code or after a marker it does
 // not read as one, is kept as it stands.
-func columnsOff(text string, from, to, columns int, starts, startColumns []int, facts containerFacts) (string, bool) {
+func columnsOff(text string, from, to, columns int, starts, startColumns []int, facts containerFacts, spanTabs bool) (cut string, shifted, ok bool) {
 	if columns == 0 {
-		return text[from:to], true
+		return text[from:to], false, true
 	}
 	reached := facts.runColumns(text, starts, startColumns)
 	var written strings.Builder
@@ -581,11 +625,12 @@ func columnsOff(text string, from, to, columns int, starts, startColumns []int, 
 		}
 		runStart := at
 		at = runEnd(text[:lineEnd], at)
-		column, ok := reached[at]
-		if !ok {
-			return "", false
+		column, recorded := reached[at]
+		if !recorded {
+			return "", false, false
 		}
-		if facts.writeCodeLead(&written, text, runStart, at, column, columns, lineEnd) {
+		if wrote, tab := facts.writeCodeLead(&written, text, runStart, at, column, columns, lineEnd, spanTabs); wrote {
+			shifted = shifted || tab
 			lineStart = lineEnd
 			continue
 		}
@@ -601,11 +646,12 @@ func columnsOff(text string, from, to, columns int, starts, startColumns []int, 
 				at = end
 				break
 			}
-			nextColumn, ok := reached[next]
-			if !ok {
-				return "", false
+			nextColumn, recorded := reached[next]
+			if !recorded {
+				return "", false, false
 			}
-			if facts.writeCodeLead(&written, text, end, next, nextColumn, column+end-at, lineEnd) {
+			if wrote, tab := facts.writeCodeLead(&written, text, end, next, nextColumn, column+end-at, lineEnd, spanTabs); wrote {
+				shifted = shifted || tab
 				at = lineEnd
 				break
 			}
@@ -615,7 +661,7 @@ func columnsOff(text string, from, to, columns int, starts, startColumns []int, 
 		written.WriteString(text[at:lineEnd])
 		lineStart = lineEnd
 	}
-	return written.String(), true
+	return written.String(), shifted, true
 }
 
 // writeSpaces writes count spaces, and none when count is below one.

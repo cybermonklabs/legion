@@ -150,9 +150,11 @@ export interface SyntaxFacts {
 }
 
 /** How a run of a code block's or a code span's characters starts, beside its place in
- *  valueStarts: `lead`, the columns of spaces and tabs it starts with as the parse counts them,
- *  and `rest`, how many of those are the virtual spaces left of a tab the containers or the code's
- *  indentation took only part of, which the code holds as spaces. */
+ *  valueStarts: `lead`, the columns the run of spaces and tabs it starts with reaches in the text,
+ *  as the parse counts them, the space a code span's closing padding takes after characters of
+ *  spaces and tabs alone among them, and `rest`, how many of those are the virtual spaces left of
+ *  a tab the containers or the code's indentation took only part of, which the code holds as
+ *  spaces. */
 export interface ValueLeadFacts {
   readonly lead: number;
   readonly rest: number;
@@ -193,6 +195,9 @@ interface Pending {
   };
   directiveAttributes?: DirectiveAttributeFacts[];
   directiveAttributesStart?: number;
+  /** The lead of the last characters of the code span being read, where they are spaces and tabs
+   *  alone, and where they end (codeTextData). */
+  blankSpanLead?: { readonly fact: { lead: number }; readonly end: FactPoint };
 }
 
 /** The part of mdast-util-from-markdown's compile context the handlers read: the stack of the
@@ -309,27 +314,35 @@ function factsOf(node: FactNode | undefined): SyntaxFacts {
  * nearest the top of the stack where (valueStarts) and how (valueLeads) they start, so a reader
  * that writes them past fewer columns of indentation writes the same value: the parse keeps the
  * rest of a tab its containers or the code's indentation took only part of as spaces, and every
- * later tab as a tab. mdast-util-from-markdown's compiler handles the token's exit itself, and its
- * handler gives way to this one, so this one ends the text node as that one (onexitdata) does.
+ * later tab as a tab. It answers the fact it recorded, and whether the characters are spaces and
+ * tabs alone. mdast-util-from-markdown's compiler handles the token's exit itself, and its handler
+ * gives way to this one, so this one ends the text node as that one (onexitdata) does.
  */
-function valueLead(context: FactContext, token: FactToken, type: string): void {
+function valueLead(
+  context: FactContext,
+  token: FactToken,
+  type: string
+): { fact: { lead: number; rest: number }; blank: boolean } | undefined {
   const value = context.sliceSerialize(token);
-  const lead = /^ */.exec(context.sliceSerialize(token, true))?.[0].length ?? 0;
+  const expanded = context.sliceSerialize(token, true);
+  const lead = /^ */.exec(expanded)?.[0].length ?? 0;
+  let recorded: { fact: { lead: number; rest: number }; blank: boolean } | undefined;
   if (lead > 0) {
     const node = nearest(context, type);
-    const rest = value.length - (token.end.offset - token.start.offset);
+    const fact = { lead, rest: value.length - (token.end.offset - token.start.offset) };
     const starts = factsOf(node).valueStarts as number[] | undefined;
     const leads = factsOf(node).valueLeads as ValueLeadFacts[] | undefined;
     if (starts === undefined || leads === undefined) {
-      record(node, { valueLeads: [{ lead, rest }], valueStarts: [token.start.offset] });
+      record(node, { valueLeads: [fact], valueStarts: [token.start.offset] });
     } else {
       starts.push(token.start.offset);
-      leads.push({ lead, rest });
+      leads.push(fact);
     }
+    recorded = { blank: lead === expanded.length, fact };
   }
   const text = (context.stack as FactNode[]).pop() as FactNode & {
     value: string;
-    position: { end: FactToken["end"] };
+    position: { end: FactPoint };
   };
   text.value += value;
   text.position.end = {
@@ -337,6 +350,7 @@ function valueLead(context: FactContext, token: FactToken, type: string): void {
     column: token.end.column,
     offset: token.end.offset,
   };
+  return recorded;
 }
 
 /** The handlers that record the facts, by the token type each one enters. */
@@ -413,13 +427,24 @@ const exit: Record<string, FactHandler> = {
   // A code span's characters up to a line ending or its closing backticks, a line of them past its
   // containers' prefixes after a line ending (valueLead).
   codeTextData(token) {
-    valueLead(this, token, "inlineCode");
+    const recorded = valueLead(this, token, "inlineCode");
+    pending(this).blankSpanLead = recorded?.blank
+      ? { end: token.end, fact: recorded.fact }
+      : undefined;
   },
+  // A code span's opening and closing backticks. Characters of spaces and tabs alone that the
+  // closing backticks end on their line stop before the space the span's padding takes there,
+  // which the run of spaces they start with reaches too, so their lead takes it in.
   codeTextSequence(token) {
     const held = pending(this);
+    const blank = held.blankSpanLead;
+    held.blankSpanLead = undefined;
     if (held.codeSpanOpenerEnd === undefined) {
       held.codeSpanOpenerEnd = token.end.offset;
       return;
+    }
+    if (blank !== undefined && blank.end.line === token.start.line) {
+      blank.fact.lead += token.start.offset - blank.end.offset;
     }
     record(nearest(this, "inlineCode"), {
       codeSpan: { closerStart: token.start.offset, openerEnd: held.codeSpanOpenerEnd },
