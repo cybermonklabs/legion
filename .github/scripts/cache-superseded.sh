@@ -1,18 +1,15 @@
 #!/usr/bin/env bash
 # cache-superseded.sh <mode> [<family>]: deletes the Actions cache entries a newer save superseded,
-# keeping the one it names: a fill of .github/workflows/ci-caches.yaml or ci-caches-changes.yaml,
+# keeping the one it names: a fill of .github/workflows/ci-caches.yaml,
 # or codeql.yaml's save of the Go module cache. The fills' *-superseded jobs and codeql.yaml's
 # gomod-superseded run it, each in a job of its own so the token that may delete caches is in no
 # job that builds or analyses code (.github/ci-notes/ci-caches.md#the-refill-superseded-job).
 #
-#   commit <family>        refill-superseded and ci-caches-changes.yaml's superseded job: KEEP is
-#                          the key a fill saved, the readers' key followed by `-$SHA`. Deletes
-#                          every entry of REF created before KEEP's whose key is the readers' key
-#                          or starts with it and a `-`. ci-caches.yaml's fills run one at a time,
-#                          so there no entry is newer and every other one goes.
-#                          ci-caches-changes.yaml's runs can overlap, and there the entry saved
-#                          last stays, whichever commit it is: the one the readers' restore picks,
-#                          as it takes the newest entry by prefix.
+#   commit <family>        refill-superseded: KEEP is the key a fill saved, the readers' key
+#                          followed by `-$SHA`. Deletes every entry of REF created before KEEP's
+#                          whose key is the readers' key or starts with it and a `-`.
+#                          ci-caches.yaml's fills run one at a time, so no entry is newer and every
+#                          other one goes.
 #   commit-batch <prefix>  bazel-superseded: reads one readers' key (`<base>`) per line on stdin
 #                          (shared platform keys `bazel-repository-<os>-<arch>`, where the `-`
 #                          after `<arch>` separates platforms, and per-job keys

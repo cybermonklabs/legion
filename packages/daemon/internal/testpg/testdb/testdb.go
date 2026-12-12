@@ -52,7 +52,10 @@ import (
 // (.github/ci-images.yaml's pgvector-textsearch row). The daemon's CI services use the same
 // image, and its extensions are available to the migrations that run in a scratch Dispatch
 // (docs/testing.md, "The server LEGION_TEST_PG_DSN names").
-const SkipMessage = "LEGION_TEST_PG_DSN is unset, so there is no Postgres to test against. In a Legion pod, read skill://legion-worker/references/tools.md, \"The database your tests use\"; never the sessions database. Elsewhere, start one and set it:\n" +
+const SkipMessage = "LEGION_TEST_PG_DSN is unset. Use an isolated database, never the sessions database that OMP_SESSION_SQL_DSN_FILE names.\n" +
+	"In a Legion pod with legion-testpg on PATH, start the pod's own server and set the variable:\n" +
+	"  export LEGION_TESTPG_DIR=$XDG_DATA_HOME/testpg LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable' && legion-testpg ensure\n" +
+	"Elsewhere, start one and set the variable:\n" +
 	"  docker run -d --name legion-pg --cpus 2 --memory 2g -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d -c pg_textsearch.compress_segments=off\n" +
 	"  port=$(docker port legion-pg 5432/tcp | head -1 | sed 's/.*://')\n" +
 	"  LEGION_TEST_PG_DSN=postgres://legion:legion@127.0.0.1:$port/legion go test ./..."

@@ -94,9 +94,9 @@ images jobs as the third term above says:
   that build and no other fetch but the ci-ok report: 1800 s, the 30 minutes the job carried,
   which holds its build, plus the `go mod download` that packages/daemon/docker/worker.Dockerfile
   runs in its `go` stage, 5 x (900 + 5) + 150 = 4675 s. That key names no measured build of its
-  own, so its 1800 s is the measured term here too. For these 60 s outages its Dockerfile makes 74
-  inline retries in 24 RUN lines: 49 in 22, and the 25 curls of two more (mise's tarball, and the
-  notices stage's 17 reads and 7 HEAD checks).
+  own, so its 1800 s is the measured term here too. For these 60 s outages its Dockerfile makes 76
+  inline retries in 24 RUN lines: 48 in 22, and the 28 curls of two more (mise's tarball, and the
+  notices stage's 18 reads and 9 HEAD checks).
   The recorded calls other than the four tar-stage calls took 337.0 s in job 138409597020, 338 s rounded up: the go-modules
   download's four, 133.2 s; the plugin workspace install's one, 56.8 s; the runtime-base RUN's apt
   and pgdg calls, 45.9 s; the three other `apt-get update` calls' three each, 64.2 s; the
@@ -109,7 +109,7 @@ images jobs as the third term above says:
   338 + 16 = 354 s. The tar RUNs use `retry 65` for each file address.
   `fetch()` tries the next address only after the current address's ladder gives up.
   That ladder's 150 s of sleeps alone outlasts a 60 s outage, so no arm reaches a fallback address.
-  The three file downloads therefore count as three calls in the 49, and their failed
+  The three file downloads therefore count as three calls in the 48, and their failed
   attempts carry the 1 s charge.
   The textsearch-build stage adds six calls: four apt calls, the key and the pinned git fetch.
   Until a corrected fault build measures them, each apt call is charged four failed attempts
@@ -117,8 +117,12 @@ images jobs as the third term above says:
   The key and git each get four failed attempts of 1 s.
   The git fetch failed on a CONNECT 504 in 0.046 s in a gVisor pod.
   These are allowances, not measurements of the new stage.
-  Their charge is `4 x 4 x 46 + 2 x 4 x 1 = 744 s`, making the failed-attempt term 1098 s.
-  1800 + 4675 + 20 + 74 x 150 + 1098 = 18693 s.
+  Their charge is `4 x 4 x 46 + 2 x 4 x 1 = 744 s`.
+  The notices stage's three calls for agent-browser, the read of its installHook.js and the HEAD
+  checks of its cli/Cargo.lock and pnpm-lock.yaml, are curls like the uv download's, so each is
+  charged four failed attempts of 1 s: 3 x 4 x 1 = 12 s, making the failed-attempt term
+  354 + 744 + 12 = 1110 s.
+  1800 + 4675 + 20 + 76 x 150 + 1110 = 19005 s.
 - The Envoy image: this build's own 203 s, measured in job 133743044741, plus the `bun install`
   and the `go mod download` that packages/envoy/docker/Dockerfile runs, at
   5 x (600 + 5) + 150 = 3175 s each. Its six
@@ -336,7 +340,7 @@ The base's own build wrote /etc/apt/sources.list.d/nodesource.list for its Node 
 there (round 61), so the same retried `apt-get update` reads that index.
 
 The worker image's hosts are apt, the npm registry, the Go module proxy and the release hosts of
-mise, uv, Node, the AWS CLI, Go, kubectl, yq and Chromium, each behind one of the Dockerfile's
+mise, uv, Node, the AWS CLI, Go, kubectl and yq, each behind one of the Dockerfile's
 inline retries, and since main's #4377 four more, each behind one too: the Google Cloud SDK's
 archive and component list from dl.google.com (google.com), uv's CPython from releases.astral.sh
 (astral.sh; its fallback is github.com), azure-cli's index and wheels from pypi.org and
@@ -435,7 +439,7 @@ comes in a clean no-cache build:
 - Run 2, `worker-2`, about 10-20 s in: go, npm, github and the toolchain downloads, which the
   go-licenses stage's install, the go-modules stage's `go mod download`, the gopls stage's
   `go install`, the tools stage's mise curl, plugin-deps' workspace `bun install` and the toolchain
-  stage's uv, Node, AWS CLI, Go, kubectl, yq and Chromium downloads and its `npm ci` reach. It
+  stage's uv, Node, AWS CLI, Go, kubectl and yq downloads and its `npm ci` reach. It
   lists npmjs.org, github.com, objects.githubusercontent.com, release-assets.githubusercontent.com,
   jdx.dev, nodejs.org, awscli.amazonaws.com, go.dev, dl.k8s.io, googleapis.com, golang.org,
   googlesource.com and google.com, and the 22 go-get hosts and repository hosts authelia.com,

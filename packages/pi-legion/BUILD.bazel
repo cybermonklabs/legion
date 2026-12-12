@@ -17,17 +17,15 @@ _PACK_DATA = _PACKAGE + [
     "//packages/contracts:daemon_api_fixtures",
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:srcs",
+    "//scripts:bundled-dependencies.ts",
     "//scripts:daemon-contract.sh",
     "//scripts:pi-plugin-prepack.sh",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
 ]
 
-# What the skills' guard reads beside the skills: the daemon's prompts, whose skill:// links it
-# resolves, and the two Legion guides whose sentences it holds.
+# What the skills' guard reads beside the skills: the daemon's prompts, whose skill:// links it resolves.
 _GUARD_DATA = [
-    "//docs/site:src/content/docs/legion/concepts.md",
-    "//docs/site:src/content/docs/legion/troubleshooting.md",
     "//packages/daemon/internal/prompts:markdown",
     "//packages/pi-shared:test_support",
 ]
@@ -50,11 +48,12 @@ _COMPILED = [
 # The Go the suite runs with the host go, declared by the
 # go_srcs of the packages that own it: rebuild.test.ts's `go build` of the daemon's legion
 # (//packages/daemon:legion_go_srcs); scripts/skill-scenarios/daemon-pane.ts's `go run -overlay`
-# of daemon-pane.go in packages/daemon (//packages/daemon:daemon_pane_go_srcs); label-texts.sh's
-# `go test -c` of internal/workflow, internal/daemon and internal/api (their test_go_srcs);
-# rig.sh's builds of the listener, the connections reader, loopbackhost, through
-# packages/envoy/scripts/lib/nats-host.sh, and, through packages/dispatch/e2e/run-server.sh, the
-# Dispatch server; dispatch-blocks.ts's `go build -overlay` of its parser in packages/envoy
+# of daemon-pane.go and `go test -c -overlay` of daemon-pane_test.go in packages/daemon;
+# label-texts.sh's `go test -c` of internal/workflow, internal/daemon and internal/api
+# (their test_go_srcs); rig.sh's builds of the listener, the connections reader and loopbackhost
+# through packages/envoy/scripts/lib/nats-host.sh, and of the Dispatch server through
+# packages/dispatch/e2e/run-server.sh, also built by controller-start-omp.test.ts's real
+# open-records cases; dispatch-blocks.ts's `go build -overlay` of its parser in packages/envoy
 # (//packages/envoy:pi_legion_go_srcs).
 _SUITE_GO = [
     "//packages/daemon:daemon_pane_go_srcs",
@@ -211,6 +210,19 @@ filegroup(
     visibility = ["//packages/claude-envoy:__pkg__"],
 )
 
+# The manifests and packaged agent trees community-packages.test.ts reads, besides its sources.
+filegroup(
+    name = "reads_pi_shared_community",
+    srcs = ["package.json"] + glob(
+        [
+            "agents/**",
+            "profiles/*/agents/**",
+        ],
+        allow_empty = True,
+    ),
+    visibility = ["//packages/pi-shared:__pkg__"],
+)
+
 # //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
     ["package.json"],
@@ -273,4 +285,10 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
     ],
+)
+
+# The guides' layout target reads this package's architecture.
+exports_files(
+    ["ARCHITECTURE.md"],
+    visibility = ["//:__pkg__"],
 )

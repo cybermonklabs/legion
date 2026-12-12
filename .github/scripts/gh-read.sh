@@ -181,8 +181,7 @@
 # Its callers: every GitHub call of cancel-started-act.sh (its started act, its removal act and its
 # report), check-pr-text.sh, find-pr-payload.sh, ci-ok-report.sh, ci-ok-reconcile.sh,
 # post-check-run.sh and runner-shutdown.sh, ci-ok-hold.sh's run read and `git ls-remote` ref
-# reads, dispatch-browser-run-reads.sh's jobs read, large-pr-lanes.sh's pull request read, label
-# writes and reads of the earlier approval-time runs, priority-conflicts.sh's label read, fetch
+# reads, dispatch-browser-run-reads.sh's jobs read, priority-conflicts.sh's label read, fetch
 # and read of the queue's branches, dispatch-worker-image.sh's reads of the runs it waits on, and
 # the steps of ci-caches.yaml and main-bypass-check.yaml, each in the form above; and, with no
 # ladder, dispatch-worker-image.sh's one dispatch, the release calls of release-push.sh, which stay

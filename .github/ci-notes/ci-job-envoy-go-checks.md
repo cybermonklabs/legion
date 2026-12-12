@@ -4,9 +4,9 @@ The derivations behind the budgets of `.github/workflows/ci-job-envoy-go-checks.
 into this file with `# why:` lines, as `.github/ci-notes/README.md` says. Each value's own
 arithmetic and fit stay beside its key in the workflow file. `envoy-go-checks` and `envoy-go-build`
 share this file because `ci.yaml` calls 45 unique reusable workflows (including
-`ci-job-download-retry.yaml`), leaving `large-pr-lanes.yaml` at
-`.github/scripts/check-workflow-files.sh#CALL_LIMIT` (46); a separate file for `envoy-go-build`
-would spend a 47th call and fail that check (`.github/ci-notes/ci.md#two-jobs-that-call-one-file`).
+`ci-job-download-retry.yaml`), against `.github/scripts/check-workflow-files.sh#CALL_LIMIT` (46);
+a separate file for `envoy-go-build` would spend the last call that limit leaves
+(`.github/ci-notes/ci.md#two-jobs-that-call-one-file`).
 
 <a id="the-two-steps-whose-scripts-the-gate-does-not-read"></a>
 
@@ -54,12 +54,13 @@ pool, below.
   37 + 1075 = 1112 s -> 19 min. Main's #7133 queues the step's script in the harness pool, so its
   limit is the entry's own bound, `start --minutes`, as the `units` part's is.
 
-Both jobs keep `main`'s limits (`envoy-go-checks`: 33 minutes; `envoy-go-build`: 15 minutes;
+Both jobs keep `main`'s limits (`envoy-go-checks`: 33 minutes; `envoy-go-build`: 24 minutes;
 `.github/ci-budgets.md#the-budgets-note`), and each retried step takes its limit by that note's step
 rule: its arithmetic where it fits inside its job's limit less other measured work, else the most
 that fits, never below its floor. `envoy-go-build`'s workspace install takes its floor, its 7-day
-maximum of 10 s (job 145299097006) plus the 429.5 s ladder of a Bun install -> 8 minutes, above the
-7 minutes that fit.
+maximum of 10 s (job 145299097006) plus the 429.5 s ladder of a Bun install -> 8 minutes, the same
+8 minutes that fit inside 24 minutes less the job's other work of up to 927 s (15m27s, its longest
+run).
 
 ## Why the services build comes before the listenerwire step
 
@@ -122,8 +123,9 @@ bound (the Retries note of `.github/ci-budgets.md`): `GOWORK=off go mod download
 for the head, and the same over the base's packages/envoy/go.mod and go.sum, which `git archive`
 takes from the base the migration-base step fetched, for the base build. Each is one ladder of
 5 x (180 + 5) + 150 = 1075 s, giving 2 x 1075 = 2150 s -> 36 min as the step's
-own arithmetic; in `envoy-go-build` (which keeps `main`'s 15-minute limit), the step is cut to
-7 minutes, the most that fits inside 15 minutes less the job's other measured work.
+own arithmetic; in `envoy-go-build` (which keeps `main`'s 24-minute limit), the step is cut to
+8 minutes, the most that fits inside 24 minutes less the job's other work of up to 927 s (15m27s,
+its longest run).
 
 ## The darwin vet and its build cache
 
@@ -154,10 +156,10 @@ nothing a release ships.
 The paired checks and release builds share go-envoy's module and build stores, and
 .github/workflows/ci-caches.yaml fills their build inputs on main. The job restores go-envoy once,
 before the paired build (.github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks):
-restoring later would overwrite its work and unpack over read-only module sources. The steps of
-envoy-go-checks but its script tests took 5.9 min at the median, 6.8 at p90 and 9.6 at most over
-695 successful pull-request runs of 2026-11-22; half again is 15. That still leaves room for the
-pmdoc differential's 3-minute limit after the longest run.
+restoring later would overwrite its work and unpack over read-only module sources. Broad changes
+to shared Envoy packages took 12m41s to 15m27s, and the longest run reached the old 15-minute job
+limit. Bazel tests took 177-249 s and darwin vet took 449-543 s. Half again 15m27s rounds up to
+24 minutes, leaving room for the pmdoc differential's 3-minute limit.
 
 ## The two composite actions that check the notes and the spec files
 
@@ -187,9 +189,9 @@ commands load through `.github/scripts/ci-retry.sh` at the module bound,
 arithmetic counts the two commands' fetches and builds as they were measured apart: the 13 s the
 architecture-check action took with its own Go download on a cache miss in run 43553309875, and the
 47 s the fetch and the build of spec-check took on empty caches in a 2-CPU pod (9 s and 38 s, that
-script's header), so 1075 + 13 + 47 = 1135 s -> 19 min. The step is cut to 7 minutes, the most that
-fits inside envoy-go-build's 15 minutes less the job's other measured work (468 s in run
-47450933848, which built both commands inside the two actions' steps). Its floor is under that:
+script's header), so 1075 + 13 + 47 = 1135 s -> 19 min. The step is cut to 8 minutes, the most that
+fits inside envoy-go-build's 24 minutes less the job's other work of up to 927 s (15m27s, its
+longest run). Its floor is under that:
 the step took 3 s in job 149951304892, on the pull request that added it, and that run with the
 188.9 s ladder of a Go module download gives 4 minutes.
 

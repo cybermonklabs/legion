@@ -6,20 +6,26 @@ name: CI job envoy-go-checks
 # in a file of their own.
 # ci.yaml's job of each id calls this file and passes its own id as `job`.
 # The matching job and its helper jobs run while the other caller's jobs are skipped.
-# Each caller keeps `needs: changes` and the whole `if:` that decides whether its job runs.
+# Each caller keeps `needs: changes` and the `if:` that decides whether its call runs; the
+# envoy-go-build job's own `if:` also skips that job on a pull request, and unit-openapi with it.
 # The two callers share a file because ci.yaml already calls as many reusable workflows as
 # .github/scripts/check-workflow-files.sh allows it
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
-# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
-# Envoy's script harnesses run in the merge queue and under lane:envoy_go_checks on a pull request.
-# Its build, vet, format, generated-code and migration checks are envoy-go-build's.
+# envoy's script tests are bash harnesses over fakes, admitted on pull requests by configured
+# graph reach. .github/ci/pull-request-held-back.json does not hold this caller; merge groups
+# request its full eligible population. Labels do not change that placement.
+# The build, vet, format, generated-code and migration producers belong to envoy-go-build: with
+# the package tests that need no database, they are held on pull requests and run in the merge
+# group and on the daily run
+# (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
 # Each script harness is a Bazel target in this job's `envoy-go-checks/envoy-go-checks` unit
 # (`.github/actions/bazel-test`), so Bazel runs only the reached targets in parallel and uploads
@@ -87,28 +93,7 @@ jobs:
     timeout-minutes: 33
     env:
       JOB_TIMEOUT_MINUTES: 33 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: envoy-go-checks/envoy-go-checks
-      BAZEL_TARGETS: >-
-        //packages/envoy/loadtest:cluster_test
-        //packages/envoy/loadtest:run_step_test
-        //packages/envoy/loadtest:sample_test
-        //packages/envoy/loadtest:vm_test
-        //packages/envoy/deploy/scripts:all
-        //packages/envoy/infra/scripts:operator_token_minters_test
-        //packages/envoy/scripts/approve:bun_test
-        //packages/envoy/scripts:all
-        -//packages/envoy/scripts:callout_check_stack_test
-        -//packages/envoy/scripts:database_skips_test
-        -//packages/envoy/scripts:dispatch_first_rollout_build
-        -//packages/envoy/scripts:dispatch_previous_build
-        -//packages/envoy/scripts:e2e_refill
-        -//packages/envoy/scripts:forced_order_daemon_test
-        -//packages/envoy/scripts:forced_order_daemon_v2_15_3_test
-        -//packages/envoy/scripts:forced_order_linked_test
-        -//packages/envoy/scripts:forced_order_test
-        -//packages/envoy/scripts:forced_order_v2_15_3_test
-        -//packages/envoy/scripts:forced_order_v2_10_29_test
-        //.github/ci/jobs:envoy-go-checks_steps
+      CONFIGURED_GROUP: envoy-go-checks/envoy-go-checks
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -183,7 +168,6 @@ jobs:
           job: envoy-go-checks
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-go-checks
-          flags: --test_timeout=900
       # The usage line alone: this job runs no go test, and has no Postgres to read.
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Report the CPU time of each test binary
@@ -208,48 +192,24 @@ jobs:
           job-status: ${{ job.status }}
 
   envoy-go-build:
-    if: inputs.job == 'envoy-go-build'
+    # The second term skips a pull request in the caller-qualified form .github/scripts/ci_ok_classes.py
+    # reads for .github/ci/pull-request-held-back.json's hold, since two callers share this file.
+    if: inputs.job == 'envoy-go-build' && (inputs.job != 'envoy-go-build' || github.event_name != 'pull_request')
     name: envoy-go-build-share
     # ubuntu-24.04, the runner release-envoy-listener.yaml builds the release's listener archives on.
     # why: .github/ci-notes/ci-job-envoy-go-checks.md#envoy-go-builds-runner-and-its-limit
     runs-on: ubuntu-24.04
-    # Main's 15 minutes, half again the 9.6 min longest of 695 pull-request runs.
+    # Main's 24 minutes, half again the 15m27s longest run of broad changes to shared Envoy
+    # packages, rounded up.
     # why: .github/ci-notes/ci-job-envoy-go-checks.md#envoy-go-builds-runner-and-its-limit
-    timeout-minutes: 15
+    timeout-minutes: 24
     env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 24 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # openapi_check and guard_repository repeat the OpenAPI and spec-file guard steps below;
       # packing and Go formatting run only in the harness pool.
-      BAZEL_UNIT: envoy-go-build/envoy-go-build
-      BAZEL_TARGETS: >-
-        //packages/envoy/internal/dispatch/architecture/notes:notes_test
-        //packages/envoy/internal/runnerlog:runnerlog_test
-        //packages/envoy/internal/dispatch/specgraph:specgraph_test
-        //packages/envoy/cmd/architecture-check:architecture-check_test
-        //packages/envoy/cmd/spec-check:spec-check_test
-        //packages/envoy/cmd/ci-report:ci-report_test
-        //packages/envoy/cmd/dispatch-readme-guard:dispatch-readme-guard_test
-        //packages/envoy/listenerwire:listenerwire_test
-        //packages/envoy/internal/wirecheck:wirecheck_test
-        //packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test
-        //packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test
-        //packages/contracts:check_go
-        //packages/envoy/internal/dispatch/pmdoc/gen:check
-        //packages/envoy/internal/dispatch/pmdoc/gen:typecheck
-        //packages/envoy/internal/dispatch/pmdoc/gen:differential_test
-        //packages/envoy/cmd/dispatch:openapi_check
-        //packages/envoy/cmd/spec-check:guard_repository
-        //.github/ci/jobs:envoy-go-build_steps
-      BAZEL_UNIT_2: envoy-go-build/vet-darwin
-      BAZEL_TARGETS_2: //packages/envoy:go_vet_darwin
-      BAZEL_UNIT_3: envoy-go-build/services
-      BAZEL_TARGETS_3: >-
-        //packages/envoy/cmd/dispatch:dispatch
-        //packages/envoy/cmd/listener:listener
-        //packages/envoy/internal/cipher/wake:wake
-        //packages/envoy/internal/dispatch/envoy:envoy
-        //packages/envoy/internal/testnats/cmd/refillrig:refillrig
-        //packages/envoy/loadtest/listenerclient:listenerclient
+      CONFIGURED_GROUP: envoy-go-build/envoy-go-build
+      CONFIGURED_GROUP_2: envoy-go-build/vet-darwin
+      CONFIGURED_GROUP_3: envoy-go-build/services
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -276,9 +236,9 @@ jobs:
       # why: .github/ci-notes/ci-job-envoy-go-checks.md#the-two-composite-actions-that-check-the-notes-and-the-spec-files
       - name: Build the architecture-check and spec-check commands together
         # Its own retry arithmetic: 5 x (180 + 5) + 150 + 13 + 47 = 1135 s -> 19 min.
-        # Cut to fit: other work 468 s (run 47450933848) leaves 7 min (floor rule:
-        # .github/ci-budgets.md#the-budgets-note).
-        timeout-minutes: 7
+        # Cut to fit: other work up to 927 s (15m27s, the job's longest run) leaves 8 min (floor
+        # rule: .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 8
         run: |
           bash .github/scripts/build-envoy-command.sh \
             "$RUNNER_TEMP/dispatch-checks/bin" \
@@ -328,14 +288,14 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        # Cut to fit: other work 466 s (run 47450933848) leaves 7 min (floor rule:
-        # .github/ci-budgets.md#the-budgets-note).
-        timeout-minutes: 7
+        # Cut to fit: other work up to 927 s (15m27s, the job's longest run) leaves 8 min (floor
+        # rule: .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 8
       # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
-        # Its floor: 7-day max 10 s (job 145299097006) + ladder 429.5 s -> 8 min, above the 7 min
-        # other work 460 s (run 47450933848) leaves.
+        # Its floor: 7-day max 10 s (job 145299097006) + ladder 429.5 s -> 8 min, the same 8 min
+        # other work up to 927 s (15m27s, the job's longest run) leaves.
         timeout-minutes: 8
         run: |
           . .github/scripts/ci-retry.sh
@@ -369,9 +329,9 @@ jobs:
       # nothing.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
-        # Cut to fit: other work 457 s (run 47450933848) leaves 7 min (floor rule:
-        # .github/ci-budgets.md#the-budgets-note).
-        timeout-minutes: 7
+        # Cut to fit: other work up to 927 s (15m27s, the job's longest run) leaves 8 min (floor
+        # rule: .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 8
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -380,8 +340,8 @@ jobs:
       - name: Pack envoy binaries
         # why: .github/ci-notes/ci-job-envoy-go-checks.md#the-two-steps-whose-scripts-the-gate-does-not-read
         # The entry's own bound, the pool's `--minutes`: 37 + 1075 = 1112 s -> 19 min.
-        # Cut to fit: other work 434 s (run 47450933848) leaves 7 min (floor rule:
-        # .github/ci-budgets.md#the-budgets-note).
+        # Cut to fit: other work up to 927 s (15m27s, the job's longest run) leaves 8 min (floor
+        # rule: .github/ci-budgets.md#the-budgets-note).
         run: |
           pooled_pack_envoy_binaries() {
             archs=$(jq -r '.envoy[]' ../../.github/go-release-targets.json)
@@ -396,7 +356,7 @@ jobs:
             done
           }
           export -f pooled_pack_envoy_binaries
-          ../../.github/scripts/harness-pool.sh start --minutes 7 pack-envoy-binaries bash -e -c pooled_pack_envoy_binaries
+          ../../.github/scripts/harness-pool.sh start --minutes 8 pack-envoy-binaries bash -e -c pooled_pack_envoy_binaries
         working-directory: packages/envoy
       - name: Check Go formatting
         run: |
@@ -430,9 +390,9 @@ jobs:
       # why: .github/ci-notes/ci-job-envoy-go-checks.md#the-pmdoc-differential-and-the-modules-it-builds
       - name: Download the Go modules the pmdoc differential builds
         # Its own retry arithmetic: two calls, 2 x (5 x (180 + 5) + 150) = 2150 s -> 36 min.
-        # Cut to fit: other work 467 s (run 47450933848) leaves 7 min (floor rule:
-        # .github/ci-budgets.md#the-budgets-note).
-        timeout-minutes: 7
+        # Cut to fit: other work up to 927 s (15m27s, the job's longest run) leaves 8 min (floor
+        # rule: .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 8
         env:
           BASE: ${{ steps.migration-base.outputs.base }}
         run: |
@@ -481,7 +441,6 @@ jobs:
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-go-build
-          flags: --test_timeout=600
       # ci_unit_results.py runs the command and writes its real exit status to a receipt, which
       # the `unit envoy-go-build/openapi` job below reads. A step that did not run, or a command
       # that did not finish, leaves no receipt that proves it.
@@ -509,7 +468,6 @@ jobs:
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: services
-          command: build
       - name: Check that no migration a database may have run is edited without its replaces line
         env:
           BASE: ${{ steps.migration-base.outputs.base }}
@@ -527,7 +485,6 @@ jobs:
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: vet-darwin
-          flags: --test_timeout=1800
       # Judge the four native pooled commands after every Bazel step ends.
       - id: harness-wait
         name: Wait for the script harnesses and judge them
@@ -563,11 +520,11 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 468 s (run 47450933848) leaves 7 min (floor rule:
-        # .github/ci-budgets.md#the-budgets-note).
-        timeout-minutes: 7
+        # Cut to fit: other work up to 927 s (15m27s, the job's longest run) leaves 8 min (floor
+        # rule: .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 8
         env:
-          STEP_TIMEOUT_MINUTES: 7 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 8 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go-build
@@ -662,13 +619,14 @@ jobs:
   # only when `dispatch openapi --check` ran over both API versions in this attempt and
   # exited 0. It reads the receipt above and no Bazel result, so a neighbouring unit's pass cannot
   # stand for it. This job evaluates receipts even if an unrelated producer step failed, and runs
-  # only for the envoy-go-build caller, whose job uploads the receipt.
+  # only for the envoy-go-build caller, whose job uploads the receipt, and only when that job was
+  # not skipped (it skips a pull request).
   # It posts no check, and its checkout and its download of this run's artifact need only the
   # read of the repository.
   unit-openapi:
     name: unit envoy-go-build/openapi
     needs: envoy-go-build
-    if: ${{ !cancelled() && inputs.job == 'envoy-go-build' }}
+    if: ${{ !cancelled() && inputs.job == 'envoy-go-build' && needs.envoy-go-build.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

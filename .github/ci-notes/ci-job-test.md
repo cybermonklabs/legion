@@ -11,9 +11,12 @@ ci.yaml's job of each id calls this workflow and passes its own id as `job`, and
 Each caller keeps `needs: changes` and the whole `if:` that decides whether its job runs, so the called workflow's `if:` only picks which of the two that is.
 The two share a file because ci.yaml already calls as many reusable workflows as .github/scripts/check-workflow-files.sh allows it (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 
-On a pull request a change to this file runs the reached targets of `tooling-checks` and, where
-admitted, `test`; `ci-job-test.yaml` keeps these steps out of `ci.yaml` so `ci.yaml` stays within
-its size cap.
+`ci-job-test.yaml` keeps these steps out of `ci.yaml` so `ci.yaml` stays within its size cap.
+On pull requests, a workflow edit requests its configured populations whole before measured
+placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+An edit of ci.yaml requests every eligible configured population before that placement.
+Merge groups request the full required eligible population; native fallbacks run whole
+(.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 
 The two are the halves of what was one job, and no step of either reads the event or a label:
 `tooling-checks` is a Bazel-selected job whose `tooling-checks/tooling-checks` unit runs its
@@ -21,9 +24,9 @@ reached targets through `.github/actions/bazel-test` (the Claude Code plugin bui
 list, the changelog fold, the guides' semantic line breaks and typecheck, and the lint and
 typecheck of the script directories that are no workspace).
 Those are build, lint and typecheck checks, which run on a pull request when Bazel reaches them.
-`test` is a complete native fallback with no per-step filter gates: on every admitted run (in the
-merge queue, on a branch dispatch, or on a pull request carrying `lane:test`,
-.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), it runs its
+`test` is a complete native fallback with no per-step filter gates: .github/ci/pull-request-held-back.json
+does not hold the native test caller, and labels do not select or suppress individual harnesses,
+so every admitted pull-request or merge-group call runs its
 complete set of native harnesses and suites — the `*.test.sh` harnesses under `.github/scripts`,
 `bazel/`, and `scripts/` (`daemon-contract-order.test.sh` and `red-at-base.test.sh`, and also `leak-guard-image-job.test.sh`), the Bun
 suites of `scripts/` and `scripts/e2e/lib`, the Python unittest suite in `scripts/search-measure`,
@@ -105,10 +108,13 @@ an earlier step is queued after it: release-push.test.sh after install-changie,
 disk_watch.test.sh after the user-namespace sysctl, the Go-using harnesses (red-at-base.test.sh,
 go-cache-working-set.test.sh, testcontainers_links.test.sh, go-legs.test.sh,
 check-go-work-sum.test.sh, go-cpu.test.sh, check-legion-release-paths.test.sh,
-release-build-legion.test.sh, and ci-router-outputs.test.sh) after setup-go and its retried
-Go module download, and the selector and cache harnesses (ci-workflow-rules.test.sh,
-fetch-main-history.test.sh, cache-superseded.test.sh, bazel/bazel-select.test.sh,
+release-build-legion.test.sh) after setup-go and its retried Go module download, with
+workflow-expressions.test.sh queued after them, and the selector and cache harnesses
+(ci-workflow-rules.test.sh, fetch-main-history.test.sh, cache-superseded.test.sh,
 bazel/coverage-list.test.sh, and bazel/cache-fill.test.sh) after setup-bazel.
+ci-ok.test.sh, queued before setup-go, holds ci.yaml's fault-lane outputs and the four job gates
+of ci-job-download-retry.yaml beside ci-ok's verdict
+(.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 
 ## The live proofs' libraries step
 

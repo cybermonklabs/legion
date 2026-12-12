@@ -1053,12 +1053,12 @@ jobs:
         id: report-worker
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-        # 1800 + 4675 + 20 + 74 x 150 + 1098 = 18693 s: build key, longest ladder, probe and 74 calls' fault allowance.
+        # 1800 + 4675 + 20 + 76 x 150 + 1110 = 19005 s: build key, longest ladder, probe and 76 calls' fault allowance.
         run: |
-          echo "download-retry: budget 18693 s = 1800 s for the build + 4675 s for its longest ladder + 20 s for the probe + 74 x 150 s of sleeps + 1098 s of failed-attempt allowance, derived in ci-job-download-retry.md"
+          echo "download-retry: budget 19005 s = 1800 s for the build + 4675 s for its longest ladder + 20 s for the probe + 76 x 150 s of sleeps + 1110 s of failed-attempt allowance, derived in ci-job-download-retry.md"
           .github/scripts/download-retry-proof.sh report ${{ matrix.run }} \
             --what "the worker image (packages/daemon/docker/worker.Dockerfile)" \
-            --outcome ${{ steps.worker-build.outcome }} --attempts 5 --floor 0 --budget 18693
+            --outcome ${{ steps.worker-build.outcome }} --attempts 5 --floor 0 --budget 19005
 
       - name: Leave no proxy behind the ci-ok report
         if: always()

@@ -21,7 +21,8 @@ Where a hosted script retries downloads of its own, its full step retry arithmet
   one retried `go install` of `nats-server` at the 180 s module bound (`5 x (180 + 5) + 150 = 1075 s`)
   beside the script's own work (`dispatch-session-settings.sh` retries the same install and is not
   a hosted row).
-- shared-clone-kind.sh and shared-review-kind.sh run scripts/e2e/lib/kind-sandbox.sh, which retries
+- shared-clone-kind.sh, shared-review-kind.sh, role-profile-kind.sh and automatic-upgrade-kind.sh
+  run scripts/e2e/lib/kind-sandbox.sh, which retries
   three 60 s downloads (kind, Agent Sandbox's `sandbox.yaml`, and gVisor's tarball),
   `3 x (5 x (60 + 5) + 150) = 1425 s`, beside their work. Their ghcr.io reads of
   `ghcr.io/cybermonklabs/legion-worker` stay bare so a fault in this repository's own package is
@@ -41,10 +42,14 @@ measured the job's other work.
 
 ## The Kind row's job limit
 
-The five `dispatch_only` Kind rows (shared-clone-kind.sh, shared-review-kind.sh,
-cache-remake-kind.sh, issue-pod-start-kind.sh, and issue-pod-start-small-kind.sh) keep `main`'s
-job limits (75 minutes for shared-clone-kind.sh, 90 minutes for shared-review-kind.sh and
-120 minutes for the other three). None ran in the 14 main runs read for the Round 94 measurement
-sample, and shared-review-kind.sh came later, so they are reported as unmeasured; their
-`run_timeout_minutes` stand one minute below `timeout_minutes` (74, 89 and 119 minutes) as
-`.github/scripts/select-e2e-proofs.sh` requires.
+The seven `dispatch_only` Kind rows (shared-clone-kind.sh, shared-review-kind.sh,
+cache-remake-kind.sh, issue-pod-start-kind.sh, issue-pod-start-small-kind.sh,
+role-profile-kind.sh and automatic-upgrade-kind.sh) keep `main`'s job limits (75 minutes for
+shared-clone-kind.sh, 90 minutes for shared-review-kind.sh, 120 minutes for the next three,
+340 minutes for role-profile-kind.sh and 300 minutes for automatic-upgrade-kind.sh). None ran in
+the 14 main runs read for the Round 94 measurement sample, and shared-review-kind.sh,
+role-profile-kind.sh and automatic-upgrade-kind.sh came later, so they are reported as
+unmeasured; their `run_timeout_minutes` stand one minute below `timeout_minutes` (74, 89, 119,
+339 and 299 minutes) as `.github/scripts/select-e2e-proofs.sh` requires. typed-block-parity.sh,
+which retries nothing of its own, also came after that sample, so its `run_timeout_minutes` is
+19, one minute below its 20.

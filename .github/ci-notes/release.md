@@ -89,19 +89,23 @@ also one of the paths after --.
 The Envoy Oh My Pi plugin. The seed before the first pi-envoy-v* tag is the version line this
 package continues, @sjawhar/pi-legion-envoy, which it was split from: its own name on npm holds
 only a placeholder 0.0.0 until its first publish, so reading it would restart the line at 0.x.
-scripts/pi-plugin-prepack.sh copies this plugin's eleven skills into dist/skills, which every
+scripts/pi-plugin-prepack.sh copies this plugin's skills into dist/skills, which every
 Oh My Pi session loads as the plugin's skills, so a commit there releases whatever its type. Its
-notices generator, the prepack itself and patches/ (the bundle inlines nats.js with
+notices generator, the prepack itself with the module it runs to list the packages a tarball
+bundles whole (scripts/bundled-dependencies.ts), and patches/ (the bundle inlines nats.js with
 patches/nats@2.29.3.patch applied) are shipped build inputs too, so they get the same patch
 release.
 
 ## The Legion plugin's version arguments
 
 The Legion Oh My Pi plugin, seeded as the Envoy one is. scripts/pi-plugin-prepack.sh copies
-this plugin's six skills into dist/skills, which a Legion pane's prompts load, so a commit
-there releases whatever its type. Its notices generator, the prepack itself and patches/ (the
-bundle inlines nats.js through envoy-client, with its patch applied) are shipped build inputs
-too, so they get the same patch release.
+into dist/skills each Legion skill a row of the role skill table names
+(packages/pi-shared/src/role-skills.json), which a Legion pane's prompts load, so a commit
+there releases whatever its type. The community skill packages the tarball
+bundles whole are pinned in packages/pi-legion/package.json. Its notices generator, the prepack
+itself with the module it runs to list those bundled packages (scripts/bundled-dependencies.ts),
+and patches/ (the bundle inlines nats.js through envoy-client, with its patch applied) are
+shipped build inputs too, so they get the same patch release.
 
 ## The Claude plugin's version arguments and the list they come from
 
@@ -109,10 +113,11 @@ The Claude Code plugin, @sjawhar/claude-envoy. Its build runs from
 packages/claude-envoy/scripts/build-inputs.txt, the one statement of what can change this
 plugin's bundles and its generated legion/ plugin, so the paths of `CLAUDE_ENVOY_VERSION_ARGS` are that list's, in this
 order: this package, the workspace packages its bundles inline, pi-legion's agents and all of
-skills/ (scripts/pi-plugin-prepack.sh stages pi-legion's share into legion/skills and this
-package's skills/ links into skills/), the notices generator, the prepack and patches/ (the
-bundles inline nats.js with patches/nats@2.29.3.patch applied). Everything after
-packages/claude-envoy/ is content the plugin ships rather than documentation, so a docs:
+skills/ (scripts/build.ts copies each role's Legion skills into legion/roles/<role>/legion/skills,
+and this package's skills/ links into skills/), the notices generator and patches/ (the bundles
+inline nats.js with patches/nats@2.29.3.patch applied). The community
+skills each role's plugin copies come from the releases this package's manifest pins. Everything
+after packages/claude-envoy/ is content the plugin ships rather than documentation, so a docs:
 commit there still releases: each is a --patch-path. Before the first claude-envoy-v* tag,
 nothing but npm's 0.0.0 placeholder had been published under this name, so --first-npm seeded
 the line at 0.0.0 and the first release bumped from the whole history. Since that tag, the
@@ -120,7 +125,7 @@ newest claude-envoy-v* tag is the previous release and --first-npm is not read.
 
 ## The Go legion's version arguments and the command that prints its envoy packages
 
-The Go `legion`. The binary embeds its prompts (internal/prompts/roles and go), so a docs:
+The Go `legion`. The binary embeds its prompts (`internal/prompts/roles`), so a docs:
 commit there still releases. The notices scripts and the target list are runtime inputs of the
 release archives and worker image, so any change to one needs a new tag rather than a CI-only
 rebuild. The envoy packages of `LEGION_VERSION_ARGS` are every package `go list -deps ./cmd/legion` reaches
@@ -142,8 +147,8 @@ and fails naming each package the list misses, with the targets that link it, or
 links any longer. It fails too naming each module file the build reads that no listed path
 covers: the go.mod of each first-party module it links, and go.work. ci.yaml's lint job holds the
 list to what the release builds legion from (.github/scripts/check-legion-release-paths.sh) on
-every change from which Bazel reaches the targets of its go_notices step gate (the lint job's
-`BAZEL_TARGETS` for its go-notices unit), and runs it after the go-notices restore of the module
+every change from which Bazel reaches the targets of its go_notices step gate (the `lint/go-notices`
+pattern set in `.github/ci/configurations.json`), and runs it after the go-notices restore of the module
 cache: it reads the step that
 expands LEGION_VERSION_ARGS as GitHub Actions runs it, the paths release-push.sh parses out of it,
 and the files git reads them as, so it also holds go.work, the release scripts and the target list,
@@ -306,14 +311,6 @@ line fold-notes prints says which of the two it was, since publish cannot look i
 artifact before it downloads it. legion_build's step of the same name renders legion's the same
 way: the fragments under packages/daemon/.changes/unreleased/ that this release's own commits
 first added, and the same `notes` line says whether there were any.
-
-## Why pi_envoy_build points its manifest at the packed bundle
-
-The committed manifest keeps the source path (extensions/envoy.ts) so repo checkouts (dev
-sessions) load the source without a build. The published tarball ships only the
-self-contained dist bundle, and scripts/pi-plugin-prepack.sh refuses to pack any other
-omp.extensions. Nothing restores the manifest: this job's tree is discarded, and no job commits a
-version, so the committed manifest keeps whatever it last held.
 
 ## Why the packed tarball's repository url is checked in the build jobs
 
@@ -604,15 +601,15 @@ or replaces its image under the rule in
 ## Why the worker image call declares every scope worker-image.yaml names
 
 No `secrets:`: the called workflow reads the cache secrets only in the Bazel steps of ci.yaml's
-call, which passes the three cache secrets by name and which this call skips, and otherwise
+calls, which pass the three cache secrets by name and which this call skips, and otherwise
 reads only GITHUB_TOKEN, which it receives automatically; `inherit` would hand every secret the
 run can read to a job that runs a PR-authored Dockerfile. This job's permissions must cover
 every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the
 `attest` job this call skips: its workflow-level
 block, which applies to the build (packages: write, actions: read and checks: write for the
-ci-ok report its build runs only on ci.yaml's merge_group call,
-.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only, id-token:
-write for the Bazel cache of that call's Bazel steps,
+ci-ok report its build receives on ci.yaml's merge-group and daily calls,
+.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-and-the-daily-full-run, id-token:
+write for the Bazel cache of those calls' Bazel steps,
 .github/ci-notes/ci-caches.md#the-remote-cache, and attestations:
 read for its kept step's read of the image's attestations on a release build), and the block its `attest` job
 declares for itself (id-token and attestations: write, for the image's GitHub attestation).

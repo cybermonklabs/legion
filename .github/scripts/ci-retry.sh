@@ -299,9 +299,6 @@ fi
 # cancel-started-act.sh's removal act's refusals that name a run's head and the base's tip
 # (`$head` and `$tip`, from the run list and the second ref read) and its `::error::` for a refused
 # force-cancel, which quotes the first line gh wrote in the ladder's last attempt;
-# large-pr-lanes.sh's lines that print a pull request's size (`$size`, read from GitHub where the
-# event leaves it out) and the earlier approval-time runs it reads (`run $follow …` and the
-# re-run remedy's run ids);
 # mirror-ci-images.sh's check_go, in its refusal and its `go` notice (the GOLANG_VERSION an
 # image's config holds), and its refusal `landed at $have` (the digest crane read);
 # post-check-run.sh's notice `posted $CHECK_NAME …` (the check run's html_url);

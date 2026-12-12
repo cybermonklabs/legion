@@ -62,6 +62,7 @@ step_test(
         "//packages/pi-envoy:tree",
         "//packages/pi-legion:context_tree",
         "//packages/pi-shared:tree",
+        "//scripts:bundled-dependencies.ts",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:daemon-contract.sh",
         "//scripts:go-third-party-notices.sh",
@@ -260,6 +261,7 @@ filegroup(
         ":all_files",
         "//packages/daemon/cmd/legion:all_files",
         "//packages/daemon/internal/admit:all_files",
+        "//packages/daemon/internal/alertline:all_files",
         "//packages/daemon/internal/api:all_files",
         "//packages/daemon/internal/apifixture:all_files",
         "//packages/daemon/internal/appauth:all_files",
@@ -395,6 +397,7 @@ filegroup(
         ":context_files",
         "//packages/daemon/cmd/legion:context_files",
         "//packages/daemon/internal/admit:context_files",
+        "//packages/daemon/internal/alertline:context_files",
         "//packages/daemon/internal/api:context_files",
         "//packages/daemon/internal/apifixture:context_files",
         "//packages/daemon/internal/appauth:context_files",
@@ -600,4 +603,11 @@ go_srcs(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/workflow",
     ],
+)
+
+# The guides' layout target reads this package's architecture.
+# keep
+exports_files(
+    ["ARCHITECTURE.md"],
+    visibility = ["//:__pkg__"],
 )

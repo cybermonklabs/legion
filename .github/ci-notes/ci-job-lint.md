@@ -8,32 +8,51 @@ The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-
 
 ## Which steps run in the pool, and in which group
 
-lint queues its twenty-seven independent check commands through the harness pool, longest first,
+lint queues its twenty-nine independent check commands through the harness pool, longest first,
 each multi-line script an exported shell function as in envoy-go-build, in two groups.
-Twenty-three are queued after checkout, Setup Bun, `bun install`, the bun.lock check, the base step
-and the base-commit fetch: the install gives them node_modules; the bun.lock check rewrites
+Twenty-four are queued after checkout, Setup Bun, `bun install`, the bun.lock check, the base step,
+the base-commit fetch and setup-bazel: the install gives them node_modules; the bun.lock check rewrites
 bun.lock, which check-playwright-version.sh and the tree-wide scans read; on a merge group the base
-step finds main's commit under the group and fetches it; and the fetch step fetches each base commit
+step finds main's commit under the group and fetches it; the fetch step fetches each base commit
 the daemon API contract check, ShellCheck and the quality report compare with that the checkout
-lacks. Those two steps are the job's only fetches with a depth, and they run one after the other, so
-no pooled command fetches with a depth. Four are queued after setup-go, the `go-notices` restore
+lacks; and setup-bazel puts bazel on the PATH. The two fetch steps are the job's only fetches with a depth, and they run one after the other, so
+no pooled command fetches with a depth. Five are queued after setup-go, the `go-notices` restore
 and the two retried Go module downloads (.github/ci-budgets.md#the-retries-note), since every command
 that runs `go` takes the PATH and cache they leave. The daemon API contract
 check and ShellCheck share one pooled command: the contract check runs only while `JOB_STATUS` is
 `success`, then ShellCheck whatever the contract check did, and the command fails when either
 failed.
 
-The steps after those four are queued are plain steps, and they run while the pool works.
+The steps that ask Bazel about the tree are two of those commands, and each runs its checks one
+after another.
+The image trigger check and `bazel/test-inventory.sh` run no go command, so their command is queued
+in the first group: the graph's first load, most of the image trigger check's time, runs while
+setup-go and the `go-notices` restore run.
+The Gazelle diff and the inventory cases of `.github/scripts/ci-bazel-jobs.test.sh` are the second
+command, queued after the restore: the Go name lists case runs go through
+`.github/scripts/go_build_tags.py`, which can fetch a toolchain into the module cache the restore
+extracts into.
+One Bazel server runs one command at a time, and a second command waits for the first, so a
+bound that started before such a wait would count it.
+So the first command holds `$RUNNER_TEMP/bazel-server.lock` (`flock`) while it runs, and the second
+takes that lock before its first Bazel command; each check's bound (2 minutes for the test
+inventory, 4 for the Gazelle diff, 10 for the inventory cases) is a `timeout` from that check's own
+start, and the second command has no bound of its own, so the wait for the lock is bounded by the
+job's.
+The first command is queued second of the first group and starts at once, long before the second
+is queued, so it takes the lock first.
+Each command fails when any of its checks failed, and runs the checks after a failed one.
+The second command is named by the inventory harness's path, as the pool's harness commands are,
+so its record reads as that harness's verdict (`.github/scripts/go_cpu_record.py#POOL_GROUP`).
+As plain steps after the boundary step, the four ran after every other step: on 40 pull-request
+runs they took 3.4 minutes at the median, the image trigger check 198 seconds of it, while the
+pool had already ended its last command.
+
+The steps after the commands that run go are queued are plain steps, and they run while the pool works.
 The boundary step, the quality report's build and the report's worktree step come next, and the
 report runs in a second pool of its own (`$RUNNER_TEMP/harness-pool/quality`, `--minutes 15`) with
 its own `continue-on-error` wait after the job pool's wait, so it overlaps the required checks
 without entering their verdict.
-The steps that ask Bazel about the tree come last: setup-bazel, the image trigger check, the
-inventory cases of `.github/scripts/ci-bazel-jobs.test.sh`, the Gazelle diff and
-`bazel/test-inventory.sh`.
-One Bazel server runs one command at a time, and a second command waits for the first, so a
-pooled Bazel command would run no sooner than a plain step does; as plain steps after every pooled
-command is queued, they run one after another while both pools work.
 Both waits come after them, before the quality-report upload and check-run post, and before
 "Keep the bun test reports".
 
@@ -163,4 +182,11 @@ Lint runs `bazel run --config=ci //:gazelle -- -mode=diff` once, over every Go p
 It does not filter packages by the changed paths and does not write into the checkout.
 A difference or a failed Gazelle command fails lint and therefore ci-ok.
 The fix is `bazel run //:gazelle` from the repository root, followed by committing the BUILD.bazel files it writes.
-The step runs after setup-bazel, with the caches ci-caches.yaml fills, alongside the pooled non-Bazel checks and before their waits.
+It runs in the pool, first in the command queued after the `go-notices` restore and before the inventory cases, with the caches ci-caches.yaml fills, and before the pool's wait.
+
+## The bound of the inventory cases
+
+The pooled command that runs the Gazelle diff then runs the inventory cases of `.github/scripts/ci-bazel-jobs.test.sh` under `timeout 10m`, from their own start.
+Six of the cases took 202 s in a pod of two shared CPUs (17, 14, 2, 26, 35 and 108 s), once each case asks Bazel a few whole-graph queries in place of one a pattern, a job, a unit or an input.
+The other two took 38 s (every-test-target-in-a-unit) and 27 s (step-directories-declared) in the same pod, and ignored-directories-untracked reads git ls-files and REPO.bazel alone, in under 1 s.
+10 minutes leaves a cold runner's first load of the graph its room: the image trigger check took 113 s of such a load, cold.
