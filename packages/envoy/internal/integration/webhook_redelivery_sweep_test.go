@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
@@ -98,7 +99,7 @@ func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t 
 	if err != nil {
 		t.Fatalf("App client: %v", err)
 	}
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	sweeper := &redeliver.Sweeper{GitHub: client, Open: func(context.Context) (bus.KeyValue, error) { return state, nil }, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
 	if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); err != nil {
 		t.Fatalf("sweep: %v", err)

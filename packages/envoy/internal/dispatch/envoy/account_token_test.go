@@ -1,7 +1,6 @@
 package envoy
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -19,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // accountToken is a compact token whose payload carries exp, signed by nobody: the client reads
@@ -172,7 +173,7 @@ func TestASendForARoleIsMadeOnlyOnDispatchsOwnIdentity(t *testing.T) {
 	defer listener.Close()
 	path := filepath.Join(t.TempDir(), "listener-account-token")
 	writeAccountToken(t, path, accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour)))
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logger := WithLogger(slog.New(slog.NewJSONHandler(&logs, nil)))
 
 	clients := []*Client{New(listener.URL, WithAccountTokenFile(path), logger), New(listener.URL, WithToken("shared"), logger), New(listener.URL, logger)}
@@ -220,7 +221,7 @@ const identityRefusedLine = "dispatch: the Envoy listener did not take Dispatch'
 
 // logLines counts the JSON log lines in logs at level whose msg is msg and whose fields include
 // each of fields.
-func logLines(logs *bytes.Buffer, level, msg string, fields map[string]any) int {
+func logLines(logs *logtest.Buffer, level, msg string, fields map[string]any) int {
 	count := 0
 	for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
 		var record map[string]any
@@ -320,7 +321,7 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 	listener := httptest.NewServer(http.HandlerFunc(stand.serve))
 	defer listener.Close()
 	marked := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "reviewer"}
-	client := func(logs *bytes.Buffer, options ...Option) *Client {
+	client := func(logs *logtest.Buffer, options ...Option) *Client {
 		return New(listener.URL, append(options, WithAccountTokenFile(path), WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))...)
 	}
 
@@ -338,7 +339,7 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 		}
 		stand.mu.Unlock()
 		t.Cleanup(func() { stand.mu.Lock(); stand.before = nil; stand.mu.Unlock() })
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		if _, err := client(&logs, WithToken("shared")).Send(context.Background(), marked); err != nil {
 			t.Fatalf("a send whose token was rotated after its 401: %v", err)
 		}
@@ -350,7 +351,7 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 
 	t.Run("a send for a role refused on two tries fails naming the role and is never made on the shared token", func(t *testing.T) {
 		writeAccountToken(t, path, account)
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		_, err := client(&logs, WithToken("shared")).Send(context.Background(), marked)
 		if err == nil || !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "for role reviewer") {
 			t.Fatalf("a send for a role refused on two tries = %v, want ErrUnavailable naming role reviewer", err)
@@ -369,7 +370,7 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 
 	t.Run("a read refused on two tries is made on the shared token", func(t *testing.T) {
 		writeAccountToken(t, path, account)
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		if _, err := client(&logs, WithToken("shared")).Session(context.Background(), "s1"); err != nil {
 			t.Fatalf("a read refused on the account token, with the shared token held: %v", err)
 		}
@@ -384,7 +385,7 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 
 	t.Run("control: with no shared token held, a read refused on two tries reports the 401", func(t *testing.T) {
 		writeAccountToken(t, path, account)
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		if _, err := client(&logs).Session(context.Background(), "s1"); err == nil || !strings.Contains(err.Error(), "unauthorized") {
 			t.Fatalf("a read refused on the account token with no shared token held = %v, want the listener's 401", err)
 		}
@@ -400,7 +401,7 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			t.Fatalf("remove the token file: %v", err)
 		}
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		shared := client(&logs, WithToken("shared"))
 		if _, err := shared.Session(context.Background(), "s1"); err != nil {
 			t.Fatalf("a read with no readable account token, with the shared token held: %v", err)
@@ -437,10 +438,10 @@ func TestEverySendIsMadeOnDispatchsIdentityAlone(t *testing.T) {
 	listener := httptest.NewServer(http.HandlerFunc(stand.serve))
 	defer listener.Close()
 	unmarked := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"}
-	loggingTo := func(logs *bytes.Buffer) Option { return WithLogger(slog.New(slog.NewJSONHandler(logs, nil))) }
+	loggingTo := func(logs *logtest.Buffer) Option { return WithLogger(slog.New(slog.NewJSONHandler(logs, nil))) }
 
 	t.Run("a client that presents no identity refuses a send with no role before any call", func(t *testing.T) {
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		for _, row := range []struct {
 			holding string
 			client  *Client
@@ -462,7 +463,7 @@ func TestEverySendIsMadeOnDispatchsIdentityAlone(t *testing.T) {
 		}
 	})
 
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	client := New(listener.URL, WithAccountTokenFile(path), WithToken("shared"), loggingTo(&logs))
 
 	t.Run("a send whose identity token the listener refuses on two tries ends with that refusal, and none is made on the shared token", func(t *testing.T) {

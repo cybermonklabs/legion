@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"errors"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -24,21 +23,16 @@ func compactionAskFirst(h *harness) bool {
 
 // TestTheQuestionARestartArmedEndsWithATaskARetiredCompactionServed: a production check look's
 // task is sent, and the daemon restarts before its acknowledgement, so the restored ready claim
-// holds the task unconfirmed with the restart's question armed; the hello sends nothing while the
-// daemon holds the task for a reason of its own (Deps.DeliveryWaits). The session is compacted.
+// holds the task unconfirmed with the restart's question armed; the hello sends nothing while an
+// open project pause holds the task (Deps.Paused). The session is compacted.
 // Under the compaction the earlier prompt's turn runs and ends, and its result confirms the task.
-// The compaction's end gives the claim back idle, and the task retires as served. Then the daemon's
-// reason ends, the agent runs a turn of its own, and the next task comes: it must go to the agent
+// The compaction's end gives the claim back idle, and the task retires as served. Then the pause
+// ends, the agent runs a turn of its own, and the next task comes: it must go to the agent
 // by a send of its own.
 func TestTheQuestionARestartArmedEndsWithATaskARetiredCompactionServed(t *testing.T) {
 	var waits atomic.Bool
 	r := sendOut(t, queuedClaim(), lookTask(), func(h *harness) {
-		h.deps.DeliveryWaits = func(Claim) error {
-			if waits.Load() {
-				return errors.New("the daemon holds the claim's task for a reason of its own")
-			}
-			return nil
-		}
+		h.deps.Paused = func() (int64, bool) { return 1, waits.Load() }
 	})
 	waits.Store(true)
 	h := r.h

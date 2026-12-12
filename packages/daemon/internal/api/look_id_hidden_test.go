@@ -121,6 +121,12 @@ func (p projectedLookState) ObservedState(ctx context.Context, tx pgx.Tx) (State
 	return p.State(ctx, tx)
 }
 
+// Claim is the project's stored claim of token, read through tx from the store State reads the
+// project's claims from.
+func (p projectedLookState) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
+	return p.st.ClaimOfProjectTx(ctx, tx, testProject, token)
+}
+
 // newLookIDFixture builds a fixture with an open production check carrying hiddenLookID and a
 // pending look task whose Delivery.LookID and Delivery.Task both hold hiddenLookID.
 // When sent is false, the claim is launching with the task queued and unsent (DeliveredAt zero).
@@ -652,6 +658,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/claims/activity":              {notRead: "records a claim's background activity heartbeat and answers 204 with no body"},
 		"POST /legion/v1/grants":                       {notRead: "mints a short-lived credential grant and returns only its grantId and expiry"},
 		"POST /legion/v1/controller/secret":            {notRead: "serves a controller startup secret from the daemon's secrets store, reading no claim or check"},
+		"POST /legion/v1/controller/notice":            {notRead: "serves a published controller notice, reading no claim or check"},
 		"POST /legion/v1/controller/github-credential": {notRead: "mints the controller's GitHub App credential, reading no claim or check"},
 		"POST /legion/v1/issues/status":                {notRead: "writes an issue's Dispatch status and answers an empty object or refusal"},
 		"POST /legion/v1/issues/pod-update":            {notRead: "opens an issue's pod-update round and returns only the round's id, its reasons and whether this request opened it"},
@@ -661,6 +668,8 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/waves/release":                {notRead: "releases a wave of child issues and returns only the keys of the children released and started, and of each child held with the issues it waits on"},
 		"POST /legion/v1/phase/backward":               {notRead: "moves an issue backward to an earlier phase and answers an empty object or refusal"},
 		"POST /legion/v1/phase/retry":                  {notRead: "retries a held phase and answers an empty object or refusal"},
+		"POST /legion/v1/escalations":                  {notRead: "queues an architect's escalation to the controller and answers an empty object or refusal"},
+		"POST /legion/v1/stall/stopped":                {notRead: "queues a root architect's stopped stall watch as an alert and answers an empty object or refusal"},
 		"POST /legion/v1/signoff":                      {notRead: "records an architect's sign-off and answers an empty object or refusal"},
 		"POST /legion/v1/roots/close":                  {notRead: "closes a root issue and answers an empty object or refusal"},
 		"POST /legion/v1/children/park":                {notRead: "removed route that always refuses with a static message"},
@@ -689,6 +698,14 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/operator/project/p0-bound/clear": {
 			notRead: "operator P0 bound clear; returns only the bound",
 		},
+
+		// The confirmation of the release of an issue pod that no path can read, and the reads of an
+		// issue's records: each answers that issue's records alone.
+		"POST /legion/v1/issues/pod-release-confirmation":          {notRead: "records a person's confirmation of an issue pod's release and returns only that issue's pod release records, which read no claim or check"},
+		"GET /legion/v1/issues/pod-release-records":                {notRead: "returns only an issue's pod release records, which read no claim or check"},
+		"POST /legion/v1/operator/issues/pod-release-confirmation": {notRead: "operator confirmation of an issue pod's release; returns only the issue's pod release records"},
+		"GET /legion/v1/operator/issues/pod-release-records":       {notRead: "operator read of an issue's pod release records; reads no claim or check"},
+
 		"/": {notRead: "catch-all 404 handler answering a static 'no route' refusal"},
 	}
 

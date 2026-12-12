@@ -27,6 +27,9 @@
 -- the version while the 'spec' this migration backfilled stays, which the check refuses too.
 -- Either way the whole fact fails, so a rolled-back daemon can neither refuse a READY nor
 -- release one it is already holding, until it is rolled on.
+--
+-- It carries no way back: a deployment that has to leave this release leaves it forward, and an
+-- image rolled back runs with its design gate unwritable until it is rolled on.
 alter table design_gates add column step text not null default 'spec'
   check (step in ('decisions', 'criteria', 'spec'));
 alter table design_gates drop constraint design_gates_pkey;

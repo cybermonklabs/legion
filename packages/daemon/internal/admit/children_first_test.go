@@ -51,7 +51,7 @@ func cfTree(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 func openGate(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
 	t.Helper()
 	applyFact(t, pool, admission, id, intake.DispatchArtifact{Key: cfRoot, ArtifactID: "artifact-1",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}})
+		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
 }
 
 // releaseChild applies the todo event the architect's release_children makes for a child of

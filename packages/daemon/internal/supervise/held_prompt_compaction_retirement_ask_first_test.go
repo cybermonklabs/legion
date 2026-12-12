@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"errors"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -24,19 +23,14 @@ func retirementAskFirst(h *harness) bool {
 
 // compactedAfterARestart is a production check look's task whose send was out when the daemon
 // restarted (unconfirmed, unacknowledged, the restart's question armed), held unsent through the
-// hello by a reason of the daemon's own (Deps.DeliveryWaits, while waits holds), then a compaction
+// hello by an open project pause (Deps.Paused, while waits holds), then a compaction
 // under which the earlier prompt's turn runs and ends, and its result confirms the task while the
 // claim is working for the compaction. It answers the rig over the restored connection and the
 // compaction's release and answer channel.
 func compactedAfterARestart(t *testing.T, waits *atomic.Bool) (r *heldRig, release func(), compacted chan error) {
 	t.Helper()
 	old := sendOut(t, queuedClaim(), lookTask(), func(h *harness) {
-		h.deps.DeliveryWaits = func(Claim) error {
-			if waits.Load() {
-				return errors.New("the daemon holds the claim's task for a reason of its own")
-			}
-			return nil
-		}
+		h.deps.Paused = func() (int64, bool) { return 1, waits.Load() }
 	})
 	waits.Store(true)
 	h := old.h

@@ -110,9 +110,8 @@ export interface DispatchToolResult {
    *  each line to stderr. The text already says what the reader needs. */
   readonly warnings?: readonly string[];
   /** The call was answered and did nothing: Dispatch refused the write and the text says so.
-   *  A tool reads the text, so this rides beside it; the dispatch CLI exits 1 on it, which is
-   *  what `skill://dispatch` promises a refusal is, so a script that reads the status is not
-   *  told a create happened. */
+   *  The dispatch CLI exits 1 on it, so a script that reads the status is not told a create
+   *  happened. */
   readonly refused?: boolean;
 }
 
@@ -184,6 +183,11 @@ export interface ResolvedArtifact {
   readonly owner: Owner;
   readonly issue?: IssueDetails;
   readonly artifact: Artifact;
+  /** Set where Dispatch's answer of the document said its retirement record holds it at the
+   *  read's cut (`Dispatch-Document-Retired`, `DocumentRead.retired`); a read command finds such a
+   *  document by its slug or its whole id (`resolveArtifact`'s `retired`). Never set because a
+   *  list left the document out. */
+  readonly retired?: true;
 }
 export interface OwnerResolution {
   readonly args: ToolArguments;

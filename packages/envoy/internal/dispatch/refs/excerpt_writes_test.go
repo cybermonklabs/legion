@@ -397,9 +397,10 @@ const refsIndexQuery = `
 // new index, or a known one reading another column, is a decision someone makes rather than a
 // write cost a change brings in unseen. Then each writer of this build runs over a document whose
 // rows hold the current cut - QueueRecordExcerpts at a newer version and at the version recorded,
-// RecordExcerpts at the latest version, MarkStaleExcerpts - and a second ClearExcerpts runs over a
-// document whose rows are owed already, as a second version too large to cut before any drain
-// does: every row of refs whose excerpt and owed state the writer leaves keeps its xmin and every
+// RecordExcerpts at the latest version, MarkStaleExcerpts, and QueueWithExcerpts adding a mention
+// at a newer version and at the version recorded - and a second ClearExcerpts runs over a document
+// whose rows are owed already, as a second version too large to cut before any drain does:
+// every row of refs whose excerpt and owed state the writer leaves keeps its xmin and every
 // column. Main's record writes every row stamped below its version, whatever it holds, and main's
 // ClearExcerpts writes every row of the document, those owed already among them.
 func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
@@ -484,6 +485,49 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 			t.Fatalf("mark stale excerpts: %v", err)
 		}
 	})
+
+	// Both a new version and a replay may discover a new mention beside unchanged survivors.
+	// The insert supplies its cut directly, so even the following recorder updates no row.
+	foundRefs := text.Refs(second.located)
+	excerpts := maps.Clone(second.excerpts)
+	for _, test := range []struct {
+		name, target string
+		advance      bool
+	}{
+		{name: "QueueWithExcerpts at a newer version", target: "CORE-4", advance: true},
+		{name: "QueueWithExcerpts at the version recorded", target: "CORE-5"},
+	} {
+		target := Target{Kind: "issue", ID: test.target}
+		excerpt := model.GraphExcerpt{BlockID: "cite-" + test.target, Text: "A new mention of dispatch://" + test.target + "."}
+		foundRefs = append(foundRefs, text.Ref{Kind: target.Kind, ID: target.ID})
+		excerpts[target] = excerpt
+		before := refsRows(t, database.Pool)
+		writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
+			if test.advance {
+				if _, err := tx.Exec(ctx, `
+					insert into artifact_versions (artifact_id, number, markdown, authors)
+					values ($1, 3, $2, '[]')
+				`, current, second.markdown); err != nil {
+					t.Fatalf("write version 3: %v", err)
+				}
+			}
+			replacement, err := PlanReplace(ctx, tx, "artifact", current, foundRefs, nil)
+			if err != nil {
+				t.Fatalf("plan %s: %v", test.name, err)
+			}
+			if updates := writePhase(t, tx, test.name, func(b *store.WriteBatch) {
+				replacement.QueueWithExcerpts(b, 3, excerpts)
+				QueueRecordExcerpts(b, current, 3, excerpts)
+			}); updates != 0 {
+				t.Errorf("%s updated %d mention rows, want 0", test.name, updates)
+			}
+		})
+		requireUntouched(t, test.name, before, refsRows(t, database.Pool))
+		if got, want := documentRows(t, database.Pool, current)[test.target].excerpt, stamped(3, excerpt); got != want {
+			t.Fatalf("after %s the new mention of %s holds %+v, want its inserted cut %+v", test.name, test.target, got, want)
+		}
+		requireFreshness(t, database.Pool, test.name, current, 3)
+	}
 
 	// A document whose rows a version too large to cut owed, before any drain records them.
 	var owed string

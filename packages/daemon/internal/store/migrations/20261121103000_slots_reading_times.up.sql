@@ -39,12 +39,10 @@
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon that shares the database stopped and before
--- the release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. The tables and the
--- column are one for every project of the database, so every daemon of it moves together, on the
--- way up and on the way back. docs/kubernetes.md, "Rolling back the release that reads the slots",
--- carries the same block, internal/textcheck's TestTheSlotsReadingWayBackIsOneTextInTheHeaderAndTheGuide
--- holds the two to one text, and internal/store's TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads
--- runs this one.
+-- the release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
+-- ON_ERROR_STOP=1. The tables and the column are one for every project of the database, so every
+-- daemon of it moves together, on the way up and on the way back. internal/store's
+-- TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads runs it.
 --
 -- The outbox delete takes the tick notices this release queued and had not sent when the daemon
 -- stopped. A sent notice leaves no row, since the outbox deletes a row once it is delivered, so

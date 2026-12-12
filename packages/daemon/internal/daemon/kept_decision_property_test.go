@@ -236,11 +236,11 @@ type keptPublisher struct {
 }
 
 func (p *keptPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (string, error) {
-	return "", p.publish(topic, message, payload, key, false)
+	return "", p.publish(topic, message, unmarked(payload), key, false)
 }
 
 func (p *keptPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
-	return false, p.publish(topic, message, payload, key, true)
+	return false, p.publish(topic, message, unmarked(payload), key, true)
 }
 
 func (p *keptPublisher) publish(topic, message string, payload any, key string, keep bool) error {
@@ -3527,8 +3527,11 @@ func (r *keptRun) unblockAndPromote() {
 	r.tracef("quiesce: %s is finished and the line promoted; last-row=%d", keptBlocker, r.lastRow())
 }
 
-// readRank answers admission's committed request without running an extra modeled step.
+// readRank settles the owed pass and its rank asks without running an extra modeled step.
 func (r *keptRun) readRank() error {
+	if err := payOwedPasses(r.ctx, r.pool, r.engine, r.admission); err != nil {
+		return err
+	}
 	return testrank.DrainAdmission(r.ctx, r.pool, r.admission, r.engine, r.admission)
 }
 

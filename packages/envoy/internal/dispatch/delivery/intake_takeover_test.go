@@ -6,13 +6,17 @@ package delivery
 // subscription up rather than leaving a binding no other process can see.
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -33,6 +37,8 @@ type takeOverAttempt struct {
 // TestTwoProcessesPollingOneDurableNeverBothBindIt does, orders the two attempts itself rather
 // than leaving them to two tickers, and a row that wants the intake's own loop runs it
 // (startIntake, runNotingAttempts).
+// Its client creates no stream (bus.Connect): a row whose process reaches the durable creates the
+// stream it is on first, through a client that owns it (intakeTestClient).
 func newTakeOverProcess(t *testing.T, pool *store.Pool, natsURL string) *takeOverAttempt {
 	t.Helper()
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
@@ -114,6 +120,192 @@ func requireOneBinder(t *testing.T, publisher *bus.Client, first, second *takeOv
 	info := awaitPushBound(t, publisher, "", "the durable the two processes polled is bound to neither of them")
 	if info.Config.DeliverSubject != bound[0] {
 		t.Fatalf("the durable delivers to %s, want the one binder's subject %s", info.Config.DeliverSubject, bound[0])
+	}
+}
+
+// A check can begin its lookup after the hold's loss deadline, before the run loop selects Lost.
+// It must return without waiting for NATS to reconnect or for another move of the hold's clock.
+func TestADurableLookupAfterHoldLossEndsBeforeTheConnectionReturns(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	intakeTestClient(t)
+	proxy := testnats.StartProxy(t, testnats.URL(t))
+	process := newTakeOverProcess(t, pool, proxy.URL())
+	intake := process.intake
+	holdClock := fakeIntakeClock()
+	intake.holdClock = holdClock
+	leases := &cuttableLeases{pool: intake.leases}
+	intake.leases = leases
+	t.Cleanup(func() {
+		proxy.Restore()
+		leases.cut.Store(false)
+	})
+
+	// Drive the attempt and lookup ourselves, as TestTwoProcessesPollingOneDurableNeverBothBindIt
+	// drives its attempts, so the run loop cannot select Lost and clear the hold before this late
+	// lookup begins.
+	intake.attempt(ctx)
+	if intake.hold == nil || process.delivers() == "" {
+		t.Fatal("control: the process never took the durable under its hold")
+	}
+	info, err := intake.lookupDurable(ctx)
+	if err != nil {
+		t.Fatalf("control: read the durable while the hold and connection are live: %v", err)
+	}
+	if info.Config.DeliverSubject != process.delivers() {
+		t.Fatalf("control: the durable delivers to %s, want this process's subject %s",
+			info.Config.DeliverSubject, process.delivers())
+	}
+
+	leases.cut.Store(true)
+	proxy.Cut()
+	waitFor(t, func() bool { return !process.client.Connected() }, func() string {
+		return "the holder's client still reads connected after its link was cut"
+	})
+	deadline := loseHold(t, holdClock, intake)
+	// The caller must outlive Receive's GiveUpAt alarm.
+	lookup, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	returned := make(chan error, 1)
+	go func() {
+		_, err := intake.lookupDurable(lookup)
+		returned <- err
+	}()
+	err = testwait.Receive(t, "the late durable lookup to return at the lost hold, with NATS still cut and the hold clock unmoved", returned)
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, bus.ErrReconnecting) {
+		t.Fatalf("the late durable lookup answered %v, want the hold's deadline ending its wait for the connection", err)
+	}
+	if err := lookup.Err(); err != nil {
+		t.Fatalf("control: the caller ended before the late lookup returned: %v", err)
+	}
+	if process.client.Connected() {
+		t.Fatal("control: the connection returned before the late lookup did")
+	}
+	if now := holdClock.Now(); !now.Equal(deadline) {
+		t.Fatalf("control: the hold clock moved to %s, want the loss deadline %s", now, deadline)
+	}
+}
+
+// A read begun while disconnected must release the consumer lease without waiting for admission.
+// The hold and caller stay live, and the same intake can take the durable on its next attempt.
+func TestATakeOverReadMadeWhileDisconnectedReleasesItsConsumerLease(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	intakeTestClient(t)
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t),
+		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchDeliveryDurable)
+	proxy := testnats.StartProxy(t, relay.URL())
+	process := newTakeOverProcess(t, pool, proxy.URL())
+	intake := process.intake
+	intake.takeHold(ctx)
+	if intake.hold == nil {
+		t.Fatal("control: the intake never took the durable's hold")
+	}
+	relay.Arm(0)
+	proxy.Cut()
+	waitFor(t, func() bool { return !process.client.Connected() }, func() string {
+		return "the take-over's client still reads connected after its link was cut"
+	})
+	call, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	type answer struct {
+		ran bool
+		err error
+	}
+	returned := make(chan answer, 1)
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		proxy.Restore()
+		testwait.Receive(t, "the disconnected take-over read's goroutine to finish", done)
+	})
+	go func() {
+		defer close(done)
+		var readErr error
+		ran := duty.Exclusive(call, intake.tuning.log, intake.leases, consumerLease(intake.name), time.Time{}, 0,
+			func(leased context.Context) { _, readErr = intake.readDurable(leased) })
+		returned <- answer{ran: ran, err: readErr}
+	}()
+	got := testwait.Receive(t, "the disconnected take-over read to release its consumer lease before reconnect", returned)
+	if !got.ran || !errors.Is(got.err, bus.ErrReconnecting) || errors.Is(got.err, bus.ErrRequestLostWithConnection) {
+		t.Fatalf("the disconnected take-over read ran=%t error=%v, want the lease taken and a native reconnect refusal", got.ran, got.err)
+	}
+	if call.Err() != nil || process.client.Connected() || !intake.holds() {
+		t.Fatalf("control: the caller ended (%v), connection returned (%t), or hold was lost (%t)",
+			call.Err(), process.client.Connected(), !intake.holds())
+	}
+	if subject := process.delivers(); subject != "" {
+		t.Fatalf("the disconnected take-over read bound deliver subject %s, want none", subject)
+	}
+	if held, err := duty.LeaseHeld(ctx, pool, consumerLease(intake.name)); err != nil || held {
+		t.Fatalf("the disconnected take-over read left its consumer lease held=%t error=%v", held, err)
+	}
+	if sent := relay.Sent(); sent != 0 {
+		t.Fatalf("the disconnected take-over read sent %d consumer requests, want none", sent)
+	}
+	proxy.Restore()
+	waitFor(t, process.client.Connected, func() string { return "the take-over's connection did not return" })
+	intake.attempt(ctx)
+	if process.delivers() == "" {
+		t.Fatal("the next attempt did not bind the durable after the connection returned")
+	}
+}
+
+// A read lost under the consumer lease ends that attempt instead of retrying under the lease.
+// The next attempt, outside the old lease, can read again and bind the durable.
+func TestATakeOverReadLostInFlightReleasesItsConsumerLeaseBeforeTheNextAttempt(t *testing.T) {
+	t.Parallel()
+	logs := captureIntakeLogs(t)
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	intakeTestClient(t)
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t),
+		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchDeliveryDurable)
+	process := newTakeOverProcess(t, pool, relay.URL())
+	intake := process.intake
+	// The first read is attempt's lookup outside the lease; the second is takeOver's under it.
+	relay.PassThenDrop(1, 1)
+	call, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	returned := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the interrupted take-over attempt's goroutine to finish", returned)
+	})
+	go func() {
+		defer close(returned)
+		intake.attempt(call)
+	}()
+	waitFor(t, func() bool { return relay.Sent() >= 2 }, func() string {
+		return "the take-over never sent its consumer read under the lease"
+	})
+	if held, err := duty.LeaseHeld(ctx, pool, consumerLease(intake.name)); err != nil || !held {
+		t.Fatalf("control: the interrupted consumer read holds no lease: held=%t error=%v", held, err)
+	}
+	conn := process.client.Connection()
+	before := conn.Stats().Reconnects
+	relay.Drop()
+	waitFor(t, func() bool { return conn.Stats().Reconnects > before }, func() string {
+		return "the interrupted take-over's connection did not reconnect through the relay"
+	})
+	testwait.Receive(t, "the interrupted take-over attempt to release its consumer lease without retrying", returned)
+	if call.Err() != nil {
+		t.Fatalf("control: the caller ended before the interrupted take-over returned: %v", call.Err())
+	}
+	if subject := process.delivers(); subject != "" {
+		t.Fatalf("the interrupted take-over retried under its consumer lease and bound %s, want no binding until the next attempt", subject)
+	}
+	if !loggedMessage(logs(), "dispatch delivery: look up NATS consumer") {
+		t.Fatal("the interrupted take-over did not log the consumer read it gave up")
+	}
+	if held, err := duty.LeaseHeld(ctx, pool, consumerLease(intake.name)); err != nil || held {
+		t.Fatalf("the interrupted take-over left its consumer lease held=%t error=%v", held, err)
+	}
+	intake.attempt(ctx)
+	if process.delivers() == "" {
+		t.Fatal("the next attempt did not bind the durable after the interrupted read")
 	}
 }
 
@@ -226,7 +418,7 @@ func TestATakeOverWhoseCreateNeverLandsGivesItsSubscriptionUp(t *testing.T) {
 	waitFor(t, func() bool {
 		subscribed.keys.mu.Lock()
 		defer subscribed.keys.mu.Unlock()
-		return subscribed.keys.stopped
+		return subscribed.keys.drains.Stopped()
 	}, func() string {
 		return fmt.Sprintf("the take-over whose create never landed kept its subscription: creates=%d; %s; logs %v",
 			attempts.Load(), consumerState(publisher), logs())

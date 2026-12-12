@@ -12,6 +12,9 @@
 -- constraint if it exists before adding it, so it is safe on a database at either branch.
 --
 -- There is no down file: migrations here are forward-only.
+--
+-- It carries no way back of its own: the way back of 20261113110610_drop_claim_update_answer_marks,
+-- of the same release, deletes every queued update_ask row.
 alter table outbox drop constraint if exists outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
   'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',

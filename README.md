@@ -130,7 +130,7 @@ bun run docs:dev
 | `skills/` | The skills Legion's agents load: the architect, the controller, the phase workers, Dispatch, Envoy and the review rubrics. |
 | `deploy/kubernetes/` | Example files for running Legion on Kubernetes: `legion.yaml`, the controller's file, and a model route. |
 | `docs/site/` | The documentation site, in Astro Starlight. |
-| `STRATEGY.md` | What Legion and Dispatch are for, their key metrics, tracks, commitments, and the boundaries that need the owner's decision. The design principles are the `## Design principles` section of `AGENTS.md`. |
+| `STRATEGY.md` | What Legion and Dispatch are for, their key metrics, tracks, commitments, and the boundaries that need the owner's decision; the design principles are the `## Design principles` section of `ARCHITECTURE.md`. |
 | `docs/` | Beside the site: the Kubernetes runtime's reference (`kubernetes.md`), plans and learnings. |
 | `scripts/` | The live end-to-end proofs (`scripts/e2e/`) and repository tooling. |
 | `patches/` | Dependency patches Bun applies at install. The `patchedDependencies` field in [`package.json`](package.json) lists them. |
@@ -170,14 +170,14 @@ gofmt -l packages/daemon packages/envoy
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
 bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or harness target through Bazel (CI runs `--config=ci` plus any tag/race config)
 bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
-bazel/affected.sh origin/main HEAD                           # test targets bazel-diff reaches between base and head (hashes both commits, stores nothing between runs)
+python3 bazel/bazel_patterns.py inventory                     # configured populations, literal flags and executor/cache shapes from the one CI catalog
 bazel/test-inventory.sh                                      # check every tracked test file belongs to a Bazel test target
 go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change, as the lint job's quality report prints them (needs Docker and Bun; its tsc row copies each side's tree, untracked files and installed node_modules included, the head's beside it, which for --head HEAD is beside the checkout, whose parent must be writable, and the base's beside its worktree in the report's temporary directory, so both places need room for a copy; the row removes each copy when it ends, but an interrupted run, or a row the report stops waiting for, leaves the head's copy behind, a .quality-tsc-twin-* directory, which `rm -rf ../.quality-tsc-twin-*` run in the checkout removes, and an interrupted run also leaves that temporary directory, a quality-run-* directory under $TMPDIR, else /tmp, with the base worktree and the base's copy in it, which `rm -rf "${TMPDIR:-/tmp}"/quality-run-*` and then `git worktree prune` in the checkout remove)
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
 
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
-every role. `skills/legion-worker/references/tools.md` keeps in the pod the tests and files a role
+every role. `packages/daemon/internal/prompts/roles/pod.md` keeps in the pod the tests and files a role
 added or changed, run by name, such as
 `go -C packages/daemon test ./internal/api -run '^TestName$'`,
 `(cd packages/<package> && bun test <file> -t '<test name>')` and `bun test scripts/<file>`. It
@@ -189,8 +189,9 @@ vet and build, such as `go -C packages/daemon test ./...`, `go -C packages/envoy
 Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEGION_TEST_PG_DSN`
 set, to CI. It names no other whole-package
 `(cd packages/<package> && bun run typecheck && bun run test)`, whose test run is a whole-package
-suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It leaves the
-place of those heavy runs to the project's deployment instructions. These whole runs leave the
+suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It sends those
+heavy runs to the deployment repository's `legion/remote-test/legion-remote-test.sh`, at a pushed
+commit (its guide is beside it). These whole runs leave the
 pod, and CI runs each of them, on the pull request or, for a slow suite the pull request holds
 back, in the merge queue. CI's run of `packages/dispatch`'s `test` script, whose lanes run in two
 jobs, has no Postgres, so its cases that need `LEGION_TEST_PG_DSN` skip there. A role whose change
@@ -276,7 +277,10 @@ entry.
 
 A package's own commands are in its `README.md` where it has one, and the `AGENTS.md` at the root
 and beside most packages holds the rules for working in that part; `skills/AGENTS.md` covers the
-skills, and `CONTRIBUTING.md` the pull request process. The documentation site's
+skills, and `CONTRIBUTING.md` the pull request process.
+The `ARCHITECTURE.md` at the root holds the design principles and the layout of the components,
+and the one beside each package holds that package's architecture.
+The documentation site's
 [contributing page](https://cybermonklabs.github.io/legion/contributing/) covers writing its pages.
 
 ## License

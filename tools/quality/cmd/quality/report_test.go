@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -404,6 +407,163 @@ func TestReportRemovesTheBaseWorktree(t *testing.T) {
 	}
 }
 
+// A real deferred Git removal takes longer than the cancellation grace, with dependencies in
+// the worktree. Delay only removal so the regression does not depend on filesystem speed.
+func TestReportNormalTeardownRemovesPreparedWorktreeAfterCleanupGrace(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "plan9" {
+		t.Skip("the delayed Git wrapper requires a POSIX shell")
+	}
+	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	delay := reportCleanupTimeout + time.Second
+	script := fmt.Sprintf(`#!/bin/sh
+if [ "$3" = worktree ] && [ "$4" = remove ]; then
+	sleep %d || exit
+fi
+exec "$QUALITY_TEST_REAL_GIT" "$@"
+`, int(delay/time.Second))
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QUALITY_TEST_REAL_GIT", realGit)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var baseRoot string
+	prepare := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
+		if side.Name == "base" {
+			baseRoot = side.Root
+			testgit.Write(t, baseRoot, map[string]string{"node_modules/fixture/index.js": "module.exports = {};\n"})
+		}
+		return run.Result{Version: "1.0.0", Inputs: 1}, nil
+	}
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}, run: prepare})
+	stubWorker(t, jobStarted, nil)
+	atJobMinute(t, 20)
+	started := time.Now()
+	failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, noEnv, nil)
+	if err != nil || failedRow {
+		t.Fatalf("report = failed %v, %v; want successful normal teardown", failedRow, err)
+	}
+	if row := rowOf(t, r, census.Golangci); row.Status != run.StatusRan {
+		t.Fatalf("row %+v, want ran", row)
+	}
+	if elapsed := time.Since(started); elapsed < delay {
+		t.Fatalf("report and teardown took %v, want a removal delayed by %v", elapsed, delay)
+	}
+	if baseRoot == "" {
+		t.Fatal("the report did not prepare a base worktree")
+	}
+	if _, err := os.Stat(baseRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("prepared worktree remains: %v", err)
+	}
+	if list := testgit.Git(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
+		t.Fatalf("worktree list %q, want the repository's own worktree alone after slow removal", list)
+	}
+}
+
+// The job deadline expires inside a real deferred removal, after successful rows and outputs.
+// It must start the removal grace without waiting for the report's longer deadline.
+func TestReportNormalTeardownObservesEarlierJobDeadline(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "plan9" {
+		t.Skip("the blocked Git wrapper requires a POSIX shell")
+	}
+	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	removing := filepath.Join(bin, "removing")
+	script := `#!/bin/sh
+if [ "$3" = worktree ] && [ "$4" = remove ]; then
+	: > "$QUALITY_TEST_REMOVAL_STARTED"
+	exec sleep 60
+fi
+exec "$QUALITY_TEST_REAL_GIT" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QUALITY_TEST_REAL_GIT", realGit)
+	t.Setenv("QUALITY_TEST_REMOVAL_STARTED", removing)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var jobEnds time.Time
+	observe := func(ctx context.Context, _ run.Env, _ run.Side, _ run.Plan) (run.Result, error) {
+		jobEnds, _ = ctx.Deadline()
+		return run.Result{Version: "1.0.0", Inputs: 1}, nil
+	}
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}, run: observe})
+	stubWorker(t, jobStarted, nil)
+	atJobMinute(t, 27)
+	clock := nowFunc
+	nowFunc = func() time.Time { return clock().Add(-5 * time.Second) }
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	// A wrong caller context must fail here rather than wait for the 14-minute report limit.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var stdout bytes.Buffer
+	f := reportFlags{repo: repo, head: "HEAD", out: t.TempDir(), deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}
+	failedRow, err := runReport(ctx, f, &stdout, noEnv, nil)
+	finished := time.Now()
+	if err != nil || failedRow {
+		t.Fatalf("report = failed %v, %v; want successful rows before deferred removal", failedRow, err)
+	}
+	if !strings.Contains(stdout.String(), "the report's deadline is 5s, what the job's 30m limit leaves less 3m") {
+		t.Fatalf("summary %q does not name the earlier job deadline", stdout.String())
+	}
+	info, err := os.Stat(removing)
+	if err != nil {
+		t.Fatalf("deferred worktree removal did not start: %v", err)
+	}
+	if jobEnds.IsZero() || !info.ModTime().Before(jobEnds) {
+		t.Fatalf("removal started at %v, want before the job deadline %v", info.ModTime(), jobEnds)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("teardown waited for the test's root guard instead of the earlier job deadline: %v", ctx.Err())
+	}
+	if afterDeadline := finished.Sub(jobEnds); afterDeadline < reportCleanupTimeout || afterDeadline > reportCleanupTimeout+5*time.Second {
+		t.Fatalf("teardown ended %v after the job deadline, want one %v grace plus session and pipe bounds", afterDeadline, reportCleanupTimeout)
+	}
+	for _, want := range []string{
+		"quality: remove base worktree ",
+		"git worktree remove --force ",
+		"context canceled",
+		fmt.Sprintf("the %v cleanup grace after cancellation passed: context deadline exceeded", reportCleanupTimeout),
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Fatalf("cleanup log %q lacks %q", logs.String(), want)
+		}
+	}
+}
+
+func TestReportRemovesTheBaseWorktreeAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopReport := func(ctx context.Context, _ run.Env, _ run.Side, _ run.Plan) (run.Result, error) {
+		cancel()
+		return run.Result{}, ctx.Err()
+	}
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}, run: stopReport})
+	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
+	var stdout bytes.Buffer
+	f := reportFlags{repo: repo, head: "HEAD", out: t.TempDir(), deadline: time.Minute}
+	if failedRow, err := runReport(ctx, f, &stdout, noEnv, nil); err != nil || !failedRow {
+		t.Fatalf("cancelled report = failed %v, %v; want a failed row and no output error", failedRow, err)
+	}
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf("report context ended with %v, want context.Canceled", ctx.Err())
+	}
+	if list := testgit.Git(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
+		t.Fatalf("worktree list after cancellation %q, want the repository's own worktree alone", list)
+	}
+}
+
 // TestReportKeepsTheWorktreesOnARunner: a GitHub runner is thrown away after the job, so the
 // report spends none of its step's limit removing its worktrees there.
 func TestReportKeepsTheWorktreesOnARunner(t *testing.T) {
@@ -422,6 +582,132 @@ func TestReportKeepsTheWorktreesOnARunner(t *testing.T) {
 	if list := testgit.Git(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 2 {
 		t.Fatalf("worktree list %q, want the base worktree kept beside the repository's own", list)
 	}
+}
+
+func TestReportCleanupsBoundBlockedRemovalAfterCancellation(t *testing.T) {
+	for _, phase := range []string{"already cancelled", "during removal", "report deadline"} {
+		t.Run(phase, func(t *testing.T) {
+			var logs bytes.Buffer
+			previous := log.Writer()
+			log.SetOutput(&logs)
+			t.Cleanup(func() { log.SetOutput(previous) })
+
+			type cleanupKey struct{}
+			parent := context.WithValue(context.Background(), cleanupKey{}, "kept")
+			var reportCtx context.Context
+			var cancel context.CancelFunc
+			if phase == "report deadline" {
+				reportCtx, cancel = context.WithTimeout(parent, 100*time.Millisecond)
+			} else {
+				reportCtx, cancel = context.WithCancel(parent)
+			}
+			defer cancel()
+			if phase == "already cancelled" {
+				cancel()
+			}
+			cleanup := &cleanups{}
+			var order []string
+			var removalCtx context.Context
+			cleanupErr := errors.New("next removal failed")
+			cleanup.add("earlier removal", func(ctx context.Context) error {
+				order = append(order, "earlier")
+				if ctx != removalCtx || !errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+					t.Errorf("later cleanup did not share the exhausted context: %v", context.Cause(ctx))
+				}
+				return cleanupErr
+			})
+			cleanup.add("blocked removal", func(ctx context.Context) error {
+				order = append(order, "blocked")
+				removalCtx = ctx
+				if ctx.Err() != nil || ctx.Value(cleanupKey{}) != "kept" {
+					t.Errorf("cleanup inherited cancellation or lost context values: %v", ctx.Err())
+				}
+				if deadline, ok := ctx.Deadline(); ok {
+					t.Errorf("cleanup has a fixed deadline %v before its cancellation grace ends", deadline)
+				}
+				if phase == "during removal" {
+					timer := time.AfterFunc(100*time.Millisecond, cancel)
+					defer timer.Stop()
+				}
+				<-reportCtx.Done()
+				cancelled := time.Now()
+				guard := time.NewTimer(reportCleanupTimeout + time.Second)
+				defer guard.Stop()
+				select {
+				case <-ctx.Done():
+					if cause := context.Cause(ctx); !errors.Is(cause, context.DeadlineExceeded) {
+						t.Errorf("cleanup cause = %v, want exhausted cancellation grace", cause)
+					}
+					if elapsed := time.Since(cancelled); elapsed > reportCleanupTimeout+time.Second {
+						t.Errorf("cleanup took %v after cancellation, want one %v grace", elapsed, reportCleanupTimeout)
+					}
+					return ctx.Err()
+				case <-guard.C:
+					t.Error("blocked cleanup did not end within its shared cancellation grace")
+					return errors.New("cleanup test guard expired")
+				}
+			})
+			started := time.Now()
+			cleanup.run(reportCtx)
+			if elapsed := time.Since(started); elapsed < reportCleanupTimeout {
+				t.Errorf("cleanup took %v, want the full %v cancellation grace", elapsed, reportCleanupTimeout)
+			}
+			if phase == "report deadline" && !errors.Is(reportCtx.Err(), context.DeadlineExceeded) {
+				t.Errorf("report context ended with %v, want its deadline", reportCtx.Err())
+			}
+			if !slices.Equal(order, []string{"blocked", "earlier"}) {
+				t.Fatalf("cleanup order = %v, want last-made first and continuation after failure", order)
+			}
+			grace := fmt.Sprintf("the %v cleanup grace after cancellation passed: context deadline exceeded", reportCleanupTimeout)
+			for _, want := range []string{
+				"quality: remove blocked removal: context canceled (" + grace + ")",
+				"quality: remove earlier removal: next removal failed (" + grace + ")",
+			} {
+				if !strings.Contains(logs.String(), want) {
+					t.Errorf("cleanup log %q lacks %q", logs.String(), want)
+				}
+			}
+		})
+	}
+}
+
+func TestReportCleanupsStopGraceWhenNormalRemovalFinishes(t *testing.T) {
+	for _, cancelDuringRemoval := range []bool{false, true} {
+		for range 100 {
+			reportCtx, cancel := context.WithCancel(context.Background())
+			var removalCtx context.Context
+			cleanup := &cleanups{}
+			cleanup.add("normal removal", func(ctx context.Context) error {
+				removalCtx = ctx
+				if _, ok := ctx.Deadline(); ok || ctx.Err() != nil {
+					t.Errorf("normal removal started with a deadline or cancellation: %v", ctx.Err())
+				}
+				if cancelDuringRemoval {
+					cancel()
+				}
+				return nil
+			})
+			cleanup.run(reportCtx)
+			cancel()
+			select {
+			case <-removalCtx.Done():
+				if cause := context.Cause(removalCtx); !errors.Is(cause, context.Canceled) {
+					t.Fatalf("finished removal cause = %v, want released context without grace expiry", cause)
+				}
+			default:
+				t.Fatal("finished removal kept its cleanup context live")
+			}
+		}
+	}
+}
+
+func TestReportCleanupsSkipRunnerRemovals(t *testing.T) {
+	cleanup := &cleanups{skip: true}
+	cleanup.add("runner worktree", func(context.Context) error {
+		t.Error("runner cleanup ran")
+		return errors.New("runner cleanup must be skipped")
+	})
+	cleanup.run(context.Background())
 }
 
 // TestReportDeadlineCoversTheQueueRead: the deadline starts when the report does, so a queue read
@@ -535,6 +821,63 @@ func TestReportDeadlineFallsBackToTheWorkersStart(t *testing.T) {
 	}
 	if row := rowOf(t, r, census.ShellCheck); row.Status != run.StatusFailed || !strings.Contains(row.Reason, "the job's 30m limit") {
 		t.Fatalf("row %+v, want FAILED naming the job's 30m limit: the Runner.Worker started 28m ago", row)
+	}
+}
+
+// TestReportJobDeadlineCancelsMemoizedGitReads: Env is made before jobLimits narrows the
+// report's context, but an uncached class or configuration read must stop at the job's deadline.
+func TestReportJobDeadlineCancelsMemoizedGitReads(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		read func(run.Env) error
+	}{
+		{"classes", func(env run.Env) error {
+			_, err := env.Classes("head", []string{"README.md"})
+			return err
+		}},
+		{"configuration", func(env run.Env) error {
+			_, _, err := env.ConfigSource("README.md")
+			return err
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			readErr := make(chan error, 1)
+			block := func(ctx context.Context, env run.Env, _ run.Side, _ run.Plan) (run.Result, error) {
+				<-ctx.Done()
+				readErr <- c.read(env)
+				if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					t.Errorf("the narrowed context ended with %v, want deadline exceeded", ctx.Err())
+				}
+				return run.Result{}, ctx.Err()
+			}
+			useTools(t, &fakeTool{name: census.ShellCheck, run: block}, &fakeTool{name: census.Ryl})
+			repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n", "b.yaml": "a: 1\n"})
+			stubWorker(t, jobStarted, nil)
+			atJobMinute(t, 27)
+			clock := nowFunc
+			nowFunc = func() time.Time { return clock().Add(-time.Second) }
+			failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, noEnv, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !failedRow {
+				t.Fatal("the report did not fail at the job's deadline")
+			}
+			select {
+			case err := <-readErr:
+				if err == nil {
+					t.Fatal("an uncached Git read succeeded after the job's deadline")
+				}
+			default:
+				t.Fatal("the memoized Git read did not return before the report ended")
+			}
+			for _, tool := range []string{census.ShellCheck, census.Ryl} {
+				row := rowOf(t, r, tool)
+				if row.Status != run.StatusFailed || !strings.HasSuffix(row.Reason, "the report's 1s deadline passed, what the job's 30m limit leaves less 3m") {
+					t.Errorf("%s row %+v, want FAILED naming the narrowed job deadline", tool, row)
+				}
+			}
+		})
 	}
 }
 

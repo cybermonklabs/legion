@@ -1,0 +1,64 @@
+-- 20261207062440_drop_outbox_kinds.up.sql — the outbox's kinds are the Go constants alone: the
+-- foreign key outbox_kind_fkey and the table outbox_kinds it refers to go.
+--
+-- The kinds of the outbox's rows are the constants of record.OutboxKind in
+-- internal/record/outbox.go. Every row the daemon queues is of one of those kinds: record's writers
+-- write a payload of one of them (record.NewOutboxRow, record.OutboxPayload) or one of the constants
+-- itself, the rows the daemon hands the store's idle-release writer come from record.NewOutboxRow,
+-- and the store package names its two kinds in constants of its own (claimReleaseKind,
+-- roleHoldersPublishKind), since it cannot import record, which its tests hold to record's
+-- decoder. The daemon reads a row only through record.DecodeOutboxPayload, which refuses a kind it
+-- does not know. The store held the same list a
+-- second time: the check outbox_kind_check, which each migration that added a kind wrote again
+-- whole, and from 20261203030347_outbox_kinds the table outbox_kinds, the forty-one kinds of that
+-- migration, the row of cap_prompt 20261204085751_cap_prompt inserted and the rows of
+-- pull_request_link_read and pull_request_branch_read
+-- 20261204192929_pull_requests_by_repository_and_number inserted, which the foreign key
+-- outbox_kind_fkey from outbox.kind refers to. So each new kind took a migration beside its
+-- constant. This migration drops the foreign key and then the table: the store takes a row of any
+-- kind, and a new kind is its constant, with no migration.
+--
+-- It rewrites no row, and every row the outbox holds stays. The release before reads neither the
+-- table nor the key, and it queues rows only of its own constants, each a kind the table held, so a
+-- daemon of the release before, of any project on the database, runs on as it did.
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends
+-- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
+-- database stopped, in a rollback to a release that does not hold this migration, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1. A rollback runs the ways
+-- back of the migrations it goes past newest first, so this one runs before the way back of
+-- 20261204085751_cap_prompt, which deletes the row of cap_prompt from outbox_kinds, and before the
+-- way back of 20261203030347_outbox_kinds, which writes outbox_kind_check again from the rows of
+-- the table and drops it: both need the table this way back puts back. It creates outbox_kinds as
+-- 20261203030347 created it, inserts the forty-four kinds the table held at this migration, the
+-- forty-one of 20261203030347, cap_prompt and the two of 20261204192929, adds outbox_kind_fkey
+-- again, and deletes this migration's schema_version row, so the roll forward applies this file
+-- again. This block is the one place that list of kinds is written. The foreign key checks every
+-- row the outbox holds as it is added: a row of a kind the list does not hold, which only a
+-- release after this one can have queued, makes it refuse with SQLSTATE 23503, naming the kind,
+-- and the transaction changes nothing. The release before runs no row of such a kind, since none
+-- of its lanes lists it (record.LaneKinds), so delete those rows (delete from outbox where kind =
+-- '<kind>') and run the transaction again. Each statement runs again with no error.
+--
+-- begin;
+-- create table if not exists outbox_kinds (
+--   kind text primary key
+-- );
+-- insert into outbox_kinds (kind) values
+--   ('dispatch_status'), ('dispatch_message'), ('notice'), ('controller_notice'), ('supervise'),
+--   ('gate_seed'), ('linger_close'), ('workspace_remove'), ('issue_branch'), ('issue_suspend'),
+--   ('check_wake'), ('check_look'), ('check_bound'), ('role_message'), ('phase_ended'),
+--   ('issue_bundle'), ('issue_release'), ('gated_steps_publish'), ('claim_release'), ('hook_prompt'),
+--   ('design_gates_publish'), ('update_ask'), ('merge_queue_read'), ('merge_queue_removal'),
+--   ('role_holders_publish'), ('step_record'), ('plan_record'), ('conflict_confirm'),
+--   ('merge_forward'), ('design_changes'), ('pending_basis_seed'), ('reparent_seed'),
+--   ('state_change'), ('state_admission'), ('state_boot'), ('retro_bound'),
+--   ('project_controller_publish'), ('close_read'), ('close_wait_publish'), ('merge_read'),
+--   ('task_branch'), ('cap_prompt'), ('pull_request_link_read'), ('pull_request_branch_read')
+-- on conflict do nothing;
+-- alter table outbox drop constraint if exists outbox_kind_fkey;
+-- alter table outbox add constraint outbox_kind_fkey foreign key (kind) references outbox_kinds (kind);
+-- delete from schema_version where version = 20261207062440;
+-- commit;
+alter table outbox drop constraint outbox_kind_fkey;
+drop table outbox_kinds;

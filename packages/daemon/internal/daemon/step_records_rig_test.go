@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -31,7 +32,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -50,12 +53,13 @@ import (
 type stepRecordsRig struct {
 	liveProof
 	walkIssue
-	rt       *fake.Runtime
-	built    *built
-	dispatch *scratchDispatch
-	github   *stepRecordsGitHub
-	issues   []walkIssue
-	claims   map[claim.Token]*stepClaimant
+	githubRepository string
+	rt               *fake.Runtime
+	built            *built
+	dispatch         *scratchDispatch
+	github           *stepRecordsGitHub
+	issues           []walkIssue
+	claims           map[claim.Token]*stepClaimant
 	// reviews counts the reviews published, which numbers each.
 	reviews int
 	// waits names the claim of each agent's request that began its wait for the claim's machine
@@ -82,6 +86,9 @@ type stepRecordsRig struct {
 	// spawnHold is the hold holdSpawns arms, which each boot's fake runtime runs at the start of
 	// every Spawn (fake.Runtime.OnSpawn). It is nil while none is armed.
 	spawnHold atomic.Pointer[func(ctx context.Context) error]
+	// resumeHold is the hold holdResumes arms, which each boot's fake runtime runs at the start of
+	// every Resume (fake.Runtime.OnResume). It is nil while none is armed.
+	resumeHold atomic.Pointer[func(ctx context.Context) error]
 	// confirmations is each fact that a role's agent took its work, once a boot of the daemon has
 	// applied it (overrides.taskConfirmedApplied), which startTurn waits on.
 	confirmations taskConfirmations
@@ -89,6 +96,9 @@ type stepRecordsRig struct {
 	// place of fakeRuntime's stillClock, whose timers never fire. A test sets it where a hold it
 	// reaches lapses only at a timer, as an adoption held for a turn's report does at its grace.
 	clock supervise.Clock
+	// environ is the environment each boot's daemon reads (overrides.environ), nil for the test
+	// process's own.
+	environ []string
 	// tune, when set, changes the overrides each boot hands the daemon, after the rig's own: the
 	// seams a run of a rig built on this one holds the daemon at (doneByChecksOptions.tune). nil
 	// boots the daemon with the rig's overrides alone.
@@ -163,10 +173,19 @@ func newStepRecordsRig(t *testing.T, issues int) *stepRecordsRig {
 // default repository and issues issues, seeds the daemon's store of proof with each issue at
 // admitted, its gate approved, on an open pull request of its own GitHub reports clean, boots the
 // daemon at Dispatch and registers each tree's architect. The admission pass then starts planning,
-// the first step of each walk. The walk's steps act on the first issue until on moves them.
+// the first step of each walk. The walk's steps act on the first issue until on moves them. The
+// project names no setting of its own, and the daemon reads the test process's environment
+// (newStepRecordsRigOn).
 func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int) *stepRecordsRig {
 	t.Helper()
-	return newStepRecordsRigSeeded(t, proof, dispatch, issues, func(r *stepRecordsRig, created createdIssue, spec string) bool {
+	return newStepRecordsRigOn(t, proof, dispatch, issues, nil)
+}
+
+// newStepRecordsRigOn is newStepRecordsRigWith with environ the environment every boot's daemon
+// reads (nil for the test process's own).
+func newStepRecordsRigOn(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, environ []string) *stepRecordsRig {
+	t.Helper()
+	return newStepRecordsRigOnSeeded(t, proof, dispatch, issues, environ, func(r *stepRecordsRig, created createdIssue, spec string) bool {
 		r.seed(created.Rank, created.LastSeq, spec)
 		return true
 	})
@@ -178,6 +197,14 @@ func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispa
 // architect's claim a launch the boot relaunches (seedArchitect), whose architect the rig then
 // registers.
 func newStepRecordsRigSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, seed func(*stepRecordsRig, createdIssue, string) bool) *stepRecordsRig {
+	t.Helper()
+	return newStepRecordsRigOnSeeded(t, proof, dispatch, issues, nil, seed)
+}
+
+// newStepRecordsRigOnSeeded is newStepRecordsRigOn whose seed of each issue is seed, as
+// newStepRecordsRigSeeded calls it.
+func newStepRecordsRigOnSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, environ []string,
+	seed func(*stepRecordsRig, createdIssue, string) bool) *stepRecordsRig {
 	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
 	// project, so the run's project is a short one of its own.
@@ -193,7 +220,7 @@ func newStepRecordsRigSeeded(t *testing.T, proof liveProof, dispatch *scratchDis
 		t.Fatal(err)
 	}
 	r := &stepRecordsRig{liveProof: proof, dispatch: dispatch, github: newStepRecordsGitHub(t), claims: map[claim.Token]*stepClaimant{},
-		waits: make(chan claim.Token, 16)}
+		waits: make(chan claim.Token, 16), environ: environ}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -346,7 +373,14 @@ func (r *stepRecordsRig) boot() {
 		}
 		return nil
 	}
+	r.rt.OnResume = func(ctx context.Context) error {
+		if hold := r.resumeHold.Load(); hold != nil {
+			return (*hold)(ctx)
+		}
+		return nil
+	}
 	o := fakeRuntime(r.rt, r.built)
+	o.environ = r.environ
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
 	o.streamWaitBegan = func(token claim.Token) {
@@ -430,6 +464,32 @@ func (r *stepRecordsRig) holdSpawns() (release func()) {
 	return release
 }
 
+// holdResumes is holdSpawns for each Resume of the fake runtime, the relaunch of a claim that
+// records its session, but for the first refused of them, which the runtime refuses at once with
+// an error of its own: a launch failure the claim is charged, whose next try is held.
+func (r *stepRecordsRig) holdResumes(refused int) (release func()) {
+	let := make(chan struct{})
+	release = sync.OnceFunc(func() {
+		r.resumeHold.Store(nil)
+		close(let)
+	})
+	var calls atomic.Int32
+	hold := func(ctx context.Context) error {
+		if int(calls.Add(1)) <= refused {
+			return errors.New("the runtime refused the start of the relaunch")
+		}
+		select {
+		case <-let:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	r.resumeHold.Store(&hold)
+	r.t.Cleanup(release)
+	return release
+}
+
 // switchClock is a supervise.Clock that answers as the clock it holds now, which use swaps. A
 // timer armed before a swap stays on the clock it was armed on.
 type switchClock struct {
@@ -481,13 +541,17 @@ func (r *stepRecordsRig) restartWith(between func()) {
 // reboot boots the stopped daemon again on the same store, the same Dispatch and the same ports.
 // Each pane outlives the daemon, as a tmux pane does: the new daemon re-observes each live claim
 // rather than launching it again, and each pane's shim connects to it with the boot token it has
-// held since its launch, its turn and its session as they were.
+// held since its launch, its turn and its session as they were. A pane whose process exited
+// (exit) and that no later launch brought up (attach) has no shim, so it connects nothing: the
+// new daemon launches its claim again, and relaunched comes up in that launch.
 func (r *stepRecordsRig) reboot() {
 	r.t.Helper()
 	rebindHeldPorts(r.t, &r.cfg)
 	r.boot()
 	for _, c := range r.claims {
-		c.reconnect()
+		if !c.exited.Load() {
+			c.reconnect()
+		}
 	}
 }
 
@@ -680,20 +744,24 @@ func (r *stepRecordsRig) publishReview(number int, state string) {
 
 // publishReviewBy is author submitting state on pull request number at head, the body naming the
 // review's number and ending with footer, as Envoy relays GitHub's review.
-func (r *stepRecordsRig) publishReviewBy(number int, head, state, author, footer string) {
+func (r *stepRecordsRig) publishReviewBy(number int, head, state, author, footer string) string {
 	t := r.t
 	t.Helper()
 	r.reviews++
+	repository := r.githubRepository
+	if repository == "" {
+		repository = liveRepo
+	}
 	payload, err := json.Marshal(map[string]string{
-		"action": "submitted", "kind": "review", "repo": liveRepo, "number": strconv.Itoa(number), "state": state,
+		"action": "submitted", "kind": "review", "repo": repository, "number": strconv.Itoa(number), "state": state,
 		"commit_id": head, "head_sha": head, "author": author, "body": "round " + strconv.Itoa(r.reviews) + footer,
 		"review_id": strconv.Itoa(number*10 + r.reviews), "submitted_at": time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d.review", r.subjectRepo(), number)
-	r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
+	subject := fmt.Sprintf("%s.pr.%d.review", intake.GitHubRepositoryPrefix(ghrepo.MustParse(repository)), number)
+	return r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
 }
 
 // accept is the tree architect answering and signing off the walk's issue (signOff), which moves it
@@ -828,34 +896,46 @@ func (r *stepRecordsRig) dispatchRequest(method, path string, body any, header, 
 	return r.send(request)
 }
 
-// personMoves is a person setting the walk's issue to status in Dispatch. Dispatch then relays the
-// event of that write, of type kind, which carries the issue's title. The daemon's consumer reads
-// it as it reads any issue event.
+// personMoves is a person setting the walk's issue to status in Dispatch, and the relay of the
+// event that write stores, of type kind, which carries the issue's title (relayIssueEvent).
 func (r *stepRecordsRig) personMoves(status, kind string) {
 	r.t.Helper()
 	var moved createdIssue
 	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{"status": status}, http.StatusOK, &moved)
-	r.relayIssueEvent(r.key, status, kind, r.title, nil, liveDispatchLabels(true), moved)
+	r.relayIssueEvent(r.key, status, kind, moved)
 }
 
-// relayIssueEvent is the event of type kind Dispatch relays for a person's write of status on key,
-// as Dispatch answered that write (moved), carrying the issue's title, parent and labels. The
-// daemon's consumer reads it as it reads any issue event.
-func (r *stepRecordsRig) relayIssueEvent(key, status, kind, title string, parent *string, labels []string, moved createdIssue) {
+// relayIssueEvent publishes the event of type kind that a person's write of status on key stored,
+// as Dispatch answered that write (moved). The scratch Dispatch runs with NATS off, so the rig
+// reads that event from the issue's feed and publishes it as Dispatch's publisher does, under its
+// own id (dispatch-<id>), by which the daemon's consumer reads it back.
+func (r *stepRecordsRig) relayIssueEvent(key, status, kind string, moved createdIssue) {
 	t := r.t
 	t.Helper()
-	payload, err := json.Marshal(map[string]any{
-		"id": moved.LastSeq, "issue_key": key, "project": r.cfg.Project, "seq": moved.LastSeq, "type": kind,
-		"actor": map[string]string{"kind": "user", "id": "a-person"}, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{
-			"key": key, "status": status, "title": title, "parent": parent, "rank": moved.Rank,
-			"labels": labels, "last_seq": moved.LastSeq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-		},
-	})
-	if err != nil {
-		t.Fatalf("encode the Dispatch event of %s: %v", key, err)
+	var feed []json.RawMessage
+	if err := r.personRead(fmt.Sprintf("/api/v1/issues/%s/events?after=%d", key, moved.LastSeq-1), &feed); err != nil {
+		t.Fatalf("read the event of %s's move to %s: %v", key, status, err)
 	}
-	r.publish("notifications.dispatch.issue."+key+"."+kind, "dispatch", fmt.Sprintf("%s-%s-%d", key, status, moved.LastSeq), string(payload))
+	var event json.RawMessage
+	var id int64
+	for _, stored := range feed {
+		var head struct {
+			ID   int64  `json:"id"`
+			Seq  int64  `json:"seq"`
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(stored, &head); err != nil {
+			t.Fatalf("decode an event of %s's feed: %v", key, err)
+		}
+		if head.Seq == moved.LastSeq && head.Type == kind {
+			event, id = stored, head.ID
+		}
+	}
+	if event == nil {
+		t.Fatalf("the feed of %s after sequence %d holds %s, want the %s event of the move to %s at sequence %d",
+			key, moved.LastSeq-1, feed, kind, status, moved.LastSeq)
+	}
+	r.publishEnvelope("notifications.dispatch.issue."+key+"."+kind, "dispatch", fmt.Sprintf("dispatch-%d", id), string(event))
 }
 
 // writeHandoff is writeHandoffOf the walk's issue.
@@ -1100,6 +1180,8 @@ type stepRecordRead struct {
 	// Answers is each model that answered the record, with its calls. It is nil where the record
 	// does not know them, and empty for a step with no call.
 	Answers *[]stepAnswerRead `json:"answers"`
+	// Profile is the role profile the record names of its agent's launches, "" for none.
+	Profile string `json:"profile"`
 	// Rating and RatingReason are the rating a retro's record gives the plan and its reason, nil
 	// where the record holds none.
 	Rating       *int    `json:"rating"`
@@ -1250,6 +1332,9 @@ type stepClaimant struct {
 	// cut is the last connection the test closed itself (closeConn). A write that fails on it
 	// fails no test.
 	cut atomic.Pointer[shim]
+	// exited is whether the pane's process has exited (exit) with no launch's pane come up since
+	// (attach), which a restart reconnects nothing of (reboot).
+	exited atomic.Bool
 }
 
 // worker is role's claimant on the walk's issue (workerOf).
@@ -1273,7 +1358,7 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	r.built.mu.Lock()
 	address := r.built.address
 	r.built.mu.Unlock()
-	c := &stepClaimant{r: r, token: token, issue: issue, tree: r.key, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: stepRecordsModel,
+	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: stepRecordsModel,
 		setModel: stepRecordsModel, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.secret = c.register(launch.BootToken)
 	sh, d := c.sh, r.d
@@ -1324,6 +1409,7 @@ func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	c.sh, c.bootToken, c.secret, c.open, c.inTurn = sh, launch.BootToken, secret, nil, false
 	c.counts, c.outsideForm, c.overflowed, c.read = nil, 0, false, 0
 	c.mu.Unlock()
+	c.exited.Store(false)
 	d := c.r.d
 	sh.serve(func() { c.serve(sh, d) })
 	c.ready(launch.Generation)
@@ -1824,7 +1910,8 @@ func (c *stepClaimant) totalsLocked() shimwire.Totals {
 // totals unasked, the read number raised by 1. The fake then answers the next probe of this claim
 // gone (fake.Runtime.ScriptProbeOf), and the connection closes, so the claim's machine probes and
 // relaunches the claim. It returns once the daemon has launched the claim at a higher generation,
-// which relaunched connects.
+// which relaunched connects. Until then the pane is exited, which a restart reconnects nothing
+// of (reboot).
 func (c *stepClaimant) exit(final bool) {
 	t := c.r.t
 	t.Helper()
@@ -1839,6 +1926,7 @@ func (c *stepClaimant) exit(final bool) {
 	rt := c.r.rt
 	rt.ScriptProbeOf(c.token, fake.ProbeResult{Kind: runtime.Gone})
 	c.closeConn()
+	c.exited.Store(true)
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, fmt.Sprintf("the launch of %s past generation %d", c.token, before), func() bool {
 		return slices.ContainsFunc(rt.Calls(), func(call fake.Call) bool {
 			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == c.token && call.Spec.Generation > before
@@ -2107,9 +2195,9 @@ func (g *stepRecordsGitHub) pullRequest(number int) (string, bool) {
 	return pull.answer(), true
 }
 
-// answer is the pull request as GitHub's REST API answers it: open at stepRecordsHead and clean
-// until it merges, closed and merged from then on, and closed and not merged once GitHub closed it
-// without a merge.
+// answer is the pull request as GitHub's REST API answers it: open at stepRecordsHead on
+// stepRecordsBase and clean until it merges, closed and merged from then on, and closed and not
+// merged once GitHub closed it without a merge.
 func (p stepRecordsPull) answer() string {
 	state, merged, mergeable := "open", false, "clean"
 	switch {
@@ -2125,6 +2213,6 @@ func (p stepRecordsPull) answer() string {
 	if p.base != "" {
 		base = p.base
 	}
-	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"repo":{"full_name":%q}},"updated_at":%q}`,
-		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead, repo, base, repo, p.updated.UTC().Format(time.RFC3339))
+	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"updated_at":%q}`,
+		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead, repo, base, stepRecordsBase, repo, p.updated.UTC().Format(time.RFC3339))
 }

@@ -163,6 +163,10 @@ const tables = [
   // delete of refs_forms_owed relays into it as it does into the Decisions read's live queue.
   // kept for one release: store-forms-ref-repair
   "refs_store_forms_owed",
+  // The result forms queue carries no foreign key either, and the delete of refs_forms_owed
+  // relays into it as it does into the store forms queue.
+  // kept for one release: result-forms-ref-repair
+  "refs_result_forms_owed",
   "refs_grammar_owed",
   "block_grammar_owed",
   "doc_compaction_owed",
@@ -753,9 +757,10 @@ async function resetDatabaseOnce(): Promise<void> {
         -- text or a document queues search_items_queue and search_term_queue. So a pass that
         -- emptied a table whose deletion fires one (pg_trigger's tgtype bit 8) probes again.
         -- refs_forms_owed is such a table too (refs_forms_owed_decisions_relay, migration
-        -- 20261126040100, and refs_forms_owed_store_relay, migration 20261206140100): each relay
-        -- writes its queue only for a source that still exists, so once the sources are gone a
-        -- later pass empties what it wrote.
+        -- 20261126040100, refs_forms_owed_store_relay, migration 20261206140100, and
+        -- refs_forms_owed_result_relay, migration 20261211023100): each relay writes its queue
+        -- only for a source that still exists, so once the sources are gone a later pass empties
+        -- what it wrote.
         SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
           FROM pg_trigger t
           WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;

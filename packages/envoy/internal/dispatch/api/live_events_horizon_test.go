@@ -919,7 +919,7 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 	expectEventsInOrder(t, client, "events", open, committed)
 	_ = client.conn.Close()
 	server.Close()
-	waitReturned(t, "every goroutine of the second process's relay to return after the socket closed", &relay.running)
+	testwait.Returns(t, "every goroutine of the second process's relay to return after the socket closed", relay.running.Wait)
 	if read := readSince(); read > logSize/10 {
 		t.Fatalf("the relay's first start read %d rows of events on a log of %d events while an event insert from before boot was open, want at most %d: it read the whole log, not above the persisted horizon", read, logSize, logSize/10)
 	}

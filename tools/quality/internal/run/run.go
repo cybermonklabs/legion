@@ -152,9 +152,17 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 		row.Status, row.Reason, row.Delta = StatusFailed, reason, diag.Delta{}
 		return row
 	}
+	// cause is err, or the report's own cause once ctx has ended: a read the report's context
+	// stopped (a git process it killed) fails with that context's error, which names no cause.
+	cause := func(err error) error {
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		return err
+	}
 	baseFiles, headFiles, whole, err := Select(t, env, changes)
 	if err != nil {
-		return failed(err.Error())
+		return failed(cause(err).Error())
 	}
 	if len(baseFiles) == 0 && len(headFiles) == 0 && !whole {
 		row.Status, row.Reason = StatusNotApplicable, notSelected(t)
@@ -164,7 +172,7 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	for _, name := range t.Configs() {
 		_, headCopy, err := env.ConfigSource(name)
 		if err != nil {
-			return failed(err.Error())
+			return failed(cause(err).Error())
 		}
 		if headCopy {
 			row.ConfigNew = append(row.ConfigNew, name)
@@ -192,7 +200,7 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 			continue
 		}
 		if side.Root, err = root(ctx, env, t.Name(), side, plan, whole); err != nil {
-			return failed(side.Name + ": " + err.Error())
+			return failed(side.Name + ": " + cause(err).Error())
 		}
 		res, err := within(ctx, deadline, func(ctx context.Context) (Result, error) {
 			return t.Run(ctx, env, side, plan)
@@ -219,7 +227,7 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 		row.Inputs[i] = res.Inputs
 		kept, err := keep(env, t.Name(), side.Name, res.Findings)
 		if err != nil {
-			return failed(side.Name + ": " + err.Error())
+			return failed(side.Name + ": " + cause(err).Error())
 		}
 		row.Dropped += len(res.Findings) - len(kept)
 		if err := anchor(side.Root, kept); err != nil {

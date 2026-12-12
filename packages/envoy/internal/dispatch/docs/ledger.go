@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1121,6 +1122,7 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	}
 	l.publish()
 	l.publishEvents()
+	events.ObserveCommitted(ctx, l.events...)
 	l.storeVersionTrees(ctx)
 	for _, copy := range l.copies {
 		l.service.scheduleSettle(copy)
@@ -1445,10 +1447,25 @@ func (l *Ledger) Discard() {
 	// wrote whole stayed resident beside the document's room
 	// (TestAnUploadsReadBackTreeGoesWhenItsRequestEnds).
 	l.readBacks = nil
-	// The versions this transaction queued (queuedVersion) are read only until its write phase
-	// seals the ledger, when the table holds them, and each holds its version's whole markdown,
-	// which the same pooled context would keep.
+	// The versions this transaction queued (queuedVersion) and the indexes it planned
+	// (blockIndexes, referenced, askParts, etc.) are read only until its write phase seals the
+	// ledger, when the tables hold them; each holds per-block text or whole markdown that the
+	// same pooled context would otherwise keep alive.
 	l.latest = nil
+	l.blockIndexes = nil
+	l.referenced = nil
+	l.askParts = nil
+	l.askBlocks = nil
+	l.owedAuthors = nil
+	l.askAuthors = nil
+	l.anchors = nil
+	l.approvals = nil
+	l.reviews = nil
+	l.settledAsks = nil
+	l.seeds = nil
+	l.rooms = nil
+	l.events = nil
+	l.restored = nil
 	l.endRebuilds()
 }
 

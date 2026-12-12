@@ -2,7 +2,6 @@ package supervise
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -28,18 +27,13 @@ func dropAskFirst(h *harness) bool {
 
 // restoredHeldUnconfirmed sends task out, restarts the machine over the stored claim while the
 // send waits at the old connection's gate, registers a fresh stand-in connection, and runs the
-// shim's hello while Deps.DeliveryWaits holds the task unsent (while waits is true). The restored
-// claim is ready holding task unconfirmed with askFirst armed and nothing sent on the new
-// connection.
+// shim's hello while an open project pause holds the task unsent (Deps.Paused, while waits is
+// true). The restored claim is ready holding task unconfirmed with askFirst armed and nothing sent
+// on the new connection.
 func restoredHeldUnconfirmed(t *testing.T, task RequestDeliver, waits *atomic.Bool, tune ...func(*harness)) *heldRig {
 	t.Helper()
 	opts := append([]func(*harness){func(h *harness) {
-		h.deps.DeliveryWaits = func(Claim) error {
-			if waits.Load() {
-				return errors.New("the daemon holds the claim's task for a reason of its own")
-			}
-			return nil
-		}
+		h.deps.Paused = func() (int64, bool) { return 1, waits.Load() }
 	}}, tune...)
 	old := sendOut(t, queuedClaim(), task, opts...)
 	waits.Store(true)
@@ -236,12 +230,7 @@ func TestTheQuestionARestartArmedEndsWithATaskWhoseDropIsOwed(t *testing.T) {
 
 		var waits atomic.Bool
 		waits.Store(true)
-		h.deps.DeliveryWaits = func(Claim) error {
-			if waits.Load() {
-				return errors.New("the daemon holds the claim's task for a reason of its own")
-			}
-			return nil
-		}
+		h.deps.Paused = func() (int64, bool) { return 1, waits.Load() }
 		h.clock.dropAll()
 		h.start(h.store.load(h.token))
 		next := newStandIn()

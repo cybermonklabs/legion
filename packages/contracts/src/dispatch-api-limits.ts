@@ -93,6 +93,24 @@ export const IDEMPOTENCY_KEY_INVALID = "KEY_INVALID";
 export const DISPATCH_ASKS_HEADER = "Dispatch-Asks";
 
 /**
+ * The response header on Dispatch's read of one document whose retirement record holds it at the
+ * read's cut: `GET /api/v1/artifacts/{id}`, `GET /api/v1/issues/{key}/artifacts/{slug}` and
+ * `GET /api/v1/projects/{key}/artifacts/{slug}`. Its value is `DISPATCH_DOCUMENT_RETIRED_VALUE`,
+ * a structured-field boolean, as `IDEMPOTENCY_REPLAYED_HEADER`'s is. A retired document is in no
+ * list of its owner's documents and takes no new text, and each version it saved stays readable.
+ * The header, not a member of the answer's body, carries the fact, so a client of a release before
+ * it, which reads that body strictly, reads the same answer. An answer of a document that is not
+ * retired, an answer of a Dispatch older than the header, and every refusal carry none, so a
+ * reader says a document is retired only where the header says so. Generated into Go as
+ * `contracts.DispatchDocumentRetiredHeader`.
+ */
+export const DISPATCH_DOCUMENT_RETIRED_HEADER = "Dispatch-Document-Retired";
+
+/** The value `DISPATCH_DOCUMENT_RETIRED_HEADER` carries: a structured-field `true`. Generated into
+ *  Go as `contracts.DispatchDocumentRetiredValue`. */
+export const DISPATCH_DOCUMENT_RETIRED_VALUE = "?1";
+
+/**
  * The code of the `403` for a write by an access token the secrets broker issued that names a
  * session and a service but no person under the project scope `person`: a machine's token, and
  * the machine holding it has signed nobody in, so Dispatch has nobody to record the write under.

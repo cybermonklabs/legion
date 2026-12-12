@@ -63,6 +63,11 @@ func (recordedIssues) ObservedState(context.Context, pgx.Tx) (State, []supervise
 	return State{}, nil, errors.New("no test of this file reads the observed view")
 }
 
+// Claim answers no claim: the state this source answers holds none.
+func (recordedIssues) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
+}
+
 // serveRecords replaces the harness's server with one over the same store, supervisor and boot
 // tokens whose state is recordedIssues, read in a snapshot of that store as the daemon's state
 // route reads it (Options.StateTransactions). The harness's own server serves no state.

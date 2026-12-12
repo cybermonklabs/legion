@@ -260,7 +260,7 @@ func New(t TB) *Issuer {
 // it is approved and when the token endpoint is polled for it, the iat and exp of each ID token the
 // token endpoint issues, the moment ExpireDeviceCodes ends the grants at, and the iat and exp of
 // Claims. A test that hands it a clocktest.Fake and verifies the tokens on that fake
-// (oidc.NewOn, oidc.CodeFlow.VerifyTokensOn) reads no moment of the wall clock. The waits before
+// (oidc.NewOn) reads no moment of the wall clock. The waits before
 // an answer are not moments and stay on the wall clock (DelayDiscovery, DelayKeys,
 // DelayRevocation), but the token endpoint's, which runs on the clock DelayTokenOn names and
 // DelayToken makes the wall clock: a test whose issuer runs on a fake and holds the token endpoint

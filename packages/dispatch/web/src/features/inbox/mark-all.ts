@@ -5,17 +5,19 @@
  * One press is one `POST /api/v1/me/inbox/read` (`markInboxReadRequest`), carrying the read mark
  * the list was read at (`as_of`) and the narrowing the list is under, so the server marks exactly
  * the threads the reader is looking at: no row that arrived after that read is swallowed, and no
- * row the Filter hid is marked. The press is applied here first - the rows are drawn as read and
- * every unread count drops - because the reader pressed it, and is taken back whole when Dispatch
- * refuses it, which an old server with no such route is one way of doing. A press the reader
- * stopped is no refusal - it may have marked the rows - so the list is read again instead.
+ * row the Filter hid is marked. Under a Type filter that narrows the threads it is one `POST
+ * /api/v1/me/inbox/read-by-type` instead (`markInboxReadByTypeRequest`, `inboxWriteScope`). The
+ * press is applied here first - the rows are drawn as read and every unread count drops - because
+ * the reader pressed it, and is taken back whole when Dispatch refuses it, which an old server with
+ * no such route is one way of doing. A press the reader stopped is no refusal - it may have marked
+ * the rows - so the list is read again instead.
  *
  * It takes no row out of the list. Reading and dismissing a thread are separate actions.
  */
 
 import { useQueryClient } from "@tanstack/react-query";
 
-import { markInboxReadRequest } from "../../api/client";
+import { markInboxReadByTypeRequest, markInboxReadRequest } from "../../api/client";
 import {
   inboxThreadsQuery,
   myRepliesCountQuery,
@@ -23,19 +25,14 @@ import {
   userAgentStateQuery,
 } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type {
-  InboxReadRequest,
-  InboxReadResponse,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
+import type { InboxReadResponse, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
-import { inboxWriteScope, inWriteScope, sameWriteScope } from "./write-scope";
+import { type InboxWriteScope, inboxWriteScope, inWriteScope, sameWriteScope } from "./write-scope";
 
 /** What the page says when the server refused the press and nothing was marked. */
 export const MARK_ALL_REFUSED_TEXT = "Nothing was marked read.";
@@ -46,11 +43,14 @@ export const MARK_ALL_STOPPED_TEXT = stoppedWriteNote("the read mark", "saved", 
   anew: "The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread.",
 });
 
+/** One press's body: the list's narrowing (`InboxWriteScope`) and the read mark it was read at. */
+export type MarkAllReadBody = InboxWriteScope & { readonly read_through: string };
+
 /**
  * The body one press sends: the read mark the list was read at, and the list's own narrowing
  * (`inboxWriteScope`).
  */
-export function markAllReadBody(filters: InboxFilters, readThrough: string): InboxReadRequest {
+export function markAllReadBody(filters: InboxFilters, readThrough: string): MarkAllReadBody {
   return { ...inboxWriteScope(filters), read_through: readThrough };
 }
 
@@ -60,11 +60,9 @@ export function markAllReadBody(filters: InboxFilters, readThrough: string): Inb
  * stays unread - the reader has not seen that write - and the list's narrowing decides the rest
  * (`inWriteScope`).
  */
-export function marksThread(thread: MyReplyRow, body: InboxReadRequest): boolean {
+export function marksThread(thread: MyReplyRow, body: MarkAllReadBody): boolean {
   if (!thread.unread) return false;
-  const through = body.read_through;
-  if (through === undefined || through === null) return false;
-  if (compareTimestamps(thread.reply.created_at, through) > 0) return false;
+  if (compareTimestamps(thread.reply.created_at, body.read_through) > 0) return false;
   return inWriteScope(thread, body);
 }
 
@@ -161,7 +159,7 @@ export function useMarkAllRead({
     body !== undefined &&
     rows.some((row) => row.kind === "thread" && marksThread(row.thread, body));
 
-  const write = useKeyedWrite<InboxReadResponse, InboxReadRequest, MarkAllRollback>({
+  const write = useKeyedWrite<InboxReadResponse, MarkAllReadBody, MarkAllRollback>({
     holds: () => ({ endsOn: inboxThreadsWritten, keys: [threadsKey, countKey] }),
     inline: true,
     label: () => "Inbox marked read",
@@ -184,9 +182,12 @@ export function useMarkAllRead({
           .filter((thread) => marksThread(thread, input))
           .map((thread) => rowId({ kind: "thread", thread }))
       );
-      const through = input.read_through;
-      if (threads !== undefined && through !== undefined && through !== null) {
-        replaceQueryData(queryClient, threadsKey, applyMarkAll(threads, marked, through));
+      if (threads !== undefined) {
+        replaceQueryData(
+          queryClient,
+          threadsKey,
+          applyMarkAll(threads, marked, input.read_through)
+        );
       }
       // The count every badge shares drops by what this press marks, clamped at zero: an
       // unfiltered press marks every unread row and reads zero, and a filtered one takes away
@@ -197,7 +198,8 @@ export function useMarkAllRead({
       return { count, threads };
     },
     onSuccess: readAgain,
-    request: (input) => markInboxReadRequest(input),
+    request: (input) =>
+      input.type === undefined ? markInboxReadRequest(input) : markInboxReadByTypeRequest(input),
     target: () => "inbox:read",
   });
   // A press belongs to the list it was made over, which is its narrowing - the four fields its

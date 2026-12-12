@@ -28,9 +28,18 @@ const wrapperDir = "../../docker"
 
 // wrapperCopy is the wrapper named name, copied into dir with each of repointed's replacements
 // made — an assignment's whole line, as the script writes it, for the same line naming a path of
-// this test's — and made executable, as the image's copy is. A replacement that matches nothing
-// fails the test rather than leaving a copy that still names a pod's path.
+// this test's — and made executable, as the image's copy is (RepointedCopy).
 func wrapperCopy(t *testing.T, dir, name string, repointed ...[2]string) string {
+	t.Helper()
+	return RepointedCopy(t, name, filepath.Join(dir, name), 0o700, repointed...)
+}
+
+// RepointedCopy writes to path, a program of mode, the file of packages/daemon/docker named name
+// with each of repointed's replacements made once, and answers path. A replacement that matches
+// nothing fails the test rather than leaving a copy that still names a pod's path. It is exported
+// for the push step's harness (prepush_step_test.go, of package leakguard_test), which copies the
+// wrappers and the pre-push hook so.
+func RepointedCopy(t *testing.T, name, path string, mode os.FileMode, repointed ...[2]string) string {
 	t.Helper()
 	read, err := os.ReadFile(filepath.Join(wrapperDir, name))
 	if err != nil {
@@ -43,8 +52,7 @@ func wrapperCopy(t *testing.T, dir, name string, repointed ...[2]string) string 
 		}
 		script = strings.Replace(script, pair[0], pair[1], 1)
 	}
-	path := filepath.Join(dir, name)
-	if err := testexec.WriteFile(path, []byte(script), 0o700); err != nil {
+	if err := testexec.WriteFile(path, []byte(script), mode); err != nil {
 		t.Fatal(err)
 	}
 	return path

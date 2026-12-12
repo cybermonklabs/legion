@@ -211,9 +211,25 @@ func (q QuintRunner) Run(t testing.TB, opts RunOptions) []Trace {
 	return q.generate(t, opts, t.TempDir())
 }
 
+// traceFiles lists dir's ITF trace files in name order; a symlinked one is listed, and
+// readTraceFile follows it.
+func traceFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, entry := range entries {
+		if name := entry.Name(); strings.HasPrefix(name, "trace_") && strings.HasSuffix(name, ".itf.json") {
+			files = append(files, filepath.Join(dir, name))
+		}
+	}
+	return files, nil
+}
+
 func loadTraces(t testing.TB, main, dir string) []Trace {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(dir, "trace_*.itf.json"))
+	files, err := traceFiles(dir)
 	if err != nil || len(files) == 0 {
 		t.Fatalf("model replay unavailable: quint run %s left no ITF traces in %s (%v)", main, dir, err)
 	}
@@ -250,7 +266,7 @@ func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) []Trace
 	if err != nil {
 		t.Fatalf("model replay unavailable: quint run %s: %v\n%s", opts.Main, err, out)
 	}
-	if files, err := filepath.Glob(filepath.Join(dir, "trace_*.itf.json")); err != nil || len(files) == 0 {
+	if files, err := traceFiles(dir); err != nil || len(files) == 0 {
 		t.Fatalf("model replay unavailable: quint run %s wrote no ITF traces (%v)\n%s", opts.Main, err, out)
 	}
 	return loadTraces(t, opts.Main, dir)

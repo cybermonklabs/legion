@@ -15,11 +15,13 @@
 -- finds takes the empty array: the release before judged each of those closes when it closed, so
 -- none is judged again.
 --
--- There is no down file and no way back: migrations here are forward-only. The release before
--- names each column of the table it reads and writes (the record store's productionCheckColumns
--- and PutProductionCheck), so it neither reads nor writes this one: its upsert of an existing row
--- leaves the column as it stands, and a row it inserts takes the empty array. A rollback leaves the
--- column standing. After the roll forward, a close the rollback left on the array is judged at the
--- next usable read made after it while the issue stands in the entry into verifying the close was
--- made in, since no read of the release before judged it.
+-- It carries no way back, and there is no down file: migrations here are forward-only. The release
+-- before names each column of the table it reads and writes (the record store's
+-- productionCheckColumns and PutProductionCheck), so it neither reads nor writes this one: its
+-- upsert of an existing row leaves the column as it stands, and a row it inserts takes the empty
+-- array. A rollback leaves the column standing. The migration touches none of the six columns that
+-- the phase entry's block drops (the way back of 20261111225552_phase_entry), so that block holds
+-- over it. After the roll forward, a close the rollback left on the array is judged at the next
+-- usable read made after it while the issue stands in the entry into verifying the close was made
+-- in, since no read of the release before judged it.
 alter table production_checks add column if not exists owed_closes jsonb not null default '[]'::jsonb;

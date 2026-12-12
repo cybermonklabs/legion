@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -28,8 +29,8 @@ import (
 // requests alone, by number, baseReadChunk to a query (climbBase, readBase), which every base of
 // an installation makes one at a time, paced and held by that installation's gate (queryGate).
 //
-// GitHub can answer `unknown` for far longer: INFRA-4391's record read `unknown` for over an hour
-// while GitHub answered CONFLICTING and DIRTY for the same head (dispatch://INFRA-4374 R4). So a
+// GitHub can keep answering `unknown` after the initial climb, so ending all reads then could
+// leave the record at `unknown` even after GitHub computes CONFLICTING and DIRTY. A
 // climb whose fifth read still answers `unknown` is followed by more reads of the same head, each
 // after a wait twice the one before, from two of the ladder's waits up to mergeStateFollowWaits of
 // them - one, two, four and eight minutes, then ten minutes each - until GitHub answers a state,
@@ -60,9 +61,9 @@ import (
 //
 // mergeStateLadderReads and mergeStateLadderWait have two more users, the outbox's reads of one
 // pull request: the merge-queue read (merge_queue_removal.go's mergeQueueRead), which reads a pull
-// request GitHub reported leaving the merge queue (dispatch://INFRA-3274/spec R1), and the second
-// read of a head a first read found conflicting (conflict_confirm.go's conflictConfirm,
-// dispatch://INFRA-4374 R2), each as this ladder reads a merge state GitHub answers `unknown`
+// request GitHub reported leaving the merge queue, and the second
+// read of a head a first read found conflicting (conflict_confirm.go's conflictConfirm),
+// each as this ladder reads a merge state GitHub answers `unknown`
 // for. Each makes at most mergeStateLadderReads attempts, each with at most one read, and reads
 // again mergeStateLadderWait (mergeStateWait) later, or after GitHub's Retry-After when that is
 // longer. So a change to either number changes those reads too. mergeStateFollowWaits is the
@@ -107,9 +108,8 @@ func (w *workflowRuntime) queueMergeStateOf(pr workflow.PullRequestKey) {
 // (conflict_confirm.go's conflictConfirm, which attach hands this): reads of its head that follow
 // GitHub's merge state as the reads after a climb that ended on `unknown` do (followBase), the
 // first of them after twice the ladder's wait, with no climb before them, since the second read's
-// attempts were that climb (dispatch://INFRA-4374 R4). Their CONFLICTING answer is applied as every
-// read's is, so it records a first conflicting read of the head and the second read starts again
-// (R2).
+// attempts were that climb. Their CONFLICTING answer is applied as every
+// read's is, so it records a first conflicting read of the head and the second read starts again.
 func (w *workflowRuntime) queueMergeStateFollow(follow *record.PullRequest) {
 	w.queueMergeStateRead(pullReadOf(follow.Repo, follow.Number), follow)
 }
@@ -164,9 +164,9 @@ func newMergeStateSet() *wakeSet[pullRead] {
 // climbing starts no second one, and is marked as asked again instead, whichever kind of ladder it
 // asked for: the running ladder climbs once more when its climb ends (mergeStateLadder), so the
 // fact that asked is answered by a read made after it, which a ladder already past its last read
-// would not be. Dropping the request outright left the pull request standing at whatever the
+// would not be. Dropping the request would leave the pull request standing at whatever the
 // running ladder's last answer was, though the fact behind it - a check that concluded, a push, a
-// review - is exactly what changes GitHub's answer (dispatch://INFRA-714 R4).
+// review - is exactly what changes GitHub's answer.
 //
 // mergeStateRunning is that bookkeeping: a pull request is in it while its ladder runs
 // (mergeStateRun). One a wake carries with no request standing in mergeStateQueued is skipped: its
@@ -265,8 +265,8 @@ func (w *workflowRuntime) mergeStateEnds(ctx context.Context, read pullRead) boo
 // well. After an `unknown` it answers the pull request the last `unknown` was read of, so the head
 // goes to its base's reads as after the last read, and they read it until GitHub answers it a
 // state, as they keep a pull request whose read fails owed (readBase): a failed read says nothing
-// of the head, and GitHub has already answered that it is still computing it (dispatch://INFRA-4374
-// R4). A read that fails before any `unknown` answers the pull request the record holds, on its own
+// of the head, and GitHub has already answered that it is still computing it.
+// A read that fails before any `unknown` answers the pull request the record holds, on its own
 // base, when no base's reads hold the pull request yet, so those reads read it until GitHub
 // answers: a round that waits quietly on the head has no event coming that would read it again.
 // Where a base's reads already hold the pull request it answers nil, and they read it on their own
@@ -274,14 +274,14 @@ func (w *workflowRuntime) mergeStateEnds(ctx context.Context, read pullRead) boo
 // A read GitHub answered whose answer the record did not take (errUnapplied: the database failed
 // the write) ends the climb and answers that read's pull request, whatever GitHub answered, so its
 // base's reads read it again on its ladder: the record still holds what it held before, and nothing
-// else would read the head again until its next event (dispatch://INFRA-4374 R4).
+// else would read the head again until its next event.
 //
 // The climb takes the pull request out of its base's reads once: after its first read, when GitHub
 // answered and the record took the answer, or the record held no open pull request to read, and
 // only under the request the base held the pull request under when the climb began (leaveBase). It
 // does not take it out when it is asked, or before that read: a first read that fails has nothing
 // to hand back, and a pull request its base followed would then be read by nobody until its next
-// event (dispatch://INFRA-4374 R4). A request put in while the first read ran - a push to the base,
+// event. A request put in while the first read ran - a push to the base,
 // whose own read reads the head after that push, where the first read may have read it before -
 // stands.
 func (w *workflowRuntime) climbMergeState(ctx context.Context, read pullRead) *record.PullRequest {
@@ -300,8 +300,8 @@ func (w *workflowRuntime) climbMergeState(ctx context.Context, read pullRead) *r
 			}
 			// A read that fails before any `unknown` hands the record's pull request to its base's
 			// reads when no base holds it yet: nothing else would read the head until its next
-			// event, and a round that waits quietly on it has none coming (dispatch://INFRA-4192
-			// review 6049029052). A base that already holds it reads it on its own ladder.
+			// event, and a round that waits quietly on it has none coming.
+			// A base that already holds it reads it on its own ladder.
 			handed := unknown
 			if handed == nil && key == "" {
 				handed = pr
@@ -326,7 +326,7 @@ func (w *workflowRuntime) climbMergeState(ctx context.Context, read pullRead) *r
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(w.mergeStateWait()):
+		case <-w.ladderClock().After(w.mergeStateWait()):
 		}
 	}
 }
@@ -336,8 +336,8 @@ func (w *workflowRuntime) climbMergeState(ctx context.Context, read pullRead) *r
 // that failed - to the reads of the base it is on (queueBaseReads, as a follow), under its own
 // repository and number, so a follow of one pull request replaces no follow of another's: those
 // reads read its head again on the follow's waits, in one query with every other pull request of
-// that base GitHub still answers `unknown` for, until GitHub answers a state (dispatch://INFRA-4374
-// R4). It reads no record of its own, since the read before it has just read one: a failed read
+// that base GitHub still answers `unknown` for, until GitHub answers a state.
+// It reads no record of its own, since the read before it has just read one: a failed read
 // here would leave the head unread until its next event, where the base's reads keep a pull request
 // whose record read fails owed and read it at its next turn (readBase). Their first read of it
 // checks the record, and ends the follow on its end line once the record no longer holds the pull
@@ -401,27 +401,38 @@ func (w *workflowRuntime) mergeStateWait() time.Duration {
 	return mergeStateLadderWait
 }
 
+// ladderClock is the runtime-owned clock for the merge-state ladders, the real clock when none is
+// set. REST and GraphQL ladder answers share its timestamps because the workflow drops an answer
+// older than the one it holds: a fake-clock answer must not be dropped for its distance from real
+// time. readIssuePullRequest keeps its real timestamp unless a whole GraphQL answer replaces both
+// answer and timestamp. readMergeState uses the ladder clock. HTTP and token contexts, GraphQL
+// elapsed-time measurement and timeout classification, installation pacing and rate-limit holds
+// stay real: those bounds and waits are GitHub's, not the ladders'.
+func (w *workflowRuntime) ladderClock() legionclock.Clock {
+	if w.mergeStateClock == nil {
+		return legionclock.Real()
+	}
+	return w.mergeStateClock
+}
+
 // errUnapplied marks a read GitHub answered whose answer the record did not take: the fact that
 // carries it failed (applyMergeability), as a write the database fails fails it. The record holds
 // what it held before the read, so the pull request is owed a read still.
 var errUnapplied = errors.New("the record did not take GitHub's answer")
 
-// readMergeState reads the pull request of read from GitHub once (one GET /pulls/{number}) and
-// applies what it says about merging that head into its base (applyMergeability, the same fact the
-// per-issue read applies), answering GitHub's merge state as that read found it, whether that
-// answer is one the readers read again (answerIncomplete: `unknown`, or `blocked` missing part of
-// what the round decides it on), and the pull request the record held when it read, as the reads
-// of its base follow it (followed). The pull request is the one the record holds for read, by its
-// repository and number. A pull request the record holds no row of, or holds no longer open, is
-// read from nothing and answers record.MergeStateUnread, complete, and no pull request: the state
-// belongs to a pull request, and there is none. An answer whose apply failed is answered with all
-// three, and an error that is errUnapplied.
+// readMergeState reads the pull request of read from GitHub and records a merge or applies its
+// mergeability answer, as the per-issue read does. It answers the applied merge state, whether
+// that answer needs another read (answerIncomplete), and the record after following GitHub's
+// open head, with the base GitHub answered for (followed). The pull request is looked up by its
+// repository and number. No recorded open pull request, or a successfully recorded merge,
+// answers record.MergeStateUnread, complete, and no pull request, so no climb or follow remains.
+// An answer whose apply failed returns the pull request and an error that is errUnapplied,
+// leaving it owed a read.
 //
-// The fact names the head GitHub answered for, which the engine records the answer against only
-// while the record still stands at it (workflow's mergeability): this ladder reads GitHub with no
-// transaction of its own, and a push can land while it waits. The ladder reads on, since what it
-// answers is GitHub's state for the head it read, and the push the record took is itself a fact
-// that asks for a read of the head it left (workflow's askMergeState).
+// A merged answer records GitHub's merge and ends the read. Otherwise the read follows an open
+// newer head first, behind followHead's lifecycle and transaction fences. The mergeability fact
+// names the head GitHub answered for, which the engine records only while the record still holds
+// it: a webhook or another read can move it while this read waits.
 func (w *workflowRuntime) readMergeState(ctx context.Context, read pullRead) (record.MergeState, bool, *record.PullRequest, error) {
 	ctx = githubrate.WithCaller(ctx, callerMergeStateReads)
 	recorded, err := w.pullRequestRow(ctx, read)
@@ -433,15 +444,30 @@ func (w *workflowRuntime) readMergeState(ctx context.Context, read pullRead) (re
 	}
 	bounded, cancel := context.WithTimeout(ctx, issueRead)
 	github, pull, err := w.readPullRequest(bounded, *recorded)
-	answeredAt := time.Now().UTC()
+	answeredAt := w.ladderClock().Now().UTC()
 	cancel()
 	if err != nil {
 		// The pull request the record holds, on the base it records, so a climb whose first read
 		// fails can hand the head to its base's reads (climbMergeState).
 		return record.MergeStateUnread, false, recorded, fmt.Errorf("read pull request %s#%d and its merge state: %w", recorded.Repo, recorded.Number, err)
 	}
-	pr := followed(*recorded, pull)
-	fact, err := w.applyMergeability(ctx, github, *recorded, pull, answeredAt, w.mergeabilityEventID(*recorded, answeredAt))
+	current, readAt := *recorded, answeredAt
+	if !pull.Merged {
+		current, err = w.followHead(ctx, github, *recorded, pull)
+		if err != nil {
+			w.log.Warn("follow the head GitHub shows for a merge-state read; this read judges it at the recorded head",
+				"repo", recorded.Repo, "pullRequest", recorded.Number, "issue", recorded.Issue, "error", err)
+		}
+		pull, readAt = w.readMergeabilityAnswer(ctx, current, pull, readAt)
+	}
+	if pull.Merged {
+		if err := w.recordReadMerge(ctx, current, pull, "merged:"+w.mergeabilityEventID(current, answeredAt)); err != nil {
+			return record.MergeStateUnread, false, &current, fmt.Errorf("%w: %w", errUnapplied, err)
+		}
+		return record.MergeStateUnread, false, nil, nil
+	}
+	pr := followed(current, pull)
+	fact, err := w.applyMergeabilityAnswer(ctx, github, current, pull, readAt, w.mergeabilityEventID(current, answeredAt))
 	if err != nil {
 		return fact.MergeState, answerIncomplete(fact), &pr, fmt.Errorf("%w: %w", errUnapplied, err)
 	}
