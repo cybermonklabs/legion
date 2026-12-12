@@ -144,7 +144,10 @@ test("a controller's read-back answers the notice its launch published under the
       grantId,
       key: "legion-outbox:19",
     });
-    expect({ status: other.status, code: (await other.json()).code }).toEqual({
+    expect({
+      status: other.status,
+      code: LegionErrorResponse.parse(await other.json()).code,
+    }).toEqual({
       status: 404,
       code: "NOTICE_NOT_FOUND",
     });
@@ -152,7 +155,10 @@ test("a controller's read-back answers the notice its launch published under the
       grantId,
       key: "outbox-18",
     });
-    expect({ status: malformed.status, code: (await malformed.json()).code }).toEqual({
+    expect({
+      status: malformed.status,
+      code: LegionErrorResponse.parse(await malformed.json()).code,
+    }).toEqual({
       status: 400,
       code: "INVALID_KEY",
     });

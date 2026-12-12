@@ -3026,7 +3026,7 @@ async function startCaseDispatch(
   base: string
 ): Promise<DispatchStack> {
   const accountToken = path.join(directories.state, "envoy-account-token");
-  await writeFile(accountToken, `${fixtureSecret("envoy-account")}\n`, { mode: 0o600 });
+  await writeFile(accountToken, `${fixtureSecret("envoy")}\n`, { mode: 0o600 });
   return startDispatchStack({
     work: directories.stack,
     env: { ENVOY_URL: base, ENVOY_ACCOUNT_TOKEN_FILE: accountToken },
