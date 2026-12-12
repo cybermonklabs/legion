@@ -1,10 +1,8 @@
 package pg
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 
@@ -58,57 +56,18 @@ func (k Kind) String() string {
 // the registry (Lock, LockEach). A Statement's zero value is of no class, and a transaction refuses
 // it.
 //
-// The text never leaves the constructor as a value: the constructor closes its sender over it
-// (textSender), and a transaction sends a statement only through that sender. So the static walk of
-// the daemon's SQL (claimwalk) reads each text where the constructor's caller gives it, through
-// the closure's binding, as it reads any text a function is given.
+// Every constructor refuses an argument that implements pgx.QueryRewriter (except pgx.NamedArgs
+// and pgx.StrictNamedArgs, which only bind placeholders the statement's own text names) and each
+// pgx query option (QueryExecMode, QueryResultFormats, QueryResultFormatsByOID), before it
+// stores them: pgx removes such leading arguments and a rewriter replaces the statement's SQL,
+// which the layer cannot read. Lock and LockEach also refuse NamedArgs and StrictNamedArgs,
+// because registry lock SQL uses positional placeholders that named arguments cannot bind.
 type Statement struct {
 	kind Kind
-	send sender
+	sql  string
+	args []any
 	// err is a refusal the constructor found, which the transaction returns before it sends anything.
 	err error
-}
-
-// sender sends a statement's text with its arguments: on q, as Exec, Query or QueryRow, or onto b,
-// as one more query of a batch (opQueue).
-type sender func(ctx context.Context, op sendOp, q pgx.Tx, b *pgx.Batch) sent
-
-// sendOp is how a sender sends its text.
-type sendOp uint8
-
-const (
-	opExec sendOp = iota
-	opQuery
-	opQueryRow
-	opQueue
-)
-
-// sent is what a sender's send gave: the command tag of an Exec, the rows of a Query, the row of a
-// QueryRow, and the error of an Exec or a Query.
-type sent struct {
-	tag  CommandTag
-	rows Rows
-	row  Row
-	err  error
-}
-
-// textSender is the sender of sql with args.
-func textSender(sql string, args []any) sender {
-	return func(ctx context.Context, op sendOp, q pgx.Tx, b *pgx.Batch) sent {
-		switch op {
-		case opExec:
-			tag, err := q.Exec(ctx, sql, args...)
-			return sent{tag: tag, err: err}
-		case opQuery:
-			rows, err := q.Query(ctx, sql, args...)
-			return sent{rows: rows, err: err}
-		case opQueryRow:
-			return sent{row: q.QueryRow(ctx, sql, args...)}
-		default:
-			b.Queue(sql, args...)
-			return sent{}
-		}
-	}
 }
 
 // ErrStatementClass is a read-only transaction's refusal of a Write, a Copy and a Batch that holds
@@ -118,22 +77,37 @@ var ErrStatementClass = errors.New("platform/pg: a read-only transaction refuses
 // ErrUnknownKey is the refusal of a Lock statement whose key the registry does not hold.
 var ErrUnknownKey = errors.New("platform/pg: a lock statement takes only a key of the registry")
 
+// ErrLockArgument refuses a query rewriter or pgx query option on a registered lock.
+var ErrLockArgument = errors.New("platform/pg: a lock takes bound arguments, not query options or rewriters")
+
+// ErrStatementArgument refuses a pgx query rewriter or option on a typed statement.
+var ErrStatementArgument = errors.New("platform/pg: a typed statement refuses query options and non-binding rewriters")
+
 // errNoClass refuses a Statement that no constructor made: its zero value.
 var errNoClass = errors.New("platform/pg: the statement has no class; build it with Write, Read, Observe, Lock or LockEach")
 
 // Write is a statement that writes: INSERT, UPDATE, DELETE or MERGE, or a SELECT that locks rows.
 func Write(sql string, args ...any) Statement {
-	return Statement{kind: KindWrite, send: textSender(sql, args)}
+	if err := checkStatementArgs(args); err != nil {
+		return Statement{kind: KindWrite, err: err}
+	}
+	return Statement{kind: KindWrite, sql: sql, args: args}
 }
 
 // Read is a SELECT that locks no row.
 func Read(sql string, args ...any) Statement {
-	return Statement{kind: KindRead, send: textSender(sql, args)}
+	if err := checkStatementArgs(args); err != nil {
+		return Statement{kind: KindRead, err: err}
+	}
+	return Statement{kind: KindRead, sql: sql, args: args}
 }
 
 // Observe is a read of the server's own state, such as pg_stat_activity, pg_locks or a setting.
 func Observe(sql string, args ...any) Statement {
-	return Statement{kind: KindObserve, send: textSender(sql, args)}
+	if err := checkStatementArgs(args); err != nil {
+		return Statement{kind: KindObserve, err: err}
+	}
+	return Statement{kind: KindObserve, sql: sql, args: args}
 }
 
 // Lock takes key, a transaction key of the registry, with its parameters as bound arguments. A key
@@ -145,22 +119,21 @@ func Lock(key Key, params ...any) Statement {
 	}
 	sql, err := takeSQL(key)
 	if err == nil {
-		err = takesParams(key, sql, len(params))
+		err = checkLockArgs(key, sql, params)
 	}
-	return Statement{kind: KindLock, send: textSender(sql, params), err: err}
+	return Statement{kind: KindLock, sql: sql, args: params, err: err}
 }
 
-// LockEach takes key over column of each row that from selects, with args bound in from: one of the
-// selections the registry knows (the outbox's lifecycle and catch-up locks over outbox.issue).
-func LockEach(key Key, column, from string, args ...any) Statement {
+// LockEach takes the registry's per-row lock for key, with args bound in its statement.
+func LockEach(key Key, args ...any) Statement {
 	if !registered(key) {
 		return Statement{kind: KindLock, err: fmt.Errorf("%w: %q", ErrUnknownKey, key.Name())}
 	}
-	sql, err := takeEachSQL(key, column, from)
+	sql, err := takeEachByKey(key)
 	if err == nil {
-		err = takesParams(key, sql, len(args))
+		err = checkLockArgs(key, sql, args)
 	}
-	return Statement{kind: KindLock, send: textSender(sql, args), err: err}
+	return Statement{kind: KindLock, sql: sql, args: args, err: err}
 }
 
 // Kind is the statement's class.
@@ -170,24 +143,49 @@ func (s Statement) Kind() Kind { return s.kind }
 // name or the same text.
 func registered(key Key) bool { return key.keyData != nil && slices.Contains(keyTable, key) }
 
-// takesParams refuses a lock statement given another number of parameters than its text binds.
-func takesParams(key Key, sql string, given int) error {
-	if want := placeholders(sql); given != want {
-		return fmt.Errorf("platform/pg: the lock %q takes %d parameters, and %d were given", key.Name(), want, given)
+// checkLockArgs rejects pgx options that can replace or change the registry's statement, and
+// requires exactly its bound arguments. The typed and raw lock helpers share this check.
+func checkLockArgs(key Key, sql string, args []any) error {
+	for _, arg := range args {
+		switch arg.(type) {
+		case pgx.QueryRewriter, pgx.QueryExecMode, pgx.QueryResultFormats, pgx.QueryResultFormatsByOID:
+			return fmt.Errorf("%w: %T", ErrLockArgument, arg)
+		}
+	}
+	if want := placeholders(sql); len(args) != want {
+		return fmt.Errorf("platform/pg: the lock %q takes %d parameters, and %d were given", key.Name(), want, len(args))
 	}
 	return nil
 }
 
-// placeholder is a bound parameter of a statement's text.
-var placeholder = regexp.MustCompile(`\$([0-9]+)`)
+// checkStatementArgs rejects pgx query options and query rewriters except NamedArgs and
+// StrictNamedArgs, which bind named placeholders without replacing the SQL.
+func checkStatementArgs(args []any) error {
+	for _, arg := range args {
+		switch arg.(type) {
+		case pgx.NamedArgs, pgx.StrictNamedArgs:
+			continue
+		case pgx.QueryRewriter, pgx.QueryExecMode, pgx.QueryResultFormats, pgx.QueryResultFormatsByOID:
+			return fmt.Errorf("%w: %T", ErrStatementArgument, arg)
+		}
+	}
+	return nil
+}
 
-// placeholders is the highest $n that sql binds.
+// placeholders is the highest $n bound by a registry statement.
 func placeholders(sql string) int {
 	highest := 0
-	for _, match := range placeholder.FindAllStringSubmatch(sql, -1) {
-		if n, err := strconv.Atoi(match[1]); err == nil {
-			highest = max(highest, n)
+	for i := 0; i < len(sql); i++ {
+		if sql[i] != '$' {
+			continue
 		}
+		j, number := i+1, 0
+		for j < len(sql) && sql[j] >= '0' && sql[j] <= '9' {
+			number = number*10 + int(sql[j]-'0')
+			j++
+		}
+		highest = max(highest, number)
+		i = j - 1
 	}
 	return highest
 }
@@ -195,8 +193,7 @@ func placeholders(sql string) int {
 // Batch is a list of statements a transaction sends in one round trip (Tx.SendBatch). It is a
 // Write when it holds a Write (Kind), and a read-only transaction then refuses it whole. A
 // statement its constructor refused (Lock) is not queued, and the transaction refuses the batch
-// whole with that refusal, before it sends anything. Queue queues each statement's text on a pgx
-// batch at once, through the statement's sender.
+// whole with that refusal, before it sends anything.
 type Batch struct {
 	queued pgx.Batch
 	write  bool
@@ -216,7 +213,7 @@ func (b *Batch) Queue(s Statement) {
 		return
 	}
 	b.write = b.write || s.kind == KindWrite
-	s.send(context.Background(), opQueue, nil, &b.queued)
+	b.queued.Queue(s.sql, s.args...)
 }
 
 // Len is the number of statements queued.

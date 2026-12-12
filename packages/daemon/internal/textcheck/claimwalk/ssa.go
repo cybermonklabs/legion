@@ -358,10 +358,33 @@ func sqlParameter(method *types.Func) (index int, refused bool) {
 	return -1, false
 }
 
+// typedTransactionForwarder is a method on the typed transaction that forwards its Statement
+// parameter's text to the driver. The walk skips the driver call inside it because (a) the text
+// is set only by the constructors (TestALockStatementTakesOnlyARegistryKey, "only constructors
+// write Statement.sql") and (b) each constructor is itself a send the walk reads. The receiver
+// must be an unexported struct so outside code cannot construct a Statement with different text.
+const typedTransactionPackage = "github.com/sjawhar/legion/daemon/internal/platform/pg"
+
+var typedTransactionForwarders = map[string]bool{
+	"Exec":     true,
+	"Query":    true,
+	"QueryRow": true,
+}
+
+func isTypedTransactionForwarder(fn *ssa.Function) bool {
+	if fn.Pkg == nil || fn.Pkg.Pkg.Path() != typedTransactionPackage {
+		return false
+	}
+	if !typedTransactionForwarders[fn.Name()] {
+		return false
+	}
+	return unexportedStructReceiver(fn)
+}
+
 func (p *sourceProgram) sends() []sourceSend {
 	var sends []sourceSend
 	for _, fn := range p.functions {
-		if len(p.instances[fn]) > 0 {
+		if len(p.instances[fn]) > 0 || isTypedTransactionForwarder(fn) {
 			continue
 		}
 		for _, block := range fn.Blocks {

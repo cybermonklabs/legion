@@ -1,0 +1,11 @@
+kind: Added
+body: >-
+  Each statement a typed PostgreSQL transaction sends has a class: Write, Read, Lock, Batch, Copy
+  or Observe. A read-only transaction refuses a Write, a Copy and a Batch that holds a Write before
+  sending. Advisory-lock statements take only registered keys and refuse query rewriters and pgx
+  options. FromRaw gives the typed API over a transaction an old opener began; it refuses
+  transactions not opened by this layer. The daemon's SQL inventory reads each constructor's text
+  through the struct's private field, and a test pins that only the constructors write it.
+time: 2026-12-12T09:27:30Z
+custom:
+    Issue: INFRA-8984

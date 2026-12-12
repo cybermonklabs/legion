@@ -832,7 +832,18 @@ func (r *ssaValueReader) incomingParameter(parameter *ssa.Parameter, frame *ssaR
 		}
 	}
 	if reason != "" {
-		return oneSSAData(unknownSSAData(parameter, reason)), nil
+		// An unexported struct receiver's method reached through an exported interface: outside
+		// code can call the method but cannot construct the struct (its fields are unexported and
+		// only the input's constructors write them). The interface invocations are a sound caller
+		// set for reading the struct's fields.
+		if unexportedStructReceiver(parameter.Parent()) {
+			callers = r.program.flow.invokes[parameter.Parent()]
+			if len(callers) == 0 {
+				return oneSSAData(unknownSSAData(parameter, reason)), nil
+			}
+		} else {
+			return oneSSAData(unknownSSAData(parameter, reason)), nil
+		}
 	}
 	index := slices.Index(parameter.Parent().Params, parameter)
 	var out []ssaAlternative
@@ -1658,6 +1669,40 @@ func shapedSSAData(data, base ssaData) ssaData {
 // field reads a field of value, a load at at reading it where value is a
 // local allocation.
 func (r *ssaValueReader) field(value ssa.Value, field int, frame *ssaReadFrame, at ssa.Instruction) ([]ssaAlternative, error) {
+	// A parameter of a function that cannot be called receives no value. For a private field
+	// whose writes are indexed and whose address does not escape, that also proves this field
+	// read has no values. Keep refusing untracked, exported or escaping fields.
+	if parameter := spilledParameter(value); parameter != nil && parameter.Parent() == frame.function &&
+		frame.bindings[parameter].value == nil && r.program.emptyCallerSetProved(parameter.Parent()) {
+		receiver := parameter.Parent().Signature.Recv()
+		key, member := r.program.fieldKeyOf(value.Type(), field)
+		if (receiver == nil || parameter.Parent().Params[0] != parameter) &&
+			member != nil && member.Pkg() != nil && r.program.flow.input[member.Pkg()] &&
+			!member.Exported() && !member.Embedded() && r.program.flow.fieldIssue[key] == "" &&
+			len(r.program.flow.fields[key]) != 0 {
+			return nil, nil
+		}
+	}
+	// A struct parameter whose callers include interface dispatch: follow each caller's
+	// argument and read its field directly, as incomingParameter does for string parameters.
+	if parameter, ok := value.(*ssa.Parameter); ok && frame.bindings[parameter].value == nil {
+		if _, isStruct := parameter.Type().Underlying().(*types.Struct); isStruct {
+			key, member := r.program.fieldKeyOf(parameter.Type(), field)
+			if member != nil && member.Pkg() != nil && r.program.flow.input[member.Pkg()] &&
+				!member.Exported() && !member.Embedded() && r.program.flow.fieldIssue[key] == "" {
+				return r.parameterField(parameter, field, frame)
+			}
+		}
+	}
+	if spilled := spilledParameter(value); spilled != nil && spilled != value {
+		if _, isStruct := spilled.Type().Underlying().(*types.Struct); isStruct {
+			key, member := r.program.fieldKeyOf(spilled.Type(), field)
+			if member != nil && member.Pkg() != nil && r.program.flow.input[member.Pkg()] &&
+				!member.Exported() && !member.Embedded() && r.program.flow.fieldIssue[key] == "" {
+				return r.parameterField(spilled, field, frame)
+			}
+		}
+	}
 	alternatives, err := r.contents(value, frame, at)
 	for i := range alternatives {
 		if field >= len(alternatives[i].data.elements) {
@@ -1667,6 +1712,122 @@ func (r *ssaValueReader) field(value ssa.Value, field int, frame *ssaReadFrame, 
 		}
 	}
 	return alternatives, err
+}
+
+// parameterField reads field of parameter through each of parameter's callers: it reads the
+// caller's argument as a struct value and extracts the field. This handles struct parameters
+// reached through interface dispatch, where the parameter's whole-value read gives an unread
+// aggregate.
+func (r *ssaValueReader) parameterField(parameter *ssa.Parameter, field int, frame *ssaReadFrame) ([]ssaAlternative, error) {
+	callers, reason := r.program.staticCallers(parameter.Parent())
+	if reason == noStaticCallers && r.program.emptyCallerSetProved(parameter.Parent()) {
+		receiver := parameter.Parent().Signature.Recv()
+		if receiver == nil || parameter.Parent().Params[0] != parameter {
+			return nil, nil
+		}
+	}
+	// When staticCallers refuses because outside code can call the method (through an exported
+	// interface), but the struct type is unexported and all its text-carrying fields are
+	// unexported, outside code cannot construct a value with different text: it has no access
+	// to the fields. In that case the interface invocations are a complete caller set for the
+	// field read, because only constructors inside the input write the field (the
+	// "only constructors write Statement.sql" test holds this). Fall back to invokes.
+	if reason != "" {
+		if !unexportedStructReceiver(parameter.Parent()) {
+			return oneSSAData(unknownSSAData(parameter, reason)), nil
+		}
+		callers = r.program.flow.invokes[parameter.Parent()]
+		if len(callers) == 0 {
+			return oneSSAData(unknownSSAData(parameter, reason)), nil
+		}
+	}
+	index := slices.Index(parameter.Parent().Params, parameter)
+	var out []ssaAlternative
+	for _, caller := range callers {
+		argument := sourceCallArgument(caller, parameter.Parent(), index)
+		incoming := r.root(caller.Parent())
+		alternatives, err := r.read(argument, incoming)
+		if err != nil {
+			var refusal *ssaCallerRefusal
+			if caller.Pos().IsValid() && caller.Parent().Syntax() != nil && !errors.As(err, &refusal) {
+				err = &ssaCallerRefusal{call: caller, err: err}
+			}
+			return nil, err
+		}
+		for _, chosen := range alternatives {
+			chosen.data = shapedSSAData(chosen.data, zeroSSAData(parameter.Type()))
+			if field < len(chosen.data.elements) {
+				chosen.data = chosen.data.elements[field]
+			} else {
+				chosen.data = unknownSSAData(parameter, "a field of an unread aggregate")
+			}
+			if chosen.caller == nil && caller.Pos().IsValid() && caller.Parent().Syntax() != nil {
+				chosen.caller = caller
+			}
+			out = append(out, chosen)
+		}
+	}
+	return boundedSSAAlternatives(out)
+}
+
+// spilledParameter recognizes a parameter copied unchanged into a local aggregate. Any other
+// use or write leaves the aggregate to the ordinary memory proof.
+func spilledParameter(value ssa.Value) *ssa.Parameter {
+	if parameter, ok := value.(*ssa.Parameter); ok {
+		return parameter
+	}
+	local, ok := value.(*ssa.Alloc)
+	if !ok || local.Heap || local.Referrers() == nil {
+		return nil
+	}
+	var parameter *ssa.Parameter
+	for _, use := range *local.Referrers() {
+		switch use := use.(type) {
+		case *ssa.Store:
+			incoming, ok := use.Val.(*ssa.Parameter)
+			if !ok || use.Addr != local || parameter != nil {
+				return nil
+			}
+			parameter = incoming
+		case *ssa.FieldAddr:
+			if use.Referrers() == nil {
+				return nil
+			}
+			for _, fieldUse := range *use.Referrers() {
+				switch fieldUse := fieldUse.(type) {
+				case *ssa.UnOp:
+					if fieldUse.Op != token.MUL {
+						return nil
+					}
+				case *ssa.DebugRef:
+				default:
+					return nil
+				}
+			}
+		case *ssa.DebugRef:
+		default:
+			return nil
+		}
+	}
+	return parameter
+}
+
+// unexportedStructReceiver reports whether fn is a method on an unexported struct type.
+func unexportedStructReceiver(fn *ssa.Function) bool {
+	sig := fn.Signature
+	if sig.Recv() == nil {
+		return false
+	}
+	typ := sig.Recv().Type()
+	if ptr, ok := typ.(*types.Pointer); ok {
+		typ = ptr.Elem()
+	}
+	named, ok := types.Unalias(typ).(*types.Named)
+	if !ok || named.Obj().Exported() {
+		return false
+	}
+	_, isStruct := named.Underlying().(*types.Struct)
+	return isStruct
 }
 
 // index reads the element of value that at selects, a load at load reading
