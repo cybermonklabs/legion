@@ -352,3 +352,14 @@ test("list and definition endings inside tight items keep their own blocks", () 
     roundTrip(markdown);
   }
 });
+
+test("a later HTML line after a hard break keeps its own leading spaces", () => {
+  for (const markdown of [
+    'x\\\n<span a="\n     - y\n">\n',
+    'x\\\n<span a="\n    1. y\n">\n',
+    '> x\\\n> <span a="\n>      - y\n> ">\n',
+    'x\\\n<span a="\n      z\n">\n',
+  ]) {
+    roundTrip(markdown);
+  }
+});
