@@ -2550,12 +2550,14 @@ export class DispatchClient {
   /** One route of the table a tool spec binds (`DispatchToolSpec.routes`), called as it stands:
    *  `route` its binding's method and pattern, `path` its segments with each placeholder filled,
    *  `query` its query parameters and `body` its JSON body, none for a GET. A GET, a PUT or a
-   *  DELETE is sent as every read and unkeyed write is (`#json`). A POST or a PATCH is a keyed
-   *  write (`#write`), asked again under its key, whose answer is read into a row that names no
-   *  member (`WRITE_ROWS.callRoute`), since its caller prints the answer as it came; a bound POST
-   *  that stores nothing (`BOUND_POSTS_STORING_NOTHING`) is read into the row of a route that
-   *  stores nothing and asked once more under a new key where Dispatch kept no copy of its answer
-   *  (`#writingNothing`). Answers the route's JSON body. */
+   *  DELETE is sent as every read and unkeyed write is (`#json`); a PUT or a DELETE prefers its
+   *  answer's recipients (`WRITE_RECIPIENTS_PREFERENCE`), as `dispatch api` does, so a write that
+   *  answers no object names who it reached in a `{value, write_recipients}` answer. A POST or a
+   *  PATCH is a keyed write (`#write`), asked again under its key, whose answer is read into a
+   *  row that names no member (`WRITE_ROWS.callRoute`), since its caller prints the answer as it
+   *  came; a bound POST that stores nothing (`BOUND_POSTS_STORING_NOTHING`) is read into the row
+   *  of a route that stores nothing and asked once more under a new key where Dispatch kept no
+   *  copy of its answer (`#writingNothing`). Answers the route's JSON body. */
   async callRoute(
     route: Pick<DispatchToolRoute, "method" | "path">,
     path: readonly string[],
@@ -2571,7 +2573,15 @@ export class DispatchClient {
         query: options.query,
       });
     }
-    return this.#json(method, path, options.body, options.query);
+    return this.#json(
+      method,
+      path,
+      options.body,
+      options.query,
+      undefined,
+      {},
+      method === "GET" ? undefined : { Prefer: WRITE_RECIPIENTS_PREFERENCE }
+    );
   }
 
   /** `GET <path>`, for `dispatch api`: one read of a route no method here names. `path` begins

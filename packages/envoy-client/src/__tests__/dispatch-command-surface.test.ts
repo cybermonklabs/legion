@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { dispatchToolSpecs } from "@legion/contracts";
+import { dispatchToolSpecs, IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import { boundRoute } from "../dispatch-commands/route-tools";
@@ -651,7 +651,16 @@ test("every write reports recipients", async () => {
         recorded.add(call.tool);
         if (known === undefined) return answer;
         const recipients = { known, items: [], event_ids: [] };
-        if (answer.status === 204) return response({ value: null, write_recipients: recipients });
+        if (answer.status === 204) {
+          // Dispatch names the recipients of an answer that is no object only for a keyed request
+          // or one that prefers them, and else answers its plain 204 (write_recipients.go,
+          // writeJSON), so a write that sends neither reports none.
+          const sent = new Headers(init?.headers);
+          const named =
+            sent.has(IDEMPOTENCY_KEY_HEADER) ||
+            (sent.get("Prefer") ?? "").includes('include="dispatch-recipients"');
+          return named ? response({ value: null, write_recipients: recipients }) : answer;
+        }
         const body = await answer.json();
         return response(
           Array.isArray(body)
