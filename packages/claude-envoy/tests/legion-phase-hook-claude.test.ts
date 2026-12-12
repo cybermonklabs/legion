@@ -10,6 +10,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { phaseStallFile } from "../src/legion-phase-hook"
+import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { shellQuote } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
 
@@ -492,6 +493,10 @@ async function runWorker(options: {
         LEGION_WORKSPACE: workspace,
         ENVOY_URL: base,
         ENVOY_NATS_URL: broker.url,
+        // Envoy on links Claude Code's mod, and a headless Claude Code starts a turn queued behind
+        // another, and exits, only once the mod's poll in flight comes back: up to 5 s at the
+        // default hold (`MOD_POLL_HOLD_VARIABLE`). 250 ms is the mod's own shortest poll pass.
+        [MOD_POLL_HOLD_VARIABLE]: "250",
         ...QUIET_LIMITS,
       },
       stdin: "pipe",

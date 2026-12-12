@@ -13,21 +13,22 @@ name: CI job daemon-go
 #
 # What runs here is the Go daemon's own tests — the plain step over every package of
 # packages/daemon but the race packages and the text checks, less the two pure table
-# pins of internal/supervise, which the text-check job runs by name and this step skips by name,
-# internal/ompsessions' left-setting test, which a step of its own runs by name with -v,
-# the shape gate of internal/api a second time, stamped with HEAD's merge order, the race steps
-# over those packages, the forced-order steps over the daemon's TestForcedOrder
-# tests on two hooked nats-servers, and the Stage 1 live proof, which builds ./cmd/legion
-# and boots it against this job's Postgres. The shell-script harnesses and the Bun suites of
+# pins of internal/supervise and the two admission operation race tests, which have separate
+# targets, and internal/ompsessions' left-setting test, which a step of its own runs by name
+# with -v. The shape gate of internal/api runs a second time, stamped with HEAD's merge order.
+# The race steps cover the race packages and the admission operation tests.
+# The forced-order steps run the daemon's TestForcedOrder tests on two hooked nats-servers.
+# The Stage 1 live proof builds ./cmd/legion and boots it against this job's Postgres.
+# The shell-script harnesses and the Bun suites of
 # scripts/ are `.github/workflows/ci.yaml#test` job's, on Bazel units of its own.
 #
 # The jobs run at the same time, two of them in legs: daemon-go-legs runs the plain tests, the
 # race-impossible ones, the session client's left-setting test, the forced-order tests and
-# Stage 1; daemon-go-race-legs internal/daemon's race tests; and daemon-go-race-rest, one runner,
-# the race tests of the other race packages and the stamped shape gate. Each leg runs its share
-# of its configured group's targets, which bazel-shards splits across the legs in contiguous
-# runs with no target dropped, so every leg of a kind runs under one Bazel configuration, and a
-# test lands in some target with no edit (each package's last group). No two of the job's four
+# Stage 1; daemon-go-race-legs runs internal/daemon's race tests; and daemon-go-race-rest runs
+# the race tests of the other race packages and the admission operation tests, plus the stamped
+# shape gate. Each leg runs its share of its configured group's targets, which bazel-shards splits
+# across the legs in contiguous runs with no target dropped, so every leg uses one Bazel configuration.
+# A new test lands in its package's last group without an edit. No two of the job's four
 # units share a target, so nothing orders the jobs. ci-ok reads them through the caller's result,
 # which GitHub makes out of every job of this file: a leg that failed or was cancelled fails it,
 # so no job here waits for the legs only to pass their result on.
@@ -176,7 +177,7 @@ jobs:
           token: ''
           cache: false
 
-      # go-daemon, shared with typecheck, plugin-pack, step-models-chain and pi-legion.
+      # go-daemon, shared with typecheck, step-models-chain and pi-legion.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -443,18 +444,18 @@ jobs:
           job-status: ${{ job.status }}
 
   # The other race-tested packages (intake, launcher, sessionproxy and shimwire, and the question
-  # pipeline's answer, answerloop and ghtool) — with PostgreSQL 18 + pgvector for launcher's
-  # TestPGDisk — followed by internal/api's stamped merge-order shape gate (daemon-go/merge-order,
-  # CONFIGURED_GROUP_2).
+  # pipeline's answer, answerloop and ghtool), the admission operation race tests, and
+  # internal/api's stamped merge-order shape gate.
+  # PostgreSQL 18 and pgvector serve the launcher's TestPGDisk tests.
   # why: .github/ci-notes/ci-job-daemon-go.md#why-the-question-pipelines-packages-run-under-the-race-detector
   # Its limit, as daemon-go-race-legs' adds a step's measured duration to its own timeout, measured
-  # when the race step ran four packages (intake, launcher, sessionproxy and shimwire): the setup,
-  # 100 s cold (no Bazel cache), with the PostgreSQL 18 install at its own 5 minutes in place of its
-  # 9 s; the race step's 470 s there and its --test_timeout of 15 minutes, 4.6 times launcher's
-  # 195.9 s under the detector; the connections report's minute; the fetch's 3 and the merge-order
-  # gate's 8, its cold build and its 60 s: 1.5 + 5 + 7.8 + 15 + 1 + 3 + 8 = 41.3, under 45, the most
-  # a new job may hold. answer_test, answerloop_test and ghtool_test, added to the race step later,
-  # are outside that measurement.
+  # when the race step ran four packages (intake, launcher, sessionproxy and shimwire): the
+  # setup, 100 s cold (no Bazel cache), with the PostgreSQL 18 install at its own 5 minutes in
+  # place of its 9 s; the race step's 470 s there and its --test_timeout of 15 minutes, 4.6 times
+  # launcher's 195.9 s under the detector; the connections report's minute; the fetch's 3 and the
+  # merge-order gate's 8, its cold build and its 60 s: 1.5 + 5 + 7.8 + 15 + 1 + 3 + 8 = 41.3,
+  # under 45, the most a new job may hold. answer_test, answerloop_test, ghtool_test and
+  # admit_operation_race_test, added to the race step later, are outside that measurement.
   daemon-go-race-rest:
     name: daemon-go-race (rest and merge-order share)
     if: github.event_name != 'pull_request' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['merge-order'] != null)

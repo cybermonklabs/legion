@@ -94,10 +94,10 @@ measurements:
   ([below](#why-internaldaemons-tests-run-in-three-legs)), and the other race packages one. When
   that leg held four packages (internal/intake, internal/launcher, internal/sessionproxy and
   internal/shimwire), its time was internal/launcher's: 292 s, where internal/intake took 134 s
-  with its tests beside each other. That measurement holds none of the three targets added to the
+  with its tests beside each other. That measurement holds none of the four targets added to the
   leg later (answer_test, answerloop_test and ghtool_test,
-  [below](#why-the-question-pipelines-packages-run-under-the-race-detector)), so it is not the
-  time of the leg's seven targets.
+  [below](#why-the-question-pipelines-packages-run-under-the-race-detector), and internal/admit's
+  admit_operation_race_test), so it is not the time of the leg's eight targets.
 
 The rules the legs keep under Bazel:
 
