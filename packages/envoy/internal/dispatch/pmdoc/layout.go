@@ -5,19 +5,35 @@ import "math"
 // Layout is what one whole render (RenderWithLayout) records of the top level of the markdown it
 // writes, valid only with that markdown. The render writes the document's top-level blocks
 // B0 … Bn-1 as `B0 "\n\n" B1 … "\n\n" Bn-1 "\n"` (renderer.blocks); the layout holds, for each
-// block, where its bytes end and what of it the rest of the document depends on (blockFlags), and
-// whether the render is one that Splice can continue at all. It holds 5 bytes for each top-level
-// block and a few words. A Layout is never modified once made: Splice answers a new one and
-// leaves the one it was called on valid with the markdown it came with.
+// block, where its bytes end, what of it the rest of the document depends on (blockFlags) and the
+// code line work it spent (codeBlockWork), and whether the render is one that Splice can continue
+// at all. It holds 13 bytes for each top-level block and a few words. A Layout is never modified
+// once made: Splice answers a new one and leaves the one it was called on valid with the markdown
+// it came with.
 type Layout struct {
 	// ends is each top-level block's end offset in the markdown, the separator after it excluded.
 	ends []uint32
 	// flags is each top-level block's blockFlags.
 	flags []blockFlags
+	// code is each top-level block's code line work, and codeReadUnits and codeWritingUnits the
+	// whole render's: the sums of the blocks' (finish).
+	code                            []codeBlockWork
+	codeReadUnits, codeWritingUnits int
 	// spanCells is how many empty cells the tables' spans added in all (tableGrid).
 	spanCells int
 	// incremental reports whether Splice may continue this render: see finish.
 	incremental bool
+}
+
+// codeBlockWork is the work one top-level block's code spans spent deciding their line endings: the
+// units of its reads (codeLineReadBudget) and of its writings again (codeLineWritingBudget). While
+// the render reaches no bound, each probe reads the block's containers, the run's prefix and the
+// run's own lines, and each writing again writes the run, so a block spends the same work wherever
+// it is written with the same footnote labels and other-list-marker flag, by a renderer carrying
+// nothing past the blocks before it: the conditions under which Splice writes a block's bytes as
+// the whole render does (G4, G5, carriesNothingPastABlock).
+type codeBlockWork struct {
+	readUnits, writingUnits uint32
 }
 
 // blockFlags is what a layout records of one top-level block.
@@ -56,7 +72,7 @@ func (d ValidDocument) RenderWithLayout() (string, []BlockOffset, *Layout, error
 }
 
 func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout, error) {
-	r, err := renderDocument(doc, maxSpanCells, validate, true)
+	r, err := renderDocument(doc, maxSpanCells, validate, true, &codeLineWork{})
 	if err != nil {
 		return "", nil, nil, err
 	}
@@ -65,14 +81,16 @@ func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout,
 
 // newLayout is a layout about to record blocks top-level blocks, incremental until a check fails.
 func newLayout(blocks int) *Layout {
-	return &Layout{ends: make([]uint32, 0, blocks), flags: make([]blockFlags, 0, blocks), incremental: true}
+	return &Layout{ends: make([]uint32, 0, blocks), flags: make([]blockFlags, 0, blocks), code: make([]codeBlockWork, 0, blocks), incremental: true}
 }
 
 func onlyAnEmptyParagraphLayout() *Layout {
-	return &Layout{ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph}}
+	return &Layout{ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph}, code: []codeBlockWork{{}}}
 }
 
-func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int) {
+// record records the top-level block written, which r has just written, with spans the span
+// budget and readUnits and writingUnits the code line work r had spent before it.
+func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans, readUnits, writingUnits int) {
 	flags := markerClass(written)
 	if otherMarker {
 		flags |= blockOtherListMarker
@@ -86,6 +104,14 @@ func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int)
 	}
 	l.ends = append(l.ends, uint32(end))
 	l.flags = append(l.flags, flags)
+	l.code = append(l.code, blockCodeWork(readUnits, writingUnits, r.codeWork))
+}
+
+// blockCodeWork is the code line work a block spent, from readUnits and writingUnits, what the
+// render had spent before it, to what it has spent after. A render that reaches no bound spends
+// less than the budgets, which fit 32 bits.
+func blockCodeWork(readUnits, writingUnits int, after *codeLineWork) codeBlockWork {
+	return codeBlockWork{readUnits: uint32(after.readUnits - readUnits), writingUnits: uint32(after.writingUnits - writingUnits)}
 }
 
 // finish completes the layout of a render of written, a document as written (asWritten), with
@@ -101,11 +127,14 @@ func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int)
 //   - the whole budget for spans, never spent: a table's cells depend on the budget a render has left
 //     only where it reaches 0 (tableGrid takes the budget in min only to leave it 0), so while it
 //     never does, every block writes what it writes with any budget that lasts;
+//   - no bound of the code line budget reached: every line ending of a code span was then decided
+//     by reading it, as with any budget that lasts, and each block's work is its own (codeBlockWork);
 //   - every record kept it incremental.
 func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCode bool) {
 	l.spanCells = spanCells - r.spanBudget
+	l.codeReadUnits, l.codeWritingUnits = r.codeWork.readUnits, r.codeWork.writingUnits
 	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
-		!blankEmptyCode && spanCells == maxSpanCells && r.spanBudget > 0
+		!blankEmptyCode && spanCells == maxSpanCells && r.spanBudget > 0 && !r.codeWork.spent
 	for index, block := range written.Children {
 		if holdsFootnoteDefinition(block) {
 			l.flags[index] |= blockHoldsFootnoteDefinition
@@ -288,9 +317,9 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 // it (endsWith, closesAfterPunctuation, wwwMayFollow, endLine's line and the line before it) reads
 // what a whole render reads; with the document's footnote labels, read from the blocks that define
 // them; with block k's other-list-marker flag, from the marker classes of the blocks before it, as
-// otherListMarkers gives it; and with a span budget that lasts. Each kept block is its old bytes,
-// after the separator that ends the block before it. Splice answers ok false unless every guard
-// holds:
+// otherListMarkers gives it; with a span budget that lasts; and with the code line budget the kept
+// blocks and the blocks rendered before it spent. Each kept block is its old bytes, after the
+// separator that ends the block before it. Splice answers ok false unless every guard holds:
 //   - G0 l is incremental (finish), markdown is as long as l says, and offsets, in order, each lie
 //     inside the old blocks of one run;
 //   - G1 every run is of an edit BlockRun names and of at least one block, and the runs take each of
@@ -312,7 +341,15 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 //     takes no second pass (render);
 //   - G8 each rendered block reads, is a block, validates as Validate validates it under the
 //     document (depth 1; Validate checks nothing across blocks), and renders without error or
-//     panic, leaving the renderer carrying nothing past it (carriesNothingPastABlock).
+//     panic, leaving the renderer carrying nothing past it (carriesNothingPastABlock);
+//   - G9 the old render reached no bound of the code line budget (finish), and the rendered blocks
+//     reach none either, from a budget that starts at the old totals less the old work of the
+//     changed and deleted blocks: under G4, G5 and carriesNothingPastABlock each block spends the
+//     work it spends in a whole render (codeBlockWork), so that start plus what the rendered blocks
+//     spend is exactly what the whole render of the new document spends, and at each block no less
+//     than that render has spent there, which then reaches no bound either and decides every code
+//     line ending by reading it, as the splice does. The answered layout records each block's work
+//     and the new totals, so a later splice starts from exact totals too.
 //
 // Why the rest of what a renderer carries across blocks is exact:
 //   - The bytes of a block do not depend on the bytes of the blocks before it: every read back of
@@ -338,6 +375,10 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 //     whole render records them there, its buffer holding the new markdown up to the block; a kept
 //     block's are its old ones, moved by as many bytes as its start moved, since its bytes are its
 //     old ones.
+//   - codeBreaks starts again at each inline run, which decides its code's line endings from its
+//     own bytes, its prefix and its containers alone (codeLinesWritten); tree, codeRuns and
+//     codeJoins do not shape the markdown, and Splice answers no tree. The code line budget does
+//     shape it once a bound is reached, which G9 rules out.
 func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool) {
 	if l != nil && keepsEvery(runs, len(l.ends)) {
 		return markdown, offsets, l, true
@@ -394,7 +435,7 @@ type splicedRendering struct {
 
 func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error)) (spliced *splicedRendering, err error) {
 	defer recoverPanic(&spliced, &err, "splicing a document's blocks")
-	if l == nil || !l.incremental || read == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
+	if l == nil || !l.incremental || read == nil || len(l.ends) == 0 || len(l.code) != len(l.ends) || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
 		return nil, nil
 	}
 	blocks, ok := newBlocks(runs, len(l.ends))
@@ -407,12 +448,13 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	}
 	next := newLayout(blocks)
 	next.spanCells = l.spanCells
+	base := l.codeWorkAfter(runs)
 	s := &splicer{
 		l:        l,
 		markdown: markdown,
 		offsets:  offsets,
 		read:     read,
-		r:        &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells},
+		r:        &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells, codeWork: &base},
 		next:     next,
 	}
 	s.r.b.Grow(len(markdown) + len(markdown)/16)
@@ -443,6 +485,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		}
 	}
 	s.r.b.WriteString("\n")
+	next.codeReadUnits, next.codeWritingUnits = base.readUnits, base.writingUnits
 	if len(s.offsets) > 0 || uint64(s.r.b.Len()) > math.MaxUint32 {
 		return nil, nil
 	}
@@ -501,6 +544,27 @@ func (l *Layout) labelsAfter(runs []BlockRun, read func(index int) (*Node, error
 	return definedFootnoteLabels(&Node{Type: "doc", Children: defining}), true
 }
 
+// codeWorkAfter is the code line work the splice starts its renderer with: the old render's totals
+// less the old work of each changed and deleted block, so that the kept blocks' work stands in it
+// from the start and each rendered block adds its own (G9).
+func (l *Layout) codeWorkAfter(runs []BlockRun) codeLineWork {
+	work := codeLineWork{readUnits: l.codeReadUnits, writingUnits: l.codeWritingUnits}
+	old := 0
+	for _, run := range runs {
+		if run.Edit == BlockInserted {
+			continue
+		}
+		if run.Edit != BlockKept {
+			for _, block := range l.code[old : old+run.Blocks] {
+				work.readUnits -= int(block.readUnits)
+				work.writingUnits -= int(block.writingUnits)
+			}
+		}
+		old += run.Blocks
+	}
+	return work
+}
+
 // splicer is one Splice under way: the old rendering, the old offsets of the old blocks it has not
 // taken yet, the renderer writing the new markdown and recording the new offsets, the new layout so
 // far, and the list markers of the new blocks so far.
@@ -538,8 +602,8 @@ func (s *splicer) takeOffsets(from, to int) ([]BlockOffset, bool) {
 }
 
 // keep writes old blocks [from, to), unchanged, into the new document: their bytes, their flags,
-// their ends and their offsets, each moved by as many bytes as their start moved. Each keeps its
-// recorded other-list-marker flag (G5).
+// their code line work, their ends and their offsets, each moved by as many bytes as their start
+// moved. Each keeps its recorded other-list-marker flag (G5).
 func (s *splicer) keep(from, to int) bool {
 	s.separate()
 	start := s.l.start(from)
@@ -555,6 +619,7 @@ func (s *splicer) keep(from, to int) bool {
 		}
 		s.next.ends = append(s.next.ends, uint32(int(s.l.ends[index])+shift))
 		s.next.flags = append(s.next.flags, flags)
+		s.next.code = append(s.next.code, s.l.code[index])
 	}
 	taken, ok := s.takeOffsets(from, to)
 	if !ok {
@@ -569,8 +634,8 @@ func (s *splicer) keep(from, to int) bool {
 }
 
 // render reads and renders the new document's next block, which changes old block old, or stands
-// for no old block where old is -1 (G3, G4, G5, G6, G7, G8). The renderer records the offsets of
-// the blocks it identifies as it writes them.
+// for no old block where old is -1 (G3, G4, G5, G6, G7, G8, G9). The renderer records the offsets
+// of the blocks it identifies as it writes them.
 func (s *splicer) render(old int) bool {
 	index := len(s.next.ends)
 	s.separate()
@@ -595,10 +660,10 @@ func (s *splicer) render(old int) bool {
 	}
 	r := s.r
 	r.otherListMarker = other
-	spans := r.spanBudget
+	spans, readUnits, writingUnits := r.spanBudget, r.codeWork.readUnits, r.codeWork.writingUnits
 	r.breakLineHTML = htmlOnBreakLines(node, written)
 	r.block(written, "")
-	if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
+	if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || r.codeWork.spent || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
 		return false
 	}
 	flags := class
@@ -614,6 +679,7 @@ func (s *splicer) render(old int) bool {
 	}
 	s.next.ends = append(s.next.ends, uint32(r.b.Len()))
 	s.next.flags = append(s.next.flags, flags)
+	s.next.code = append(s.next.code, blockCodeWork(readUnits, writingUnits, r.codeWork))
 	return true
 }
 

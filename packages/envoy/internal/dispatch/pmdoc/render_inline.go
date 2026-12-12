@@ -30,12 +30,25 @@ type inlineContext struct {
 
 // setextInline writes a setext heading's children, each line of which may open a block.
 func (r *renderer) setextInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true})
+	r.textblockInline(nodes, prefix, inlineContext{startsLine: true})
 }
 
 // paragraphInline writes a paragraph's children.
 func (r *renderer) paragraphInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true, paragraph: true})
+	r.textblockInline(nodes, prefix, inlineContext{startsLine: true, paragraph: true})
+}
+
+// textblockInline writes a paragraph's or a setext heading's children once in context. A run
+// whose writing wrote a code span's line ending (codeBreaks) has each of those line endings
+// decided where it is written (codeLinesWritten), so a run holding none costs no walk of its
+// children.
+func (r *renderer) textblockInline(nodes []*Node, prefix string, context inlineContext) {
+	from := r.b.Len()
+	r.inlineWithEscapes(nodes, prefix, context)
+	if r.err != nil || len(r.codeBreaks) == 0 {
+		return
+	}
+	r.codeLinesWritten(nodes, prefix, context, from)
 }
 
 // headingInline writes a heading's children. The `## ` is already on the line, so nothing in the
@@ -82,9 +95,7 @@ type lineCandidate struct {
 	// item's paragraph, after its blocks are decided, so no HTML block opens after it on its line.
 	firstOnLine bool
 	// closesTyped reports whether a lone `:::` line of the textblock is escaped as one that could
-	// close the typed block around it: the textblock is written at the typed block's own prefix, or,
-	// in a block fenced with three colons, less than four columns past it with no quote marker
-	// between (typedFenceReach).
+	// close the typed block around it (closesTypedAt).
 	closesTyped bool
 	// prefix is the prefix the textblock's lines are written at.
 	prefix string
@@ -466,12 +477,13 @@ func (r *renderer) escapesOpener(node *Node, offset int) bool {
 }
 
 // writeInlineNodes writes nodes in spelling for writeInlineRun, recording each text `<` it writes
-// as it is (angleOpener).
+// as it is (angleOpener) and each line ending in a code span's text it writes as one (codeBreak).
 func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	escapePipes := context.tableCell
 	r.htmlLine = 0
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
+	r.codeBreaks = r.codeBreaks[:0]
 	segment := 0
 	for index, n := range nodes {
 		if r.err != nil {
@@ -577,7 +589,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				segment:        textSegment,
 			}
 			text.spell(first, hasLink, bareURL)
-			r.writeInlineText(n, &position, prefix, text)
+			r.writeInlineText(n, index, nodes, next, following, &position, prefix, text)
 		case "hardbreak":
 			r.closeMarks(active, escapePipes)
 			active = nil
@@ -793,7 +805,8 @@ func inlineCodeFence(nodes []*Node, index int) (string, bool) {
 
 // inlineCodePadding reports whether a code span's text is written with a space inside each
 // backtick fence: text that begins or ends with a backtick, and text the parser would take a
-// space or a line ending off each end of (codeSpanPadded).
+// space or a line ending off each end of (codeSpanPadded), a CR being a line ending, as both
+// readers and the browser editor's writer count it.
 func inlineCodePadding(value string) bool {
 	if strings.HasPrefix(value, "`") || strings.HasSuffix(value, "`") {
 		return true
@@ -806,10 +819,16 @@ func inlineCodePadding(value string) bool {
 // their prefix, as it is everywhere else: outermost first, each list item and footnote definition
 // takes its own columns while that whitespace reaches them, until a quote, which the line does not
 // continue, so the rest of the line is the paragraph's, whitespace and all. Where one would, the
-// line is written behind the prefix, which the containers take instead.
-func (r *renderer) takesCodeLineIndent(rest string) bool {
+// line is written behind the prefix, which the containers take instead. padded reports whether the
+// span's closing padding space follows rest, the end of the span's text: where rest holds only
+// spaces and tabs, that space stands in the line's whitespace too, one more column the containers
+// would take.
+func (r *renderer) takesCodeLineIndent(rest string, padded bool) bool {
 	whitespace := len(rest) - len(strings.TrimLeft(rest, " \t"))
 	columns, taken, from := columnOf([]byte(rest[:whitespace])), 0, 0
+	if padded && whitespace == len(rest) {
+		columns++
+	}
 	for _, container := range r.scopes {
 		width := len(container.prefix) - from
 		from = len(container.prefix)
@@ -858,14 +877,25 @@ func (r *renderer) writeText(value string) {
 	r.b.WriteString(value)
 }
 
-func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix string, context escapeContext) {
+// writeInlineText writes node, the run's node at index in nodes; next and following are the marks
+// node and the node after it are written under, from which a code span's text decides whether the
+// span ends with node's text.
+func (r *renderer) writeInlineText(node *Node, index int, nodes []*Node, next, following []Mark, position *inlinePosition, prefix string, context escapeContext) {
 	if HasMark(node, "inlineCode") {
-		// A code span's text is written as it is; a line feed in it still ends a line. In a table
+		// The next text keeps a code span open only under the very marks this one is under.
+		spanEnds := index+1 == len(nodes) || nodes[index+1].Type != "text" || !marksEqual(next, following)
+		// A code span's text is written as it is; a line feed in it still ends a line. Outside a
+		// table cell each of its line endings is recorded where it is written (codeBreak), so the
+		// run can write it again as a space where the line after it changes the paragraph
+		// (codeLinesWritten). No lone CR reaches here: charactersWrittenTree, which asWritten and
+		// RenderExchange both call, writes each one as a line feed (literalLineFeeds). In a table
 		// cell each pipe is written `\|`, which both parsers read back as the code's pipe. Code
 		// holding an odd run of backslashes before a pipe has no spelling there, and tableRow takes
 		// each such pipe out of the code before it reaches here (codePipesOutOfCode).
 		value := escapeTablePipes(node.Text, context.tableCell)
+		record := !context.tableCell
 		endsLine := false
+		offset := 0
 		for {
 			lineEnd := strings.IndexByte(value, '\n')
 			if lineEnd < 0 {
@@ -873,11 +903,21 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 			}
 			r.writeText(value[:lineEnd])
 			r.endLine(true)
+			at, width := r.b.Len(), 1
+			if lineEnd > 0 && value[lineEnd-1] == '\r' {
+				at, width = at-1, 2
+			}
 			r.writeText(value[lineEnd : lineEnd+1])
 			value = value[lineEnd+1:]
-			if r.takesCodeLineIndent(value) || codeLineOpensHTML(value) {
+			form := 0
+			if r.takesCodeLineIndent(value, spanEnds && r.inlineCodePadded) || codeLineOpensHTML(value) {
 				r.writeSyntax(prefix)
+				form = len(prefix)
 			}
+			if record {
+				r.codeBreaks = append(r.codeBreaks, codeBreak{at: at, width: width, form: form, node: index, offset: offset + lineEnd + 1 - width})
+			}
+			offset += lineEnd + 1
 			endsLine, position.afterLine = value == "", true
 		}
 		r.writeText(value)
@@ -962,15 +1002,23 @@ func markdownLineStart(written []byte, offset int) int {
 	return 0
 }
 
+// closesTypedAt reports whether a lone `:::` line written at prefix closes the innermost typed
+// block around the block being written: prefix is the typed block's own prefix, or, in a block
+// fenced with three colons, less than four columns past it with no quote marker between
+// (typedFenceReach).
+func (r *renderer) closesTypedAt(prefix string) bool {
+	typed := r.scope().typed
+	return typed != nil && (typed.prefix == prefix || typed.colons == 3 && typedFenceReach(typed.prefix, prefix))
+}
+
 func (r *renderer) holdLineStart(before string, char rune, position *inlinePosition, prefix string, first, paragraph bool) {
 	r.writeText(before)
-	typed := r.scope().typed
 	r.heldLineStart = &lineCandidate{
 		at:          r.b.Len(),
 		char:        char,
 		afterLine:   position.afterLine,
 		firstOnLine: first && !position.afterMarker && r.checkboxEnd <= markdownLineStart(r.b.Bytes(), r.b.Len()),
-		closesTyped: typed != nil && (typed.prefix == prefix || typed.colons == 3 && typedFenceReach(typed.prefix, prefix)),
+		closesTyped: r.closesTypedAt(prefix),
 		prefix:      prefix,
 		paragraph:   paragraph,
 	}

@@ -1,6 +1,7 @@
 /** @stack real each row asserts inside the live spec editor */
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createComment, createIssue, createProject, getIssueArtifactText } from "./api";
-import { documentEditor, openSpec } from "./editor";
+import { deleteEditorText, documentEditor, openSpec } from "./editor";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -227,6 +228,37 @@ test("a code span's tag line is stored behind the quote's prefix and draws the s
     await expect
       .poll(() => textsOf(documentEditor(page).locator("blockquote code")))
       .toEqual(codeSpanText);
+  });
+});
+
+// A code span keeps the seed's three line feeds. Removing Q makes the two lines under `a|b`
+// look like an underline and a table delimiter; only the join between those two lines is needed
+// in the stored markdown. The other line feeds must stay.
+// SLOW(>=2s): mount the spec editor, delete one character, and read the server's stored rendering.
+test("deleting a letter in a code span stores the needed join and keeps both needless line feeds", async ({
+  browser,
+}) => {
+  const entry = fixture("code-span-letter-before-an-underline-and-delimiter-row");
+  const { key } = await seed({
+    spec: entry.markdown,
+    title: "A code span over an underline and a delimiter",
+  });
+  expect((await getIssueArtifactText(key, "spec")).markdown).toBe(entry.markdown);
+
+  await withAlice(browser, async (page) => {
+    await openSpec(page, key, "next");
+    const editor = documentEditor(page);
+    await expect.poll(() => textsOf(editor.locator("p code"))).toEqual(["a|b\n---Q\n-|-\nc"]);
+    // Enter splits the paragraph and Shift+Enter inserts a break node, not a line feed in the
+    // code's text. Seed the line feeds, then use a person's selection and Backspace to remove Q.
+    await deleteEditorText(page, "Q");
+    await expect
+      .poll(async () => (await getIssueArtifactText(key, "spec")).markdown)
+      .toBe("x `a|b\n--- -|-\nc`\n\nnext\n\n# h\n");
+    // The live room keeps the code the person edited; its stored rendering makes the needed join.
+    await expect.poll(() => textsOf(editor.locator("p code"))).toEqual(["a|b\n---\n-|-\nc"]);
+    await expect.poll(() => textsOf(editor.locator("p"))).toEqual(["x a|b\n---\n-|-\nc", "next"]);
+    await expect.poll(() => textsOf(editor.locator("h1"))).toEqual(["h"]);
   });
 });
 

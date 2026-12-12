@@ -26,7 +26,6 @@
 -import type { DOMOutputSpec, Node as ProseMirrorNode, NodeSpec } from "@milkdown/kit/prose/model";
  
 +import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
-+import { maxDirectiveNesting } from "./directive-container.js";
  import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 +import { withDomAttributes } from "./editor/schema/dom-attributes.js";
 +import {
@@ -36,6 +35,7 @@
 +} from "./minutes-attribute.js";
 +import { firstRefusedParagraphLine } from "./paragraph-lines.js";
 +import { markdownSource } from "./typed-block-drawing.js";
++import { typedDirectiveNestingReason } from "./typed-directive-nesting.js";
  
 -export type BlockAttributeKind = "string" | "bool" | "enum" | "string[]" | "actor" | "timestamp";
 +// The shape the server declares (packages/contracts/schemas/block-schema.schema.json) is the one
@@ -152,7 +152,7 @@
  }
  
  export type HostBlockRenderer = (node: ProseMirrorNode, type: BlockTypeSchema) => DOMOutputSpec;
-@@ -79,27 +185,85 @@ export function validateBlockSchema(schema: BlockSchema): void {
+@@ -79,8 +185,56 @@ export function validateBlockSchema(schema: BlockSchema): void {
            `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} enum has no choices`
          );
        }
@@ -169,8 +169,8 @@
 +          `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} places a block in its tree, so it must be a block[] attribute`
 +        );
 +      }
-+    }
-+  }
+     }
+   }
 +  for (const type of schema.types) {
 +    const parents = type.parents ?? [];
 +    for (const [index, parent] of parents.entries()) {
@@ -184,10 +184,10 @@
 +        throw new Error(
 +          `typed block ${JSON.stringify(type.name)} names the parent ${JSON.stringify(parent)} twice`
 +        );
-     }
-   }
- }
- 
++    }
++  }
++}
++
 +/**
 + * The typed blocks `schema` declares that a block of `parent` admits after its own content: each
 + * type whose `parents` name it, in the schema's order (pmdoc's TypedContent). A type naming
@@ -206,10 +206,10 @@
 + */
 +export function typedBlockContent(type: BlockTypeSchema, admitted: readonly string[]): string {
 +  return [type.content, ...admitted.map((name) => `${name}*`)].join(" ");
-+}
-+
+ }
+ 
  function parseAttribute(
-   typeName: string,
+@@ -88,18 +242,28 @@ function parseAttribute(
    name: string,
    attribute: BlockAttributeSchema,
    value: string
@@ -574,29 +574,27 @@
    }
    for (const child of node.children ?? []) visit(child, schema);
  }
-@@ -246,10 +568,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
- /** The document service's reason for refusing a paragraph line that opens with `:`
+@@ -247,7 +569,7 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
   *  (pmdoc `unsupportedDirectiveReason`), or undefined when the line is ordinary text. The
   *  parser itself only knows the `:::name{...}` container, so these lines would otherwise
-- *  parse here as text the server then refuses on settlement. */
+  *  parse here as text the server then refuses on settlement. */
 -function unsupportedDirectiveReason(line: string): string | undefined {
-+ *  parse here as text the server then refuses on settlement. `directives` is how many container
-+ *  directives stand around the line: a `:::name{...}` opener inside `maxDirectiveNesting` of them
-+ *  does not open (./directive-container) and is read as text, which the server refuses. */
-+export function unsupportedDirectiveReason(line: string, directives: number): string | undefined {
++export function unsupportedDirectiveReason(line: string): string | undefined {
    if (line.startsWith(":::")) {
--    if (line === ":::" || /^:::[A-Za-z0-9_-]+\{.*\}$/.test(line)) return undefined;
-+    if (line === ":::") return undefined;
-+    if (/^:::[A-Za-z0-9_-]+\{.*\}$/.test(line)) {
-+      if (directives < maxDirectiveNesting) return undefined;
-+      return `a typed block opens inside ${maxDirectiveNesting} typed blocks; a document nests at most ${maxDirectiveNesting} typed blocks`;
-+    }
+     if (line === ":::" || /^:::[A-Za-z0-9_-]+\{.*\}$/.test(line)) return undefined;
      return "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
-   }
-   if (/^::[A-Za-z0-9_-]/.test(line)) return "leaf directives (::name) are not supported";
-@@ -259,29 +587,14 @@ function unsupportedDirectiveReason(line: string): string | undefined {
+@@ -258,30 +580,23 @@ function unsupportedDirectiveReason(line: string): string | undefined {
+   return undefined;
  }
  
++/** The refusal of a paragraph line inside `directives` typed blocks, the reason
++ *  `rejectUnsupportedDirectiveSyntax` asks of each line: the typed-block nesting bound first
++ *  (./typed-directive-nesting), which refuses only at the bound, and then the directive refusals
++ *  (`unsupportedDirectiveReason`). */
++export function paragraphLineReason(line: string, directives: number): string | undefined {
++  return typedDirectiveNestingReason(line, directives) ?? unsupportedDirectiveReason(line);
++}
++
  export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
 -  const reject = (node: MarkdownNode): void => {
 -    if (node.type === "paragraph") {
@@ -615,7 +613,7 @@
 -    for (const child of node.children ?? []) reject(child);
 -  };
 -  reject(tree);
-+  const refusal = firstRefusedParagraphLine(tree, markdown, unsupportedDirectiveReason);
++  const refusal = firstRefusedParagraphLine(tree, markdown, paragraphLineReason);
 +  if (refusal !== undefined) throw new Error(refusal);
  }
  

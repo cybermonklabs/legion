@@ -64,7 +64,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 22. `src/lib-remark-directive-plugin.ts` registers `directiveContainerSyntax` from `./directive-container` in place of micromark-extension-directive's flow container; `containerDirectiveSyntax`, that package's import and the `micromark-util-types` import it needed are gone, and the plugin's doc comment says which construct it registers.
 
-23. `src/block-schema.ts`'s default mode refuses a `:::name{...}` paragraph line standing inside `maxDirectiveNesting` directives (imported from `./directive-container`), an opener the tokenizer left as text: `unsupportedDirectiveReason` takes the count of `containerDirective` nodes around the line, which the walk that `rejectUnsupportedDirectiveSyntax` calls (75) counts for each paragraph.
+23. `src/block-schema.ts`'s default mode refuses a `:::name{...}` paragraph line standing inside `maxDirectiveNesting` directives (`./directive-container`), an opener the tokenizer left as text.
+    The walk that `rejectUnsupportedDirectiveSyntax` calls (75) counts the `containerDirective` nodes around each paragraph and passes each line the block parser reads at that count, past the line's containers' prefixes and its spaces and tabs, with the spaces and tabs that end a typed block's opening dropped (`TYPED_OPENING_THEN_BLANKS` in `./paragraph-lines`) and any other whitespace it opens with kept, to `paragraphLineReason`, which asks `typedDirectiveNestingReason` from `./typed-directive-nesting` first.
+    That helper applies the bound only after spaces and tabs, the tokenizer's indentation, so a typed-looking line led by a no-break space stays text at the bound too.
+    `unsupportedDirectiveReason`, asked after it on the same line, keeps the other directive refusals.
 
 24. `src/directive-factories.ts` joins micromark-extension-directive 4.0.0's `lib/factory-name.js`, `lib/factory-label.js` and `lib/factory-attributes.js` into one module, in that order, each after a comment naming its file, under the package's MIT notice, with the three files' imports in one block at the top and each JSDoc `@import` an `import type`.
 
@@ -255,13 +258,14 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it.
 
 75. A paragraph's lines, a task item's first paragraph, and source lines.
-    `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` calls `firstRefusedParagraphLine` from `./paragraph-lines`, Legion's own module, once, with the tree, the markdown it was given and `unsupportedDirectiveReason`, and with no filter of reasons.
+    `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` calls `firstRefusedParagraphLine` from `./paragraph-lines`, Legion's own module, once, with the tree, the markdown it was given and `paragraphLineReason`, which asks `typedDirectiveNestingReason` and then `unsupportedDirectiveReason`, as kind 23 judges each paragraph line, and with no filter of reasons.
     That function walks the tree in document order and judges each paragraph's lines as the document service reads them, given the nodes around the paragraph, the count of directives around it and whether the paragraph opens with a checkbox.
     It gives the first line it refuses as the message `line <n>: ` then the reason, or nothing.
     n is that line's number in the document's LF view, counted from the line's offset rather than from the tree's line numbers, which the task extension can leave stale.
     Where it gives a message, the copy throws an error with that message.
 
 76. `src/block-schema.ts` exports `unsupportedDirectiveReason`, the refusal of a paragraph line that `rejectUnsupportedDirectiveSyntax` throws, so that the Markdown writer's escape (`./directive-like-lines`, Legion's own) decides which lines a reader refuses through the reader's own grammar, at no directive around a line.
+    It exports `paragraphLineReason` too, the line reason of kind 23 that `rejectUnsupportedDirectiveSyntax` passes to its walk, so that `./strict-typed-refusals`, Legion's own, finds the typed nesting bound's refusal through that same reason.
 
 77. The generic `minutes` attribute kind, with its parser, numeric validator and canonical writer in legion's own `src/minutes-attribute.ts`.
     In `src/block-schema.ts`: `parseAttribute` delegates the kind to that module, the typed-value union admits numbers, `validateBlockSchema` checks numeric defaults, and `attributeText` takes the type and attribute names and delegates minutes for both Markdown and DOM output.

@@ -82,10 +82,12 @@ jobs:
       # The database the screenshots' Dispatch boots on (the postgres service below), which the
       # site's target reads through --test_env.
       DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      # ci.yaml's docs job: the typecheck with the job's step files, and the site's build and
-      # screenshots, a unit of their own so the uploads of what the build writes, and the
-      # private-name check of the built site, run where it ran. docs-pages.yaml's call passes no
-      # ci-ok-changes, lists no unit, and builds both targets whole (the last Bazel step below).
+      # ci.yaml's docs job: the typecheck and the Starlight restorer's test with the job's step
+      # files, and the site's build and screenshots, a unit of their own so the uploads of what the
+      # build writes, and the private-name check of the built site, run where it ran. The targets of
+      # each group are in .github/ci/configurations.json.
+      # docs-pages.yaml's deploy call passes no ci-ok-changes and runs the typecheck and site build
+      # whole. The restorer's regression runs in CI's docs unit, not again during deployment.
       CONFIGURED_GROUP: docs/docs
       CONFIGURED_GROUP_2: docs/site
     # The screenshots step boots Dispatch on the e2e harness, which needs a database it may
@@ -189,7 +191,7 @@ jobs:
           # The generator's builds of six Go commands are the host go's, outside the sandbox: they
           # read the go-docs entry restored above (only needed when the site unit runs).
           export-go-env: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == '' }}
-      - name: Typecheck the docs site with Bazel
+      - name: Typecheck the docs site and test its directive restorer with Bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['docs'] != null
         uses: ./.github/actions/bazel-test
         with:
@@ -214,7 +216,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: site
       # A caller other than ci.yaml (docs-pages.yaml, which deploys the site) lists no unit: it
-      # runs both targets whole.
+      # runs the typecheck and site's build whole. CI already ran the restorer's regression.
       - name: Typecheck and build the docs site with Bazel for the caller's deploy
         if: inputs.ci-ok-changes == ''
         run: bazel test --config=ci --test_env=HOME --test_env=DATABASE_URL //docs/site:typecheck //docs/site:build

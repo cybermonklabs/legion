@@ -398,12 +398,13 @@ interface LineRefusal {
  *  Go's order; the reader goes on past a line whose reason `counts` does not take, and asks that
  *  line none of its later readings. `lineReason` is the refusal of a line's text past the
  *  whitespace it opens with, inside a count of typed blocks, or undefined where the line is text
- *  (block-schema's `unsupportedDirectiveReason`). The block parser's reading asks it at the
- *  paragraph's count of typed blocks, and the browser's at none, since the browser's parser reads
- *  a typed block's opening as text at any nesting. The reader builds the container a node opens
- *  the first time it judges a later line of a paragraph under that node, and keeps it for every
- *  later paragraph under it, so it serves the paragraphs of the one tree remark parsed from
- *  `source`. */
+ *  (block-schema's `paragraphLineReason`: ./typed-directive-nesting's
+ *  `typedDirectiveNestingReason`, then `unsupportedDirectiveReason`). The block parser's reading
+ *  asks it at the paragraph's count of typed blocks, and the browser's at none, since the browser's
+ *  parser reads a typed block's opening as text at any nesting. The reader builds the container a
+ *  node opens the first time it judges a later line of a paragraph under that node, and keeps it
+ *  for every later paragraph under it, so it serves the paragraphs of the one tree remark parsed
+ *  from `source`. */
 function paragraphLineReader(
   source: LineFeedText,
   lineReason: (line: string, directives: number) => string | undefined,

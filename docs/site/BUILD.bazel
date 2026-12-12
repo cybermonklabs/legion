@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "step_test")
 
@@ -20,6 +20,18 @@ bun_script_test(
         "//packages/dispatch:e2e_files",
         "//packages/envoy-client:srcs",
     ],
+)
+
+# Job docs (unit docs/docs): the text Starlight's own restorer writes back for a text directive no
+# plugin claimed, when its label holds inline code across lines, through the patched
+# mdast-util-to-markdown the install applies (`bun test scripts/starlight-directive-code.test.ts`).
+# It reads nothing of this package but @astrojs/starlight from the install.
+bun_test(
+    name = "bun_test",
+    srcs = ["scripts/starlight-directive-code.test.ts"],
+    bun_args = ["scripts/starlight-directive-code.test.ts"],
+    data = ["package.json"],
+    script = None,
 )
 
 # Job docs: the site's build and its screenshots, out of the sandbox (docs-site.yaml's job

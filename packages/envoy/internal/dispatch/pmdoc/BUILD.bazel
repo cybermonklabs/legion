@@ -20,6 +20,9 @@ go_library(
         "block_views_generated.go",
         "blocks.go",
         "carry_block_ids.go",
+        "code_span_continuation.go",
+        "code_span_lines.go",
+        "code_span_work.go",
         "code_text.go",
         "decision_card.go",
         "delimiters.go",
@@ -56,6 +59,7 @@ go_library(
         "node.go",
         "node_exchange.go",
         "panic.go",
+        "paragraph_probe.go",
         "parse.go",
         "pointers.go",
         "position.go",
@@ -133,6 +137,25 @@ go_test(
         "carried_shadow_test.go",
         "carry_block_ids_test.go",
         "code_held_lines_test.go",
+        "code_span_budget_test.go",
+        "code_span_closing_fence_test.go",
+        "code_span_cost_counts_test.go",
+        "code_span_cost_test.go",
+        "code_span_exchange_test.go",
+        "code_span_join_necessity_test.go",
+        "code_span_layout_test.go",
+        "code_span_line_context_test.go",
+        "code_span_lines_test.go",
+        "code_span_long_line_test.go",
+        "code_span_nested_container_test.go",
+        "code_span_opening_fence_test.go",
+        "code_span_padding_test.go",
+        "code_span_paragraph_escape_test.go",
+        "code_span_stored_text_test.go",
+        "code_span_task_item_test.go",
+        "code_span_typed_container_test.go",
+        "code_span_typed_depth_test.go",
+        "code_span_wide_list_test.go",
         "core_attrs_inventory_test.go",
         "core_attrs_test.go",
         "core_number_bounds_test.go",
@@ -200,6 +223,7 @@ go_test(
         "nonfinite_text_runs_test.go",
         "ordered_list_marker_bound_test.go",
         "paragraph_line_verdicts_test.go",
+        "paragraph_probe_test.go",
         "parse_nul_test.go",
         "parse_test.go",
         "plain_tree_test.go",
@@ -408,13 +432,19 @@ filegroup(
 # grid for tests/hard-break-before-html.test.ts, the directive-like text table for
 # tests/directive-like-text.test.ts, the paragraph line verdicts table for
 # tests/paragraph-line-verdicts.test.ts, the span escape table for tests/span-escape.test.ts, the
-# typed-block parity table for tests/typed-block-parity.test.ts, and the engine answers, whose
-# named-markdown rows carry Go's writing of each autolink row to
-# src/tests/autolink-backslash.test.ts.
+# code-span rows both writers are held to for tests/code-span-lines.test.ts and
+# tests/code-span-line-context.test.ts, the two typed-depth documents
+# tests/code-span-typed-depth.test.ts reads, the typed-block parity table for
+# tests/typed-block-parity.test.ts, and the engine answers, whose named-markdown rows carry Go's
+# writing of each autolink row to src/tests/autolink-backslash.test.ts.
 # keep
 filegroup(
     name = "reads_proof_editor",
     srcs = glob(["schema/**"]) + [
+        "testdata/code-span-lines.json",
+        "testdata/code-span-opening-lines.json",
+        "testdata/corpus-errors/typed-blocks-nested-33-deep.md",
+        "testdata/corpus/typed-blocks-nested-32-deep.md",
         "testdata/directive-like-text.json",
         "testdata/engine-answers.json",
         "testdata/fixtures.json",

@@ -41,8 +41,8 @@ type WrittenReadBack struct {
 }
 
 func ReadBack(doc *Node) (*Node, error) {
-	written, err := readBackWritten(doc, maxSpanCells)
-	return written.Tree, err
+	read, _, err := readBackWritten(doc, maxSpanCells)
+	return read.Tree, err
 }
 
 // RenderingOf is what this build renders stored as, stored being a document's markdown that any
@@ -137,19 +137,23 @@ func OtherRenderer(stamp *int) bool {
 	return stamp == nil || *stamp != RendererVersion
 }
 
-func readBack(doc *Node, spanCells int) (*Node, error) {
-	written, err := readBackWritten(doc, spanCells)
-	return written.Tree, err
+// readBack is doc rendered and read back, with the tree the render wrote (renderer.writtenTree),
+// which a read-back is judged against: asWritten's tree with each code span's text as the render
+// wrote it. written is nil where the render refused doc.
+func readBack(doc *Node, spanCells int) (back, written *Node, err error) {
+	read, written, err := readBackWritten(doc, spanCells)
+	return read.Tree, written, err
 }
 
 // readBackWritten is readBack with the markdown it read back, so a caller that stores that
 // markdown shares this reading of it.
-func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
+func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, *Node, error) {
 	r, err := render(doc, spanCells)
 	if err != nil {
-		return WrittenReadBack{}, err
+		return WrittenReadBack{}, nil, err
 	}
-	return readStored(doc, r.b.String())
+	read, err := readStored(doc, r.b.String())
+	return read, r.writtenTree(), err
 }
 
 // readStored reads the exact text a write stores, using the stored-markdown parser.
@@ -180,15 +184,14 @@ func NewMisread(before, after *Node) (string, error) {
 // newMisread is NewMisread reading before and after back with their tables' spans adding at most
 // spanCells cells each, returning the zero misread when there is none.
 func newMisread(before, after *Node, spanCells int) (misread, error) {
-	backAfter, err := readBack(after, spanCells)
+	backAfter, written, err := readBack(after, spanCells)
 	if err != nil && !errors.Is(err, ErrSchema) {
 		return misread{}, err
 	}
-	written := asWritten(after)
 	if err == nil && readDifference(written, backAfter, skip{}) == "" {
 		return misread{}, nil
 	}
-	backBefore, beforeErr := readBack(before, spanCells)
+	backBefore, previous, beforeErr := readBack(before, spanCells)
 	if beforeErr != nil && !errors.Is(beforeErr, ErrSchema) {
 		return misread{}, beforeErr
 	}
@@ -201,7 +204,6 @@ func newMisread(before, after *Node, spanCells int) (misread, error) {
 	if err != nil {
 		return refusedMisread(err), nil
 	}
-	previous := asWritten(before)
 	drift := skip{names: attributeDrift(previous, backBefore)}
 	known := map[sameMisread]bool{}
 	for _, stale := range misreads(previous, backBefore, drift) {
@@ -235,7 +237,7 @@ func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused er
 		}
 		return WrittenReadBack{}, misread{}, nil, err
 	}
-	reading, refused, err := storedMisread(doc, r.b.String())
+	reading, refused, err := storedMisreadAgainst(doc, r.b.String(), r.writtenTree())
 	return reading.read, reading.misread(), refused, err
 }
 

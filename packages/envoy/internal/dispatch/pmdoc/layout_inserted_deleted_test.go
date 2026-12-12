@@ -205,7 +205,7 @@ func spliceGuardOf(old *Node, layout *Layout, change blockChange) string {
 		}
 	}
 	if err != nil || !nextLayout.incremental {
-		return "G2, G3, G6, G7 or G8: the new document's whole render is not one Splice continues"
+		return "G2, G3, G6, G7, G8 or G9: the new document's whole render is not one Splice continues"
 	}
 	return ""
 }

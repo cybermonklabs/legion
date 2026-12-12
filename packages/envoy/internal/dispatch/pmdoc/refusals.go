@@ -15,14 +15,15 @@ import (
 // not convert (convertedBlocks), so conversion refuses no block. Spacing is refused apart from it,
 // before it (browserListSpacing). The inline content of a paragraph, a heading or a table cell holds
 // no block, and the walk does not enter it. firstLine is the number source's first line has in the
-// markdown the caller wrote, so a refusal naming a line names it there.
-func refuseBlocks(root ast.Node, source []byte, firstLine int) error {
+// markdown the caller wrote, so a refusal naming a line names it there. reading is whose reading of
+// source the tree stands for (refusalReading).
+func refuseBlocks(root ast.Node, source []byte, firstLine int, reading refusalReading) error {
 	htmlFlow := htmlFlowLines(root)
 	return ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
 		}
-		if err := blockRefusal(node, source, firstLine, htmlFlow); err != nil {
+		if err := blockRefusal(node, source, firstLine, htmlFlow, reading); err != nil {
 			return ast.WalkStop, err
 		}
 		switch node.(type) {
@@ -33,16 +34,28 @@ func refuseBlocks(root ast.Node, source []byte, firstLine int) error {
 	})
 }
 
+// refusalReading identifies the reader whose interpretation the probe models.
+type refusalReading int
+
+const (
+	// goReading applies every storage refusal.
+	goReading refusalReading = iota
+	// browserReading models CRLF block parsing with CR removed. Do not apply Go's own
+	// paragraph-only typed-opener refusal to that synthetic LF source: the browser accepts
+	// that paragraph text, and Go reads the stored bytes with their CR still present.
+	browserReading
+)
+
 // blockRefusal is why node cannot be stored: the browser editor's parser reads it differently
 // from goldmark or refuses it, or the Proof schema holds nothing like it. A typed block that passes
 // keeps its attributes' values for conversion (typedDirective.values). htmlFlow is which kind of
 // block of HTML that parser opens on each of the document's paragraph lines it reads as opening
-// one, by where that line starts (htmlFlowLines).
-func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]ast.HTMLBlockType) error {
+// one, by where that line starts (htmlFlowLines). reading is whose reading node stands in.
+func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]ast.HTMLBlockType, reading refusalReading) error {
 	refuse := func(reason string) error { return fmt.Errorf("%w: %s", ErrSchema, reason) }
 	switch current := node.(type) {
 	case *ast.Paragraph, *ast.TextBlock:
-		if reason, ok := paragraphDirectiveReason(current.Lines(), source, firstLine); ok {
+		if reason, ok := paragraphDirectiveReason(current.Lines(), source, firstLine, reading); ok {
 			return refuse(reason)
 		}
 		if err := htmlFlowRefusal(current, htmlFlow, source, firstLine); err != nil {

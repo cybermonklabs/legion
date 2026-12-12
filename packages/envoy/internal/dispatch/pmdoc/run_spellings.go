@@ -101,6 +101,8 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return
 	}
 	written := string(r.b.Bytes()[from:])
+	// The line endings of code it wrote go back with its bytes, which are not written again.
+	codeBreaks := slices.Clone(r.codeBreaks)
 	// segments is the run's segments, nil where it holds no cut or its first writing reads back
 	// under a reader: only a run no writing reads back under inlineMarkdown is spelled by segment
 	// (spellBySegment), and only its search reads groups of segments.
@@ -166,6 +168,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	}
 	r.b.Truncate(from)
 	r.b.WriteString(written)
+	r.codeBreaks = append(r.codeBreaks[:0], codeBreaks...)
 }
 
 // runNeeds is what a run's first writing and its text call for beyond the escape rules, each a

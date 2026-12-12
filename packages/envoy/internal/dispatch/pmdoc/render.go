@@ -26,6 +26,11 @@ import (
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
+// Version 10 writes a line ending inside a code span as a space, a CRLF as one space, where the
+// line after it would change the paragraph (writeInlineText, codeLinesWritten); version 9 wrote
+// each of those line endings as the tree holds it, so a reader read that line as a block of its
+// own or refused it.
+//
 // Version 9 writes a lone carriage return in code, raw HTML and front matter as a line feed, where
 // every reader of stored text reads it as a line ending.
 //
@@ -50,7 +55,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 9
+const RendererVersion = 10
 
 type renderer struct {
 	b                bytes.Buffer
@@ -114,6 +119,16 @@ type renderer struct {
 	// layout, when the render records one (RenderWithLayout), is what it records of the
 	// document's top-level blocks as it writes them.
 	layout *Layout
+	// tree is the document this renderer writes, as asWritten gives it; codeBreaks, codeRuns and
+	// codeJoins are what it records of the line endings in its code spans' text (inline,
+	// code_span_lines.go), from which writtenTree gives the tree it wrote.
+	tree       *Node
+	codeBreaks []codeBreak
+	codeRuns   int
+	codeJoins  []codeJoin
+	// codeWork is what this render spent deciding code span line endings. Every inline run and
+	// both writings of a browser-only empty code block share the same work limits.
+	codeWork *codeLineWork
 }
 
 // BlockOffset identifies one rendered block in byte offsets of the markdown, with the
@@ -155,15 +170,20 @@ func renderSpanless(doc *Node) (string, error) {
 
 // SpanBudget is one budget of the empty cells tables' spans add (maxSpanCells) that several renders
 // share, where together they write what one render of a document writes: each spends what its
-// tables' spans add, and the next has what is left.
-type SpanBudget struct{ cells int }
+// tables' spans add, and the next has what is left. They spend one code line budget (code) too,
+// the reads and writings again that deciding code span line endings takes, so together they spend
+// what one render may.
+type SpanBudget struct {
+	cells int
+	code  codeLineWork
+}
 
 func NewSpanBudget() *SpanBudget {
 	return &SpanBudget{cells: maxSpanCells}
 }
 
 func (b *SpanBudget) Render(doc *Node) (string, error) {
-	r, err := render(doc, b.cells)
+	r, err := renderDocument(doc, b.cells, true, false, &b.code)
 	if err != nil {
 		return "", err
 	}
@@ -183,7 +203,7 @@ func (d ValidDocument) RenderWithBlockOffsets() (string, []BlockOffset, error) {
 }
 
 func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, error) {
-	r, err := renderDocument(doc, maxSpanCells, validate, false)
+	r, err := renderDocument(doc, maxSpanCells, validate, false, &codeLineWork{})
 	if err != nil {
 		return "", nil, err
 	}
@@ -191,14 +211,15 @@ func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, er
 }
 
 func render(doc *Node, spanCells int) (*renderer, error) {
-	return renderDocument(doc, spanCells, true, false)
+	return renderDocument(doc, spanCells, true, false, &codeLineWork{})
 }
 
 // renderDocument is render, validating doc first only when validate says so and recording the
 // renderer's layout as well when recordLayout says so: ValidDocument's rendering passes false for
 // the tree it validated once already. A nil or non-doc tree is refused either way, every refusal
-// of the renderer's own runs either way, and a panic is an ErrPanic either way.
-func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
+// of the renderer's own runs either way, and a panic is an ErrPanic either way. work is the code
+// line budget the render spends (codeLineWork), its own or one it shares with other renders.
+func renderDocument(doc *Node, spanCells int, validate, recordLayout bool, work *codeLineWork) (r *renderer, err error) {
 	// The renderer reads back what it writes (blockKinds, parseInlineWithDefinitions).
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
@@ -220,21 +241,21 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	breakLineHTML := htmlOnBreakLines(doc, written)
 	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
-		r = &renderer{spanBudget: spanCells}
+		r = &renderer{spanBudget: spanCells, tree: doc}
 		if recordLayout {
 			r.layout = onlyAnEmptyParagraphLayout()
 		}
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout)
+	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout, work)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	// An empty code block in a typed block in a spread list item is written with a line between its
 	// fences, as the writer before sjawhar/legion#1464 wrote it, except in a document holding a
 	// shape this parser reads only as the browser editor does, where that line is refused
 	// (emptyCodeWrittenBare): there the document is written again with the fences alone.
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
+		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout, work)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -245,8 +266,8 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, work *codeLineWork) *renderer {
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, tree: doc, codeWork: work}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
@@ -340,9 +361,13 @@ func (r *renderer) blocks(nodes []*Node, prefix string) {
 		}
 		r.otherListMarker = otherMarkers[i]
 		spans := r.spanBudget
+		var readUnits, writingUnits int
+		if r.layout != nil {
+			readUnits, writingUnits = r.codeWork.readUnits, r.codeWork.writingUnits
+		}
 		r.block(n, prefix)
 		if r.layout != nil {
-			r.layout.record(r, n, otherMarkers[i], spans)
+			r.layout.record(r, n, otherMarkers[i], spans, readUnits, writingUnits)
 		}
 	}
 	if len(nodes) > 0 {
@@ -1109,7 +1134,9 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 // outside code it draws as a line break (white-space: break-spaces), and a hard break is written,
 // which both parsers read back as the editor draws it, except where nothing but whitespace follows
 // it in its textblock: a hard break there reads back as a backslash, and a line feed as nothing,
-// as trailing whitespace does.
+// as trailing whitespace does. A code span's text is written as it is here: the renderer decides
+// where it writes a line ending of it as a space (code_span_lines.go), and renderer.writtenTree is
+// the tree it wrote.
 //
 // It never writes doc, and shares doc's nodes, their attributes and their marks wherever they are
 // written as they are: only a node written otherwise, and the nodes above it, is a copy, so a

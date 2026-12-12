@@ -178,6 +178,7 @@ go_test(
         "ask_authors_durable_test.go",
         "ask_block_node_test.go",
         "ask_block_text_test.go",
+        "ask_code_budget_test.go",
         "ask_follows_test.go",
         "ask_invalid_node_test.go",
         "ask_lifecycle_retry_test.go",

@@ -41,7 +41,7 @@
  * holds neither an unclosed typed block nor a refused definition.
  */
 
-import { unsupportedDirectiveReason } from "./block-schema.js";
+import { paragraphLineReason } from "./block-schema.js";
 import { maxDirectiveNesting } from "./directive-container.js";
 import { firstRefusedParagraphLine, TYPED_BLOCK_OPENING } from "./paragraph-lines.js";
 import {
@@ -165,9 +165,8 @@ export function treeBefore(tree: MdastNode, path: readonly number[]): MdastNode 
 }
 
 /** The paragraph-line pass's reason for a typed block's opening inside `maxDirectiveNesting` typed
- *  blocks, in `unsupportedDirectiveReason`'s own words, as it gives them for an opening at the
- *  bound. */
-const TYPED_NESTING_BOUND = unsupportedDirectiveReason(":::name{}", maxDirectiveNesting);
+ *  blocks, in `paragraphLineReason`'s own words, as it gives them for an opening at the bound. */
+const TYPED_NESTING_BOUND = paragraphLineReason(":::name{}", maxDirectiveNesting);
 
 /**
  * The strict reader's refusal of the first paragraph line of `tree`, parsed from `file`, in
@@ -187,7 +186,7 @@ const TYPED_NESTING_BOUND = unsupportedDirectiveReason(":::name{}", maxDirective
  *
  * It reads the tree through `firstRefusedParagraphLine` of ./paragraph-lines.ts, as
  * `rejectUnsupportedDirectiveSyntax` in ./block-schema.ts does, with the same line reason
- * (`unsupportedDirectiveReason`), and takes the bound's refusal alone: the walk goes on past a line
+ * (`paragraphLineReason`), and takes the bound's refusal alone: the walk goes on past a line
  * Go refuses for another reason (a typed block's opening that continues the paragraph, a leaf or a
  * malformed directive) to an opening past the bound on a later line of the same paragraph, since
  * Go refuses that opening while it parses, before it judges any line for another reason. The
@@ -202,7 +201,7 @@ export function typedNestingBoundRefusal(
   return firstRefusedParagraphLine(
     tree,
     markdownSource(file),
-    unsupportedDirectiveReason,
+    paragraphLineReason,
     (reason) => reason === TYPED_NESTING_BOUND
   );
 }

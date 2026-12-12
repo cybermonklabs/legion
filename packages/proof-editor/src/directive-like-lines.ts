@@ -38,9 +38,10 @@ import { unsupportedDirectiveReason } from "./block-schema.js";
 
 /** Whether the readers refuse a paragraph line whose text, past the whitespace it opens with, is
  *  `read`: the strict parse's refusal of it, as a line that stands inside no container directive,
- *  where a typed block's opening reads as text. */
+ *  where a typed block's opening reads as text (the nesting bound, ./typed-directive-nesting, is
+ *  no part of this refusal). */
 function readsAsDirective(read: string): boolean {
-  return unsupportedDirectiveReason(read, 0) !== undefined;
+  return unsupportedDirectiveReason(read) !== undefined;
 }
 
 /** What Go's block parser reads of a line as the writer wrote it, without the markers of the

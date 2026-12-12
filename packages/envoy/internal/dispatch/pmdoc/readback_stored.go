@@ -23,8 +23,29 @@ func (s storedReading) misread() misread {
 }
 
 // storedMisread compares the exact stored text with the tree it was written from.
-// Uploads and edits use this same comparison, including text, marks and attributes.
+// Uploads and edits use this same comparison, including text, marks and attributes. That tree is
+// asWritten's tree of doc, except where markdown reads back otherwise than that tree, doc holds a
+// code span whose text holds a line ending (docHoldsCodeLineEnding), and markdown is this
+// renderer's rendering of doc: the renderer writes such a line ending as a space where the line
+// after it would change the paragraph (codeLinesWritten), and a reader reads that space as the
+// code's, so markdown is judged against the tree that rendering wrote (renderer.writtenTree).
 func storedMisread(doc *Node, markdown string) (reading storedReading, refused error, err error) {
+	reading, refused, err = storedMisreadAgainst(doc, markdown, asWritten(doc))
+	if err != nil || refused != nil || reading.difference == "" || !docHoldsCodeLineEnding(doc) {
+		return reading, refused, err
+	}
+	r, err := render(doc, maxSpanCells)
+	switch {
+	case err != nil && !errors.Is(err, ErrSchema):
+		return storedReading{}, nil, err
+	case err == nil && r.b.String() == markdown:
+		reading = judgedReading(reading.read, r.writtenTree())
+	}
+	return reading, nil, nil
+}
+
+// storedMisreadAgainst compares the exact stored text with written, the tree it was written from.
+func storedMisreadAgainst(doc *Node, markdown string, written *Node) (reading storedReading, refused error, err error) {
 	read, err := readStored(doc, markdown)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
@@ -32,12 +53,16 @@ func storedMisread(doc *Node, markdown string) (reading storedReading, refused e
 		}
 		return storedReading{}, nil, err
 	}
-	written := asWritten(doc)
-	reading = storedReading{read: read, difference: readDifference(written, read.Tree, skip{})}
+	return judgedReading(read, written), nil, nil
+}
+
+// judgedReading is read judged against written, the tree its markdown was written from.
+func judgedReading(read WrittenReadBack, written *Node) storedReading {
+	reading := storedReading{read: read, difference: readDifference(written, read.Tree, skip{})}
 	if reading.difference != "" {
 		reading.found = misreads(written, read.Tree, skip{})
 	}
-	return reading, nil, nil
+	return reading
 }
 
 // StoredMisread identifies a stale difference without quoting the document.

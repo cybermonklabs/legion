@@ -1,6 +1,16 @@
 /** @stack real two editors crossing in one `/ws/doc` room */
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
-import { createIssue, createProject, getArtifactText, getIssue } from "./api";
+import {
+  createIssue,
+  createIssueArtifact,
+  createProject,
+  documentBase,
+  getArtifact,
+  getArtifactText,
+  getIssue,
+  listIssueAsks,
+} from "./api";
 import {
   connectedDot,
   documentEditor,
@@ -41,9 +51,9 @@ function optionList(page: Page, index: number): Locator {
 }
 
 /** Creates the issue whose spec holds the decision a1 and waits until it is an open ask. */
-async function seedDecision() {
+async function seedDecision(spec = SPEC) {
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", spec: SPEC, title: "Crossed options" });
+  const issue = await createIssue({ project: "CORE", spec, title: "Crossed options" });
   await indexedBlockAsk(issue.key, "a1");
   return issue;
 }
@@ -181,11 +191,13 @@ async function withTwoLists(
     alicePage: Page;
     artifactId: string;
     first: string;
+    issueKey: string;
     pages: Page[];
     second: string;
-  }) => Promise<readonly string[]>
+  }) => Promise<readonly string[]>,
+  spec = SPEC
 ): Promise<void> {
-  const issue = await seedDecision();
+  const issue = await seedDecision(spec);
   const alice = await asUser(browser, "alice");
   const errors: string[] = [];
   try {
@@ -208,6 +220,7 @@ async function withTwoLists(
       alicePage,
       artifactId: issue.primary_artifact_id,
       first,
+      issueKey: issue.key,
       pages,
       second,
     });
@@ -223,6 +236,71 @@ async function withTwoLists(
   } finally {
     await alice.close();
   }
+}
+
+for (const [arrangement, position, expectedCode] of [
+  ["ask-first", "before asks spend the code read bound", "b\n#not-a-heading"],
+  ["asks-first", "after asks spend the code read bound", "b #not-a-heading"],
+  ["paragraphs-first", "after ordinary paragraphs spend the code read bound", "b #not-a-heading"],
+] as const) {
+  // SLOW(>=2s): cross two editors' option lists in a document that spends the code read bound,
+  // then upload its served markdown and read the stored result.
+  test(`an unchanged upload keeps a malformed open ask ${position}`, async ({ browser }) => {
+    // A short punctuation-led line costs about ten read units. These two spans spend the
+    // 186,925-unit bound, but each ask's question and options stay below 32,000 UTF-16 units.
+    // The corpus seed fixes the code/ask layout, with "Which one?" in the last question
+    // paragraph so crossOptionLists puts each option list after it. Only the spending lines grow.
+    const seed = fixture(`ask-code-budget-${arrangement}`).markdown;
+    const codeLine = "\n-x";
+    const repetitions = 10_000;
+    const spec = seed.replaceAll(codeLine, codeLine.repeat(repetitions));
+    // Each spending block holds one seed line. Even counting the rest of the seed in that
+    // block keeps its wording and markup under the ask bound.
+    expect(seed.length + codeLine.length * (repetitions - 1)).toBeLessThan(32_000);
+    expect(Buffer.byteLength(spec, "utf8")).toBeLessThanOrEqual(1_048_576);
+
+    await withTwoLists(
+      browser,
+      async ({ artifactId, first, issueKey, pages, second }) => {
+        await expectWordsKept(pages, artifactId, ["Which one?", first, second]);
+        await expect
+          .poll(
+            async () => (await listIssueAsks(issueKey)).find((ask) => ask.block_id === "a1")?.state
+          )
+          .toBe("open");
+        const served = (await getArtifactText(artifactId)).markdown;
+        // These bytes distinguish the exact rule from the safe rule at a1, and the spending
+        // spans' joined lines prove the render reached the bound even with a1 first.
+        expect(served).toContain(`\`${expectedCode}\``);
+        expect(served).toContain("`b -x -x");
+        const { name } = await getArtifact(artifactId);
+        await expect(
+          createIssueArtifact(
+            issueKey,
+            {
+              content: served,
+              name,
+              precondition: await documentBase(artifactId),
+            },
+            { as: "agent" }
+          ),
+          "the document's own markdown must not be refused as INVALID_ASK_BLOCK"
+        ).resolves.toMatchObject({ artifact: { id: artifactId } });
+        expect((await getArtifactText(artifactId)).markdown).toBe(served);
+        for (const page of pages) {
+          await expect(askBlock(page)).toHaveAttribute("data-dispatch-ask-malformed", "true");
+          await expect(askContent(page).locator(":scope > ul")).toHaveCount(2);
+        }
+        await expect
+          .poll(
+            async () => (await listIssueAsks(issueKey)).find((ask) => ask.block_id === "a1")?.state
+          )
+          .toBe("open");
+        return ["Which one?", first, second];
+      },
+      spec
+    );
+  });
 }
 
 /** Gives the first list a second item, `Option C`, after `first`: Enter at the end of a list's

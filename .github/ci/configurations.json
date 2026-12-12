@@ -923,7 +923,11 @@
       "pattern_sets": [
         {
           "from": "docs/docs",
-          "patterns": ["//docs/site:typecheck", "//.github/ci/jobs:docs_steps"]
+          "patterns": [
+            "//docs/site:typecheck",
+            "//docs/site:bun_test",
+            "//.github/ci/jobs:docs_steps"
+          ]
         }
       ]
     },
