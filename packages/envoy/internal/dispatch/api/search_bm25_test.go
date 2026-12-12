@@ -1011,22 +1011,24 @@ func requirePresentSearchReads(t testing.TB, ctx context.Context, database *stor
 	}
 }
 
-// Each read and the arguments it binds must agree for every kinds set and build-order prefix.
-// The control adds a placeholder or an argument to make sure the comparison detects both errors.
+// Every read uses each argument it binds for every kinds set and build-order prefix.
+// Controls add a placeholder or argument, or leave a placeholder unused.
 func TestBM25ReadArgumentsMatchEveryBuildStep(t *testing.T) {
 	placeholder := regexp.MustCompile(`\$([0-9]+)`)
 	matches := func(sql string, count int) bool {
 		maximum := 0
+		used := make(map[int]struct{})
 		for _, match := range placeholder.FindAllStringSubmatch(sql, -1) {
 			number, err := strconv.Atoi(match[1])
 			if err != nil || number == 0 {
 				return false
 			}
+			used[number] = struct{}{}
 			maximum = max(maximum, number)
 		}
-		return maximum == count
+		return len(used) == count && maximum == count
 	}
-	if !matches("select $1", 1) || matches("select $1, $2", 1) || matches("select $1", 2) {
+	if !matches("select $1", 1) || matches("select $1, $2", 1) || matches("select $1", 2) || matches("select $2", 2) {
 		t.Fatal("placeholder count control failed")
 	}
 	indexes := store.SearchIndexes()
@@ -1037,18 +1039,14 @@ func TestBM25ReadArgumentsMatchEveryBuildStep(t *testing.T) {
 			statements := kinds.statementsAround(missing)
 			for _, variant := range []struct {
 				name    string
-				sql     string
 				several bool
 				until   bool
 			}{
-				{"one", statements.bm25Read, false, false},
-				{"several", statements.bm25ReadSeveral, true, false},
-				{"until", statements.bm25ReadUntil, false, true},
-				{"several-until", statements.bm25ReadSeveralUntil, true, true},
+				{"one", false, false},
+				{"several", true, false},
+				{"until", false, true},
+				{"several-until", true, true},
 			} {
-				if variant.sql == "" {
-					continue
-				}
 				parameters := searchParameters{kinds: kinds, missingIndexes: missing, viewer: everyProjectViewer}
 				if variant.several {
 					parameters.projects = []string{"ONE", "TWO"}
@@ -1057,8 +1055,12 @@ func TestBM25ReadArgumentsMatchEveryBuildStep(t *testing.T) {
 					until := time.Unix(1, 0)
 					parameters.until = &until
 				}
+				read := bm25ReadOf(parameters)
+				if read == "" {
+					continue
+				}
 				arguments := searchBM25ReadArguments(parameters, searchEngine{ranked: "orrery"}, statements.bm25ReadNames)
-				if !matches(variant.sql, len(arguments)-1) {
+				if !matches(read, len(arguments)-1) {
 					t.Fatalf("step %d kinds %d %s: %d bound arguments do not match SQL placeholders", step, kinds, variant.name, len(arguments)-1)
 				}
 				checked++

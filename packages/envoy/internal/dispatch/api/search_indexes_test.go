@@ -64,11 +64,12 @@ func (w searchIndexWorld) query(q, keywordsOnly string) string {
 }
 
 // requireAnswersFrom checks searches of all kinds, comments alone, and issues alone on both API
-// versions, with and without keywords_only, while the named indexes are built. Keyword-only
-// answers carry the index-building mark until all indexes are built. They find the issue once its
-// own bm25 index or the three name indexes are built, and the comment once its own index is built.
-// A kind-narrowed search excludes the other kind. A query of conditions alone finds the issue once
-// the btree index of each kind's newest items is built.
+// versions, with and without keywords_only, while the named indexes are built. Only keyword-only
+// answers are checked for the mark and hits: the meaning half can mark its answer differently.
+// Keyword-only answers carry the index-building mark until all indexes are built. They find the
+// issue once its own bm25 index or the three name indexes are built, and the comment once its own
+// index is built. A kind-narrowed search excludes the other kind. A query of conditions alone
+// finds the issue once the btree index of each kind's newest items is built.
 func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool, state string) {
 	t.Helper()
 	complete := len(built) == len(store.SearchIndexes())
@@ -105,7 +106,7 @@ func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool
 		}
 	}
 	conditions := decodeBody[searchIndexAnswer](t, searchRequestOn(t, w.handler, "/api/v1/search", w.query("the -ferry", "true")))
-	if want := built["search_items_kind_written_at"]; conditions.has("issue", w.issue) != want || conditions.Degraded != mark {
+	if want := built[searchBM25NewestIndex]; conditions.has("issue", w.issue) != want || conditions.Degraded != mark {
 		t.Fatalf("%s: a query of conditions alone answered %+v, degraded %q; want the issue %s %t, degraded %q",
 			state, conditions.Results, conditions.Degraded, w.issue, want, mark)
 	}
@@ -195,10 +196,17 @@ func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 	}
 }
 
-// With the GIN index missing, total counts only candidates the search can reach. A kind with
-// one more match than its candidate depth makes a full-table count distinguishable.
-func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
+// Every index the API checks for must be one of the store's search indexes. Has answers false for
+// an unknown name, so a misspelled name would otherwise look built while it is missing.
+func TestAPISearchIndexNamesMatchStore(t *testing.T) {
 	t.Parallel()
+	indexes := store.SearchIndexes()
+	has := func(name string) bool {
+		return slices.ContainsFunc(indexes, func(index store.SearchIndex) bool { return index.Name == name })
+	}
+	if len(indexes) == 0 || has("not_a_search_index") {
+		t.Fatal("index-name control failed")
+	}
 	names := []string{searchBM25Index, searchBM25NameIndex, searchBM25CountIndex, searchBM25NewestIndex}
 	for _, kind := range searchIndexedKinds {
 		names = append(names, searchBM25KindIndex(kind))
@@ -207,10 +215,16 @@ func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
 		}
 	}
 	for _, name := range names {
-		if !slices.ContainsFunc(store.SearchIndexes(), func(index store.SearchIndex) bool { return index.Name == name }) {
+		if !has(name) {
 			t.Errorf("API search index %q is missing from store.SearchIndexes", name)
 		}
 	}
+}
+
+// With the GIN index missing, total counts only candidates the search can reach. A kind with
+// one more match than its candidate depth makes a full-table count distinguishable.
+func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
+	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXL")
 	for range contracts.SearchKindDepth {
 		w.searchAtCutWorld.comment(t, "Orrery calibration")
