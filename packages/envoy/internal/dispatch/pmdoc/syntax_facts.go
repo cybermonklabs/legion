@@ -20,11 +20,23 @@ type SyntaxNode = mdengine.SyntaxNode
 // document read (engineRead). An adapter error is returned to the caller, never replaced with an
 // empty tree.
 func ReadSyntax(markdown string) (*SyntaxNode, error) {
+	return readSyntax(markdown, false)
+}
+
+// ReadInlineSyntax is ReadSyntax of one textblock's inline Markdown: no construct opens a block,
+// so text whose first bytes would open a heading, fence or HTML block on their own reads as the
+// inline text it is inside its line.
+func ReadInlineSyntax(markdown string) (*SyntaxNode, error) {
+	return readSyntax(markdown, true)
+}
+
+func readSyntax(markdown string, inline bool) (*SyntaxNode, error) {
 	_, result, err := engineRead(markdown, mdengine.ReadPolicy{
 		SoftBreaks:  mdengine.SoftBreaksSpace,
 		RawHTML:     mdengine.RawHTMLRefuse,
 		TypedBlocks: mdengine.TypedBlocksNone,
 		SyntaxOnly:  true,
+		Inline:      inline,
 	}, true)
 	if err != nil {
 		return nil, err

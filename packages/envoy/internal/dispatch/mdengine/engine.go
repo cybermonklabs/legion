@@ -249,7 +249,8 @@ type SyntaxFacts struct {
 	Directive  *DirectiveFacts  `json:"directive,omitempty"`
 	Label      *SyntaxSpan      `json:"label,omitempty"`
 	// Escapes is each character escape's backslash, recorded on the root by the tokenizer.
-	Escapes []int `json:"escapes,omitempty"`
+	Escapes      []int              `json:"escapes,omitempty"`
+	InlineSource []InlineSourceFact `json:"inlineSource,omitempty"`
 	// CellDelimiters is where each `|` of a table row's line stands that the parser reads as a
 	// delimiter of the row's cells, in order: the header row's and each body row's, none for a row
 	// whose line holds no such `|`. The row's own place is the node's From and To.
@@ -296,6 +297,22 @@ type ResourceFacts struct {
 type SyntaxSpan struct {
 	Start int `json:"start"`
 	End   int `json:"end"`
+}
+
+// InlineSourceFact is a tokenizer's unresolved inline construct or attempted resource, including
+// attempts that produced no syntax node. All places count UTF-8 bytes.
+type InlineSourceFact struct {
+	Type     string `json:"type"`
+	Start    int    `json:"start"`
+	End      int    `json:"end"`
+	Marker   string `json:"marker,omitempty"`
+	Open     bool   `json:"open,omitempty"`
+	Close    bool   `json:"close,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	Image    bool   `json:"image,omitempty"`
+	LabelEnd *int   `json:"labelEnd,omitempty"`
+	Closed   bool   `json:"closed,omitempty"`
+	Defined  bool   `json:"defined,omitempty"`
 }
 
 // FenceFacts say whether a fenced code block's fence was closed.
