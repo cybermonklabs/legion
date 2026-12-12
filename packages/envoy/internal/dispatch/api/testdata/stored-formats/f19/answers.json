@@ -3429,6 +3429,14 @@
         "number": 4,
         "size": 1507,
         "summary": null
+      },
+      "write_recipients": {
+        "event_ids": [
+          8,
+          9
+        ],
+        "items": [],
+        "known": false
       }
     },
     "header": {
