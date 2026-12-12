@@ -316,7 +316,11 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 	})
 	t.Run("keyword_and_meaning_search_answer_alike", func(t *testing.T) {
 		ctx := t.Context()
-		// These names hold no "drive", so its few-title path stays below the depth.
+		embedder := &fakeEmbedder{vectors: map[string][]float32{rlsMeaningQuery: defaultVector()}}
+		processAllPending(t, world.raw, embedder)
+		// These names hold no "drive", so its few-title path stays below the depth. They are
+		// written after the embedding pass, so they reach search_items for the title cases and
+		// leave the meaning lists of the other searches as they were.
 		if _, err := world.raw.Pool.Exec(ctx, `
 			insert into issues (key, project_key, number, title, created_by, rank)
 			select $1 || '-' || n, $1, n, 'Orrery survey ' || n,
@@ -324,8 +328,6 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 			  from generate_series(1, $2::int) n`, driveRelatedProject, contracts.SearchKindDepth+1); err != nil {
 			t.Fatalf("seed more orrery names than the title depth: %v", err)
 		}
-		embedder := &fakeEmbedder{vectors: map[string][]float32{rlsMeaningQuery: defaultVector()}}
-		processAllPending(t, world.raw, embedder)
 		drainSearchItems(t, ctx, world.raw)
 		requireTitlePath := func(q string, wantRanked bool) {
 			t.Helper()
