@@ -1,0 +1,58 @@
+# command: 'docker' 'image' 'inspect' 'ghcr.io/cybermonklabs/legion/ci@sha256:a3bba7dc7dbcc1f37c2856c51fc9a7fac96608f50cb87b1b4e4d8b8c85ae988e'
+[
+    {
+        "Id": "sha256:354cdc53abb843ea02e9a72c153b000c290014d8a90aba62897c143710a5667f",
+        "RepoTags": [],
+        "RepoDigests": [
+            "ghcr.io/cybermonklabs/legion/ci@sha256:a3bba7dc7dbcc1f37c2856c51fc9a7fac96608f50cb87b1b4e4d8b8c85ae988e"
+        ],
+        "Parent": "",
+        "Comment": "debuerreotype 0.17",
+        "Created": "2026-10-27T00:00:00Z",
+        "DockerVersion": "",
+        "Author": "",
+        "Config": {
+            "Hostname": "",
+            "Domainname": "",
+            "User": "",
+            "AttachStdin": false,
+            "AttachStdout": false,
+            "AttachStderr": false,
+            "Tty": false,
+            "OpenStdin": false,
+            "StdinOnce": false,
+            "Env": [
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            ],
+            "Cmd": [
+                "bash"
+            ],
+            "Image": "",
+            "Volumes": null,
+            "WorkingDir": "",
+            "Entrypoint": [],
+            "OnBuild": null,
+            "Labels": null
+        },
+        "Architecture": "amd64",
+        "Os": "linux",
+        "Size": 74867380,
+        "GraphDriver": {
+            "Data": {
+                "MergedDir": "/var/lib/docker/overlay2/32f709349ce72b230dc361c96255d81053689d508e6ad73c669b2b120f7c4915/merged",
+                "UpperDir": "/var/lib/docker/overlay2/32f709349ce72b230dc361c96255d81053689d508e6ad73c669b2b120f7c4915/diff",
+                "WorkDir": "/var/lib/docker/overlay2/32f709349ce72b230dc361c96255d81053689d508e6ad73c669b2b120f7c4915/work"
+            },
+            "Name": "overlay2"
+        },
+        "RootFS": {
+            "Type": "layers",
+            "Layers": [
+                "sha256:44a87794b739d471ec360bec56cc0ceac640d06bbf579ee7d9061a0b88d09818"
+            ]
+        },
+        "Metadata": {
+            "LastTagTime": "0001-01-01T00:00:00Z"
+        }
+    }
+]

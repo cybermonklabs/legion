@@ -17,14 +17,8 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd3
 
 WORKDIR /src/packages/envoy/infra
 
-# A `|` between proxy entries makes a go command fall through to the next source after any error,
-# where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-# go.sum holds each module's hash either way, so this is a second path, not a weaker check
-# (sjawhar/legion#2512).
-ENV GOPROXY=https://proxy.golang.org|direct
-
-# The direct fallback uses Git, which the Alpine Go image does not include.
-RUN apk add --no-cache git
+# Module bytes must come from the checksum-bound proxy, with retries at acquisition.
+ENV GOPROXY=https://proxy.golang.org
 
 # The module builds in module mode, from its go.mod and go.sum and the Envoy module its replace
 # names: the root go.work, which binds the two in CI, is outside this context, and `go work sync`
@@ -32,7 +26,15 @@ RUN apk add --no-cache git
 # ones. Both modules are copied whole, so a new import of the wrapper builds with no edit to this
 # file; Dockerfile.dockerignore beside this file leaves out what no build compiles.
 COPY packages/envoy /src/packages/envoy
-RUN CGO_ENABLED=0 go build -o /out/envoy-listener-heldport ./host/heldportwrapper
+RUN getent ahosts proxy.golang.org || exit 1; \
+    for attempt in 1 2 3; do \
+      if CGO_ENABLED=0 go list -deps ./host/heldportwrapper > /dev/null; then break; fi; \
+      [ "$attempt" -lt 3 ] || exit 1; \
+      sleep "$attempt"; \
+    done
+RUN --network=none --mount=type=bind,source=packages/envoy/docker/netprobe.sh,target=/tmp/netprobe.sh \
+    sh /tmp/netprobe.sh proxy.golang.org 443 \
+    && CGO_ENABLED=0 go build -o /out/envoy-listener-heldport ./host/heldportwrapper
 
 FROM ${BASE}
 

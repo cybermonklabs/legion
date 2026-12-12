@@ -1,0 +1,61 @@
+name: Resolve image proof values
+description: Validate the audit request and declare commit-derived image build values.
+runs:
+  using: composite
+  steps:
+    - name: Read the audit request and image values
+      id: read
+      shell: bash
+      env:
+        AUDIT: ${{ github.event.inputs.audit }}
+      run: |
+        set -euo pipefail
+        if [ -z "$AUDIT" ]; then
+          AUDIT='{"mode":"none","values":{}}'
+        fi
+        keys='["SOURCE_DATE_EPOCH", "DISPATCH_BUILD", "MERGE_WINDOW_IMAGE", "ENVOY_SMOKE_IMAGE",
+          "ENVOY_SMOKE_HELD_PORT_IMAGE"]'
+        audit=$(jq -cs --argjson keys "$keys" '
+          if length != 1 then error("audit must contain exactly one JSON object") else .[0] end
+          | if type != "object" then error("audit must be a JSON object") else . end
+          | (keys - ["mode", "values"]) as $unknown
+          | if ($unknown | length) != 0 then error("audit has unknown keys: " + ($unknown | join(", "))) else . end
+          | if .mode != "none" and .mode != "daily" and .mode != "network"
+            then error("audit.mode must be none, daily or network") else . end
+          | if (.values | type) != "object" then error("audit.values must be a JSON object") else . end
+          | (.values | keys - $keys) as $unknown
+          | if ($unknown | length) != 0 then error("audit.values has unknown keys: " + ($unknown | join(", "))) else . end
+        ' <<< "$AUDIT")
+        if jq -e '.values | has("SOURCE_DATE_EPOCH")' <<< "$audit" >/dev/null; then
+          epoch=$(jq -r '.values.SOURCE_DATE_EPOCH' <<< "$audit")
+        else
+          epoch=$(git log -1 --format=%ct HEAD)
+        fi
+        if [[ ! $epoch =~ ^[0-9]+$ ]]; then
+          echo 'proof-values: SOURCE_DATE_EPOCH must contain only digits' >&2
+          exit 1
+        fi
+        if jq -e '.values | has("DISPATCH_BUILD")' <<< "$audit" >/dev/null; then
+          build=$(jq -r '.values.DISPATCH_BUILD' <<< "$audit")
+        else
+          build=$(git rev-parse HEAD)
+        fi
+        if [[ ! $build =~ ^[0-9a-f]{40}(\.[0-9]+\.[0-9]+)?$ ]]; then
+          echo 'proof-values: DISPATCH_BUILD must be 40 lower-case hex digits or <commit>.<run_id>.<run_attempt>' >&2
+          exit 1
+        fi
+        {
+          printf 'SOURCE_DATE_EPOCH=%s\n' "$epoch"
+          printf 'DISPATCH_BUILD=%s\n' "$build"
+        } >> "$GITHUB_ENV"
+        values=$(jq --argjson keys "$keys" --arg epoch "$epoch" --arg build "$build" '
+          . as $audit
+          | reduce $keys[] as $key
+              ({}; .[$key] = (if $audit.values | has($key) then $audit.values[$key] else env[$key] end))
+          | .SOURCE_DATE_EPOCH = $epoch | .DISPATCH_BUILD = $build
+        ' <<< "$audit")
+        mode=$(jq -r .mode <<< "$audit")
+        {
+          printf '### Image proof values (audit mode: %s)\n\n```json\n' "$mode"
+          printf '%s\n```\n' "$values"
+        } >> "$GITHUB_STEP_SUMMARY"

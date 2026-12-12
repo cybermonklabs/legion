@@ -1,0 +1,2 @@
+# command: '/usr/bin/zsh' '--version'
+zsh 5.9 (aarch64-unknown-linux-gnu)

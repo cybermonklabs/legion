@@ -1,0 +1,18 @@
+# command: 'apt-cache' '-o' 'Dir::State::lists=/out/listener-runtime.amd64.capture/work.Aobz2iZ3/lists' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'show' 'libssh2-1=1.10.0-3+deb12u1'
+Package: libssh2-1
+Source: libssh2
+Version: 1.10.0-3+deb12u1
+Installed-Size: 353
+Maintainer: Nicolas Mora <babelouest@debian.org>
+Architecture: amd64
+Depends: libc6 (>= 2.14), libssl3 (>= 3.0.0), zlib1g (>= 1:1.1.4)
+Description: SSH2 client-side library
+Description-md5: a72806365acab9f7b0057c7e13cb7b14
+Homepage: https://libssh2.org/
+Multi-Arch: same
+Section: libs
+Priority: optional
+Filename: pool/updates/main/libs/libssh2/libssh2-1_1.10.0-3+deb12u1_amd64.deb
+Size: 175976
+SHA256: fff72a194e493f88e100a2567e22472bb4ab828d429c2956965c6f2f134f1b3a
+

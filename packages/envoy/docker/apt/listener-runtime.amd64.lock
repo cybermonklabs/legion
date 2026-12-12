@@ -1,0 +1,28 @@
+# apt-lock-v1
+# base: ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+# suite: bookworm
+# snapshot: 20261210T000000Z
+# architectures: amd64 arm64
+# packages: ca-certificates curl
+# architecture: amd64
+# index_digest: sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+# platform_digest: sha256:a3bba7dc7dbcc1f37c2856c51fc9a7fac96608f50cb87b1b4e4d8b8c85ae988e
+# packages
+ca-certificates 20250419~deb12u2 all b9f76b5271a7ac373fd5e7e1b5b826a71ddd702b42a0d104955ecb1acfffc94b ca-certificates_20250419~deb12u2_all.deb
+curl 7.88.1-10+deb12u15 amd64 0dd9b6bf7a0bd11af2d68a52ec44c2a223fa7c11f9104c36ce1047e1137d4a8f curl_7.88.1-10+deb12u15_amd64.deb
+libbrotli1 1.0.9-2+deb12u1 amd64 e27b3d655fa6fadd7a56f706687e94573c0af68b7d6df394a32a381a3a6c6d8b libbrotli1_1.0.9-2+deb12u1_amd64.deb
+libcurl4 7.88.1-10+deb12u15 amd64 3042904de01f9c4fbdcf1452b8f81abedcf2b015f9b9deba109063322b5bd68b libcurl4_7.88.1-10+deb12u15_amd64.deb
+libgssapi-krb5-2 1.20.1-2+deb12u5 amd64 d8b87aea91b956b416c01a28c44ff6228315ae3b73de40acddac3dc5043607d2 libgssapi-krb5-2_1.20.1-2+deb12u5_amd64.deb
+libk5crypto3 1.20.1-2+deb12u5 amd64 7b6e47d15c5c9cdcd456137533d8308aeba608a54cec73b28bd59bfc4b54cf06 libk5crypto3_1.20.1-2+deb12u5_amd64.deb
+libkeyutils1 1.6.3-2 amd64 cfac89e6a7a54ff3c6a4f843310e25efeddaa771baeae470bd98bd588c373563 libkeyutils1_1.6.3-2_amd64.deb
+libkrb5-3 1.20.1-2+deb12u5 amd64 c90801be09701af221b54dd502a59cb378b7284ff31e480738baca317d2f7653 libkrb5-3_1.20.1-2+deb12u5_amd64.deb
+libkrb5support0 1.20.1-2+deb12u5 amd64 8b9c05f2d8d461a10d657b118f572af5bf8fd6c8f93dcef81e852c5ab0f428ab libkrb5support0_1.20.1-2+deb12u5_amd64.deb
+libldap-2.5-0 2.5.13+dfsg-5 amd64 4b6c30f6554149c594628d945edc6003f0eea8d0cc1341638c0e71375db147ed libldap-2.5-0_2.5.13+dfsg-5_amd64.deb
+libnghttp2-14 1.52.0-1+deb12u3 amd64 5a5736cee57e51c1baed869979e6ecdbc6495e939e33203d6cfe3b6e5a149e3f libnghttp2-14_1.52.0-1+deb12u3_amd64.deb
+libpsl5 0.21.2-1 amd64 4f0d35610204e4e754b057748719744114621f2f6f4202d846c314860a981afb libpsl5_0.21.2-1_amd64.deb
+librtmp1 2.4+20151223.gitfa8646d.1-2+b2 amd64 e1f69020dc2c466e421ec6a58406b643be8b5c382abf0f8989011c1d3df91c87 librtmp1_2.4+20151223.gitfa8646d.1-2+b2_amd64.deb
+libsasl2-2 2.1.28+dfsg-10+deb12u1 amd64 d6f20408e2be92ebd9f5e3b1c1935b075efb3f03abb5f48f7b991a0ad3e2d6a5 libsasl2-2_2.1.28+dfsg-10+deb12u1_amd64.deb
+libsasl2-modules-db 2.1.28+dfsg-10+deb12u1 amd64 6c86ca8fe9a7d652e618874b8753b4b6ec6b42ed7649b3f388e38d0a99047ba5 libsasl2-modules-db_2.1.28+dfsg-10+deb12u1_amd64.deb
+libssh2-1 1.10.0-3+deb12u1 amd64 fff72a194e493f88e100a2567e22472bb4ab828d429c2956965c6f2f134f1b3a libssh2-1_1.10.0-3+deb12u1_amd64.deb
+libssl3 3.0.22-1~deb12u2 amd64 cb4784740daa9b3b0eaea2b444bbefa686794afbbf3d678d238c1fd9875f2efd libssl3_3.0.22-1~deb12u2_amd64.deb
+openssl 3.0.22-1~deb12u2 amd64 5cdf0b735b1c8a96ae0bf83ed328c83c2170f8320dedb035e98705b60b2d0cfe openssl_3.0.22-1~deb12u2_amd64.deb

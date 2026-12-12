@@ -14,16 +14,18 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd3
 
 WORKDIR /src
 
-# As docker/Dockerfile's build stage: a `|` falls through to the next source after any error, and
-# go.sum holds each module's hash either way.
-ENV GOPROXY=https://proxy.golang.org|direct
+# Module bytes must come from the checksum-bound proxy, with retries at acquisition.
+ENV GOPROXY=https://proxy.golang.org
 
-# The direct fallback uses Git, which the Alpine Go image does not include.
-RUN apk add --no-cache git
-
-# go-licenses (pinned in go-third-party-notices.sh) in a layer of its own, before any source.
+# go-licenses, locked in its own tool module, in a layer before any application source.
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
-RUN go-third-party-notices.sh --install
+COPY scripts/go-licenses/go.mod scripts/go-licenses/go.sum /usr/local/bin/go-licenses/
+RUN for attempt in 1 2 3; do \
+      if go-third-party-notices.sh --download; then break; fi; \
+      [ "$attempt" -lt 3 ] || exit 1; \
+      sleep "$attempt"; \
+    done
+RUN --network=none go-third-party-notices.sh --build
 
 # The packages the worker compiles, and nothing else of the module: the command, the conflict
 # method and the log handler, each importing the standard library alone.
@@ -34,7 +36,7 @@ COPY packages/envoy/internal/logging ./internal/logging
 
 # /out/THIRD_PARTY_NOTICES: the licenses of what envoy-merge-window compiles in, the Go standard
 # library and runtime among them. Fails the build when a license cannot be determined.
-RUN mkdir -p /out \
+RUN --network=none mkdir -p /out \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) go build -trimpath -o /out/envoy-merge-window ./cmd/merge-window \
     && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices ./cmd/merge-window \
     && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
@@ -51,7 +53,14 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git && rm -rf /var/lib/apt/lists/* \
+RUN --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-install-locked.sh \
+    --mount=type=bind,source=scripts/apt-lock-lib.sh,target=/tmp/apt-lock-lib.sh \
+    --mount=type=bind,source=packages/envoy/docker/apt/merge-window-runtime.amd64.lock,target=/tmp/apt-locks/merge-window-runtime.amd64.lock \
+    --mount=type=bind,source=packages/envoy/docker/apt/merge-window-runtime.arm64.lock,target=/tmp/apt-locks/merge-window-runtime.arm64.lock \
+    getent ahosts snapshot.debian.org \
+    && sh /tmp/apt-install-locked.sh /tmp/apt-locks merge-window-runtime
+RUN --network=none --mount=type=bind,source=packages/envoy/docker/netprobe.sh,target=/tmp/netprobe.sh \
+    sh /tmp/netprobe.sh snapshot.debian.org 80 \
     && probe="$(mktemp -d)" \
     && git init --quiet --bare --template= "$probe" \
     && tree="$(git -C "$probe" mktree </dev/null)" \

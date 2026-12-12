@@ -1985,6 +1985,26 @@
       ]
     },
     {
+      "name": "tar-build-image",
+      "architecture": "x86-64",
+      "execution": "native",
+      "command": "test",
+      "flags": [],
+      "executor": {
+        "workflow": ".github/workflows/ci-image-build.yaml",
+        "job": "prepare",
+        "matrix": [{}],
+        "deadline_minutes": 2,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "tar-build-image/tar-build-image",
+          "patterns": ["//:tar_build_image", "//.github/ci/jobs:tar-build-image_steps"]
+        }
+      ]
+    },
+    {
       "name": "test-fixtures",
       "architecture": "arm64",
       "execution": "bazel",

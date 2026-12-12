@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "proxyreplay",
+    srcs = [
+        "cli.go",
+        "record.go",
+        "recorder.go",
+        "replay.go",
+        "run.go",
+        "verify.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/proxyreplay",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "proxyreplay_test",
+    srcs = [
+        "helpers_test.go",
+        "record_test.go",
+        "recorder_test.go",
+        "replay_test.go",
+        "run_test.go",
+        "verify_test.go",
+    ],
+    embed = [":proxyreplay"],
+)

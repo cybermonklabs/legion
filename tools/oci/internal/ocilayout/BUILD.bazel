@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ocilayout",
+    srcs = ["ocilayout.go"],
+    importpath = "github.com/sjawhar/legion/tools/oci/internal/ocilayout",
+    visibility = ["//tools/oci:__subpackages__"],
+)
+
+go_test(
+    name = "ocilayout_test",
+    srcs = ["ocilayout_test.go"],
+    embed = [":ocilayout"],
+    deps = ["//tools/oci/internal/ocitest"],
+)

@@ -1,0 +1,9 @@
+# command: 'apt-get' '-o' 'Dir::State::lists=/out/listener-runtime.arm64.capture/work.hoEZjquh/lists' '-o' 'Dir::Cache::archives=/out/listener-runtime.arm64.capture/work.hoEZjquh/archives' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' '-o' 'APT::Get::AllowUnauthenticated=false' '-o' 'Acquire::AllowInsecureRepositories=false' '-o' 'Acquire::AllowDowngradeToInsecureRepositories=false' 'update' '--error-on=any'
+Get:1 http://snapshot.debian.org/archive/debian/20261210T000000Z bookworm InRelease [151 kB]
+Get:2 http://snapshot.debian.org/archive/debian/20261210T000000Z bookworm-updates InRelease [55.4 kB]
+Get:3 http://snapshot.debian.org/archive/debian-security/20261210T000000Z bookworm-security InRelease [34.8 kB]
+Get:4 http://snapshot.debian.org/archive/debian/20261210T000000Z bookworm/main arm64 Packages [8689 kB]
+Get:5 http://snapshot.debian.org/archive/debian/20261210T000000Z bookworm-updates/main arm64 Packages [6936 B]
+Get:6 http://snapshot.debian.org/archive/debian-security/20261210T000000Z bookworm-security/main arm64 Packages [389 kB]
+Fetched 9327 kB in 1s (11.1 MB/s)
+Reading package lists...

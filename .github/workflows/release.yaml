@@ -24,13 +24,16 @@ on:
       - "packages/daemon/**"
       - "go.work"
       - "go.work.sum"
-      # tools, the one module go.work uses outside the other paths here (packages/envoy/** holds
-      # packages/envoy/infra): its go.mod and go.sum take part in the versions legion builds with.
+      # why: .github/ci-notes/release.md#the-go-legions-version-arguments-and-the-command-that-prints-its-envoy-packages
       - "tools/go.mod"
       - "tools/go.sum"
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
       - "tools/moves/cmd/**"
       - "tools/moves/internal/**"
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
+      - "tools/proxyreplay/*.go"
+      - "tools/proxyreplay/cmd/proxy-replay/**"
+      - "tools/proxyreplay/cmd/proxy-verify/**"
       - "!tools/**/*_test.go"
       - "!tools/**/testdata/**"
       - "!tools/moves/internal/testrepo/**"
@@ -47,14 +50,14 @@ on:
       # the module it runs to list the packages a plugin's tarball bundles whole.
       - "scripts/pi-plugin-prepack.sh"
       - "scripts/bundled-dependencies.ts"
-      # The notices each artifact ships: the bundles', the Go binaries' and the worker image's, and
-      # the Go archives' target list.
+      # why: .github/ci-notes/release.md#what-the-legion-build-writes-and-why-it-is-static
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
+      - "scripts/go-licenses/go.mod"
+      - "scripts/go-licenses/go.sum"
       - "scripts/assemble-third-party-notices.sh"
       - ".github/go-release-targets.json"
-      # The daemon API contract's two scripts: legion_build's stamp, pi_legion_build's number, and
-      # the worker image, which reads both (worker_image below).
+      # why: .github/ci-notes/release.md#how-legion_build-stamps-the-contract-order
       - "scripts/daemon-contract-order.sh"
       - "scripts/daemon-contract.sh"
       # The worker image's remaining inputs (worker_image below).
@@ -62,6 +65,8 @@ on:
       - ".bun-version"
       - ".dockerignore"
       - ".github/workflows/worker-image.yaml"
+      - "scripts/apt-install-locked.sh"
+      - "scripts/apt-lock-lib.sh"
   workflow_dispatch:
 
 # why: .github/ci-notes/release.md#why-the-workflow-level-permissions-block-is-empty-and-the-stages-a-release-waits-for
@@ -123,6 +128,7 @@ env:
   LEGION_VERSION_ARGS: >-
     --patch-path packages/daemon/internal/prompts/roles/
     --patch-path scripts/go-third-party-notices.sh --patch-path scripts/assemble-third-party-notices.sh
+    --patch-path scripts/go-licenses/go.mod --patch-path scripts/go-licenses/go.sum
     --patch-path .github/go-release-targets.json
     -- packages/daemon/ packages/daemon/internal/prompts/roles/
     packages/envoy/awsbody/ packages/envoy/cipheraddr/ packages/envoy/cipherclient/ packages/envoy/dispatchblocks/
@@ -142,10 +148,13 @@ env:
     packages/envoy/sessiontiming/ packages/envoy/steprecord/ packages/envoy/subjectforms/ packages/envoy/tlstimeout/
     packages/envoy/go.mod packages/envoy/go.sum packages/envoy/infra/go.mod packages/envoy/infra/go.sum
     tools/go.mod tools/go.sum go.work go.work.sum
-    tools/moves/cmd/ tools/moves/internal/
+    tools/moves/cmd/ tools/moves/internal/ :(glob)tools/proxyreplay/*.go tools/proxyreplay/cmd/proxy-replay/
+    tools/proxyreplay/cmd/proxy-verify/
     :(exclude)tools/**/*_test.go :(exclude)tools/**/testdata/**
     :(exclude)tools/moves/internal/testrepo :(exclude)tools/moves/internal/splittest
-    scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh .github/go-release-targets.json
+    scripts/go-third-party-notices.sh scripts/go-licenses/go.mod scripts/go-licenses/go.sum
+    scripts/apt-install-locked.sh scripts/apt-lock-lib.sh
+    scripts/assemble-third-party-notices.sh .github/go-release-targets.json
 
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
   GOPROXY: https://proxy.golang.org|direct
@@ -166,8 +175,6 @@ jobs:
 
   # why: .github/ci-notes/release.md#what-legion_build-releases-and-why-it-holds-no-credential
   legion_build:
-    # Only main releases, as .github/ci-notes/release.md#what-legion_build-releases-and-why-it-holds-no-credential
-    # says; a workflow_dispatch on main runs it as a push does.
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
@@ -212,9 +219,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # ci.yaml's go-daemon, restored and never saved: .github/workflows/ci-caches.yaml fills that
-      # family on a push to main.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: .github/ci-notes/release.md#what-the-legion-build-writes-and-why-it-is-static
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.version.outputs.skip != 'true'
         with:
@@ -408,8 +413,7 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # The private-name check of the changelog entries pi_envoy_build rendered, as legion_names says;
-  # publish's pi-envoy steps run only when it succeeded.
+  # why: .github/ci-notes/release.md#what-legion_names-checks
   pi_envoy_names:
     needs: pi_envoy_build
     if: always() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true'
@@ -432,9 +436,9 @@ jobs:
           artifact: pi-envoy-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
-  # The Legion Oh My Pi plugin, @sjawhar/pi-legion, built and published as @sjawhar/pi-envoy is.
+  # why: .github/ci-notes/release.md#what-pi_envoy_build-hands-to-publish
   pi_legion_build:
-    # Only main publishes, as .github/ci-notes/release.md#why-only-main-publishes-a-plugin says.
+    # why: .github/ci-notes/release.md#why-only-main-publishes-a-plugin
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
@@ -531,8 +535,7 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # The private-name check of the changelog entries pi_legion_build rendered, as legion_names
-  # says; publish's pi-legion steps run only when it succeeded.
+  # why: .github/ci-notes/release.md#what-legion_names-checks
   pi_legion_names:
     needs: pi_legion_build
     if: always() && needs.pi_legion_build.result == 'success' && needs.pi_legion_build.outputs.skip != 'true'
@@ -557,7 +560,7 @@ jobs:
 
   # why: .github/ci-notes/release.md#what-claude_envoy_build-packs-and-why-it-builds-the-plugin-first
   claude_envoy_build:
-    # Only main publishes, as .github/ci-notes/release.md#why-only-main-publishes-a-plugin says.
+    # why: .github/ci-notes/release.md#why-only-main-publishes-a-plugin
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
@@ -627,8 +630,7 @@ jobs:
         run: bun run verify-build "$RUNNER_TEMP/claude-envoy-built.tar"
         working-directory: packages/claude-envoy
 
-      # What it writes: release-push.sh extract-built. The package tracks neither directory, so
-      # this is what puts the checked build where `bun pm pack` finds it.
+      # why: .github/ci-notes/release.md#what-the-claude-plugins-build-and-pack-step-checks
       - name: Put the checked build into the checkout
         if: steps.version.outputs.skip != 'true'
         run: .github/scripts/release-push.sh extract-built "$RUNNER_TEMP/claude-envoy-built.tar"
@@ -734,8 +736,7 @@ jobs:
       version: ${{ steps.legion_release.outputs.version }}
       tag: ${{ steps.legion_release.outputs.tag }}
     steps:
-      # For release-push.sh and the tags, with every tag (legion's existing-tag check reads them).
-      # No credential is left in the checkout: the deploy key reaches the push steps alone.
+      # why: .github/ci-notes/release.md#what-the-publish-job-runs-and-why-one-job-publishes-all-four-packages
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -747,8 +748,7 @@ jobs:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
-      # Each artifact goes under the runner's temporary directory, outside the checkout, so no
-      # package's reset of the checkout removes it and no git command sees it.
+      # why: .github/ci-notes/release.md#what-the-publish-job-runs-and-why-one-job-publishes-all-four-packages
       - name: "pi-envoy: Download the tarball"
         id: pi_envoy_download
         if: ${{ !cancelled() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true' && needs.pi_envoy_names.result == 'success' }}
@@ -772,8 +772,7 @@ jobs:
           tag=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" handed pi-envoy-v "$VERSION" "$RUNNER_TEMP/pi-envoy-tarball" "$stem.tgz")
           { echo "tag=$tag"; echo "stem=$stem"; } >> "$GITHUB_OUTPUT"
 
-      # The tarball is pi_envoy_build's bytes, never a repack here: npm publish is handed the .tgz,
-      # so no package script (prepack) runs in this job.
+      # why: .github/ci-notes/release.md#what-the-envoy-plugins-hand-over-check-refuses
       - name: "pi-envoy: Publish to npm"
         id: pi_envoy_npm
         if: ${{ !cancelled() && steps.pi_envoy_handed.outcome == 'success' }}
@@ -818,8 +817,7 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "Pi Envoy v$VERSION" "$RUNNER_TEMP/pi-envoy-tarball/$STEM.tgz"
 
-      # The entries pi_envoy_build rendered from this release's fragments, under the runner's
-      # temporary directory as the tarball is, outside the checkout.
+      # why: .github/ci-notes/release.md#how-the-envoy-plugins-changelog-reaches-the-release-body
       - name: "pi-envoy: Download the changelog entries"
         id: pi_envoy_notes
         if: ${{ !cancelled() && steps.pi_envoy_release.outcome == 'success' && needs.pi_envoy_build.outputs.notes == 'true' }}

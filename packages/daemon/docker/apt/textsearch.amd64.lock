@@ -1,0 +1,133 @@
+# apt-lock-v1
+# base: ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
+# suite: trixie
+# snapshot: 20261210T000000Z
+# architectures: amd64
+# after: textsearch-bootstrap
+# files: packages/daemon/docker/apt/textsearch.pgdg-preferences /etc/apt/preferences.d/pgdg
+# pgdg_suite: trixie-pgdg-archive
+# pgdg_key: https://www.postgresql.org/media/keys/ACCC4CF8.asc packages/daemon/docker/worker.Dockerfile
+# packages: build-essential postgresql-server-dev-18 git
+# architecture: amd64
+# index_digest: sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
+# platform_digest: sha256:1e1a22175fbf1b32157ddaf0219e1db4e5401fab2b94ed285add64d18587cd2d
+# pgdg_key_sha256: 0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
+# packages
+adduser 3.152 all e50984d2e1ef6300e3fd51303839842189a077b10cb5cadff1923df10c61c493 adduser_3.152_all.deb
+binutils 2.44-3 amd64 6bc08c02539ba53b5e748142397144c499f9b20b5fa9bb56431545db124addeb binutils_2.44-3_amd64.deb
+binutils-common 2.44-3 amd64 002da5d23f8757dee97a2c0a40e0e1d4d85a43da094488ee2ee7068d4d3691f9 binutils-common_2.44-3_amd64.deb
+binutils-x86-64-linux-gnu 2.44-3 amd64 e6741ce95ff0f7a131c8d9faa3528ccbbc453078bbc62a97da81340ed7462c53 binutils-x86-64-linux-gnu_2.44-3_amd64.deb
+build-essential 12.12 amd64 a45159aebea0d98d6652ac5a56b7fff164a7733a7dc736b9f8715ca504519d3a build-essential_12.12_amd64.deb
+bzip2 1.0.8-6 amd64 6b5fbe71f0fc41e85919bc4b3c514e6c47577c5005dbf1f5af6e4a49cc221aab bzip2_1.0.8-6_amd64.deb
+clang-19 1:19.1.7-3+b1 amd64 bbb74458d782b7792b61b0eed92746df5e6d033778c045cf8c2b3835b7c4efc4 clang-19_1%3a19.1.7-3+b1_amd64.deb
+cpp 4:14.2.0-1 amd64 a6ba40550aadec80437813e0fce5516574945ff40e72306a5b378c03af3a6544 cpp_4%3a14.2.0-1_amd64.deb
+cpp-14 14.2.0-19 amd64 3bae5fe03c56c6d021900ab4fb79e35c6f75eee72a73fccc6f28a39db559d6a0 cpp-14_14.2.0-19_amd64.deb
+cpp-14-x86-64-linux-gnu 14.2.0-19 amd64 ef274b5379f5f97fc71619d39ecc84d039d3e184570d207b909c90afaa5d79e0 cpp-14-x86-64-linux-gnu_14.2.0-19_amd64.deb
+cpp-x86-64-linux-gnu 4:14.2.0-1 amd64 d902f484e38bce59e82efc0df2fe20139a0932ca759ecafdfe6e5b6c72238eb8 cpp-x86-64-linux-gnu_4%3a14.2.0-1_amd64.deb
+dpkg-dev 1.22.22 all 6d4020421740a70e1fb9c41b07f8bb8306d93aef6fea1a8ce11a1f839921f414 dpkg-dev_1.22.22_all.deb
+g++ 4:14.2.0-1 amd64 f86661c021ab2acb39ceb87315e7c2d4d420fdadc19945d5d589f3953410445c g++_4%3a14.2.0-1_amd64.deb
+g++-14 14.2.0-19 amd64 4706ab29eab3d81e93582b45b229fdedc71f1eec3071996a448cf2c8beb83f3a g++-14_14.2.0-19_amd64.deb
+g++-14-x86-64-linux-gnu 14.2.0-19 amd64 c66b009fedd340520279d1af2f91d0668e9f64f0c08fe62179ca1c75e556be58 g++-14-x86-64-linux-gnu_14.2.0-19_amd64.deb
+g++-x86-64-linux-gnu 4:14.2.0-1 amd64 15e10fc3948ec76be8d51b23e75ad9df9c39588c94f1f47059cee02c117c7583 g++-x86-64-linux-gnu_4%3a14.2.0-1_amd64.deb
+gcc 4:14.2.0-1 amd64 eee65c41a441c57c05f754ced1b9d093956966a1c7da9938c3ec00d3dc2f905d gcc_4%3a14.2.0-1_amd64.deb
+gcc-14 14.2.0-19 amd64 21500408b5019d8d29f70ce58488e2eea469a1adb4b5fd7db45e819b5efcac4e gcc-14_14.2.0-19_amd64.deb
+gcc-14-x86-64-linux-gnu 14.2.0-19 amd64 a17ef039f1ba482051c3efb5c2c24070002e60dd0bd09fd456ec31481a11b725 gcc-14-x86-64-linux-gnu_14.2.0-19_amd64.deb
+gcc-x86-64-linux-gnu 4:14.2.0-1 amd64 04c28c2760b0094b3d7758154ac095303dd00599b63ebad4086a325b607308b7 gcc-x86-64-linux-gnu_4%3a14.2.0-1_amd64.deb
+git 1:2.47.3-0+deb13u1 amd64 3e35662fd5c46add561703e54031a1d8ad9df45811927689f0a51122b13be722 git_1%3a2.47.3-0+deb13u1_amd64.deb
+git-man 1:2.47.3-0+deb13u1 all b58306b60e1dff920e1e18bc7e1e499f2ef75184190ab3d98657b165969bf7c9 git-man_1%3a2.47.3-0+deb13u1_all.deb
+libapparmor1 4.1.0-1 amd64 4158976c77038b93021967f425b4cc505df18c4f5e3f444732399e7ed4af4419 libapparmor1_4.1.0-1_amd64.deb
+libasan8 14.2.0-19 amd64 771899ade7310fe31aa538a509354c33d62bbe4e408b4e5fc1e513988dc42645 libasan8_14.2.0-19_amd64.deb
+libatomic1 14.2.0-19 amd64 212b399aae2f7299203d261a57e49372e09565a9a5ea971905f94a3960366c05 libatomic1_14.2.0-19_amd64.deb
+libbinutils 2.44-3 amd64 4f4664c8a8f0ad0c8631c39fab02e3d8d86ccc6f4436a1d59f059dbcb0492679 libbinutils_2.44-3_amd64.deb
+libc-bin 2.41-12+deb13u6 amd64 dd40c7d860e114b554160c0c2834b91dd2d8f01d0ed20c7c429621aee15dd3b0 libc-bin_2.41-12+deb13u6_amd64.deb
+libc-dev-bin 2.41-12+deb13u6 amd64 6078b0dd67c9a542fef737e8a1ddff540cddceb8d122a71191e1d7f402a1786e libc-dev-bin_2.41-12+deb13u6_amd64.deb
+libc6 2.41-12+deb13u6 amd64 e9bb3497fa0def62266ef6300d07ce830ef52d52922352723417d3719ef87f0e libc6_2.41-12+deb13u6_amd64.deb
+libc6-dev 2.41-12+deb13u6 amd64 42cd121817d11f30cf61dde1c7697a7e011264f41f349aef184b221e73190dd1 libc6-dev_2.41-12+deb13u6_amd64.deb
+libcc1-0 14.2.0-19 amd64 2d587e3bfba4aec701946b7ba0c1640b97b6d8dd0a34ba1c70ae85261ecedefa libcc1-0_14.2.0-19_amd64.deb
+libclang-common-19-dev 1:19.1.7-3+b1 amd64 4018e40e2d4144fe38c45822e68cca63c1bf6c7872c3073ebb262ad4b2f9b8bc libclang-common-19-dev_1%3a19.1.7-3+b1_amd64.deb
+libclang-cpp19 1:19.1.7-3+b1 amd64 a7d2b6df51050834f6ea5c0d5e34869c2298b0bcdaa91eff17ba3db2cd545c47 libclang-cpp19_1%3a19.1.7-3+b1_amd64.deb
+libclang1-19 1:19.1.7-3+b1 amd64 4e7e2a5fe236e280d32fb529350b3c1cfd9410a964629a57ea079a314c45d7a3 libclang1-19_1%3a19.1.7-3+b1_amd64.deb
+libcrypt-dev 1:4.4.38-1 amd64 98e2333aea8d64ca68f9b75c16256d3a05492fd8f9e6dba96adbc6f19e4f5a09 libcrypt-dev_1%3a4.4.38-1_amd64.deb
+libctf-nobfd0 2.44-3 amd64 e280b2be3db6e584500e865c251605b95c346767d87ccb2524e44992048fc657 libctf-nobfd0_2.44-3_amd64.deb
+libctf0 2.44-3 amd64 120cafcd93132a276fa92a8fb4cf39b23d14e5a3e348f4f5580638d71ca95ac5 libctf0_2.44-3_amd64.deb
+libcurl3t64-gnutls 8.14.1-2+deb13u7 amd64 9475c591b338b81859ee6d06bf2a9fbb01b52f184c235afa7f6e7f1652136e55 libcurl3t64-gnutls_8.14.1-2+deb13u7_amd64.deb
+libdpkg-perl 1.22.22 all b41eaeb4879091023f8c1a058510844a244d3d0bd0f437e0e05d58213e36fd9f libdpkg-perl_1.22.22_all.deb
+libedit2 3.1-20250104-1 amd64 b002ea172b9c1e34a67bc497c523c67bb74c3f0a4e98113cb083990a1f1d3bfe libedit2_3.1-20250104-1_amd64.deb
+liberror-perl 0.17030-1 all 06110a972bdc52f6c6d6615dddbe97f836c61d0e36c685ef4107c2eaa81f871f liberror-perl_0.17030-1_all.deb
+libexpat1 2.9.0-1~deb13u1 amd64 feff874772cae904ae4d24e917b35664952bec4b4ae9100a4edda5a7fa746832 libexpat1_2.9.0-1~deb13u1_amd64.deb
+libffi-dev 3.4.8-2 amd64 76b2b80193a656733e1408ebec5371334be5fd48eb5f50ab99d6baf6081d0f1b libffi-dev_3.4.8-2_amd64.deb
+libgc1 1:8.2.8-1 amd64 0279fc16692a3a4a6d5f84051f5e55fc721f3cbb0e2bbc052d8980888f18c698 libgc1_1%3a8.2.8-1_amd64.deb
+libgcc-14-dev 14.2.0-19 amd64 ca6f2d36d96b19b3eb71405b0b80134d8c89380b02204a2512e5c58ceb090628 libgcc-14-dev_14.2.0-19_amd64.deb
+libgdbm-compat4t64 1.24-2 amd64 2cbd43cf2dfbf57ff48188b5d79d29cf7ea8f0dedaa61ab0bcc02eceff50ea01 libgdbm-compat4t64_1.24-2_amd64.deb
+libgdbm6t64 1.24-2 amd64 e7b42c68c391e278733adb3c1efdacd24d660862bd7bac0efbc10a91e5696dfc libgdbm6t64_1.24-2_amd64.deb
+libgomp1 14.2.0-19 amd64 72b7a1a33c48f3195efeb044111b34ae684b1e640bb6495c832443b798601cd5 libgomp1_14.2.0-19_amd64.deb
+libgprofng0 2.44-3 amd64 0d36d0bde85c467ac6735dded08e19dd30ae1369e3908b9eb48ccc0d6ff66648 libgprofng0_2.44-3_amd64.deb
+libhwasan0 14.2.0-19 amd64 2cdaf797cad8ac30a964ab081370682dd065ae1b0305a0be9d8e0e14cd0657d7 libhwasan0_14.2.0-19_amd64.deb
+libisl23 0.27-1 amd64 ac8518042e81c00de1effb72bba7e88ac4ecd488f7ea8b9e3ebc63159cb53b35 libisl23_0.27-1_amd64.deb
+libitm1 14.2.0-19 amd64 febdb3c528cde1a3abe952e17a1d3cfa7ccaca5b6f506d983d34385dad199490 libitm1_14.2.0-19_amd64.deb
+libjansson4 2.14-2+b3 amd64 60707a62fe6c1228c3389b12a13ca4efd76defc5532473e547a29e99cf7d2a6e libjansson4_2.14-2+b3_amd64.deb
+libjson-perl 4.10000-1 all db1c2e7465d8fe9f5e7e19ee3603446ee3310e672c2a92b6b3754281d4ef92e2 libjson-perl_4.10000-1_all.deb
+libllvm19 1:19.1.7-3+b1 amd64 db0d614d61345ca710fb73e75105f1ec6e38898fa7b3aa99fa7eb7d8b0a11d57 libllvm19_1%3a19.1.7-3+b1_amd64.deb
+liblsan0 14.2.0-19 amd64 a0df07da76287a45e665d584363dc2a6a1c4e240aee41b8bbc0f67cdff97cd68 liblsan0_14.2.0-19_amd64.deb
+libmpc3 1.3.1-1+b3 amd64 2af0a5c128e03694a41c0b011bd8a958b7297436cdb3a15ddad7866dae8c300b libmpc3_1.3.1-1+b3_amd64.deb
+libmpfr6 4.2.2-1 amd64 75dddce11dabc7fc543712c33dc27b7f2ee66a111763eb5eac654d010b42cd92 libmpfr6_4.2.2-1_amd64.deb
+libncurses-dev 6.5+20250216-2 amd64 6bd7804e243fc08e2a2af380c341998bb6d21dd35550588ecc430d7c488a410d libncurses-dev_6.5+20250216-2_amd64.deb
+libncurses6 6.5+20250216-2 amd64 e00cbcc8c0826993f881f492c05f33ba8d79b5375dc5a2ab59c82e0c7b9179a9 libncurses6_6.5+20250216-2_amd64.deb
+libncursesw6 6.5+20250216-2 amd64 47baa2e11579583654583a066b69bd5a5d2f22423081f707ed6c0c3ba6d538b7 libncursesw6_6.5+20250216-2_amd64.deb
+libngtcp2-16 1.11.0-1+deb13u1 amd64 627eec81ebbd48c4e6091f5cd9dc5070b792b7075000eed60ab08c7daa961caf libngtcp2-16_1.11.0-1+deb13u1_amd64.deb
+libngtcp2-crypto-gnutls8 1.11.0-1+deb13u1 amd64 2a7f109c0c4db6a800e4661c5e5e34e1f1f83c8162482276183d1ada9da7c96c libngtcp2-crypto-gnutls8_1.11.0-1+deb13u1_amd64.deb
+libobjc-14-dev 14.2.0-19 amd64 60f8a34f94d46b0ae8d48335525bfaae3daef93c56d6b8bce0e76118e44a9136 libobjc-14-dev_14.2.0-19_amd64.deb
+libobjc4 14.2.0-19 amd64 d48411ec79114d5941256dddb1720fc65cbe4733285b29d5ecc87eb452ab30d9 libobjc4_14.2.0-19_amd64.deb
+libperl5.40 5.40.1-6+deb13u1 amd64 e44777ff47ad248d1debd57e1f96ab5e89061a341008ae39880ba3b5fc15f273 libperl5.40_5.40.1-6+deb13u1_amd64.deb
+libpfm4 4.13.0+git99-gc5587f9-1 amd64 55f0d470f5bdd63061593180c5b34bcb9cefdb09b4cfc9c67b3cb170b0162525 libpfm4_4.13.0+git99-gc5587f9-1_amd64.deb
+libpq-dev 19.0-2.pgdg13+1 amd64 1fba9ca327095d504360c33775ee31768befb5d7d399dc7fa77b6e8e61802471 libpq-dev_19.0-2.pgdg13+1_amd64.deb
+libpq5 19.0-2.pgdg13+1 amd64 59bbd0c699f9f08567afbfe080d8db70b386a27562e0f3b47a214e7a39ee40ac libpq5_19.0-2.pgdg13+1_amd64.deb
+libproc2-0 2:4.0.4-9 amd64 c9d61caab1b2ddfc3f17edb95be31b9809fcb2daf27d853dff615bc4ebd08b4b libproc2-0_2%3a4.0.4-9_amd64.deb
+libpython3-stdlib 3.13.5-1 amd64 7e142ed64a81ccdd39714f213467bd365736ef341adb2be11be981f638b9175f libpython3-stdlib_3.13.5-1_amd64.deb
+libpython3.13-minimal 3.13.5-2+deb13u5 amd64 a4aa6a9a8c77f87bfe545e1d14ec42c001d189ace90e3aa75deec882b39dee49 libpython3.13-minimal_3.13.5-2+deb13u5_amd64.deb
+libpython3.13-stdlib 3.13.5-2+deb13u5 amd64 db161322a3481d2c0c3b9a3b9a03c3ab0e2b1718f54b88755fb4a3f939165b84 libpython3.13-stdlib_3.13.5-2+deb13u5_amd64.deb
+libquadmath0 14.2.0-19 amd64 f5b51cf0ece3ec3bb7494d0cdbff3ce715ae00cfb2b6ed787f7db91319d64a7b libquadmath0_14.2.0-19_amd64.deb
+libreadline8t64 8.2-6 amd64 eeadf2b5e755c9f183883feea2d9b5b28560284275d5f54d3e55d0923b1d0967 libreadline8t64_8.2-6_amd64.deb
+libsframe1 2.44-3 amd64 38f625dfdc582717029ac3a3e97c51d994ec2e7a0e9b230c6b44e40d1276311f libsframe1_2.44-3_amd64.deb
+libssl-dev 3.5.10-1~deb13u1 amd64 52ffcd5422192b8b351012cda12825e64eac316041cae498a3f7ece5687ef557 libssl-dev_3.5.10-1~deb13u1_amd64.deb
+libstdc++-14-dev 14.2.0-19 amd64 4b962fac5f1af0bd8b1b3f97e0f47b9d8e9a79e88802143f00ebfbd78ad87a7b libstdc++-14-dev_14.2.0-19_amd64.deb
+libsystemd-shared 257.13-1~deb13u1 amd64 2d349824e57f88507e2a33360610d8afc143a4ad5e80ee4bf8f37b826d6f37f9 libsystemd-shared_257.13-1~deb13u1_amd64.deb
+libtext-charwidth-perl 0.04-11+b4 amd64 3a1d44df306e0252e8a16df07eba457bc9f2ef736ee890a1c35ffdfd548eafa0 libtext-charwidth-perl_0.04-11+b4_amd64.deb
+libtext-wrapi18n-perl 0.06-10 all 17f98c7c09af8ac3bdbfd5a5dad32f3f51c71b02cdfc411366f49092a395de85 libtext-wrapi18n-perl_0.06-10_all.deb
+libtsan2 14.2.0-19 amd64 529d7f68227d16975076c5f842e8b687faea1b5df8e0dcf62e436d5402844ca5 libtsan2_14.2.0-19_amd64.deb
+libubsan1 14.2.0-19 amd64 9205a1bef7d6a52ffc06548e0cde169ff303e688c12d9be3a98f734449077e22 libubsan1_14.2.0-19_amd64.deb
+libxml2 2.12.7+dfsg+really2.9.14-2.1+deb13u3 amd64 e0c6b63ce4602a036a526f60fe5e6c1586710688058d98fc1001b9b3147b7efd libxml2_2.12.7+dfsg+really2.9.14-2.1+deb13u3_amd64.deb
+libxml2-dev 2.12.7+dfsg+really2.9.14-2.1+deb13u3 amd64 2d1a5825cabb43cf4be6848a4acc4a73c50d9c3740ab0c76e2fed80a3e5c6398 libxml2-dev_2.12.7+dfsg+really2.9.14-2.1+deb13u3_amd64.deb
+libyaml-0-2 0.2.5-2 amd64 8a5475402801de445a17887bb72d03613565a6a84b216b4b606d1462c613eeb2 libyaml-0-2_0.2.5-2_amd64.deb
+libz3-4 4.13.3-1 amd64 71383373523ef62d47eccf660cf6535c3febcbb3f88e54cb7a43124014b57359 libz3-4_4.13.3-1_amd64.deb
+libz3-dev 4.13.3-1 amd64 df63eae0c0b2a4d59577b2f36fe2521cb11aa2955e6fb242441603e5ae1cf757 libz3-dev_4.13.3-1_amd64.deb
+linux-libc-dev 6.12.121-1 all 7fbca56fa4db7ae4c5595b443eb3ff4dec98ab1294a79140d19e6dc9fb8c8904 linux-libc-dev_6.12.121-1_all.deb
+llvm-19 1:19.1.7-3+b1 amd64 0b1b7263f4f45e261099240fdbf00fc14b42b88410fd829e041bf83ea45866cb llvm-19_1%3a19.1.7-3+b1_amd64.deb
+llvm-19-dev 1:19.1.7-3+b1 amd64 b518fad63beae8e64ec40766c634d00b64ec4ca91ed6d32b3c93efafc1b9e20d llvm-19-dev_1%3a19.1.7-3+b1_amd64.deb
+llvm-19-linker-tools 1:19.1.7-3+b1 amd64 874a0a5cde797cda3e94e9310a0a9958608f526f177637414a8ce9620c804818 llvm-19-linker-tools_1%3a19.1.7-3+b1_amd64.deb
+llvm-19-runtime 1:19.1.7-3+b1 amd64 84a9dfc277f0914cb84e6cb3d139d3eb3dfe19f06670bbdea4241e8e3d921a4e llvm-19-runtime_1%3a19.1.7-3+b1_amd64.deb
+llvm-19-tools 1:19.1.7-3+b1 amd64 452a16286ed957c41be096624affd751ccb359de8aa80cfbb2472f6cbd16e688 llvm-19-tools_1%3a19.1.7-3+b1_amd64.deb
+make 4.4.1-2 amd64 70a9709e665383b06068ccd423d62ea191b65355f318a25565dbf324b254cec6 make_4.4.1-2_amd64.deb
+media-types 13.0.0 all 0788e4b0b72db1bcf74a19cb24c3511e7770ad0b341f0f30e361701c3072f53e media-types_13.0.0_all.deb
+netbase 6.5 all 76bafa92947ebd37b0a6f9ec6570412041f56edebc1c66d323731216d318471e netbase_6.5_all.deb
+patch 2.8-2+deb13u1 amd64 1161166bbb69f0a95ceae88bd98dac4844091aef3b0b59ba33a956c526c460c5 patch_2.8-2+deb13u1_amd64.deb
+perl 5.40.1-6+deb13u1 amd64 ef145c247787d6f40dcdefd5b417502484827cde0d555998c17fd5b27ec1e1dd perl_5.40.1-6+deb13u1_amd64.deb
+perl-modules-5.40 5.40.1-6+deb13u1 all 4c46cdd8f3135aa1c95f07e817f8e5d9be590687441ac1c27e3a8c49400f35ce perl-modules-5.40_5.40.1-6+deb13u1_all.deb
+postgresql-client-18 18.7-1.pgdg13+5 amd64 7fe43472fc8eb12f7d3f376fcb2c809f659c3d5722e4d13dd8834066cd6a289b postgresql-client-18_18.7-1.pgdg13+5_amd64.deb
+postgresql-client-common 297.pgdg13+1 all 450b72119c9169656a4043daca9a80c31eea60e4921f42b4657d68c3886a3d4a postgresql-client-common_297.pgdg13+1_all.deb
+postgresql-common 297.pgdg13+1 all 4a0a08e28828a1dd2545b7484ec814e656e032ff4eea6c82881f903a0cee68a7 postgresql-common_297.pgdg13+1_all.deb
+postgresql-server-dev-18 18.7-1.pgdg13+5 amd64 934dc0be4fb7ebf73facf6fdec214d2c79865f4ca3b171fa550845bf09e258e7 postgresql-server-dev-18_18.7-1.pgdg13+5_amd64.deb
+procps 2:4.0.4-9 amd64 4db90bb6776772fc52585d6b1fbfc52ec2a85480e1b4363b743fbb2ffa2a5375 procps_2%3a4.0.4-9_amd64.deb
+python3 3.13.5-1 amd64 c1388174dc7140e6c19a6dd39f8a0dcb38a835cd66c65644e0dded43d5223cb0 python3_3.13.5-1_amd64.deb
+python3-minimal 3.13.5-1 amd64 a5d2371bebf3689f676e3f3bae800371bcc4392a8a51269e23d528249b399615 python3-minimal_3.13.5-1_amd64.deb
+python3-pygments 2.18.0+dfsg-2+deb13u1 all aee6dd2730d94491f1069626afcb86be3c1f322358ec64a52071fd7ebdafd39e python3-pygments_2.18.0+dfsg-2+deb13u1_all.deb
+python3-yaml 6.0.2-1+b2 amd64 0019c4e7848c83a0d6bcb78cca902b5cdb1714aa6370ba01955b1fed6f667056 python3-yaml_6.0.2-1+b2_amd64.deb
+python3.13 3.13.5-2+deb13u5 amd64 460c1fd72845516ac3ce9d1686916f3ab2e4c86f8a9746e14d26243a47e2b98d python3.13_3.13.5-2+deb13u5_amd64.deb
+python3.13-minimal 3.13.5-2+deb13u5 amd64 c1fda9e7b1bf15b2fa75a238d8a8710e142fe14c722fc650c5fc614f078c9073 python3.13-minimal_3.13.5-2+deb13u5_amd64.deb
+readline-common 8.2-6 all f77e8aa0bf0de618f11cb0b21658a4ed60f177d63b3cf26d7fc3706b6d0eaaa9 readline-common_8.2-6_all.deb
+rpcsvc-proto 1.4.3-1 amd64 32ac0692694f8a34cc90c895f4fc739680fb2ef0e2d4870a68833682bf1c81a3 rpcsvc-proto_1.4.3-1_amd64.deb
+sensible-utils 0.0.25 all 873a9b73c3478cc3148cdbf5cc2084949a0a8e4fa16131d1cbc895d2f1f3470e sensible-utils_0.0.25_all.deb
+ssl-cert 1.1.3 all 1a14ad1f12472402a305efbc8d4e9f772bdc55292e38ca7cd7f32feb835d5e60 ssl-cert_1.1.3_all.deb
+systemd 257.13-1~deb13u1 amd64 ee81302a1d5b7434762b6e784a572854d4b6cf6235e33e2d104ad4e1cae71ab4 systemd_257.13-1~deb13u1_amd64.deb
+ucf 3.0052 all ab5a6d5a621ad07034ce29d0c2587e6e267ecd2975458b2c8a7d0ada77dcb95b ucf_3.0052_all.deb
+xz-utils 5.8.1-1+deb13u2 amd64 66b060ef2f09722c947ba019da5e9a63f6bac9d7bf90b32339a72c0390acc53f xz-utils_5.8.1-1+deb13u2_amd64.deb

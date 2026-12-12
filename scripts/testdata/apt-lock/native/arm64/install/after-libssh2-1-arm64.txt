@@ -1,0 +1,2 @@
+# command: 'dpkg-query' '-W' '-f' '${db:Status-Status} ${Version} ${Architecture}\n' 'libssh2-1:arm64'
+installed 1.10.0-3+deb12u1 arm64

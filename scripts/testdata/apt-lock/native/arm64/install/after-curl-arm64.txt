@@ -1,0 +1,2 @@
+# command: 'dpkg-query' '-W' '-f' '${db:Status-Status} ${Version} ${Architecture}\n' 'curl:arm64'
+installed 7.88.1-10+deb12u15 arm64

@@ -1,0 +1,9 @@
+base: ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
+suite: trixie
+snapshot: 20261210T000000Z
+architectures: amd64
+after: textsearch-bootstrap
+files: packages/daemon/docker/apt/textsearch.pgdg-preferences /etc/apt/preferences.d/pgdg
+pgdg_suite: trixie-pgdg-archive
+pgdg_key: https://www.postgresql.org/media/keys/ACCC4CF8.asc packages/daemon/docker/worker.Dockerfile
+packages: build-essential postgresql-server-dev-18 git

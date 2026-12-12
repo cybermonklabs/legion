@@ -1,0 +1,5 @@
+# command: '/lib/ld-linux-aarch64.so.1' '--list' '/usr/bin/bash'
+	linux-vdso.so.1 (0x0000ff0e2554c000)
+	libtinfo.so.6 => /lib/aarch64-linux-gnu/libtinfo.so.6 (0x0000ff0e25310000)
+	libc.so.6 => /lib/aarch64-linux-gnu/libc.so.6 (0x0000ff0e25150000)
+	/lib/ld-linux-aarch64.so.1 (0x0000ff0e25500000)

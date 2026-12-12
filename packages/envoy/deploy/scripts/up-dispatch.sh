@@ -57,4 +57,8 @@ if [[ -z "$identity" ]]; then
   echo "up-dispatch.sh: Compose resolves neither ENVOY_ACCOUNT_GOOGLE_AUDIENCE nor ENVOY_ACCOUNT_TOKEN_FILE, and Dispatch refuses to start without its identity at the Envoy listener; set one in the env file beside compose/dispatch.compose.yml (see deploy/README.md, \"Dispatch's identity at the Envoy listener\")" >&2
   exit 1
 fi
+# The compose file's context is the repository, not the caller's working directory.
+DISPATCH_BUILD=$(git -C ../../.. rev-parse HEAD)
+SOURCE_DATE_EPOCH=$(git -C ../../.. log -1 --format=%ct "$DISPATCH_BUILD")
+export DISPATCH_BUILD SOURCE_DATE_EPOCH
 docker compose -f compose/dispatch.compose.yml up -d --build

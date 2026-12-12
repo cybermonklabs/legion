@@ -1,0 +1,20 @@
+# command: 'apt-cache' '-o' 'Dir::State::lists=/out/listener-runtime.amd64.capture/work.Aobz2iZ3/lists' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'show' 'libkeyutils1=1.6.3-2'
+Package: libkeyutils1
+Source: keyutils
+Version: 1.6.3-2
+Installed-Size: 40
+Maintainer: Christian Kastner <ckk@debian.org>
+Architecture: amd64
+Depends: libc6 (>= 2.14)
+Description: Linux Key Management Utilities (library)
+Description-md5: 5c4d88a0a818e5ef897f2a9fa5c3ac2d
+Multi-Arch: same
+Homepage: https://git.kernel.org/pub/scm/linux/kernel/git/dhowells/keyutils.git
+Tag: role::shared-lib
+Section: libs
+Priority: optional
+Filename: pool/main/k/keyutils/libkeyutils1_1.6.3-2_amd64.deb
+Size: 8808
+MD5sum: 9b3c8e3ff42ecfc7d0a0fc9d45c2dd6e
+SHA256: cfac89e6a7a54ff3c6a4f843310e25efeddaa771baeae470bd98bd588c373563
+

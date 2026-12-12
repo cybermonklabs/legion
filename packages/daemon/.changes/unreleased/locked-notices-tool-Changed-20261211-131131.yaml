@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  Build the Go notices tool from its own locked module graph.
+  Separate verified dependency downloads from offline builds, and key restored tools on both module files, the Go toolchain and the host platform.
+  Record native APT package closures with a Go CI runner, retaining commands, raw output and exit status.
+  Install the worker image's Debian packages from those locks, verify its notices, gcloud component listing and Playwright archives before use, and keep all non-acquisition build and probe RUNs offline.
+time: 2026-12-11T13:11:31Z
+custom:
+  Issue: locked-notices-tool

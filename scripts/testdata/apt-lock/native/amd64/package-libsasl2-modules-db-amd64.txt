@@ -1,0 +1,18 @@
+# command: 'apt-cache' '-o' 'Dir::State::lists=/out/listener-runtime.amd64.capture/work.Aobz2iZ3/lists' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'show' 'libsasl2-modules-db=2.1.28+dfsg-10+deb12u1'
+Package: libsasl2-modules-db
+Source: cyrus-sasl2
+Version: 2.1.28+dfsg-10+deb12u1
+Installed-Size: 77
+Maintainer: Debian Cyrus Team <team+cyrus@tracker.debian.org>
+Architecture: amd64
+Depends: libc6 (>= 2.14), libdb5.3
+Description: Cyrus SASL - pluggable authentication modules (DB)
+Description-md5: c4f2723280fa2cd92e5cd59c13f3ab2b
+Homepage: https://www.cyrusimap.org/sasl/
+Multi-Arch: same
+Section: libs
+Priority: optional
+Filename: pool/updates/main/c/cyrus-sasl2/libsasl2-modules-db_2.1.28+dfsg-10+deb12u1_amd64.deb
+Size: 20524
+SHA256: 6c86ca8fe9a7d652e618874b8753b4b6ec6b42ed7649b3f388e38d0a99047ba5
+

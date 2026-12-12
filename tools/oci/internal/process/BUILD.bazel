@@ -1,0 +1,8 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "process",
+    srcs = ["process.go"],
+    importpath = "github.com/sjawhar/legion/tools/oci/internal/process",
+    visibility = ["//tools/oci:__subpackages__"],
+)

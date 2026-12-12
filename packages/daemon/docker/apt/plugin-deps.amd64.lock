@@ -1,0 +1,13 @@
+# apt-lock-v1
+# base: ghcr.io/cybermonklabs/legion/ci@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4
+# suite: trixie
+# snapshot: 20261210T000000Z
+# architectures: amd64
+# packages: jq
+# architecture: amd64
+# index_digest: sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4
+# platform_digest: sha256:13b43f8bb2c63f5d89c56205c4279b85620363296a00ada33ff7ad568f3688e7
+# packages
+jq 1.7.1-6+deb13u4 amd64 7350392f700e20e46b7ae174a57f54e4ea106dd559753646d629b4e618bf2bff jq_1.7.1-6+deb13u4_amd64.deb
+libjq1 1.7.1-6+deb13u4 amd64 70bb2cbd66d5ada4349067ae9f61d0560b3b359d4203f2c051ca5773153ae0ba libjq1_1.7.1-6+deb13u4_amd64.deb
+libonig5 6.9.9-1+b1 amd64 3abee130696244050500bcc7870e3b4cb82ddd87149ece3fd55010c3d4e1d18c libonig5_6.9.9-1+b1_amd64.deb

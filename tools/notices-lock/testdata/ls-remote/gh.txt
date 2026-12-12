@@ -1,0 +1,2 @@
+# command: git ls-remote https://github.com/cli/cli.git refs/tags/v2.98.0 'refs/tags/v2.98.0^{}'
+a255baf71d13fe5947a4eb7ad521ffd412d64cee	refs/tags/v2.98.0

@@ -1,0 +1,2 @@
+# command: 'docker' 'buildx' 'version'
+github.com/docker/buildx v0.39.1 334b63fe2bb0f0e89a8fd067704a0d113f57ec25

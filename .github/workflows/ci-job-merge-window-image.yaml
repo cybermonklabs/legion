@@ -38,7 +38,7 @@ jobs:
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      MERGE_WINDOW_IMAGE: legion-merge-window:${{ github.sha }}
+      MERGE_WINDOW_IMAGE: ${{ github.event.inputs.audit && fromJSON(github.event.inputs.audit).values.MERGE_WINDOW_IMAGE || format('legion-merge-window:{0}', github.sha) }}
       CONFIGURED_GROUP: merge-window-image/merge-window-image
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

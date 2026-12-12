@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "proxy-verify_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/tools/proxyreplay/cmd/proxy-verify",
+    visibility = ["//visibility:private"],
+    deps = ["//tools/proxyreplay"],
+)
+
+go_binary(
+    name = "proxy-verify",
+    embed = [":proxy-verify_lib"],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,2 @@
+# command: git ls-remote https://github.com/oven-sh/bun.git 'refs/tags/bun-v1.4.4' 'refs/tags/bun-v1.4.4^{}'
+38afee6c84fcf48c0edb2466aa4b27d287a59c30	refs/tags/bun-v1.4.4

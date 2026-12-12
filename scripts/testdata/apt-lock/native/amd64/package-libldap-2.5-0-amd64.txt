@@ -1,0 +1,23 @@
+# command: 'apt-cache' '-o' 'Dir::State::lists=/out/listener-runtime.amd64.capture/work.Aobz2iZ3/lists' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'show' 'libldap-2.5-0=2.5.13+dfsg-5'
+Package: libldap-2.5-0
+Source: openldap
+Version: 2.5.13+dfsg-5
+Installed-Size: 553
+Maintainer: Debian OpenLDAP Maintainers <pkg-openldap-devel@lists.alioth.debian.org>
+Architecture: amd64
+Replaces: libldap-2.3-0, libldap2
+Depends: libc6 (>= 2.34), libgnutls30 (>= 3.7.5), libsasl2-2 (>= 2.1.28+dfsg)
+Recommends: libldap-common
+Conflicts: ldap-utils (<= 2.1.23-1)
+Description: OpenLDAP libraries
+Description-md5: 198db781f85a21d6d3c302c304d6e0fb
+Multi-Arch: same
+Homepage: https://www.openldap.org/
+Tag: role::shared-lib
+Section: libs
+Priority: optional
+Filename: pool/main/o/openldap/libldap-2.5-0_2.5.13+dfsg-5_amd64.deb
+Size: 183248
+MD5sum: aa52ea68ca3ad4e9a9acc863fa70343a
+SHA256: 4b6c30f6554149c594628d945edc6003f0eea8d0cc1341638c0e71375db147ed
+
