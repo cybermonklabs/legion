@@ -112,6 +112,7 @@ type planOptions struct {
 	deep                          bool
 	reached                       map[string]bool
 	changedWorkflows              map[string]bool
+	jobs                          map[string]bool
 }
 
 func gitOutput(root string, args ...string) (string, error) {
@@ -138,6 +139,7 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 	mode := flags.String("registry-mode", "", "head or merged-range, preserving the real history comparison")
 	event := flags.String("event-name", "", "actual GitHub event; trains remain workflow_dispatch")
 	eventPath := flags.String("event-path", "", "GitHub event payload")
+	jobs := flags.String("jobs", "", "JSON array restricting eligible caller job IDs")
 	bazel := flags.String("bazel", "bazel", "Bazel executable")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -146,6 +148,18 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 	if scopeErr != nil {
 		fmt.Fprintln(stderr, scopeErr)
 		return 2
+	}
+	var selectedJobs map[string]bool
+	if *jobs != "" {
+		var names []string
+		if err := json.Unmarshal([]byte(*jobs), &names); err != nil || names == nil {
+			fmt.Fprintln(stderr, "bazel-shards plan: --jobs must be a JSON array of job IDs")
+			return 2
+		}
+		selectedJobs = make(map[string]bool, len(names))
+		for _, name := range names {
+			selectedJobs[name] = true
+		}
 	}
 	baseGiven := false
 	flags.Visit(func(f *flag.Flag) { baseGiven = baseGiven || f.Name == "base" })
@@ -180,9 +194,10 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 	if d.query == nil {
 		d.query = func(expression string) ([]target, error) { return bazelQuery(*bazel, *root, scratch, expression) }
 	}
-	opts := planOptions{root: *root, base: resolvedBase, head: head, event: *event, mode: *mode, noBase: *noBase, quality: *quality, only: only, deep: deep}
+	opts := planOptions{root: *root, base: resolvedBase, head: head, event: *event, mode: *mode, noBase: *noBase, quality: *quality, only: only, deep: deep, jobs: selectedJobs}
 	// Only pull requests use graph reach. Groups and workflow_dispatch trains request the full
 	// required eligible population; their actual comparison base still reaches history readers.
+	// --jobs, when given, restricts the eligible callers to the named job closure.
 	if (*event == "pull_request" || *quality) && !*noBase {
 		if d.reach != nil || baseDiffCompatible(*root, resolvedBase, head) {
 			if d.reach == nil {
@@ -287,6 +302,10 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 			continue
 		}
 		caller, unit, _ := strings.Cut(c.PatternSets[0].From, "/")
+		if opts.jobs != nil && !opts.jobs[caller] {
+			p.Outputs[callerOutput(caller)] = "false"
+			continue
+		}
 		eligible := !(c.Profile == "pull-request" && p.Profile != "pull-request" && opts.event != "schedule" || c.Profile == "full" && p.Profile == "pull-request") && (opts.only == "" || caller == opts.only)
 		expression := c.Expression()
 		targets, ok := queried[expression]
@@ -377,6 +396,10 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 			p.Outputs[strings.ReplaceAll(unit, "-", "_")] = strconv.FormatBool(len(units[caller][unit]) > 0)
 		}
 	}
+	if opts.jobs == nil {
+		fallback := strconv.FormatBool(p.Outputs["tool_fallback"] == "true" || p.Outputs["tool_fallback_arm"] == "true")
+		p.Outputs["tool_fallback"], p.Outputs["tool_fallback_arm"] = fallback, fallback
+	}
 	if opts.quality && !qualityMarked {
 		return nil, fmt.Errorf("the configured graph has no actual quality marks; its owning quality source is required")
 	}
@@ -396,8 +419,6 @@ func callerOutput(caller string) string {
 	switch caller {
 	case "daemon-go":
 		return "daemon_go_tests"
-	case "tool-fallback-arm":
-		return "tool_fallback"
 	default:
 		return strings.ReplaceAll(caller, "-", "_")
 	}

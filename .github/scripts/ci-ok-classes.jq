@@ -17,7 +17,7 @@
 #                      the test rule 13 of check-workflow-files.sh reads a merge-group-only job by
 #                      (`.github/scripts/ci_workflow_rules.py#MERGE_GROUP_ONLY`), which an `if:`
 #                      holding only `github.event_name != 'merge_group'` does not pass: selected
-#                      on a merge_group or daily schedule run;
+#                      on a merge_group, daily schedule or owner's merge-train run;
 #   always_run         each job, but those CI_OK_EXEMPT names, whose `if:` tests no output of
 #                      `changes` (`changes` itself among them): it runs on every change, and ci-ok
 #                      holds it to success on every run;

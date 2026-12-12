@@ -795,12 +795,6 @@ assert text.count(plain) == 1, "the fixture's output is not the plain shape"
 open(path, "w").write(text.replace(plain, "      gated: ${{ " + term + " && 'true' || steps.filter.outputs.gated }}\n"))
 PY
 }
-root=$(fixture widening-another-step)
-gate_build_job "$root"
-widen_output "$root" "steps.scope.outputs.every_job"
-run_check "$root"
-check "a widening term reading another step's output passes" "$(is "$status" 0)"
-check "and its answer still decides the build" "$(contains "$out" 'jobs.docker.if (jobs.changes filter gated)')"
 root=$(fixture widening-the-filter-step)
 gate_build_job "$root"
 widen_output "$root" "steps.filter.outputs.other == 'true'"

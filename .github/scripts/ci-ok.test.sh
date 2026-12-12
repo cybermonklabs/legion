@@ -10,9 +10,9 @@
 # jobs in the shapes ci.yaml gives them: typecheck, envoy-client and docs, each selected by its own
 # output, worker-image, which also runs on merge groups and schedules, and dispatch-browser-pr,
 # initially pull-request-only; the real-class cases also exercise its scheduled exception.
-# The always-run list is ci.yaml's own `changes` and lint, and a third job, smoke-gate, for the
-# cases that prove the list is read rather than hard-coded. The script takes the event as a
-# string and knows no workflow's
+# The fixture's always-run list contains changes and lint; ci.yaml's contains changes alone.
+# A third fixture job, smoke-gate, proves the list is read rather than hard-coded.
+# The script takes the event as a string and knows no workflow's
 # triggers. Held-work cases supply the configured planner's explicit measured projection,
 # rather than infer a hold from a false caller output or a label. Planner failure and missing
 # projection metadata must fail independently of successful jobs.
@@ -138,7 +138,7 @@ gated_selects=$(with_units "$selects" typecheck worker-image docs | jq -c '. + {
 unmatched_selects=$(with_units "$selects" typecheck worker-image)
 
 # run_ci_ok <needs> [<event>] [<always run>]: sets out, status and step_summary. The event
-# defaults to pull_request and the always-run list to ci.yaml's own two jobs. MERGE_GROUP_ONLY and
+# defaults to pull_request and the always-run list to the fixture's changes and lint. MERGE_GROUP_ONLY and
 # PULL_REQUEST_ON_SCHEDULE come from their lowercase variables, and are left out of the environment
 # while those variables are unset. The GitHub half of the environment is the ci-ok job's own,
 # pointed at the stand-in above: the head its check runs are on, the run they must belong to, and
@@ -814,7 +814,7 @@ sys.path.insert(0, sys.argv[1])
 from workflow_conditions import condition_text
 from workflow_expressions import Evaluator
 document = yaml.safe_load((Path(sys.argv[1]).parent / "workflows/ci.yaml").read_text())
-context = {"github": {"event_name": sys.argv[2], "run_attempt": sys.argv[3]},
+context = {"github": {"event_name": sys.argv[2], "run_attempt": sys.argv[3], "ref": "", "triggering_actor": ""},
            "needs": {"changes": {"result": "success", "outputs": {"worker_image": sys.argv[4]}}}}
 print(str(Evaluator(context).evaluate(condition_text(document["jobs"]["worker-image"]["if"]))).lower())
 PY

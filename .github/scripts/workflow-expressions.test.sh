@@ -68,8 +68,9 @@ def make_context(document, event, *, ref=None, sha=OLD_SHA, run_id="46000000001"
             "sha": sha,
             "run_id": str(run_id),
             "run_attempt": "1",
+            "triggering_actor": "octocat",
             "event": {
-                "pull_request": {"number": pr_number, "draft": False, "base": {"sha": pull_base}},
+                "pull_request": {"number": pr_number, "draft": False, "base": {"sha": pull_base}, "head": {"sha": sha}},
                 "merge_group": {"base_sha": group_base},
             },
         },
@@ -227,7 +228,6 @@ class Expressions(unittest.TestCase):
 
 class RealCiWorkflowBehaviors(unittest.TestCase):
     def test_ci_concurrency_by_event_and_broken_copy_controls(self):
-        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42), ("ci-42", True))
         self.assertEqual(eval_concurrency(CI_DOC, "merge_group", sha=OLD_SHA), (f"ci-{OLD_SHA}", False))
         self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=OLD_SHA),
                          (f"ci-{OLD_SHA}", False))
@@ -271,9 +271,6 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         self.assertEqual(eval_concurrency(no_prev, "workflow_dispatch", ref="refs/tags/legion-envoy-v1.2.3",
                                           inputs={"two-builds-previous": NEW_SHA}),
                          ("ci-refs/tags/legion-envoy-v1.2.3", True))
-        no_dispatch = mutate_ci(("github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || ", ""))
-        self.assertEqual(eval_concurrency(no_dispatch, "workflow_dispatch", ref="refs/heads/feature", sha=OLD_SHA)[0],
-                         f"ci-{OLD_SHA}")
         no_schedule = mutate_ci(("github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || ", ""))
         self.assertEqual(eval_concurrency(no_schedule, "schedule", sha=OLD_SHA, run_id="46000000001"),
                          (f"ci-{OLD_SHA}", False))
@@ -301,13 +298,6 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         self.assertEqual(on_schedule["outputs"]["ref_is_main"], "true")
         self.assertEqual(on_schedule["outputs"]["envoy_go"], "true")
 
-        for ref, inputs in (("refs/heads/feature", None), ("refs/heads/feature", {"every-job": True}),
-                            ("refs/tags/main", None), ("refs/tags/v1", None)):
-            ordinary = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref, inputs=inputs, select_outputs=all_false)
-            self.assertFalse(ordinary["refused"], (ref, inputs))
-            self.assertEqual(ordinary["steps"]["scope"]["outputs"], empty_scope, (ref, inputs))
-            self.assertEqual(ordinary["outputs"]["ref_is_main"], "false")
-
         on_pr = run_changes_prefix(CI_DOC, "pull_request", select_outputs=all_false)
         self.assertEqual(on_pr["steps"]["scope"]["outputs"], empty_scope)
         self.assertEqual(on_pr["outputs"]["pull_request"], "true")
@@ -324,55 +314,19 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             for native in ("test", "envoy_go", "envoy_go_race_docs"):
                 self.assertEqual(two["outputs"][native], "false")
             self.assertTrue(two["base_ran"])
-        # Empty two-builds-previous on a tag stays an ordinary tag dispatch.
-        empty_two = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/tags/v1",
-                                       inputs={"two-builds-previous": ""}, select_outputs=all_false)
-        self.assertEqual(empty_two["steps"]["scope"]["outputs"], empty_scope)
-        # Refused combinations for two-builds-previous.
-        for ref, inputs in (("refs/heads/main", {"two-builds-previous": OLD_SHA, "migration-base": NAMED_BASE}),
-                            ("refs/heads/feature", {"two-builds-previous": OLD_SHA, "every-job": True})):
-            refused = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref, inputs=inputs)
-            self.assertTrue(refused["refused"])
-            self.assertEqual(refused["step"], "scope")
-            self.assertIn("::error::two-builds-previous runs the two-build job alone", refused["stderr"])
 
-        # Specialized formal-models-deep mode on branch and main skips base (so main needs no
-        # migration-base), suppresses native fallbacks, turns on formal_models.
-        for ref in ("refs/heads/feature", "refs/heads/main"):
-            deep = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref,
-                                      inputs={"formal-models-deep": True}, select_outputs=all_false)
-            self.assertFalse(deep["refused"])
-            self.assertEqual(deep["steps"]["scope"]["outputs"], {"two_builds_alone": "", "formal_models_deep": "true"})
-            self.assertFalse(deep["base_ran"])
-            self.assertEqual(deep["select_env"]["BASE"], "")
-            self.assertEqual(deep["outputs"]["formal_models"], "true")
-            for native in ("test", "envoy_go", "envoy_go_race_docs"):
-                self.assertEqual(deep["outputs"][native], "false")
-        # Refused combinations for formal-models-deep.
-        for ref, inputs in (("refs/tags/v1", {"formal-models-deep": True}),
-                            ("refs/heads/feature", {"formal-models-deep": True, "every-job": True}),
-                            ("refs/heads/feature", {"formal-models-deep": True, "two-builds-previous": OLD_SHA})):
-            refused = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref, inputs=inputs)
-            self.assertTrue(refused["refused"])
-            self.assertEqual(refused["step"], "scope")
-            self.assertIn("::error::formal-models-deep runs alone", refused["stderr"])
-
-        # Negative broken-copy controls against the real scope step and specialized outputs.
-        no_refusal = mutate_ci(('[ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]', 'false'))
-        self.assertFalse(run_changes_prefix(no_refusal, "workflow_dispatch", ref="refs/heads/main")["refused"])
-        no_input = mutate_ci(("          MIGRATION_BASE: ${{ inputs.migration-base }}\n        run: |\n          [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ] && [ -n \"$TWO_BUILDS_PREVIOUS\" ]",
-                              "        run: |\n          [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ] && [ -n \"$TWO_BUILDS_PREVIOUS\" ]"))
-        self.assertTrue(run_changes_prefix(no_input, "workflow_dispatch", ref="refs/heads/main",
-                                           inputs={"migration-base": NAMED_BASE})["refused"])
-        deep_refused = mutate_ci(('[ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]',
-                                  '[ "$IS_MAIN" = true ] && [ -z "$MIGRATION_BASE" ]'))
-        self.assertTrue(run_changes_prefix(deep_refused, "workflow_dispatch", ref="refs/heads/main",
-                                           inputs={"formal-models-deep": True})["refused"])
-        branch_refused = mutate_ci(('[ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]',
-                                    '[ -z "$d" ] && [ -z "$MIGRATION_BASE" ]'))
-        self.assertTrue(run_changes_prefix(branch_refused, "workflow_dispatch", ref="refs/heads/feature")["refused"])
-        two_writes_false = mutate_ci(('[ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=', '[ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=false'))
-        self.assertEqual(run_changes_prefix(two_writes_false, "pull_request", select_outputs=all_false)["outputs"]["test"], "false")
+        # A deep main dispatch skips base (so main needs no migration-base),
+        # suppresses native fallbacks and turns on formal_models.
+        ref = "refs/heads/main"
+        deep = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref,
+                                  inputs={"formal-models-deep": True}, select_outputs=all_false)
+        self.assertFalse(deep["refused"])
+        self.assertEqual(deep["steps"]["scope"]["outputs"], {"two_builds_alone": "", "formal_models_deep": "true"})
+        self.assertFalse(deep["base_ran"])
+        self.assertEqual(deep["select_env"]["BASE"], "")
+        self.assertEqual(deep["outputs"]["formal_models"], "true")
+        for native in ("test", "envoy_go", "envoy_go_race_docs"):
+            self.assertEqual(deep["outputs"][native], "false")
         no_go_term = mutate_ci(("steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds_go",
                                 "steps.select.outputs.dispatch_two_builds_go"))
         self.assertEqual(run_changes_prefix(no_go_term, "workflow_dispatch", ref="refs/tags/legion-envoy-v1.2.3",
@@ -385,9 +339,7 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             ("pull_request", {"pull_base": EVENT_BASE}),
             ("merge_group", {"group_base": GROUP_AHEAD}),
             ("schedule", {}),
-            ("workflow_dispatch", {"ref": "refs/heads/feature"}),
             ("workflow_dispatch", {"ref": "refs/heads/main", "inputs": {"migration-base": NAMED_BASE}}),
-            ("workflow_dispatch", {"ref": "refs/tags/v1"}),
         ):
             ran = run_changes_prefix(CI_DOC, event, base_sha=MERGE_BASE, **kwargs)
             self.assertFalse(ran["refused"])
@@ -395,12 +347,6 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             self.assertEqual(ran["select_env"]["BASE"], MERGE_BASE, event)
             self.assertEqual(ran["outputs"]["base"], MERGE_BASE, event)
 
-        # MIGRATION_BASE handoff from ci.yaml's base step env.
-        branch_named = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
-                                          inputs={"migration-base": NAMED_BASE})
-        self.assertEqual(branch_named["base_env"]["MIGRATION_BASE"], NAMED_BASE)
-        branch_plain = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/feature")
-        self.assertEqual(branch_plain["base_env"]["MIGRATION_BASE"], "")
         pr_run = run_changes_prefix(CI_DOC, "pull_request")
         self.assertEqual(pr_run["base_env"]["MIGRATION_BASE"], "")
 
@@ -413,23 +359,8 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                                    "BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}"))
         self.assertEqual(run_changes_prefix(event_mg_base, "merge_group", base_sha=MERGE_BASE,
                                             group_base=GROUP_AHEAD)["select_env"]["BASE"], GROUP_AHEAD)
-        base_always = mutate_ci(("        if: ${{ !steps.scope.outputs.formal_models_deep }}\n", ""))
-        self.assertTrue(run_changes_prefix(base_always, "workflow_dispatch", ref="refs/heads/main",
-                                           inputs={"formal-models-deep": True})["base_ran"])
-        reordered = yaml.safe_load(CI_TEXT)
-        steps = reordered["jobs"]["changes"]["steps"]
-        base_idx = next(i for i, s in enumerate(steps) if s.get("id") == "base")
-        select_idx = next(i for i, s in enumerate(steps) if s.get("id") == "select")
-        base_step_obj = steps.pop(base_idx)
-        steps.insert(select_idx, base_step_obj)
-        self.assertEqual(run_changes_prefix(reordered, "workflow_dispatch", ref="refs/heads/feature",
-                                            base_sha=MERGE_BASE)["select_env"]["BASE"], "")
 
         # Real execution of edited-migrations-base.sh fed the exact env evaluated from ci.yaml's base step.
-        no_mig_doc = mutate_ci((
-            "        env:\n          MIGRATION_BASE: ${{ inputs.migration-base }}\n        run: |\n          sha=$(.github/scripts/edited-migrations-base.sh)",
-            "        run: |\n          sha=$(.github/scripts/edited-migrations-base.sh)",
-        ))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             env = clean_git_env(root / "home")
@@ -488,18 +419,6 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                            **step_res["base_env"]}
                 return subprocess.run(["bash", str(SCRIPTS / "edited-migrations-base.sh")],
                                       cwd=str(clone), env=run_env, capture_output=True, text=True)
-
-            named = run_base_script(CI_DOC, "branch-named", "workflow_dispatch", "refs/heads/feature", f1,
-                                    inputs={"migration-base": c1})
-            self.assertEqual((named.returncode, named.stdout.strip()), (0, c1), named.stderr)
-
-            # Broken copy without MIGRATION_BASE falls back to merge-base c2 instead of explicit c1.
-            broken = run_base_script(no_mig_doc, "branch-broken", "workflow_dispatch", "refs/heads/feature", f1,
-                                     inputs={"migration-base": c1})
-            self.assertEqual((broken.returncode, broken.stdout.strip()), (0, c2), broken.stderr)
-
-            plain = run_base_script(CI_DOC, "branch-plain", "workflow_dispatch", "refs/heads/feature", f1)
-            self.assertEqual((plain.returncode, plain.stdout.strip()), (0, c2), plain.stderr)
 
             main_named = run_base_script(CI_DOC, "main-named", "workflow_dispatch", "refs/heads/main", c3,
                                          inputs={"migration-base": c1})

@@ -177,9 +177,6 @@ func TestPlanOutputNamesMatchRouterCallers(t *testing.T) {
 	if got := callerOutput("daemon-go"); got != "daemon_go_tests" {
 		t.Fatalf("daemon-go output=%q", got)
 	}
-	if got := callerOutput("tool-fallback-arm"); got != "tool_fallback" {
-		t.Fatalf("tool-fallback-arm output=%q", got)
-	}
 	if got := callerOutput("envoy-client"); got != "envoy_client" {
 		t.Fatalf("envoy-client output=%q", got)
 	}

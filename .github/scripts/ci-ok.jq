@@ -10,7 +10,11 @@ def selection($job; $map; $out; $pr; $pr_schedule; $mg; $event):
   | ($pr_schedule | any(. == $job)) as $on_schedule
   | ($mg | any(. == $job)) as $mg_only
   | (($out.held_back | try (fromjson | objects) catch empty) // {}) as $held
-  | if $value != "true" then
+  | if ($out.refusal // "") != "" then
+      {selected: false, why: "dispatch refusal: \($out.refusal)"}
+    elif ($out.same_head_run // "") != "" then
+      {selected: false, why: "same_head_run=\($out.same_head_run) did this head's work"}
+    elif $value != "true" then
       if $event == "pull_request" and ($held | has($job)) then
         {selected: false,
          why: "reached by the tool, held back on a pull request: \(queue_runs)"}
@@ -18,7 +22,7 @@ def selection($job; $map; $out; $pr; $pr_schedule; $mg; $event):
       end
     elif $pr_only and $event != "pull_request" and ($event != "schedule" or ($on_schedule | not)) then
       {selected: false, why: "it runs only on pull_request\(if $on_schedule then " or schedule" else "" end), and this run is \($event)"}
-    elif $mg_only and $event != "merge_group" and $event != "schedule" then
+    elif $mg_only and $event != "merge_group" and $event != "schedule" and ($event != "workflow_dispatch" or $out.train != "true") then
       {selected: false, why: "it runs only on merge_group or schedule, and this run is \($event)"}
     else {selected: true,
           why: "needs.changes.outputs.\($output) is true\(if $pr_only or $mg_only then " on a \($event)" else "" end)"}

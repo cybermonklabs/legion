@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Roles write the pull request body once at opening, then batch their owned lines at handoff.
+  Checks points to Dispatch results at the full head with the reading role instead of copying
+  each result. Production looks update that reference once on pass or fail and leave the body
+  unchanged on pending. Review-thread replies and resolutions remain immediate and individual.
+time: 2026-12-11T13:14:10.380767571Z
+custom:
+  Issue: pr8956

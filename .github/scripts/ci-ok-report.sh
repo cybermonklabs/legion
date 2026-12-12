@@ -140,6 +140,10 @@ if ! jq -e 'type == "object" and (.result | type == "string")' <<<"$CHANGES" >/d
   echo "::error::CHANGES is not toJSON(needs.changes): $CHANGES"
   exit 1
 fi
+if jq -e '(.outputs.same_head_run // "") != "" or (.outputs.refusal // "") != ""' <<<"$CHANGES" >/dev/null; then
+  echo "a same-head skip or refusal has no early ci-ok post; the final verdict judges its source or reason"
+  exit 0
+fi
 
 # Whether this run's group is the front of the queue: true when the queue's branch is at the
 # group's base, so no group stands in front of it, and when the helper cannot read that tip.

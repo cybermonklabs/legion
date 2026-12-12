@@ -129,19 +129,19 @@ jobs:
             exit 1
           fi
 
-      # A merge group's base is main's commit under the group, which edited-migrations-base.sh
-      # finds and fetches, and not the event's base_sha, the head of the group ahead. It is found
+      # A merge group's or an owner-started train's base is main's commit under the tree, which
+      # edited-migrations-base.sh finds and fetches, and not the event's base_sha. It is found
       # once here, so the daemon API contract check and ShellCheck measure the group from one
       # commit even if main moves between them. Its fetch is bounded at 3 minutes, as ci.yaml's
       # base step's is. It stays a plain step before the fetch step below and before either pool:
       # its fetches have a depth, and two fetches with a depth into one .git at once fail on
-      # .git/shallow.lock. The condition tests `github.event_name`, as ShellCheck's does, and holds
+      # .git/shallow.lock. The condition tests the event, ref and triggering actor, and holds
       # `!cancelled()` as ShellCheck's does, so an earlier failed step (the bun.lock check) does
       # not skip it and ShellCheck, which still runs then, has its base from here.
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find main's commit under this merge group
         id: base
-        if: ${{ !cancelled() && github.event_name == 'merge_group' }}
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) }}
         timeout-minutes: 3
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)
@@ -164,16 +164,17 @@ jobs:
       # checkout lacks it, and ShellCheck's own script fetches nothing, so after this step none of
       # the three fetches a commit, and no pooled command of this job fetches with a depth. It
       # writes no output: each of the three still reads its own base, and none takes it from here.
-      # Its condition admits a merge group; the job itself skips a pull request.
+      # Its condition admits merge groups and owner-started trains; the job itself skips a pull request.
       # The checkout keeps no credentials, so the fetch is anonymous.
       - name: Fetch the base commits the daemon API contract check, ShellCheck and the quality report read
-        if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event_name == 'workflow_dispatch' && fromJSON(inputs.ci-ok-changes).outputs.base || steps.base.outputs.sha }}
+          TRAIN: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]') }}
         run: |
           shas=()
           if [[ -n $BASE ]]; then shas+=("$BASE"); fi
-          if [[ $GITHUB_EVENT_NAME != merge_group ]]; then
+          if [[ $GITHUB_EVENT_NAME != merge_group && $TRAIN != true ]]; then
             commit=$(git cat-file commit HEAD)
             parents=()
             while IFS= read -r line && [[ -n $line ]]; do
@@ -208,10 +209,10 @@ jobs:
       # and queues under `bash -e`, as GitHub runs a step's own script: nothing of it expands before
       # the pool runs it, and actionlint's ShellCheck reads it as code
       # (.github/ci-notes/ci.md#the-harness-pool says why).
-      # Only on a merge group, the one event this job runs on that has a base to compare with
-      # (the job skips a pull request): this job also runs on the bypass check's dispatched run at
-      # main's tip, where the change has already merged. The condition reads the event and the
-      # changes job's pull_request output, never its selection.
+      # Merge groups and owner-started trains compare against main's commit under their tree.
+      # This job also runs on the bypass check's dispatched run at main's tip, where the change
+      # has already merged. The condition reads the event, the run's ref and triggering actor,
+      # and the changes job's pull_request output, never its selection.
       # The fetch step above brings the base each half compares with, one commit deep and without
       # blobs, and the contract check reads a base file's blob, where a rule needs it, through
       # git's lazy fetch of that partial clone, which passes no depth. On a merge group each half
@@ -230,7 +231,7 @@ jobs:
       # at the runner's available memory less 1 GiB; the rest run 32 to a container, capped at
       # 4 GiB each, as many at once as the available memory holds and no more than the CPUs.
       - name: "Check the daemon API contract: no numbered entry is added or renumbered, an entry and its fixture stay, and no file commits a number; then every shell file the change adds or edits with ShellCheck at error severity"
-        if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) }}
         env:
           JOB_STATUS: ${{ job.status }}
           BASE: ${{ github.event.pull_request.base.sha || github.event_name == 'workflow_dispatch' && fromJSON(inputs.ci-ok-changes).outputs.base || steps.base.outputs.sha }}

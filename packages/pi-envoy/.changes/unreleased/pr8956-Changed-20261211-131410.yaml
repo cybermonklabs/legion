@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch result command descriptions keep results in Dispatch and direct roles to batch their
+  pull request body updates at handoff. The Checks reference names the results command, full head
+  and reading role instead of copying each result. Command output and arguments are unchanged.
+time: 2026-12-11T13:14:10.380767571Z
+custom:
+  Issue: pr8956

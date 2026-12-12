@@ -1,4 +1,11 @@
 name: Private names
+# why: .github/ci-notes/private-names.md#what-the-runs-name-records
+run-name: >-
+  PR #${{ github.event.pull_request.number }} ${{ github.event.action }}:${{
+  github.event.changes.title && ' title' || '' }}${{
+  github.event.changes.body && ' body' || '' }}${{
+  github.event.changes.base && ' base' || '' }}${{
+  github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.body && !github.event.changes.base && ' nothing' || '' }}
 
 # why: .github/ci-notes/private-names.md#what-this-workflow-checks-and-why-only-it-holds-the-list
 # why: .github/ci-notes/private-names.md#why-pull_request_target-and-these-types
@@ -9,7 +16,7 @@ on:
 
 # why: .github/ci-notes/private-names.md#what-a-newer-event-cancels
 concurrency:
-  group: private-names-${{ github.event.pull_request.number }}
+  group: private-names-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.body && !github.event.changes.base && '-none' || '' }}
   cancel-in-progress: false
 
 # The job declares what it needs; nothing runs under this default.
@@ -18,8 +25,8 @@ permissions: {}
 jobs:
   # why: .github/ci-notes/private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request
   private-names:
-    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'private-names' || 'private-names (fork)' }}
-    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
+    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base) && 'private-names' || 'private-names (not run)' }}
+    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # why: .github/ci-notes/private-names.md#where-the-list-comes-from
@@ -60,5 +67,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+          PR_TEXT_LIST_ONLY: ${{ github.event.action == 'edited' && (github.event.changes.title || github.event.changes.body) && 'yes' || '' }}
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"

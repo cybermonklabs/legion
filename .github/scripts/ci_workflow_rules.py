@@ -36,16 +36,16 @@ import yaml
 from workflow_expressions import (STRING, Evaluator, Refused, Unknown, Unresolved, embedded_expressions, input_enabled,
                                   interpolate, resolved_matrix, runs, substitute_embedded, text_of, workflow_inputs)
 
-from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
-                            merge_group_check_name, one_line)
+from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, TRAIN_DISPATCH,
+                            UniqueKeyLoader, events, merge_group_check_name, one_line)
 
 WORKFLOW = ".github/workflows/ci.yaml"
 # The workflow that fills, on a push to main, the Go and Bazel cache families WORKFLOW's jobs restore.
 CACHE_WORKFLOW = ".github/workflows/ci-caches.yaml"
 CACHE_WORKFLOWS = (CACHE_WORKFLOW,)
 REPO = Path.cwd().resolve()
-# The job of WORKFLOW that says which jobs a run selects, which every job but pr-title,
-# private-names and cancel-started needs, and which makes it the router: a ci.yaml without it (a
+# The job of WORKFLOW that says which jobs a run selects, which every work job but
+# private-names, changelog-fragments and cancel-started needs, and which makes it the router: a ci.yaml without it (a
 # test's fixture of another rule) is held to none of ROUTER_RULES.
 ROUTER_JOB = "changes"
 
@@ -1770,8 +1770,7 @@ def runs_results_action(steps) -> bool:
 # a package models:<id> with a test per property, whose frame lines it marks, and the events of the
 # go test it runs for a model's Go comparison, which it starts with -json and no -v. Its `--` ends
 # its flags, so a model id a spec file names, each word of "${models[@]}", is never a flag. A job
-# that needs another command adds its line here, with a row of its own in
-# ci-workflow-rules.test.sh.
+# that needs another command adds its line here.
 REPORT_FORMS = (
     'go -C "$dir" test -json -count=1 -run "^($names)\\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" '
     '| jq -rj \'select(.Action=="output") | .Output\' || status=1',
@@ -2483,21 +2482,21 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 #
 # Each of the two carries the one `name:` dispatch_name gives it, and no other. GitHub evaluates
 # a job's name only when the job runs. ci-ok runs on every event, and is named `ci-ok` on every
-# run but a limited dispatch (limited_dispatch): a dispatch of any ref other than exactly
-# refs/heads/main, or, where ci.yaml's dispatch takes the input formal-models-deep, any dispatch
-# that sets it, which runs formal-models alone. pr-title runs on every run but
-# a draft's (PR_TITLE_IF), and its steps check nothing on a dispatch or a scheduled run, where it
-# carries a name of its own. A draft's run skips it, leaves the name unevaluated, and its check
-# run carries the expression's text, which is no pr-title either. A dispatch of a branch tests the
-# branch's own tree, not its merge with the base, and its check runs land on the branch's head,
-# which is a pull request's head: under the plain name that commit would carry a second ci-ok with
-# another tree's verdict.
+# run but a limited dispatch (limited_dispatch): a dispatch whose scope step refuses it, whose
+# ref is not exactly refs/heads/main, or, where ci.yaml takes formal-models-deep, that sets it
+# to run formal-models alone. pr-title runs on non-draft non-dispatch events and merge trains;
+# other dispatches must pass admission and select pr_title (PR_TITLE_IF). Its steps check
+# nothing on a dispatch or a scheduled run, where it carries a name of its own. A run that
+# skips it leaves the name unevaluated, and its check run carries the expression's text,
+# which is no pr-title either. A dispatch of a branch tests the branch's own tree, not its
+# merge with the base, and its check runs land on the branch's head, which is a pull request's
+# head: under the plain name that commit would carry a second ci-ok with another tree's verdict.
 #
 # Whether a dispatch is of main is read by a shell test in the changes job (REF_STEP), not by an
 # expression: GitHub's `==` and `!=` ignore case, so `github.ref != 'refs/heads/main'` is false
 # for the branches refs/heads/Main and refs/heads/MAIN, which git accepts. The step writes
 # is_main=true only for exactly refs/heads/main, and the changes job hands it on as REF_OUTPUT.
-# pr-title needs no job, so it cannot read that output, and its name carries the event alone.
+# pr-title needs changes for dispatch admission; its name still carries the event alone.
 #
 # A MERGE_GROUP_CHECKS check (workflow_paths.py) is posted on a pull request's head by another
 # workflow, so its ci.yaml job runs on a merge group's first attempt and on a scheduled run
@@ -2512,12 +2511,13 @@ REF_STEP_RUN = ('if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true;
                 '>> "$GITHUB_OUTPUT"')
 
 
-def limited_dispatch(deep_dispatch: bool) -> str:
-    """The expression true on a dispatch whose ci-ok must not be the required check's: one of a ref
-    other than exactly refs/heads/main, and, where the dispatch takes formal-models-deep, one that
-    sets it, which runs formal-models alone at the depth deep."""
-    off_main = f"needs.changes.outputs.{REF_OUTPUT} != 'true'"
-    scope = f"(inputs.formal-models-deep || {off_main})" if deep_dispatch else off_main
+def limited_dispatch(deep_dispatch: bool, one_job_dispatch: bool) -> str:
+    """The separate verdict name for off-main/deep dispatches and refused dispatches."""
+    terms = ["inputs.formal-models-deep"] if deep_dispatch else []
+    if one_job_dispatch:
+        terms.append("needs.changes.outputs.refusal")
+    terms.append(f"needs.changes.outputs.{REF_OUTPUT} != 'true'")
+    scope = f"({' || '.join(terms)})" if len(terms) > 1 else terms[0]
     return f"github.event_name == 'workflow_dispatch' && {scope}"
 
 
@@ -2529,9 +2529,10 @@ def dispatch_name(job_id: str, limited: str) -> str:
             "github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}")
 
 
-# pr-title's one `if:`: every event this file runs on, a draft's pull request apart, so its name is
-# evaluated on a dispatch and a scheduled run too.
-PR_TITLE_IF = "${{ !github.event.pull_request.draft }}"
+# pr-title preserves non-draft non-dispatch events and trains; other dispatches require selection.
+PR_TITLE_IF = ("${{ !cancelled() && !github.event.pull_request.draft && "
+               "(github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' "
+               f"&& needs.changes.outputs.pr_title == 'true' || {TRAIN_DISPATCH}) }}}}")
 # The verdict job's step that sets every other ci-ok on the head to its conclusion, and the one
 # `if:` it carries (reconcile_condition): it runs after a failed verdict (always()), on no limited
 # dispatch, since every other ci-ok on such a head is a pull request's or the queue's, and
@@ -2613,8 +2614,9 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     document = documents[WORKFLOW]
     check_ci_ok_cancellation(document, problems)
     dispatch = events(document).get("workflow_dispatch") or {}
-    deep_dispatch = "formal-models-deep" in ((dispatch.get("inputs") or {}) if isinstance(dispatch, dict) else {})
-    limited = limited_dispatch(deep_dispatch)
+    dispatch_inputs = (dispatch.get("inputs") or {}) if isinstance(dispatch, dict) else {}
+    deep_dispatch = "formal-models-deep" in dispatch_inputs
+    limited = limited_dispatch(deep_dispatch, "job" in dispatch_inputs)
     reconcile_if = reconcile_condition(limited)
     jobs = document.get("jobs") or {}
     env = document.get("env") or {}
@@ -2661,10 +2663,10 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                           f"a pull request's and a merge group's run report {job_id}, and a dispatch of main "
                           f"and a scheduled run, which carry no pull request's text to check, report "
                           f"{job_id} (dispatch) and {job_id} (schedule)")
-                dispatched = ("a workflow_dispatch run of any ref but exactly refs/heads/main, or any formal-models-deep "
-                              "dispatch, which runs formal-models alone," if job_id == VERDICT_JOB and deep_dispatch
-                              else "a workflow_dispatch run of any ref but exactly refs/heads/main, which tests that ref's "
-                                   "tree rather than a merge with the base,")
+                dispatched = ("a workflow_dispatch run with a scope refusal, a ref other than exactly refs/heads/main, "
+                              "or formal-models-deep set," if job_id == VERDICT_JOB and deep_dispatch
+                              else "a workflow_dispatch run with a scope refusal or a ref other than exactly "
+                                   "refs/heads/main,")
                 why = (f"it reports {job_id} on a merge group's first attempt alone, a scheduled run, which no "
                        f"merge group started, reports {job_id} (schedule), and every run that skips it posts the "
                        f"expression's text, never a passing {job_id}" if merge_group else
@@ -2724,16 +2726,15 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     title = jobs.get("pr-title")
     if isinstance(title, dict) and str(title.get("if", "")) != PR_TITLE_IF:
         problems.append(error(WORKFLOW, f"job pr-title carries `if: {squash(str(title.get('if', '')))}`: give it "
-                                        f"`if: {PR_TITLE_IF}`, so that it runs on a dispatch too and its check run is "
-                                        f"named pr-title (dispatch), not the name expression's literal text, which "
-                                        f"GitHub writes for a job it skips"))
+                                        f"`if: {PR_TITLE_IF}`, so that other dispatches require successful changes "
+                                        f"and the pr_title output, while trains and non-draft non-dispatch events keep their check"))
     for check in MERGE_GROUP_CHECKS:
         merge_job = jobs.get(check)
         if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != MERGE_GROUP_CHECK_JOB_IF:
             problems.append(error(WORKFLOW, f"job {check} carries `if: {squash(str(merge_job.get('if', '')))}`: "
                                             f"give it `if: {MERGE_GROUP_CHECK_JOB_IF}`, the conditions its name "
-                                            f"holds, so it runs on a merge group's first attempt and on a scheduled "
-                                            f"run, and nowhere else"))
+                                            f"holds, so it runs on a merge group's first attempt, on a scheduled "
+                                            f"run and on the owner's merge train, and nowhere else"))
     verdict = jobs.get(VERDICT_JOB)
     if verdict is None:
         problems.append(error(WORKFLOW, f"this file has no {VERDICT_JOB} job, the check main's ruleset "

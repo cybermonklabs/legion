@@ -89,13 +89,15 @@
 #     job, and every input is still held to that event's filters and the job's other gates.
 #     A DISPATCH-ONLY POLICY output also needs no image target. Its whole expression is optional
 #     widening disjuncts, then `!steps.<id>.outputs.<flag> && ... && 'true'`, with an optional
-#     `|| 'false'` fallback. It must read no selector step. Every step reference must name the
+#     `|| 'false'` fallback. It must read no planner step. Every step reference must name the
 #     exact scope script pinned by DISPATCH_SCOPE_RUN below: the policy may negate only its
 #     two_builds_alone and formal_models_deep outputs, which that script sets to true only on
 #     workflow_dispatch and leaves empty on every path event. Widening disjuncts read the same
 #     two outputs and must end in 'true'. Unknown terms and unverified steps are refused. Such a
 #     policy cannot skip a path event, so every build input is checked against the workflow's
 #     triggers directly, with no Bazel filter.
+#     Its own leading `steps.scope.outputs.<output> ||` mask restricts only one-job dispatches,
+#     refusals and serialized same-head skips; ordinary path events omit that mask.
 #     One more term is
 #     admitted beside the answers, in a job's `if:` only: a
 #     CALL MODE, `inputs.<name> == ''`, exactly the empty literal, on a <name> the workflow's
@@ -245,6 +247,7 @@ from bazel_patterns import path_of
 from workflow_paths import (
     DockerfileUnreadable,
     Filter,
+    TRAIN_DISPATCH,
     UniqueKeyLoader,
     bind_mounts,
     copy_operands,
@@ -1225,6 +1228,12 @@ def gate_outputs(
         if part in clauses:
             continue
         terms = [unwrap(term).strip() for term in split_top(part, "||")]
+        # A train disjunct is false on every PATH_EVENT. Remove only that exact term;
+        # a ref/actor restriction in any other form still follows the refusal path below.
+        terms = [term for term in terms if " ".join(term.split()).lower() != TRAIN_DISPATCH.lower()]
+        if not terms:
+            admitted.clear()
+            continue
         if all(neutral(term, modes) for term in terms):
             skips_draft = skips_draft or any(DRAFT.fullmatch(term) for term in terms)
             continue
@@ -1451,29 +1460,8 @@ def widening(disjunct: str) -> bool:
     return unwrap(split_top(disjunct, "&&")[-1]) == "'true'"
 
 
-# The scope step's whole run, not a search for its workflow_dispatch tests: another assignment
-# or output write could make a policy flag truthy on a path event. Pinning this small script
-# avoids interpreting shell control flow or importing a router helper absent from test fixtures.
-DISPATCH_SCOPE_RUN = """
-[ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
-if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
-  echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2
-  exit 1
-fi
-[ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$FORMAL_MODELS_DEEP" = true ] && d=true || d=
-if [ -n "$d" ] && [[ $EVERY_JOB == true || -n $t || $GITHUB_REF != refs/heads/* ]]; then
-  echo "::error::formal-models-deep runs alone: dispatch a branch without every-job or two-builds-previous" >&2
-  exit 1
-fi
-# The base step needs the commit main pointed at before the push a dispatch of main tests.
-if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]; then
-  echo "::error::a dispatch of main must name migration-base, the commit main pointed at before the push it tests; main-bypass-check.yaml passes it" >&2
-  exit 1
-fi
-echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
-echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"
-[ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
-""".strip()
+# Scope specializes dispatches and suppresses same-head work after checkout.
+DISPATCH_SCOPE_RUN = "python3 .github/scripts/ci-dispatch-scope.py scope"
 
 
 def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
@@ -1488,9 +1476,13 @@ def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
     if not (expression.startswith("${{") and expression.endswith("}}")):
         return False
     filter_ids = {str(s.get("id")) for s in planner_steps(upstream)}
-    if filter_reference(expression, filter_ids):
+    body = unwrap(expression)
+    # Strip only this output's leading restriction; any planner read still needs graph coverage.
+    body = re.sub(r"^steps\.scope\.outputs\." + re.escape(output) + r"\s*\|\|\s*", "",
+                  body, count=1, flags=re.I)
+    if filter_reference(body, filter_ids):
         return False
-    disjuncts = [unwrap(part) for part in split_top(unwrap(expression), "||")]
+    disjuncts = [unwrap(part) for part in split_top(body, "||")]
     if disjuncts[-1] == "'false'":
         disjuncts.pop()
     if not disjuncts:

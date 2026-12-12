@@ -482,11 +482,15 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 		"A fail starts the next change of this issue, so send it to no controller. " +
 		"A defect outside this issue goes as your role prompt says for a defect outside the change. " +
 		"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.")
+	text.WriteString(" Write the pull request body's Checks reference once when reporting pass or fail, not after each result.")
+	fmt.Fprintf(&text, " Use **Checks:** `dispatch results --issue %s` at <full 40-character commit>, read by %s at its handoff.", issue.Key, check.Role)
+	text.WriteString(" Use the newest result's commit if any, otherwise the merge commit.")
+	text.WriteString(" Leave the body unchanged on pending.")
 	if last {
 		text.WriteString(" Report pending for a requirement still unobserved. " +
 			"Keep a failed live result for missing deploy evidence, but record no invented behaviour result. " +
 			"This last look's pending carries no wake_at and closes the check as not run. " +
-			"Before reporting it, write on the pull request why the check did not run within the bound.")
+			"Before reporting it, comment on the pull request why the check did not run within the bound.")
 	} else {
 		text.WriteString(" Report pending when production does not carry the merge yet, or a requirement is still unobserved. " +
 			"Name what is missing in the summary. " +

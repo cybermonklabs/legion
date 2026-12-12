@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The result and results tool descriptions direct roles to keep results in Dispatch and write one
+  Checks reference at handoff, with the command, full head and reading role. Production looks
+  update it once on pass or fail, not on pending. Output grammar and wire arguments are unchanged.
+time: 2026-12-11T13:14:10.380767571Z
+custom:
+  Issue: pr8956

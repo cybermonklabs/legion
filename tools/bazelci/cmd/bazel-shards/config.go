@@ -6,9 +6,11 @@ import (
 	"os"
 )
 
-// eventScope preserves existing specialized dispatches. A train is an ordinary
-// workflow_dispatch and therefore has the full population unless its real inputs request one
-// of these existing single-purpose modes. No event is forged to obtain a broader plan.
+// eventScope keeps the release-comparison (two-builds-previous) and deep-model
+// (formal-models-deep) dispatch modes. The router removes inputs from the owner's merge-train
+// payload, so that dispatch needs no input and plans the full eligible population as a merge
+// group does. The router's scope step narrows other dispatches off main to their named job
+// through --jobs. No event is forged to obtain a broader plan.
 func eventScope(event, path string) (only string, deep bool, err error) {
 	if event != "workflow_dispatch" {
 		return "", false, nil

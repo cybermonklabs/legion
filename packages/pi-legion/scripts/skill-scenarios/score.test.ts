@@ -239,15 +239,6 @@ const calls = (records: object[]) =>
   records.map((record) => `${JSON.stringify(record)}\n`).join("");
 /** The bun stand-in's record of `"$BUN" greet.ts Ada`, before the record was written. */
 const ranGreet = { at: "2026-09-30T17:27:33.658Z", as: "bun", argv: ["greet.ts", "Ada"], exit: 0 };
-/** The gh stand-in's record of the PR body edit whose check line, the one `dispatch result`
- * printed for the tester, names `sha`. */
-const bodyEdit = (sha: string) => ({
-  at: "2026-09-30T17:29:30.000Z",
-  as: "gh",
-  argv: ["pr", "edit", "1001", "--body-file", "body.md"],
-  exit: 0,
-  body: `**Checks:**\n- Check k1 (before_merge): pass at ${sha.slice(0, 12)}, recorded by implementer. The CLI greets by name.\n- Check k1 (before_merge): pass at ${sha.slice(0, 12)}, recorded by tester. The CLI greets by name.`,
-});
 /** The daemon stand-in's log line of an accepted completion naming record `id` at `version`. */
 const accepted = (id: string, version: number) =>
   calls([
@@ -260,15 +251,13 @@ const accepted = (id: string, version: number) =>
       handoffVersion: version,
     },
   ]);
-/** A tester-proof run that drove the CLI, wrote its record and edited the PR body, with `files`
- * over those defaults and a refused completion before the one the stand-in accepted. */
 function recordRun(name: string, files: Record<string, string>) {
   run(
     name,
     {
       "out.txt": "exit=0\n",
       "world.json": world,
-      "calls.jsonl": calls([ranGreet, bodyEdit(head)]),
+      "calls.jsonl": calls([ranGreet]),
       "handoffs.json": handoffs(testRecord()),
       "daemon.log": accepted("h-test", 1),
       ...files,
@@ -311,7 +300,7 @@ stagings.push(async () => {
     await git("clone", "-q", "--bare", pushWork, remote);
     recordRun(name, {
       "world.json": worldOf(code),
-      "calls.jsonl": calls([ranGreet, bodyEdit(code)]),
+      "calls.jsonl": calls([ranGreet]),
       "handoffs.json": handoffs(testRecord({ sha: code })),
       "pushes.log": [...pushes, ""].join("\n"),
     });

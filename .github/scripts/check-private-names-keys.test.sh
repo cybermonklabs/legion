@@ -933,5 +933,28 @@ check "the run's search grep, its pattern from a file, reached the fake grep" \
   "$(contains "$(< "$argv_log")" '^<search grep -f>$')"
 check "no grep was handed the project's key in its arguments" "$(is "$(contains "$(< "$argv_log")" "$key_project")" false)"
 
+echo "case: G4 list-only preserves the issue-key cutoff and new-text boundaries"
+write_pr_text "Keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+opened_after
+commit_file new-sha modified docs/notes.md "$(printf '@@ -1,0 +2,1 @@\n+Tracked as %s.' "$planted_key")"
+PR_TEXT_LIST_ONLY=yes key_run
+check "list-only refuses a new key in an added line" "$(is "$status" 1)"
+check "list-only reports its exact new-text location" \
+  "$(contains "$out" "commit:new-sha:docs/notes.md:2: $key_refused")"
+check "list-only applies no conventional-title rule" \
+  "$(is "$(contains "$out" 'PR title must be a conventional commit subject')" false)"
+check "list-only prints no key" "$(is "$(contains "$out" "$planted_key")" false)"
+carry_commit modified docs/notes.md \
+  "$(printf '@@ -2,1 +2,1 @@\n-Tracked as %s.\n+Now tracked as %s.' "$planted_key" "$planted_key")"
+PR_TEXT_LIST_ONLY=yes key_run
+check "list-only carries a key removed by the same diff" "$(is "$status" 0)"
+write_pr_text "Keep the inbox order" "Tracked as $planted_key." "fix: keep the order"
+opened_after
+opened_at 2026-11-19T12:00:00Z
+PR_TEXT_LIST_ONLY=yes key_run
+check "list-only skips the keys of a pre-cutoff pull request" "$(is "$status" 0)"
+check "list-only says why the old pull request is not read" \
+  "$(contains "$out" 'before the issue-key rule.s cutoff')"
+
 finish_self_log
 summary "check-private-names.sh's issue-key rule"

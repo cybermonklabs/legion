@@ -19,9 +19,9 @@
 # the jobs read and the read of the queue branch's tip (one tip, or a sequence of them, one per
 # read), records each check run posted, and logs every call it gets, so a case can count the
 # GitHub calls a run makes. A stand-in `git` answers the hold's ref reads the same way. The jobs
-# are ci-ok.test.sh's five and two of ci.yaml's always-run ones, changes and lint, in a ci.yaml of
-# the case's own (CI_OK_WORKFLOW), whose `if:`s ci-ok-classes.sh reads each job's class off; one
-# case reads the real ci.yaml, and one reads the hold step out of it.
+# are ci-ok.test.sh's five plus changes and lint, both always-run in the case's own ci.yaml
+# (CI_OK_WORKFLOW), whose `if:`s ci-ok-classes.sh reads each job's class off. Real ci.yaml always-runs
+# changes alone; one case reads the real ci.yaml, and one reads the hold step out of it.
 #
 # Run from anywhere: .github/scripts/ci-ok-report.test.sh
 # CI runs it in ci.yaml's test job.
@@ -128,8 +128,8 @@ chmod +x "$work/bin/gh"
 # The jobs' `if:`s say each job's class, as ci.yaml's do (ci-ok-classes.jq): typecheck,
 # envoy-client and docs by an output of changes each, worker-image by its output on a merge
 # group's first attempt only, dispatch-browser-pr by its output on a run that selects as a pull
-# request only (changes' pull_request output), changes and lint on every run, and ci-ok outside the
-# accounting.
+# request only (changes' pull_request output), the fixture's changes and lint on every run, and
+# ci-ok outside the accounting.
 cat > "$work/ci.yaml" <<'YAML'
 env:
   CI_OK_EXEMPT: '["ci-ok"]'
@@ -673,8 +673,6 @@ classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
 check "names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
 check "records the real browser caller's scheduled exception" \
   "$(is "$(jq -c .pull_request_on_schedule <<<"$classes")" '["dispatch-browser-pr"]')"
-check "runs changes and lint on every change" \
-  "$(is "$(jq -c '[.always_run[] | select(. == "changes" or . == "lint")]' <<<"$classes")" '["changes","lint"]')"
 check "puts every job but the exempt ones in one class, and none in two" \
   "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[]] | sort' <<<"$classes")" \
     "$(yq -o=json '.' "$real_workflow" | jq -c '(.env.CI_OK_EXEMPT | fromjson) as $exempt | [.jobs | keys[] | select(. as $j | $exempt | index($j) | not)] | sort')")"

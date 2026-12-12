@@ -76,8 +76,8 @@
 #                      gate also admits `github.event_name == 'schedule'`: EVENT=schedule selects
 #                      them too. ci-ok-classes.sh reads the alternative off ci.yaml's jobs.
 #   MERGE_GROUP_ONLY   a JSON array of the SELECTED_BY jobs whose `if:` also holds
-#                      `github.event_name == 'merge_group'`: this verdict selects them only on
-#                      merge_group or schedule when their output is true.
+#                      `github.event_name == 'merge_group'`: this verdict selects them on
+#                      merge_group, schedule, or a dispatch whose changes.outputs.train is true.
 #                      ci-ok-classes.sh reads the class off ci.yaml's jobs.
 #                      Other measured pull-request holds use `changes.outputs.held_back`,
 #                      including held producers and legs inside a successful mixed caller.
@@ -149,6 +149,50 @@ if ! jq -e 'type == "array" and all(.[]; type == "string") and any(. == "changes
   <<<"$ALWAYS_RUN" >/dev/null 2>&1; then
   echo "::error::ALWAYS_RUN is not a JSON array of job names naming changes, whose outputs every other job is judged by: $ALWAYS_RUN"
   exit 1
+fi
+
+# Refusals and serialized same-head runs test nothing here. They must leave every work
+# job skipped, not merely unselected. The latter also requires the source's final live verdict.
+refusal=$(jq -r '.changes.outputs.refusal // ""' <<<"$NEEDS")
+same_head_run=$(jq -r '.changes.outputs.same_head_run // ""' <<<"$NEEDS")
+if [ -n "$refusal" ] || [ -n "$same_head_run" ]; then
+  special_status=0
+  if ! jq -e --argjson selected "$SELECTED_BY" --argjson always "$ALWAYS_RUN" '
+    . as $needs | .changes.result == "success"
+    and .changes.outputs.planner_failed != "true"
+    and all((($selected | keys_unsorted) + $always | unique | .[] | select(. != "changes"));
+      $needs[.].result == "skipped")
+    and all(to_entries[] | select(.key != "changes"); .value.result == "skipped")
+    ' <<<"$NEEDS" >/dev/null; then
+    echo "::error::refusal/same_head_run requires successful changes and every work job skipped"
+    special_status=1
+  fi
+  if [ -n "$refusal" ]; then
+    echo "::error::dispatch refusal: $refusal"
+    exit 1
+  fi
+  if [ "$EVENT" != pull_request ] || ! [[ $same_head_run =~ ^[0-9]+$ ]] || [ "$same_head_run" = "$GITHUB_RUN_ID" ]; then
+    echo "::error::same_head_run=$same_head_run is not another pull-request work run"
+    exit 1
+  fi
+  if ! source_jobs=$(gh_read gh api --paginate \
+    "repos/$GITHUB_REPOSITORY/actions/runs/$same_head_run/jobs?filter=latest&per_page=100"); then
+    echo "::error::same_head_run=$same_head_run latest-attempt jobs could not be read"
+    exit 1
+  fi
+  if ! jq -e -s '
+    length > 0 and all(.[]; type == "object" and (.jobs | type) == "array"
+      and (.total_count | type) == "number")
+    and (map(.total_count) | unique | length) == 1
+    and ([.[].jobs[].id] | unique | length) == .[0].total_count
+    and ([.[].jobs[] | select(.name == "ci-ok")] | length) == 1
+    and all(.[].jobs[] | select(.name == "ci-ok"); .status == "completed" and .conclusion == "success")
+    ' <<<"$source_jobs" >/dev/null; then
+    echo "::error::same_head_run=$same_head_run has no completed successful latest-attempt ci-ok (or its jobs read is unusable)"
+    exit 1
+  fi
+  echo "same_head_run=$same_head_run: its latest-attempt ci-ok completed success; every work job here skipped"
+  exit "$special_status"
 fi
 
 # Which of this run's failures were a runner shutdown rather than a fault of the change: the

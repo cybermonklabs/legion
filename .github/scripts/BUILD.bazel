@@ -370,7 +370,7 @@ harness_test(
     ],
 )
 
-# Job test: the workflow file check's rules 12 to 19, ci_workflow_rules.py's, over router
+# Job test: the workflow file check's rules 12, 13, 14, 16 and 17, ci_workflow_rules.py's, over router
 # fixtures of its own, through the real check-workflow-files.sh; rule 16 runs ci-ok-classes.jq
 # with jq, through ci_ok_classes.py.
 harness_test(
@@ -1085,6 +1085,9 @@ harness_test(
     name = "workflow_expressions_test",
     src = "workflow-expressions.test.sh",
     data = [
+        "ci-dispatch-scope.py",
+        "ci-ok-classes.jq",
+        "ci_ok_classes.py",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "workflow_expressions.py",
@@ -1275,6 +1278,7 @@ exports_files(
         "ci-ok-report.sh",
         "ci-ok.jq",
         "ci-ok.sh",
+        "ci-pull-request-runs.sh",
         "ci-tools-proof.sh",
         "ci-tools.sh",
         "ci_images.py",
@@ -1304,6 +1308,7 @@ exports_files(
         "fetch-depth-if-shallow.sh",
         "fetch-main-history.sh",
         "gh-read.sh",
+        "gh-runs-list.sh",
         # The test job's step runs its real Runner.Worker case on the step's shell.
         "gh-read.test.sh",
         "go-cpu-exec.py",
@@ -1316,6 +1321,7 @@ exports_files(
         "harness-pool.sh",
         "harness_line_times.py",
         "install-frozen-bun.sh",
+        "merge-group-entries.sh",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",
         "pg-connection-ceiling.sh",
@@ -1323,6 +1329,7 @@ exports_files(
         "postgres-roundtrips.sh",
         "postgres-service-address.sh",
         "postgres-service-settings.sh",
+        "priority-conflicts.sh",
         "race_memory.py",
         "release-build-legion.sh",
         "release-push.sh",
@@ -1357,6 +1364,58 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
     ],
+)
+
+# The native lint caller's non-test step scripts and their imported helpers.
+# Keep them local rather than exporting each file; this group executes no command.
+filegroup(
+    name = "lint_step_inputs",
+    srcs = [
+        "bun_test_record.py",
+        "bun_test_run.py",
+        "check-action-pins.sh",
+        "check-azure-cli-lock.sh",
+        "check-biome-tree.sh",
+        "check-bun-version.sh",
+        "check-bun-workspace-manifests.sh",
+        "check-ci-tools.sh",
+        "check-daemon-api-contract.sh",
+        "check-fireevent-reasons.sh",
+        "check-gh-version.sh",
+        "check-gitleaks-version.sh",
+        "check-image-build-inputs.sh",
+        "check-image-trigger-paths.sh",
+        "check-kept-for-one-release.sh",
+        "check-legion-release-paths.sh",
+        "check-playwright-version.sh",
+        "check-plugin-names.sh",
+        "check-readers-place.sh",
+        "check-release-credentials.sh",
+        "check-zod-version.sh",
+        "ci-dispatch-scope.py",
+        "ci_citations.py",
+        "ci_citations_code.go",
+        "ci_citations_code.ts",
+        "ci_ok_classes.py",
+        "dispatch-modules-mode.sh",
+        "edited-migrations-base.sh",
+        "fetch-depth-if-shallow.sh",
+        "go-release-notices.sh",
+        "go_build_tags.py",
+        "harness-pool.sh",
+        "harness_line_times.py",
+        "image_build_entries.py",
+        "release-build-legion.sh",
+        "repo-paths.sh",
+        "shell_commands.py",
+        "worker-image-keep-tag.sh",
+        "workflow_conditions.py",
+        "workflow_paths.py",
+        "//bazel:tree-aggregates.sh",
+        "//bazel:tree_aggregates.py",
+        "//bazel/go:defs.bzl",
+    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

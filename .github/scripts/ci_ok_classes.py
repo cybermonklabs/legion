@@ -199,7 +199,8 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
         if projections is not None:
             outputs["pull_request_legs"] = json.dumps(projections)
         return {"inputs": {**inputs, "ci-ok-changes": json.dumps({"result": result, "outputs": outputs})},
-                "github": {"event_name": event, "run_attempt": "1", "event": {"pull_request": {"draft": False}}},
+                "github": {"event_name": event, "run_attempt": "1", "ref": "", "triggering_actor": "",
+                           "event": {"pull_request": {"draft": False}}},
                 "needs": needs or {}}
 
     def evaluate(job, ctx, where):

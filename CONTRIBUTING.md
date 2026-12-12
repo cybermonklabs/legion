@@ -10,8 +10,19 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - A pull request runs graph-reached work admitted by the measured policy in `.github/ci/pull-request-held-back.json`, including fast siblings of held producers.
   `bazel-shards plan` reads target membership only from `.github/ci/configurations.json`.
-  Merge groups, scheduled runs and ordinary `workflow_dispatch` trains request the full eligible configured population; labels do not override placement.
+  Merge groups, scheduled runs, a dispatch of `main` and the owner's merge train request the full eligible configured population.
+  The train is a dispatch of `ci.yaml` on a `force-march/` branch started or re-run by `sjawhar` or `sjawhar-agent[bot]`.
+  The ref and triggering actor comparisons ignore case.
+  The train needs no `job` and runs as a merge-group run regardless of its job, release-comparison or deep-model inputs.
+  Labels do not override placement.
   Specialized two-build and deep-model dispatches retain their explicit scope.
+
+- A manual run of `ci.yaml` off `main` names one job: `gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f job=<id>`.
+  Use the job id from `ci.yaml`.
+  The run starts that job and its prerequisites, with no unrelated jobs.
+  A `force-march/` dispatch started or re-run by any triggering actor other than `sjawhar` or `sjawhar-agent[bot]` is a manual run like any other branch's.
+  For the full browser lane, use `-f job=dispatch-browser`.
+  A branch dispatch of `dispatch-browser-nightly.yaml` runs `re-record` but skips the full browser lane.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: `lint / lint` refuses an unclassified path in the merge group and the daily run.
   In the merge group it also refuses a ShellCheck error in a shell file the change adds or edits.
