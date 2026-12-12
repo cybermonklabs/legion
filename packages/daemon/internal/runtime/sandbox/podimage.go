@@ -35,16 +35,8 @@ var (
 // It is the informer's store and never an API call, as IssueSandbox is: the idle pass asks this
 // of every pod of the project on every tick.
 func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
-	name, err := issueSandboxName(r.project, issue)
-	if err != nil {
-		return runtime.PodImageUnread
-	}
-	s, err := r.storedSandbox(name)
-	if err != nil || s == nil {
-		return runtime.PodImageUnread
-	}
-	pod := r.storedPod(name)
-	if !ownedBy(pod, s.UID) || terminal(pod) {
+	pod := r.liveIssuePod(issue)
+	if pod == nil {
 		return runtime.PodImageUnread
 	}
 	if _, drifted := imageDrift(pod, r.image); drifted {
@@ -54,16 +46,8 @@ func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
 }
 
 func (r *Runtime) WorkerImageReference(issue string) (string, bool) {
-	name, err := issueSandboxName(r.project, issue)
-	if err != nil {
-		return "", false
-	}
-	s, err := r.storedSandbox(name)
-	if err != nil || s == nil {
-		return "", false
-	}
-	pod := r.storedPod(name)
-	if !ownedBy(pod, s.UID) || terminal(pod) {
+	pod := r.liveIssuePod(issue)
+	if pod == nil {
 		return "", false
 	}
 	for _, container := range pod.Spec.Containers {
@@ -72,6 +56,22 @@ func (r *Runtime) WorkerImageReference(issue string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func (r *Runtime) liveIssuePod(issue string) *corev1.Pod {
+	name, err := issueSandboxName(r.project, issue)
+	if err != nil {
+		return nil
+	}
+	s, err := r.storedSandbox(name)
+	if err != nil || s == nil {
+		return nil
+	}
+	pod := r.storedPod(name)
+	if !ownedBy(pod, s.UID) || terminal(pod) {
+		return nil
+	}
+	return pod
 }
 
 // PodLacksTaskBranch satisfies runtime.IssuePodTaskBranches: the uid of the issue's live pod

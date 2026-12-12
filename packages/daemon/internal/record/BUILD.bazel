@@ -35,6 +35,7 @@ go_library(
         "observed.go",
         "outbox.go",
         "outbox_cap_prompt.go",
+        "outbox_worker_event.go",
         "owning_architect.go",
         "p0_start.go",
         "parked_decision.go",

@@ -84,7 +84,7 @@ type Store struct {
 	// stateQueued is PublishState's switch, read at each claim write. It is nil until the daemon
 	// turns the state events on, and while it is nil no claim write queues one.
 	stateQueued  atomic.Pointer[statePublication]
-	workerEvents atomic.Pointer[workerPublicationState]
+	workerEvents atomic.Pointer[workerPublication]
 	// workerClaim reads the claim that works a role's step, the one rule the cancel and the arm of
 	// a role's backstop read to act on the step's worker alone (WorkerClaimReader). It is nil until
 	// the daemon hands it in (ReadWorkerClaimWith), and while it is nil a role's worker reads as its

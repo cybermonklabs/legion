@@ -5,6 +5,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -786,10 +787,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			workflow.wakeOutbox(workflow.dispatchProject, record.OutboxKindWorkerEvent)
 		})
 		plan.workerEvent = workflow.enqueueWorkerEvent
-		plan.workerRelease = o.release
-		if plan.workerRelease == "" {
-			plan.workerRelease = "(devel)"
-		}
+		plan.workerRelease = cmp.Or(o.release, "(devel)")
 		log.Info("legion daemon state events on", "project", cfg.Project, "run", runID, "schemaVersion", schemaVersion)
 		// From here on, a claim write that changes a role holder queues its issue's publication in
 		// its own transaction, and one that moves a claim off a session it recorded queues the

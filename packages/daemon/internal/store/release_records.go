@@ -247,9 +247,7 @@ func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (id int64,
 		if err := retellWakesUnderRelease(ctx, tx, rel.Issue, woken, last, rel.WakeTask); err != nil {
 			return err
 		}
-		queuedRelease := rel
-		queuedRelease.Release = named
-		if err := s.queuePodReleased(ctx, tx, queuedRelease); err != nil {
+		if err := s.queuePodReleased(ctx, tx, rel, named); err != nil {
 			return err
 		}
 		wrote = true

@@ -354,15 +354,16 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 // session that clears it, or a new session written over it — as one claim_release row of c's
 // issue that names that session (enqueueLeftSessionRelease): while c's issue runs, no move's row
 // and no boot row releases the Dispatch claim that session holds (left_sessions.go says why). All
-// three are read against the row the write replaces, read under its lock (lockedClaim). The three
-// switches (queuesRoleHolders, queuesState, queuesLeftSessionRelease) depend on no stored row, so
-// putClaim reads them inside tx before it takes that lock: a write for which all three are off
+// three are read against the row the write replaces, read under its lock (lockedClaim), and so are
+// the worker events a launch and a process end queue (queueClaimWorker). The four switches
+// (queuesRoleHolders, queuesState, queuesLeftSessionRelease, queuesWorker) depend on no stored row,
+// so putClaim reads them inside tx before it takes that lock: a write for which all four are off
 // writes the row without reading it first (upsertClaim) and queues nothing. A write that changes
 // none queues nothing either. A write of a claim of another project's issue queues no publication
 // and no release, since only that project's daemon runs a row keyed by its issue
 // (queuesRoleHolders, queuesLeftSessionRelease).
 // A write that queued a row wakes that row's lane once tx commits, as the hook of tx's commit
-// (wakeRoleHolders, wakeLeftSessionRelease, and the state events' wake, PublishState): no caller
+// (wakeRoleHolders, wakeLeftSessionRelease, PublishState's and PublishWorkerEvents' wakes): no caller
 // wakes it. Every claim write goes through here — PutClaim, PutClaimAndDelivery, RetireDelivery,
 // ReleaseHolds, AdmitClaim, and the pause's stop through PutClaimTx and PutClaimAndDeliveryTx — so
 // whichever decision makes a write, the store holds the change and what it queued together, or
@@ -398,35 +399,10 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) erro
 			OnCommit(ctx, state.woken)
 		}
 	}
-	if worker != nil && c.State == supervise.StateSuspended && c.SuspendedBy == supervise.SuspendedByReleased && c.Session != "" {
-		_, err := tx.Exec(ctx, `update issue_releases set worker_sessions = worker_sessions ||
-			jsonb_build_object($3::text, jsonb_build_object('role', $4::text, 'session', $5::text))
-			where project = $1 and issue = $2 and not (worker_sessions ? $3::text)`,
-			c.Project, c.Issue, string(c.Token), string(c.Role), c.Session)
-		if err != nil {
-			return fmt.Errorf("snapshot the released session of %s: %w", c.Token, err)
+	if worker != nil {
+		if err := queueClaimWorker(ctx, tx, worker, c, stored); err != nil {
+			return err
 		}
-	}
-	if worker != nil && (stored.state == supervise.StateLaunching || stored.state == supervise.StateShimConnected) &&
-		c.State == supervise.StateRegistered && c.Session != "" && c.SessionRun.WorkerRelease != "" {
-		start := "fresh"
-		if stored.session != "" {
-			start = "resume"
-		}
-		event := supervise.WorkerEvent{Kind: "launch", Issue: c.Issue, Role: string(c.Role), Session: c.Session,
-			Model: c.SessionRun.WorkerModel, Release: c.SessionRun.WorkerRelease, Image: c.SessionRun.WorkerImage,
-			Start: start, Resumes: stored.session}
-		if err := worker.queue(ctx, tx, event); err != nil {
-			return fmt.Errorf("queue the launch of %s: %w", c.Token, err)
-		}
-		OnCommit(ctx, worker.wake)
-	}
-	if worker != nil && stored.hasProcess && c.Locator == nil && stored.session != "" {
-		event := supervise.WorkerEvent{Kind: "end", Issue: c.Issue, Role: string(c.Role), Session: stored.session}
-		if err := worker.queue(ctx, tx, event); err != nil {
-			return fmt.Errorf("queue the end of %s: %w", c.Token, err)
-		}
-		OnCommit(ctx, worker.wake)
 	}
 	if left && stored.session != "" && c.Session != stored.session {
 		if err := enqueueLeftSessionRelease(ctx, tx, c.Issue, stored.session, time.Now().UTC()); err != nil {

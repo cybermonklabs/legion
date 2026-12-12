@@ -36,6 +36,7 @@ func TestWorkerEventOutboxPublishesOnWorkerSubject(t *testing.T) {
 }
 
 func TestWorkerEventsGolden(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	identity := record.WorkerEventItem{Issue: "LEGION-1", Role: "implementer", Session: "session-1"}
 	launch := identity

@@ -2490,35 +2490,12 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		holder = m.current()
 	}
 	prompt, carried := d.message(m.claim)
-	reason := "task (reason not recorded)"
-	switch {
-	case d.Reason != "":
-		reason = d.Reason
-	case d.Relaunch():
-		reason = "relaunch after process end"
-	case d.RetroWake():
-		reason = "retro finding"
-	case d.NewsOnly:
-		reason = "approved design news"
-	case len(d.Resume) > 0:
-		reason = "answer to a person's decision"
-	case d.CheckLook.Look > 0:
-		reason = "production check"
-	case d.RetroRun != 0:
-		reason = "retro"
-	case d.Phase != "":
-		reason = string(d.Phase) + " phase task"
+	recordsPrompt := m.deps.WorkerEvent != nil && m.claim.Issue != "" && m.claim.Session != ""
+	var workerEvent WorkerEvent
+	if recordsPrompt {
+		workerEvent = WorkerEvent{Kind: "prompt", Issue: m.claim.Issue, Role: string(m.claim.Role),
+			Session: m.claim.Session, Reason: d.promptReason()}
 	}
-	switch {
-	case d.ProviderErrorRetries > 0:
-		reason = "provider-error retry of " + reason
-	case d.Interrupted:
-		reason = "interrupted " + reason
-	case d.Prompted:
-		reason = "retry of " + reason
-	}
-	workerEvent := WorkerEvent{Kind: "prompt", Issue: m.claim.Issue, Role: string(m.claim.Role),
-		Session: m.claim.Session, Generation: generation, Reason: reason}
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
 	m.carried.ended = m.carried.ended || carried.ended
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {
@@ -2553,14 +2530,14 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		if err == nil && adopting {
 			err = m.adopt(working, role, loc, &d)
 		}
-		if err == nil && m.deps.WorkerEvent != nil && workerEvent.Issue != "" && workerEvent.Session != "" {
+		if err == nil && recordsPrompt {
 			err = m.deps.WorkerEvent(working, workerEvent)
 		}
 		if err == nil {
 			sending, cancel := context.WithTimeout(working, m.deps.Timeouts.RPC)
 			err = conn.Prompt(sending, d.ID, prompt)
 			cancel()
-			if m.deps.WorkerEvent != nil && workerEvent.Issue != "" && workerEvent.Session != "" {
+			if recordsPrompt {
 				result := workerEvent
 				result.Kind, result.Reason, result.Outcome = "prompt_result", "", "sent"
 				if errors.Is(err, runtime.ErrPromptRefused) {

@@ -196,7 +196,6 @@ func TestRecordedReleaseKeepsSessionForgottenAfterSuspension(t *testing.T) {
 	}
 }
 
-// releaseEventFixture leaves a release mark and a ready claim with a session to suspend.
 func releaseEventFixture(t *testing.T) (*Store, supervise.Claim, int64, PodRelease) {
 	t.Helper()
 	ctx := context.Background()
@@ -217,7 +216,6 @@ func releaseEventFixture(t *testing.T) (*Store, supervise.Claim, int64, PodRelea
 		Claims: []string{string(c.Token)}, Roles: []string{"implementer"}, PodUID: "pod-1", At: time.Now().UTC()}
 }
 
-// enqueueReleaseEvent uses the real outbox in the release's transaction.
 func enqueueReleaseEvent(ctx context.Context, tx pgx.Tx, item supervise.WorkerEvent) error {
 	payload := record.WorkerEvent{Project: "LEGION", Run: stateRun, At: time.Now(), Events: []record.WorkerEventItem{{
 		Kind: item.Kind, Issue: item.Issue, Role: item.Role, Session: item.Session, Pod: item.Pod,
