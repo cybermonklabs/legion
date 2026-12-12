@@ -115,8 +115,9 @@ func dispatchMergeBotModes(modes map[string]string) string {
 
 // refuseDispatchMergeBotGroupSizes holds sizes to the app's repository and
 // positive PostgreSQL integer range, with a size for every enabled repository.
+// Stage and land sizes also fit the staging worker's maximum of 64 members.
 func refuseDispatchMergeBotGroupSizes(sizes map[string]int, modes map[string]string, repos []string) error {
-	named := map[string]bool{}
+	named := map[string]int{}
 	for _, repo := range slices.Sorted(maps.Keys(sizes)) {
 		lower := strings.ToLower(repo)
 		switch {
@@ -126,14 +127,18 @@ func refuseDispatchMergeBotGroupSizes(sizes map[string]int, modes map[string]str
 			return core.InputErrorf("mergeBotGroupSizes", "mergeBotGroupSizes[%q] %d must be at least 1", repo, sizes[repo])
 		case sizes[repo] > math.MaxInt32:
 			return core.InputErrorf("mergeBotGroupSizes", "mergeBotGroupSizes[%q] must be at most %d", repo, math.MaxInt32)
-		case named[lower]:
+		case named[lower] != 0:
 			return core.InputErrorf("mergeBotGroupSizes", "mergeBotGroupSizes names %s twice", lower)
 		}
-		named[lower] = true
+		named[lower] = sizes[repo]
 	}
 	for _, repo := range slices.Sorted(maps.Keys(modes)) {
-		if modes[repo] != "off" && !named[strings.ToLower(repo)] {
-			return core.InputErrorf("mergeBotGroupSizes", "%s is in %s mode but has no group size N", repo, modes[repo])
+		mode, n := modes[repo], named[strings.ToLower(repo)]
+		if mode != "off" && n == 0 {
+			return core.InputErrorf("mergeBotGroupSizes", "%s is in %s mode but has no group size N", repo, mode)
+		}
+		if (mode == "stage" || mode == "land") && n > 64 {
+			return core.InputErrorf("mergeBotGroupSizes", "mergeBotGroupSizes[%q] must be at most 64 in %s mode", repo, mode)
 		}
 	}
 	return nil
