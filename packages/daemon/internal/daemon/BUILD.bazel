@@ -279,6 +279,7 @@ go_test(
         "boot_failure_hold_test.go",
         "boot_kept_place_test.go",
         "boot_listing_write_test.go",
+        "boot_pull_request_recovery_test.go",
         "boot_relaunch_order_test.go",
         "boot_replay_test.go",
         "boot_retry_test.go",

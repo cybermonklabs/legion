@@ -1603,12 +1603,14 @@ type PullRequestMerged struct {
 func (PullRequestMerged) namedIssue() (string, bool) { return "", false }
 
 // PullRequestClosed records GitHub's unmerged close observation: the head the pull request closed
-// at, and its updated_at, which orders the close against a reopen and the synchronizes before it.
+// at, its updated_at, which orders the close against a reopen and the synchronizes before it, and
+// its closed_at (ClosedAt), which is when GitHub closed the pull request.
 type PullRequestClosed struct {
 	Repo      string
 	Number    int
 	HeadSHA   string
 	UpdatedAt time.Time
+	ClosedAt  time.Time
 }
 
 func (PullRequestClosed) namedIssue() (string, bool) { return "", false }
