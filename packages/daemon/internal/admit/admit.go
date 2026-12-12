@@ -328,10 +328,14 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // record (promoteWritten): a hand-over, and a Dispatch issue fact whose observation sets, changes or
 // removes its issue's parent, re-reads a root's Dispatch chain, or first records a child under a
 // live tree (applyFact). That pass adopts queued roots into a live tree (adoptQueuedRoots), and a
-// later event can move the parent back before an owed pass would run. Every committed pass,
-// timed, synchronous or listing, pays the owed count it read when it began (beginPass, passed),
-// so a pass owed before it began is not owed after it. Any other fact that wrote nothing runs
-// none and owes none.
+// later event can move the parent back before an owed pass would run. And any fact whose pass the
+// rule owes for a record it wrote runs it in its own transaction instead where an issue it wrote or
+// mirrored ends a recorded run's wait, which one keyed read finds after the fact's handlers
+// (passForEndedWait): the close of the last unfinished issue the run's blocked-by links name, or of
+// the last open child its parent waits on, so the run takes its row back in the transaction that
+// ended its wait. Every committed pass, timed, synchronous or listing, pays the owed count it read
+// when it began (beginPass, passed), so a pass owed before it began is not owed after it. Any other
+// fact that wrote nothing runs none and owes none.
 //
 // The block rule, which endPass and queueAdmissionBlock refer to. A fact judges the admission
 // block where it took a pass's read or a judgement of the line (last, which every pass that runs
@@ -382,6 +386,17 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 			block = true
 		} else {
 			a.fact.owes, a.fact.wrote = true, true
+		}
+	}
+	if a.fact.owes && a.fact.wrote {
+		returned, ran, err := a.passForEndedWait(ctx, tx)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		// The fact now runs a pass of its own over a record it wrote, which judges the block by the
+		// block rule below whether or not the project's pause stops it.
+		if ran {
+			released, block = append(released, returned...), true
 		}
 	}
 	_, tick := fact.(intake.ControllerTick)
@@ -692,7 +707,8 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	// the event is newer than the row, and a root or a child may be waiting on exactly this issue.
 	// Its close is an observation of an unrecorded issue out of todo, so without this look a waiting
 	// root whose last blocker is an issue Legion keeps no record of would wait for the controller
-	// tick to be admitted.
+	// tick to be admitted. A close that ends a recorded run's wait runs that look in its own
+	// transaction instead (passForEndedWait), so the run continues at the close's commit.
 	switch {
 	case observation.Status != "todo":
 		a.refreshHeldSummary(observation)
@@ -758,7 +774,9 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 
 // issuePass is the pass of a Dispatch issue fact under the pass rule (Apply): the fact's own
 // (promoteWritten) where its observation changes its issue's parent (reparents, applyFact), and
-// owed (oweWritten) where it does not. It reports the slots its own pass released.
+// owed (oweWritten) where it does not, which Apply then runs in the fact's own transaction where
+// the fact ends a recorded run's wait (passForEndedWait). It reports the slots its own pass
+// released.
 func (a *Admission) issuePass(ctx context.Context, tx pgx.Tx, reparents bool) ([]string, *intake.Refusal, error) {
 	if !reparents {
 		a.oweWritten(ctx)
@@ -784,6 +802,33 @@ func (a *Admission) oweWritten(ctx context.Context) {
 	} else if a.catchUpPassOwed() {
 		a.fact.owes = true
 	}
+}
+
+// passForEndedWait is the pass rule (Apply) for a fact that owes its pass for a record it wrote
+// (oweWritten, factRun.wrote), once every handler of the fact has written: where one of the issues
+// the fact wrote or mirrored (record.IssuesWritten, record.IssuesMirrored) ends a recorded run's
+// wait (record.Store.WaitsEndedBy), the fact runs the pass in its own transaction and owes none.
+// The wait's end is the close of the last unfinished issue the run's blocked-by links name, or of
+// the last open child its parent waits on, and nothing else in that fact names the run: the pass
+// is what gives the run its row back (restoreContinuations), takes a parent back from
+// awaiting_children (childrenWaits) and releases the closed issue's own row (releaseSlots), so the
+// run continues in the transaction that ended its wait rather than one rest later. A close that
+// leaves another link or child open ends no wait, and the fact owes its pass. The lookup is one
+// keyed read and no read of the project's live records, and a fact that wrote or mirrored no issue
+// makes none. Every other fact owes its pass as before. It reports the slots its pass released, and
+// whether it ran one.
+func (a *Admission) passForEndedWait(ctx context.Context, tx pgx.Tx) ([]string, bool, error) {
+	keys := slices.Concat(record.IssuesWritten(ctx), record.IssuesMirrored(ctx))
+	if len(keys) == 0 {
+		return nil, false, nil
+	}
+	runs, err := a.store.WaitsEndedBy(ctx, tx, a.project, keys)
+	if err != nil || len(runs) == 0 {
+		return nil, false, err
+	}
+	a.fact.owes, a.fact.wrote = false, false
+	_, released, err := a.promote(ctx, tx)
+	return released, true, err
 }
 
 // promoteWritten is the pass of a fact the pass rule (Apply) keeps in its own transaction where it

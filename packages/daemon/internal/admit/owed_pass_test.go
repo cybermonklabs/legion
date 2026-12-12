@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -235,6 +236,14 @@ const inventoryRoot = "LEGION-101"
 // the rank read's own pass, ahead of the new root ranked below it. Two take a rule of their own:
 // the linger deadline judges the block and promotes nothing, and the entry sweep makes its own
 // read and owes nothing.
+//
+// A Dispatch issue fact also has rows of its own for a close, applied through the mirror of
+// Dispatch's issues first, as the daemon's handler order has it: a close that ends a recorded run's
+// wait runs the pass in its own transaction, and the run its pass gives a row back to is the root
+// the row names. A prerequisite's close gives the row back to the run its blocked-by link released,
+// and a child's completion returns its parent from awaiting_children. The same close with no run
+// waiting on it owes its pass, as the other kinds that owe theirs, and so does the completion of
+// one of two children its parent waits on, which leaves the other open and ends no wait.
 func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 	t.Parallel()
 	// handedChild is the child the hand-over's row hands over, which the hand-over makes the root
@@ -242,12 +251,18 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 	const handedChild = "LEGION-104"
 	type row struct {
 		rule passRule
+		// kind is the fact kind the row applies, where the row's name is a case of that kind rather
+		// than the kind itself.
+		kind string
 		// root is the root the row's pass admits, inventoryRoot where the row names none.
 		root string
 		// adds is the root the row's fact itself adds to the line, where it adds one: the fact's
 		// own pass then starts no new run and asks for a read whose line names it, and root
 		// starts in the transaction of the answer to that ask.
 		adds string
+		// mirrored applies the fact through the mirror of Dispatch's issues first, so the fact
+		// writes the row of the issue it observes.
+		mirrored bool
 		// arrange seeds the row's records and owes the pass the row's fact pays or adds to
 		// (oweOnePass), and answers the fact to apply.
 		arrange func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact
@@ -349,18 +364,81 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 	} {
 		rows[factName(fact)] = row{rule: owesItsPass, arrange: waiting(fact)}
 	}
+	// waiter is the run the prerequisite's close ends the wait of, and prerequisite the issue its
+	// blocked-by link names, which Legion keeps no record of.
+	const waiter, prerequisite = "LEGION-106", "LEGION-107"
+	closes := func(key, parent string) intake.DispatchIssue {
+		return intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done",
+			Title: key, Parent: parent, Rank: "Z"}
+	}
+	rows["DispatchIssue that closes a prerequisite a run waits on"] = row{rule: runsItsPass, kind: "DispatchIssue", root: waiter,
+		mirrored: true, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+			t.Helper()
+			seedStarted(t, pool, waiter, phase.Implementing, nil)
+			seedMirror(t, pool, waiter, "in_progress", prerequisite)
+			seedMirror(t, pool, prerequisite, "in_progress")
+			tick(t, pool, a, "the-wait-begins")
+			if got := issue(t, pool, waiter); !record.Continues(got) || got.ReleasedForWaitAt == nil || holdsSlot(t, pool, waiter) {
+				t.Fatalf("%s = permit %+v, release mark %v, holding a row %t; want a permitted run whose row went back for its wait",
+					waiter, got.RunPermit, got.ReleasedForWaitAt, holdsSlot(t, pool, waiter))
+			}
+			oweOnePass(t, pool, a)
+			return closes(prerequisite, "")
+		}}
+	// parentWaitsOn seeds spParent as a permitted run that waits in awaiting_children on children,
+	// each a Dispatch child in backlog, holding no row.
+	parentWaitsOn := func(t *testing.T, pool *pgxpool.Pool, a *Admission, children ...string) {
+		t.Helper()
+		spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
+		seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
+		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer", Entry: 3,
+			EntryTask: "Continue LEGION-300. Issue: LEGION-300. Phase: implementing.", EntryRaisedAt: fixedNow.Add(-time.Hour)})
+		spPass(t, pool, a)
+		for _, child := range children {
+			seedMirrorChild(t, pool, child, "backlog", spParent)
+		}
+		spPass(t, pool, a)
+		if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || !record.Continues(got) || holdsSlot(t, pool, spParent) {
+			t.Fatalf("%s = phase %s, permit %+v, holding a row %t; want a permitted run waiting on its children with no row",
+				spParent, got.Phase, got.RunPermit, holdsSlot(t, pool, spParent))
+		}
+	}
+	rows["DispatchIssue that completes a child its parent waits on"] = row{rule: runsItsPass, kind: "DispatchIssue", root: spParent,
+		mirrored: true, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+			t.Helper()
+			parentWaitsOn(t, pool, a, spChild)
+			oweOnePass(t, pool, a)
+			return closes(spChild, spParent)
+		}}
+	rows["DispatchIssue that completes one of two children its parent waits on"] = row{rule: owesItsPass, kind: "DispatchIssue",
+		mirrored: true, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+			t.Helper()
+			const sibling = "LEGION-302"
+			parentWaitsOn(t, pool, a, spChild, sibling)
+			return waiting(closes(spChild, spParent))(t, pool, a)
+		}}
+	rows["DispatchIssue that closes a prerequisite no run waits on"] = row{rule: owesItsPass, kind: "DispatchIssue", mirrored: true,
+		arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+			t.Helper()
+			seedMirror(t, pool, prerequisite, "in_progress")
+			return waiting(closes(prerequisite, ""))(t, pool, a)
+		}}
 	kinds := intakeFactKinds(t)
-	for kind := range rows {
+	covered := map[string]bool{}
+	for name, tc := range rows {
+		kind := cmp.Or(tc.kind, name)
 		if !slices.Contains(kinds, kind) {
 			t.Fatalf("%s is no fact kind of package intake's source, which names %v", kind, kinds)
 		}
+		covered[kind] = true
 	}
 	for _, kind := range kinds {
-		tc, ok := rows[kind]
-		if !ok {
+		if !covered[kind] {
 			t.Errorf("the fact kind %s has no row here: say whether the pass rule runs its pass or owes one", kind)
-			continue
 		}
+	}
+	for _, kind := range slices.Sorted(maps.Keys(rows)) {
+		tc := rows[kind]
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
@@ -372,7 +450,11 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			owed, paid := owedCounts(admission)
 			reads.live = 0
 
-			applyUnsettled(t, pool, "inventory", "the-row", fact, rewriteIssue{rewritten}, admission)
+			handlers := []intake.Handler{rewriteIssue{rewritten}, admission}
+			if tc.mirrored {
+				handlers = slices.Insert(handlers, 0, intake.Handler(blockers.NewMirror(record.NewStore(), testProject)))
+			}
+			applyUnsettled(t, pool, "inventory", "the-row", fact, handlers...)
 
 			afterOwed, afterPaid := owedCounts(admission)
 			switch tc.rule {
@@ -431,17 +513,17 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 	}
 }
 
-// Every branch admission takes for a Dispatch issue fact whose observation changes no parent owes
-// its pass and reads nothing of the project: a recorded issue's newer event, an unrecorded issue
-// out of todo, an unrecorded todo issue without the label (with a slot free and with none), a
-// replay of a key the boot's listing holds, a new labelled root, and a labelled root in triage
-// whose label a person set or a session set. Each arrives through the daemon's handler order (the
-// mirror, which writes its row, and the workflow), with a root waiting in the line, and the owed
-// pass then admits that root where a slot is free, on a delivery-rank decision read for the line
-// the event left (an event that observes an issue the decision read, or adds a root to the line,
-// leaves no decision read before it current). The fact holds an unlabelled todo wake for the
-// paying pass; only the triage wake of a labelled root in triage a session labelled is publishable
-// before that pass.
+// Every branch admission takes for a Dispatch issue fact whose observation changes no parent, and
+// that ends no recorded run's wait (passForEndedWait), owes its pass and reads nothing of the
+// project: a recorded issue's newer event, an unrecorded issue out of todo, an unrecorded todo
+// issue without the label (with a slot free and with none), a replay of a key the boot's listing
+// holds, a new labelled root, and a labelled root in triage whose label a person set or a session
+// set. Each arrives through the daemon's handler order (the mirror, which writes its row, and the
+// workflow), with a root waiting in the line, and the owed pass then admits that root where a slot
+// is free, on a delivery-rank decision read for the line the event left (an event that observes an
+// issue the decision read, or adds a root to the line, leaves no decision read before it current).
+// The fact holds an unlabelled todo wake for the paying pass; only the triage wake of a labelled
+// root in triage a session labelled is publishable before that pass.
 func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 	t.Parallel()
 	const running = "LEGION-RUNNING"

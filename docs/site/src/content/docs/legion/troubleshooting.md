@@ -2887,7 +2887,8 @@ tells nothing: that completion decides the issue.
   An ordinary fact that wrote records the pass reads, and the release of a boot catch-up hold, owe a pass and run none.
   The daemon then applies one owed pass as a fact of its own, which writes this line with `fact` `intake.OwedPass` and `owed` true, once the rest since the last pass of any kind ended has passed: twice the summed `duration` of every pass that began since the last rest ran out, owed or not, and never less than two seconds.
   So an issue that a fact made ready is admitted within one rest and one pass of the fact.
-  A fact that keeps its own pass, such as the controller tick, the boot or a rank read, writes the line with its own type (`intake.ControllerTick`, `intake.DaemonBooted`, `intake.RankDecisionRead`) and `owed` false.
+  A fact that ends a recorded run's wait runs its own pass instead: the close of the last unfinished issue the run's blocked-by links name, or of the last open child its parent waits on, so the run takes its row back in that fact's transaction.
+  A fact that keeps its own pass, such as the controller tick, the boot, a rank read or a fact that ends a recorded run's wait, writes the line with its own type (`intake.ControllerTick`, `intake.DaemonBooted`, `intake.RankDecisionRead`, or `intake.DispatchIssue` for an issue's close in Dispatch) and `owed` false.
   Boot listing reconciliation and repository recovery also write the line, with `fact` `admit.Reconcile` or `admit.Recover` and `owed` false.
   Both listing passes contribute their committed duration and end to the timer's rest, just as a fact's pass does.
   `began` is when the pass began, under the fact lock, and `duration` runs from then to its commit (integer nanoseconds in the JSON log).

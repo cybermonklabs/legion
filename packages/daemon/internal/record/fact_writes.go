@@ -15,10 +15,15 @@ import (
 type issueWritesKey struct{}
 
 // issueWrites is each issue one transaction's writes touched, in the order of the first write of
-// each, and whether a write matched a row of a record admission reads (RecordsWritten).
+// each, each issue whose row of the copy of Dispatch's issues they changed, in the same order, and
+// whether a write matched a row of a record admission reads (RecordsWritten).
 type issueWrites struct {
 	order []string
 	seen  map[string]bool
+	// mirrored is each issue whose row of the copy a write changed (IssuesMirrored), once, in the
+	// order of its first such write; mirroredSeen is the set of them.
+	mirrored     []string
+	mirroredSeen map[string]bool
 	// records is whether a write matched a row of a record admission reads that IssuesWritten
 	// does not name (RecordsWritten).
 	records bool
@@ -27,14 +32,15 @@ type issueWrites struct {
 // WithIssueWrites answers ctx in which the store keeps each issue a write touches — its record
 // (PutIssue), its pull request (PutPullRequest) or its hand-over fence (PutHandover,
 // DeleteHandover, DeleteHandoverAt), the inputs of the end of a step's run the store writes —
-// which IssuesWritten answers, and whether a write changed any record of the project, which
-// RecordsWritten answers. A ctx that keeps them already is answered as it is, so the writes of
-// one transaction are kept once whoever asks for them.
+// which IssuesWritten answers, each issue whose row of the copy of Dispatch's issues a write
+// changes (PutDispatchIssue), which IssuesMirrored answers, and whether a write changed any record
+// of the project, which RecordsWritten answers. A ctx that keeps them already is answered as it
+// is, so the writes of one transaction are kept once whoever asks for them.
 func WithIssueWrites(ctx context.Context) context.Context {
 	if _, ok := ctx.Value(issueWritesKey{}).(*issueWrites); ok {
 		return ctx
 	}
-	return context.WithValue(ctx, issueWritesKey{}, &issueWrites{seen: map[string]bool{}})
+	return context.WithValue(ctx, issueWritesKey{}, &issueWrites{seen: map[string]bool{}, mirroredSeen: map[string]bool{}})
 }
 
 // IssuesWritten is the key of each issue a write in ctx touched, in the order of the first write of
@@ -45,6 +51,20 @@ func IssuesWritten(ctx context.Context) []string {
 		return nil
 	}
 	return slices.Clone(writes.order)
+}
+
+// IssuesMirrored is the key of each issue whose row of the copy of Dispatch's issues a write in ctx
+// changed (PutDispatchIssue), in the order of the first such write of each: nothing for a ctx that
+// keeps no writes (WithIssueWrites). The copy is a record admission reads, so such a write keeps
+// the mark RecordsWritten reads as well; it names no issue among IssuesWritten, since the copy is
+// no input of the end of a step's run. The pass rule reads both lists to find the recorded runs
+// whose wait the fact ended (admit's Admission.Apply, Store.WaitsEndedBy).
+func IssuesMirrored(ctx context.Context) []string {
+	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
+	if !ok {
+		return nil
+	}
+	return slices.Clone(writes.mirrored)
 }
 
 // RecordsWritten says whether a write in ctx matched a row of a record of the project that
@@ -94,6 +114,19 @@ func noteIssueWrite(ctx context.Context, key string) {
 	}
 	writes.seen[key] = true
 	writes.order = append(writes.order, key)
+}
+
+// noteMirrorWrite keeps key among the issues whose row of the copy of Dispatch's issues the writes
+// of ctx changed (IssuesMirrored), once per key, in the order of the first such write, for a
+// statement that matched a row (tag), and nothing for one that matched none. A ctx that keeps no
+// writes keeps nothing.
+func noteMirrorWrite(ctx context.Context, tag pgconn.CommandTag, key string) {
+	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
+	if !ok || tag.RowsAffected() == 0 || writes.mirroredSeen[key] {
+		return
+	}
+	writes.mirroredSeen[key] = true
+	writes.mirrored = append(writes.mirrored, key)
 }
 
 // IssueStepRun is one place of an issue the store holds a row of starts for: the place, the

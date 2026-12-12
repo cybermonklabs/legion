@@ -81,6 +81,7 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 	}
 	// A reading the fences refuse whole writes no row, so it changes nothing a pass reads.
 	noteRowsWritten(ctx, tag)
+	noteMirrorWrite(ctx, tag, reading.Key)
 	return s.PutDispatchClaim(ctx, tx, reading.Key, reading.ClaimedBy, reading.ClaimSeq)
 }
 
@@ -223,6 +224,73 @@ func (s *Postgres) HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent st
 		return false, fmt.Errorf("read whether %s has a Dispatch child: %w", parent, err)
 	}
 	return has, nil
+}
+
+// WaitsEndedBy is each recorded run of project whose wait one of keys can have ended, ordered by
+// key: keys are the issues one fact wrote or mirrored (IssuesWritten, IssuesMirrored), and the
+// pass rule runs the fact's pass in its own transaction where this finds a run, so the run takes
+// its row back in the transaction that ended its wait (admit's Admission.Apply). A run is an issue
+// of project with permission for its current generation (Continues) and still in the workflow: a
+// phase short of done and a status OutOfWorkflowStatuses does not hold. It finds two kinds:
+//
+//   - a run whose row went back for a wait (Issue.ReleasedForWaitAt) and whose blocked-by links,
+//     as its row of the copy holds them, are all done now, one of them a key of keys: a link is a
+//     wait until the copy shows its issue done (blockers.Unfinished);
+//   - the parent of a key of keys, as the key's row of the copy or its record names it, that waits
+//     on its children — in awaiting_children, held before its retro for them (HeldForChildren),
+//     or released for a wait, as a parent whose first phase waits for its children is — where no
+//     child of it is open now, that key among them: its children are the rows of the copy that
+//     name it as parent and the records of its tree that do, and a child is open unless the copy
+//     shows it done or iceboxed, or its record has merged its work (verifying) or left the
+//     workflow (ChildOpen, closedByRecord). A key whose close leaves a sibling open ends no wait.
+//
+// It is one statement and reads no live records of the project (LiveIssues). The keys' own rows
+// and their parents' records are read by primary key, and a waiting parent's children by the
+// copy's parent column and its tree; the project's records are read, for the runs that wait on a
+// link, only where the copy shows a key of keys done, so a fact that closes nothing and names no
+// waiting parent costs the read of its own keys' rows. No keys read nothing.
+func (s *Postgres) WaitsEndedBy(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]string, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `with done as (
+			select key from dispatch_issues where key = any($2) and status = 'done'
+		), waiting as (
+			select above.key, above.tree from issues above
+			where above.key in (select named.parent from dispatch_issues named where named.key = any($2)
+					union select recorded.parent from issues recorded where recorded.key = any($2))
+				and above.project = $1 and above.run_permit_generation = above.generation
+				and above.phase <> 'done' and above.status <> all($3)
+				and (above.phase = 'awaiting_children' or (above.phase = 'held' and above.hold_reason = $4)
+					or above.released_for_wait_at is not null)
+		), children as (
+			select parent, key from dispatch_issues where parent in (select key from waiting)
+			union select child.parent, child.key from issues child join waiting on child.tree = waiting.tree and child.parent = waiting.key
+		), still_open as (
+			select parent from children
+			where not exists (select 1 from dispatch_issues shown where shown.key = children.key and shown.status in ('done', 'icebox'))
+				and not exists (select 1 from issues kept where kept.key = children.key
+					and (kept.phase in ('done', 'verifying') or kept.status = any($3)))
+		)
+		select run.key from issues run join dispatch_issues links on links.key = run.key
+		where exists (select 1 from done) and run.project = $1 and run.run_permit_generation = run.generation
+			and run.phase <> 'done' and run.status <> all($3) and run.released_for_wait_at is not null
+			and links.blockers && array(select key from done)
+			and not exists (select 1 from unnest(links.blockers) as link (key)
+				left join dispatch_issues blocker on blocker.key = link.key where blocker.status is distinct from 'done')
+		union
+		select waiting.key from waiting
+		where waiting.key in (select parent from children where key = any($2))
+			and not exists (select 1 from still_open where still_open.parent = waiting.key)
+		order by 1`, project, keys, OutOfWorkflowStatuses, string(HoldForChildren))
+	if err != nil {
+		return nil, fmt.Errorf("read the runs of %s whose wait %v ended: %w", project, keys, err)
+	}
+	runs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the runs of %s whose wait %v ended: %w", project, keys, err)
+	}
+	return runs, nil
 }
 
 // queryDispatchIssues is every row of the copy query selects with args, in its order; an empty
