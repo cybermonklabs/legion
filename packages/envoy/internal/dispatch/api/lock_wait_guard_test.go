@@ -137,13 +137,15 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 		"lockProjectSources": {{"from architecture_sources where project_key = $1 order by id for update", rowLockReadsItsAnswer}},
 		"lockSourceRow":      {{"from architecture_sources where project_key = $1 and id = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/asks/settle.go": {
-		"readHeldAnswer": {{"from asks k where k.id = $1::uuid for no key update of k", rowLockReadsItsAnswer}}},
+		"heldAnswerStatement": {{"from asks k where k.id = $1::uuid for no key update of k", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/pull_request_heads.go": {
 		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/store.go": {
 		"UpsertRunJobs": {{"with locked as materialized ( select repo, run_id from delivery_runs where repo = $1 and run_id = $2 for no key update )", lockInsideALargerStatement}}},
 	"internal/dispatch/delivery/window_checks.go": {
 		"recordWindowObservation": {{"from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/window_mergeable.go": {
+		"writeMergeableTarget": {{"select updated_at < $3, head_sha from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/window_reconcile.go": {
 		"markUnread":    {{"select updated_at < $3 from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}},
 		"parkLinkReads": {{"with locked as materialized ( select l.number from pull_request_link_reads l", lockInsideALargerStatement}},
@@ -183,6 +185,8 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 		"resetCursor": {{"from legion_event_cursors where project = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/legion/store.go": {
 		"writeSetting": {{"select state_url from legion_settings where project = $1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/mergebot/mergebotstore/store.go": {
+		"RecordGroup": {{"select judgement from merge_bot_judgements where repo = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/mergewindow/cancel/calls.go": {
 		"recordAttempt": {{"with held as ( select repo, source_guid from merge_group_cancel_events", lockInsideALargerStatement}},
 		"RecordAttempt": {{"with held as ( select repo, source_guid from merge_group_cancel_events", lockInsideALargerStatement}}},
@@ -312,7 +316,7 @@ func staleExemption(file, location string, entry lockWaitExemption) string {
 // chain of literals and constants, or in a Sprintf, wherever it stands, so a function that names a
 // lock's constant holds that lock as a site of its own. It folds a local into a chain that
 // concatenates it where the local's function declares it once, from a literal or a constant, and
-// assigns it only from literals or constants (foldableLocals), as asks' readHeldAnswer holds its
+// assigns it only from literals or constants (foldableLocals), as asks' heldAnswerStatement holds its
 // row lock in locking. And it reads a select or a perform whose only work is a call of a function,
 // in schema public or none, that the migrations define with a body that does nothing but take a
 // lock that waits (lockFunctionsIn), as store's lockPriorityMembersQuery calls
