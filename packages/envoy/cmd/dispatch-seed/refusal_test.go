@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // A --database-url whose password leaves part of itself past its user part (an "@" in it) is
@@ -98,6 +100,42 @@ func TestRunNamesAFlagItRefusesWithoutItsValue(t *testing.T) {
 			}
 			if strings.Contains(stderr.String(), "zqsecret") || strings.Contains(stderr.String(), "db.test") {
 				t.Errorf("stderr = %q, which quotes the argument", stderr.String())
+			}
+		})
+	}
+}
+
+// TestRunRefusesAScaleBelowItsFloorBeforeWritingARow holds the command to refusing a --scale
+// below minScale with status 2, on a refusal that names the range it takes, before it writes a
+// row: a scale at which the default profile would seed a single issue, and one just below the
+// floor, each run on a migrated database of its own, which must hold no row in either table
+// refuseFilledDatabase reads (seedTables) afterwards.
+//
+// Negative control: with run's check refusing only a --scale of 0 or below,
+// `!(*scale > 0) || *scale > 1000`, the run at 0.00003 panics in writeIssueLinks on `index out of
+// range [1] with length 1`, which ends the test binary, after it has committed 10 projects rows and
+// 1 issues row; run alone, the subtest at 0.00009999 fails on `run at --scale 0.00009999 = 0, want
+// 2; stderr ""` and on the database holding 10 projects and 2 issues rows.
+func TestRunRefusesAScaleBelowItsFloorBeforeWritingARow(t *testing.T) {
+	t.Parallel()
+	for _, scale := range []string{"0.00003", "0.00009999"} {
+		t.Run(scale, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			var stdout, stderr bytes.Buffer
+			if code := run(t.Context(), []string{"--database-url", databaseURLOf(t, database), "--scale", scale, "--no-migrate"}, &stdout, &stderr); code != 2 {
+				t.Errorf("run at --scale %s = %d, want 2; stderr %q", scale, code, stderr.String())
+			}
+			if want := "dispatch-seed: --scale must be at least 0.0001 and at most 1000"; !strings.HasPrefix(stderr.String(), want) {
+				t.Errorf("stderr = %q, want %q", stderr.String(), want)
+			}
+			var projects, issues int
+			if err := database.Pool.QueryRow(t.Context(),
+				`select (select count(*) from projects), (select count(*) from issues)`).Scan(&projects, &issues); err != nil {
+				t.Fatalf("count the projects and issues rows: %v", err)
+			}
+			if projects != 0 || issues != 0 {
+				t.Errorf("after the run at --scale %s the database holds %d projects and %d issues rows, want none", scale, projects, issues)
 			}
 		})
 	}

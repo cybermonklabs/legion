@@ -10,9 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// tinyScale is the --scale both tests of the report take: each profile seeds two issues there,
-// neither of them with a parent, so several figures of the report read no row.
-const tinyScale = 0.0001
+// tinyScale is the --scale both tests of the report take, the smallest the command takes: each
+// profile seeds two issues there, neither of them with a parent, so several figures of the report
+// read no row.
+const tinyScale = minScale
 
 // TestRunSeedsATinyScaleUnderEachProfile holds the command to exiting 0 at tinyScale under each
 // profile it offers, each run on a database of its own: the run writes every row and then its

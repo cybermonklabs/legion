@@ -63,6 +63,19 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// minScale and maxScale are the smallest and the largest --scale run takes. minScale is the
+// scale the command's tests seed under each profile (TestRunSeedsATinyScaleUnderEachProfile),
+// where the default profile seeds two issues. Well below it the default profile seeds a single
+// issue, since newSizes holds each count at one, and the hub's first blocked_by link that
+// blockedByLinks plans names the issue after the hub, which is not there: at 0.00003
+// writeIssueLinks indexes past the end of the issues and the run panics after it has committed
+// the projects and that one issue. run refuses a scale outside the two before Seed connects, so
+// such a run writes no row.
+const (
+	minScale float64 = 0.0001
+	maxScale float64 = 1000
+)
+
 // run parses the command's arguments, seeds the database they name and reports what it wrote on
 // stdout. Every refusal is written to stderr and answers a non-zero status, so a caller script
 // reads the status and a person reads the reason.
@@ -74,7 +87,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
-	scale := flags.Float64("scale", 1, "multiplier on the selected corpus; 0.01 seeds about 200 issues in the default corpus")
+	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
@@ -104,8 +117,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", pgdsn.ConnectError("--database-url", *databaseURL, err))
 		return 2
 	}
-	if !(*scale > 0) || *scale > 1000 {
-		fmt.Fprintf(stderr, "dispatch-seed: --scale must be above 0 and at most 1000, not %v\n", *scale)
+	// The negated comparison also refuses NaN, for which every comparison is false.
+	if !(*scale >= minScale) || *scale > maxScale {
+		fmt.Fprintf(stderr, "dispatch-seed: --scale must be at least %g and at most %g, not %v\n", minScale, maxScale, *scale)
 		return 2
 	}
 	if !validProfile(*profile) {
