@@ -300,6 +300,7 @@ func (h *handout) release() {
 // the argument rule. Its release gives the connection back and then clears the caller's hold mark,
 // which does nothing for a context the pool cannot see, as acquire's does.
 func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	ctx = InClass(ctx, ClassFacts)
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
