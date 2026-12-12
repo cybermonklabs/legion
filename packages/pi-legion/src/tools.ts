@@ -1025,16 +1025,15 @@ export function createLegionTool(deps: {
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each `plan_task` block is a task. " +
         "Its `steps` names the roles in execution order. A task with no needs includes an implementation step; a task that " +
         "tests or reviews other tasks may omit it. Such a task reads the pull request Legion opens from the joined work. " +
+        "A task with only `acceptance:owner` and needs is taken. " +
         "A step may name a key after its role, as in `planner:k implementer:k tester reviewer`. Keys contain lowercase " +
         "letters, digits and hyphens, start with a letter, and have at most 32 bytes. Acceptance uses `owner`; other roles " +
         "may use another key or no key. A key names one agent, including across roles. Do not assign an implementation " +
         "agent to pass its own work. A retained key keeps its stored agent name; other agents take free role or numbered " +
         "names. Each step runs on its named claim. Unkeyed steps have agents of their own. " +
         "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
-        "passes its own steps, from their joined work; that pass is not an attestation permitting merge. " +
-        "A task with only `acceptance:owner` and needs is taken. The owner signs off its own pull request head, " +
-        "the join of the heads its needs passed at. That sign-off forwards no earlier report and records no per-task verdict. " +
-        "Independent tasks run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
+        "passes its own steps, from their joined work; that pass is not an attestation permitting merge. Independent tasks " +
+        "run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
         "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
         "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
         "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
@@ -1043,8 +1042,8 @@ export function createLegionTool(deps: {
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, a task whose only step is " +
-        "`acceptance:owner` and no needs, which this release of Legion does not carry out yet, or a change to a running task " +
+        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, a task with no needs whose only step is " +
+        "`acceptance:owner`, which this release of Legion does not carry out yet, or a change to a running task " +
         "beyond its text: stop that task first; and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +

@@ -104,8 +104,8 @@ var implementerReviewer = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
 // with a cause of each kind is answered both, and none of them records anything. A plan of two
 // tasks that no task needs is refused for that reason, beside the reason of their two merges; a
 // plan of two tasks where b needs a, whose one task that no task needs is b, is taken. A task whose
-// only step is acceptance:owner is taken with needs and refused without them.
-// A plan both checks take is recorded as the one fact the workflow reads (intake.PlanGiven) and answered with
+// only step is acceptance:owner is taken with needs and refused without them. A plan both checks
+// take is recorded as the one fact the workflow reads (intake.PlanGiven) and answered with
 // its tasks, each with its needs, and the tasks the version added as the store recorded them,
 // none here. No id decides whether a registration given again is the one taken (intake.ApplyFact
 // applies every PlanGiven), so each registration reaches this handler, which stores nothing, under
@@ -118,8 +118,8 @@ var implementerReviewer = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
 // old: len(t.Needs) == 0 && len(t.Steps) == 1
 // new: len(t.Steps) == 1
 // fails at: "register version 8", which wants 200 and its two tasks.
-// old: len(t.Needs) == 0
-// new: false
+// old: if len(t.Needs) == 0 &&
+// new: if false &&
 // fails at: assertPlanRefused for version 9, which must refuse the no-needs task.
 func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 	h, facts, statuses := planHarness(t)

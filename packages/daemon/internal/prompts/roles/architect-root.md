@@ -252,11 +252,7 @@ every issue beneath it has left the workflow. Where the project opens a producti
 also waits for that check to pass. That check runs in the tester's own session, on the pull request,
 and needs no acceptance from you. For a no-PR next change, coordinate independent results as `skill://legion-worker/references/next-change-with-no-pull-request.md` says.
 Your acceptance comes before the merge where the issue's task holds your step `acceptance:owner`.
-When acceptance is step 1, the task starts on the joined work of its needs and sends you an `owner-step`.
-You accept that task's own branch and pull request head, not a separate head for each need.
-Read `dispatch results --issue <issue>` at that joined head and the evidence from the needed tasks.
-An acceptance-only task with no needs remains refused.
-Otherwise, the pass of the step before acceptance moves the issue to `accepting` (in the
+Where acceptance follows another step, the pass of the step before acceptance moves the issue to `accepting` (in the
 default steps, the reviewer's approval). That step's notice of it comes to you for the root, and
 for another issue when neither its own architect nor an architect between it and the root holds its
 role. For that acceptance, read `dispatch results --issue <issue>` at the head that step passed, the tester's

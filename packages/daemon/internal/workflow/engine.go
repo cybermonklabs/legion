@@ -3944,15 +3944,9 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	}
 	view, w := s.issue, s.walk
 	issue = &view
-	accepted, err := acceptedRoleOn(*issue, w)
+	report, _, err := e.acceptedReportOn(ctx, tx, *issue, w)
 	if err != nil {
 		return intake.Result{}, err
-	}
-	var report record.PhaseRow
-	if accepted != "" {
-		if report, err = e.phaseRowOn(ctx, tx, *issue, w, accepted); err != nil {
-			return intake.Result{}, err
-		}
 	}
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
@@ -3990,6 +3984,23 @@ func acceptedRoleOn(issue record.Issue, w Walk) (claim.Role, error) {
 		return "", fmt.Errorf("sign off %s: task %s of its line %v has no step before its acceptance", issue.Key, w.Task, w.Line)
 	}
 	return claim.Role(w.Steps[place.Position-2].Role), nil
+}
+
+// acceptedReportOn is the report the owner's acceptance of issue accepts on w: the phases row of
+// the role acceptedRoleOn names. An acceptance with no earlier role accepts the task's own joined
+// head, so it answers the zero row and joined.
+func (e *Engine) acceptedReportOn(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (report record.PhaseRow, joined bool, err error) {
+	accepted, err := acceptedRoleOn(issue, w)
+	if err != nil {
+		return record.PhaseRow{}, false, err
+	}
+	// phaseRowOn stamps the row it answers with the issue even for an empty role, so a first
+	// acceptance reads no row at all and forwards the zero row.
+	if accepted == "" {
+		return record.PhaseRow{}, true, nil
+	}
+	report, err = e.phaseRowOn(ctx, tx, issue, w, accepted)
+	return report, false, err
 }
 
 // oweSlot records the approval with a request for admission to account for its slot in this

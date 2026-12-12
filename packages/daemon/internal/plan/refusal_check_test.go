@@ -33,7 +33,7 @@ func merging(task Task) Task {
 // besideTheMerges says whether r is the reason of a plan of more than one task that merges, or of
 // more than one task that no task needs: what this release does not carry out yet (Supported), the
 // reason a plan of several merges gets beside its own causes until a later release carries such a
-// plan out. TestThePlanValidatorRefusesEightPlansAndTakesFour names no such reason, and takes one
+// plan out. TestThePlanValidatorRefusesSevenPlansAndTakesFour names no such reason, and takes one
 // beside the causes it names.
 func besideTheMerges(r Refusal) bool {
 	return r.Task == "" && strings.HasPrefix(r.Reason, "the plan has ") && strings.HasSuffix(r.Reason, notYet)
@@ -118,9 +118,9 @@ func holdsCauses(t *testing.T, p Plan, got []Refusal, want []refusalCause) {
 	}
 }
 
-// TestThePlanValidatorRefusesEightPlansAndTakesFour is the check c-refusal: a table test of the
+// TestThePlanValidatorRefusesSevenPlansAndTakesFour is the check c-refusal: a table test of the
 // plan validator (Refusals), with the plans of the check that this release carries out. Legion
-// refuses eight, and the test holds each refusal by its task and its cause, with the tasks and the
+// refuses seven, and the test holds each refusal by its task and its cause, with the tasks and the
 // words of the plan that cause reads (refusalCause): (1) task a needs b and b needs a, a cycle of a
 // and b; (2) a role that nobody defines, prober; (3) an implementation task that no step attests;
 // (4) a step that attests a task, tester:k, names the key k of that task's implementation step,
@@ -130,14 +130,14 @@ func holdsCauses(t *testing.T, p Plan, got []Refusal, want []refusalCause) {
 // by themselves, ta has the step tester, needs a and b and attests a, and tb has the step tester,
 // needs a and b and attests b: ta waits for the merge of b, which waits for tb, which waits for the
 // merge of a, which waits for ta, a cycle of the four; (7) a later version of a plan whose task a
-// is done adds to task t, which it keeps, a step tester that attests a; (8) task z has the one step
-// acceptance:owner and needs no task, so its reason names z and says this release does not carry
-// it out yet. With a need of task a, `implementer tester`, that acceptance-only task is taken.
+// is done adds to task t, which it keeps, a step tester that attests a.
 // A refused plan holds no other reason but the one of a plan of several merges (besideTheMerges),
-// which (5) and (6) get beside their causes. Legion takes four plans, with no reason: the
-// acceptance-only task with needs, one where a tester attests the work and no reviewer does,
-// one where a reviewer attests it and no tester does, and one where the reviewer and the
-// implementer have one model, which no rule of this release reads, so plain steps.
+// which (5) and (6) get beside their causes. Legion takes four plans, with no reason: one where a
+// tester attests the work and no reviewer does, one where a reviewer attests it and no tester does,
+// one where the reviewer and the implementer have one model, which no rule of this release reads,
+// so plain steps, and one where task z has the one step acceptance:owner and needs task a,
+// `implementer tester`. An acceptance-only task that needs no task is refused for a cause of its
+// own, which no plan of the check reads (TestSupportedRefusesWhatThisReleaseDoesNotCarryOut).
 // The check's other plans need what this release has not built: a part of another task and
 // a task with both steps and a sub-owner need sub-owners, a role's model and one agent on roles of
 // two models need models of roles, a plan whose owner does the implementation step needs the
@@ -150,14 +150,13 @@ func holdsCauses(t *testing.T, p Plan, got []Refusal, want []refusalCause) {
 // taken out (waitCycleReasons), under which (6) is taken and (5) lacks that cause; the refusal of
 // a task only where every step of the plan that attests it names one of its implementation keys,
 // in place of the refusal of each such step, under which (4) is taken; a validator that requires a
-// reviewer step, under which the plan the tester alone attests is refused; the refusal of a
-// step that attests a done task taken out (doneAttestedReasons), under which (7) is taken; and
-// stepReasons without its acceptance-only refusal, under which the no-needs case (8) is taken.
-// Control for the taken case (8), in plan/validate.go, stepReasons:
+// reviewer step, under which the plan the tester alone attests is refused; and the refusal of a
+// step that attests a done task taken out (doneAttestedReasons), under which (7) is taken.
+// Control for the taken case (5), in plan/validate.go, stepReasons:
 // old: len(t.Needs) == 0 && len(t.Steps) == 1
 // new: len(t.Steps) == 1
-// fails at: holdsCauses in "taken 8: z has only acceptance:owner and needs a", which wants no refusal.
-func TestThePlanValidatorRefusesEightPlansAndTakesFour(t *testing.T) {
+// fails at: holdsCauses in "taken 5: z has only acceptance:owner and needs a", which wants no refusal.
+func TestThePlanValidatorRefusesSevenPlansAndTakesFour(t *testing.T) {
 	t.Parallel()
 	impl, reviewed := "implementer", "implementer reviewer"
 	heldSeven := Plan{ArtifactID: "plan-md", Version: 1, Tasks: []Task{stepsTask(t, "a", reviewed), stepsTask(t, "t", "reviewer", "a")}}
@@ -197,11 +196,8 @@ func TestThePlanValidatorRefusesEightPlansAndTakesFour(t *testing.T) {
 			plan:     Plan{ArtifactID: "plan-md", Version: 2, Tasks: []Task{stepsTask(t, "a", reviewed), stepsTask(t, "t", "reviewer reviewer", "a")}},
 			standing: Standing{RouteChecked: true, Later: true, Held: &heldSeven, Done: []string{"a"}},
 			want:     []refusalCause{{task: "t", kind: attestsDone, tasks: []string{"a", "t"}, words: []string{"reviewer"}}}},
-		{name: "taken 8: z has only acceptance:owner and needs a",
+		{name: "taken 5: z has only acceptance:owner and needs a",
 			plan: Plan{Tasks: []Task{stepsTask(t, "a", "implementer tester"), stepsTask(t, "z", "acceptance:owner", "a")}}},
-		{name: "refused 8: z has only acceptance:owner and needs no task",
-			plan: Plan{Tasks: []Task{stepsTask(t, "z", "acceptance:owner")}},
-			want: []refusalCause{{task: "z", kind: acceptanceOnly, tasks: []string{"z"}, words: []string{"acceptance:owner", "This release of Legion does not carry it out yet"}}}},
 		{name: "taken 1: a tester attests the work, and no reviewer",
 			plan: Plan{Tasks: []Task{stepsTask(t, "a", "implementer tester")}}},
 		{name: "taken 2: a reviewer attests the work, and no tester",

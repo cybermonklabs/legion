@@ -146,8 +146,8 @@ func TestAVersionTheRouteLeftToTheWorkflowIsJudgedWhole(t *testing.T) {
 // old: len(t.Needs) == 0 && len(t.Steps) == 1
 // new: len(t.Steps) == 1
 // fails at: mustTake of "version 2 with needs".
-// old: len(t.Needs) == 0
-// new: false
+// old: if len(t.Needs) == 0 &&
+// new: if false &&
 // fails at: assertPlanRefusal of version 3, which must refuse the no-needs task.
 func TestTheWorkflowTakesALaterAcceptanceOnlyTaskWithNeedsAndRefusesOneWithout(t *testing.T) {
 	t.Parallel()

@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -184,7 +183,7 @@ func TestASignOffNamesItsTask(t *testing.T) {
 // Control in workflow/engine.go, acceptedRoleOn:
 // old: if ok && place.Position == 1 && len(w.Needs) > 0 {
 // new: if false {
-// fails at: "the owner's sign-off of z" in both subtests, with no step before its acceptance.
+// fails at: "ApplyFact sign-off-z: … has no step before its acceptance" in both subtests.
 func TestAnAcceptanceOnlyTaskSignsOffItsOwnJoinedHead(t *testing.T) {
 	t.Parallel()
 	for _, dependent := range []bool{false, true} {
@@ -220,18 +219,7 @@ func TestAnAcceptanceOnlyTaskSignsOffItsOwnJoinedHead(t *testing.T) {
 			pr := f.pulls["z"]
 			pr.HeadSHA = "joined-z"
 			seedPR(t, f.pool, pr)
-			var joined intake.TaskJoined
-			onTask(t, f.pool, f.engine, key, "z", func(_ context.Context, _ pgx.Tx, s TaskScope) error {
-				row, _ := s.plan.TaskOf("z")
-				inputs, ready := s.plan.JoinInputs("z")
-				if !ready {
-					t.Fatal("z's passed input is not ready to join")
-				}
-				joined = intake.TaskJoined{Issue: key, Generation: 1, Task: "z", Branch: row.BranchOf(key),
-					Needs: row.Needs, Attempt: row.JoinAttempt, Head: pr.HeadSHA, Inputs: inputs, SourceHeads: inputs}
-				return nil
-			})
-			mustTake(t, "z's joined work", apply("joined-z", joined))
+			joinEnds(t, f.pool, f.engine, key, "z")
 			z = tasksOf(t, f.pool, f.engine, key)["z"]
 			if z.StepWait != record.StepWaitNone || issueAt(t, f.pool, key) != phase.Accepting {
 				t.Fatalf("after the join, z stands %+v, want accepting with no wait", z)
@@ -242,7 +230,7 @@ func TestAnAcceptanceOnlyTaskSignsOffItsOwnJoinedHead(t *testing.T) {
 				told[0].Phase != phase.Accepting || told[0].Role != "acceptance" {
 				t.Fatalf("z's acceptance told %+v, want one owner-step %+v", told, want)
 			}
-			for _, data := range []string{z.BranchOf(key), fmt.Sprintf("%s#%d", pr.Repo, pr.Number), pr.HeadSHA} {
+			for _, data := range []string{z.BranchOf(key), prName(pr.Repo, pr.Number), pr.HeadSHA} {
 				if !strings.Contains(told[0].Reason, data) {
 					t.Fatalf("z's owner-step omitted %q: %s", data, told[0].Reason)
 				}
@@ -260,13 +248,14 @@ func TestAnAcceptanceOnlyTaskSignsOffItsOwnJoinedHead(t *testing.T) {
 			if after := f.evidence(); !reflect.DeepEqual(after, before) {
 				t.Fatalf("the owner's sign-off wrote attestation rows: before %+v, after %+v", before, after)
 			}
-			z = tasksOf(t, f.pool, f.engine, key)["z"]
+			signed := tasksOf(t, f.pool, f.engine, key)
+			z = signed["z"]
 			if z.PassedHead != pr.HeadSHA || z.JoinedHead != pr.HeadSHA {
 				t.Fatalf("z accepted %+v, want its own pull request head %s", z, pr.HeadSHA)
 			}
 			if dependent {
-				assertTask(t, tasksOf(t, f.pool, f.engine, key), "z", record.TaskPassed, stepPlace(1))
-				y := tasksOf(t, f.pool, f.engine, key)["y"]
+				assertTask(t, signed, "z", record.TaskPassed, stepPlace(1))
+				y := signed["y"]
 				if y.State != record.TaskRunning || y.Place != stepPlace(1) || y.StepWait != record.StepWaitJoin {
 					t.Fatalf("z's pass left y at %+v, want its first step waiting for the join", y)
 				}
@@ -276,16 +265,7 @@ func TestAnAcceptanceOnlyTaskSignsOffItsOwnJoinedHead(t *testing.T) {
 				if retros := besideMergeRetros(t, f); retros != 0 {
 					t.Fatalf("non-final z opened %d retros, want none", retros)
 				}
-				onTask(t, f.pool, f.engine, key, "y", func(_ context.Context, _ pgx.Tx, s TaskScope) error {
-					inputs, ready := s.plan.JoinInputs("y")
-					if !ready {
-						t.Fatal("y's signed-off input is not ready to join")
-					}
-					joined = intake.TaskJoined{Issue: key, Generation: 1, Task: "y", Branch: y.BranchOf(key),
-						Needs: y.Needs, Attempt: y.JoinAttempt, Head: f.heads["y"], Inputs: inputs, SourceHeads: inputs}
-					return nil
-				})
-				mustTake(t, "y's join after z passed", apply("joined-y", joined))
+				joinEnds(t, f.pool, f.engine, key, "y")
 				if starts := startsOfTask(t, f.pool, key, claim.RoleImplementer, "y"); len(starts) != 1 {
 					t.Fatalf("y's joined input started %+v, want its implementer", starts)
 				}
@@ -298,16 +278,11 @@ func TestAnAcceptanceOnlyTaskSignsOffItsOwnJoinedHead(t *testing.T) {
 				t.Fatalf("the signed-off joined head left z at %+v, want merging", z)
 			}
 			starts := startsOfTask(t, f.pool, key, claim.RoleMerger, "z")
-			if len(starts) != 1 || !strings.Contains(starts[0].Task, fmt.Sprintf("%s#%d", pr.Repo, pr.Number)) ||
+			if len(starts) != 1 || !strings.Contains(starts[0].Task, prName(pr.Repo, pr.Number)) ||
 				strings.Contains(starts[0].Task, handoffLabel+":") {
 				t.Fatalf("z's merger starts = %+v, want its own pull request and no earlier report", starts)
 			}
-			var retros []record.SuperviseRequest
-			for _, start := range superviseRowsOf(t, f.pool, key, "start") {
-				if start.RetroRun != 0 {
-					retros = append(retros, start)
-				}
-			}
+			retros := retroStartsOf(supervisesSince(t, f.pool, key, 0))
 			if len(retros) != 1 || retros[0].Role != claim.RoleImplementer || retros[0].PlanTask != "z" ||
 				startClaim(t, key, retros[0]) != claim.Token(treeRoleToken(t, key, claim.RoleArchitect)) {
 				t.Fatalf("z's retro starts = %+v, want one for its owner beside the merger", retros)
@@ -341,7 +316,7 @@ func TestTheFirstAcceptanceWithoutNeedsStillHasNoAcceptedRole(t *testing.T) {
 // Control in workflow/engine.go, acceptedRoleOn:
 // old: if ok && place.Position == 1 && len(w.Needs) > 0 {
 // new: if false {
-// fails at: "the first acceptance before testing", with no step before its acceptance.
+// fails at: "ApplyFact first-sign-off: … has no step before its acceptance".
 func TestAFirstAcceptanceForwardsNoReportToItsNextStep(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,

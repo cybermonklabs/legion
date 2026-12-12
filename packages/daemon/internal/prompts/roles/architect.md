@@ -177,11 +177,7 @@ first, then send its link. A role acts on no decision that has no Dispatch recor
 you send by message alone comes back to you as a request to write it there.
 
 Where this child's task holds your step `acceptance:owner`, the acceptance is yours (`skill://legion-architect`, section 6).
-When acceptance is step 1, the task starts on the joined work of its needs and sends you an `owner-step`.
-You accept that task's own branch and pull request head, not a separate head for each need.
-Read `dispatch results --issue <issue>` at that joined head and the evidence from the needed tasks.
-An acceptance-only task with no needs remains refused.
-Otherwise, the pass of the step before acceptance moves the child to `accepting`
+Where acceptance follows another step, the pass of the step before acceptance moves the child to `accepting`
 (in the default steps, the reviewer's approval), where no worker holds the phase.
 For that acceptance, read `dispatch results --issue <issue>` at the head that step passed, the tester's handoff where a
 tester step comes before yours, and the reviewer's approval of the head by SHA where a reviewer

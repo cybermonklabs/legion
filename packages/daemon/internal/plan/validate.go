@@ -626,11 +626,11 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // (Sinks), more than one task that merges (Merging), a role block, and, for each task, `owner`, a
 // task that is a part of another (Places), the key owner on a role but acceptance, acceptance with
 // a key but owner or with none, a task whose only step is acceptance:owner and that needs no task,
-// a role named at two steps, no implementer in any other task that needs no task or has a step of the type
-// implementation, each step of a role that reads a pull request before its task's implementer
-// step, and each step after the implementer's whose role d gives the type implementation, since
-// Legion's retro of a task with an implementer is done by the implementer. A plan of several
-// tasks, and a task's `needs`, are taken: each task starts once
+// a role named at two steps, no implementer in any other task that needs no task or has a step of
+// the type implementation, each step of a role that reads a pull request before its task's
+// implementer step, and each step after the implementer's whose role d gives the type
+// implementation, since Legion's retro of a task with an implementer is done by the implementer. A
+// plan of several tasks, and a task's `needs`, are taken: each task starts once
 // the tasks it needs have passed their own steps, before attestation. Tasks that do not need each
 // other run at one time. The work of the one task that no task needs merges as the issue's.
 // Any other key is taken: it names the agent of its steps (AgentOf).
@@ -704,14 +704,14 @@ var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "accept
 // stepReasons adds Supported's causes in the steps of t to found, in this order: a task whose only
 // step is acceptance:owner and that needs no task, which has no other cause; each step that names
 // the key owner on a role but acceptance, or acceptance with a key but owner or with none, in step
-// order; each role named at two steps, at its first two; no implementer in a task that needs no task or has a step of
-// the type implementation, named by its first such step; each step of a role that reads a pull
-// request before the task's implementer step, in step order, named by its word as the plan writes
-// it; and each step after the implementer's whose role d gives the type implementation, in step
-// order. A task with no implementer that needs other tasks and has no step of the type
-// implementation has none of the last three causes: its steps read the pull request Legion opens
-// for it (readsPullRequest). The owner does the accepting step in this release, so a key on it but
-// owner would name an agent Legion does not run it in.
+// order; each role named at two steps, at its first two; no implementer in a task that needs no
+// task or has a step of the type implementation, named by its first such step; each step of a role
+// that reads a pull request before the task's implementer step, in step order, named by its word as
+// the plan writes it; and each step after the implementer's whose role d gives the type
+// implementation, in step order. A task with no implementer that needs other tasks and has no step
+// of the type implementation has none of the last three causes: its steps read the pull request
+// Legion opens for it (readsPullRequest). The owner does the accepting step in this release, so a
+// key on it but owner would name an agent Legion does not run it in.
 func stepReasons(t Task, d Deployment, found *reasons) {
 	// Acceptance alone can read the joined work of needed tasks, but with no needs it has no
 	// work to accept. Keep that refusal alone, without another reason for having no implementer.

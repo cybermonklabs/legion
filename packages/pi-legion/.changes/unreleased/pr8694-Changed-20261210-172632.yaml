@@ -1,8 +1,7 @@
 kind: Changed
 body: |-
-    The `legion` tool's `register_plan` description allows an acceptance-only task with needs.
-    The owner signs off that task's own pull request head, the join of its needs.
-    An acceptance-only task with no needs remains a `PLAN_REFUSED` cause that this release does not carry out yet.
+    The `legion` tool's description of `register_plan` says that Legion takes a task whose only step is `acceptance:owner` when that task needs other tasks.
+    Among the `PLAN_REFUSED` causes it names a task with no needs whose only step is `acceptance:owner`, which this release of Legion does not carry out yet.
 time: 2026-12-10T17:26:32Z
 custom:
     Issue: pr8694

@@ -220,6 +220,9 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 		{name: "a task that needs no task and has no implementer", plan: oneTask("a", "tester reviewer"), want: []Refusal{
 			{Task: "a", Reason: "task a has no step implementer and needs no task, so its steps have no work to read." + yet},
 		}},
+		{name: "a task whose only step is acceptance:owner and that needs no task", plan: oneTask("z", "acceptance:owner"), want: []Refusal{
+			{Task: "z", Reason: "task z has acceptance:owner as its only step and needs no task, so its acceptance has no work to accept." + yet},
+		}},
 		{name: "a role two times in a task", plan: oneTask("a", "implementer reviewer reviewer"),
 			want: []Refusal{{Task: "a", Reason: "task a names the role reviewer at steps 2 and 3." + yet}}},
 		{name: "acceptance with no key", plan: oneTask("a", "implementer acceptance"),
@@ -607,18 +610,14 @@ func counting(count int) []shown { return []shown{{count: count}} }
 // check that finds a cause for each item of the plan is held to it: a `needs` word that names no
 // task, a role nobody defines, a step's key, a step that reads a pull request with no implementer
 // before it, a task whose only step is acceptance:owner and that needs none, and a step of the type
-// implementation after the implementer's. A kind with MostReasons causes or fewer is named whole. Each kind has
-// its own bound, so a cycle is named whatever else the plan has, and the reasons named keep the
-// order the checks find them in, the dropped ones left out. Each case holds the task and the word
-// or step each reason names, and each count, in order; none holds a sentence. The fault is a
-// refusal that names every cause, or one bound for the whole refusal, under which the plan of a
-// ring of 22 tasks, each needing a word that names no task, names 20 of those words and counts its
-// cycle among the rest. The control is reasons.add with its bound taken out, under which each case
-// past the bound names every cause.
-// Control in plan/validate.go, reasons.add:
-// old: if r.found[kind] > MostReasons {
-// new: if false {
-// fails at: "the refusal holds %d reasons, want %d" in "acceptance-only tasks, past the bound".
+// implementation after the implementer's. A kind with MostReasons causes or fewer is named whole.
+// Each kind has its own bound, so a cycle is named whatever else the plan has, and the reasons
+// named keep the order the checks find them in, the dropped ones left out. Each case holds the task
+// and the word or step each reason names, and each count, in order; none holds a sentence. The
+// fault is a refusal that names every cause, or one bound for the whole refusal, under which the
+// plan of a ring of 22 tasks, each needing a word that names no task, names 20 of those words and
+// counts its cycle among the rest. The control is reasons.add with its bound taken out, under which
+// each case past the bound names every cause.
 func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 	d := Deployment{Roles: BuiltinRoles()}
 	steps := func(words ...[]string) Plan { return oneTask("a", strings.Join(slices.Concat(words...), " ")) }
