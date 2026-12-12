@@ -542,7 +542,7 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
 
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,
 the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
-takes (below), the two nesting-layout specs `chromium-layout` takes (below) and the stubbed
+takes (below), the nesting-layout specs `chromium-layout` takes (below) and the stubbed
 layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the last three
 projects of the list run.
 
@@ -550,27 +550,27 @@ projects of the list run.
 It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
 The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root during the first read and an open Reply displaced to the next page.
 
-`e2e/deep-layout.e2e.ts` draws the five documents named by `DEEP_DOCUMENTS` on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` draws every other corpus document as a stored version at 1280 by 720 and reads it again on the same page resized to 390 by 844.
+`e2e/deep-layout.e2e.ts` draws the seven documents named by `DEEP_DOCUMENTS` on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` draws every other corpus document as a stored version at 1280 by 720 and reads it again on the same page resized to 390 by 844.
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
-Both run in `chromium-layout` alone, which the full lane's layout job runs beside the regular shards (.github/ci-notes/dispatch-browser.md#layout-job), each step or document under a deadline the row holds.
+They and `e2e/margin-ask-layout.e2e.ts` run in `chromium-layout` alone, which the full lane's layout job runs beside the regular shards (.github/ci-notes/dispatch-browser.md#layout-job), each step or document under a deadline the row holds.
 The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.
 `e2e/deep-layout.e2e.ts` also holds two independently selectable ask rows: `an open ask in a 33-deep list keeps twenty characters of room` and `an open ask in 60 nested quotes keeps twenty characters of room`.
 Both take their Markdown and expected parsed shape from the shared fixture table.
 The first reads `ask`, `ask-in-list-nested-8-deep` and `ask-in-list-nested-33-deep`; the second reads `ask-in-quotes-nested-60-deep`.
 All four cases check the question's room, and both narrow cases put back a frame gate that counts its left side alone as a negative control.
 The top-level and 8-deep cases also compare the frame's geometry with the base, and the 33-deep case checks that removing the nesting gates reports the editor's page-scroll.
-The three nested-ask corpus documents remain in the shallow rows' selection too.
+The nested-ask corpus documents remain in the shallow rows' selection too.
 `e2e/shallow-layout.e2e.ts` also holds one row that reads the corpus documents that hold a list or a quote until its 2 px control has parted a kept one from the base at each window.
-Each compares against a base, and its record names it.
+The deep and shallow specs compare against a base, and each record names it.
 By default the base is the head's own page with the nesting gates taken out of its stylesheets (`nestingGates` in `e2e/nesting-layout.ts`).
 With `DISPATCH_E2E_LAYOUT_BASE_WEB_DIST` set, the base is another build's web dist: each row opens a second page whose document, scripts and stylesheets come from that dist, against this run's server, and refuses a base page that holds a nesting gate.
-Build the base and run both specs against it, from the repository root, with the harness's Postgres provider set as above:
+Build the base and run the layout specs against it, from the repository root, with the harness's Postgres provider set as above:
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --commit <base> --web-only --out "$TMPDIR/layout-base"
 cd packages/dispatch
 DISPATCH_E2E_LAYOUT_BASE_WEB_DIST="$TMPDIR/layout-base/web" \
-  bun run e2e -- e2e/deep-layout.e2e.ts e2e/shallow-layout.e2e.ts --project=chromium-layout
+  bun run e2e -- --project=chromium-layout
 ```
 
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
@@ -1425,7 +1425,7 @@ another tab's sign-out on the lease that tab renews (`SIGN_OUT_RENEW_MS`,
 `SIGN_OUT_LEASE_MS`), which a secure context never reaches.
 
 `nestingLayoutProject`:
-`chromium-layout`, the one project of `e2e/deep-layout.e2e.ts` and `e2e/shallow-layout.e2e.ts`
+`chromium-layout`, the one project of `e2e/deep-layout.e2e.ts`, `e2e/margin-ask-layout.e2e.ts` and `e2e/shallow-layout.e2e.ts`
 (`nestingLayoutSpecs`, e2e/configurations.ts), which `chromium`, `iphone`, `webkit` and `firefox` ignore.
 The full lane's layout job runs it with four workers beside the regular shards, whose lanes name
 their projects and leave this one out (.github/ci-notes/dispatch-browser.md#layout-job).

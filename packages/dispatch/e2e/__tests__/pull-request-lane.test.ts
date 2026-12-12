@@ -171,7 +171,7 @@ const layoutSuiteScript = readFileSync(
   "utf8"
 );
 
-// The two complete nesting-layout specs run in the full lane's layout job, beside the regular
+// The complete nesting-layout specs run in the full lane's layout job, beside the regular
 // shards. The full and pull-request lanes are listed whole with the shard script's own projects;
 // a row a lane lacks is on none of its legs. The layout job is listed with its script's own
 // selection, and only once the four listings this file starts at its top have ended, fulfilled or
@@ -196,11 +196,12 @@ test(
     ).toEqual([]);
     expect(layout.some((row) => row.file.endsWith("deep-layout.e2e.ts"))).toBe(true);
     expect(layout.some((row) => row.file.endsWith("shallow-layout.e2e.ts"))).toBe(true);
+    expect(layout.some((row) => row.file.endsWith("margin-ask-layout.e2e.ts"))).toBe(true);
     expect(new Set(layout.map(rowKey)).size).toBe(layout.length);
     const everyListed = rowsOfListing(await defaultSelection);
     expect(
       everyListed.filter(inLayoutFile).map(rowKey).sort(),
-      "the layout job's rows against every row of both specs in the default selection"
+      "the layout job's rows against every row of its specs in the default selection"
     ).toEqual(layout.map(rowKey).sort());
     for (const [name, listed] of [
       ["the full lane", fullSelection],

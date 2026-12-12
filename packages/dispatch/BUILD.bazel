@@ -355,7 +355,7 @@ _SHARDS = 6
     ]
 ]
 
-# Both complete nesting-layout specs, beside the regular shards, on four real-stack workers.
+# Complete nesting-layout specs, beside the regular shards, on four real-stack workers.
 step_test(
     name = "e2e_layout",
     timeout = "eternal",

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Both complete nesting-layout specs on four real-stack workers, beside the regular shards.
+# The complete nesting-layout specs on four real-stack workers, beside the regular shards.
 # Run from packages/dispatch:
 #   ../../.github/scripts/dispatch-browser-layout-suite.sh <connections>
 # The layout job of dispatch-browser.yaml supplies the downloaded binaries, dashboard, browser
@@ -30,7 +30,7 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME=report-layout.zip
 rm -f "$RUNNER_TEMP/suite-status"
 { NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
     bunx playwright test --config e2e/playwright.config.ts --project=chromium-layout \
-      'e2e/(deep-layout|shallow-layout)\.e2e\.ts$' --workers=4 \
+      'e2e/(deep-layout|margin-ask-layout|shallow-layout)\.e2e\.ts$' --workers=4 \
       --reporter=list,blob,./e2e/failure-reporter.ts 2>&1 ||
     echo "$?" > "$RUNNER_TEMP/suite-status"; } | tee "$RUNNER_TEMP/playwright-log.txt"
 status=0

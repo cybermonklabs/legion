@@ -2,12 +2,12 @@
  *  room its column leaves (`e2e/deep-layout.e2e.ts`, `e2e/shallow-layout.e2e.ts`).
  *
  *  A list item, a quote and a decision block indent their content while the box that holds them
- *  leaves room for that indent and twenty characters of text, and indent no further past that
- *  point (`nesting-room.css` in `@legion/proof-editor`, and the document rules of
- *  `web/src/styles.css`, which this file calls the nesting gates). The deep rows draw the five
- *  deepest documents of the pmdoc corpus on each page that draws a document; the shallow rows draw
- *  every other corpus document as a stored version and hold each of its blocks to the box the base
- *  draws it in.
+ *  leaves room for that indent and twenty zeros of the widest font of the text they hold, and
+ *  indent no further past that point (`nesting-room.css` and `nesting-room.ts` in
+ *  `@legion/proof-editor`, and the document rules of `web/src/styles.css`, which this file calls
+ *  the nesting gates). The deep rows draw the seven deep documents (`DEEP_DOCUMENTS`) on each page
+ *  that draws a document; the shallow rows draw every other corpus document as a stored version
+ *  and hold each of its blocks to the box the base draws it in.
  *
  *  THE BASE. `DISPATCH_E2E_LAYOUT_BASE_WEB_DIST` names the web dist of the build the rows compare
  *  against: the `web/` directory that `packages/envoy/scripts/build-dispatch-build.sh --web-only`
@@ -63,14 +63,18 @@ export const WINDOW = { height: 720, width: 1280 } as const;
 export const PHONE = { height: 844, width: 390 } as const;
 export type Viewport = { readonly height: number; readonly width: number };
 
-/** The five deepest documents of the corpus, each with the depth of its deepest level: a list and
- *  its item count as one level, and so do a quote and a typed block. */
+/** The deep documents: the five deepest of the corpus, and two of them with a first-level and
+ *  then a second-level heading before the text of their deepest level, so every level above the
+ *  headings must leave room in the headings' fonts. Each is given with the depth of its deepest
+ *  level: a list and its item count as one level, and so do a quote and a typed block. */
 export const DEEP_DOCUMENTS = [
   { deepest: 33, name: "list-nested-33-deep" },
   { deepest: 49, name: "list-nested-49-deep-with-blank-lines" },
   { deepest: 50, name: "list-items-chained-50-deep" },
   { deepest: 100, name: "quotes-nested-100-deep" },
   { deepest: 32, name: "typed-blocks-nested-32-deep" },
+  { deepest: 33, name: "list-nested-33-deep-with-headings" },
+  { deepest: 100, name: "quotes-nested-100-deep-with-headings" },
 ] as const;
 
 /** The corpus document of one paragraph, whose page the deep rows read the chrome of. */
@@ -84,9 +88,9 @@ export const VIEWS: readonly View[] = ["editable", "version", "description"];
 /** How far two boxes may part and still be the same box. */
 const TOLERANCE_PX = 1;
 
-/** Where an indent and twenty characters fit their holder within this, the deep rows take either
- *  indent: the gate reads `20ch` and the row reads twenty zeros drawn, which a layout unit's
- *  rounding can part by less than this. */
+/** Where an indent and twenty zeros fit their holder within this, the deep rows take either
+ *  indent: the gate reads the editor's own drawing of twenty zeros, or `20ch`, and the row reads
+ *  twenty zeros drawn in a probe, which a layout unit's rounding can part by less than this. */
 const BOUNDARY_PX = 0.5;
 
 /** The nesting gates a page of this build holds: the library's item and quote gates and the
@@ -376,7 +380,8 @@ function shapeOfBlocks(blocks: readonly TextBlock[]): DocumentShape {
 
 /** The shape of a tree as ProseMirror writes it as JSON. A list and its item are one level, a
  *  quote and a typed block are one each, and a block of any other kind that holds blocks is read
- *  as a typed block: the five deep documents hold lists, quotes, callouts and paragraphs alone. */
+ *  as a typed block: the deep documents hold lists, quotes, callouts, headings and paragraphs
+ *  alone. */
 export function shapeOf(tree: DocumentJSON): DocumentShape {
   const blocks: TextBlock[] = [];
   const walk = (node: DocumentJSON, path: readonly string[], level: number): void => {
@@ -545,13 +550,16 @@ export function shapeDifferences(
   return differences;
 }
 
-/** `shape` with `typed` after the text of its first block at its deepest level: what typing at the
- *  end of the deepest block leaves. */
+/** `shape` with `typed` after the text of the last block at its deepest level: what typing at the
+ *  end of that block leaves. */
 export function typedAtDeepest(shape: DocumentShape, typed: string): DocumentShape {
-  const deepest = shape.blocks.findIndex((block) => block.level === shape.deepest);
+  let last = -1;
+  shape.blocks.forEach((block, index) => {
+    if (block.level === shape.deepest) last = index;
+  });
   return shapeOfBlocks(
     shape.blocks.map((block, index) =>
-      index === deepest ? { ...block, text: `${block.text}${typed}` } : block
+      index === last ? { ...block, text: `${block.text}${typed}` } : block
     )
   );
 }
@@ -560,9 +568,10 @@ export function typedAtDeepest(shape: DocumentShape, typed: string): DocumentSha
 // Geometry.
 
 /** One list, quote or typed-block level: the inline start of its content box from the content box
- *  of the level that holds it, that holder's content width, its own content width, and the width
- *  of twenty zeros in its font. A list's level is its item's `li`, a typed block's its content
- *  hole; the editor's root holds the top level. */
+ *  of the level that holds it, that holder's content width, its own content width, and the widest
+ *  twenty zeros among the fonts of the text blocks it holds, its nested levels' included, or in
+ *  its own font where it holds none. A list's level is its item's `li`, a typed block's its
+ *  content hole; the editor's root holds the top level. */
 interface LevelBox {
   readonly kind: "list" | "quote" | "typed";
   readonly depth: number;
@@ -666,6 +675,16 @@ function readGeometry(root: Element, selectors: typeof SELECTORS): string {
     return depth;
   };
   const rootBox = content(root);
+  const blocks = [...root.querySelectorAll(selectors.texts)].filter((element) => !chrome(element));
+  // The room a level must leave is for every text block it holds, at any depth, an empty one too:
+  // the reader types into it next.
+  const widest = new Map<Element, number>();
+  for (const block of blocks) {
+    const twenty = twentyOf(block);
+    for (let at = block.parentElement; at !== null && at !== root; at = at.parentElement) {
+      if (isLevel.has(at)) widest.set(at, Math.max(widest.get(at) ?? 0, twenty));
+    }
+  }
   const levelBoxes = levels.map((element) => {
     const own = content(element);
     const holder = content(holderOf(element));
@@ -676,12 +695,12 @@ function readGeometry(root: Element, selectors: typeof SELECTORS): string {
       holderWidth: holder.width,
       kind,
       offset: own.left - holder.left,
-      twenty: twentyOf(element),
+      twenty: widest.get(element) ?? twentyOf(element),
       width: own.width,
     };
   });
-  const textBoxes = [...root.querySelectorAll(selectors.texts)]
-    .filter((element) => !chrome(element) && (element.textContent ?? "") !== "")
+  const textBoxes = blocks
+    .filter((element) => (element.textContent ?? "") !== "")
     .map((element) => ({
       depth: depthOf(element),
       text: (element.textContent ?? "").slice(0, 40),
@@ -706,8 +725,9 @@ export function narrowTexts(geometry: Geometry): TextBox[] {
 }
 
 /** The verdict on each level of the head's drawing against the base's: where the base's indent
- *  and twenty zeros fit the holder's content width at the head, the head keeps the base's indent;
- *  where they do not, the head's content starts where its holder's starts. */
+ *  and twenty zeros of the widest font of the text the level holds at the head fit the holder's
+ *  content width at the head, the head keeps the base's indent; where they do not, the head's
+ *  content starts where its holder's starts. */
 interface LevelVerdict {
   readonly index: number;
   readonly kind: LevelBox["kind"];
@@ -762,7 +782,8 @@ export function levelVerdicts(
         `the ${level.kind} level at depth ${level.depth} (level ${index}) starts ` +
           `${level.offset.toFixed(2)} px into its holder, whose content is ` +
           `${level.holderWidth.toFixed(2)} px wide, where the base indents it ` +
-          `${theirs.offset.toFixed(2)} px and twenty zeros take ${level.twenty.toFixed(2)} px: ` +
+          `${theirs.offset.toFixed(2)} px and twenty zeros of its widest text take ` +
+          `${level.twenty.toFixed(2)} px: ` +
           (fits === "boundary"
             ? "it is at the boundary, so it keeps the base's indent or starts at 0"
             : fits
@@ -1027,8 +1048,9 @@ export interface GateCount {
 
 /** Counts the nesting gates of the page's stylesheets, takes them out, or puts back the ones it
  *  took out. A gate is a style rule whose inline-start margin or padding reads both a percentage
- *  and `ch`, the room for twenty characters measured against the containing block: no other rule
- *  of the app's stylesheets does. Runs in the page. */
+ *  and `ch`: the room its level keeps (`--proof-nesting-room`, or `20ch` where the editor gives the
+ *  level none) measured against the containing block. No other rule of the app's stylesheets
+ *  does. Runs in the page. */
 function nestingGates(mode: "count" | "remove" | "restore"): string {
   type Owner = CSSStyleSheet | CSSGroupingRule;
   type Taken = { owner: Owner; index: number; text: string; selector: string };
@@ -1239,10 +1261,11 @@ export async function nudgeIndents(page: Page, on: boolean): Promise<void> {
 }
 
 // ------------------------------------------------------------------------------------------------
-// Typing at the end of the deepest block.
+// Typing at the end of the last block of the deepest level.
 
-/** The deepest text block's text, and the point at the end of its last line, inside its content
- *  box, after it is scrolled to the middle of the window. Runs in the page. */
+/** The text of the last text block of the deepest level, and the point at the end of its last
+ *  line, inside its content box, after it is scrolled to the middle of the window. Runs in the
+ *  page. */
 function deepestEnd(root: Element, selectors: typeof SELECTORS): string {
   const levels = new Set(root.querySelectorAll(selectors.levels));
   const chrome = (element: Element): boolean => {
@@ -1260,7 +1283,7 @@ function deepestEnd(root: Element, selectors: typeof SELECTORS): string {
     for (let at = block.parentElement; at !== null && at !== root; at = at.parentElement) {
       if (levels.has(at)) mine += 1;
     }
-    if (mine > depth) {
+    if (mine >= depth) {
       deepest = block;
       depth = mine;
     }
@@ -1283,8 +1306,8 @@ function deepestEnd(root: Element, selectors: typeof SELECTORS): string {
   });
 }
 
-/** Clicks at the end of the deepest text block and types `typed` with the page's keyboard, and
- *  answers that block's text before the click and its level. */
+/** Clicks at the end of the last text block of the deepest level and types `typed` with the page's
+ *  keyboard, and answers that block's text before the click and its level. */
 export async function typeAtDeepestEnd(
   page: Page,
   editor: Locator,

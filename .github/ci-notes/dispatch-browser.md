@@ -1349,9 +1349,12 @@ fails fails the leg, and the trace it carries is of its one attempt, which the c
 
 ## Layout job
 
-The two complete nesting-layout specs, `packages/dispatch/e2e/deep-layout.e2e.ts` and `shallow-layout.e2e.ts`, on a machine of their own beside the shard legs.
+The complete nesting-layout specs run on a machine of their own beside the shard legs.
+Deep-document rows live in `packages/dispatch/e2e/deep-layout.e2e.ts`.
+The margin regression lives in `packages/dispatch/e2e/margin-ask-layout.e2e.ts`.
+Shallow comparisons live in `packages/dispatch/e2e/shallow-layout.e2e.ts`.
 They run in the Playwright project `chromium-layout` (`packages/dispatch/e2e/playwright.config.ts#nestingLayoutProject`), which runs no other file.
-`chromium`, `iphone`, `webkit` and `firefox` ignore both files, and no lane of `.github/scripts/dispatch-browser-shard-suite.sh` names the project, so no regular shard runs one of their rows.
+`chromium`, `iphone`, `webkit` and `firefox` ignore those files, and no lane of `.github/scripts/dispatch-browser-shard-suite.sh` names the project, so no regular shard runs one of their rows.
 The project stays in Playwright's default selection, so the duplicate-row and no-browser listings, which name no project, still read every row.
 `packages/dispatch/e2e/__tests__/pull-request-lane.test.ts` lists the full and pull-request lanes and this job's own selection and holds each row to this job alone.
 

@@ -1,6 +1,6 @@
-/** The five deep documents of the pmdoc corpus (`DEEP_DOCUMENTS`), each drawn on the three
- *  pages that draw a document, at a 1280 by 720 window: an issue's spec, which takes typing,
- *  version 1 of that spec, and a priority's description. Each row stores its document through the
+/** The seven deep documents (`DEEP_DOCUMENTS`), each drawn on the three pages that draw a
+ *  document, at a 1280 by 720 window: an issue's spec, which takes typing, version 1 of that
+ *  spec, and a priority's description. Each row stores its document through the
  *  API and opens the page as a person does, so the page fetches the tree it draws. Then, each step
  *  under a deadline the row itself holds (`deadlineStep`, `e2e/nesting-layout.ts`), so a step
  *  that hangs fails alone and the row goes on:
@@ -19,17 +19,19 @@
  *  3. every text block that holds text, at every depth, has a content box at least as wide as
  *     twenty zeros of its own font;
  *  4. each list, quote and typed-block level keeps the base's indent from the level that holds it
- *     where the base's indent and twenty zeros fit that level's content width, and starts its
- *     content where its holder's starts where they do not (`levelVerdicts`; the base is
- *     `e2e/nesting-layout.ts`'s "THE BASE");
- *  5. on the editable page alone, a click at the end of the deepest block and the keys `zz` leave
- *     that block's text followed by `zz` in the drawing, in the editor's document and in its
- *     `getMarkdown()` read back by the headless engine, with every other block and the nesting
- *     unchanged and the caret inside the part of the column the window shows; steps 1 and 2 then
- *     hold again.
+ *     where the base's indent and twenty zeros fit that level's content width, the zeros in the
+ *     widest font among the text blocks the level holds at the head, its nested levels' included,
+ *     and starts its content where its holder's starts where they do not (`levelVerdicts`; the
+ *     base is `e2e/nesting-layout.ts`'s "THE BASE");
+ *  5. on the editable page alone, a click at the end of the last block of the deepest level and
+ *     the keys `zz` leave that block's text followed by `zz` in the drawing, in the editor's
+ *     document and in its `getMarkdown()` read back by the headless engine, with every other block
+ *     and the nesting unchanged and the caret inside the part of the column the window shows;
+ *     steps 1 and 2 then hold again.
  *
  *  The base must fail step 1 or step 3 for `list-nested-33-deep` and `quotes-nested-100-deep` on
- *  each page, which those rows hold, so the rows see the defect they hold the head against. The
+ *  each page, which those rows hold, so the rows see the defect they hold the head against; the
+ *  two documents with headings hold the head alone, and ask nothing of the base. The
  *  control row stores `list-nested-33-deep` with its deepest level taken off and holds that step 0
  *  refuses it before any geometry is read. The chrome control row draws `list-nested-33-deep` as a
  *  priority's description beside a one-paragraph one, holds that step 2 passes there and that the
@@ -39,10 +41,10 @@
  *
  *  The two ask rows store four corpus documents as versions: `ask`, `ask-in-list-nested-8-deep`,
  *  `ask-in-list-nested-33-deep` and `ask-in-quotes-nested-60-deep`. Step 0 checks each against its
- *  fixture's parsed shape, and its question paragraph must have twenty zeros of room. Step 1
- *  permits only an unchanged clipped ask card inside `#review-margin` that
- *  the base also shows; the editor's page-scroll and every other breach always fail. Taking out
- *  the nesting gates on the 33-deep list must make step 1 report the editor's page-scroll.
+ *  fixture's parsed shape, and its question paragraph must have twenty zeros of room. Step 1 must
+ *  find no breach at all; the base's breaches are recorded beside the head's and excuse none.
+ *  Taking out the nesting gates on the 33-deep list must make step 1 report the editor's
+ *  page-scroll.
  *  At the top level and in the 8-deep list, where the box that holds the ask's frame has room for
  *  the frame's borders, its padding and twenty characters, the frame keeps the base's geometry: its
  *  content starts where the base's does and its question is as wide. In the 33-deep list and the
@@ -411,7 +413,7 @@ async function checkDeepView(
     const typedShape = typedAtDeepest(expected, TYPED);
     const typing = await deadlineStep(
       record.steps,
-      "step 5: typing at the end of the deepest block",
+      "step 5: typing at the end of the last block of the deepest level",
       DEADLINES.type,
       async () => {
         const before = await typeAtDeepestEnd(page, editor, TYPED);
@@ -638,6 +640,8 @@ test(CHROME_CONTROL_TITLE, async ({ browser }, testInfo) => {
 /** How far two readings of one box may part and still be the same box. */
 const SAME_PX = 1;
 
+/** A corpus ask stored as a version. `room` says whether the box that holds the ask's frame has
+ *  room for the frame's borders, its padding and twenty characters (`wide`) or not (`narrow`). */
 interface AskDocument {
   readonly fixture: string;
   readonly name: string;
@@ -683,12 +687,14 @@ const ASK_ROWS: readonly { readonly asks: readonly AskDocument[]; readonly title
 ];
 
 /** A gate for the ask's frame that steps it back over its 4 px left border and 1 rem left padding
- *  alone, where the box that holds it leaves less than those and twenty characters, and keeps its
- *  1 rem right padding and 1 px right border: its question then has 37 px less than the holder
- *  where the gate stays open, and 17 px less where it steps back. */
+ *  alone, where the box that holds it leaves less than those and the room of its text, and keeps
+ *  its 1 rem right padding and 1 px right border: its question then has 37 px less than the
+ *  holder where the gate stays open, and 17 px less where it steps back. It reads the room the
+ *  page's own gate reads, so it parts from that gate only at the frame's right side. */
 const LEFT_ONLY_ASK_GATE =
   ".dispatch-doc .milkdown .editor .proof-typed-block-ask:not(:where(.not-prose, .not-prose *)) {" +
-  " margin-left: clamp(calc(-4px - 1rem), calc((100% - 4px - 1rem - 20ch) * 1000), 0px)" +
+  " margin-left: clamp(calc(-4px - 1rem)," +
+  " calc((100% - 4px - 1rem - var(--proof-nesting-room, 20ch)) * 1000), 0px)" +
   " !important; margin-right: 0px !important; padding-right: 1rem !important; }";
 
 const LEFT_ONLY_ASK_GATE_ID = "deep-layout-left-only-ask-gate";
@@ -791,29 +797,6 @@ function leftOnlyGateProblems(gated: AskReading): string[] {
   ];
 }
 
-/** The review margin's ask card has a pre-existing clip, repaired separately. Only that same
- *  card clipped by that same margin, with unchanged geometry, is outside this row's verdict. */
-function breachesBeyond(head: LayoutReading, base: LayoutReading): LayoutReading {
-  const knownClips = base.breaches.filter(
-    ({ kind, locator, detail }) =>
-      kind === "clipped" &&
-      /^\[data-testid="ask-[a-f0-9-]+"\]$/.test(locator) &&
-      detail.includes("aside#review-margin")
-  );
-  return {
-    ...head,
-    breaches: head.breaches.filter(
-      (breach) =>
-        !knownClips.some(
-          (known) =>
-            breach.kind === known.kind &&
-            breach.locator === known.locator &&
-            breach.detail === known.detail
-        )
-    ),
-  };
-}
-
 interface SeededAsk extends AskDocument {
   readonly expected: DocumentShape;
   readonly question: string;
@@ -860,7 +843,14 @@ async function checkAsk(
       DEADLINES.layout,
       () => page.evaluate(measureLayout)
     );
-    if (!layout.ok) fail("step 1", [layout.error]);
+    const step1: { base?: string[]; head?: string[] } = {};
+    record.readings.step1 = step1;
+    if (layout.ok) {
+      step1.head = breachLines(layout.value);
+      fail("step 1", step1.head);
+    } else {
+      fail("step 1", [layout.error]);
+    }
 
     const room = await deadlineStep(record.steps, "the question's room", DEADLINES.levels, () =>
       readLevels(editor)
@@ -884,44 +874,42 @@ async function checkAsk(
       const { geometry, layout: baseLayout, problems } = baseReading.value;
       const baseAsk = readingOf(geometry);
       record.readings.base = baseAsk;
+      // The base's breaches are evidence of what the head repairs, and excuse none of the head's.
+      step1.base = breachLines(baseLayout);
       fail("the base", problems);
-      if (layout.ok) {
-        record.readings.step1 = { base: breachLines(baseLayout), head: breachLines(layout.value) };
-        fail("step 1", breachLines(breachesBeyond(layout.value, baseLayout)));
-      }
       if (ask.room === "wide") {
         fail(
           "the frame's geometry",
           head === undefined ? ["no reading of the head's ask"] : frameChanges(head, baseAsk)
         );
       }
-      if (ask.questionLevel === 34) {
-        const ungated = await deadlineStep(
-          record.steps,
-          "step 1 with nesting gates removed",
-          DEADLINES.layout,
-          () => readBase(browser, { kind: "gates-removed" }, page, ask.seeded, ask.expected)
-        );
-        if (ungated.ok) {
-          fail("the removed nesting gates", ungated.value.problems);
-          const reported = breachesBeyond(ungated.value.layout, baseLayout);
-          record.readings.withoutNestingGates = breachLines(reported);
-          if (
-            !reported.breaches.some(
-              ({ kind, locator }) =>
-                kind === "page-scroll" && locator === '[aria-label="Document editor"]'
-            )
-          ) {
-            fail("step 1 control", [
-              "removing the nesting gates did not report the editor's page-scroll",
-            ]);
-          }
-        } else {
-          fail("step 1 control", [ungated.error]);
-        }
-      }
     } else {
       fail("the base", [baseReading.error]);
+    }
+
+    if (ask.questionLevel === 34) {
+      const ungated = await deadlineStep(
+        record.steps,
+        "step 1 with nesting gates removed",
+        DEADLINES.layout,
+        () => readBase(browser, { kind: "gates-removed" }, page, ask.seeded, ask.expected)
+      );
+      if (ungated.ok) {
+        fail("the removed nesting gates", ungated.value.problems);
+        record.readings.withoutNestingGates = breachLines(ungated.value.layout);
+        if (
+          !ungated.value.layout.breaches.some(
+            ({ kind, locator }) =>
+              kind === "page-scroll" && locator === '[aria-label="Document editor"]'
+          )
+        ) {
+          fail("step 1 control", [
+            "removing the nesting gates did not report the editor's page-scroll",
+          ]);
+        }
+      } else {
+        fail("step 1 control", [ungated.error]);
+      }
     }
 
     if (ask.room === "narrow") {

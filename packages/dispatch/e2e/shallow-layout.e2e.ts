@@ -1,6 +1,7 @@
-/** Every Markdown document of the pmdoc corpus but the five deep ones (`DEEP_DOCUMENTS`), stored
- *  as an issue's spec and drawn on the page of its version 1 at a 1280 by 720 window, then read
- *  again on that page once the window is resized to 390 by 844, at the base
+/** Every Markdown document of the pmdoc corpus but the seven deep ones (`DEEP_DOCUMENTS`, which
+ *  also names the two documents made from deep ones with headings, so they are left out here),
+ *  stored as an issue's spec and drawn on the page of its version 1 at a 1280 by 720 window, then
+ *  read again on that page once the window is resized to 390 by 844, at the base
  *  (`e2e/nesting-layout.ts`, "THE BASE") and at the head.
  *
  *  At each window a document is kept where the base draws it within the layout rule
