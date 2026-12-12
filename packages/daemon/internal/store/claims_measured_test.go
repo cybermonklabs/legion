@@ -725,6 +725,32 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	migrateThrough(t, migrating, shownClaimsVersion)
 	took := time.Since(began)
 	migratedVisibility := requireVacuumMeasuredClaims(t, migrating)
+	requireSameMeasuredClaimPages(t, "control baseline before planting", baseVisibility, migratedVisibility)
+	var visibleBlock int64 = -1
+	for _, page := range migratedVisibility {
+		if page.allVisible {
+			visibleBlock = page.block
+			break
+		}
+	}
+	if visibleBlock < 0 {
+		t.Fatal("control not run: the matched fixture has no visible claim page")
+	}
+	var plantedToken string
+	if err := migrating.pool.QueryRow(ctx, `select token from claims where (ctid::text::point)[0]::bigint = $1 limit 1`, visibleBlock).Scan(&plantedToken); err != nil {
+		t.Fatalf("find a claim on the control page: %v", err)
+	}
+	if _, err := migrating.pool.Exec(ctx, `update claims set failure = failure where token = $1`, plantedToken); err != nil {
+		t.Fatalf("plant a hidden head page: %v", err)
+	}
+	migratedVisibility, err = measuredClaimsVisibility(ctx, migrating)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sameMeasuredClaimPages(baseVisibility, migratedVisibility) {
+		t.Fatal("control not run: the planted write did not change page visibility")
+	}
+	t.Logf("control planted a hidden head page at block %d", visibleBlock)
 	requireSameMeasuredClaimPages(t, "seed before and after migration", baseVisibility, migratedVisibility)
 	migratedPages := claimsPages(t, migrating)
 	migrating.Close()
