@@ -1287,12 +1287,13 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 // and pays one round trip for each setting.
 //
 // A search of the present runs two statements in this transaction, the bm25 read and the
-// statement that ranks the page from its answer (readBM25), so the transaction is REPEATABLE READ:
-// both read one snapshot, and an item a write moves out of the search's filters between them (an
-// issue's status changed, a comment hidden) is in neither or in both. Under READ COMMITTED the page
-// statement can see a write the read did not, and answer an issue of a status the search leaves
-// out. The transaction writes nothing, so it meets no serialization failure. A search at a cut
-// runs one statement and keeps the default.
+// statement that ranks the page from its answer (readBM25InScan), so the transaction is REPEATABLE
+// READ: both read one snapshot, and an item a write moves out of the search's filters between them
+// (an issue's status changed, a comment hidden) is in neither or in both. Under READ COMMITTED the
+// page statement can see a write the read did not, and answer an issue of a status the search
+// leaves out. The transaction writes nothing, so it meets no serialization failure. Its scan holds
+// the read's plan settings after its own (searchScanBeforeBM25Read), made in this same Exec. A
+// search at a cut runs one statement and keeps the default.
 func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
 	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
@@ -2561,9 +2562,11 @@ func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.S
 // pays for an embedding it would throw away. At a cut the same round trip also reads whether any
 // plain word of the query gives a lexeme (plainto_tsquery of each word, stopWordsOnly), which a
 // search at a cut chooses its post pipeline by (ranksFirstAtACut); a search of the present reads
-// no such value, so it sends numnode alone. A query that names an issue by key answers
-// that issue even when it holds no lexeme any item matches, so numnode cannot refuse it and its
-// round trip is not made: the key forms need no statement at all (searchOwnIssueKeys), and typing
+// no such value, so it needs numnode alone, which the query's reading the route took already
+// holds (searchEngine.nodes), and sends a statement for it only where no reading was taken. A
+// query that names an issue by key answers that issue even when it holds no lexeme any item
+// matches, so numnode cannot refuse it and its round trip is not made: the key forms need no
+// statement at all (searchOwnIssueKeys), and typing
 // a key is what the bar does on every keystroke. Nor does such a query need the lexeme read: the
 // plain word that holds its key's number gives a lexeme, so its words alone choose rightly. It
 // tries meaning search first when an embedder is configured. It falls back to keywords if the
@@ -2634,9 +2637,14 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		const nodesSQL = "select numnode(websearch_to_tsquery('english', $1))"
 		var nodes int
 		step := trace.start(searchStepNumnode)
-		if parameters.versions == nil {
+		switch {
+		case parameters.versions == nil && parameters.engine != nil:
+			// The route read the query before the search (searchAnswer), and that reading holds
+			// the same numnode (searchEngine.nodes), so the check sends no statement.
+			nodes = parameters.engine.nodes
+		case parameters.versions == nil:
 			err = s.deps.Store.Pool.QueryRow(ctx, nodesSQL, parameters.text).Scan(&nodes)
-		} else {
+		default:
 			var lexemes bool
 			err = s.deps.Store.Pool.QueryRow(ctx,
 				nodesSQL+", exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
@@ -3036,7 +3044,15 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
-	tx, err := s.beginKeywordScan(ctx, bound)
+	var tx pgx.Tx
+	var err error
+	if parameters.versions == nil {
+		// A search of the present reads its candidates first (readBM25InScan), so its transaction
+		// makes the read's plan settings beside its own.
+		tx, err = s.beginSearchScan(ctx, searchScanBeforeBM25Read(searchKeywordScan), bound)
+	} else {
+		tx, err = s.beginKeywordScan(ctx, bound)
+	}
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -3056,7 +3072,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	}
 	arguments := searchQueryArguments(parameters)
 	if parameters.versions == nil {
-		read, err := readBM25(ctx, tx, parameters, bound)
+		read, err := readBM25InScan(ctx, tx, parameters, bound, time.Now())
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
@@ -3098,7 +3114,14 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	started := time.Now()
 	bound, _ := s.searchBounds(ctx)
-	tx, err := s.beginMeaningScan(ctx)
+	var tx pgx.Tx
+	var err error
+	if parameters.versions == nil {
+		// As runKeywordSearch's: the read's plan settings go with the transaction's own.
+		tx, err = s.beginSearchScan(ctx, searchScanBeforeBM25Read(searchMeaningScan), bound)
+	} else {
+		tx, err = s.beginMeaningScan(ctx)
+	}
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -3135,7 +3158,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	parameters.noteShape(ctx, shape)
 	arguments := searchMeaningQueryArguments(parameters, vector, s.deps.Embedder.Identity())
 	if parameters.versions == nil {
-		read, err := readBM25(ctx, tx, parameters, bound)
+		read, err := readBM25InScan(ctx, tx, parameters, bound, time.Now())
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
