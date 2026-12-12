@@ -2137,9 +2137,11 @@ service on a job whose other steps would start it for nothing.
 
 Two jobs over packages/pi-legion, both calling ci-job-pi-legion.yaml
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file). pi-legion runs
-the plugin's test suite with what only it needs - jj, the pinned Oh My Pi, Go and the go-daemon
-restore for daemon-pane's `go run`, the NATS service controller-start-omp.test.ts's role claim
-needs, and a Postgres service - on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone.
+the plugin's test suite with what only it needs - jj, the pinned Oh My Pi, Go with the go-daemon
+restore for daemon-pane's `go run` and the go-envoy-test restore for the envoy module's builds
+(.github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon), the
+NATS service controller-start-omp.test.ts's role claim needs, and a Postgres service - on
+ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone.
 The Postgres service is for controller-start-omp.test.ts's open-records cases: the controller's
 re-read of its open Dispatch records over a compaction, a restart and a refused read, and a
 person's message over a hand-over and a Dispatch outage, on a real Dispatch server built from this

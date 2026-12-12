@@ -545,7 +545,7 @@ func TestRegisterResponseGolden(t *testing.T) {
 }
 
 // The ready request is what the plugin posts once its session can be prompted, and again carrying
-// the capability report the session measured at an idle tick of the 5 s interval it already runs
+// the capability report the session measured at an idle tick of its 5 s capability interval
 // (LEGION-663, INFRA-927): the one request body of the claim routes the contract pins, since the
 // report is the one with a shape of its own.
 func TestReadyRequestGolden(t *testing.T) {

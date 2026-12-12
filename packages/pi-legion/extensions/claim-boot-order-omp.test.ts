@@ -168,16 +168,24 @@ interface Worker {
   holder(): string;
   claimCount(): number;
   claimPaths(): readonly string[];
+  /** Ends the worker, its stdin closed as `runLegionPane` ends a pane, and answers what it wrote
+   *  to stderr once it exited, the claim boot's own `[legion]` log lines among them: omp closes
+   *  its RPC stream as it exits, and the stream's close names its whole stderr (`spawnRpc`). */
+  stderrAtExit(): Promise<string>;
 }
 
 /**
  * Starts one phase worker against its stand-in: the daemon's claim routes, the Envoy listener
  * that keeps one message for the worker's role, and the model gateway, with `boundMs` as the
  * claim boot's first-turn bound (LEGION_CLAIM_FIRST_TURN_BOUND_MS), so a case drives that bound
- * rather than waiting out the 30 seconds a deployment runs on.
+ * rather than waiting out the 30 seconds a deployment runs on. `retryFirstDelayMs`, where a case
+ * names one, is the first wait before a role claim the listener answered 503 is made again
+ * (LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS), so a case that meets a 503 waits less than the 1 s a
+ * deployment runs on.
  */
 async function startWorker(options: {
   readonly boundMs: number;
+  readonly retryFirstDelayMs?: number;
   readonly resetFirst?: boolean;
   readonly takeover?: boolean;
   readonly predecessor?: string;
@@ -399,6 +407,9 @@ async function startWorker(options: {
         LEGION_STATE_DIR: state,
         LEGION_WORKSPACE: workspace,
         LEGION_CLAIM_FIRST_TURN_BOUND_MS: String(options.boundMs),
+        ...(options.retryFirstDelayMs === undefined
+          ? {}
+          : { LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS: String(options.retryFirstDelayMs) }),
         LEGION_CLAIM_RECORD_FILE: claimRecord,
         ENVOY_URL: base,
         ENVOY_NATS_URL: nats,
@@ -497,6 +508,11 @@ async function startWorker(options: {
       });
       return Date.parse(RoleClaimEntrySchema.parse(JSON.parse(entry)).timestamp);
     },
+    async stderrAtExit() {
+      await rpc.end();
+      const error = await rpc.closed.catch((closedOn: unknown) => closedOn);
+      return error instanceof Error ? error.message : String(error);
+    },
   };
 }
 
@@ -581,7 +597,10 @@ test.skipIf(skip)(
   "a role brought back with no task takes its name at the bound, and the message kept for it starts its turn",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const boundMs = 5_000;
+    // One second: the case waits the bound out, so it is short, but it stays far above the time a
+    // claim takes once its timer fires, so a timer that fired early would bring the claim's stamp
+    // inside `boundMs` of the arming and the check on the two moments below would fail.
+    const boundMs = 1_000;
     const worker = await startWorker({ boundMs });
 
     const woken = await worker.nextTurn("the turn the kept message started");
@@ -615,13 +634,17 @@ test.skipIf(skip)(
   "a worker survives a lost role answer, but exits if another session takes the role",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const recovered = await startWorker({ boundMs: 0, resetFirst: true });
+    // The two workers share nothing — each has its own stand-in, scratch root and session — so
+    // they start together, and each one's checks read only its own.
+    const [recovered, contested] = await Promise.all([
+      startWorker({ boundMs: 0, resetFirst: true }),
+      startWorker({ boundMs: 0, resetFirst: true, takeover: true }),
+    ]);
     await recovered.roleClaimedAt();
     expect(recovered.claimCount()).toBe(3);
     expect(recovered.holder()).not.toBe("");
     process.kill(recovered.pid, 0);
 
-    const contested = await startWorker({ boundMs: 0, resetFirst: true, takeover: true });
     expect(await contested.exited).toBe(1);
     expect(contested.claimCount()).toBe(2);
     expect(contested.holder()).toBe("ses_other");
@@ -646,23 +669,27 @@ test.skipIf(skip)(
   "a lost first claim retries while its predecessor still holds the role",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const worker = await startWorker({
-      boundMs: 0,
-      predecessor: "ses_predecessor",
-      resetBeforeWrite: true,
-    });
+    // The two workers share nothing — each has its own stand-in, scratch root and session — so
+    // they start together, and each one's checks read only its own.
+    const [worker, contested] = await Promise.all([
+      startWorker({
+        boundMs: 0,
+        predecessor: "ses_predecessor",
+        resetBeforeWrite: true,
+      }),
+      startWorker({
+        boundMs: 0,
+        predecessor: "ses_predecessor",
+        resetBeforeWrite: true,
+        takeover: true,
+      }),
+    ]);
     await worker.roleClaimedAt();
     expect(worker.claimPaths()).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder"]);
     expect(worker.holder()).not.toBe("");
     expect(worker.holder()).not.toBe("ses_predecessor");
     process.kill(worker.pid, 0);
 
-    const contested = await startWorker({
-      boundMs: 0,
-      predecessor: "ses_predecessor",
-      resetBeforeWrite: true,
-      takeover: true,
-    });
     expect(await contested.exited).toBe(1);
     expect(contested.claimPaths()).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder"]);
     expect(contested.holder()).toBe("ses_other");
@@ -670,11 +697,24 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+/** The first wait before the claim the listener answered 503 is made again, in the case below:
+ *  short, so the case does not wait out the 1 s a deployment runs on. */
+const RETRY_FIRST_DELAY_MS = 50;
+
+// The listener's 503 to the conditional claim reaches the claim boot's outer retry
+// (`claimRoleAgainOnBusy`), which makes the claim again after its first wait, read from the pane's
+// environment (LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS). The boot's own log line of that wait names
+// the wait it took, so the case reads that the pane took the wait it was given.
 test.skipIf(skip)(
   "a worker keeps its conditional claim when a 503 reaches the outer retry",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const worker = await startWorker({ boundMs: 0, resetFirst: true, conditional503: true });
+    const worker = await startWorker({
+      boundMs: 0,
+      retryFirstDelayMs: RETRY_FIRST_DELAY_MS,
+      resetFirst: true,
+      conditional503: true,
+    });
     await worker.roleClaimedAt();
     expect(worker.claimCount()).toBe(3);
     expect(worker.claimPaths()).toEqual([
@@ -684,6 +724,9 @@ test.skipIf(skip)(
     ]);
     expect(worker.holder()).not.toBe("");
     process.kill(worker.pid, 0);
+    expect(await worker.stderrAtExit()).toContain(
+      `claim of Envoy role ${CLAIM_TOKEN} was answered 503 at attempt 1; claiming it again in ${RETRY_FIRST_DELAY_MS} ms`
+    );
   },
   COLD_PANE_GUARD_MS
 );

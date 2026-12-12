@@ -23,6 +23,7 @@ import {
   type DispatchStack,
   dispatchStackEnabled,
   startDispatchStack,
+  useDispatchServerBuild,
 } from "@legion/envoy-client/test/dispatch-stack";
 import {
   type Block,
@@ -182,6 +183,15 @@ const BUSY = "Working…";
  * the screen holds it verbatim.
  */
 const COLUMNS = 200;
+
+/**
+ * The first wait before a claim the listener answered 503 is made again, in the panes of the rows
+ * that wait out that backoff (LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS, which
+ * src/controller-session.ts reads through pi-shared's `roleClaimRetryFirstDelayMs`): a tenth of a
+ * deployment's 1 s, so the four waits of a claim that keeps meeting a 503 take 1.5 s rather than
+ * 15 s. The doubling, its cap and the count of tries stay the product's own.
+ */
+const BUSY_FIRST_DELAY_MS = 100;
 
 // Each case that starts Oh My Pi waits through its startup, which loads both extensions before
 // `/legion-controller-start` runs and took about 27 s of wall time (9 s of CPU) in a slow but
@@ -606,10 +616,14 @@ async function serveController(
  * holds the startup), the controller's environment (LEGION_CONTROLLER, its capability file, its
  * start message, the daemon, Envoy and its NATS server) and `args` (`CONTROLLER_ARGS` unless a
  * case drops the start word), against the controller's stand-in (`serveController`) with `hooks`.
+ * `launch.roleClaimRetryFirstDelayMs` is the first wait after a 503 to the role claim
+ * (LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS, 1 s by default), which a case that waits it out
+ * shortens.
  */
 async function startController(
   hooks: StandinHooks = {},
-  args: readonly string[] = CONTROLLER_ARGS
+  args: readonly string[] = CONTROLLER_ARGS,
+  launch: { readonly roleClaimRetryFirstDelayMs?: number } = {}
 ): Promise<ControllerSession> {
   const { binary, nats, root, home, workspace, sessions, state, base, turns } =
     await serveController("state.json", hooks);
@@ -642,6 +656,9 @@ async function startController(
         ENVOY_URL: base,
         ENVOY_NATS_URL: nats,
         LEGION_TEST_STARTUP_HOLD_URL: `${base}${STARTUP_HOLD_ROUTE}`,
+        ...(launch.roleClaimRetryFirstDelayMs === undefined
+          ? {}
+          : { LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS: String(launch.roleClaimRetryFirstDelayMs) }),
       },
       args,
       cols: COLUMNS,
@@ -1176,10 +1193,12 @@ async function controllerInbound(nats: string): Promise<ControllerInbound> {
 // `notifications.agent.<sid>`, where no session listens for a frame - reads as the no-responders
 // half and is caught rather than passing as the silent half. Neither ends before the send's
 // deadline, so each is sent from a process of its own (`sentAlone`) whose deadline is a few
-// seconds off rather than at this row's guard. That process sends the frame twice: once on the
-// row's deadline, the path every send of this file takes, and once on a bound of its own
-// (`withinMs`, `sendRelayFrameWithin`), the path the Envoy card rows and the background subagent
-// row send on, which names the cause the last of its one-second requests met: the server's 503
+// seconds off rather than at this row's guard, and the two processes run at once, the silent
+// half's once its session listens: each half reads only its own process's lines, so neither
+// waits out the other's deadlines. Each process sends the frame twice: once on the row's
+// deadline, the path every send of this file takes, and once on a bound of its own (`withinMs`,
+// `sendRelayFrameWithin`), the path the Envoy card rows and the background subagent row send on,
+// which names the cause the last of its one-second requests met: the server's 503
 // for the id nobody holds, nats.js's TIMEOUT for the session that never answers. The case needs
 // the NATS server and not the binary, so it runs wherever one is configured. Its guard holds
 // those two processes, each a Bun start and a connect before its two sends of a few seconds, so
@@ -1306,21 +1325,25 @@ await connection.close();`,
       `${babbling} answered "sure thing" on ${ROLE_TOPIC_PREFIX}${controllerToken(PROJECT)}: a word the relay protocol does not hold, so it took no frame`
     );
 
+    const unheard = `nobody-${randomUUID()}`;
+    // Include 503 in the ID to check that only the error cause is matched.
+    const sid = `silent-503-${randomUUID()}`;
+    // Taken and never answered: the send's one request is still out when its deadline comes.
+    await listens(sid, () => undefined);
+    // Neither half ends before its sends' deadlines, so the two processes send at once.
+    const [[unheardOutcome, unheardBounded], [silentOutcome, silentBounded]] = await Promise.all([
+      sentAlone(unheard),
+      sentAlone(sid),
+    ]);
+
     // The send on the deadline names the subject and its cause with no bound of its own between
     // them (`took no relay frame on <subject>: <cause>`), which only the catch of its wait's
     // deadline writes; the send on a bound of its own names that bound (`within <n> ms`).
-    const unheard = `nobody-${randomUUID()}`;
-    const [unheardOutcome, unheardBounded] = await sentAlone(unheard);
     expect(unheardOutcome).toMatch(new RegExp(`${unheard} took no relay frame on \\S+: .*503`));
     expect(unheardBounded).toMatch(
       new RegExp(`${unheard} took no relay frame .* within \\d+ ms: .*503`)
     );
 
-    // Include 503 in the ID to check that only the error cause is matched.
-    const sid = `silent-503-${randomUUID()}`;
-    // Taken and never answered: the send's one request is still out when its deadline comes.
-    await listens(sid, () => undefined);
-    const [silentOutcome, silentBounded] = await sentAlone(sid);
     expect(silentOutcome).toMatch(
       new RegExp(`${sid} took no relay frame on \\S+: .*still unanswered`)
     );
@@ -1569,17 +1592,30 @@ test.skipIf(skip)(
     // A lone ESC byte is the Esc key. Oh My Pi aborts the held request's connection itself; the
     // stand-in answers it at cleanup.
     session.terminal.write("\x1b");
-    await session.until("the interrupted start turn's assistant entry", async () =>
-      (await session.messages()).find(
+    // A Messages request after the start turn's, before the probe below is typed, is a turn the
+    // host started on its own after the abort: each wait until the probe fails on it at once.
+    const noRequestAfterStart = (): undefined => {
+      const extra = session.turns[1];
+      if (extra !== undefined) {
+        throw new Error(
+          `a model request came before the probe, on ${newestMessage(extra.request.body)}`
+        );
+      }
+      return undefined;
+    };
+    await session.until("the interrupted start turn's assistant entry", async () => {
+      noRequestAfterStart();
+      return (await session.messages()).find(
         ({ message }) =>
           message.role === "assistant" &&
           message.stopReason === "aborted" &&
           message.errorMessage === "Interrupted by user"
-      )
-    );
-    await session.until("the busy row to leave the screen", () =>
-      session.terminal.screen().includes(BUSY) ? undefined : true
-    );
+      );
+    });
+    await session.until("the busy row to leave the screen", () => {
+      noRequestAfterStart();
+      return session.terminal.screen().includes(BUSY) ? undefined : true;
+    });
     // The proposition is that the interrupted session starts no further turn, and a host that
     // does nothing emits no signal to await.
     await span(
@@ -1587,6 +1623,28 @@ test.skipIf(skip)(
       "a turn the host does not start leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no Messages request shows the absence"
     );
     expect(session.turns.length).toBe(1);
+
+    // A turn the host starts after that window is caught by the operator's own message, typed
+    // once the window has passed, as the RPC abort row's probe does: such a turn would be the
+    // second Messages request, ahead of the probe's, or a third once the probe's turn has settled.
+    const probe = `PROBE-${randomUUID().slice(0, 8)}`;
+    session.terminal.write(probe);
+    // Enter only once the composer holds the text, so the keystrokes reach the TUI as typing.
+    await session.shows("the probe in the composer", probe);
+    session.terminal.write("\r");
+    const next = await session.nextTurn("the probe's model request");
+    expect(newestMessage(next.request.body)).toContain(probe);
+    next.reply("Probe answered.");
+    await session.until("the session to settle on the probe's reply", async () => {
+      const extra = session.turns[2];
+      if (extra !== undefined) {
+        throw new Error(
+          `a model request came after the probe, on ${newestMessage(extra.request.body)}`
+        );
+      }
+      return (await isSettledOn(session, "Probe answered.")) ? true : undefined;
+    });
+    expect(session.turns).toHaveLength(2);
   },
   COLD_PANE_GUARD_MS
 );
@@ -1622,7 +1680,7 @@ test.skipIf(skip)(
 
 // The claim runs from the start command, after startup, in the terminal the operator reads: a
 // refusal there is shown as one warning naming the daemon's answer and the command that claims
-// again, and no start message is sent.
+// again, and no start message is sent, so the operator's next message is the first the model gets.
 test.skipIf(skip)(
   "the operator sees a claim refusal",
   async () => {
@@ -1643,6 +1701,30 @@ test.skipIf(skip)(
       "a start message the refused claim does not send leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no Messages request shows the absence"
     );
     expect(session.turns).toHaveLength(0);
+    // A start message sent after that window is caught by the operator's own message, typed once
+    // the window has passed: such a message would stand ahead of it in the session, so the first
+    // model request would carry the start message, as the start turn's own or ahead of the typed
+    // text. A request after the typed text's, before its turn has settled, fails the wait for that
+    // settle at once; once settled, the typed text's is the only request.
+    const typed = `TYPED-${randomUUID().slice(0, 8)}`;
+    session.terminal.write(typed);
+    // Enter only once the composer holds the text, so the keystrokes reach the TUI as typing.
+    await session.shows("the typed text in the composer", typed);
+    session.terminal.write("\r");
+    const first = await session.nextTurn("the first model request after the refusal");
+    expect(conversation(first.request)).not.toContain(START_MESSAGE_JSON);
+    expect(newestMessage(first.request.body)).toContain(typed);
+    first.reply("Typed message answered.");
+    await session.until("the typed text's turn to settle", async () => {
+      const extra = session.turns[1];
+      if (extra !== undefined) {
+        throw new Error(
+          `a model request came after the typed text's, on ${newestMessage(extra.request.body)}`
+        );
+      }
+      return (await isSettledOn(session, "Typed message answered.")) ? true : undefined;
+    });
+    expect(session.turns).toHaveLength(1);
   },
   COLD_PANE_GUARD_MS
 );
@@ -1653,22 +1735,38 @@ test.skipIf(skip)(
 // before the role claim (`claimWith`), so it is sent either way. The listener answers 503 to each
 // transport attempt of a claim (LISTENER_CALL_ATTEMPTS), so a claim answered 503 costs that many
 // requests. The control is a listener that answers one claim's attempts 503 and then takes the
-// claim: the wait shows, and the role lands.
+// claim: the wait shows, and the role lands. Both panes wait BUSY_FIRST_DELAY_MS first, not 1 s,
+// and the first wait's line on screen names it, so a pane that ignored the setting fails both.
+
+/** The first wait of the busy claim, as its line on screen names it (`claiming it again in <n>
+ *  ms`, `claimRoleAgainOnBusy`), once the screen shows that line. */
+async function firstBusyWait(session: ControllerSession): Promise<number> {
+  const shown = await session.until(
+    "a wait of the busy claim on screen",
+    () =>
+      /was answered 503 at attempt 1; claiming it again in (\d+) ms/.exec(
+        session.terminal.screen()
+      )?.[1]
+  );
+  return Number(shown);
+}
+
 test.skipIf(skip)(
   "a person's controller claim the listener keeps answering 503 shows each wait and then fails on screen",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     let landed = false;
-    const session = await startController({
-      roleSetBusy: () => true,
-      onRoleClaim: () => {
-        landed = true;
+    const session = await startController(
+      {
+        roleSetBusy: () => true,
+        onRoleClaim: () => {
+          landed = true;
+        },
       },
-    });
-    await session.shows(
-      "a wait of the busy claim on screen",
-      "was answered 503 at attempt 1; claiming it again in"
+      CONTROLLER_ARGS,
+      { roleClaimRetryFirstDelayMs: BUSY_FIRST_DELAY_MS }
     );
+    expect(await firstBusyWait(session)).toBe(BUSY_FIRST_DELAY_MS);
     await session.shows(
       "the busy claim's failure on screen",
       "the controller claim failed",
@@ -1685,14 +1783,15 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     let claims = 0;
     const landed = Promise.withResolvers<void>();
-    const session = await startController({
-      roleSetBusy: () => ++claims <= LISTENER_CALL_ATTEMPTS,
-      onRoleClaim: () => landed.resolve(),
-    });
-    await session.shows(
-      "a wait of the busy claim on screen",
-      "was answered 503 at attempt 1; claiming it again in"
+    const session = await startController(
+      {
+        roleSetBusy: () => ++claims <= LISTENER_CALL_ATTEMPTS,
+        onRoleClaim: () => landed.resolve(),
+      },
+      CONTROLLER_ARGS,
+      { roleClaimRetryFirstDelayMs: BUSY_FIRST_DELAY_MS }
     );
+    expect(await firstBusyWait(session)).toBe(BUSY_FIRST_DELAY_MS);
     await settled("the role claim the listener takes after its 503s", landed.promise);
     expect(claims).toBe(LISTENER_CALL_ATTEMPTS + 1);
   },
@@ -2134,6 +2233,13 @@ const recordsDirectories = useDispatchCliDirectories();
 const handoverDirectories = useDispatchCliDirectories();
 const outageDirectories = useDispatchCliDirectories();
 const refusedReadDirectories = useDispatchCliDirectories();
+
+/**
+ * The Dispatch server all four cases start, built once from this checkout by the first of them to
+ * start a stack and handed to each stack (`server`), rather than linked again into each stack's
+ * own directory.
+ */
+const dispatchServer = useDispatchServerBuild();
 
 /** The project's key in Dispatch: the daemon's project, as pi-legion names the re-read's project. */
 const DISPATCH_PROJECT = PROJECT.toUpperCase();
@@ -3013,13 +3119,13 @@ function forwardToStack(upstream: string, request: Request): Promise<Response> {
 }
 
 /**
- * Starts a case's real Dispatch in `directories`, its Envoy listener the stand-in at `base`.
- * Dispatch makes every send to a session on its own identity at the listener, and with none it
- * refuses each send before it calls the listener (`ErrNoListenerIdentity`,
- * packages/envoy/internal/dispatch/envoy/client.go, `Send`), so a person's message would never
- * reach the stand-in. The stack is given an account token file, as a deployment gives Dispatch its
- * projected token and as cmd/dispatch's own tests give theirs (`startDispatchProcessWith`): any
- * token, since the stand-in checks no bearer.
+ * Starts a case's real Dispatch in `directories`, its Envoy listener the stand-in at `base`, on
+ * the server this file builds once (`dispatchServer`). Dispatch makes every send to a session on
+ * its own identity at the listener, and with none it refuses each send before it calls the
+ * listener (`ErrNoListenerIdentity`, packages/envoy/internal/dispatch/envoy/client.go, `Send`), so
+ * a person's message would never reach the stand-in. The stack is given an account token file, as
+ * a deployment gives Dispatch its projected token and as cmd/dispatch's own tests give theirs
+ * (`startDispatchProcessWith`): any token, since the stand-in checks no bearer.
  */
 async function startCaseDispatch(
   directories: DispatchCliDirectories,
@@ -3029,6 +3135,7 @@ async function startCaseDispatch(
   await writeFile(accountToken, `${fixtureSecret("envoy")}\n`, { mode: 0o600 });
   return startDispatchStack({
     work: directories.stack,
+    server: await dispatchServer(),
     env: { ENVOY_URL: base, ENVOY_ACCOUNT_TOKEN_FILE: accountToken },
   });
 }
@@ -3511,7 +3618,10 @@ for (const variant of ["the start claim never answers", "the start command never
 }
 
 // An older daemon's notice waits while its listener registration lapses. When it returns, the
-// controller reads the notice once. When the controller loses its role both lanes close.
+// controller reads the notice once. When the controller loses its role both lanes close. The
+// controller runs on a 250 ms registration heartbeat (ENVOY_HEARTBEAT_MS, which pi-envoy reads),
+// since each step the row waits for - a refused registration, the one accepted again, the role's
+// end - comes at a heartbeat's pass.
 test.skipIf(skip)(
   "a legacy notice is read once after registration returns and the controller lanes close when the role ends",
   async () => {
@@ -3548,7 +3658,7 @@ test.skipIf(skip)(
         onUnsubscribe: (topics) => unregistered.push(...topics),
         roleHeldBy: () => otherHolder,
       },
-      { slackChannels: [SLACK_CHANNEL], heartbeatMs: 2_000 }
+      { slackChannels: [SLACK_CHANNEL], heartbeatMs: 250 }
     );
     const claimed = await session.until("the controller role's claim", () => sid);
     await session.until("the registration that carries the lane and the channel", () =>

@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   statSync,
+  watch,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -85,65 +86,85 @@ const GO_MOD = ["module github.com/sjawhar/envoy", "", "go 1.27.3"];
  *  or where SKILL_SCENARIOS_DISPATCH_BLOCKS names one (repositoryParser). */
 const built = repositoryParser();
 
-// The source starts as a depth-1 copy of this repository too. Adding a child with the same tree
-// gives the next depth-1 clone a missing commit even when the suite itself runs in CI's shallow
-// checkout. The full source stands in for the public origin; no network is used.
+/** Git as the served-checkout rows run it in `cwd`: hooks off, file transport only, and a fixture
+ *  identity for the planted commits. Its trimmed output, after a zero exit. */
+function servedGit(cwd: string, ...args: string[]): string {
+  const result = spawnWithin(VCS_COMMAND, ["git", "-c", "core.hooksPath=/dev/null", ...args], {
+    cwd,
+    env: {
+      ...gitEnvironment,
+      GIT_ALLOW_PROTOCOL: "file",
+      GIT_AUTHOR_NAME: "Fixture Author",
+      GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+      GIT_COMMITTER_NAME: "Fixture Committer",
+      GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+    },
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  return result.stdout.toString().trim();
+}
+
+let servedOrigins: { source: string; shallow: string; commit: string } | undefined;
+
+/** The origins both served-checkout rows read, planted once: `source`, a repository of one file
+ *  whose served commit has a child that changes that file, which stands in for the public origin;
+ *  and `shallow`, a depth-1 clone of it, which holds the child and not the served commit, as a
+ *  depth-1 checkout misses an older served commit. A planted repository keeps the clones, the fetch
+ *  and the checkout to that one file rather than this repository's tree, and holds no commit of
+ *  this repository, so the rows read the same whether the suite runs in a full or a shallow clone.
+ *  No network is used. */
+function plantedOrigins() {
+  if (servedOrigins !== undefined) return servedOrigins;
+  const directory = path.join(servedCheckouts, "origins");
+  mkdirSync(directory);
+  const source = path.join(directory, "source");
+  servedGit(directory, "init", "--quiet", "--template=", source);
+  writeFileSync(path.join(source, "served.txt"), "the served commit\n");
+  servedGit(source, "add", "served.txt");
+  servedGit(source, "commit", "--quiet", "-m", "Fixture served commit");
+  const commit = servedGit(source, "rev-parse", "HEAD");
+  writeFileSync(path.join(source, "served.txt"), "its child\n");
+  servedGit(source, "commit", "--quiet", "-am", "Fixture child");
+  const shallow = path.join(directory, "shallow");
+  servedGit(
+    directory,
+    "clone",
+    "--quiet",
+    "--depth=1",
+    "--no-checkout",
+    `file://${source}`,
+    shallow
+  );
+  expect(servedGit(shallow, "rev-parse", "--is-shallow-repository")).toBe("true");
+  const missing = spawnWithin(
+    VCS_COMMAND,
+    ["git", "-C", shallow, "cat-file", "-e", `${commit}^{commit}`],
+    { cwd: directory, env: gitEnvironment }
+  );
+  expect(missing.exitCode).not.toBe(0);
+  servedOrigins = { source, shallow, commit };
+  return servedOrigins;
+}
+
+// Catches a served checkout fetched from the fallback although the repository holds the commit (the
+// held row's fallback does not exist), or from the repository although it does not (the depth-1
+// clone misses the commit), or a checkout left at another commit or tree than the served one's.
 for (const holds of [false, true]) {
   test(
     holds
       ? "a served commit held by the repository is checked out without reaching the fallback"
       : "a served commit absent from a depth-1 repository is checked out from the fallback",
     ...rowWithLimit(() => {
-      const directory = path.join(servedCheckouts, holds ? "held" : "missing");
-      mkdirSync(directory);
-      const env = {
-        ...gitEnvironment,
-        GIT_ALLOW_PROTOCOL: "file",
-        GIT_AUTHOR_NAME: "Fixture Author",
-        GIT_AUTHOR_EMAIL: "fixture@example.invalid",
-        GIT_COMMITTER_NAME: "Fixture Committer",
-        GIT_COMMITTER_EMAIL: "fixture@example.invalid",
-      };
-      const git = (...args: string[]) => {
-        const result = spawnWithin(
-          VCS_COMMAND,
-          ["git", "-c", "core.hooksPath=/dev/null", ...args],
-          { cwd: directory, env }
-        );
-        expect(result.exitCode, result.stderr.toString()).toBe(0);
-        return result.stdout.toString().trim();
-      };
-      const source = path.join(directory, "source");
-      git(
-        "clone",
-        "--quiet",
-        "--depth=1",
-        "--no-checkout",
-        `file://${path.resolve(ENVOY_MODULE, "../..")}`,
-        source
-      );
-      const commit = git("-C", source, "rev-parse", "HEAD");
-      const tree = git("-C", source, "rev-parse", "HEAD^{tree}");
-      const child = git("-C", source, "commit-tree", tree, "-p", commit, "-m", "Fixture child");
-      git("-C", source, "update-ref", "refs/heads/fixture", child);
-      git("-C", source, "symbolic-ref", "HEAD", "refs/heads/fixture");
-      const shallow = path.join(directory, "shallow");
-      git("clone", "--quiet", "--depth=1", "--no-checkout", `file://${source}`, shallow);
-      expect(git("-C", shallow, "rev-parse", "--is-shallow-repository")).toBe("true");
-      const missing = spawnWithin(
-        VCS_COMMAND,
-        ["git", "-C", shallow, "cat-file", "-e", `${commit}^{commit}`],
-        { cwd: directory, env }
-      );
-      expect(missing.exitCode).not.toBe(0);
-      const checkout = path.join(directory, "checkout");
+      const { source, shallow, commit } = plantedOrigins();
+      const checkout = path.join(servedCheckouts, holds ? "held" : "missing");
       checkoutServed(
         commit,
         checkout,
         holds ? source : shallow,
-        holds ? path.join(directory, "no-fallback") : source
+        holds ? path.join(servedCheckouts, "no-fallback") : source
       );
-      expect(git("-C", checkout, "rev-parse", "HEAD")).toBe(commit);
+      expect(servedGit(checkout, "rev-parse", "HEAD")).toBe(commit);
+      expect(readFileSync(path.join(checkout, "served.txt"), "utf8")).toBe("the served commit\n");
     }, PARSER_BUILD)
   );
 }
@@ -372,20 +393,24 @@ test("the version-blocks glue's form is the one the docs package's VersionBlocks
 // Catches: two calls of one commit at once that each build the parser, as the --parallel workers
 // of a test run, or two runs of a case, would without the lock; a call that opens a build before
 // it is whole; or a waiting call that answers another parser than the one built. Each call here
-// is a process of its own, whose build stands in for go's: it notes itself, waits, then writes a
-// program that prints the commit, the glues' forms and the declarations, as `dispatch-blocks
-// built` does.
+// is a process of its own, whose build stands in for go's: it notes itself, waits for `release`,
+// then writes a program that prints the commit, the glues' forms and the declarations, as
+// `dispatch-blocks built` does. The test writes `release` once the other call has met the lock
+// and been refused by it, or has built without it. Each try at the lock writes a staged lock file
+// beside it, `<lock>.<token>`, and removes it (takeLock), so three tokens are the holder's one try
+// and two of the other call's, which tries again, every 250 ms, only after the lock refused it.
 test("two calls of one commit at once give one kept build, which both open", async () => {
   const directory = fresh();
   const builds = path.join(fresh(), "builds");
   writeFileSync(builds, "");
+  const release = path.join(fresh(), "release");
   const commit = "c".repeat(40);
   const script = [
-    `import { appendFileSync, writeFileSync } from "node:fs";`,
+    `import { appendFileSync, existsSync, writeFileSync } from "node:fs";`,
     `import { keptDispatchBlocks } from ${JSON.stringify(path.join(import.meta.dir, "dispatch-blocks.ts"))};`,
     `const parser = keptDispatchBlocks(${JSON.stringify(directory)}, ${JSON.stringify(commit)}, (binary) => {`,
     `  appendFileSync(${JSON.stringify(builds)}, "built\\n");`,
-    "  Bun.sleepSync(1000);",
+    `  while (!existsSync(${JSON.stringify(release)})) Bun.sleepSync(5);`,
     `  writeFileSync(binary, ${JSON.stringify(`#!/bin/sh\necho '${JSON.stringify({ commit, glue: "writeHandlerError(w, r, err)", docsGlue: "SeedRendering and ReplacementRendering", declares: built.declares })}'\n`)}, { mode: 0o755 });`,
     "});",
     `console.error(JSON.stringify([parser.binary, parser.commit]));`,
@@ -396,12 +421,33 @@ test("two calls of one commit at once give one kept build, which both open", asy
       "-e",
       script,
     ]);
-  const calls = await Promise.all([call(), call()]);
-  expect(calls.map(({ exitCode }) => exitCode)).toEqual([0, 0]);
-  const opened = calls.map(({ stderr }) => JSON.parse(stderr.trim().split("\n").at(-1) ?? ""));
-  expect(opened[0]).toEqual(opened[1]);
-  expect(opened[0]?.[1]).toBe(commit);
-  expect(readFileSync(builds, "utf8")).toBe("built\n");
+  const staged = new Set<string>();
+  const refusedOrBuilt = Promise.withResolvers<void>();
+  const look = () => {
+    if (staged.size >= 3 || readFileSync(builds, "utf8").split("\n").length > 2)
+      refusedOrBuilt.resolve();
+  };
+  const watchers = [
+    watch(directory, (_event, name) => {
+      if (name !== null && /\.lock\.[0-9a-f-]{36}$/.test(name)) staged.add(name);
+      look();
+    }),
+    watch(builds, look),
+  ];
+  try {
+    const running = Promise.all([call(), call()]);
+    await Promise.race([refusedOrBuilt.promise, running]);
+    writeFileSync(release, "");
+    const calls = await running;
+    expect(calls.map(({ exitCode }) => exitCode)).toEqual([0, 0]);
+    const opened = calls.map(({ stderr }) => JSON.parse(stderr.trim().split("\n").at(-1) ?? ""));
+    expect(opened[0]).toEqual(opened[1]);
+    expect(opened[0]?.[1]).toBe(commit);
+    expect(readFileSync(builds, "utf8")).toBe("built\n");
+    expect(staged.size).toBeGreaterThanOrEqual(3);
+  } finally {
+    for (const watcher of watchers) watcher.close();
+  }
 });
 
 /** A build that stands in for go's: it notes itself in `builds` and writes a program that names
@@ -481,8 +527,10 @@ test("a kept build's lock whose holder is gone is taken over at once, and one a 
   ] as const) {
     const held = holder.token === "live" ? "c".repeat(40) : "e".repeat(40);
     plant(held, holder);
-    expect(() => keptDispatchBlocks(directory, held, fakeBuild(builds, held), 1000)).toThrow(
-      `waited 1 s for the build of ${path.join(directory, `${held}-${digest}`, "dispatch-blocks")}, which ${path.join(directory, `${held}-${digest}.lock`)} holds (${holds})`
+    // A wait of one poll (KEPT_BUILD_POLL_MS, 250 ms): the call meets the held lock, leaves it,
+    // sleeps once, meets and leaves it again, then gives up; a longer wait only repeats that.
+    expect(() => keptDispatchBlocks(directory, held, fakeBuild(builds, held), 250)).toThrow(
+      `waited 0.25 s for the build of ${path.join(directory, `${held}-${digest}`, "dispatch-blocks")}, which ${path.join(directory, `${held}-${digest}.lock`)} holds (${holds})`
     );
   }
   expect(builds.length).toBe(2);

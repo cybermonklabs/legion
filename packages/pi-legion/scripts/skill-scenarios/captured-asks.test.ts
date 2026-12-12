@@ -8,7 +8,6 @@ import {
 } from "@legion/test-fixtures/temporary-directories";
 import { blockSchemaRead } from "./block-schema";
 import {
-  buildDispatchBlocks,
   type CapturedAsk,
   type DispatchBlocks,
   ENVOY_MODULE,
@@ -19,10 +18,11 @@ import { BUILD_ENVIRONMENT, environmentOf } from "./dispatch-blocks-environment"
 import { ASK_GLUE, askGlue } from "./dispatch-blocks-glue";
 import {
   capturedAnswer,
-  checkoutServed,
   dispatchIssue,
   repositoryParser,
   send,
+  servedCheckout,
+  servedParser,
 } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { withGoOverlay } from "./go-overlay";
@@ -67,14 +67,14 @@ const answered: CapturedAsk = {
 
 let served: { build: DispatchBlocks; module: string; oracle: string } | undefined;
 
-/** Builds the parser and an independent direct call of the served commit's ask writer. */
+/** The served commit's parser, kept and shared with the other files that read it (servedParser),
+ *  and an independent direct call of its ask writer, built from the checkout of the commit kept
+ *  beside that parser (servedCheckout): one fetch, checkout and parser build serve the suite. */
 function servedBuild() {
   if (served !== undefined) return served;
-  const directory = servedDirectory;
-  checkoutServed(commit, path.join(directory, "checkout"));
-  const module = path.join(directory, "checkout/packages/envoy");
-  const build = buildDispatchBlocks(module, commit, path.join(directory, "dispatch-blocks"));
-  served = { build, module, oracle: buildAskOracle(module, directory, false) };
+  const build = servedParser(commit, servedDirectory);
+  const module = path.join(servedCheckout(commit, servedDirectory), "packages/envoy");
+  served = { build, module, oracle: buildAskOracle(module, servedDirectory, false) };
   return served;
 }
 
