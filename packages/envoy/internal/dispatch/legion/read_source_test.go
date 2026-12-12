@@ -721,22 +721,13 @@ func (r *intakeRig) publishMove(seq int) string {
 	return fmt.Sprintf("INFRA-1/phase=%q", phase)
 }
 
-// publishMovesBehind publishes INFRA-1's moves from from through through (publishMove), each once
-// the one before waits on INFRA's runner behind a whole read in flight or has been applied or
-// judged, so that the runner keeps up with them once no read holds it, and answers the rows they
-// store, in order.
-func (r *intakeRig) publishMovesBehind(from, through int) []string {
+// publishMoves publishes INFRA-1's moves from from through through (publishMove), back to back,
+// and answers the rows they store, in order.
+func (r *intakeRig) publishMoves(from, through int) []string {
 	r.t.Helper()
 	var rows []string
 	for seq := from; seq <= through; seq++ {
 		rows = append(rows, r.publishMove(seq))
-		r.waitFor(20*time.Second, func() bool {
-			_, judged := r.judgedOrWaiting("INFRA")
-			return judged && (r.waitingOn("INFRA") == 0 || r.intake.readsNow("INFRA"))
-		}, func() string {
-			read, _ := r.judgedOrWaiting("INFRA")
-			return fmt.Sprintf("INFRA's move at %d neither waits behind a read in flight nor was applied or judged: %s", seq, read)
-		})
 	}
 	return rows
 }
@@ -751,37 +742,57 @@ func (r *intakeRig) requireOneCut(reasons string, waiting int, request string) {
 	}
 }
 
-// TestAnAddressReadTheMessagesBehindItWouldPushPastTheCapIsCutShortAndSkipsNoMove: an address read
-// is made where no sequence gap stands, so each move the stream holds past the cursor is recorded
-// as its own change, however many arrive while the read is in flight (stateKeepWaiting), and the
-// answer the daemon serves to a read cut short is recorded once it comes. INFRA's address is typed
-// and read at 10, and its daemon takes the release that answers the snapshot request
-// (takeOverAfterTheRelease): the take-over's address read is in flight, the daemon accepting the
-// request and holding its answer back. INFRA publishes 22 moves meanwhile, 11 to 32, each to a
-// phase of its own (publishMovesBehind). The read is cut short once stateKeepWaiting of INFRA's
-// messages are keyed to its runner, its request named in cutReadLine: the cursor owes the address
-// read again, the first move holds it, and the moves run in their order. The daemon's answer then
-// comes, whole at 32, and is recorded as the late read: a good address read, logged as late, that
-// retires the address and keeps nothing pending, since the cursor stands at its sequence already.
-// Once the minute passes, the first move comes back, finds nothing owed and is acknowledged. Every
-// move is in the stored history in order, none is acknowledged unapplied beside the runner
-// (crowdedLine), only the take-over's request was published after the starting read's, the
-// address retired with no second read, and the cursor stands at 32 owing nothing, with no holder.
-// A read held past the cap would have left the moves past it acknowledged unapplied and a gap read
-// owed, whose snapshot records their last value alone; one whose answer was dropped would have
-// asked the daemon again, at the cost of another snapshot of its budget.
-func TestAnAddressReadTheMessagesBehindItWouldPushPastTheCapIsCutShortAndSkipsNoMove(t *testing.T) {
+// TestABurstPastTheCapDuringACutAddressReadLosesNoMove: a burst of moves past the cap while an
+// address read is in flight loses no move. An address read is made where no sequence gap stands,
+// so each move the stream holds past the cursor is recorded as its own change, the read is cut
+// short once stateKeepWaiting of its project's messages are keyed to its runner, the answer the
+// daemon serves to it is recorded once it comes, and the moves that pass the cap all the same are
+// taken from the stream by the fill they queue. INFRA's address is typed and read at 10, and its
+// daemon takes the release that answers the snapshot request (takeOverAfterTheRelease): the
+// take-over's address read is in flight, the daemon accepting the request and holding its answer
+// back. Work the test queues holds INFRA's runner behind the read (holdRunner), so the runner falls
+// behind the moves as a busy one does. INFRA publishes 22 moves back to back, 11 to 32, each to a
+// phase of its own. The read is cut short at the eighth, its request named in cutReadLine, and owes
+// the address read again; 16 moves wait on the runner and the rest pass the cap, the first of them
+// holding the read and the others acknowledged beside the runner (crowdedLine). The runner is let
+// go: the moves run in their order and the fill takes those past the cap from the stream, which
+// fillLine says. The daemon's answer then comes, whole at 32, and is recorded as the late read: a
+// good address read, logged as late, that retires the address and keeps nothing pending, since the
+// cursor stands at its sequence already. Once the minute passes, the move that held the read comes
+// back, finds nothing owed and is acknowledged. Every move is in the stored history in order, only
+// the take-over's request was published after the starting read's, the address retired with no
+// read beyond the late one, and the cursor stands at 32 owing nothing, with no holder. Without the
+// fill, the moves past the cap would have been acknowledged unapplied and left a gap read owed,
+// whose snapshot records their last value alone.
+func TestABurstPastTheCapDuringACutAddressReadLosesNoMove(t *testing.T) {
 	t.Parallel()
 	rig, daemons, _, read := takeOverAfterTheRelease(t, heldAnswer)
 	held := rig.awaitRequests(daemons.taken, 2)[1]
+	letRunner := rig.holdRunner("INFRA")
 
-	want := append(slices.Clone(read), rig.publishMovesBehind(11, 32)...)
+	want := append(slices.Clone(read), rig.publishMoves(11, 32)...)
+	rig.waitFor(20*time.Second, func() bool {
+		_, judged := rig.judgedOrWaiting("INFRA")
+		return judged && len(rig.logRecords(crowdedLine)) >= 1
+	}, func() string {
+		read, _ := rig.judgedOrWaiting("INFRA")
+		return fmt.Sprintf("control: the burst has not passed the cap behind INFRA's held runner: %s, %d messages acknowledged beside it",
+			read, len(rig.logRecords(crowdedLine)))
+	})
+	letRunner()
+	rig.waitFor(20*time.Second, func() bool {
+		c := cursorOf(t, rig.database, "INFRA")
+		return c.lastSeq != nil && *c.lastSeq == 32
+	}, func() string {
+		return fmt.Sprintf("INFRA's cursor is %s, want every move of the burst taken, through 32", cursorOf(t, rig.database, "INFRA"))
+	})
 	body := daemonState("INFRA", 32, inPhase("move 32"))
 	rig.mustPublishSnapshot("INFRA", bodyMessages(held, rigRun, gzipPieces(t, strings.NewReader(body), 1), len(body), 32)...)
 	reads := rig.awaitWholeReadsOf("INFRA", 2)
 	requireWholeRead(t, reads[1], ReadReasonAddress, true)
 	rig.clock.advance(ReadRetryAfter + time.Second)
 	rig.settled()
+	rig.drained("INFRA")
 
 	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
 		t.Errorf("INFRA's stored rows are\n%v\nwant\n%v", got, want)
@@ -792,8 +803,8 @@ func TestAnAddressReadTheMessagesBehindItWouldPushPastTheCapIsCutShortAndSkipsNo
 	if requests := daemons.requestsOf("INFRA"); len(requests) != 2 {
 		t.Errorf("INFRA's daemon was asked %d times, want the starting read's request and the take-over's alone", len(requests))
 	}
-	if crowded := rig.logRecords(crowdedLine); len(crowded) != 0 {
-		t.Errorf("messages acknowledged unapplied beside INFRA's runner: %v, want none", crowded)
+	if fills := rig.logRecords(fillLine); len(fills) == 0 || fills[len(fills)-1]["project"] != "INFRA" || fills[len(fills)-1]["result"] != fillFilled.String() {
+		t.Errorf("the fill lines are %v, want the last naming INFRA, filled", fills)
 	}
 	rig.requireOneCut(ReadReasonAddress, stateKeepWaiting, held.id)
 	if late := rig.wholeReadLinesOf("INFRA", 2)[1]; late["late"] != true || late["pending"] != false || late["request"] != held.id {
@@ -899,7 +910,7 @@ func TestACutAddressReadNoDaemonAnswersIsOwedNoMore(t *testing.T) {
 	t.Parallel()
 	rig, daemons, daemon, _ := takeOverAfterTheRelease(t, noAnswer)
 	request := rig.awaitRequests(daemons.taken, 2)[1]
-	rig.publishMovesBehind(11, 10+stateKeepWaiting)
+	rig.publishMoves(11, 10+stateKeepWaiting)
 	rig.settledHolding(1)
 	rig.requireOneCut(ReadReasonAddress, stateKeepWaiting, request.id)
 	if c := cursorOf(t, rig.database, "INFRA"); !slices.Equal(c.readReasons, []string{ReadReasonAddress}) {
@@ -964,7 +975,7 @@ func TestACutSchemaReadAnsweredLateKeepsItsSnapshotWhereTheCursorHasNotPassedIt(
 			daemons.answer("INFRA", heldAnswer)
 			rig.publish("INFRA", booted(11, stateSchema+1, 2))
 			held := rig.awaitRequests(daemons.taken, 2)[1]
-			want = append(want, rig.publishMovesBehind(12, 18)...)
+			want = append(want, rig.publishMoves(12, 18)...)
 			rig.settledHolding(1)
 			rig.requireOneCut(ReadReasonSchema, stateKeepWaiting, held.id)
 			if c := cursorOf(t, rig.database, "INFRA"); c.lastSeq == nil || *c.lastSeq != 18 || !slices.Equal(c.readReasons, []string{ReadReasonSchema}) {
@@ -1021,7 +1032,7 @@ func TestACutReadDuringAWriteOfAnotherURLOwesNothingOnTheResetCursor(t *testing.
 	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", other.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
 		t.Fatalf("point INFRA at another daemon: %v", err)
 	}
-	rig.publishMovesBehind(11, 10+stateKeepWaiting)
+	rig.publishMoves(11, 10+stateKeepWaiting)
 	rig.settled()
 	rig.requireOneCut(ReadReasonAddress, stateKeepWaiting, held.id)
 

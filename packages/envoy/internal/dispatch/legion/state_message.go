@@ -412,9 +412,10 @@ func standsAt(current cursor, held []part) (seq *int64, run *string) {
 // run of the newest message applied or held, or the stateRun of the daemon that served the last
 // good whole read (cursor.afterRead) - and otherwise a daemon whose sequence went back (a database
 // restore), which is ReadReasonBoot too. A message whose first sequence is past the next one is
-// ReadReasonGap: events the stream no longer holds. So is a message above the held parts that does
-// not continue them (stateMessage.continues): a part of another run or another store, or one that
-// overlaps them, after which the transaction they began cannot be completed.
+// ReadReasonGap: events not taken yet, which the stream may still hold (beyondNext, Intake.fill).
+// So is a message above the held parts that does not continue them (stateMessage.continues): a
+// part of another run or another store, or one that overlaps them, after which the transaction
+// they began cannot be completed.
 func (m stateMessage) unfollowed(current cursor, held []part) string {
 	last, run := standsAt(current, held)
 	if last == nil {
@@ -440,6 +441,15 @@ func (m stateMessage) unfollowed(current cursor, held []part) string {
 	return ""
 }
 
+// beyondNext reports whether the message's first sequence is past the next one of the position
+// current and the parts held for it stand at (standsAt): a gap, or a boot above the position that
+// is not the next sequence. The stream may still hold the messages between, so applyBatch has the
+// cursor filled from it (Intake.fill) before such a message goes to the read rule.
+func (m stateMessage) beyondNext(current cursor, held []part) bool {
+	last, _ := standsAt(current, held)
+	return last != nil && m.FirstSeq > *last+1
+}
+
 // boots reports whether the message carries a boot event: its daemon run started (cursor.drops
 // reads a boot of a store the cursor forgets as a sign that the setting's daemon may now count in
 // it).
@@ -455,7 +465,9 @@ func (m stateMessage) boots() bool {
 // bootsAbove reports whether the message carries a boot above the position current and the parts
 // held for it stand at (standsAt), or any boot where the position holds no sequence: a daemon run
 // that started after what the cursor holds, not a boot the cursor holds already, delivered again.
-// judge asks it of a message that follows the position (ReadReasonAddress).
+// judge asks it of a message that follows the position (ReadReasonAddress), and judgeCrowded of one
+// that does not, which owes the gap read in place of ReadReasonBoot: the stream holds what lies
+// before such a boot, and the fill takes it in its order (Intake.fill).
 func (m stateMessage) bootsAbove(current cursor, held []part) bool {
 	last, _ := standsAt(current, held)
 	for _, event := range m.Events {

@@ -2,12 +2,14 @@ package legion
 
 // apply.go holds the intake's apply path of one state message (dispatch://INFRA-3931): the message
 // across the attempts its runner makes at it (messageAttempt, deliveryOf); one attempt, its batch
-// and the read the batch calls for (applyMessage, applyBatch, answerRead); what the message comes
-// to on its project's position (judge, ownRead); the read a message of a store the cursor drops
-// calls for (callRead); and the read a message the database refused for good calls for
-// (readRefused, refusedForGood). The intake's lifecycle, its wiring and each message's delivery
-// are in intake.go, the cursor and the read rule in cursor.go, a message past stateMaxWaiting in
-// crowded.go, and the whole read in whole_read.go.
+// and the read the batch calls for (applyMessage, applyBatch, answerRead), the fill from the stream
+// an attempt has made first (fillFirst), and the take of a message judge takes (takeMessage); what
+// the message comes to on its project's position (judge, ownRead); the read a message of a store
+// the cursor drops calls for (callRead); and the read a message the database refused for good
+// calls for (readRefused, refusedForGood). The intake's lifecycle, its wiring and each message's
+// delivery are in intake.go, the cursor and the read rule in cursor.go, a message past
+// stateMaxWaiting in crowded.go, the fill of a cursor from the stream in fill.go, and the whole read
+// in whole_read.go.
 
 import (
 	"context"
@@ -17,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 )
@@ -93,6 +96,11 @@ type messageAttempt struct {
 	pending  *wholeRead
 	readMade bool
 	readGood bool
+	// filled is whether the attempt has had its project's cursor filled from the stream (fillFirst),
+	// set before the fill runs: the message is judged again on the cursor the fill left, and its
+	// delivery fills no more, so a message past a gap the stream does not hold goes to the read rule
+	// as before.
+	filled bool
 	// cursor is the project's cursor as the last batch read it (applyBatch, judgeCrowded), and
 	// reason the whole read that batch found the message calls for (judge, judgeCrowded), or the
 	// read a message the database refused calls for (readRefused), which the log line of a message
@@ -140,6 +148,15 @@ func deliveryOf(msg *natsgo.Msg) (seq int64, delivered uint64) {
 // blocks ends the attempt as that rule says (outcomeEarlierBuild). A batch the database refuses
 // for good (refusedForGood) is not tried again: it calls for one whole read of the project
 // (readRefused), and deliver logs the refusal.
+//
+// Once in each attempt, before a message past the next sequence goes to the read rule
+// (outcomeFill, applyBatch) and before a read that a gap is among the reasons of is made, the
+// project's cursor is filled from the stream (fillFirst), and the attempt is made again on the
+// cursor the fill left: where the stream holds every message past the cursor, the fill has taken
+// them in their order and the gap out of what is owed, so the message follows or is at or below
+// the cursor, and the read rule decides again without the gap (an address or schema read left
+// alone then keeps the cursor). Where a gap the stream does not hold stands, the read is made as
+// before.
 func (in *Intake) applyMessage(ctx context.Context, attempt *messageAttempt) (outcome, error) {
 	if attempt.refusal != nil {
 		return in.readRefused(ctx, attempt)
@@ -149,8 +166,14 @@ func (in *Intake) applyMessage(ctx context.Context, attempt *messageAttempt) (ou
 		attempt.refusal = refusal
 		return in.readRefused(ctx, attempt)
 	}
-	if err != nil || read == nil {
+	if err != nil {
 		return result, err
+	}
+	if result == outcomeFill {
+		return in.fillFirst(ctx, attempt)
+	}
+	if read == nil {
+		return result, nil
 	}
 	if blocked, err := in.startBlocked(ctx, read.reason); err != nil || blocked {
 		if blocked && attempt.cursor.heldBy(attempt.seq) {
@@ -158,14 +181,31 @@ func (in *Intake) applyMessage(ctx context.Context, attempt *messageAttempt) (ou
 		}
 		return outcomeEarlierBuild, err
 	}
+	if read.forGap() && !attempt.filled {
+		return in.fillFirst(ctx, attempt)
+	}
 	return in.makeRead(ctx, attempt, *read)
+}
+
+// fillFirst fills the cursor of the attempt's project from the state messages the stream holds on
+// the lane its message came on (Intake.fill), its database steps tried again in place, and
+// answers outcomeAgain, so the attempt is judged again on the cursor the fill left. It marks the
+// attempt filled before the fill runs, so the attempt makes no second fill, whatever the first
+// came to.
+func (in *Intake) fillFirst(ctx context.Context, attempt *messageAttempt) (outcome, error) {
+	attempt.filled = true
+	if err := in.fillInPlace(ctx, attempt.msg, attempt.message.Project, attempt.msg.Subject); err != nil {
+		return outcomeDone, err
+	}
+	return outcomeAgain, nil
 }
 
 // readRefused is the whole read a message the database refused for good calls for
 // (ReadReasonRefused): the read's rows then hold the daemon's state, the refused message's events
 // among it, since the daemon commits each event before it publishes it. The read rule decides it as
 // it decides every read a message calls for (answerRead), and what the rule owes is recorded
-// through the pool, since no batch is open. A read that is due is made (makeRead), and readRefused
+// through the pool, since no batch is open. A read that is due is made (makeRead), the cursor
+// filled from the stream first where a gap is among its reasons (fillFirst), and readRefused
 // then decides again on the cursor the read left, the message calling for no read of its own once
 // one was made for it (ownRead). A read that is not due is recorded owed, and once that is written
 // the message goes back to the stream where it holds the owed read, and is acknowledged otherwise
@@ -201,7 +241,11 @@ func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (out
 		attempt.answered(answer)
 		return outcomeDone, nil
 	}
-	result, err := in.makeRead(ctx, attempt, answer.of(source))
+	read := answer.of(source)
+	if read.forGap() && !attempt.filled {
+		return in.fillFirst(ctx, attempt)
+	}
+	result, err := in.makeRead(ctx, attempt, read)
 	if refusedForGood(err) != nil {
 		return outcomeDone, nil
 	}
@@ -279,15 +323,20 @@ func (in *Intake) answerRead(ctx context.Context, db Execer, attempt *messageAtt
 //     boot that does not follow, a part that does not continue the held parts) calls for a read,
 //     and where no read is made first it is finished unapplied (outcomeUnfollowed). The read holds
 //     its events, and taking it would move the cursor past events never applied: R1 applies no
-//     message beyond the starting point's stateSeq and what the stream has delivered since. A boot
-//     that follows the position and whose schema version moved (stateMessage.movesSchema) calls
-//     for a read (ReadReasonSchema) and is taken, as is every message that follows. A boot above
-//     the position of a project whose address is typed (ReadSource.typed) calls for a read
-//     (ReadReasonAddress) and is taken: the daemon that booted may be of a release that answers
-//     the snapshot request, whose first good answer retires the address (recordWhole). Either read
-//     is made where no sequence gap stands, so it keeps the cursor where it stands and its
-//     snapshot pending (cursor.keeps): the boot and the events after it are taken in their order,
-//     and the snapshot is recorded after the events at or below its sequence (applyBatch).
+//     message beyond the starting point's stateSeq and what the stream has delivered since. A
+//     message whose first sequence is past the next one has the cursor filled from the stream
+//     first, once in its attempt (applyBatch, Intake.fill): judge is then asked again, and the
+//     message calls for the read only where the stream does not hold what lies between. judge
+//     answers alike for a message a fill reads back from the stream, which takes it as a delivery
+//     would (takeMessage). A boot that follows the position and whose schema version moved
+//     (stateMessage.movesSchema) calls for a read (ReadReasonSchema) and is taken, as is every
+//     message that follows. A boot above the position of a project whose address is typed
+//     (ReadSource.typed) calls for a read (ReadReasonAddress) and is taken: the daemon that booted
+//     may be of a release that answers the snapshot request, whose first good answer retires the
+//     address (recordWhole). Either read is made where no sequence gap stands, so it keeps the
+//     cursor where it stands and its snapshot pending (cursor.keeps): the boot and the events
+//     after it are taken in their order, and the snapshot is recorded after the events at or below
+//     its sequence (takeMessage).
 func judge(current cursor, held []part, source ReadSource, message stateMessage, readMade, readGood bool) (outcome, string) {
 	identity := source.Identity()
 	if current.drops(message, identity) {
@@ -344,26 +393,18 @@ func ownRead(reason string, readMade bool) string {
 // read to the rule, and queues on the project's runner behind it the call for the owed read that
 // callRead decides. A holder of a store the cursor drops goes on to the rule with no reason of its
 // own (judge) and is never applied (cursor.drops).
+// A message that does not follow the position because its first sequence is past the next one
+// (stateMessage.beyondNext) writes nothing and hands no read to the rule, where the attempt has
+// not had the cursor filled yet: it answers outcomeFill, and the caller fills the cursor from the
+// stream (fillFirst) and tries again.
 // Where the rule makes a read now, the batch writes nothing and answers that read: the caller makes
 // it outside the transaction (makeRead) and tries again. Otherwise the transaction records what the
 // rule owes (answerRead, owe), and the message comes to judge's outcome: it is acknowledged once
 // its batch commits, or goes back to the stream where it holds the owed read, which is set once the
-// commit succeeds (messageAttempt.answered). A message judge leaves unapplied writes nothing else
-// (outcomeNoStore, outcomeOtherStore, outcomeUnfollowed, outcomeBeyond), and neither does one of a
-// key that is no Dispatch project (outcomeDropped), which no legion table may hold a row of, one
-// at or below the position, or one with more of its transaction to come, which is held (holdPart).
-//
-// The last message of a transaction applies every event of it above the cursor, the held parts'
-// and its own, each field at its last value in sequence order, written where it differs from
-// legion_current's (recordEvents); one legion_reads row of kind `events` at the message's `at`
-// with the bytes of every message of the transaction; the cursor moved to the message's sequence
-// and run, and to the schema version of a boot among the events; the parts deleted; and the
-// batch's announcement on StateChannel, which Postgres sends at the commit. Where the cursor moves
-// from below the sequence of a snapshot a read kept pending (cursor.keeps, keepPending) to it or
-// past it, in the snapshot's store, the batch records the snapshot's observations between the
-// events at or below that sequence and those above it (recordObservations), which writes only the
-// values the events did not carry, and deletes it (takePending); one the cursor stood at or past
-// already is deleted unrecorded.
+// commit succeeds (messageAttempt.answered). A message judge takes is taken in the same
+// transaction (takeMessage). A message judge leaves unapplied writes nothing else (outcomeNoStore,
+// outcomeOtherStore, outcomeUnfollowed, outcomeBeyond), and neither does one of a key that is no
+// Dispatch project (outcomeDropped), which no legion table may hold a row of.
 func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outcome, *owedRead, error) {
 	message := attempt.message
 	project := message.Project
@@ -394,6 +435,9 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		in.callRead(project, current)
 		return result, nil, nil
 	}
+	if result == outcomeUnfollowed && !attempt.filled && message.beyondNext(current, held) {
+		return outcomeFill, nil, nil
+	}
 	answer, err := in.answerRead(ctx, tx, attempt, current, reason)
 	if err != nil {
 		return outcomeDone, nil, err
@@ -402,40 +446,64 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		read := answer.of(source)
 		return outcomeDone, &read, nil
 	}
-	// Every return from here commits: a read this batch recorded owed is part of it, and so is the
-	// holder it recorded or released, so the message's answer is set once the commit succeeds.
-	finish := func(result outcome) (outcome, *owedRead, error) {
-		if err := tx.Commit(ctx); err != nil {
-			return outcomeDone, nil, fmt.Errorf("commit the Legion state events of %s: %w", project, err)
+	// The batch commits from here: a read it recorded owed is part of it, and so is the holder it
+	// recorded or released, so the message's answer is set once the commit succeeds.
+	if result == outcomeDone {
+		if _, err := takeMessage(ctx, tx, project, message, attempt.bytes, current, held, attempt.msg.Subject, attempt.seq); err != nil {
+			return outcomeDone, nil, err
 		}
-		attempt.answered(answer)
-		return result, nil, nil
 	}
-	if result != outcomeDone {
-		return finish(result)
+	if err := tx.Commit(ctx); err != nil {
+		return outcomeDone, nil, fmt.Errorf("commit the Legion state events of %s: %w", project, err)
 	}
+	attempt.answered(answer)
+	return result, nil, nil
+}
+
+// takeMessage takes message, which judge takes (outcomeDone), inside tx, which holds project's
+// position: current is the cursor tx locked and held the parts held for it (lockPosition,
+// heldParts). subject is the state lane the message came on and streamSeq its sequence in the
+// stream, 0 for a message with no JetStream metadata. A delivery's batch takes its message through
+// it (applyBatch), and so does a fill each message it reads back from the stream (Intake.fill), so
+// a message is taken alike whichever brought it. It reports whether it moved the cursor.
+//
+// A message that continues parts held before it (unfollowed), or that is one of them delivered
+// again, at or below the position, or with more of its transaction to come, which is held
+// (holdPart), moves no cursor. The last message of a transaction applies every event of it above
+// the cursor, the held parts' and its own, each field at its last value in sequence order, written
+// where it differs from legion_current's (recordEvents); one legion_reads row of kind `events` at
+// the message's `at` with the bytes of every message of the transaction; the cursor moved to the
+// message's sequence and run, and to the schema version of a boot among the events, and its stream
+// position to streamSeq where it stands below, or stands at none, with subject as its lane
+// (cursor.streamSeq): the daemon publishes its messages in sequence order, so every message past
+// this one is stored after it; a message with no JetStream metadata moves neither. Then the parts
+// deleted, and the batch's announcement on StateChannel, which Postgres sends at the commit. Where
+// the cursor moves from below the sequence of a snapshot a read kept pending (cursor.keeps,
+// keepPending) to it or past it, in the snapshot's store, the batch records the snapshot's
+// observations between the events at or below that sequence and those above it
+// (recordObservations), which writes only the values the events did not carry, and deletes it
+// (takePending); one the cursor stood at or past already is deleted unrecorded.
+func takeMessage(ctx context.Context, tx pgx.Tx, project string, message stateMessage, bytes int, current cursor, held []part,
+	subject string, streamSeq int64) (bool, error) {
 	// A message judge takes that has parts held before it continues them (unfollowed), or is one
 	// of them delivered again.
 	if n := len(held); n > 0 && message.Seq <= held[n-1].lastSeq {
-		return finish(outcomeDone)
+		return false, nil
 	}
 	// The transaction's events in sequence order: the held parts', then the message's own.
 	var transaction []stateEvent
-	bytes := attempt.bytes
+	size := bytes
 	for _, one := range held {
 		transaction = append(transaction, one.events...)
-		bytes += one.bytes
+		size += one.bytes
 	}
 	transaction = append(transaction, message.Events...)
 	events := eventsAfter(transaction, current.lastSeq)
 	if len(events) == 0 {
-		return finish(outcomeDone)
+		return false, nil
 	}
 	if message.More {
-		if err := holdPart(ctx, tx, project, message, attempt.bytes); err != nil {
-			return outcomeDone, nil, err
-		}
-		return finish(outcomeDone)
+		return false, holdPart(ctx, tx, project, message, bytes)
 	}
 	// A snapshot a read kept pending (cursor.keeps) at a sequence this batch reaches is recorded
 	// between the events at or below that sequence and those above it, so each event is its own
@@ -444,7 +512,7 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 	// is stale and dropped unrecorded; takePending deletes it either way.
 	pending, err := takePending(ctx, tx, project, message.Seq)
 	if err != nil {
-		return outcomeDone, nil, err
+		return false, err
 	}
 	if pending != nil && (pending.stateID != message.StateID || (current.lastSeq != nil && *current.lastSeq >= pending.seq)) {
 		pending = nil
@@ -459,21 +527,21 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 	}
 	if len(before) > 0 {
 		if _, err := recordEvents(ctx, tx, project, message.At, lastValues(before)); err != nil {
-			return outcomeDone, nil, err
+			return false, err
 		}
 	}
 	if pending != nil {
 		if _, err := recordObservations(ctx, tx, project, pending.at, pending.observations); err != nil {
-			return outcomeDone, nil, err
+			return false, err
 		}
 	}
 	if len(after) > 0 {
 		if _, err := recordEvents(ctx, tx, project, message.At, lastValues(after)); err != nil {
-			return outcomeDone, nil, err
+			return false, err
 		}
 	}
-	if _, err := tx.Exec(ctx, insertRead, project, message.At, true, nil, bytes, readKindEvents, nil); err != nil {
-		return outcomeDone, nil, fmt.Errorf("store the Legion state events of %s: %w", project, err)
+	if _, err := tx.Exec(ctx, insertRead, project, message.At, true, nil, size, readKindEvents, nil); err != nil {
+		return false, fmt.Errorf("store the Legion state events of %s: %w", project, err)
 	}
 	var run *string
 	if message.Run != "" {
@@ -485,6 +553,11 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 			schemaVersion = &event.SchemaVersion
 		}
 	}
+	var stream *int64
+	var lane *string
+	if streamSeq != 0 {
+		stream, lane = &streamSeq, &subject
+	}
 	// The cursor keeps its store: judge takes only a message of the cursor's own store, and no
 	// message at all while the cursor holds none. A message cannot give the cursor a store, since
 	// it cannot show it is of the daemon the setting names: after a setting names another daemon,
@@ -493,18 +566,16 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 	// sets the store (cursor.afterRead).
 	if _, err := tx.Exec(ctx, `
 		update legion_event_cursors
-		set last_seq = $2, run = $3, schema_version = coalesce($4, schema_version)
+		set last_seq = $2, run = $3, schema_version = coalesce($4, schema_version),
+			stream_seq = greatest(stream_seq, $5::bigint), stream_subject = coalesce($6::text, stream_subject)
 		where project = $1
-	`, project, message.Seq, run, schemaVersion); err != nil {
-		return outcomeDone, nil, fmt.Errorf("move where the Legion events of %s stand: %w", project, err)
+	`, project, message.Seq, run, schemaVersion, stream, lane); err != nil {
+		return false, fmt.Errorf("move where the Legion events of %s stand: %w", project, err)
 	}
 	if len(held) > 0 {
 		if _, err := tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project); err != nil {
-			return outcomeDone, nil, fmt.Errorf("delete the held state events of %s: %w", project, err)
+			return false, fmt.Errorf("delete the held state events of %s: %w", project, err)
 		}
 	}
-	if err := NotifyRead(ctx, tx, project); err != nil {
-		return outcomeDone, nil, err
-	}
-	return finish(outcomeDone)
+	return true, NotifyRead(ctx, tx, project)
 }
