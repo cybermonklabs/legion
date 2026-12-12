@@ -214,9 +214,12 @@ var (
 // The verdict of a check whose newest run GitHub skipped is part of the fence, so it goes where
 // the fence goes: into the fence the pull request remembers of a settled head, which a reopen
 // puts back for the head's next settlement (SettlementFor), and into a head run, whose replay
-// applies every settlement again from its anchor (ApplyCheckSettlement). The pull request is read
-// back as the store gives it (stored) after each step. Either way the older pass that a settlement
-// newer for another check reports after the failure and its skipped run leaves the check failing.
+// applies every settlement again from its anchor (ApplyCheckSettlement). Each step goes through
+// stored, this package's stand-in for the store's round trip, which keeps check runs as they are;
+// the verdict's own storage is held by record's TestAVerdictReadsBackWhereverTheFenceIsKept and
+// workflow's TestTheStoredRecordKeepsAFailureAnOlderPassReportsAfter. Either way the older pass
+// that a settlement newer for another check reports after the failure and its skipped run leaves
+// the check failing.
 //
 // Negative control: at e772cc04 both rows left daemon-go passed after the older pass.
 func TestTheVerdictOfACheckGoesWhereTheFenceGoes(t *testing.T) {
@@ -253,6 +256,39 @@ func TestTheVerdictOfACheckGoesWhereTheFenceGoes(t *testing.T) {
 			t.Fatalf("after the older pass the replay reads %+v at %q; want %+v at %s", got, pr.CheckedHead, failing, skippedHead)
 		}
 	})
+}
+
+// A settlement applied while a head run is open is a step of that run, and every later fact
+// replays the run's steps from its anchor (ApplyCheckSettlement, candidateOf), so the step keeps
+// the settlement's concluded runs (record.Settlement.Concluded) as it keeps its lists. Here h3
+// arrives before its push, which opens a head run; a settlement of h3 reports daemon-go skipped at
+// 20 beside the failure at 10 the listener's record kept; the record goes through the store's
+// round trip after each fact; and the push then closes the run. The roles read daemon-go failing
+// while the run is open and after it closes, and the merge gate reads its skipped run.
+//
+// Negative control: with Concluded left out of the step ApplyCheckSettlement records, or out of
+// candidateOf, the replay reads no concluded run, and daemon-go is in neither list.
+func TestAHeadRunReplaysTheConcludedRun(t *testing.T) {
+	failing := CiOutcome{Failing: []string{"daemon-go"}, Cancelled: []string{}}
+	red := record.PullRequest{HeadSHA: "h2", CheckedHead: "h2", Failing: []string{}, Cancelled: []string{},
+		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1}
+	pr := stored(t, AdvancePullRequestHead(red, Arrival{}, "h3"))
+	if pr.Run == nil {
+		t.Fatal("h3 arrived before its push and opened no head run")
+	}
+	pr, _ = ApplyCheckSettlement(pr, SettlementCandidate{Head: "h3", Generation: 2, Snapshot: "h3-2",
+		CheckRuns: []record.AttemptRun{skippedRun("daemon-go", 20), wordedRun("lint", 21, "success")},
+		Concluded: []record.AttemptRun{{Name: "daemon-go", ID: 10, Conclusion: record.RunFailed, GitHubConclusion: "failure"}}})
+	pr = stored(t, pr)
+	if got := listsOf(pr); pr.Run == nil || !reflect.DeepEqual(got, failing) {
+		t.Fatalf("with the head run open (%t) the roles read %+v; want %+v", pr.Run != nil, got, failing)
+	}
+	pr = stored(t, ApplyPush(pr, record.ClassifiedPush{SHA: "h3", Before: "h2"}))
+	if got := listsOf(pr); pr.Run != nil || pr.CheckedHead != "h3" || !reflect.DeepEqual(got, failing) {
+		t.Fatalf("after the push the head run is open %t, at %q, and the roles read %+v; want it closed at h3 and %+v",
+			pr.Run != nil, pr.CheckedHead, got, failing)
+	}
+	mergeGateReads(t, pr, 20)
 }
 
 // A check whose only runs GitHub skipped, or whose earlier run passed, is in neither list: a
