@@ -31,34 +31,30 @@
 // script starts and names in LEGION_E2E_NATS_URL. Dispatch is the board the package's whole-daemon
 // live proofs share (liveDispatch), which lists no issue at boot, so the child is in no mirror row
 // until its release's own event. Envoy's listener is the package's noticeListener. GitHub is the
-// harness's REST stand-in for the root's one pull request (liveGitHub), grown by the default
-// branch's ref and the create of an issue branch, which the child's first phase asks for. The two
-// Apps' tokens are workflowTokenRecorder's placeholders. No agent runs: every claim is launched by
-// the package's fake runtime, which provisions each workspace in the claim's own pod, and each
-// role the proof acts as is driven over the daemon's own worker stream and HTTP routes. The root,
-// its pull request, its slot, its approved design gate and its implementer's and architect's
-// claims are seeded through the store, as every daemon test seeds its fixture; the child is
-// recorded by the daemon from its own release and envelope.
+// harness's REST stand-in for the root's one pull request (liveGitHub), which answers the create
+// of an issue branch, grown by the default branch's ref, which that create reads first; the
+// child's first phase asks for both. The two Apps' tokens are workflowTokenRecorder's
+// placeholders. No agent runs: every claim is launched by the package's fake runtime, which
+// provisions each workspace in the claim's own pod, and each role the proof acts as is driven over
+// the daemon's own worker stream and HTTP routes. The root, its pull request, its slot, its
+// approved design gate and its implementer's and architect's claims are seeded through the store,
+// as every daemon test seeds its fixture; the child is recorded by the daemon from its own release
+// and envelope.
 package daemon
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -110,66 +106,34 @@ func TestParentWaitsLive(t *testing.T) {
 }
 
 // newParentWaitsLive boots the daemon over the script's broker with the root recorded as
-// seedImplementing records it, its design gate approved and its architect's claim mid-launch too,
-// and the child filed beneath it on the Dispatch stand-in alone, in backlog, as an architect files
-// a child it has not released.
+// seedGatedRoot records it, its design gate approved and its implementer's and architect's claims
+// mid-launch, and the child filed beneath it on the Dispatch stand-in alone, in backlog, as an
+// architect files a child it has not released.
 func newParentWaitsLive(t *testing.T) *parentWaitsLive {
 	t.Helper()
 	r := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent whose child goes first")}
 	r.child, r.childPR, r.seq = r.cfg.Project+"-2", r.number+1, 1
-	r.serveParentWaitsGitHub()
+	// The default branch's ref is the read the create of an issue branch makes before the create,
+	// both of which the child's first phase makes before its planner starts (outbox's issueBranch).
+	r.serveGitHub(&liveGitHub{sha: parentWaitsHead, also: map[string]any{
+		"/git/ref/heads/" + parentWaitsBase: map[string]any{"ref": "refs/heads/" + parentWaitsBase, "object": map[string]string{"sha": parentWaitsBaseHead}},
+	}})
 	r.seed()
 	r.boot(nil)
 	return r
 }
 
-// serveParentWaitsGitHub starts the harness's GitHub stand-in for the root's pull request at its
-// head, answering besides the default branch's ref and the create of an issue branch, the two
-// calls the child's first phase makes before its planner starts (outbox's issueBranch).
-func (r *parentWaitsLive) serveParentWaitsGitHub() {
-	r.t.Helper()
-	g := &liveGitHub{t: r.t, key: r.key, number: r.number, base: r.base, sha: parentWaitsHead, also: map[string]any{
-		"/git/ref/heads/" + parentWaitsBase: map[string]any{"ref": "refs/heads/" + parentWaitsBase, "object": map[string]string{"sha": parentWaitsBaseHead}},
-	}}
-	g.url = githubtest.Server(r.t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
-		if req.Method == http.MethodPost && req.URL.Path == "/repos/"+liveRepo+"/git/refs" {
-			w.WriteHeader(http.StatusCreated)
-			_, _ = io.WriteString(w, `{}`)
-			return
-		}
-		g.ServeHTTP(w, req)
-	}})
-	r.github = g
-}
-
-// seed records the root as seedImplementing does, on an open pull request at parentWaitsHead,
-// with its implementer serving run 1 and no phases row, so its implementing phase stands under way
-// with no start written and not delivered: the case where the admission pass stops the worker in
-// the middle of its phase. Its design gate is approved, so a child released under it starts its
-// first phase, and its architect's claim is a launch a previous daemon began and never recorded,
-// which the boot relaunches. The child is on the Dispatch stand-in alone, unlabelled in backlog
-// under the root: the board lists nothing at boot, so the daemon has neither a record nor a
-// mirror row of it until its release.
+// seed records the root as seedGatedRoot does, on an open pull request at parentWaitsHead: as
+// seedImplementing records an issue, with its implementer serving run 1 and no phases row, so its
+// implementing phase stands under way with no start written and not delivered, the case where the
+// admission pass stops the worker in the middle of its phase; with its design gate approved, so a
+// child released under it starts its first phase; and with its architect's claim a launch a
+// previous daemon began and never recorded, which the boot relaunches. The child is on the
+// Dispatch stand-in alone, unlabelled in backlog under the root: the board lists nothing at boot,
+// so the daemon has neither a record nor a mirror row of it until its release.
 func (r *parentWaitsLive) seed() {
-	t := r.t
-	t.Helper()
-	ctx := context.Background()
-	r.seedImplementing(parentWaitsHead)
-	approved := 1
-	r.write("the root's approved design gate", func(tx pgx.Tx) error {
-		return r.records.PutGate(ctx, tx, record.DesignGate{
-			Issue: r.key, ArtifactID: "spec-" + r.key, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
-		})
-	})
-	r.board.approve("spec-"+r.key, approved, 1)
-	architect := r.token(claim.RoleArchitect)
-	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
-		Token: architect, Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleArchitect,
-		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
-	}); err != nil {
-		t.Fatalf("record the architect's unfinished launch: %v", err)
-	}
-	writePrompt(t, r.cfg, architect)
+	r.t.Helper()
+	r.seedGatedRoot(parentWaitsHead)
 	r.board.place(r.child, "backlog", r.key, false)
 	r.note("seeded: %s implementing on pull request #%d at %s, base %s, holding its slot, its design gate approved, its implementer mid-launch serving run 1 and its architect mid-launch",
 		r.key, r.number, parentWaitsHead, parentWaitsBase)

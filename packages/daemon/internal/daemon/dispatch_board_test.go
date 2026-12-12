@@ -976,6 +976,28 @@ func (b *liveDispatch) wrote(issue, status string) bool {
 	return false
 }
 
+// statusWritesOf is each status the daemon set on key that the board took, oldest first: a write
+// the board refused (refuseNextStatusWrite) is none of them.
+func (b *liveDispatch) statusWritesOf(key string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var written []string
+	for _, write := range b.posted {
+		if write.Issue == key && write.Status != "" {
+			written = append(written, write.Status)
+		}
+	}
+	return written
+}
+
+// statusOf is key's status as the board holds it, with the daemon's writes and a test's moves
+// (place) applied, and "" for an issue the board does not hold.
+func (b *liveDispatch) statusOf(key string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.issues[key].status
+}
+
 // issueOfDispatchPath is the issue key in /api/v1/issues/<key>[/...] or /api/v2/issues/<key>[/...].
 func issueOfDispatchPath(path string) string {
 	rest, ok := strings.CutPrefix(path, "/api/v1/issues/")

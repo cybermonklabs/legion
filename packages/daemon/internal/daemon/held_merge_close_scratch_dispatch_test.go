@@ -145,7 +145,7 @@ func seedHeldMergedChildRecord(t *testing.T, pool *store.Pool, records record.St
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "update plan_tasks set branch = $3 where issue = $1 and task = $2", child, "a", claim.IssueBranch(child)); err != nil {
+		if _, err := records.AssignTaskBranch(ctx, tx, child, 1, "a"); err != nil {
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: child, Repo: repo, Number: number,
