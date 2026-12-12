@@ -392,8 +392,14 @@
       ],
       "mode": "table security classification, no review value",
       "held": [
-        ["envoy/internal/dispatch/store/row_security_test.go", "TestEveryTableIsClassedForRowSecurity"],
-        ["envoy/internal/dispatch/api/approval_reader_inventory_test.go", "TestEveryEnvoyReviewSelectIsInTheApprovalInventory"]
+        [
+          "envoy/internal/dispatch/store/row_security_test.go",
+          "TestEveryTableIsClassedForRowSecurity"
+        ],
+        [
+          "envoy/internal/dispatch/api/approval_reader_inventory_test.go",
+          "TestEveryEnvoyReviewSelectIsInTheApprovalInventory"
+        ]
       ],
       "later": []
     },
