@@ -7,14 +7,16 @@ import { recordExtensionContentStarts } from "./container-content-starts.js";
  * destination stands, whether a code fence was closed and where its fence lines stand, where a
  * code span's backticks stand, where a list item's marker stands, where each line's block quote
  * markers end, where a container directive's fence lines stand and where each of its lines'
- * content starts past its indentation, where a footnote's label stands, and where a table row's
- * cell delimiters stand. A caller that needs one of them reads it from the syntax tree
- * `parseSyntax` answers (./lib-headless.ts), so no code beside the engine reads Markdown grammar
- * to find it. Each fact sits in the node's `data`, mdast's place for what a tool adds, under the
- * names `SyntaxFacts` gives; the parse into a document reads none of them.
+ * content starts past its indentation, the column the spaces and tabs at each container's content
+ * start reach, where a footnote's label stands, where a table row's cell delimiters stand, and how
+ * each line of a code block's code starts. A caller that needs one of them reads it from the
+ * syntax tree `parseSyntax` answers (./lib-headless.ts), so no code beside the engine reads
+ * Markdown grammar to find it. Each fact sits in the node's `data`, mdast's place for what a tool
+ * adds, under the names `SyntaxFacts` gives; the parse into a document reads none of them.
  *
  * The handlers are mdast-util-from-markdown's, keyed by token types its own compiler handles none
- * of on that side (enter or exit), so they add to what it builds and change nothing of it. A
+ * of on that side (enter or exit), so they add to what it builds and change nothing of it; the one
+ * exception, `codeFlowValue`'s exit, ends its text as the compiler's own handler does. A
  * token's end is known on its enter, since the compiler walks the events of a whole parse. Every
  * offset is a UTF-16 offset into the parsed text, as a node's `position` is.
  */
@@ -120,8 +122,10 @@ export interface DirectiveAttributesFacts extends SpanFacts {
  *  `contentStarts` on a `blockquote`, a `list` and a `footnoteDefinition`, where each line the
  *  container goes on to starts its content past the container's own prefix, in line order
  *  (./container-content-starts.ts), `contentColumns` beside them and beside a
- *  `containerDirective`'s own starts, and on the `root` `quotePrefixes`, every block quote prefix
- *  of the text in order. */
+ *  `containerDirective`'s own starts, `valueStarts` and `valueLeads` on a `code`, where each line
+ *  of its code that starts with spaces or tabs starts past the code's own indentation, in line
+ *  order, and how, and on the `root` `quotePrefixes`, every block quote prefix of the text in
+ *  order. */
 export interface SyntaxFacts {
   readonly resource?: ResourceFacts;
   readonly fence?: FenceFacts;
@@ -156,9 +160,16 @@ interface FactNode {
   data?: object;
 }
 
+/** A place of the parsed text as micromark's points give it. */
+interface FactPoint {
+  readonly line: number;
+  readonly column: number;
+  readonly offset: number;
+}
+
 interface FactToken {
-  readonly start: { readonly offset: number };
-  readonly end: { readonly offset: number };
+  readonly start: FactPoint;
+  readonly end: FactPoint;
 }
 
 /** What one parse's handlers hold between two tokens of one construct, and the root's list of
@@ -183,13 +194,14 @@ interface Pending {
 
 /** The part of mdast-util-from-markdown's compile context the handlers read: the stack of the
  *  nodes being built, the root first, the data one parse's handlers share, where its own
- *  `flowCodeInside` says a fence's code has begun, and the text a token spans. */
+ *  `flowCodeInside` says a fence's code has begun, and the text a token spans, with each tab as
+ *  the parse keeps it or, given `expandTabs`, as the spaces it reaches. */
 interface FactContext {
   readonly stack: readonly FactNode[];
   readonly data: { flowCodeInside?: boolean; syntaxFacts?: Pending };
   /** The token each node on the stack was entered with, in the stack's order. */
   readonly tokenStack: readonly (readonly [ContainerOpener, unknown])[];
-  sliceSerialize(token: FactToken): string;
+  sliceSerialize(token: FactToken, expandTabs?: boolean): string;
 }
 
 /** A token on the compile context's token stack, as the tokenizers leave the token a container
@@ -382,7 +394,11 @@ const exit: Record<string, FactHandler> = {
       position: { end: FactToken["end"] };
     };
     text.value += value;
-    text.position.end = { column: token.end.column, line: token.end.line, offset: token.end.offset };
+    text.position.end = {
+      line: token.end.line,
+      column: token.end.column,
+      offset: token.end.offset,
+    };
   },
   codeTextSequence(token) {
     const held = pending(this);
