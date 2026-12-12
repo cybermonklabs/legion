@@ -414,7 +414,6 @@ export function LiveDocumentBody({
           marginRef.current.setMarkPlacements(marks);
           marginRef.current.setBlockPlacements(blocks);
         }
-        // Every read is reported, also one that leaves the margin's maps as they were.
         report?.({
           blocks,
           fullRead: () => handle.readPlacementsAfresh(),

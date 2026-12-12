@@ -207,6 +207,7 @@ interface RenderedProofDocument extends FakeDocumentRuntime {
 }
 
 export function renderProofDocument({
+  beside,
   document = artifact,
   fake = fakeDocumentRuntime({ text: "The live document" }),
   highlightTerm,
@@ -219,6 +220,9 @@ export function renderProofDocument({
   version,
   ...hostOptions
 }: HostOptions & {
+  /** What the page draws inside the margin's provider beside the document, as a page draws the
+   *  margin's regions. */
+  beside?: ReactNode;
   document?: Artifact;
   fake?: FakeDocumentRuntime;
   highlightTerm?: string;
@@ -268,6 +272,7 @@ export function renderProofDocument({
                 version={shownVersion}
               />
               <RefPreviewHost />
+              {beside}
             </MarginProvider>
           </DocumentRuntime.Provider>
         </QueryClientProvider>

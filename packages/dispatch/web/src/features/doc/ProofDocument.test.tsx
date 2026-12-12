@@ -27,7 +27,8 @@ import type {
   Version,
 } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
-import { marginComposeSendKey } from "../margin/margin-context";
+import { reportedPlacement, useCardStack } from "../margin/card-stack";
+import { marginComposeSendKey, useMargin } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { artifactTextQuery, EVENT_FRESH } from "../refs/reference-target";
 import { appKeymap } from "../shell/keymap";
@@ -1566,6 +1567,81 @@ test.each(["pending", "placement"] as const)(
     }
   }
 );
+
+/** One card, stacked against the mark the live editor reports, as each region of the margin
+ *  stacks its cards (`useCardStack`). */
+function MarkCard({ id }: { id: string }) {
+  const { markPlacements } = useMargin();
+  const { cardRef, region, topOf } = useCardStack(
+    [id],
+    (key) => key,
+    (key) => reportedPlacement(markPlacements, key)
+  );
+  return (
+    <section aria-label="Cards" ref={region}>
+      <div ref={cardRef(id)} style={{ top: `${topOf(id)}px` }}>
+        <article aria-label="Card">A card</article>
+      </div>
+    </section>
+  );
+}
+
+// A read whose layout is unchanged publishes nothing and has the margin's stacks place their
+// cards again (`placementsRead`): the editor's box, which each placement is measured from, can
+// move while every placement stays the same, and the card follows that box.
+test("a read with an unchanged layout moves a card after its editor's box moves", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const layout = {};
+  // The editor's box, which the mark's reported top, 120, is measured from, and the top of the
+  // card's region, 100.
+  let editorTop = 380;
+  const box = (top: number) =>
+    ({ bottom: top, height: 0, left: 0, right: 0, top, width: 0, x: 0, y: top }) as DOMRect;
+  let editor: HTMLElement | undefined;
+  const createEditor = fake.runtime.createEditor;
+  fake.runtime.createEditor = async (root, options) => {
+    const handle = await createEditor(root, options);
+    const dom = handle.view.dom;
+    editor = dom;
+    dom.getBoundingClientRect = () => box(editorTop);
+    handle.readPlacements = () => ({
+      blocks: Object.assign(new Map(), { root: dom }),
+      layout,
+      marks: Object.assign(new Map([["comment", { pos: 5, top: 120 }]]), { root: dom }),
+      readEveryBlock: false,
+    });
+    return handle;
+  };
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ): DOMRect {
+    return box(this.getAttribute("aria-label") === "Cards" ? 100 : 0);
+  });
+  const sizes = installResizeObserver();
+  const { margin, status, sync, view } = renderProofDocument({
+    beside: <MarkCard id="comment" />,
+    fake,
+  });
+  try {
+    await sync();
+    act(() => status("connected"));
+    const card = (await screen.findByRole("article", { name: "Card" })).parentElement;
+    await waitFor(() => expect(card?.style.top).toBe(`${380 + 120 - 100}px`));
+    const published = margin.current?.markPlacements;
+    if (editor === undefined) throw new Error("the document built no editor");
+    // Content above the editor moves its box down the page. The editor's next read, at a resize
+    // of its root, finds its layout as it was.
+    editorTop = 440;
+    sizes.resize(editor);
+    await act(frameAndTasks);
+    expect(card?.style.top).toBe(`${440 + 120 - 100}px`);
+    expect(margin.current?.markPlacements).toBe(published);
+  } finally {
+    view.unmount();
+    sizes.restore();
+    rect.mockRestore();
+  }
+});
 
 test.each(["block offsets", "ordered blocks", "read watermark", "version list"] as const)(
   "another version does not commit React for unchanged %s presentation",
