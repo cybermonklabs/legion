@@ -1,7 +1,7 @@
 # lib/two-builds.sh
 
-The harness the two live two-builds proofs share: `dispatch-two-builds.sh` and `dispatch-search-two-builds.sh`, each of which runs the `envoy-dispatch` binary of an older commit beside this checkout's against one PostgreSQL, the way a rolling release serves both at once.
-Everything both proofs do before their own cases is here, so a fix to the loopback guard or to the schema reset lands in one place: the `--base-commit` argument, the sweep of what a pane exports, the teardown, the HTTP call, the prerequisites, the build of both binaries, the reset of the database's `public` schema, the fake Envoy and the start of a server.
+The harness the three live two-builds proofs share: `dispatch-two-builds.sh`, `dispatch-search-two-builds.sh` and [`dispatch-next-vector-set.sh`](../dispatch-next-vector-set.md#dispatch-next-vector-setsh), each of which runs the `envoy-dispatch` binary of an older commit beside this checkout's against one PostgreSQL, the way a rolling release serves both at once.
+Everything every one of them does before their own cases is here, so a fix to the loopback guard or to the schema reset lands in one place: the `--base-commit` argument, the sweep of what a pane exports, the teardown, the HTTP call, the prerequisites, the build of both binaries, the reset of the database's `public` schema, the fake Envoy and the start of a server.
 Each proof keeps its own header, its own ports, its own seed and its own cases.
 
 ```sh
@@ -17,11 +17,12 @@ Each item below names a function, then what it does.
 - `two_builds_setup LABEL ARGUMENT…`
 
   reads the run's `--base-commit` and its `DATABASE_URL`, drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*`, `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`, and arms the teardown.
-  LABEL is the run's name in `cleanup`'s last line (`dispatch two builds e2e: PASS in Ns`), which is the one thing the two proofs' teardown differs in
+  LABEL is the run's name in `cleanup`'s last line (`dispatch two builds e2e: PASS in Ns`), which is the one thing the proofs' teardown differs in.
+  It sets `also_stop`, an empty list: a proof that starts a process of its own beside the two builds and the fake Envoy adds its pid there, and `cleanup` stops it after them, as `dispatch-next-vector-set.sh` does with its stub embedder, its probe and its closing build
 
 - `two_builds_prerequisites REFUSAL [CHECK…]`
 
-  makes every check the two proofs share, in the order they make them: the required `DATABASE_URL`, the caller's own `--base-commit` refusal REFUSAL, the URL scheme, the tool list, the loopback guard ([`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s `require_loopback_dsn`, which is why `python3` is in that list and why the guard runs after it), the `--base-commit` resolution into `base_sha`, the three ports and the `vector` extension.
+  makes every check the proofs share, in the order they make them: the required `DATABASE_URL`, the caller's own `--base-commit` refusal REFUSAL, the URL scheme, the tool list, the loopback guard ([`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s `require_loopback_dsn`, which is why `python3` is in that list and why the guard runs after it), the `--base-commit` resolution into `base_sha`, the three ports and the `vector` extension.
   CHECK, when given, is the proof's own prerequisite, run after the shared ones and before the two notes, so what it notes lands where it did
 
 - `two_builds_build NAME`, `two_builds_reset_database`, `two_builds_fake_envoy`
@@ -34,7 +35,7 @@ Each item below names a function, then what it does.
 
 - `start_server NAME BINARY PORT [VAR=VALUE…]`
 
-  starts one build through [`lib/rig.sh`](./rig.md#librigsh)'s `start_with_settings`, with the run's own settings as its environment and nothing else of the caller's, so the database password and the agent token are in no process's arguments, taking any extra variable the proof needs — which is how only the search proof passes `DISPATCH_DEV_EMBEDDER=1`.
+  starts one build through [`lib/rig.sh`](./rig.md#librigsh)'s `start_with_settings`, with the run's own settings as its environment and nothing else of the caller's, so the database password and the agent token are in no process's arguments, taking any extra variable the proof needs — which is how the search proof passes `DISPATCH_DEV_EMBEDDER=1` and the next vector set proof the settings of its stub embedder.
   Each build presents `packages/dispatch/e2e/fake-listener-account-token` as its identity at the fake listener, which checks no bearer, as `packages/dispatch/e2e/run-server.sh` does, since a Dispatch with no identity refuses every send before it calls the listener
 
 - `call METHOD PATH [BODY]`, `json_field FIELD`, `cleanup RC`
@@ -46,7 +47,7 @@ Each item below names a function, then what it does.
   signs the person LOGIN, an email, in at the dev sign-in route of the build on `target_url` (`GET /auth/_dev/signin`, which `start_server`'s `DISPATCH_DEV_SIGNIN=1` mounts), which records them in `people` as a real sign-in does, and keeps their session cookie in the work directory;
   then `call` as that person, with the cookie and the build's own origin as `Origin`, which every cookie write needs, and no bearer, so Dispatch takes the write as the person's and the body names no actor.
   Every project names a person (its `default_assignee`), and the agent bearer acts for nobody, so each proof's seed creates its projects through these:
-  `dispatch-two-builds.sh` creates CORE on the base build as the person, whose `project.created` event is what this build's migration fills CORE's default assignee from, since nobody holds its issues, and `dispatch-search-two-builds.sh` signs its person in and names them as `default_assignee` in the agent's create of SRCH and ALFA
+  `dispatch-two-builds.sh` creates CORE on the base build as the person, whose `project.created` event is what this build's migration fills CORE's default assignee from, since nobody holds its issues, `dispatch-search-two-builds.sh` signs its person in and names them as `default_assignee` in the agent's create of SRCH and ALFA, and `dispatch-next-vector-set.sh` does the same on the base build for NVS
 
-Running the two proofs at once takes a database each: both reset their own `DATABASE_URL`'s `public` schema, so one database given to both leaves each build migrating a schema the other emptied.
+Running two of the proofs at once takes a database each: each resets its own `DATABASE_URL`'s `public` schema, so one database given to two leaves each build migrating a schema the other emptied.
 Their ports differ, so nothing else collides.

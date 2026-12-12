@@ -17,9 +17,11 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 )
 
 const (
@@ -479,22 +481,22 @@ func derefOrNil[T any](v *T) any {
 
 // A retired document is left out of the block index's owed-document pass, which writes nothing for
 // it; the window pass windows a retired document that holds block rows or an indexed version, from
-// its latest version (windowDocument), and settles the window marker of one with neither, writing
-// nothing else for it. A retired document's typing that a save kept, versioning nothing
-// (TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion), leaves the document's stored
-// state ahead of its latest version with no settlement pending, and no later save writes a version
-// of it, so no read of it need ever be that version's text; and an index of a read that is would
-// write its block references and mention rows again under this build's reading of the forms. Owed
-// a block index all the same - the census's batch mark (graphcensus.BlockBatchMarkStatement) marks
-// it as it marks any document, and a version no pass indexed leaves it owed - such a document is
-// listed by no pass, counted by no reader of the backlog (owed_documents and oldest_owed_at, which
-// the tick reports, and refs.OwedBlockIndexDebts, which the census reports) and indexed by none:
-// its block rows, block texts, block references and mention rows stay as they were before its
-// retirement, so each block of version 1 still answers its pinned read (`#<block>@v1`,
-// refs.BlockTextAt, which api's blockReferenceNode answers with) with its text; and its
-// document_block_versions row states no version, keeps its stand and the mark it holds, and may
-// take a debt (a null version or a mark), which no reader counts. Its rows of the forms queues
-// are settled with no index.
+// its latest version (windowDocument), and settles the window marker and every set's marks of one
+// with neither, writing nothing else for it. A retired document's typing that a save kept,
+// versioning nothing (TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion), leaves the
+// document's stored state ahead of its latest version with no settlement pending, and no later
+// save writes a version of it, so no read of it need ever be that version's text; and an index of
+// a read that is would write its block references and mention rows again under this build's
+// reading of the forms. Owed a block index all the same - the census's batch mark
+// (graphcensus.BlockBatchMarkStatement) marks it as it marks any document, and a version no pass
+// indexed leaves it owed - such a document is listed by no pass, counted by no reader of the
+// backlog (owed_documents and oldest_owed_at, which the tick reports, and refs.OwedBlockIndexDebts,
+// which the census reports) and indexed by none: its block rows, block texts, block references and
+// mention rows stay as they were before its retirement, so each block of version 1 still answers
+// its pinned read (`#<block>@v1`, refs.BlockTextAt, which api's blockReferenceNode answers with)
+// with its text; and its document_block_versions row states no version, keeps its stand and the
+// mark it holds, and may take a debt (a null version or a mark), which no reader counts. Its rows
+// of the forms queues are settled with no index.
 //
 // Eight documents are retired, and seven of them cite CORE-2 in a version 1 the block index
 // indexed. Two keep typing a save kept at their retirement (retireKeepingTyping), and each holds
@@ -539,13 +541,13 @@ func derefOrNil[T any](v *T) any {
 // marker, the window rows and the stamp as they were, and a read of the latest version's text
 // writes that version's windows, B's covering its latest version's blocks and holding that
 // version's text and C's none, deleting the windows of version 1, stamps the version its blocks
-// are indexed at and settles the marker. One that holds neither (D) has its marker settled under
-// the owner's lock with no read of its text, whatever that read answers: the latest version's
-// text, another text, an empty rendering of stored state, no stored state, a history that does
-// not decode, a tree outside the schema (OutsideSchemaCorruptionsForTest), newer content
-// (InjectUnknownElementForTest) or any other error. A second service on the database reads through
-// a store that answers each D document's read with its outcome, which a read before the pass
-// shows, and counts each read (answeredReads): the pass reads none, answers that it windowed
+// are indexed at and settles the marker. One that holds neither (D) has its marker and every set's
+// marks settled under the owner's lock with no read of its text, whatever that read answers: the
+// latest version's text, another text, an empty rendering of stored state, no stored state, a
+// history that does not decode, a tree outside the schema (OutsideSchemaCorruptionsForTest), newer
+// content (InjectUnknownElementForTest) or any other error. A second service on the database reads
+// through a store that answers each D document's read with its outcome, which a read before the
+// pass shows, and counts each read (answeredReads): the pass reads none, answers that it windowed
 // nothing, and keeps each window row and the embedding_window_states row whole, its block rows,
 // block texts, block references and mention rows, and its document_block_versions row apart from
 // the marker.
@@ -776,6 +778,120 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 	blockless.assertWindowSettled(t, database, blocklessWindows, "the forms drain, the block index's ticks, the window passes and the later forms pass", true)
 
 	windowEachRetiredState(t, database, service, first)
+}
+
+// A retired document with no indexed version and no block owes no windows in any set. A write of
+// windows_owed_at still marks it for each live set through embedding_windows_owe, so one window
+// pass must settle both kinds of debt, even where a build that writes only the embeddings store
+// cleared windows_owed_at already. The pass leaves all window rows and the stamp untouched, and
+// keeps the marks and the index of another retired document whose version is indexed.
+func TestARetiredUnindexedDocumentsWindowPassSettlesEverySetsMarks(t *testing.T) {
+	t.Parallel()
+	for _, marker := range []bool{true, false} {
+		t.Run(fmt.Sprintf("windows_owed_at=%t", marker), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database, service := blockIndexService(t)
+			sets, err := vectorsets.Register(ctx, database, vectorsets.Setup{
+				Current: &vectorsets.Key{Identity: "test:retired-current", TextVersion: itemblocks.TextOne, Dimension: 1024},
+				Next:    &vectorsets.Key{Identity: "test:retired-next", TextVersion: itemblocks.TextTwo, Dimension: 1024},
+			})
+			if err != nil {
+				t.Fatalf("register the current and next vector sets: %v", err)
+			}
+			setIDs := sets.IDs()
+			const first = "A paragraph cites " + olderReadMention + ".\n"
+			document := &retiredDocument{name: "the retired unindexed document",
+				id: createOwedDocument(t, database, service, "CORE-1", "", "retired-set-marks", first, "")}
+			indexed := &retiredDocument{name: "the retired indexed document",
+				id: writeIndexedDocument(t, database, service, "retired-indexed-set-marks", first)}
+			for _, d := range []*retiredDocument{document, indexed} {
+				settle(t, database, d.id)
+				oweWindows(t, database, d.id, d.name)
+				if windowed, err := service.windowDocument(ctx, d.id); err != nil || !windowed {
+					t.Fatalf("window %s before its retirement: windowed=%t (%v)", d.name, windowed, err)
+				}
+			}
+			before := retireOwingWindows(t, database, document)
+			indexedBefore := retireOwingWindows(t, database, indexed)
+			if len(document.held.blocks) != 0 || document.held.at != nil ||
+				len(indexed.held.blocks) == 0 || indexed.held.at == nil || len(indexed.held.pairs) == 0 {
+				t.Fatalf("the documents hold %d blocks at %v and %d blocks at %v with %d references; want an unindexed document and an indexed control",
+					len(document.held.blocks), derefOrNil(document.held.at), len(indexed.held.blocks), derefOrNil(indexed.held.at), len(indexed.held.pairs))
+			}
+			if !marker {
+				// A build that writes the embeddings store alone clears this marker but leaves the
+				// trigger's per-set marks for this build's window arm.
+				if _, err := database.Pool.Exec(ctx, `
+					update document_block_versions set windows_owed_at = null where artifact_id = $1
+				`, document.id); err != nil {
+					t.Fatalf("clear only the document's windows_owed_at: %v", err)
+				}
+				before = windowHeldOf(t, database, document.id)
+			}
+			marked, err := refs.DocumentsMarkedWindows(ctx, database.Pool, "", 1000)
+			if err != nil {
+				t.Fatalf("list the documents marked for a set: %v", err)
+			}
+			if before.listed != marker || before.marked != marker || slices.Contains(marked, document.id) != !marker {
+				t.Fatalf("before the pass the document is listed owed=%t, windows_owed_at=%t, marked=%t; want it listed by exactly its debt's arm",
+					before.listed, before.marked, slices.Contains(marked, document.id))
+			}
+			// Read each mark's whole row, including its generation, and every window row of both
+			// sets, as windowHeldOf reads the embeddings store's rows.
+			setState := func() (marks, windows map[string]string) {
+				t.Helper()
+				if err := database.Pool.QueryRow(ctx, `
+					select (select coalesce(jsonb_object_agg(o.set_id::text || ' ' || o.kind || ' ' || o.owner_key, row(o.*)::text), '{}')
+					        from embedding_windows_owed o),
+					       (select coalesce(jsonb_object_agg(e.set_id::text || ' ' || e.kind || ' ' || e.id, row(e.*)::text), '{}')
+					        from embedding_set_rows e)
+				`).Scan(&marks, &windows); err != nil {
+					t.Fatalf("read the sets' marks and windows: %v", err)
+				}
+				return marks, windows
+			}
+			wantMarks, windowsBefore := setState()
+			for _, setID := range setIDs {
+				for _, d := range []*retiredDocument{document, indexed} {
+					key := fmt.Sprintf("%d %s %s", setID, refs.DocumentWindowKind, d.id)
+					if _, marked := wantMarks[key]; !marked {
+						t.Fatalf("the trigger left %s unmarked in set %d: this test proves nothing of that mark", d.name, setID)
+					}
+					hasWindow := false
+					for id := range windowsBefore {
+						hasWindow = hasWindow || strings.HasPrefix(id, key+"#")
+					}
+					if !hasWindow {
+						t.Fatalf("%s holds no window in set %d: this test proves nothing of its windows", d.name, setID)
+					}
+					if d == document {
+						delete(wantMarks, key)
+					}
+				}
+			}
+
+			if windowed, err := service.windowDocument(ctx, document.id); err != nil || windowed {
+				t.Errorf("the retired unindexed document's pass answered windowed=%t (%v), want nothing windowed and no error", windowed, err)
+			}
+			document.assertWindowSettled(t, database, before, "the window pass", false)
+			indexed.assertWindowsKept(t, database, indexedBefore, "the other document's window pass")
+			marksAfter, windowsAfter := setState()
+			if !maps.Equal(marksAfter, wantMarks) {
+				t.Errorf("after the window pass the sets hold marks %v, want %v: only the retired unindexed document's marks are obsolete", marksAfter, wantMarks)
+			}
+			if !maps.Equal(windowsAfter, windowsBefore) {
+				t.Errorf("the window pass changed the sets' window rows from %v to %v, want them untouched", windowsBefore, windowsAfter)
+			}
+			marked, err = refs.DocumentsMarkedWindows(ctx, database.Pool, "", 1000)
+			if err != nil {
+				t.Fatalf("list the documents marked after the pass: %v", err)
+			}
+			if slices.Contains(marked, document.id) {
+				t.Errorf("after the window pass the retired unindexed document is still listed marked for a set: %v", marked)
+			}
+		})
+	}
 }
 
 // windowEachRetiredState is the window pass (windowDocument) over a retired document in each

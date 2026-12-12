@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"math"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -265,8 +266,17 @@ const (
 	expertPressVersionsCensus = 602_385
 )
 
-func validProfile(profile string) bool {
-	return profile == "" || profile == expertPressProfile
+// profileSizes is the data set of profile at scale: the default corpus (newSizes) where profile
+// is empty, and the expert-press profile's (newExpertPressSizes). It refuses any other profile.
+// The seed and its search plan both take their sizes here.
+func profileSizes(profile string, scale float64) (sizes, error) {
+	switch profile {
+	case "":
+		return newSizes(scale), nil
+	case expertPressProfile:
+		return newExpertPressSizes(scale), nil
+	}
+	return sizes{}, errors.New("profile must be empty or expert-press")
 }
 
 // newExpertPressSizes uses the aggregate census, not the old search fixture's proportions.

@@ -145,7 +145,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Fatalf("DISPATCH_DEV_EMBEDDER=1 under dev sign-in: %v", err)
 		}
 		embedder, err := newEmbedder(context.Background(), boot.Embedder)
-		if err != nil || embedder == nil || embedder.Identity() != embed.NewDev().Identity() {
+		if err != nil || embedder == nil || embedder.Identity() != embed.NewDev(embed.DefaultDimension).Identity() {
 			t.Fatalf("newEmbedder = %v, %v, want the dev embedder", embedder, err)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_DEV_EMBEDDER": "1"}, "DISPATCH_DEV_EMBEDDER is read only with DISPATCH_DEV_SIGNIN=1")

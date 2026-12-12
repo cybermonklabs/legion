@@ -137,7 +137,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 		// search_items_queue a test server's search runs first (drainSearchItemsBeforeSearch) is
 		// the test's own.
 		drainSearchItems(t, ctx, database)
-		found, err := s.runKeywordSearch(ctx, searchParameters{text: "zebraquill", limit: 10, viewer: everyProjectViewer}, searchStatementBound)
+		found, err := s.runKeywordSearch(ctx, SearchParameters{Text: "zebraquill", limit: 10, Viewer: everyProjectViewer}, searchStatementBound)
 		if err != nil {
 			t.Errorf("search over a comment on the conversation's file: %v", err)
 			return

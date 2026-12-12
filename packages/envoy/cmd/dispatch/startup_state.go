@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -79,7 +80,11 @@ type startupState struct {
 	specForm        api.SpecForm
 	decisionStep    *docs.DecisionStep
 	serviceTokens   *oidc.LazyVerifier
-	embedder        embed.Embedder
+	// vectorSets is the vector sets this process registered (vectorsets.Register), which the API
+	// reads and the registry row names; embeddingQueues is one embedding queue for each of them,
+	// which configureWakes gives its wake and serve starts once the registry admits the process.
+	vectorSets      *vectorsets.Sets
+	embeddingQueues []embedqueue.Deps
 	gitHubCalls     *githubrate.Counter
 	answersLatency  *sessionanswers.Latency
 	built           routes.AppContextOptions
@@ -148,7 +153,7 @@ type startupLeases struct {
 }
 
 type startupWakes struct {
-	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
+	settings, legionSettings, gitHubReads, vectorSets <-chan struct{}
 	excerpts, editNotices, events                     <-chan struct{}
 	factsEvents, factsState, factsChanges             <-chan struct{}
 	factsWorkflow                                     *legionfacts.WorkflowSignals

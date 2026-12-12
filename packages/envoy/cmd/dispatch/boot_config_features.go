@@ -177,11 +177,12 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if boot.TrustedProxyRanges, err = parseTrustedProxyRanges(env.get("DISPATCH_TRUSTED_PROXY_RANGES")); err != nil {
 		return bootConfig{}, err
 	}
-	boot.Embedder, err = resolveEmbedder(env)
+	boot.Embedder, boot.NextEmbedder, err = resolveEmbedder(env)
 	if err != nil {
 		return bootConfig{}, err
 	}
-	boot.Answerer, err = resolveAnswerer(env, boot.Embedder.Place)
+	embedderOnAzure := boot.Embedder.Place == embed.PlaceAzure || (boot.NextEmbedder != nil && boot.NextEmbedder.Place == embed.PlaceAzure)
+	boot.Answerer, err = resolveAnswerer(env, embedderOnAzure)
 	if err != nil {
 		return bootConfig{}, err
 	}

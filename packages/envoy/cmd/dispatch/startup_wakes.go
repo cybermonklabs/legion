@@ -15,12 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 func (startup *startupState) configureWakes() {
 	database, documentService := startup.database, startup.documentService
-	embedder, natsClient, appCtx := startup.embedder, startup.natsClient, startup.appCtx
+	natsClient, appCtx := startup.natsClient, startup.appCtx
 	appCfg, mergeWindow := startup.appCfg, startup.mergeWindow
 	// This process's one shared LISTEN connection. Its name is what makes this process a member:
 	// the other envoy-dispatch processes read it in pg_stat_activity (docs/room_sync.go), and only
@@ -28,21 +29,29 @@ func (startup *startupState) configureWakes() {
 	// rooms' room sync are registered on the one hub. The delivery hub and the event stream relay
 	// still hold listener connections of their own (store.Pool.Listener).
 	//
-	// A wake is registered only for a loop that will read it: with no embedder embedqueue.Run
-	// returns at once, without NATS or the GitHub App no delivery intake starts to route by the
-	// delivery settings, without NATS no Legion state intake starts to read a project's daemon on
-	// a write of its Legion setting, and without the GitHub App this process keeps no copy of the
-	// GitHub reads' record (startGitHubLoops), so none of those channels is LISTENed on.
+	// A wake is registered only for a loop that will read it: with no embedder no embedding queue
+	// starts, without NATS or the GitHub App no delivery intake starts to route by the delivery
+	// settings, without NATS no Legion state intake starts to read a project's daemon on a write of
+	// its Legion setting, and without the GitHub App this process keeps no copy of the GitHub reads'
+	// record (startGitHubLoops), so none of those channels is LISTENed on.
 	listenerHub := &pglisten.Hub{
 		Owner: "dispatch",
 		Dial: func(ctx context.Context) (*pgx.Conn, error) {
 			return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
 		},
 	}
-	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
-	if embedder != nil {
-		embeddingsWake = listenerHub.Wake(embedqueue.WakeChannel)
+	var settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
+	// Each embedding queue (configureRuntime's, one for each registered vector set) has a wake of
+	// its own: a Wake is one buffered signal, which one reader takes, and every set's enqueue
+	// notifies the one channel.
+	for i := range startup.embeddingQueues {
+		startup.embeddingQueues[i].Wake = listenerHub.Wake(embedqueue.WakeChannel)
 	}
+	// The vector sets' wake: a move of search from the current set to the next one, which a fold of
+	// any process records (vectorsets.Move), notifies it, and this process then reads its sets again
+	// (vectorsets.Sets.Follow, which startStoreLoops starts), as each fold of its own counts loop
+	// does too.
+	vectorSetsWake := listenerHub.Wake(vectorsets.MovedChannel)
 	excerptsWake := listenerHub.Wake(docs.ExcerptsOwedChannel)
 	editNoticesWake := listenerHub.Wake(docs.EditNoticesChannel)
 	eventsWake := listenerHub.Wake(api.EventsChannel)
@@ -97,7 +106,7 @@ func (startup *startupState) configureWakes() {
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
 	startup.listenerHub = listenerHub
 	startup.wakes = startupWakes{
-		embeddings:           embeddingsWake,
+		vectorSets:           vectorSetsWake,
 		settings:             settingsWake,
 		legionSettings:       legionSettingsWake,
 		gitHubReads:          gitHubReadsWake,

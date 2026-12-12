@@ -48,13 +48,14 @@ type answererConfig struct {
 // naming the setting, every shape the answerer could not be built from or would silently ignore:
 // a place other than azure or endpoint; a setting of the group the chosen place does not read;
 // the shared Azure sign-in with no reader of it; and, under each place, a setting that is missing
-// or malformed. The shared sign-in has three kinds of reader: the embedder when embedderPlace is
-// azure, the answerer when it is azure, and each model group whose kind is azure
-// (modelGroupsReadSignIn). A deployment may embed on Bedrock and answer on Azure, or run only a
-// model group on Azure, and the three are then read by whichever reads them. It calls nothing and
-// reads no file, so a model service that is down, or a token file that is not written yet, never
-// refuses boot.
-func resolveAnswerer(env settingValues, embedderPlace string) (answererConfig, error) {
+// or malformed. The shared sign-in has three kinds of reader: an embedder of meaning search when
+// embedderOnAzure says one embeds on Azure, the current one (DISPATCH_EMBEDDER) or the next one
+// (DISPATCH_NEXT_EMBEDDER); the answerer when it is azure; and each model group whose kind is
+// azure (modelGroupsReadSignIn). A deployment may embed on Bedrock and answer on Azure, or run
+// only a model group on Azure, and the three are then read by whichever reads them. It calls
+// nothing and reads no file, so a model service that is down, or a token file that is not
+// written yet, never refuses boot.
+func resolveAnswerer(env settingValues, embedderOnAzure bool) (answererConfig, error) {
 	place := strings.TrimSpace(env.get("DISPATCH_ANSWERER"))
 	switch place {
 	case "", placeAnswererAzure, placeAnswererEndpoint:
@@ -69,9 +70,9 @@ func resolveAnswerer(env settingValues, embedderPlace string) (answererConfig, e
 		if set := settingsSet(env, azureChatSettingPrefix); len(set) > 0 {
 			return answererConfig{}, fmt.Errorf("%s set, but %s: the DISPATCH_AZURE_CHAT_* settings are read only with DISPATCH_ANSWERER=azure", strings.Join(set, ", "), chosen)
 		}
-		if embedderPlace != embed.PlaceAzure && !modelGroupsReadSignIn(env) {
+		if !embedderOnAzure && !modelGroupsReadSignIn(env) {
 			if set := readAzureSignIn(env).set; len(set) > 0 {
-				return answererConfig{}, fmt.Errorf("%s set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure and no model group's kind is azure: the shared Azure sign-in is read by the embedder or the answerer that is azure, and by each azure model group", strings.Join(set, ", "))
+				return answererConfig{}, fmt.Errorf("%s set, but none of DISPATCH_EMBEDDER, DISPATCH_NEXT_EMBEDDER and DISPATCH_ANSWERER is azure and no model group's kind is azure: the shared Azure sign-in is read by each embedder and the answerer that is azure, and by each azure model group", strings.Join(set, ", "))
 			}
 		}
 	}

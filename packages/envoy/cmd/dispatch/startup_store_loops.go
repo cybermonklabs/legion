@@ -130,6 +130,10 @@ func (startup *startupState) startStoreLoops() {
 	// message in flight on it is out, on which the provider reconnects and is admitted again
 	// (docs.Service.authorize).
 	go documentService.RunSchemaAdmission(ctx)
+	// The process's vector sets are read again on each move of search to a next set that any
+	// process records (vectorsets.Sets.Follow, on configureWakes' wake), so this process's searches
+	// move with the fleet's; each fold of its own counts loop reads them again too.
+	go startup.vectorSets.Follow(ctx, wakes.vectorSets)
 	// The related-item check's keyword statistics (each project's df and N), rebuilt at
 	// boot and every ten minutes.
 	go api.RunSearchTermStatsRefresh(ctx, database.Pool, api.SearchTermStatsInterval, searchTermStatsLeases)

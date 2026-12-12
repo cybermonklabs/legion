@@ -23,7 +23,7 @@ const embeddingDimensions = 1536
 // embeddingCentres is how many clusters the vectors are drawn around, and embeddingJitter how far
 // a row is drawn from its centre. Two random vectors of 1,536 dimensions are near orthogonal, so
 // vectors drawn uniformly score about zero against a random query and every meaning arm of search
-// would return nothing: below api/search.go's searchMeaningFloor of 0.25 a row never reaches the
+// would return nothing: below the set's floor, 0.25 by default (vectorsets.DefaultFloor), a row never reaches the
 // legs at all. A row drawn as normalise(centre + jitter * unit) scores about 1/sqrt(1+jitter^2)
 // against its centre - 0.89 at this jitter - and about zero against any other centre, so a query
 // taken from a centre finds that centre's rows and only those.
@@ -36,59 +36,66 @@ const (
 // text, so a larger batch would make one statement several hundred megabytes.
 const embeddingBatch = 200
 
-// hnswBuildSettings keep the index build out of the host's shared memory. A parallel maintenance
-// operation asks for a dynamic shared memory segment sized by maintenance_work_mem, which lives
-// in /dev/shm, and a container holds that to 64 MB: CI's Postgres service refused one at
-// 63,999,456 bytes ("could not resize shared memory segment … No space left on device") on two
-// runs of this seed, whose embeddings heap of 13 MB at scale 0.01 is past
-// min_parallel_table_scan_size and so earns the build its workers. A build with no maintenance
-// workers holds its graph in the backend's own memory and asks the host for nothing, which is
-// the whole of what is needed here. How much memory that graph may take is the cluster's to say
-// (maintenance_work_mem), and the measurement protocol sets it: a bound written here would
+// hnswBuildSettings keep the builds of the HNSW indexes on embeddings (writeEmbeddings) out of the
+// host's shared memory. A parallel maintenance operation asks for a dynamic shared memory segment
+// sized by maintenance_work_mem, which lives in /dev/shm, and a container holds that to 64 MB:
+// CI's Postgres service refused one at 63,999,456 bytes ("could not resize shared memory segment …
+// No space left on device") on two runs of this seed, whose embeddings heap of 13 MB at scale 0.01
+// is past min_parallel_table_scan_size and so earns each build its workers. A build with no
+// maintenance workers holds its graph in the backend's own memory and asks the host for nothing,
+// which is the whole of what is needed here. How much memory that graph may take is the cluster's
+// to say (maintenance_work_mem), and the measurement protocol sets it: a bound written here would
 // override it, and at this tool's default scale — about 285,000 vectors — too small a one puts
-// pgvector back on the per-row on-disk insertions that dropping the index exists to avoid.
+// pgvector back on the per-row on-disk insertions that dropping the indexes exists to avoid.
 var hnswBuildSettings = []string{
 	`set local max_parallel_maintenance_workers = 0`,
 }
 
 // writeEmbeddings gives a vector to every row embeddedRows names: half the issues, and one window
-// of each of half the documents, asks, comments and messages. It drops every HNSW index of
-// embeddings first (hnswIndexes) and builds each again after: about 285,000 per-row insertions
-// into an HNSW index at scale 1 would dominate the run, where one build at the cluster's
-// maintenance memory is a fraction of it (the plan's Decision "The seed drops and rebuilds the
-// HNSW index around its vector writes"). Each build is serial and bounded, for the reason
-// hnswBuildSettings gives.
+// of each of half the documents, asks, comments and messages. It drops every HNSW index on
+// embeddings first (hnswIndexes, read from the catalog with the statement that builds each) and
+// builds each again after with that statement: about 285,000 per-row insertions into an HNSW index at
+// scale 1 would dominate the run, where one build at the cluster's maintenance memory is a
+// fraction of it (the plan's Decision "The seed drops and rebuilds the HNSW index around its
+// vector writes"), and a write inserts each vector of the issue, ask_part and message_block kinds
+// into the index of its kind as well as into embeddings_cosine. An index the database does not
+// hold before the drop is not built. The seed keeps no copy of any definition, so it builds again
+// whatever the database's migrations made.
+//
+// The drops are one transaction, and the builds another, serial and bounded for the reason
+// hnswBuildSettings gives: so the database holds every one of the indexes or none of them, and a
+// build that fails leaves no index of the others built beside it, where a measurement would read
+// some arms through their index and others by a sort. A run that fails there has failed, and its
+// database is no measurement's.
 func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	indexes, err := r.hnswIndexes(ctx)
 	if err != nil {
 		return err
 	}
-	for _, index := range indexes {
-		if _, err := r.database.Pool.Exec(ctx, `drop index `+pgx.Identifier{index.name}.Sanitize()); err != nil {
-			return fmt.Errorf("drop the HNSW index %s: %w", index.name, err)
+	if err := pgx.BeginFunc(ctx, r.database.Pool, func(tx pgx.Tx) error {
+		for _, index := range indexes {
+			if _, err := tx.Exec(ctx, `drop index `+pgx.Identifier{index.name}.Sanitize()); err != nil {
+				return fmt.Errorf("drop the HNSW index %s: %w", index.name, err)
+			}
 		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("drop the HNSW indexes on embeddings: %w", err)
 	}
-	centres := newEmbeddingCentres()
+	centres := newEmbeddingCentres(embeddingDimensions)
 	kinds, ids, err := r.embeddedRows(ctx)
 	if err != nil {
 		return err
 	}
+	// The step next set gives a vector to the same rows, and reads them from here rather than
+	// running embeddedRows, the run's heaviest read, a second time.
+	r.embedded.kinds, r.embedded.ids = kinds, ids
 	random := rand.New(rand.NewPCG(randomSeed+2, randomSeed^0xd1b54a32d192ed03))
 	literal := make([]string, 0, embeddingBatch)
 	at := baseTime.Add(seedSpan)
 	if err := r.inBatches(ctx, "embeddings", len(ids), embeddingBatch,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
-			literal = literal[:0]
-			for index := from; index < to; index++ {
-				centre := centres[index%embeddingCentres]
-				// The first row of each cluster is the centre itself, so the command can name a
-				// row whose vector is exactly the query a measurement binds.
-				if index < embeddingCentres {
-					literal = append(literal, vectorLiteral(centre))
-					continue
-				}
-				literal = append(literal, vectorLiteral(aroundCentre(centre, random)))
-			}
+			literal = vectorBatch(literal, centres, random, from, to)
 			_, err := tx.Exec(ctx, `
 				update embeddings e
 				   set embedding = v.embedding::vector, model = $1, embedded_hash = e.content_hash,
@@ -108,12 +115,12 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 		}
 		for _, index := range indexes {
 			if _, err := tx.Exec(ctx, index.create); err != nil {
-				return fmt.Errorf("%s: %w", index.name, err)
+				return fmt.Errorf("build %s: %w", index.name, err)
 			}
 		}
 		return nil
 	}); err != nil {
-		return fmt.Errorf("build the HNSW indexes: %w", err)
+		return fmt.Errorf("build the HNSW indexes on embeddings again: %w", err)
 	}
 	r.subject.Model = embeddingModel
 	r.subject.QueryVectorRow = fmt.Sprintf("%s %s", kinds[0], ids[0])
@@ -156,8 +163,8 @@ func (r *seedRun) hnswIndexes(ctx context.Context) ([]hnswIndex, error) {
 // whole, in the order embeddedRows takes them: a document's, an ask's, a comment's and a
 // message's. Each holds the embeddings kind of its windows, how many rows of the kind the plan
 // holds, and the owner key of the plan's row at an index, which each of that row's windows' ids
-// begins with (refs.writeWindows). refs.WindowKinds is the same kinds as a literal SQL list, the
-// list embeddings_window_owner's partial predicate names (migration 20261102233630).
+// begins with (refs.windowsStatement). refs.WindowKinds is the same kinds as a literal SQL list,
+// the list embeddings_window_owner's partial predicate names (migration 20261102233630).
 var windowedKinds = []struct {
 	kind  string
 	count func(plan *seedPlan) int
@@ -217,7 +224,7 @@ func (r *seedRun) embeddedRows(ctx context.Context) (kinds, ids []string, err er
 			owners = append(owners, windowed.owner(r.plan, index))
 		}
 	}
-	// A window's id is "<owner key>#<its first block>" (refs.writeWindows). The first window of
+	// A window's id is "<owner key>#<its first block>" (refs.windowsStatement). The first window of
 	// every owner is read in one pass over the window rows and joined to the owners the rule takes.
 	// A probe for each owner's first window by id (order by id limit 1) is one the planner answers
 	// by walking the primary key of (kind, id) in order until a row of the owner turns up: at scale
@@ -247,19 +254,38 @@ func (r *seedRun) embeddedRows(ctx context.Context) (kinds, ids []string, err er
 	return kinds, ids, nil
 }
 
-// newEmbeddingCentres is the cluster centres, each a unit vector from the run's fixed seed.
-func newEmbeddingCentres() [][]float64 {
+// newEmbeddingCentres is the cluster centres, each a unit vector of dimension components from the
+// run's fixed seed.
+func newEmbeddingCentres(dimension int) [][]float64 {
 	random := rand.New(rand.NewPCG(randomSeed+3, randomSeed^0x2545f4914f6cdd1d))
 	centres := make([][]float64, embeddingCentres)
 	for index := range centres {
-		centres[index] = unitVector(random)
+		centres[index] = unitVector(random, dimension)
 	}
 	return centres
 }
 
-// unitVector is a vector of embeddingDimensions normal components, normalised.
-func unitVector(random *rand.Rand) []float64 {
-	vector := make([]float64, embeddingDimensions)
+// vectorBatch is the literals of the rows from up to to of a draw around centres, appended to
+// literal emptied: the first row of each cluster is the centre itself, so the command can name a
+// row whose vector is exactly the query a measurement binds, and every later row is drawn around
+// its cluster's centre out of random. The embeddings store's vectors and the next set's are each
+// drawn this way, out of a random stream of their own, and one slice serves a whole run.
+func vectorBatch(literal []string, centres [][]float64, random *rand.Rand, from, to int) []string {
+	literal = literal[:0]
+	for index := from; index < to; index++ {
+		centre := centres[index%embeddingCentres]
+		if index < embeddingCentres {
+			literal = append(literal, vectorLiteral(centre))
+			continue
+		}
+		literal = append(literal, vectorLiteral(aroundCentre(centre, random)))
+	}
+	return literal
+}
+
+// unitVector is a vector of dimension normal components, normalised.
+func unitVector(random *rand.Rand, dimension int) []float64 {
+	vector := make([]float64, dimension)
 	for index := range vector {
 		vector[index] = random.NormFloat64()
 	}
@@ -269,8 +295,8 @@ func unitVector(random *rand.Rand) []float64 {
 // aroundCentre is one row's vector: its centre pushed in a random direction by embeddingJitter
 // and normalised again.
 func aroundCentre(centre []float64, random *rand.Rand) []float64 {
-	offset := unitVector(random)
-	vector := make([]float64, embeddingDimensions)
+	offset := unitVector(random, len(centre))
+	vector := make([]float64, len(centre))
 	for index := range vector {
 		vector[index] = centre[index] + embeddingJitter*offset[index]
 	}
@@ -295,7 +321,7 @@ func normalise(vector []float64) []float64 {
 // vectorLiteral is a vector as pgvector reads one. Six decimals is far finer than the differences
 // cosine distance turns on here and keeps a row's text to about 11 KB.
 func vectorLiteral(vector []float64) string {
-	out := make([]byte, 0, embeddingDimensions*10)
+	out := make([]byte, 0, len(vector)*10)
 	out = append(out, '[')
 	for index, value := range vector {
 		if index > 0 {

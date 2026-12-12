@@ -1,6 +1,20 @@
 // Command dispatch serves the Dispatch dashboard and API, signs people in through a Cognito
 // sign-in pool or with Google directly, and reads GitHub for the web app as the GitHub App.
 //
+// # Vector-set startup
+//
+// Startup registers the current and optional next embedder with vectorsets.Register and records
+// their ids in the admitted process's server_processes row. Before serving it recounts restored
+// sets with no counts (vectorsets.RecountUncounted). Missing per-set indexes and the owner-marking
+// backfill build beside the rest of startup (vectorsets.BuildIndexes and vectorsets.MarkOwners).
+// Each registered set gets its own embedqueue.Run once the process is
+// admitted; the counts loop starts after the server listens, even with no embedder configured.
+//
+// Every process registers dispatch_embedding_sets on the shared listener hub. A committed move
+// wakes vectorsets.Sets.Follow, and the hub also wakes it after reconnecting so a missed
+// notification cannot leave search on the old set. The counts loop reloads the sets after each
+// fold too. internal/dispatch/vectorsets documents the rolling-release and closing setup.
+//
 // # Removed settings
 //
 // If a variable in removedSettings has a nonempty value, Dispatch refuses startup and names the

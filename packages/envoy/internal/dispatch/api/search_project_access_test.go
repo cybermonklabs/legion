@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -55,6 +56,9 @@ type projectAccessFixture struct {
 	served   *server
 	answerer *scriptedAnswerer
 	cut      asof.Cut
+	// embedder is the embedder the fixture's one vector set is registered with, whose identity
+	// every vector of the fixture carries and which a statement bound here binds at $11.
+	embedder embed.Embedder
 	// items is each project's items as a search hit names them, "<kind> <id>".
 	items map[string][]string
 	// token is alice's personal token.
@@ -80,7 +84,7 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, answerer: answering})
 	database.TextVersionsReachMargin = asOfReachMargin
 	fixture := projectAccessFixture{handler: handler, database: database, served: served, answerer: answerer,
-		items: map[string][]string{}}
+		embedder: embedder, items: map[string][]string{}}
 	projects := []string{"OPEN"}
 	if vault {
 		projects = append(projects, "VAULT")
@@ -417,7 +421,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 	f := seedProjectAccess(t, true)
 	ctx := context.Background()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=quillwortage", nil)
-	parameters := searchParameters{text: projectAccessWord, limit: searchDefaultLimit}
+	parameters := SearchParameters{Text: projectAccessWord, limit: searchDefaultLimit}
 	// A server without dependencies makes any database access fail; these entry points
 	// must reject the missing viewer before reaching one.
 	empty := &server{}
@@ -434,7 +438,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 			return err
 		}},
 		{"meaning", func() error {
-			_, err := empty.runMeaningSearch(ctx, parameters, queryVector())
+			_, err := empty.runMeaningSearch(ctx, parameters, vectorsets.Snapshot{}, queryVector())
 			return err
 		}},
 		{"related", func() error {
@@ -443,7 +447,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 			return err
 		}},
 		{"other projects", func() error {
-			_, err := empty.relatedOtherProjects(ctx, queryVector(), "OPEN", f.served.deps.Embedder.Identity(), model.Viewer{})
+			_, err := empty.relatedOtherProjects(ctx, vectorsets.Snapshot{}, queryVector(), "OPEN", model.Viewer{})
 			return err
 		}},
 	}
@@ -463,7 +467,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 	if err != nil || len(viewer.Sees) != 0 || !viewer.Restricted {
 		t.Fatalf("resolve the restricted reader with no projects: viewer=%+v error=%v", viewer, err)
 	}
-	parameters.viewer = viewer
+	parameters.Viewer = viewer
 	found, err := f.served.runKeywordSearch(ctx, parameters, searchStatementBound)
 	if err != nil || found.Total != 0 {
 		t.Errorf("resolved reader of no projects: answer=%+v error=%v", found, err)
@@ -586,13 +590,13 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolve what bob may read: %v", err)
 			}
-			parameters := searchParameters{text: projectAccessWord, project: project, status: "triage",
-				limit: searchMaxLimit, who: bob, viewer: viewer}
+			parameters := SearchParameters{Text: projectAccessWord, Project: project, status: "triage",
+				limit: searchMaxLimit, who: bob, Viewer: viewer}
 			statement := parameters.kinds.statements().meaningEvery
 			if scoped {
 				statement = parameters.kinds.statements().meaningScoped
 			}
-			arguments := presentMeaningArguments(t, ctx, fixture.database, parameters, queryVector(), fixture.served.deps.Embedder.Identity())
+			arguments := presentMeaningArguments(t, ctx, fixture.database, parameters, queryVector(), fixture.embedder.Identity())
 			return readStatementAnswer(t, ctx, fixture.database, statement, arguments, nil)
 		}
 		vaultItems := make([]string, 0, len(vault))
@@ -951,8 +955,8 @@ func TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace(t 
 		t.Fatalf("resolve what bob may read: %v", err)
 	}
 	// Words that match nothing leave the answer to the meaning arms.
-	parameters := searchParameters{text: "nonmatchingprojectword", limit: searchMaxLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
-	arguments := presentMeaningArguments(t, ctx, held.database, parameters, queryVector(), held.served.deps.Embedder.Identity())
+	parameters := SearchParameters{Text: "nonmatchingprojectword", limit: searchMaxLimit, who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}
+	arguments := presentMeaningArguments(t, ctx, held.database, parameters, queryVector(), held.embedder.Identity())
 	for _, mode := range []string{"force_generic_plan", "force_custom_plan"} {
 		settings := []string{"set local plan_cache_mode = " + mode}
 		seedExec(t, held.database, "label VAULT's crowd", `update embeddings set project_key = 'VAULT' where kind = 'issue' and id like 'VAULT-9%'`)

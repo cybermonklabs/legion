@@ -9,11 +9,17 @@
     "kinds": {
       "$ref": "#/components/schemas/SearchCoverageKinds"
     },
+    "last_move": {
+      "$ref": "#/components/schemas/SearchCoverageMove"
+    },
     "model": {
       "type": [
         "null",
         "string"
       ]
+    },
+    "next": {
+      "$ref": "#/components/schemas/SearchCoverageNext"
     },
     "not_indexed": {
       "items": {

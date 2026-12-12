@@ -181,7 +181,7 @@ func logAttributes(line string) map[string]string {
 // and the queue has nothing to embed in them while they hold their vector.
 func seedWindowVectors(t *testing.T, database *store.Store, identity string, count int) []string {
 	t.Helper()
-	vector := make([]float32, embed.Dimension)
+	vector := make([]float32, embed.DefaultDimension)
 	vector[0] = 1
 	rows, err := database.Pool.Query(context.Background(), `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
@@ -249,7 +249,7 @@ func startAzureEmbeddingsFake(t *testing.T) *azureEmbeddingsFake {
 			Data []item `json:"data"`
 		}{}
 		for index := range request.Input {
-			vector := make([]float32, embed.Dimension)
+			vector := make([]float32, embed.DefaultDimension)
 			vector[0] = 1
 			answer.Data = append(answer.Data, item{Index: index, Embedding: vector})
 		}

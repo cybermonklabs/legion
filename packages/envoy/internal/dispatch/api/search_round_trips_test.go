@@ -17,7 +17,7 @@ import (
 // has read search_items ready (prepareSearchOfThePresent reads that once a process): the
 // viewer's projects, the query's reading with its numnode (searchEngine.nodes), the transaction's
 // begin, its settings with the bm25 read's plan settings (beginSearchRead), the bm25
-// read, the reset of the plan settings with the bound the read left (readBM25), the page
+// read, the reset of the plan settings with the bound the read left (ReadBM25), the page
 // statement, the rollback, the marks of the page's posts, their authors and the search's record.
 const searchPlainRoundTrips = 11
 
@@ -120,9 +120,9 @@ func TestAnswererSearchReadsItsEngineOnce(t *testing.T) {
 	drainSearchItems(t, context.Background(), database)
 	ctx := context.WithValue(context.Background(), countedRead{}, true)
 	origin := searchorigin.ForAnswerRun(httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil))
-	response, err := served.runSearch(ctx, origin, searchParameters{
-		text: "outbox latency", limit: searchDefaultLimit, keywordsOnly: true,
-		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer,
+	response, err := served.runSearch(ctx, origin, SearchParameters{
+		Text: "outbox latency", limit: searchDefaultLimit, keywordsOnly: true,
+		who: model.Actor{Kind: "user", ID: "alice"}, Viewer: everyProjectViewer,
 	})
 	if err != nil {
 		t.Fatal(err)

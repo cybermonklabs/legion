@@ -27,7 +27,9 @@ package legionfacts
 // each in the place of 6fe28d84's text, which a recording writes and which is replaced again after
 // it. The registry reads keyword registration from server_process_keyword_spec_vectors (missing
 // reads as 0) and whether it registered a row in server_process_excerpts_owed_by_document. These
-// registrations have their own tables so their migrations take no lock on server_processes.
+// registrations have their own tables so their migrations take no lock on server_processes. The
+// registry also reads vector_set_ids, the vector sets a process's embedders fill (migration
+// 20261130135509), right after coalesce(file_store, false), as processes' selectLive sends them.
 // Neither read is one of the eight rewritten reads, so the comparison counts each among the rest.
 
 import (

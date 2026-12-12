@@ -29,7 +29,8 @@ func TestCrossProjectMeaningWalkKeepsExactSortReach(t *testing.T) {
 	walkSettings = append(walkSettings, "set local jit = off", searchGenericPlanSetting)
 	exactSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound),
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
-	arguments := relatedOtherProjectsArguments(fixture.embedder.vectors["quokka"], "OTHER", fixture.embedder.Identity(), everyProjectViewer)
+	arguments := relatedOtherProjectsArguments(fixture.embedder.vectors["quokka"], "OTHER", fixture.embedder.Identity(),
+		searchMeaningFloor, everyProjectViewer)
 	var raw []byte
 	runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+relatedOtherProjectsSQL, arguments, walkSettings,
 		func(row pgx.CollectableRow) error { return row.Scan(&raw) })

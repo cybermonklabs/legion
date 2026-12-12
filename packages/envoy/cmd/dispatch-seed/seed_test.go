@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -50,7 +51,7 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 	for index, database := range databases {
 		seeds.Go(func() {
 			started := time.Now()
-			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), io.Discard)
+			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), NextSet{}, io.Discard)
 			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), scale,
 				time.Since(started).Round(time.Millisecond))
 		})
@@ -111,6 +112,9 @@ const dropBeforeSearchTable = `
 func TestSeedAtASmallScale(t *testing.T) {
 	t.Parallel()
 	first, second := storetest.Open(t), storetest.Open(t)
+	// The HNSW indexes on embeddings of a database migrated to head and not seeded: first's, read
+	// before its seed.
+	migratedIndexes := embeddingsHNSWIndexes(t, first)
 	runs := seedAtOnce(t, pairScale, first, second)
 	firstRun := runs[0]
 	assertSeedKeepsItsShapes(t, seedShapes(t, first, firstRun))
@@ -153,6 +157,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	})
 	t.Run("every other owner's first window holds a vector, and no other window does", func(t *testing.T) {
 		assertWindowVectors(t, first, firstRun)
+	})
+	t.Run("every HNSW index on embeddings is built again after the vector writes, as the migrations define it", func(t *testing.T) {
+		assertHNSWIndexesBuiltAgain(t, migratedIndexes, embeddingsHNSWIndexes(t, first))
 	})
 	t.Run("the answers read finds the seed's deliveries", func(t *testing.T) {
 		assertAnswersReadFindsTheDeliveries(t, first, firstRun)
@@ -202,6 +209,76 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the settle step refuses an ask that names no node", func(t *testing.T) {
 		assertSettleRefusesAnUnmarkedAsk(t, runs[1])
 	})
+}
+
+func TestDocumentWindowCountSkipsDuplicateBlockIDs(t *testing.T) {
+	document := drawnDocument{
+		title:  "Example",
+		latest: "# One\n# Two\n",
+		blocks: []model.ArtifactBlock{
+			{ID: "heading", Type: "heading", From: 0, To: 6},
+			{ID: "heading", Type: "heading", From: 6, To: 12},
+		},
+	}
+	if count := documentWindowCount(document); count != 1 {
+		t.Errorf("document window count = %d, want 1 for two headings with the same id", count)
+	}
+}
+
+// TestPlanCountsEveryKindTheSeedWrites holds the search plan of each profile to the coverage a
+// seed of the same sizes writes: the default corpus at testScale, and the expert-press profile at
+// the scale TestExpertPressSeedProfile seeds it at.
+func TestPlanCountsEveryKindTheSeedWrites(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, profile string
+		scale         float64
+	}{
+		{"the default corpus", "", testScale},
+		{"the expert-press profile", expertPressProfile, 0.001},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			sizes, err := profileSizes(row.profile, row.scale)
+			if err != nil {
+				t.Fatal(err)
+			}
+			planned, err := planSearch(ctx, sizes)
+			if err != nil {
+				t.Fatalf("plan the seed: %v", err)
+			}
+			database := storetest.Open(t)
+			if _, err := seed(ctx, database, sizes, NextSet{}, io.Discard); err != nil {
+				t.Fatalf("seed %s at scale %v: %v", row.name, row.scale, err)
+			}
+
+			// Match embedqueue's issueItems and windowItems, not the set of rows with vectors.
+			rows, err := database.Pool.Query(ctx, `
+				select 'issue' as kind, count(*) from issues i
+				where issue_embedding_text(i.title, issue_embedding_spec(i.key)) ~ '[^[:space:]]'
+				union all
+				select kind, count(*) from embeddings
+				where kind in `+refs.WindowKinds+` and text_snapshot ~ '[^[:space:]]'
+				group by kind
+			`)
+			if err != nil {
+				t.Fatalf("read seeded coverage counts: %v", err)
+			}
+			seeded := map[string]int{}
+			var kind string
+			var count int
+			if _, err := pgx.ForEachRow(rows, []any{&kind, &count}, func() error {
+				seeded[kind] = count
+				return nil
+			}); err != nil {
+				t.Fatalf("read seeded coverage counts: %v", err)
+			}
+			if !maps.Equal(planned.Kinds, seeded) {
+				t.Errorf("planned counts = %v, seeded coverage counts = %v", planned.Kinds, seeded)
+			}
+		})
+	}
 }
 
 // assertWindowVectors holds the vectors of the four window kinds to the seed's rule
@@ -277,6 +354,70 @@ func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
 		}
 		t.Logf("%s: %d of %d window rows hold a vector, over %d owners: the %d of them the rule takes of the plan's %d",
 			kind, counted.embedded, counted.windows, counted.owners, counted.takenOwners, len(taken[kind]))
+	}
+}
+
+// embeddingsHNSWIndex is one HNSW index on embeddings as the catalog holds it: its oid, its
+// definition (pg_get_indexdef) and whether it is valid and ready.
+type embeddingsHNSWIndex struct {
+	oid        uint32
+	definition string
+	valid      bool
+}
+
+// embeddingsHNSWIndexes reads every HNSW index on embeddings of database, by name.
+func embeddingsHNSWIndexes(t *testing.T, database *store.Store) map[string]embeddingsHNSWIndex {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select c.relname::text, c.oid, pg_get_indexdef(c.oid), i.indisvalid and i.indisready
+		  from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am a on a.oid = c.relam
+		 where i.indrelid = 'embeddings'::regclass and a.amname = 'hnsw'`)
+	if err != nil {
+		t.Fatalf("read the HNSW indexes on embeddings: %v", err)
+	}
+	indexes := map[string]embeddingsHNSWIndex{}
+	var name string
+	var index embeddingsHNSWIndex
+	if _, err := pgx.ForEachRow(rows, []any{&name, &index.oid, &index.definition, &index.valid}, func() error {
+		indexes[name] = index
+		return nil
+	}); err != nil {
+		t.Fatalf("read the HNSW indexes on embeddings: %v", err)
+	}
+	return indexes
+}
+
+// assertHNSWIndexesBuiltAgain compares the HNSW indexes after a seed with those read from the same
+// database before it was seeded: identical names and definitions, each valid and ready. Each oid
+// must change too. Definitions and validity alone cannot distinguish rebuilding an index from
+// leaving it in place throughout the vector writes. The four indexes main's migrations build
+// must be present in migrated, so an empty catalog result cannot pass.
+func assertHNSWIndexesBuiltAgain(t *testing.T, migrated, seeded map[string]embeddingsHNSWIndex) {
+	t.Helper()
+	for _, name := range []string{"embeddings_cosine", "embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block"} {
+		if _, ok := migrated[name]; !ok {
+			t.Fatalf("the database migrated to head holds no HNSW index %s on embeddings; it holds %v", name, slices.Sorted(maps.Keys(migrated)))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(migrated)) {
+		before, after := migrated[name], seeded[name]
+		switch _, built := seeded[name]; {
+		case !built:
+			t.Errorf("the seed left no %s, which the database migrated to head holds as %s", name, before.definition)
+		case after.definition != before.definition:
+			t.Errorf("the seed left %s as %s, where the database migrated to head holds it as %s", name, after.definition, before.definition)
+		case !after.valid:
+			t.Errorf("the seed left %s invalid or not ready", name)
+		case after.oid == before.oid:
+			t.Errorf("%s keeps its oid %d through the seed, so the seed wrote its vectors into it rather than dropping it and building it again", name, before.oid)
+		default:
+			t.Logf("%s was built again (oid %d, then %d): %s", name, before.oid, after.oid, after.definition)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(seeded)) {
+		if _, ok := migrated[name]; !ok {
+			t.Errorf("the seed built %s (%s), which the database migrated to head does not hold", name, seeded[name].definition)
+		}
 	}
 }
 

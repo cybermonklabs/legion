@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 )
 
 // The keyword half of a search of the present ranks by BM25: bm25 indexes over search_items, every
@@ -61,10 +62,11 @@ func searchBM25Named(kind string) bool { return kind == "issue" || kind == "docu
 // The lists of a search of the present (displaymodel.SearchResult has no list; legs and fused read it):
 // the body list ranks an item's text by BM25, the title list its name, and the meaning list its
 // windows by cosine similarity. Fusion sums a hit's reciprocal place over the lists that hold it
-// (searchBM25FusedSQL).
+// (searchBM25FusedSQL). The embedding harness (internal/dispatch/embedharness) places the lists of
+// the bm25 read (ReadBM25) by these two names, as the keyword arms do.
 const (
-	searchListKeyword = "keyword"
-	searchListTitle   = "title"
+	SearchListKeyword = "keyword"
+	SearchListTitle   = "title"
 )
 
 // searchTotalCap is how many matches a search counts at most (contracts.SearchTotalCap says why).
@@ -264,8 +266,8 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // reads nothing.
 //
 // Each scan holds only an item whose vector holds a lexeme of one of the words. The ordered index
-// scan meets that by construction, and readBM25 holds the read to that plan
-// (searchBM25ReadPlanSettings); the condition keeps the answer right on any other plan, where
+// scan meets that by construction, and ReadBM25 holds the read to that plan
+// (SearchBM25ReadPlanSettings); the condition keeps the answer right on any other plan, where
 // pg_textsearch 1.5.1 answers the rows that hold no word at score 0. It cost the index scan 3 ms of
 // 7.5 ms on 74,500 items; filtering on the score instead cost 510 ms, since selecting the score
 // scores each row again.
@@ -346,7 +348,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
         %[6]s) lists
  order by list, first, second, written_at desc, kind, id`,
 		strings.Join(scans, "\nunion all\n"), store.QuoteLiteral(searchBM25Index), store.QuoteLiteral(searchBM25NameIndex),
-		store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(searchListTitle), searchBM25NewestSQL(kinds, filters), searchBM25NameQuery(p),
+		store.QuoteLiteral(SearchListKeyword), store.QuoteLiteral(SearchListTitle), searchBM25NewestSQL(kinds, filters), searchBM25NameQuery(p),
 		scoreDepth)
 }
 
@@ -472,7 +474,7 @@ const searchBM25BooleanOperands = 64
 // that hold every word of the query, as a name writes it, to one past contracts.SearchKindDepth:
 // a Boolean scan of the name index over every kind, which indexes `name || ”`, so the test writes
 // that expression. `@@` parses a name with default_text_search_config, which
-// searchBM25ReadPlanSettings sets to english, the configuration of every bm25 index.
+// SearchBM25ReadPlanSettings sets to english, the configuration of every bm25 index.
 func searchBM25EveryWordNames(nameQuery, column string) string {
 	return fmt.Sprintf(`select %[1]s from search_items n
                 where n.name <> '' and (n.name || '') @@ plainto_tsquery('english', %[2]s)
@@ -497,7 +499,7 @@ func searchBM25NewestSQL(kinds searchKinds, filters string) string {
    from search_items s
   where s.kind = %[2]s and numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[3]s%[5]s
   order by s.written_at desc, s.id
-  limit %[4]d)`, store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(kind), filters, contracts.SearchKindDepth,
+  limit %[4]d)`, store.QuoteLiteral(SearchListKeyword), store.QuoteLiteral(kind), filters, contracts.SearchKindDepth,
 			searchBM25PostStands(searchNoKind&^(1<<index))))
 	}
 	return strings.Join(reads, "\nunion all\n")
@@ -535,10 +537,10 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     from keyword_top b join issues i on i.key = b.id, q
    where b.kind = 'issue' and not (i.key = any(q.own_keys)) and ` + projects.ofReadable("i.project_key") + `
   union all
-  select 'issue', ` + store.QuoteLiteral(searchListKeyword) + `, i.key, null::uuid, null::uuid, i.key, null::text,
+  select 'issue', ` + store.QuoteLiteral(SearchListKeyword) + `, i.key, null::uuid, null::uuid, i.key, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         true, coalesce((select b.r from keyword_top b where b.list = ` + store.QuoteLiteral(searchListKeyword) + ` and b.kind = 'issue' and b.id = i.key), 0)
+         true, coalesce((select b.r from keyword_top b where b.list = ` + store.QuoteLiteral(SearchListKeyword) + ` and b.kind = 'issue' and b.id = i.key), 0)
     from q, unnest(q.own_keys) as named(key), issues i
    where i.key = named.key and ` + projects.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)
@@ -693,14 +695,16 @@ const searchBM25LegsUnique = `legs_unique as (
 // keyword_top, kinds over the BM25 legs and the meaning arms, each kind's best $7 of each list
 // with the own-window rows of its keyword candidates of the kinds the present leaves out of its
 // meaning arms (searchOwnWindowLegs), fused by rank, one row a hit (legs_unique, the meaning
-// hit's window where one list found it at its window), the capped count and the page.
+// hit's window where one list found it at its window), the capped count and the page. The
+// own-window rows read the vector set set, the one the statement's meaning arms read
+// (searchMeaningArms); the BM25 legs and the count read search_items, and no vector set.
 //
 // A meaning hit meets the conditions the query writes, as a keyword hit does (searchBM25Filters):
 // its item matches the query's own websearch_to_tsquery (searchEngine.conditions), tested on the
 // item's vector in search_items before the hit takes a place in its list, so a hit the conditions
 // leave out takes no place a hit that meets them would have had. The test reads one search_items
 // row by its key for each meaning candidate, and only for a query that writes an operator.
-func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds, meaningKinds searchKinds, exclude string, p searchBM25Params) string {
+func searchBM25MeaningPage(set vectorsets.Set, projects searchProjectScope, window searchWindow, kinds, meaningKinds searchKinds, exclude string, p searchBM25Params) string {
 	var arms strings.Builder
 	arms.WriteString(searchBM25Legs(projects, window, kinds))
 	for index, kind := range searchIndexedKinds {
@@ -718,7 +722,7 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
                   where s.kind = k.kind and s.id = k.id
                     and s.search @@ ` + must + `::tsquery)
 ),
-` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+` + searchOwnWindowLegs(set, kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
 }
 
 // searchEngineReadingSQL is Postgres's own reading of a query ($1), the one reading search takes of
@@ -787,8 +791,8 @@ type searchEngine struct {
 	nodes               int
 }
 
-// searchQuerier reads the query on the pool for searchAnswer or runSearch, or on a test
-// transaction when a test calls readBM25 or a runner directly.
+// searchQuerier reads the query on the pool for searchAnswer or runSearch, or on the transaction
+// of a caller that runs ReadBM25 or a runner directly: a test, or the embedding harness.
 type searchQuerier interface {
 	QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row
 }
@@ -825,12 +829,18 @@ func searchBM25AnyWord(text string) string {
 	return `replace(plainto_tsquery('english', ` + text + `)::text, ' & ', ' | ')::tsquery`
 }
 
-// searchBM25Read is the bm25 read's answer: each candidate's list, kind, id and written time, in the
+// SearchBM25Read is the bm25 read's answer: each candidate's list, kind, id and written time, in the
 // read's order (searchBM25ReadSQL), which a statement of the present binds as four arrays, and the
 // query's reading (readSearchEngine), whose ranked words and conditions the statement binds too.
-type searchBM25Read struct {
-	lists, kinds, ids []string
-	written           []time.Time
+// Conditions is that reading's conditions (searchEngine.conditions), empty for a query that writes
+// no operator, which a meaning statement of the present holds each meaning row to
+// (searchBM25MeaningPage). The embedding harness (internal/dispatch/embedharness) reads the four
+// lists of ReadBM25's answer to place a query's keyword hits as the statement of the present places
+// them, and Conditions to hold its meaning rows to them as that statement does.
+type SearchBM25Read struct {
+	Lists, Kinds, IDs []string
+	Written           []time.Time
+	Conditions        string
 	engine            searchEngine
 }
 
@@ -843,7 +853,7 @@ type searchBM25Read struct {
 // why). The server runs with standard_conforming_strings on, which that quoting needs. The simple
 // protocol writes a []byte as a bytea literal. Both the acting credential and viewer are JSON,
 // so they go as text.
-func searchBM25ReadArguments(parameters searchParameters, engine searchEngine) []any {
+func searchBM25ReadArguments(parameters SearchParameters, engine searchEngine) []any {
 	arguments := []any{pgx.QueryExecModeSimpleProtocol, engine.ranked, parameters.projectArgument(),
 		engine.conditions, parameters.status, parameters.author, parameters.since}
 	if parameters.until != nil {
@@ -853,22 +863,25 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine) [
 	if encoded, ok := credential.([]byte); ok {
 		credential = string(encoded)
 	}
-	return append(arguments, credential, store.SearchNameWords(engine.ranked), string(access.VisibilityArgument(parameters.viewer)))
+	return append(arguments, credential, store.SearchNameWords(engine.ranked), string(access.VisibilityArgument(parameters.Viewer)))
 }
 
-// readBM25 runs the bm25 read for parameters in tx, the transaction its statement then runs in, so
+// ReadBM25 runs the bm25 read for parameters in tx, the transaction its statement then runs in, so
 // both read one snapshot's search_items. tx bounds each statement to bound (searchScanSettings), and
-// once the read has answered, readBM25 bounds the rest of tx to what the read left of it, so the
+// once the read has answered, ReadBM25 bounds the rest of tx to what the read left of it, so the
 // read and the statement after it together run within the one bound a search has, as a single
 // statement did. A read that used all of it leaves the statement 1 ms (store.StatementTimeout),
-// which Postgres ends as it ends any statement past its bound (searchStatementEnded).
-// The caller makes searchBM25ReadPlanSettings before this read; the reset and remaining timeout
+// which Postgres ends as it ends any statement past its bound (searchStatementEnded). The read is
+// the set of kinds' own (searchKinds.keywords), whatever vector set the statement after it reads,
+// since it reads none. The embedding harness (internal/dispatch/embedharness) runs it too, for the
+// keyword lists a keyword-only answer it fuses was ranked from and the conditions of the query.
+// The caller makes SearchBM25ReadPlanSettings before this read; the reset and remaining timeout
 // go together in one message after it.
-// A nil engine occurs when a test calls a runner or readBM25 directly; production searches read
-// it in searchAnswer or runSearch before opening this transaction.
-func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
+// A nil engine occurs when a test or the embedding harness calls a runner or ReadBM25 directly;
+// production searches read it in searchAnswer or runSearch before opening this transaction.
+func ReadBM25(ctx context.Context, tx pgx.Tx, parameters SearchParameters, bound time.Duration) (SearchBM25Read, error) {
 	started := time.Now()
-	statements := parameters.kinds.statements()
+	statements := parameters.kinds.keywords()
 	statement := statements.bm25Read
 	switch several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil; {
 	case several && until:
@@ -882,43 +895,44 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	if parameters.engine != nil {
 		engine = *parameters.engine
 	} else {
-		read, err := readSearchEngine(ctx, tx, parameters.text)
+		read, err := readSearchEngine(ctx, tx, parameters.Text)
 		if err != nil {
-			return searchBM25Read{}, err
+			return SearchBM25Read{}, err
 		}
 		engine = read
 	}
 	rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine)...)
 	if err != nil {
-		return searchBM25Read{}, err
+		return SearchBM25Read{}, err
 	}
 	read, err := scanBM25Read(rows, engine)
 	if err != nil {
-		return searchBM25Read{}, err
+		return SearchBM25Read{}, err
 	}
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(bound-time.Since(started))); err != nil {
-		return searchBM25Read{}, err
+		return SearchBM25Read{}, err
 	}
 	return read, nil
 }
 
 // scanBM25Read is the bm25 read's answer in rows, a run of its statement: each candidate's list,
-// kind, id and written time, in the read's order, beside engine, the query's reading. It closes
-// rows. readBM25 reads its read through it, and so does a test that runs another text of the read.
-func scanBM25Read(rows pgx.Rows, engine searchEngine) (searchBM25Read, error) {
+// kind, id and written time, in the read's order, beside engine, the query's reading, and its
+// conditions. It closes rows. ReadBM25 reads its read through it, and so does a test that runs
+// another text of the read.
+func scanBM25Read(rows pgx.Rows, engine searchEngine) (SearchBM25Read, error) {
 	defer rows.Close()
-	read := searchBM25Read{engine: engine}
+	read := SearchBM25Read{Conditions: engine.conditions, engine: engine}
 	for rows.Next() {
 		var list, kind, id string
 		var written time.Time
 		if err := rows.Scan(&list, &kind, &id, &written); err != nil {
-			return searchBM25Read{}, err
+			return SearchBM25Read{}, err
 		}
-		read.lists, read.kinds, read.ids = append(read.lists, list), append(read.kinds, kind), append(read.ids, id)
-		read.written = append(read.written, written)
+		read.Lists, read.Kinds, read.IDs = append(read.Lists, list), append(read.Kinds, kind), append(read.IDs, id)
+		read.Written = append(read.Written, written)
 	}
 	if err := rows.Err(); err != nil {
-		return searchBM25Read{}, err
+		return SearchBM25Read{}, err
 	}
 	return read, nil
 }
@@ -931,7 +945,7 @@ var searchBM25PlanSettings = []struct{ name, value string }{
 	{"default_text_search_config", "'pg_catalog.english'"},
 }
 
-// searchBM25ReadPlanSettings holds the bm25 read to the ordered scan of its bm25 index, the only
+// SearchBM25ReadPlanSettings holds the bm25 read to the ordered scan of its bm25 index, the only
 // plan that answers it right, and searchBM25ReadPlanReset undoes them before the statement that
 // ranks the page plans. On a table small enough that the planner reads it by a bitmap or a
 // sequential scan and sorts, pg_textsearch 1.5.1's planner hook sorts by bm25_get_current_score(),
@@ -945,8 +959,10 @@ var searchBM25PlanSettings = []struct{ name, value string }{
 //
 // The reset sets each back to its session default. This is the previous value because Dispatch
 // does not set these options at session level. The settings go with the transaction's opening
-// settings, and the reset goes with the remaining statement timeout after the read.
-var searchBM25ReadPlanSettings, searchBM25ReadPlanReset = func() (string, string) {
+// settings, and the reset goes with the remaining statement timeout after the read. The embedding
+// harness (internal/dispatch/embedharness), which runs ReadBM25 in a transaction of its own, makes
+// the settings in it before the read, as beginSearchRead does for a search of the present.
+var SearchBM25ReadPlanSettings, searchBM25ReadPlanReset = func() (string, string) {
 	set, reset := make([]string, 0, len(searchBM25PlanSettings)), make([]string, 0, len(searchBM25PlanSettings))
 	for _, setting := range searchBM25PlanSettings {
 		set = append(set, "set local "+setting.name+" = "+setting.value)
@@ -959,8 +975,8 @@ var searchBM25ReadPlanSettings, searchBM25ReadPlanReset = func() (string, string
 // arguments, then the ranked words and the conditions the capped count reads (the read's
 // searchEngine), then the bm25 read's answer as four arrays (searchBM25ParamsFor). A read that
 // found nothing binds four empty arrays.
-func searchBM25StatementArguments(arguments []any, read searchBM25Read) []any {
-	lists, kinds, ids, written := read.lists, read.kinds, read.ids, read.written
+func searchBM25StatementArguments(arguments []any, read SearchBM25Read) []any {
+	lists, kinds, ids, written := read.Lists, read.Kinds, read.IDs, read.Written
 	if lists == nil {
 		lists, kinds, ids, written = []string{}, []string{}, []string{}, []time.Time{}
 	}

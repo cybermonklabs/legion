@@ -83,6 +83,12 @@ type serverSearchState struct {
 	// duplicateBound), and a forced create whose check does not answer a short one, so a case's
 	// outcome is its own choice rather than its machine's speed.
 	duplicateBound time.Duration
+	// queryEmbedBound overrides searchEmbedTimeout, the bound on a search's or a related-item
+	// check's query embedding (embedQuery); zero, which every server the deployment builds leaves
+	// it, means searchEmbedTimeout. Only a test sets it: a case that holds a query's embedding
+	// while it records a move of search to the next vector set (TestNoSearchMixesTwoSets) holds it
+	// past any wall-clock bound.
+	queryEmbedBound time.Duration
 	// beforeDuplicateRead runs at the head of the near-copy gate's read, inside its bound, and its
 	// error stands in for the read failing. Only a test sets it: it is how a case holds the read
 	// until the bound ends it, so the bound and nothing else decides that case.

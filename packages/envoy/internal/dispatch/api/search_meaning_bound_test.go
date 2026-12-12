@@ -145,7 +145,7 @@ func holdMeaningStatements(t *testing.T, database *store.Store) (release func())
 // posts' own rows, and attachAskStates runs only once the statement has answered. The hold is not
 // on messages, which the keyword statement names as well, since the bm25 read, which a search of
 // the present runs before its keyword statement and before its meaning statement alike
-// (readBM25), names messages too, to leave out the posts a delete has marked
+// (ReadBM25), names messages too, to leave out the posts a delete has marked
 // (searchBM25PostStands): a hold on messages holds that read, and a hedged search would wait on
 // its read, not on its keyword statement. The meaning statement's page read names message_blocks
 // too, so the hold holds that statement as well, which no test that takes it depends on being
@@ -770,7 +770,7 @@ func searchKindsAsked(set searchKinds) []string {
 // TestEverySearchStatementRunsInsideItsBoundedTransaction holds R1 over its class. Each text a
 // search runs - the keyword statement and the three meaning statements meaningStatementFor picks
 // from, in each of the 32 sets of kinds searchKinds.statements builds them for, and the BM25 read
-// each runs before it (readBM25), run inside a bounded transaction. The tracer checks each
+// each runs before it (ReadBM25), run inside a bounded transaction. The tracer checks each
 // backend's earlier settings (unboundedBecause), including the connection check, and the remaining
 // timeout between the BM25 read and the statement.
 //
@@ -857,7 +857,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			return searchResponseOn(t, handler, path, query.Encode())
 		}
 	}
-	direct := func(parameters searchParameters) func(*testing.T) displaymodel.SearchResponse {
+	direct := func(parameters SearchParameters) func(*testing.T) displaymodel.SearchResponse {
 		return func(t *testing.T) displaymodel.SearchResponse {
 			t.Helper()
 			served := directServer(deps)
@@ -898,9 +898,9 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	for set := range searchKinds(sets) {
 		own := set.statements()
 		if set == searchNoKind {
-			every := searchParameters{text: "lighthouse", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
+			every := SearchParameters{Text: "lighthouse", kinds: set, limit: searchDefaultLimit, Viewer: everyProjectViewer}
 			keywords, scoped, joined := every, every, every
-			keywords.keywordsOnly, scoped.project, joined.author = true, "BOUND", "alice"
+			keywords.keywordsOnly, scoped.Project, joined.author = true, "BOUND", "alice"
 			name := fmt.Sprintf("set %d, every kind left out, which no request names", set)
 			shapes = append(shapes,
 				searchShape{name + ", keyword, keywords only", direct(keywords), own.keyword, own.bm25Read, false},
@@ -986,7 +986,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	}
 }
 
-// readBoundBetween says why the statement at position at of seen was not bounded by readBM25's
+// readBoundBetween says why the statement at position at of seen was not bounded by ReadBM25's
 // own setting after the bm25 read at readAt, on the same backend, and is empty when it was: one
 // `set local statement_timeout` between the two, of no more than the 15 s bound
 // (searchBoundSetting), which is what the read left of it.
@@ -1424,10 +1424,10 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 	textOf := func(set searchKinds, of reading) string {
 		statement := searchAsOfQuery(versions, of.ranksFirst, set)
 		if of.meaning {
-			statement = searchAsOfMeaningQuery(versions, of.ranksFirst, set)
+			statement = searchAsOfMeaningQuery(searchEmbeddingsStore, versions, of.ranksFirst, set)
 		}
 		if of.scoped {
-			statement = searchAsOfMeaningScopedQuery(versions, of.ranksFirst, set)
+			statement = searchAsOfMeaningScopedQuery(searchEmbeddingsStore, versions, of.ranksFirst, set)
 		}
 		bound, err := asof.Bind(statement, cut)
 		if err != nil {
@@ -1457,7 +1457,7 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 			return searchResponseOn(t, handler, path, query.Encode())
 		}
 	}
-	direct := func(parameters searchParameters) func(*testing.T) displaymodel.SearchResponse {
+	direct := func(parameters SearchParameters) func(*testing.T) displaymodel.SearchResponse {
 		return func(t *testing.T) displaymodel.SearchResponse {
 			t.Helper()
 			parameters.versions = &versions
@@ -1481,14 +1481,14 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 	for set := range searchKinds(sets) {
 		name := func(of reading) string { return fmt.Sprintf("set %d, %s", set, of.name) }
 		if set == searchNoKind {
-			every := searchParameters{text: "lighthouse", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
+			every := SearchParameters{Text: "lighthouse", kinds: set, limit: searchDefaultLimit, Viewer: everyProjectViewer}
 			keywords, keywordsWhole, meaningWhole, scoped, scopedWhole := every, every, every, every, every
 			keywords.keywordsOnly = true
 			keywordsWhole.keywordsOnly, keywordsWhole.author = true, "alice"
 			meaningWhole.author = "alice"
-			scoped.project = project
-			scopedWhole.project, scopedWhole.author = project, "alice"
-			for index, parameters := range []searchParameters{keywords, keywordsWhole, every, meaningWhole, scoped, scopedWhole} {
+			scoped.Project = project
+			scopedWhole.Project, scopedWhole.author = project, "alice"
+			for index, parameters := range []SearchParameters{keywords, keywordsWhole, every, meaningWhole, scoped, scopedWhole} {
 				searches = append(searches, searchAtACut{name(readings[index]) + ", which no request names", direct(parameters), textOf(set, readings[index])})
 			}
 			continue
@@ -2099,7 +2099,7 @@ func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bind the keyword statement to the cut: %v", err)
 	}
-	meaningAtTheCut, err := asof.Bind(searchAsOfMeaningQuery(versions, true, searchKinds(0)), cut)
+	meaningAtTheCut, err := asof.Bind(searchAsOfMeaningQuery(searchEmbeddingsStore, versions, true, searchKinds(0)), cut)
 	if err != nil {
 		t.Fatalf("bind the meaning statement to the cut: %v", err)
 	}

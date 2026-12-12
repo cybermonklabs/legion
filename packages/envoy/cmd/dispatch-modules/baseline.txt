@@ -69,7 +69,6 @@ internal/dispatch/routes internal/dispatch/api dispatch-module-order-platform IN
 internal/dispatch/routes internal/dispatch/architecture dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/auth dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/docs dispatch-module-order-platform INFRA-7489
-internal/dispatch/routes internal/dispatch/embed dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/githubapi dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/githubapp dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/identity dispatch-module-order-platform INFRA-7489
@@ -77,6 +76,7 @@ internal/dispatch/routes internal/dispatch/mergewindow dispatch-module-order-pla
 internal/dispatch/routes internal/dispatch/refs dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/reviewer dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/sessionanswers dispatch-module-order-platform INFRA-7489
+internal/dispatch/routes internal/dispatch/vectorsets dispatch-module-order-platform INFRA-7489
 internal/dispatch/sessionanswers internal/dispatch/model dispatch-module-order-agents INFRA-7509
 internal/dispatch/specresults internal/cipher/oauthwire dispatch-cipher-published-only INFRA-6724
 internal/dispatch/specresults internal/dispatch/model dispatch-module-order-checks INFRA-7508

@@ -15,10 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -175,14 +175,14 @@ type searchRecordFilters struct {
 }
 
 // searchRecordFiltersOf is the filters parameters narrow by, as a record holds them.
-func searchRecordFiltersOf(parameters searchParameters) searchRecordFilters {
+func searchRecordFiltersOf(parameters SearchParameters) searchRecordFilters {
 	filters := searchRecordFilters{NumberProject: parameters.numberProject, Status: parameters.status, Author: parameters.author}
 	switch {
 	case len(parameters.projects) > 0:
 		filters.Projects = parameters.projects[:min(len(parameters.projects), searchRecordProjectKeys)]
 		filters.ProjectCount = len(parameters.projects)
-	case parameters.project != "":
-		filters.Projects, filters.ProjectCount = []string{parameters.project}, 1
+	case parameters.Project != "":
+		filters.Projects, filters.ProjectCount = []string{parameters.Project}, 1
 	}
 	if parameters.since != nil {
 		filters.Since = parameters.since.UTC().Format(time.RFC3339Nano)
@@ -282,12 +282,12 @@ func (t *searchTrace) recordID() string {
 // the bytes a text column refuses: the record stores them as JSON, json.Marshal makes bytes that
 // are not UTF-8 U+FFFD itself, and each filter's text is a value the search's own parsing has held
 // to a pattern or a set of values (a project key, an issue status, an actor id).
-func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParameters) {
+func (t *searchTrace) take(origin searchorigin.Origin, parameters SearchParameters) {
 	if t == nil {
 		return
 	}
 	t.origin = origin
-	t.words, t.wordsCut = searchRecordWords(parameters.text)
+	t.words, t.wordsCut = searchRecordWords(parameters.Text)
 	t.filters = searchRecordFiltersOf(parameters)
 	t.keywordsOnly, t.limit, t.offset = parameters.keywordsOnly, parameters.limit, parameters.offset
 }
@@ -405,11 +405,14 @@ func (t *searchTrace) noteNoEmbedder() {
 	}
 }
 
-// noteVectorSet records the vector set the meaning statement reads: the embedder's identity and
-// the version of the text it embedded (refs.EmbeddedTextVersion).
-func (t *searchTrace) noteVectorSet(identity string) {
+// noteVectorSet records the vector set the meaning statement reads, from the request's snapshot
+// of the process's sets (searchSnapshot): the identity its vectors are of, which is the
+// embedder's own, the embeddings store's set, whose catalog row names none, included; and the
+// version of the text they embed. Before a move of search to the next set that is the current
+// set, and after it the moved set (RC4 of dispatch://INFRA-5538).
+func (t *searchTrace) noteVectorSet(read vectorsets.Snapshot) {
 	if t != nil {
-		t.embedder, t.textVersion = identity, refs.EmbeddedTextVersion
+		t.embedder, t.textVersion = read.Embedder.Identity(), read.Set.TextVersion.Number()
 	}
 }
 

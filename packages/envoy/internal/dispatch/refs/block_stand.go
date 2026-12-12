@@ -159,7 +159,7 @@ func readBlockStand(ctx context.Context, q store.Queryer, artifactID string) (bl
 // A version holding no block is marked like any other, and the arm lists it: an issue created
 // with no spec carries a spec.md whose markdown is empty, and a document whose last block an edit
 // removed still holds the windows of the text it had. Writing a document's windows is what
-// deletes the window rows its blocks no longer stand for (writeWindows' `dropped`), so leaving
+// deletes the window rows its blocks no longer stand for (windowsStatement's `dropped`), so leaving
 // such a version unmarked here would leave those rows standing for text the document no longer
 // holds; the arm finds it by the version recorded here rather than by a row of document_blocks it
 // has none of (documentsOwedWindowsQuery).
@@ -288,8 +288,9 @@ func owedColumn(row, column string) string {
 // true.
 //
 // The window pass windows a retired document that holds block rows or an indexed version, from
-// its latest version, and settles the window marker of one with neither, writing nothing else for
-// it (documentsOwedWindowsQuery, SettleUnindexedDocumentWindows, docs' windowDocument).
+// its latest version, and settles the window marker and every set's marks of one with neither,
+// writing nothing else for it (documentsOwedWindowsQuery, SettleUnindexedDocumentWindows, docs'
+// windowDocument).
 //
 // Nothing dates a null version - document_block_versions records no time it was set back to null
 // (migration 0121) - so the date is derived, and this build's mark is dated the same way, which

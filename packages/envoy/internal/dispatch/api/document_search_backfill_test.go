@@ -136,7 +136,7 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 	weighted := searchQOpener(9, false) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", searchSeenParam)
 	for _, word := range []string{"zebra", "plateau", "quagga"} {
 		t.Run(word, func(t *testing.T) {
-			subject := searchParameters{text: word, project: "FILL", limit: searchDefaultLimit, viewer: everyProjectViewer}
+			subject := SearchParameters{Text: word, Project: "FILL", limit: searchDefaultLimit, Viewer: everyProjectViewer}
 			arguments := searchQueryArguments(subject)
 			// main's text takes the eight parameters it knew, the first eight of this build's.
 			want := readStatementAnswer(t, ctx, database, mainSearchQuery, arguments[:8], nil).rows

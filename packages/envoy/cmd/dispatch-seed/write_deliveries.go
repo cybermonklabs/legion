@@ -245,6 +245,18 @@ func shuffle(random *rand.Rand, values []int) {
 	random.Shuffle(len(values), func(a, b int) { values[a], values[b] = values[b], values[a] })
 }
 
+// takeDeliveries is the run's deliveries (planDeliveries): for the expert-press profile those
+// startDraw planned before the asks, handed over once, and for the default profile a plan made
+// now. The write and the search plan each take them here, so both read the same deliveries.
+func (r *seedRun) takeDeliveries() []delivery {
+	if !r.sizes.expertPress {
+		return r.planDeliveries()
+	}
+	deliveries := r.expertPressDeliveries
+	r.expertPressDeliveries = nil
+	return deliveries
+}
+
 // writeDeliveries writes the events that deliver a person's words to agent sessions, which the
 // agents' answers read (sessionanswers.List) lists: the five types of deliveryTypes, by the
 // seed's person, each on the item it carries (planDeliveries). It writes the events, and what an
@@ -274,11 +286,7 @@ func shuffle(random *rand.Rand, values []int) {
 // asks row, the ask's node and the index rows the transition wrote. A batch that answers and
 // declines no ask takes no lock.
 func (r *seedRun) writeDeliveries(ctx context.Context) error {
-	deliveries := r.expertPressDeliveries
-	r.expertPressDeliveries = nil
-	if !r.sizes.expertPress {
-		deliveries = r.planDeliveries()
-	}
+	deliveries := r.takeDeliveries()
 	if len(deliveries) == 0 {
 		return nil
 	}
@@ -612,11 +620,7 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 	}
 	switch planned.eventType {
 	case "ask.answered":
-		selected := []string{}
-		if len(ask.Options) > 0 {
-			selected = []string{ask.Options[0].Label}
-		}
-		if err := settle(asks.Answered(model.AskAnswer{User: seedAuthor.ID, Selected: selected, Text: &planned.words, At: planned.at})); err != nil {
+		if err := settle(asks.Answered(seedAskAnswer(ask.Options, planned.words, planned.at))); err != nil {
 			return nil, fmt.Errorf("answer ask %s: %w", id, err)
 		}
 		if err := indexAskParts(ctx, tx, ask, refs.AskPartsAt(ask)); err != nil {

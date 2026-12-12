@@ -20,11 +20,14 @@ type seedRun struct {
 	sizes    sizes
 	out      io.Writer
 	started  time.Time
+	// nextSet is the step next-set, whose Size is 0 where the run writes no next vector set.
+	nextSet NextSet
 
 	plan   *seedPlan
 	random *rand.Rand
-	// The expert-press profile plans deliveries before asks: their actual count decides how
-	// many filler events precede the ask openings. The legacy profile plans at write time.
+	// The expert-press profile plans deliveries before asks (startDraw): their actual count
+	// decides how many filler events precede the ask openings. The legacy profile plans at write
+	// time. Either way the run's deliveries are taken once (takeDeliveries).
 	expertPressDeliveries []delivery
 
 	// legion is the Legion history of the big project, laid out from the sizes alone
@@ -41,6 +44,12 @@ type seedRun struct {
 	// tableRow is the block id of the first table's first body row, which every latest version
 	// shares and which a table-row anchor names (renderVersion).
 	tableRow string
+
+	// embedded is every (kind, id) the step embeddings gave a vector, in the order it drew them
+	// (embeddedRows): the step next set gives a vector to the same rows, in the same order, and
+	// the step list below runs embeddings before it, so it reads them here rather than running
+	// that statement, the run's heaviest read, a second time.
+	embedded struct{ kinds, ids []string }
 
 	// searchItems, excerptFreshness and excerptOwed are whether the schema carries
 	// search_items_queue (20261201082432), reference_excerpt_freshness (20261204150510) and
@@ -83,6 +92,23 @@ const (
 	batchItems     = 250
 )
 
+// startDraw initializes the same row layout and text stream for a write and a search plan, and
+// for the expert-press profile its deliveries, which it plans before the asks from a random
+// source of their own (planDeliveries): their count decides how many filler events precede the
+// ask openings, so the events' budget is set from it here.
+func (r *seedRun) startDraw() {
+	r.bands = map[string]int{}
+	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
+	r.legion = newLegionPlan(r.sizes)
+	r.plan = newPlan(r.sizes, r.legion)
+	if r.sizes.expertPress {
+		r.expertPressDeliveries = r.planDeliveries()
+		required := len(r.plan.asks) + len(r.expertPressDeliveries)
+		r.sizes.TotalEvents = max(r.sizes.TotalEvents, required)
+		r.sizes.Events = r.sizes.TotalEvents - required
+	}
+}
+
 // do writes the whole data set and reports it. The order is the order the foreign keys demand:
 // projects, then their architecture and issues, then the priorities the issues of every project
 // advance, then the documents the issues own, then the asks, comments and messages over both,
@@ -94,9 +120,6 @@ const (
 // their events in the filler log (writeEvents), and its own tables follow the log, whose filing
 // events its stored filings record.
 func (r *seedRun) do(ctx context.Context) error {
-	r.bands = map[string]int{}
-	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
-
 	var err error
 	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
 		return err
@@ -109,14 +132,7 @@ func (r *seedRun) do(ctx context.Context) error {
 	}
 
 	planned := time.Now()
-	r.legion = newLegionPlan(r.sizes)
-	r.plan = newPlan(r.sizes, r.legion)
-	if r.sizes.expertPress {
-		r.expertPressDeliveries = r.planDeliveries()
-		required := len(r.plan.asks) + len(r.expertPressDeliveries)
-		r.sizes.TotalEvents = max(r.sizes.TotalEvents, required)
-		r.sizes.Events = r.sizes.TotalEvents - required
-	}
+	r.startDraw()
 	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d messages in %s\n",
 		len(r.plan.issues), len(r.plan.documents), len(r.plan.asks), len(r.plan.comments),
 		len(r.plan.messages), time.Since(planned).Round(time.Millisecond))
@@ -125,6 +141,11 @@ func (r *seedRun) do(ctx context.Context) error {
 			big.FirstIssue, big.FirstIssue+big.Issues, r.sizes.BigProjectIssues)
 	}
 
+	// A step the run does not ask for has no function, and is not run.
+	var nextSet func(context.Context) error
+	if r.nextSet.Size > 0 {
+		nextSet = r.writeNextSet
+	}
 	steps := []struct {
 		name string
 		run  func(context.Context) error
@@ -146,10 +167,14 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"keyword fill", r.settleKeywordFill},
 		{"owed work", r.settleOwedWork},
 		{"embeddings", r.writeEmbeddings},
+		{"next set", nextSet},
 		{"term statistics", r.buildTermStatistics},
 		{"vacuum", r.vacuum},
 	}
 	for _, step := range steps {
+		if step.run == nil {
+			continue
+		}
 		started := time.Now()
 		if err := step.run(ctx); err != nil {
 			return fmt.Errorf("%s: %w", step.name, err)

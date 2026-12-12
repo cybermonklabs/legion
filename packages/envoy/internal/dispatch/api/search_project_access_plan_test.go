@@ -91,7 +91,7 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 			          from (`+rows+`) r) z
 			on conflict (kind, id) do update set project_key = excluded.project_key, model = excluded.model, embedding = excluded.embedding,
 				embedded_at = excluded.embedded_at, embedded_hash = excluded.embedded_hash, covers = excluded.covers`,
-			f.served.deps.Embedder.Identity(), embed.Dimension)
+			f.embedder.Identity(), embed.DefaultDimension)
 	}
 	for _, row := range []struct {
 		table, kind, event string
@@ -127,35 +127,35 @@ type planCorpusStatement struct {
 // none.
 func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Viewer, severalProjects []string) []planCorpusStatement {
 	t.Helper()
-	identity := f.served.deps.Embedder.Identity()
+	identity := f.embedder.Identity()
 	statements := searchKinds(0).statements()
 	versions := store.TextVersions{Cut: databaseCut(t, f.database).Time()}
 	who := model.Actor{Kind: "user", ID: "alice"}
-	search := func(name, sql string, scope func(*searchParameters), meaning, present bool) planCorpusStatement {
-		parameters := searchParameters{text: projectAccessWord, limit: searchDefaultLimit, who: who, viewer: viewer}
+	search := func(name, sql string, scope func(*SearchParameters), meaning, present bool) planCorpusStatement {
+		parameters := SearchParameters{Text: projectAccessWord, limit: searchDefaultLimit, who: who, Viewer: viewer}
 		if scope != nil {
 			scope(&parameters)
 		}
 		arguments := searchQueryArguments(parameters)
 		if meaning {
-			arguments = searchMeaningQueryArguments(parameters, queryVector(), identity)
+			arguments = searchMeaningQueryArguments(parameters, queryVector(), searchMeaningFloor, identity)
 		}
 		if present {
 			arguments = presentSearchArguments(t, context.Background(), f.database, parameters, arguments)
 		}
 		return planCorpusStatement{name, sql, arguments}
 	}
-	one := func(p *searchParameters) { p.project = "OPEN" }
-	several := func(p *searchParameters) { p.projects = severalProjects }
-	until := func(p *searchParameters) {
+	one := func(p *SearchParameters) { p.Project = "OPEN" }
+	several := func(p *SearchParameters) { p.projects = severalProjects }
+	until := func(p *SearchParameters) {
 		end := time.Now().UTC().Add(time.Hour)
-		p.project, p.until = "OPEN", &end
+		p.Project, p.until = "OPEN", &end
 	}
-	severalUntil := func(p *searchParameters) {
+	severalUntil := func(p *SearchParameters) {
 		end := time.Now().UTC().Add(time.Hour)
 		p.projects, p.until = severalProjects, &end
 	}
-	whole := func(p *searchParameters) { p.status = "triage" }
+	whole := func(p *SearchParameters) { p.status = "triage" }
 	related := func(name, sql, project string, meaning, excluding bool) planCorpusStatement {
 		arguments := []any{"'" + projectAccessWord + "'", project, suggestionSearchDepth, projectAccessWord, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK}
 		if meaning {
@@ -194,7 +194,7 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		related("relatedMeaningExcluding", relatedMeaningExcludingQuery, "", true, true),
 		related("relatedMeaningScopedExcluding", relatedMeaningScopedExcludingQuery, "OPEN", true, true),
 		related("relatedMeaningJoinedExcluding", relatedMeaningJoinedExcludingQuery, "OPEN", true, true),
-		{"relatedOtherProjects", relatedOtherProjectsSQL, relatedOtherProjectsArguments(queryVector(), "OPEN", identity, viewer)},
+		{"relatedOtherProjects", relatedOtherProjectsSQL, relatedOtherProjectsArguments(queryVector(), "OPEN", identity, searchMeaningFloor, viewer)},
 	}
 	for _, ranked := range []bool{false, true} {
 		suffix, filter := "Whole", whole
@@ -203,8 +203,8 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		}
 		list = append(list,
 			search("pastKeyword"+suffix, cut(searchAsOfQuery(versions, ranked, 0)), filter, false, false),
-			search("pastMeaning"+suffix, cut(searchAsOfMeaningQuery(versions, ranked, 0)), filter, true, false),
-			search("pastMeaningScoped"+suffix, cut(searchAsOfMeaningScopedQuery(versions, ranked, 0)), func(p *searchParameters) {
+			search("pastMeaning"+suffix, cut(searchAsOfMeaningQuery(searchEmbeddingsStore, versions, ranked, 0)), filter, true, false),
+			search("pastMeaningScoped"+suffix, cut(searchAsOfMeaningScopedQuery(searchEmbeddingsStore, versions, ranked, 0)), func(p *SearchParameters) {
 				one(p)
 				if filter != nil {
 					filter(p)

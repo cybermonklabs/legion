@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -53,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -123,11 +123,15 @@ type Deps struct {
 	// dispatch command reads the list the page reads and the API keeps no copy of the settings it
 	// is built from. nil, where neither list is set or no router built the API, names none.
 	WhoamiOrigins []string
-	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
-	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
-	// embedder, and search answers keyword-only on every request, always setting
-	// SearchResponse.Degraded.
-	Embedder embed.Embedder
+	// VectorSets is the vector sets this process registered (vectorsets.Register), each with the
+	// embedder configured for it and its floor. A search and a related-item check take one
+	// snapshot of it before they embed their query (vectorsets.Sets.Snapshot): the set they read,
+	// the embedder that embeds the query (LEGION-549), whose identity is the only one the query is
+	// compared with (INFRA-393), and the set's floor. The coverage route counts its current set,
+	// its next set and the newest move of search between sets (embedqueue.SetsCoverage). Nil, or a
+	// set search reads with no embedder configured for it, means Dispatch has no embedder, and
+	// search answers keyword-only on every request, always setting SearchResponse.Degraded.
+	VectorSets *vectorsets.Sets
 	// Answerer answers one question from what Dispatch holds (INFRA-1279), for the three going
 	// routes; nil means the deployment configured no model, where a run is still recorded and
 	// its stream carries the error frame contracts.GoingErrorNoModelConfigured, and the
@@ -434,8 +438,9 @@ type DepsInput struct {
 	// nothing would hold a service it built to shut it down, and that service's compaction worker
 	// (startCompactionQueue) would run for the rest of the process.
 	Docs docs.API
-	// Embedder embeds a search request's query for meaning search (LEGION-549); nil turns it off.
-	Embedder embed.Embedder
+	// VectorSets is the vector sets this process registered, each with its embedder and its floor;
+	// nil turns meaning search off. See Deps.VectorSets.
+	VectorSets *vectorsets.Sets
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is
 	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
 	Answerer Answerer
@@ -608,7 +613,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Origins:                  origins,
 		WhoamiOrigins:            input.WhoamiOrigins,
 		Docs:                     input.Docs,
-		Embedder:                 input.Embedder,
+		VectorSets:               input.VectorSets,
 		Answerer:                 input.Answerer,
 		RewriteDefine:            input.RewriteDefine,
 		TestModels:               input.TestModels,

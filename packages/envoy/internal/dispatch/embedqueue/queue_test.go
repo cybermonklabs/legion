@@ -78,7 +78,7 @@ func (f *fakeEmbedder) Embed(_ context.Context, texts []string, _ embed.InputTyp
 }
 
 func oneVector() []float32 {
-	v := make([]float32, embed.Dimension)
+	v := make([]float32, embed.DefaultDimension)
 	for i := range v {
 		v[i] = 1
 	}
@@ -846,7 +846,7 @@ func TestReserveTokensSharesItsBudgetAcrossConnections(t *testing.T) {
 	reserved := make(chan struct{})
 	go func() {
 		defer close(reserved)
-		reserveTokens(ctx, Deps{Store: database, Clock: fake}, 2, ceiling, nil)
+		reserveTokens(ctx, Deps{Store: database, Clock: fake}, configuredIdentity, 2, ceiling, nil)
 	}()
 	storetest.WaitForLockWaiters(t, seed, 1)
 	var seeded time.Time

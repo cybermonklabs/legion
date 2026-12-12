@@ -52,10 +52,10 @@ func requireForeignRowsIdentitiesSort(t *testing.T, q querier) {
 	}
 }
 
-// zeroVector is a vector of embed.Dimension zeros, as the vector column takes it. foreignRows and
-// main's statement read only whether a row holds a vector, and a column stored EXTENDED
-// compresses this one to under 100 bytes (coverage_corpus.sql's "Disk").
-var zeroVector = embed.Literal(make([]float32, embed.Dimension))
+// zeroVector is a vector of embed.DefaultDimension zeros, as the vector column takes it.
+// foreignRows and main's statement read only whether a row holds a vector, and a column stored
+// EXTENDED compresses this one to under 100 bytes (coverage_corpus.sql's "Disk").
+var zeroVector = embed.Literal(make([]float32, embed.DefaultDimension))
 
 // foreignRowsRow is one row of embeddings as the foreign rows tests stage it: its kind and id,
 // whether it holds a vector and the identity that made it (nil for a null model), and whether it

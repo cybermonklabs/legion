@@ -564,16 +564,16 @@ func newMeaningDocumentDateFixture(t *testing.T) meaningDocumentDateFixture {
 	return fixture
 }
 
-// pairVectorSQL is a vector of embed.Dimension as SQL, built as angledVector builds one in Go: a
-// unit vector holding similarity at the 1-based position axis and the rest of its length at the
-// position other, above axis, so that its cosine with the unit vector of axis is similarity. Each
+// pairVectorSQL is a vector of embed.DefaultDimension as SQL, built as angledVector builds one in
+// Go: a unit vector holding similarity at the 1-based position axis and the rest of its length at
+// the position other, above axis, so that its cosine with the unit vector of axis is similarity. Each
 // argument is an SQL expression, similarity a number between 0 and 1. A fixture writes a corpus's
 // vectors with it in one statement, where a vector built in Go would be a parameter of its own
 // per row.
 func pairVectorSQL(axis, other, similarity string) string {
 	return fmt.Sprintf(`('[' || repeat('0,', (%[1]s) - 1) || ((%[3]s)::float8)::text
 	        || ',' || repeat('0,', (%[2]s) - (%[1]s) - 1) || sqrt(1 - ((%[3]s)::float8) ^ 2)::text
-	        || repeat(',0', %[4]d - (%[2]s)) || ']')::vector`, axis, other, similarity, embed.Dimension)
+	        || repeat(',0', %[4]d - (%[2]s)) || ']')::vector`, axis, other, similarity, embed.DefaultDimension)
 }
 
 // fullMeaningArmStatement exercises the shared arm generator without the present-time mask.
@@ -581,7 +581,7 @@ func pairVectorSQL(axis, other, similarity string) string {
 // mask. These statements retain direct checks on the full-arm generator.
 func fullMeaningArmStatement(scope meaningProjectScope, kinds searchKinds) string {
 	arms := kinds.candidateKinds()
-	return searchQOpener(12, true) + searchMeaningArms(searchMeaningSeenParam, scope, searchSince, arms) +
+	return searchQOpener(12, true) + searchMeaningArms(searchEmbeddingsStore, searchMeaningSeenParam, scope, searchSince, arms) +
 		searchMeaningRankedPage(searchKeywordLegsSQL, searchFusedSQL, kinds.exclusion(), searchPresentTexts, "", searchMeaningSeenParam, arms)
 }
 
@@ -590,7 +590,7 @@ func fullRelatedMeaningArmStatement(scope meaningProjectScope, excluding bool) s
 	if excluding {
 		seen, excluded = 15, relatedExcludedOwners(14)
 	}
-	return relatedQOpener(seen) + relatedTermWeights(12) + searchMeaningArms(seen, scope, searchSince, 0) +
+	return relatedQOpener(seen) + relatedTermWeights(12) + searchMeaningArms(searchEmbeddingsStore, seen, scope, searchSince, 0) +
 		searchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, excluded, searchPresentTexts, "", seen, 0)
 }
 
@@ -639,8 +639,8 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 				if since != nil {
 					name += ", updated since"
 				}
-				parameters := searchParameters{text: word, project: project, limit: searchDefaultLimit, since: since, viewer: everyProjectViewer}
-				arguments := searchMeaningQueryArguments(parameters, queryVector(), f.embedder.Identity())
+				parameters := SearchParameters{Text: word, Project: project, limit: searchDefaultLimit, since: since, Viewer: everyProjectViewer}
+				arguments := searchMeaningQueryArguments(parameters, queryVector(), searchMeaningFloor, f.embedder.Identity())
 				statements = append(statements, meaningDocumentArmStatement{
 					name: name, live: fullMeaningArmStatement(search.scope, 0), main: search.main, mainArm: search.mainArm, project: project, since: since,
 					arguments:     arguments,

@@ -437,7 +437,7 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 	processAllPending(t, database, embedder)
 	want := []string{keys["MSVA"], keys["MSVB"]}
 	slices.Sort(want)
-	parameters := searchParameters{text: "unmatched words", projects: []string{"MSVA", "MSVB"}, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	parameters := SearchParameters{Text: "unmatched words", projects: []string{"MSVA", "MSVB"}, limit: searchDefaultLimit, Viewer: everyProjectViewer}
 	present := searchKinds(0).statements()
 	for name, statement := range map[string]string{"column": present.meaningSeveral, "joined": present.meaningSeveralJoined} {
 		rows, err := database.Pool.Query(context.Background(), statement,
@@ -445,7 +445,7 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: run the statement: %v", name, err)
 		}
-		found, err := scanSearchRows(rows, parameters.text, parameters.limit, 0, false)
+		found, err := scanSearchRows(rows, parameters.Text, parameters.limit, 0, false)
 		rows.Close()
 		if err != nil {
 			t.Fatalf("%s: read the rows: %v", name, err)

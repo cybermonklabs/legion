@@ -83,7 +83,7 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 				t.Fatalf("resolve %s: %v", reader.name, err)
 			}
 		}
-		parameters := searchParameters{text: "zebraquill OR spare", author: "alice", limit: searchMaxLimit, who: reader.actor, viewer: viewer}
+		parameters := SearchParameters{Text: "zebraquill OR spare", author: "alice", limit: searchMaxLimit, who: reader.actor, Viewer: viewer}
 		answer := readStatementAnswer(t, ctx, database, statement, searchQueryArguments(parameters), nil)
 		for _, item := range []string{"comment/" + comment, "ask/" + ask} {
 			if found := slices.Contains(answer.items, item); found != reader.want {

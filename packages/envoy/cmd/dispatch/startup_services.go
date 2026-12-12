@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -99,8 +101,10 @@ func (startup *startupState) configureRuntime() {
 	// the default place, finds no AWS region/credentials at boot - a CI job or a devbox with no
 	// AWS_REGION set - which newEmbedder logs as a warning rather than a reason to refuse to boot.
 	// DISPATCH_TEST_EMBEDDER_OFF=1 is the same nil without that check, for a test process that
-	// does have the variables and no model service to spend them on.
-	var embedder embed.Embedder
+	// does have the variables and no model service to spend them on. nextEmbedder is the next
+	// embedder's client, nil with none, and nil too where there is no current embedder, since a
+	// next set is only ever the one search moves to from the current set.
+	var embedder, nextEmbedder embed.Embedder
 	if boot.EmbedderOff {
 		slog.Warn("dispatch: meaning search unavailable", "error", "DISPATCH_TEST_EMBEDDER_OFF=1")
 	} else {
@@ -110,6 +114,75 @@ func (startup *startupState) configureRuntime() {
 			os.Exit(1)
 		}
 		embedder = client
+		switch {
+		case boot.NextEmbedder == nil:
+		case embedder == nil:
+			slog.Warn("dispatch: a next embedder is configured beside no current embedder, so this process fills no vector set", "next", boot.NextEmbedder.Place)
+		default:
+			if nextEmbedder, err = newNextEmbedder(*boot.NextEmbedder); err != nil {
+				slog.Error("dispatch: build the next embedder", "error", err)
+				os.Exit(1)
+			}
+		}
+	}
+
+	// The vector sets this process's embedders fill and search reads (vectorsets.Register,
+	// migration 20261130135509): the current embedder's and the next embedder's, each at the text
+	// version, size and floor its settings give it (vectorSetKey); the current embedder at main's
+	// text, size and floor, the settings' defaults, registers the embeddings store's set; and none
+	// with no embedder. Search and the related-item check take one snapshot of these sets for each
+	// request (api.Deps.VectorSets): the set they read, the client that embeds their query, never
+	// wrapped for search, and its floor. Register writes the catalog alone: the process names its
+	// sets in its registry row only once the registry admits it (serve).
+	var vectorSetup vectorsets.Setup
+	if embedder != nil {
+		vectorSetup.Current = vectorSetKey(boot.Embedder, embedder)
+	}
+	if nextEmbedder != nil {
+		vectorSetup.Next = vectorSetKey(*boot.NextEmbedder, nextEmbedder)
+	}
+	vectorSets, err := vectorsets.Register(ctx, database, vectorSetup)
+	if err != nil {
+		slog.Error("dispatch: register the vector sets", "error", err)
+		os.Exit(1)
+	}
+	// What the registered sets owe the boot. A set of the new store that holds no counts, as a set
+	// restored from a night does, is recounted before the process serves, so no count of it is
+	// read before it is counted; every live set of the new store takes the indexes it lacks from
+	// the builder, which runs beside the rest of the boot because a concurrent build waits for
+	// every older transaction; and every live set of the new store not yet marked marks every
+	// owner the window arm would take for it, whose windows the arm then writes in it, beside the
+	// rest of the boot too, since that backfill pages through the deployment's owners. None of the
+	// three drops a set or a vector.
+	if err := vectorsets.RecountUncounted(ctx, database); err != nil {
+		slog.Error("dispatch: recount the vector sets that hold no counts", "error", err)
+		os.Exit(1)
+	}
+	go func() {
+		if err := vectorsets.BuildIndexes(ctx, database); err != nil && ctx.Err() == nil {
+			slog.Error("dispatch: build the vector sets' indexes", "error", err)
+		}
+	}()
+	go func() {
+		if err := vectorsets.MarkOwners(ctx, database); err != nil && ctx.Err() == nil {
+			slog.Error("dispatch: mark the owners of the new vector sets owed their windows", "error", err)
+		}
+	}()
+	// One embedding queue for each vector set this process registered, each filled by the embedder
+	// configured for that set, at that embedder's limits: the current embedder's set, the next
+	// embedder's beside it where one is configured, and none with no embedder. Each holds the
+	// process's sets, so the coverage loop of the current set's queue keeps every set at each
+	// recheck: the indexes a set lacks, the owners a set has not marked, and the drop of each set
+	// no live process names. The two sets are read from one state, the snapshot every reader of
+	// the sets takes (vectorsets.Sets.State). configureWakes gives each queue its wake, and serve
+	// starts them once the registry admits this process.
+	var embeddingQueues []embedqueue.Deps
+	registeredSets := vectorSets.State()
+	if registeredSets.Current != nil {
+		embeddingQueues = append(embeddingQueues, embedqueue.Deps{Store: database, Embedder: embedder, Set: *registeredSets.Current, Sets: vectorSets})
+	}
+	if registeredSets.Next != nil {
+		embeddingQueues = append(embeddingQueues, embedqueue.Deps{Store: database, Embedder: nextEmbedder, Set: *registeredSets.Next, Sets: vectorSets})
 	}
 
 	// pacer is the process's one pacer of model deployments (modelpace): every part of the server
@@ -167,7 +240,7 @@ func (startup *startupState) configureRuntime() {
 		ServerURL:      serverURL,
 		Docs:           documentService,
 		SpecForm:       &specForm,
-		Embedder:       embedder,
+		VectorSets:     vectorSets,
 		Events:         broker,
 		Renames:        renames,
 		App:            appCfg,
@@ -221,7 +294,8 @@ func (startup *startupState) configureRuntime() {
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
-	startup.embedder = embedder
+	startup.vectorSets = vectorSets
+	startup.embeddingQueues = embeddingQueues
 	startup.gitHubCalls = gitHubCalls
 	startup.answersLatency = answersLatency
 	startup.built = built

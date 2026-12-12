@@ -375,9 +375,14 @@ type bootConfig struct {
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
 	SearchHedgeAfter time.Duration
-	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
-	// checked whole; newEmbedder builds its client.
+	// Embedder is the current embedder of meaning search, the one search reads (DISPATCH_EMBEDDER,
+	// DISPATCH_AZURE_*, and DISPATCH_EMBED_SIZE, DISPATCH_EMBED_TEXT_VERSION and
+	// DISPATCH_EMBED_FLOOR), checked whole; newEmbedder builds its client.
 	Embedder embedderConfig
+	// NextEmbedder is the embedder whose vector set fills beside the current one's, which search
+	// moves to once it is whole (the DISPATCH_NEXT_* settings), checked whole; nil with none.
+	// newNextEmbedder builds its client.
+	NextEmbedder *embedderConfig
 	// Answerer is where the server generates text (DISPATCH_ANSWERER, and the DISPATCH_AZURE_CHAT_*
 	// or DISPATCH_CHAT_* settings of the place it names), checked whole; an empty Place is no
 	// model configured, which the server says at boot rather than refusing to start.

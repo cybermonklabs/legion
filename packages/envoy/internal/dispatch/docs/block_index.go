@@ -490,10 +490,14 @@ type windowOwner struct {
 var windowItemKinds = []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk}
 
 // windowOwners is the owners the window arm serves, in order: the documents, then the comments,
-// the messages and the asks. The documents are held to blockIndexDocumentBatch of the shared
-// batch, the bound the owed-document arm reads under, because a document's windows cost the
-// same read of the document that arm makes; an item's windows are one transaction of its own,
-// so its kind may take the whole batch.
+// the messages and the asks windows_owed_at lists, and then the same four kinds a set of the new
+// store is owed the windows of with no windows_owed_at set (refs.DocumentsMarkedWindows,
+// refs.ItemsMarkedWindows; dispatch://INFRA-5538), each kind of owner under a cursor of its own.
+// The marked owners come last, so the owners the embeddings store's set is owed take the batch
+// first, as on main, and a next set fills in what a tick leaves of it. The documents are held to
+// blockIndexDocumentBatch of the shared batch, the bound the owed-document arm reads under,
+// because a document's windows cost the same read of the document that arm makes; an item's
+// windows are one transaction of its own, so its kind may take the whole batch.
 func (s *Service) windowOwners() []windowOwner {
 	owners := []windowOwner{{
 		name:  "document",
@@ -509,6 +513,26 @@ func (s *Service) windowOwners() []windowOwner {
 			batch: blockIndexWindowBatch,
 			list: func(ctx context.Context, after string, limit int) ([]string, error) {
 				return refs.ItemsOwedWindows(ctx, s.store.Pool, kind, after, limit)
+			},
+			window: func(ctx context.Context, id string) (bool, error) {
+				return s.windowItem(ctx, kind, id)
+			},
+		})
+	}
+	owners = append(owners, windowOwner{
+		name:  "document marked",
+		batch: blockIndexDocumentBatch,
+		list: func(ctx context.Context, after string, limit int) ([]string, error) {
+			return refs.DocumentsMarkedWindows(ctx, s.store.Pool, after, limit)
+		},
+		window: s.windowDocument,
+	})
+	for _, kind := range windowItemKinds {
+		owners = append(owners, windowOwner{
+			name:  string(kind) + " marked",
+			batch: blockIndexWindowBatch,
+			list: func(ctx context.Context, after string, limit int) ([]string, error) {
+				return refs.ItemsMarkedWindows(ctx, s.store.Pool, kind, after, limit)
 			},
 			window: func(ctx context.Context, id string) (bool, error) {
 				return s.windowItem(ctx, kind, id)
@@ -539,14 +563,14 @@ func (s *Service) windowOwners() []windowOwner {
 // document's in document_block_versions (refs.WriteItemWindows, refs.WriteDocumentWindows) -
 // so an owner this arm has served is no longer listed.
 // A retired document that holds no block row and no indexed version owes no windows: the arm
-// settles its marker alone, writes nothing else for it and counts it in no window
+// settles its marker and every set's marks, writes nothing else for it and counts it in no window
 // (windowDocument, refs.SettleUnindexedDocumentWindows).
 //
 // An owner the index holds at no block is served here too, and its windows are none: a
 // document whose markdown is empty, as the spec.md of an issue created with no spec is, a
 // comment carrying only a suggestion, and an owner whose last block a write removed, which
 // still holds the windows of the text it had. The write below is what deletes those
-// (refs.writeWindows' `dropped`), and it clears the marker in the same statement, so such an
+// (refs.windowsStatement's `dropped`), and it clears the marker in the same statement, so such an
 // owner is served once rather than left marked for ever
 // (refs.DocumentsOwedWindows, refs.ItemsOwedWindows, INFRA-988).
 func (s *Service) windowDrift(ctx context.Context, cursors map[string]string, tick *BlockIndexTick) (bool, error) {
@@ -608,8 +632,8 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 
 // windowDocument writes the windows of one document whose windows do not stand for its blocks. It
 // first reads, with no lock, whether the document is retired (documentRetired), and for a retired
-// one settles under the owner's lock the window marker of one that owes no windows
-// (settleRetiredUnindexedWindows). Otherwise it reads the document the server serves
+// one settles under the owner's lock the window marker and every set's marks of one that owes no
+// windows (settleRetiredUnindexedWindows). Otherwise it reads the document the server serves
 // (textWithBlocksAndState) with no transaction held, then, in a transaction of its own and under
 // the document owner's advisory lock, which every version write takes first, writes the windows
 // of the stored latest version's blocks (lockArtifactOwner, refs.WriteDocumentWindows). It writes
@@ -631,10 +655,15 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 // writes or, with none pending, for a later pass whose read is the version's text, and leaves a
 // retired one out, writing nothing for it (owedDocuments, indexOwedDocument). An empty read of a
 // document that has stored state is a read like any other (textWithBlocksAndState): one that is
-// not the version's markdown takes the version's own rendering too. A version this build cannot
-// read back is windowed as whole text under no block, and a document the server cannot read at
-// all, or that has no stored state, is windowed the same way, as indexOwedDocument indexes one:
-// its blocks came from its version's own markdown, which is what is embedded.
+// not the version's markdown takes the version's own rendering too.
+//
+// A document the server cannot read, or that has no stored state, is windowed from its latest
+// version the same way. Restored evaluation exports carry no doc_updates, and dispatch-seed
+// databases hold no live document state, so their windows must be read from their stored versions.
+// The backfill of a new vector set marks each such document owed its windows in that set.
+// Windowing its markdown under no block would make no window and clear that mark without filling
+// the set. Only a version this build cannot read back is windowed as stored markdown under no
+// block (heldVersionBlocks), which makes no window.
 //
 // This arm windows a retired document (artifactOwner.Retired, read beside the owner's lock) that
 // holds block rows or an indexed version as it windows any, from its latest version. A retired
@@ -643,13 +672,13 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 // indexes it: only the decisions step's restore indexes a retired decisions document, in the
 // transaction that takes it out of its retirement (restoreIssueDecisions). The pass settles it
 // before any read of its text, so no outcome of that read can keep its marker: under the owner's
-// lock its marker is settled and nothing else is written for it, no window row and no stamp
-// (refs.SettleUnindexedDocumentWindows), and the pass answers that it windowed nothing. The
-// unlocked read of the retirement only chooses whether that settle is tried: the settle and the
-// write's transaction each read the retirement and both conditions again under the lock, and the
-// write's transaction settles the marker alone where the document is retired and holds neither
-// by then. A retirement the unlocked read missed is settled so, or, where the text read fails
-// first, by a later pass before its read.
+// lock its marker and every set's marks are settled and nothing else is written for it, no window
+// row and no stamp (refs.SettleUnindexedDocumentWindows), and the pass answers that it windowed
+// nothing. The unlocked read of the retirement only chooses whether that settle is tried: the
+// settle and the write's transaction each read the retirement and both conditions again under
+// the lock, and the write's transaction settles the marker and every set's marks where the
+// document is retired and holds neither by then. A retirement the unlocked read missed is settled
+// so, or, where the text read fails first, by a later pass before its read.
 func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
 	switch retired, err := documentRetired(ctx, s.store.Pool, artifactID); {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -706,10 +735,10 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	case err != nil:
 		return false, fmt.Errorf("re-read the latest version of %s for its windows: %w", artifactID, err)
 	}
-	switch {
-	case unreadable || !hasState:
-		markdown, blocks = stored, nil
-	case markdown != stored:
+	if unreadable || !hasState {
+		markdown, blocks = "", nil
+	}
+	if markdown != stored {
 		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, tx, artifactID, stored, markdown, blocks,
 			"dispatch: block index cannot read back a document version; its windows cover no block")
 		if err != nil {
@@ -724,11 +753,11 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 
 // settleRetiredUnindexedWindows is the window pass's transaction over a document its unlocked read
 // found retired (windowDocument), which reads none of its text: under the document owner's lock
-// (lockArtifactOwner), where it reads the document retired still, it settles the window marker of
-// one that holds no block row and no indexed version, writing nothing else for it
-// (refs.SettleUnindexedDocumentWindows), and commits. It answers whether the pass is done with the
-// document: settled so, or gone. For any other document it writes nothing, and the lock ends with
-// the transaction as it returns, before the pass reads the text.
+// (lockArtifactOwner), where it reads the document retired still, it settles the window marker and
+// every set's marks of one that holds no block row and no indexed version, writing nothing else
+// for it (refs.SettleUnindexedDocumentWindows), and commits. It answers whether the pass is done
+// with the document: settled so, or gone. For any other document it writes nothing, and the lock
+// ends with the transaction as it returns, before the pass reads the text.
 func (s *Service) settleRetiredUnindexedWindows(ctx context.Context, artifactID string) (bool, error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
@@ -956,10 +985,10 @@ func (liveAhead liveAheadDocuments) forgetUnlisted(after string, owed []owedDocu
 // of the backlog counts it (ReconcileBlockIndex, refs.OwedBlockIndexDebts), until the decisions
 // step's restore ends it in the transaction that takes the document out of its retirement
 // (restoreIssueDecisions). The window pass windows a retired document that holds block rows or an
-// indexed version, from its latest version, and settles the window marker of one with neither,
-// writing nothing else for it (windowDocument, refs.DocumentsOwedWindows). Each arm reads the
-// retirement as one keyed probe of artifact_retirements' primary key for each row it takes
-// (refs.DocumentRetired), so each still walks its partial index in key order.
+// indexed version, from its latest version, and settles the window marker and every set's marks of
+// one with neither, writing nothing else for it (windowDocument, refs.DocumentsOwedWindows). Each
+// arm reads the retirement as one keyed probe of artifact_retirements' primary key for each row it
+// takes (refs.DocumentRetired), so each still walks its partial index in key order.
 //
 // A document is owed in either of two ways, and each is read through its own partial index in key
 // order before the two are merged: its version is null (document_block_versions_owed), which every

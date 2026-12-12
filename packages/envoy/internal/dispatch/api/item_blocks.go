@@ -91,7 +91,7 @@ func (s *server) itemBlocks(ctx context.Context, q queryer, who model.Actor, kin
 			ChangedAt:       block.row.changedAt,
 		}
 	}
-	embedding, err := refs.BlockEmbeddingStates(ctx, q, kind.WindowKind(), kind.WindowOwnerKey(id))
+	embedding, err := s.blockEmbeddingStates(ctx, q, kind.WindowKind(), kind.WindowOwnerKey(id))
 	if err != nil {
 		return model.ItemBlocks{}, err
 	}

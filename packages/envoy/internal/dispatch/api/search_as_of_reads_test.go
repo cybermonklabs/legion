@@ -184,7 +184,7 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder, cutStatementBound: cutRoutedStatementBound})
 	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode()
 	atCut := cutReadsMeaningStatement(t, statements, handler, target, cut)
-	scoped, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, searchKinds(0)), cut)
+	scoped, err := asof.Bind(searchAsOfMeaningScopedQuery(searchEmbeddingsStore, store.TextVersions{Cut: cut.Time()}, true, searchKinds(0)), cut)
 	if err != nil {
 		t.Fatalf("bind searchAsOfMeaningScopedQuery to the cut: %v", err)
 	}
@@ -656,9 +656,9 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 	t.Helper()
 	kinds := corpus.windowKinds()
 	random := rand.New(rand.NewPCG(asOfSyntheticSeed, cutReadsWindowStream))
-	components := make([]float64, embed.Dimension-1)
-	vector := make([]byte, 4+4*embed.Dimension)
-	binary.BigEndian.PutUint16(vector, embed.Dimension)
+	components := make([]float64, embed.DefaultDimension-1)
+	vector := make([]byte, 4+4*embed.DefaultDimension)
+	binary.BigEndian.PutUint16(vector, embed.DefaultDimension)
 	kind, index := 0, 0
 	rows := pgx.CopyFromFunc(func() ([]any, error) {
 		for kind < len(kinds) && index == kinds[kind].count {

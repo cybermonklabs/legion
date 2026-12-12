@@ -34,6 +34,8 @@ import (
 // TestStatusChangeAnswersMatchTheirFixtures (testdata/status-change) and
 // TestTheV1AskAnswersKeepTheirBytes (testdata/v1-ask-bytes).
 // packages/daemon separately writes daemon-approval-reads.json under packages/contracts/fixtures/approval-readers.
+// The goldens of main's meaning statements have a flag of their own (updateMainMeaningStatements),
+// since they are captured from main and never from this tree.
 var updateFixtures = flag.Bool("update", false, "rewrite the files these tests of this package commit: TestTheLiveFixturesAreWhatTheDiffWrites (packages/contracts/fixtures/live), TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers (packages/contracts/fixtures/ask-reply-recipients.json), TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock (packages/contracts/fixtures/dispatch-version-blocks), TestRouteCLIMetadataValidationAndEmission (packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json), TestTheApprovalReaderFixturesAreThisBuildsAnswers (packages/contracts/fixtures/approval-readers), TestHistoricalTreeFieldInventory (packages/contracts/fixtures/historical-tree), TestStatusChangeAnswersMatchTheirFixtures (testdata/status-change) and TestTheV1AskAnswersKeepTheirBytes (testdata/v1-ask-bytes)")
 
 // liveJSONField is one JSON field of a struct as encoding/json writes it: its name and type.

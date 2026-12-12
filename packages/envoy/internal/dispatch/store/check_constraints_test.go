@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -82,7 +83,9 @@ var checkKinds = map[string]checkClass{
 	"delivery_runs.delivery_runs_conclusion_check":                             words("delivery.DeliveryRunConclusions", goWords(&delivery.DeliveryRunConclusions), true),
 	"delivery_runs.delivery_runs_kind_check":                                   words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
 	"design_gates.design_gates_step_check":                                     reserving(words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false), "The decisions step leaves retired design_gates rows in place. This build's reads ignore them.", "decisions"), // kept for one release: check-narrowings
+	"embedding_sets.embedding_sets_store_check":                                words("vectorsets.Store's names (Store.String)", vectorSetStores, false),
 	"embedding_window_states.embedding_window_states_kind_check":               words("embedqueue.WindowCoverageKinds", embedqueue.WindowCoverageKinds, false),
+	"embedding_windows_owed.embedding_windows_owed_kind_check":                 words("embedqueue.WindowCoverageKinds", embedqueue.WindowCoverageKinds, false),
 	"github_read_attempts.github_read_attempts_read_check":                     words("githubreads.Reads", func() []string { return stringsOf(githubreads.Reads()) }, false),
 	"issue_filings.issue_filings_class_check":                                  words("metrics.FilingClasses", metrics.FilingClasses, false),
 	"legion_reads.legion_reads_kind_check":                                     words("legion.ReadKinds", goWords(&legion.ReadKinds), false),
@@ -217,6 +220,12 @@ var checkKinds = map[string]checkClass{
 	"doc_conditional_edit_queue.doc_conditional_edit_queue_queued_check":              numericInvariant,
 	"document_edit_notices.document_edit_notices_named_when_due":                      rowInvariant,
 	"document_search_backfill.document_search_backfill_singleton_check":               singleton,
+	"embedding_set_rows.embedding_set_rows_kind_check":                                onlySQL("no Go list holds the five kinds a set's row holds; embedqueue's windowCoverageKinds covers the four window kinds, and the issue triggers and the coverage pass write the issue kind as a SQL literal"),
+	"embedding_sets.embedding_sets_check":                                             rowInvariant,
+	"embedding_sets.embedding_sets_check1":                                            rowInvariant,
+	"embedding_sets.embedding_sets_dimension_check":                                   onlySQL("vectorsets.Register refuses a configured size outside 1 to vectorsets.MaxDimension inline before it writes a catalog row; no standalone Go predicate decides the stored value"),
+	"embedding_sets.embedding_sets_identity_check":                                    canonicalText,
+	"embedding_sets.embedding_sets_text_version_check":                                onlySQL("vectorsets.Register writes the number of the configured itemblocks.TextVersion; no Go set of numbers mirrors the check's integer list"),
 	"embeddings.embeddings_kind_check":                                                onlySQL("no Go list holds all nine kinds; embedqueue's windowCoverageKinds covers four"),
 	"embeddings_project_key_backfill.embeddings_project_key_backfill_singleton_check": singleton,
 	"embeddings_rate_limit.embeddings_rate_limit_id_check":                            singleton,
@@ -347,6 +356,11 @@ var (
 	singleton        = onlySQL("the schema restricts the primary key to one value to keep a single state row")
 	sourceQueueKinds = onlySQL("migrations and their triggers supply the kinds. Go drains the queue")
 )
+
+// vectorSetStores is the names embedding_sets.store holds, as vectorsets.Store writes each.
+func vectorSetStores() []string {
+	return []string{vectorsets.EmbeddingsStore.String(), vectorsets.SetRowsStore.String()}
+}
 
 func onlySQL(reason string) checkClass {
 	return checkClass{kind: unmirrored, reason: reason}

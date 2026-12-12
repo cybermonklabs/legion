@@ -107,9 +107,9 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 		t.Fatalf("the page %v holds %d messages, want the rest of the page but one, so the messages' meaning decides nothing", hits, len(messageHits))
 	}
 
-	parameters := searchParameters{text: query, limit: searchDefaultLimit}
+	parameters := SearchParameters{Text: query, limit: searchDefaultLimit}
 	main := readStatementAnswer(t, context.Background(), database, mainAt4975Statements(0).meaningEvery,
-		mainAt4975Arguments(searchMeaningQueryArguments(parameters, queryVector(), embedder.Identity()), true),
+		mainAt4975Arguments(searchMeaningQueryArguments(parameters, queryVector(), searchMeaningFloor, embedder.Identity()), true),
 		searchScanSettings(searchMeaningScan, searchStatementBound))
 	got, want := ownWindowItemPositions(hits, items), ownWindowItemPositions(main.items, items)
 	if !slices.Equal(slices.Sorted(slices.Values(want)), []int{0, 1}) {
@@ -259,7 +259,7 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	seedExec(t, database, "relabel them back", `update embeddings set model = $2
 		where kind = 'comment_block' and split_part(id, '#', 1) = $1`, "comment/"+first, embedder.Identity())
 	set := searchNoKind &^ (1 << searchCommentKind)
-	parameters := searchParameters{text: "astrolabe", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	parameters := SearchParameters{Text: "astrolabe", kinds: set, limit: searchDefaultLimit, Viewer: everyProjectViewer}
 	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, set.statements().meaningEvery,
 		searchScanSettings(searchMeaningScan, searchStatementBound),
 		presentMeaningArguments(t, ctx, database, parameters, queryVector(), embedder.Identity())...)
@@ -350,7 +350,7 @@ func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
 	}
 
 	set := searchNoKind &^ (1 << searchCommentKind)
-	parameters := searchParameters{text: "astrolabe", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	parameters := SearchParameters{Text: "astrolabe", kinds: set, limit: searchDefaultLimit, Viewer: everyProjectViewer}
 	plan := explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, set.statements().meaningEvery,
 		searchScanSettings(searchMeaningScan, searchStatementBound),
 		presentMeaningArguments(t, context.Background(), database, parameters, queryVector(), embedder.Identity())...)

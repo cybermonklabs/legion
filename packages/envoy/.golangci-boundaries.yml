@@ -165,6 +165,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vectorsets$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedharness$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
         dispatch-module-order-api:
@@ -269,6 +271,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vectorsets$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedharness$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
         dispatch-module-order-asks:
@@ -333,6 +337,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vectorsets$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedharness$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
         dispatch-module-order-checks:
@@ -398,6 +404,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vectorsets$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedharness$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
         dispatch-module-order-deploys:
@@ -452,6 +460,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vectorsets$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedharness$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
         dispatch-module-order-documents:
@@ -521,6 +531,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vectorsets$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedharness$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
         dispatch-module-order-github:
@@ -613,6 +625,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vectorsets$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedharness$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
         dispatch-module-order-going:
@@ -755,6 +769,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vectorsets$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedharness$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
         dispatch-module-order-identity:
@@ -848,6 +864,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vectorsets$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedharness$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
         dispatch-module-order-issues:
@@ -922,6 +940,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vectorsets$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedharness$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
         dispatch-module-order-legion:
@@ -989,6 +1009,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vectorsets$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedharness$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
         dispatch-module-order-lib:
@@ -1141,6 +1163,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/access$
@@ -1149,6 +1172,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vectorsets$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedharness$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
             - pkg: github.com/jackc/pgx/
@@ -1321,6 +1346,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - github.com/sjawhar/envoy/internal/dispatch/asof$
+            - github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - github.com/sjawhar/envoy/dispatchbody$
             - github.com/sjawhar/envoy/internal/dispatch/access$
@@ -1329,6 +1355,8 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/embedqueue$
             - github.com/sjawhar/envoy/internal/dispatch/embed$
             - github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - github.com/sjawhar/envoy/internal/dispatch/vectorsets$
+            - github.com/sjawhar/envoy/internal/dispatch/embedharness$
             - github.com/sjawhar/envoy/internal/dispatch/textversions$
             - github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
             - github.com/sjawhar/envoy/internal/contracts$
@@ -1467,6 +1495,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/access$
@@ -1475,6 +1504,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vectorsets$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedharness$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
         dispatch-module-order-loadtest:
@@ -1533,6 +1564,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vectorsets$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedharness$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
         dispatch-module-order-model:
@@ -1653,6 +1686,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/access$
@@ -1661,6 +1695,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vectorsets$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedharness$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
         dispatch-module-order-platform:
@@ -1696,6 +1732,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
+            - '**/packages/envoy/cmd/dispatch-migrate/**.go'
             - '!**/packages/envoy/internal/dispatch/outbox/copyrule/**.go'
             - '!**/packages/envoy/internal/dispatch/store/searchtest/**.go'
             - '!$test'
@@ -1785,6 +1822,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vectorsets$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedharness$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
         dispatch-module-order-posts:
@@ -1847,6 +1886,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vectorsets$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedharness$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
         dispatch-module-order-projects:
@@ -1941,6 +1982,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vectorsets$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedharness$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
         dispatch-module-order-search:
@@ -1952,6 +1995,8 @@ linters:
             - '**/packages/envoy/dispatchwire/events/search.go'
             - '**/packages/envoy/internal/dispatch/embedqueue/**.go'
             - '**/packages/envoy/internal/dispatch/embed/**.go'
+            - '**/packages/envoy/internal/dispatch/vectorsets/**.go'
+            - '**/packages/envoy/internal/dispatch/embedharness/**.go'
             - '**/packages/envoy/internal/dispatch/textversions/**.go'
             - '!$test'
           deny:
@@ -2171,6 +2216,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
+            - '**/packages/envoy/cmd/dispatch-migrate/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/copyrule/**.go'
             - '**/packages/envoy/dispatchbody/**.go'
             - '**/packages/envoy/dispatchwire/posts/**.go'
@@ -2186,6 +2232,8 @@ linters:
             - '**/packages/envoy/dispatchwire/events/search.go'
             - '**/packages/envoy/internal/dispatch/embedqueue/**.go'
             - '**/packages/envoy/internal/dispatch/embed/**.go'
+            - '**/packages/envoy/internal/dispatch/vectorsets/**.go'
+            - '**/packages/envoy/internal/dispatch/embedharness/**.go'
             - '**/packages/envoy/internal/dispatch/textversions/**.go'
             - '**/packages/envoy/internal/dispatch/usecases/**.go'
             - '!$test'
@@ -2320,6 +2368,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
+            - '**/packages/envoy/cmd/dispatch-migrate/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/copyrule/**.go'
             - '**/packages/envoy/dispatchbody/**.go'
             - '**/packages/envoy/dispatchwire/posts/**.go'
@@ -2335,6 +2384,8 @@ linters:
             - '**/packages/envoy/dispatchwire/events/search.go'
             - '**/packages/envoy/internal/dispatch/embedqueue/**.go'
             - '**/packages/envoy/internal/dispatch/embed/**.go'
+            - '**/packages/envoy/internal/dispatch/vectorsets/**.go'
+            - '**/packages/envoy/internal/dispatch/embedharness/**.go'
             - '**/packages/envoy/internal/dispatch/textversions/**.go'
             - '**/packages/envoy/internal/dispatch/usecases/**.go'
             - '!**/packages/envoy/internal/dispatch/agentstream/agentstreamtest/**.go'
@@ -2840,9 +2891,6 @@ linters:
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/docs' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
         path: ^internal/dispatch/routes/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/embed' is not allowed from list 'dispatch-module-order-platform'
-      - linters: [depguard]
-        path: ^internal/dispatch/routes/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/githubapi' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
         path: ^internal/dispatch/routes/[^/]+\.go$
@@ -2862,6 +2910,9 @@ linters:
       - linters: [depguard]
         path: ^internal/dispatch/routes/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/sessionanswers' is not allowed from list 'dispatch-module-order-platform'
+      - linters: [depguard]
+        path: ^internal/dispatch/routes/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/vectorsets' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
         path: ^internal/dispatch/sessionanswers/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-agents'

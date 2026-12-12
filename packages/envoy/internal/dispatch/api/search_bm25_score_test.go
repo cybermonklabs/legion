@@ -40,8 +40,8 @@ func TestTheBM25ReadScoresItsCandidatesFromOneScanOfTheIndex(t *testing.T) {
 		spec := strings.Repeat("The orrery turns once a day. ", repeats) + strings.Repeat("Filler words of the survey. ", at+1)
 		createInteractionIssue(t, handler, fmt.Sprintf("ORRERY%c", 'A'+at), fmt.Sprintf("Survey %d", at), spec)
 	}
-	parameters := searchParameters{text: "orrery", limit: searchDefaultLimit,
-		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+	parameters := SearchParameters{Text: "orrery", limit: searchDefaultLimit,
+		who: model.Actor{Kind: "user", ID: "alice"}, Viewer: everyProjectViewer}
 
 	plan := explainBM25Read(t, ctx, database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
 	var scans, texts []explaintest.Node
@@ -79,9 +79,9 @@ func TestTheBM25ReadScoresItsCandidatesFromOneScanOfTheIndex(t *testing.T) {
 		t.Fatalf("run the bm25 read: %v", err)
 	}
 	var ids []string
-	for at, list := range read.lists {
-		if list == searchListKeyword && read.kinds[at] == "issue" {
-			ids = append(ids, read.ids[at])
+	for at, list := range read.Lists {
+		if list == SearchListKeyword && read.Kinds[at] == "issue" {
+			ids = append(ids, read.IDs[at])
 		}
 	}
 	if len(ids) != issues {
@@ -149,7 +149,7 @@ func TestBM25PlanSettingsRestoreConnectionDefaults(t *testing.T) {
 		if got := read(tx); !slices.Equal(got, defaults) {
 			t.Fatalf("connection defaults = %v, want %v", got, defaults)
 		}
-		if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+		if _, err := tx.Exec(ctx, SearchBM25ReadPlanSettings); err != nil {
 			t.Fatal(err)
 		}
 		if got := read(tx); !slices.Equal(got, applied) {
@@ -202,7 +202,7 @@ func TestBM25FreshAndSpilledDocumentLengths(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+		if _, err := tx.Exec(ctx, SearchBM25ReadPlanSettings); err != nil {
 			t.Fatal(err)
 		}
 		rows, err := tx.Query(ctx, `select id, bm25_get_current_score(),
@@ -267,8 +267,8 @@ func TestBM25FilteredSearchSkipsAllKindScoreScan(t *testing.T) {
 	if !ok {
 		t.Fatal("ask kind not recognized")
 	}
-	base := searchParameters{text: "orrery", limit: searchDefaultLimit,
-		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+	base := SearchParameters{Text: "orrery", limit: searchDefaultLimit,
+		who: model.Actor{Kind: "user", ID: "alice"}, Viewer: everyProjectViewer}
 	since, until := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
 	for _, tc := range []struct {
 		name               string

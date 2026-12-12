@@ -62,7 +62,7 @@ var _ = declareSettingGroup(settingGroup{
 				"setting is the HMAC key. Production and dev sign-in do not accept each other's cookies or " +
 				"refresh-token seals. Dispatch refuses startup if `DISPATCH_SIGNING_KEY` is set."},
 		{Name: "DISPATCH_DEV_EMBEDDER", Required: "no",
-			Description: "Set to `1` on a local harness to embed meaning search's text by hashing its words, in the process and calling no model service, so searching by meaning works with no AWS or Azure account. Its vectors say only how many words two texts share, and the identity it records (`dev:…`) keeps them apart from a model's. Refused without `DISPATCH_DEV_SIGNIN=1`, and refused alongside `DISPATCH_EMBEDDER` and the `DISPATCH_AZURE_*` settings."},
+			Description: "Set to `1` on a local harness to embed meaning search's text by hashing its words, in the process and calling no model service, so searching by meaning works with no AWS or Azure account. Its vectors say only how many words two texts share, and the identity it records (`dev:…`) keeps them apart from a model's. It is the current embedder, at `DISPATCH_EMBED_SIZE`, `DISPATCH_EMBED_TEXT_VERSION` and `DISPATCH_EMBED_FLOOR` as any current embedder is. Refused without `DISPATCH_DEV_SIGNIN=1`, and refused alongside `DISPATCH_EMBEDDER`, the `DISPATCH_AZURE_*` settings and the `DISPATCH_NEXT_*` settings."},
 		{Name: "DISPATCH_TEST_HOOKS", Required: "no",
 			Description: "Set to `1` to mount the end-to-end tests' hook routes; never in a real deployment." +
 				" Each process with test hooks uses a separate PostgreSQL connection to receive test requests from " +

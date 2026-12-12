@@ -110,7 +110,10 @@ func (state *startupState) prepareServer() {
 	// keyword fill it takes nothing and writes nothing until serving closes, so no start waits for a
 	// count and the route answers 503 SEARCH_COVERAGE_NOT_FILLED until the first fill ends. Every
 	// way out from here waits for it (waitCounts) before the pool closes: once ctx is cancelled it
-	// returns at once, rolling back the fill, fold or recount in flight. The four
+	// returns at once, rolling back the fill, fold or recount in flight. Each fold folds every vector
+	// set's counts, records filled each set that is, runs the move from this process's current set
+	// to its next one when it is configured with both, and reads the process's sets again
+	// (CountsDeps.Sets); each recount recounts every live set too. The four
 	// DISPATCH_TEST_COVERAGE_* settings, read only under DISPATCH_TEST_HOOKS=1, shorten the fill's
 	// timeout, its first retry bound and the route's bound, and make fills fail, for a test of each.
 	if boot.CoverageFillTimeout > 0 {
@@ -128,7 +131,7 @@ func (state *startupState) prepareServer() {
 	countsStopped := make(chan struct{})
 	go func() {
 		defer close(countsStopped)
-		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
+		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving, Sets: state.vectorSets})
 	}()
 	waitCounts := func() { <-countsStopped }
 	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop
@@ -158,7 +161,8 @@ func (state *startupState) serve() {
 	boot, routesHandler, met := state.boot, state.routesHandler, state.met
 	natsClient, outboxPublisher, fileStore := state.natsClient, state.outboxPublisher, state.fileStore
 	announcer, signIn, serviceTokens := state.announcer, state.signIn, state.serviceTokens
-	exitAfterIntakes, embedder := state.exitAfterIntakes, state.embedder
+	exitAfterIntakes := state.exitAfterIntakes
+	vectorSets := state.vectorSets
 	dashboardBuild, signingKey := state.dashboardBuild, state.signingKey
 	registryPruneLeases := state.leases.registryPrune
 	documentService, appCtx := state.documentService, state.appCtx
@@ -203,21 +207,20 @@ func (state *startupState) serve() {
 	// The registry row carries the document schema numbers this build reads and creates,
 	// which every process's document socket admission reads; the identity of its embedder, "" with
 	// none, the same string the embedding queue compares stored vectors with, from which every
-	// process's queue takes the one identity that embeds and drops (embedqueue, active.go); and
-	// whether it stores files in a bucket, which keeps an upload's bytes in its row as well while
-	// any live process has none, and refuses backfill-files meanwhile.
-	embedderIdentity := ""
-	if embedder != nil {
-		embedderIdentity = embedder.Identity()
-	}
+	// process's queue takes the one identity that embeds and drops (embedqueue, active.go); whether
+	// it stores files in a bucket, which keeps an upload's bytes in its row as well while any live
+	// process has none, and refuses backfill-files meanwhile; and the ids of the vector sets it
+	// registered (vectorsets.Sets.IDs), the sets it names, which no queue's recheck drops while
+	// the row is live (vectorsets.Drop).
 	registration, err := joinRegistry(ctx, database, processes.Instance{
 		Commit:           buildCommit,
 		DashboardBuild:   dashboardBuild.Build,
 		SigningKeys:      signingKey.Fingerprints(),
 		SchemaVersion:    pmdoc.SchemaVersion(),
 		SchemaCreatable:  pmdoc.SchemaCreatable(),
-		EmbedderIdentity: embedderIdentity,
+		EmbedderIdentity: vectorSets.CurrentIdentity(),
 		FileStore:        fileStore != nil,
+		VectorSetIDs:     vectorSets.IDs(),
 	}, registryPruneLeases, announcer)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's
@@ -242,17 +245,20 @@ func (state *startupState) serve() {
 	// The CI reconcile loop started before this, so it has been reading the holder and finding
 	// nothing; from here each of its passes records its counts under this process's row.
 	ciInstance.set(registration.ID)
-	// The embedding queue starts only now, with this process's row live, and never before: it
-	// embeds and drops only while its embedder's identity is the active one, which every process
-	// decides from the live registry rows and, when no live row carries an identity, takes as its
-	// own (embedqueue, active.go). A process that looked before it registered is in no live row,
-	// so two processes booting at once with different embedders and no live carrier would each
-	// find its own identity active and drop the other's vectors - and one the registration then
-	// refused would exit having dropped them. Registered, every process that looks is a live
-	// carrier of its own identity, so all of them keep the identity a live process carries or
-	// take the same earliest-started carrier's. Nothing written while this process waited for
-	// admission is missed: the rows those writes made pending stay so until a queue's scan claims
-	// them, and a notification that arrived meanwhile waits in the wake's buffer of one
+	// The embedding queues start only now, with this process's row live, and never before: the
+	// queue of the embeddings store's set embeds and drops only while its embedder's identity is
+	// the active one, which every process decides from the live registry rows and, when no live
+	// row carries an identity, takes as its own (embedqueue, active.go). A process that looked
+	// before it registered is in no live row, so two processes booting at once with different
+	// embedders and no live carrier would each find its own identity active and drop the other's
+	// vectors - and one the registration then refused would exit having dropped them. Registered,
+	// every process that looks is a live carrier of its own identity, so all of them keep the
+	// identity a live process carries or take the same earliest-started carrier's. A set of the new
+	// store fixes its identity, so every process configured with it fills it; its queue starts here
+	// too, since the current set's queue drops each set no live row names, and this process's row
+	// names its own sets only from here. Nothing written while this process waited for admission is
+	// missed: the rows those writes made pending stay so until a queue's scan claims them, and a
+	// notification that arrived meanwhile waits in each queue's wake's buffer of one
 	// (pglisten.Hub.Wake).
 	state.startEmbeddingQueue()
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
@@ -281,26 +287,31 @@ func (state *startupState) serve() {
 	}
 }
 
-// startEmbeddingQueue logs a configured embedder's launch on the boot goroutine, so its order
-// against registration does not depend on when the queue goroutine runs.
+// startEmbeddingQueue starts the embedding queue of each vector set this process registered
+// (state.embeddingQueues, configureRuntime's: the current embedder's set, the next embedder's
+// beside it where one is configured, and none with no embedder), and first logs their launch on
+// the boot goroutine, so its order against registration does not depend on when a queue
+// goroutine runs.
 //
-// embedqueue.Run no-ops when its own Deps.Embedder is nil, so startEmbeddingQueue always starts
-// it: the server's embedding queue keeps coverage itself, so a later deploy that gives meaning
+// The server's embedding queues keep coverage themselves, so a later deploy that gives meaning
 // search a place to embed needs no other wiring change and no person-run step to cover existing
-// content. It gets a rate-limited wrapper around the same client api.Deps holds unwrapped
-// (embedder, the Embedder option configureRuntime gives BuildAppContext): pacing only the queue's
-// calls - never a live search request's own query embedding, which always goes straight through
-// the unwrapped client - is what keeps saturating background work from taking live search down
-// with it (embed.RateLimitedEmbedder's own doc comment has the AIMD mechanism and the headroom
-// this leaves). Deps.Paced makes the wrapper and keeps it as the queue's pace, so the pace's
-// wait renews the queue's claim on the rows it waits to embed, and a canary that meets an
-// outage backs the pace off. A nil embedder (meaning search off) stays nil rather than becoming
-// a non-nil wrapper around nothing, which embedqueue.Run's own nil check depends on.
+// content. Each gets a rate-limited wrapper around its set's client, the current set's being the
+// same client the current set's key holds unwrapped (embedder, which api.Deps.VectorSets'
+// snapshot hands search): the queues are the only embedqueue callers, and pacing only their calls
+// - never a live search request's own query embedding, which always goes straight through the
+// unwrapped client - is what keeps saturating background work from taking live search down with
+// it (embed.RateLimitedEmbedder's own doc comment has the AIMD mechanism and the headroom this
+// leaves). Deps.Paced makes the wrapper and keeps it as the queue's pace, so the pace's wait
+// renews the queue's claim on the rows it waits to embed, and a canary that meets an outage backs
+// the pace off. Each queue reserves its tokens from its embedder identity's bucket, so the queues
+// of two sets on one deployment stay inside that deployment's background share together.
 func (state *startupState) startEmbeddingQueue() {
-	if state.embedder != nil {
+	if len(state.embeddingQueues) > 0 {
 		slog.Info("dispatch: starting embedding queue")
 	}
-	go embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
+	for _, queue := range state.embeddingQueues {
+		go embedqueue.Run(state.ctx, queue.Paced())
+	}
 }
 
 const (

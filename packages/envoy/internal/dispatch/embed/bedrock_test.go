@@ -51,8 +51,8 @@ func TestBedrockEmbedSendsInvokeModelRequestShapeAndParsesTheResponse(t *testing
 	if gotContentType != "application/json" {
 		t.Errorf("Content-Type = %q, want application/json", gotContentType)
 	}
-	if gotBody.InputType != InputQuery || gotBody.OutputDimension != Dimension {
-		t.Errorf("request body = %+v, want input_type=%s output_dimension=%d", gotBody, InputQuery, Dimension)
+	if gotBody.InputType != InputQuery || gotBody.OutputDimension != DefaultDimension {
+		t.Errorf("request body = %+v, want input_type=%s output_dimension=%d", gotBody, InputQuery, DefaultDimension)
 	}
 	if len(gotBody.EmbeddingTypes) != 1 || gotBody.EmbeddingTypes[0] != "float" {
 		t.Errorf("embedding_types = %v, want [float]", gotBody.EmbeddingTypes)
@@ -62,6 +62,13 @@ func TestBedrockEmbedSendsInvokeModelRequestShapeAndParsesTheResponse(t *testing
 	}
 	if len(vectors) != 1 || len(vectors[0]) != 3 || vectors[0][0] != 0.1 {
 		t.Errorf("vectors = %v, want one 3-float vector starting 0.1", vectors)
+	}
+	// A client built with its set's size asks for that size.
+	if _, err := testBedrockClient(server, WithDimension(1024)).Embed(context.Background(), []string{"hello world"}, InputDocument); err != nil {
+		t.Fatalf("Embed at 1,024 dimensions: %v", err)
+	}
+	if gotBody.OutputDimension != 1024 {
+		t.Errorf("WithDimension(1024): output_dimension = %d, want 1024", gotBody.OutputDimension)
 	}
 }
 

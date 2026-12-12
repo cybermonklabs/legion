@@ -2077,14 +2077,44 @@ So after the cancel is turned off by unsetting only `mergeGroupCancels`, the Sec
 The component renders these inputs whether or not the App above is set, but the cancel runs only where the Dispatch process also has its primary GitHub App, from the App's inputs or the data dir's `app.json`: that App's delivery intake records the `merge_group` events the cancel acts on, and without it the process logs `dispatch: merge group cancel off` and starts no cancel.
 `clusterOnly` refuses each of the five.
 
-The Azure embedder's inputs are another optional group, which takes no secret value either, and
-which reaches the app's `envoy-dispatch` container alone. `azureEmbedEndpoint` turns meaning search
-onto Azure AI Foundry: `DISPATCH_EMBEDDER=azure` and `DISPATCH_AZURE_EMBED_ENDPOINT`, the base URL
-the embeddings route is appended to (`https://<resource>.services.ai.azure.com/models`). It comes
-with `azureEmbedTokensPerMinute` (plain, a positive integer, the deployment's quota, rendered as
-`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE`), may come with `azureEmbedDeployment`
-(`DISPATCH_AZURE_EMBED_DEPLOYMENT`; unset, Dispatch's default `embed-v-4-0`), and takes exactly one
-credential form. The key form is `azureEmbedKeySecret`, a Secret Manager secret's resource path
+The embedders' inputs are another optional group, which takes no secret value either, and which
+reaches the app's `envoy-dispatch` container alone. They configure the two embedders of Dispatch's
+meaning search (`packages/envoy/cmd/dispatch/README.md`, "Search"): the current embedder, whose
+vectors search reads, and an optional next embedder, whose vectors Dispatch fills beside them and
+moves search to once they are whole.
+
+`azureEmbedEndpoint` turns the current embedder onto Azure AI Foundry: `DISPATCH_EMBEDDER=azure`
+and `DISPATCH_AZURE_EMBED_ENDPOINT`, the base URL the embeddings route is appended to
+(`https://<resource>.services.ai.azure.com/models`). It comes with `azureEmbedTokensPerMinute`
+(plain, a positive integer, the deployment's quota, rendered as
+`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE`), and may come with `azureEmbedDeployment`
+(`DISPATCH_AZURE_EMBED_DEPLOYMENT`; unset, Dispatch's default `embed-v-4-0`) and with
+`azureEmbedQueryDeployment` (`DISPATCH_AZURE_EMBED_QUERY_DEPLOYMENT`, a deployment of the same
+endpoint that embeds each search query; unset, the deployment embeds the queries too).
+`embedSize`, `embedTextVersion` and `embedFloor` (plain) are the current embedder's vector set, on
+Bedrock and on Azure alike: the size of its vectors, 1 to 2,000 (`DISPATCH_EMBED_SIZE`), the text
+it embeds, 1 or 2 (`DISPATCH_EMBED_TEXT_VERSION`), and the lowest cosine similarity, 0 to 1, at
+which search ranks a row of the set (`DISPATCH_EMBED_FLOOR`). Each renders only when it is set,
+and with one unset Dispatch takes its default: 1,536, text version 1 or 0.25. The 1 to 2,000 is
+what a set holds, not what a model answers: without `azureEmbedEndpoint` the current embedder is
+Bedrock's Cohere Embed v4, which takes 256, 512, 1,024 and 1,536 alone, and Dispatch refuses any
+other `embedSize` at boot, naming those four.
+
+`nextAzureEmbedEndpoint` turns on the next embedder, on Azure AI Foundry:
+`DISPATCH_NEXT_EMBEDDER=azure` and `DISPATCH_NEXT_AZURE_EMBED_ENDPOINT`. It comes with
+`nextAzureEmbedDeployment` (`DISPATCH_NEXT_AZURE_EMBED_DEPLOYMENT`, which has no default) and
+`nextEmbedTokensPerMinute` (plain, a positive integer, the next deployment's quota, rendered as
+`DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE`), and may come with `nextAzureEmbedQueryDeployment`,
+`nextEmbedSize`, `nextEmbedTextVersion` and `nextEmbedFloor`
+(`DISPATCH_NEXT_AZURE_EMBED_QUERY_DEPLOYMENT`, `DISPATCH_NEXT_EMBED_SIZE`,
+`DISPATCH_NEXT_EMBED_TEXT_VERSION` and `DISPATCH_NEXT_EMBED_FLOOR`), which are to the next
+embedder what the current embedder's four are to it. The current embedder need not be on Azure:
+beside a Bedrock embedder the next one takes the credential below. After search has moved to the
+next embedder's vectors, the closing apply gives the current embedder's inputs the next embedder's
+values and removes the next embedder's inputs, and Dispatch then drops the old vectors.
+
+An embedder on Azure takes exactly one credential form, and the next embedder signs in with the
+current embedder's. The key form is `azureEmbedKeySecret`, a Secret Manager secret's resource path
 holding the deployment's API key, read at run time as the NATS seed is: through the
 SecretProviderClass `<hostname>-azure-embed-key` and its own CSI volume, mounted read-only at
 `/var/run/secrets/azure-embed`, whose file `key` `DISPATCH_AZURE_EMBED_KEY_FILE` names, under a
@@ -2095,17 +2125,18 @@ service-account token for the audience `azureFederationAudience` (plain; unset,
 `api://AzureADTokenExchange`), valid for an hour and rotated before it runs out, into the volume
 `azure-federation` at `/var/run/secrets/azure-federation/token`, which
 `DISPATCH_AZURE_FEDERATED_TOKEN_FILE` names, and Dispatch exchanges it with Microsoft Entra for an
-access token on every renewal. Those three variables are the Azure sign-in the embedder and the
-answerer share, read by whichever of them is on Azure, so either `azureEmbedEndpoint` or
-`azureChatEndpoint` (below) accepts `azureTenantId`, `azureClientId` and
-`azureFederationAudience`, and with neither endpoint each is refused. The endpoint, the
-deployment, the key secret's path and the two ids
-are Pulumi inputs and may be another resource's outputs (an Azure program's, for the endpoint and
-the identity). Every replica gets the same values, which Dispatch requires: one deployment runs
-one embedder configuration, and a model change on Azure takes a new `azureEmbedDeployment`, since
-the vectors' identity names the deployment, not the model (`packages/envoy/cmd/dispatch/README.md`,
-"Search"). Without `azureEmbedEndpoint`, Dispatch embeds on Bedrock as it always did, and nothing
-of the embedder's own inputs renders.
+access token on every renewal. Those three variables are the Azure sign-in the embedders and the
+answerer share, read by whichever of them is on Azure, so each of `azureEmbedEndpoint`,
+`nextAzureEmbedEndpoint` and `azureChatEndpoint` (below) accepts `azureTenantId`, `azureClientId`
+and `azureFederationAudience`, and with none of the three endpoints each is refused. The
+endpoints, the deployments, the key secret's path and the two ids are Pulumi inputs and may be
+another resource's outputs (an Azure program's, for the endpoint and the identity). Every replica
+gets the same values: one deployment runs one current embedder and at most one next embedder, and
+a model change on Azure takes a new deployment name, in `azureEmbedDeployment` or
+`nextAzureEmbedDeployment`, since the vectors' identity names the deployment, not the model
+(`packages/envoy/cmd/dispatch/README.md`, "Search"). Without `azureEmbedEndpoint`, Dispatch's
+current embedder is on Bedrock as it always was, and nothing of the Azure embedder's own inputs
+renders.
 
 The answerer's inputs are a fourth optional group, which names the model Dispatch generates text
 with and reaches the app's `envoy-dispatch` container alone. Either of its two endpoints turns it
@@ -2199,15 +2230,21 @@ GitHub App id (a whole number above 0 with no leading zero),
 a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<owner>/<repo>/<workflow file>`, whose repository `mergeWindowRepos` would refuse, or whose workflow is no file name ending in `.yaml` or `.yml` (letters, digits, `_`, `.` and `-`, starting with neither `.` nor `-`, with at most 251 characters before that ending), each checked with the whitespace around it trimmed,
 a `mergeGroupCancels` without the cancel App, a cancel App set in part (each missing input named, a blank value counting as unset), a `cancelAppId` that Dispatch does not read as a decimal number from 1 to 9223372036854775807 (a signed 64-bit integer), a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,
 and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
-of the Azure embedder's group, any `azureEmbed` input without `azureEmbedEndpoint`, an endpoint
-without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither,
-`azureTenantId` or `azureClientId` without the other, an `azureFederationAudience` without them or
-empty, and any of the three without `azureEmbedEndpoint` and `azureChatEndpoint` alike, since the
-sign-in is shared; and, of the answerer's group, any `azureChat` input without
-`azureChatEndpoint` and any `chat` input without `chatEndpoint`, the two endpoints together, an
-`azureChatEndpoint` without `azureChatTokensPerMinute` (or with one below 1), without
-`azureChatDeployment` or without the keyless sign-in, a `chatEndpoint` without `chatTokenSecret`
-or `chatModel`, and an empty `azureChatApiVersion`, `azureChatScope` or `chatModel`.
+of the embedders' group, an `azureEmbedDeployment`, `azureEmbedQueryDeployment` or
+`azureEmbedTokensPerMinute` without `azureEmbedEndpoint`, any input of the next embedder without
+`nextAzureEmbedEndpoint`, an `azureEmbedKeySecret` without either of those two endpoints, an
+`azureEmbedEndpoint` without `azureEmbedTokensPerMinute` or with one below 1, a
+`nextAzureEmbedEndpoint` without `nextAzureEmbedDeployment`, or without `nextEmbedTokensPerMinute`
+or with one below 1, an `embedSize` or `nextEmbedSize` outside 1 to 2,000, an `embedTextVersion`
+or `nextEmbedTextVersion` that is neither 1 nor 2, an `embedFloor` or `nextEmbedFloor` outside 0
+to 1, both credential forms or neither, `azureTenantId` or `azureClientId` without the other, an
+`azureFederationAudience` without them or empty, and any of the three without
+`azureEmbedEndpoint`, `nextAzureEmbedEndpoint` and `azureChatEndpoint` alike, since the sign-in
+is shared; and, of the answerer's group, any `azureChat` input without `azureChatEndpoint` and
+any `chat` input without `chatEndpoint`, the two endpoints together, an `azureChatEndpoint`
+without `azureChatTokensPerMinute` (or with one below 1), without `azureChatDeployment` or
+without the keyless sign-in, a `chatEndpoint` without `chatTokenSecret` or `chatModel`, and an
+empty `azureChatApiVersion`, `azureChatScope` or `chatModel`.
 
 With the tailnet group otherwise complete, the component refuses these before registering
 anything:
@@ -2233,21 +2270,21 @@ The component refuses it as `tailnetDnsName "" must match
 unset: tailnetDnsName, tags, tailscaleImage, frontDoorToolsImage)`.
 
 Once each Pulumi input resolves, before any child takes it, it refuses a seed in
-`tailnetAuthKey`, `signInClientSecret`, `natsSeedSecret`, `databaseWaitsFor`, `azureEmbedEndpoint`,
-`azureEmbedDeployment`, `azureEmbedKeySecret`, `azureTenantId`, `azureClientId`,
-`azureChatEndpoint`, `azureChatDeployment`, `chatEndpoint`, `chatTokenSecret` and
-`existingDatabaseInstance`; a blank or
-whitespace-only `tailnetAuthKey` or `signInClientSecret`, neither of which can work blank (the
+`tailnetAuthKey`, `signInClientSecret`, `natsSeedSecret`, `databaseWaitsFor`,
+`azureEmbedEndpoint`, `azureEmbedDeployment`, `azureEmbedQueryDeployment`,
+`nextAzureEmbedEndpoint`, `nextAzureEmbedDeployment`, `nextAzureEmbedQueryDeployment`,
+`azureEmbedKeySecret`, `azureTenantId`, `azureClientId`, `azureChatEndpoint`,
+`azureChatDeployment`, `chatEndpoint`, `chatTokenSecret` and `existingDatabaseInstance`; a blank
+or whitespace-only `tailnetAuthKey` or `signInClientSecret`, neither of which can work blank (the
 front door cannot join the tailnet, Dispatch refuses a blank sign-in secret at boot) — each a
 refusal naming the input and never echoing it; and a `natsUrl` that holds a seed, is local
-(without `natsInCluster` the pods reach NATS only through the front door's SOCKS5 proxy, and
-with it they dial the URL themselves, so a loopback address would have them dial themselves), is
-empty, or holds a comma or a control character, each a refusal naming `natsUrl`. It requires
-both `gcp` and `random` providers, a `tailscale` provider too wherever it builds the front door,
-and with `clusterOnly` a `gcp` provider alone. It creates its Kubernetes provider from the
-cluster's stable exec-plugin kubeconfig, so the machine running Pulumi needs
-`gke-gcloud-auth-plugin`; with `clusterOnly` it creates no Kubernetes provider and needs no
-plugin for one.
+(without `natsInCluster` the pods reach NATS only through the front door's SOCKS5 proxy, and with
+it they dial the URL themselves, so a loopback address would have them dial themselves), is
+empty, or holds a comma or a control character, each a refusal naming `natsUrl`. It requires both
+`gcp` and `random` providers, a `tailscale` provider too wherever it builds the front door, and
+with `clusterOnly` a `gcp` provider alone. It creates its Kubernetes provider from the cluster's
+stable exec-plugin kubeconfig, so the machine running Pulumi needs `gke-gcloud-auth-plugin`; with
+`clusterOnly` it creates no Kubernetes provider and needs no plugin for one.
 The kubeconfig is the component's own cluster's, or the one it renders from the lookup of the
 cluster `existingCluster` names. With `existingCluster` the provider also carries
 `clusterIdentifier`, the cluster's issuer. The refusals of `existingCluster`,

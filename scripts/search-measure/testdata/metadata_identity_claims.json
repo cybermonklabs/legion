@@ -1,0 +1,14 @@
+{
+  "header": { "alg": "RS256", "kid": "x", "typ": "JWT" },
+  "claims": {
+    "aud": "",
+    "azp": "0",
+    "email": "job@example.invalid",
+    "email_verified": true,
+    "exp": 900,
+    "iat": 0,
+    "iss": "https://accounts.google.com",
+    "sub": "0"
+  },
+  "signature": "x"
+}
