@@ -1261,8 +1261,9 @@ const (
 var publishedWriteRows = []string{"Service.publishLiveWrite", "Service.publishLiveUpdate", "Service.applyCaptured"}
 
 // repairRows is what every repair row exercises: applySuppressed and its applyCaptured, and the
-// rewrite under it (rewriteLive).
-var repairRows = []string{"Service.applySuppressed", "Service.applyCaptured", "rewriteLive"}
+// rewrite under it (rewriteLiveWith, which a row names beside rewriteLive where its repair writes
+// through rewriteLive).
+var repairRows = []string{"Service.applySuppressed", "Service.applyCaptured", "rewriteLiveWith"}
 
 // liveCommitRows are the rows of TestEveryCommitIntoALiveRoomIsClassifiedOnce: one for each path
 // into a live room with its real trigger and origin, the room's bootstrap, the negative rows, and
@@ -1522,7 +1523,7 @@ func liveCommitRows() []liveCommitRow {
 					})
 				}}
 		}},
-		{name: "settlement's typed-block repair", exercises: append([]string{"settlement.commitRepairs", "settlementReconciliation.writeLive"}, repairRows...), run: func(t *testing.T) classifiedRow {
+		{name: "settlement's typed-block repair", exercises: append([]string{"settlement.commitRepairs", "settlementReconciliation.writeLive", "rewriteLive"}, repairRows...), run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, ":::ask{#ttl urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n")
 			ids := topBlockIDs(fixture)
 			room := newClassifiedRoom(t, fixture)
@@ -1852,7 +1853,7 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
-		{name: "a write into a private fork", exercises: []string{"Service.writeDocumentAskStates", "rewriteLive"}, run: func(t *testing.T) classifiedRow {
+		{name: "a write into a private fork", exercises: []string{"Service.writeDocumentAskStates", "rewriteLive", "rewriteLiveWith"}, run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, "Context\n\n"+regionBlock)
 			ids := topBlockIDs(fixture)
 			room := newClassifiedRoom(t, fixture)
@@ -2121,8 +2122,8 @@ func TestEveryCommitIntoALiveRoomIsClassifiedOnce(t *testing.T) {
 }
 
 // commitCallNames are the calls that commit into a document by name: the service's writers into a
-// room and the rewrite under its repairs.
-var commitCallNames = []string{"applyCaptured", "applySuppressed", "applyRemoteBatch", "publishLiveUpdate", "rewriteLive"}
+// room and the rewrites under its repairs.
+var commitCallNames = []string{"applyCaptured", "applySuppressed", "applyRemoteBatch", "publishLiveUpdate", "rewriteLive", "rewriteLiveWith"}
 
 // transactionCallNames are ygo's transactions (crdt/doc.go, Transact, TransactE and the
 // TransactContext forms).
