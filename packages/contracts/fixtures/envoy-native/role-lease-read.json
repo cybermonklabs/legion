@@ -1,0 +1,327 @@
+{
+  "reads": [
+    {
+      "name": "a lease a live holder's client instance holds, served by the role service",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "decoded": {
+        "role": "legion-infra-controller",
+        "lease": "held",
+        "holder": "ses_a",
+        "client_instance_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+        "holder_state": "live",
+        "holder_generation": 2,
+        "holder_epoch": 7,
+        "serving_side": "role_service"
+      }
+    },
+    {
+      "name": "a lease an unresponsive holder holds whose client sent no instance id, served by the listener",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_b\",\"instance_missing\":true,\"holder_state\":\"unresponsive\",\"holder_generation\":1,\"holder_epoch\":3,\"serving_side\":\"listener\"}",
+      "decoded": {
+        "role": "legion-infra-controller",
+        "lease": "held",
+        "holder": "ses_b",
+        "instance_missing": true,
+        "holder_state": "unresponsive",
+        "holder_generation": 1,
+        "holder_epoch": 3,
+        "serving_side": "listener"
+      }
+    },
+    {
+      "name": "a lease a gone holder still holds",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"gone\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "decoded": {
+        "role": "legion-infra-controller",
+        "lease": "held",
+        "holder": "ses_a",
+        "client_instance_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+        "holder_state": "gone",
+        "holder_generation": 2,
+        "holder_epoch": 7,
+        "serving_side": "role_service"
+      }
+    },
+    {
+      "name": "a vacant lease after a release keeps its epoch pair, the count raised",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"vacant\",\"holder_generation\":2,\"holder_epoch\":8,\"serving_side\":\"role_service\"}",
+      "decoded": {
+        "role": "legion-infra-controller",
+        "lease": "vacant",
+        "holder_generation": 2,
+        "holder_epoch": 8,
+        "serving_side": "role_service"
+      }
+    },
+    {
+      "name": "a role with no lease",
+      "read": "{\"protocol\":1,\"role\":\"lead\",\"lease\":\"no_lease\"}",
+      "decoded": {
+        "role": "lead",
+        "lease": "no_lease"
+      }
+    },
+    {
+      "name": "the largest epoch pair JSON carries",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":9007199254740991,\"holder_epoch\":9007199254740991,\"serving_side\":\"role_service\"}",
+      "decoded": {
+        "role": "legion-infra-controller",
+        "lease": "held",
+        "holder": "ses_a",
+        "client_instance_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+        "holder_state": "live",
+        "holder_generation": 9007199254740991,
+        "holder_epoch": 9007199254740991,
+        "serving_side": "role_service"
+      }
+    },
+    {
+      "name": "a client instance id holding a quote, a backslash and a non-ASCII letter, written as JSON.stringify writes them",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"inst\\\"\\\\é\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "decoded": {
+        "role": "legion-infra-controller",
+        "lease": "held",
+        "holder": "ses_a",
+        "client_instance_id": "inst\"\\é",
+        "holder_state": "live",
+        "holder_generation": 2,
+        "holder_epoch": 7,
+        "serving_side": "role_service"
+      }
+    },
+    {
+      "name": "the longest client instance id",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "decoded": {
+        "role": "legion-infra-controller",
+        "lease": "held",
+        "holder": "ses_a",
+        "client_instance_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "holder_state": "live",
+        "holder_generation": 2,
+        "holder_epoch": 7,
+        "serving_side": "role_service"
+      }
+    },
+    {
+      "name": "another protocol",
+      "read": "{\"protocol\":2,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "no protocol",
+      "read": "{\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "no role",
+      "read": "{\"protocol\":1,\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a role holding a dot",
+      "read": "{\"protocol\":1,\"role\":\"legion.infra\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "an empty role",
+      "read": "{\"protocol\":1,\"role\":\"\",\"lease\":\"no_lease\"}",
+      "refused": true
+    },
+    {
+      "name": "no lease",
+      "read": "{\"protocol\":1,\"role\":\"lead\"}",
+      "refused": true
+    },
+    {
+      "name": "an unknown lease kind",
+      "read": "{\"protocol\":1,\"role\":\"lead\",\"lease\":\"expired\"}",
+      "refused": true
+    },
+    {
+      "name": "a lease written as null",
+      "read": "{\"protocol\":1,\"role\":\"lead\",\"lease\":null}",
+      "refused": true
+    },
+    {
+      "name": "a held lease with no holder",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a held lease whose holder is no session id",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses.a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a held lease with no holder_state",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "an unknown holder state",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"dead\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a held lease with no holder_generation",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a held lease with no holder_epoch",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":2,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a held lease with no serving_side",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "an unknown serving side",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"daemon\"}",
+      "refused": true
+    },
+    {
+      "name": "a held lease carrying both client_instance_id and instance_missing",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"instance_missing\":true,\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a held lease carrying neither client_instance_id nor instance_missing",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "instance_missing false",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_b\",\"instance_missing\":false,\"holder_state\":\"unresponsive\",\"holder_generation\":1,\"holder_epoch\":3,\"serving_side\":\"listener\"}",
+      "refused": true
+    },
+    {
+      "name": "instance_missing written as text",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_b\",\"instance_missing\":\"true\",\"holder_state\":\"unresponsive\",\"holder_generation\":1,\"holder_epoch\":3,\"serving_side\":\"listener\"}",
+      "refused": true
+    },
+    {
+      "name": "an empty client instance id",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a client instance id past 64 bytes",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a client instance id holding a control character",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"a\\u0001b\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a vacant lease carrying a holder",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"vacant\",\"holder\":\"ses_a\",\"holder_generation\":2,\"holder_epoch\":8,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a vacant lease carrying a holder state",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"vacant\",\"holder_state\":\"gone\",\"holder_generation\":2,\"holder_epoch\":8,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a vacant lease carrying instance_missing",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"vacant\",\"instance_missing\":true,\"holder_generation\":2,\"holder_epoch\":8,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a vacant lease with no serving_side",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"vacant\",\"holder_generation\":2,\"holder_epoch\":8}",
+      "refused": true
+    },
+    {
+      "name": "a vacant lease with no holder_generation",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"vacant\",\"holder_epoch\":8,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a no_lease answer carrying an epoch pair",
+      "read": "{\"protocol\":1,\"role\":\"lead\",\"lease\":\"no_lease\",\"holder_generation\":2,\"holder_epoch\":8}",
+      "refused": true
+    },
+    {
+      "name": "a no_lease answer carrying a serving side",
+      "read": "{\"protocol\":1,\"role\":\"lead\",\"lease\":\"no_lease\",\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a holder_epoch past the largest JSON sequence",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":9007199254740992,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a negative holder_generation",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"vacant\",\"holder_generation\":-1,\"holder_epoch\":8,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a holder_generation written -0",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":-0,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a fractional holder_epoch",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7.5,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a holder_epoch written 7.0",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7.0,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a holder_generation written as null",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":null,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a holder holding an escaped lone surrogate",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"\\udc00\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "an unknown field",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"vacant\",\"holder_generation\":2,\"holder_epoch\":8,\"serving_side\":\"role_service\",\"note\":\"x\"}",
+      "refused": true
+    },
+    {
+      "name": "a holder_epoch written 8e0",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"vacant\",\"holder_generation\":2,\"holder_epoch\":8e0,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "holder_epoch twice",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "the fields in another order",
+      "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"holder_state\":\"live\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "white space between the fields",
+      "read": "{\"protocol\":1, \"role\":\"lead\", \"lease\":\"no_lease\"}",
+      "refused": true
+    },
+    {
+      "name": "not an object",
+      "read": "[\"held\",\"ses_a\"]",
+      "refused": true
+    },
+    {
+      "name": "not JSON",
+      "read": "held by ses_a",
+      "refused": true
+    }
+  ]
+}

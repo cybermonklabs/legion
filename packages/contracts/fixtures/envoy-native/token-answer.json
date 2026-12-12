@@ -1,0 +1,263 @@
+{
+  "answers": [
+    {
+      "name": "two projects, whose context for ses_a is the one context.json gives",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "decoded": {
+        "admission_profile": "native",
+        "admission_profile_version": "1",
+        "scope": "projects",
+        "read_only": false,
+        "projects": ["INFRA", "LEGION"]
+      },
+      "sid": "ses_a",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "name": "the same answer's context for another session",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "decoded": {
+        "admission_profile": "native",
+        "admission_profile_version": "1",
+        "scope": "projects",
+        "read_only": false,
+        "projects": ["INFRA", "LEGION"]
+      },
+      "sid": "ses_b",
+      "ctx": "5d269917838503b46a57356907cb848ea65d829393139559bd059a876d5f32c9"
+    },
+    {
+      "name": "read only, a context of its own",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":true,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "decoded": {
+        "admission_profile": "native",
+        "admission_profile_version": "1",
+        "scope": "projects",
+        "read_only": true,
+        "projects": ["INFRA", "LEGION"]
+      },
+      "sid": "ses_a",
+      "ctx": "27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b"
+    },
+    {
+      "name": "a token of no project, an empty list",
+      "answer": "{\"admission_profile\":\"legacy\",\"admission_profile_version\":\"2026-11-01\",\"scope\":\"all\",\"read_only\":true,\"projects\":[]}",
+      "decoded": {
+        "admission_profile": "legacy",
+        "admission_profile_version": "2026-11-01",
+        "scope": "all",
+        "read_only": true,
+        "projects": []
+      },
+      "sid": "ses_a",
+      "ctx": "c93ba55e9fcc590d43e7eb51f809ff0a155efe1839c0fbaaa9f1b740dcca86d6"
+    },
+    {
+      "name": "a profile holding a quote and a backslash, written as JSON.stringify writes them",
+      "answer": "{\"admission_profile\":\"relay\\\"v\\\\2\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "decoded": {
+        "admission_profile": "relay\"v\\2",
+        "admission_profile_version": "1",
+        "scope": "projects",
+        "read_only": false,
+        "projects": ["INFRA", "LEGION"]
+      }
+    },
+    {
+      "name": "the longest profile, version, scope and project key, a digit sorting before a letter",
+      "answer": "{\"admission_profile\":\"pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\",\"admission_profile_version\":\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\",\"scope\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"read_only\":false,\"projects\":[\"A1\",\"ABCDEFGHIJ\"]}",
+      "decoded": {
+        "admission_profile": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+        "admission_profile_version": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "scope": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+        "read_only": false,
+        "projects": ["A1", "ABCDEFGHIJ"]
+      }
+    },
+    {
+      "name": "no admission_profile",
+      "answer": "{\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "no admission_profile_version",
+      "answer": "{\"admission_profile\":\"native\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "no scope",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "no read_only",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "no projects",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false}",
+      "refused": true
+    },
+    {
+      "name": "an empty admission profile",
+      "answer": "{\"admission_profile\":\"\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "an admission profile holding a space",
+      "answer": "{\"admission_profile\":\"native relay\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "an admission profile past 64 bytes",
+      "answer": "{\"admission_profile\":\"ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "an admission profile written as null",
+      "answer": "{\"admission_profile\":null,\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "an empty admission profile version",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "an admission profile version past 64 bytes",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "an admission profile version holding a non-ASCII letter",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1é\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "an empty scope",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "a scope past 64 bytes",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "a scope of two words",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"person approve\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "a scope holding a control character",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"all\\u0007\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "a scope holding an escaped lone surrogate",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"\\ud83d\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "a scope written with an escape the encoder does not write",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"\\u0070rojects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "read_only written as text",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":\"false\",\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "read_only written as null",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":null,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "read_only written as 0",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":0,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "projects written as null",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":null}",
+      "refused": true
+    },
+    {
+      "name": "projects that are no list",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":\"INFRA\"}",
+      "refused": true
+    },
+    {
+      "name": "projects out of bytewise order",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"LEGION\",\"INFRA\"]}",
+      "refused": true
+    },
+    {
+      "name": "a project named twice",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "a lowercase project",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"infra\"]}",
+      "refused": true
+    },
+    {
+      "name": "the project-less token as a project",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"_\"]}",
+      "refused": true
+    },
+    {
+      "name": "a project key past ten characters",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRASTRUCT\"]}",
+      "refused": true
+    },
+    {
+      "name": "an empty project",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"\"]}",
+      "refused": true
+    },
+    {
+      "name": "a project written as a number",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[1]}",
+      "refused": true
+    },
+    {
+      "name": "a project written as null",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[null]}",
+      "refused": true
+    },
+    {
+      "name": "an unknown field",
+      "answer": "{\"protocol\":1,\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "scope twice",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"all\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "the fields in another order",
+      "answer": "{\"scope\":\"projects\",\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "white space in the project list",
+      "answer": "{\"admission_profile\":\"native\",\"admission_profile_version\":\"1\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\", \"LEGION\"]}",
+      "refused": true
+    },
+    {
+      "name": "not an object",
+      "answer": "[\"native\",\"1\",\"projects\",false,[\"INFRA\",\"LEGION\"]]",
+      "refused": true
+    },
+    {
+      "name": "not JSON",
+      "answer": "native 1 projects",
+      "refused": true
+    }
+  ]
+}

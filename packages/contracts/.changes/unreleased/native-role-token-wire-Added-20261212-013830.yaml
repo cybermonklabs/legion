@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Three wire types of Envoy's native delivery have one declaration each, with a Go and a
+  TypeScript codec that take only the text their encoder writes and run the same vectors under
+  `fixtures/envoy-native/`: the role receipt request a holder sends the role service
+  (`RoleReceiptRequest`: the role, the project, the receipt's sequence and the lease's epoch pair),
+  the answer of the role lease read (`RoleLeaseRead`: a held lease's holder, its client instance,
+  its holder state, the epoch pair and the serving side; a vacant lease's pair and side; or no
+  lease), and the four fields of a session's token answer that the native libraries read
+  (`TokenAnswer`: the admission profile and its version, the canonical scope, `read_only` and the
+  projects in byte order, from which `tokenAnswerContextId` and `TokenAnswer.ContextID` derive the
+  context id). `bun run gen:go` writes their words and bounds into
+  `listenerwire/native/roles_generated.go` and `token_generated.go`.
+time: 2026-12-12T01:38:30Z
+custom:
+    Issue: native-role-token-wire
