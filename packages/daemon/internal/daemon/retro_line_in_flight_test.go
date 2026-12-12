@@ -1,10 +1,3 @@
-// A run that started before the release of the retro beside the merge keeps the retro before the
-// merge, and every run that starts after it walks the retro beside the merge. The store is the one
-// the release before leaves: every embedded migration below the one that keeps the line on the
-// run's record (retroLineMigration), applied by hand, and the record of three issues on the default
-// steps written in that schema's columns with plain SQL. The branch's own migrations then run on
-// it, as a deploy runs them, and the whole daemon of the branch boots on it (stepRecordsRig's boot)
-// over the real Dispatch of this package's tests.
 package daemon
 
 import (
@@ -29,10 +22,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// retroLineMigration ends the name of the migration that keeps on each run's record the line the
-// run walks, the first one of the release of the retro beside the merge. It is found by its name
-// rather than its number, as inFlightPlanMigration is.
-const retroLineMigration = "_run_retro_beside_merge.up.sql"
+// Leave drop_outbox_kinds pending because the withheld cap_prompt migration
+// inserts into outbox_kinds during the upgrade. Leave migrations out by name, not by a version
+// cutoff: run_retro_beside_merge stands below 20261204000500_stacked_merge_snapshots, which the
+// seeded store holds.
+var retroLineLacks = []string{"_run_retro_beside_merge.up.sql", "_cap_prompt.up.sql", "_drop_outbox_kinds.up.sql", "_plan_step_together.up.sql", "_join_reports.up.sql"}
 
 // retroLineTitles is the title of each issue of the run: the three the release before left, then
 // the one admitted after the boot. Dispatch refuses a title that is a near copy of an open one's
@@ -152,15 +146,10 @@ func (r *retroLineRig) walkBesideTheMerge(issue string, rating record.PlanRating
 	r.merge()
 }
 
-// newRetroLineRig is the store the release before the retro beside the merge leaves
-// (storeBefore retroLineMigration), seeded with a, b and c (seedInFlight, seedDefaultRun) and the
-// start of b's retro (queueRetroStart), migrated to the branch's schema, with the daemon booted on
-// it at the real Dispatch of this package's tests, and each issue's recorded claims resumed in
-// their sessions.
 func newRetroLineRig(t *testing.T) *retroLineRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	st, dsn := storeBefore(t, retroLineMigration)
+	st, dsn := storeBefore(t, retroLineLacks...)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "RL" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}

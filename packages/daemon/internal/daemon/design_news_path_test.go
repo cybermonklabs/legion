@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -102,13 +103,21 @@ type newsPathRig struct {
 }
 
 // newNewsPathRig records members, the first being the tree's root, with the root's spec gate
-// approved at version approved and open.
+// approved at version approved and open, on an engine whose default steps are this release's.
 func newNewsPathRig(t *testing.T, approved int, members ...pathMember) *newsPathRig {
+	t.Helper()
+	return newNewsPathRigOn(t, nil, approved, members...)
+}
+
+// newNewsPathRigOn is newNewsPathRig on an engine whose default steps are defaults (nil for this
+// release's, workflow.Config.DefaultSteps), the steps each run its first step stores walks where no
+// owner's plan names its own.
+func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, members ...pathMember) *newsPathRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	steps := config.DesignGateRootIssues.Steps()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, DefaultSteps: defaults}, quietLogger())
 	r := &newsPathRig{t: t, ctx: context.Background(), pool: pool, records: records, engine: engine,
 		admission: admit.New(records, engine, len(members), "LEGION", quietLogger()), client: &changeSetDispatch{},
 		notices: &outboxPublisher{}, root: members[0].key, seen: map[int64]pathRow{}, marks: 10}

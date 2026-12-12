@@ -4,8 +4,7 @@ body: |-
   step as `stepRole` where the issue stands at `step` or is held from it, and an issue at `step`
   carries the phase entry of that role. `legion state` names such a role among the roles not given
   their phase entry. A state event names the step role as its field `stepRole` whenever a write
-  moves it, a move from one step of the deployment to another included. No issue reaches `step`
-  in this release: `register_plan` and `default_steps` take Legion's roles alone.
+  moves it, a move from one step of the deployment to another included.
 time: 2026-12-02T11:20:39Z
 custom:
     Issue: INFRA-4333

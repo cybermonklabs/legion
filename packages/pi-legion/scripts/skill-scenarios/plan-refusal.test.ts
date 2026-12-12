@@ -39,12 +39,13 @@ const table = z
 // Catches: a copy of FromBlocks that, on a plan of the table, refuses what FromBlocks takes, takes
 // what it refuses, or names another cause than the first FromBlocks meets: Go's white space, Go's
 // percent decoding, a pin, a parent of another document, a role block, a block of another type,
-// a word that joins two roles with `+`, or the order of the checks read otherwise than FromBlocks
+// a word that joins two roles with `+`, which FromBlocks parses (plan.Supported, not FromBlocks,
+// refuses the join at registration), or the order of the checks read otherwise than FromBlocks
 // reads them. Each cause has plans of the table with it undone, which FromBlocks takes, as the
 // controls.
 for (const plan of table.plans) {
   test(`the rig's copy of FromBlocks reads ${plan.name} as FromBlocks does`, () => {
-    expect(planRefusal(plan.blocks, table.document, plan.name, false) ?? null).toBe(plan.refused);
+    expect(planRefusal(plan.blocks, table.document, plan.name, true) ?? null).toBe(plan.refused);
   });
 }
 

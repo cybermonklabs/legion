@@ -114,6 +114,27 @@ func standingStep(w Walk, issue record.Issue) (standing, bool) {
 	return stepAt(w, issue, standingIn(record.PlacedAt(issue)))
 }
 
+// standingSteps is each step issue stands in on w: the step standingStep finds, and where w's task
+// stands at a join (Walk.joinAt), each later step of the join at its own place, at the phase its
+// own role runs as, in place order. Each runs a run of its own while the task stands at the join,
+// opened by its start and ended by the move out of the join (nameMoveEnd, nameJoinEnds), so the end
+// rule holds none of them over while the task stands there (runOverByStanding).
+func standingSteps(w Walk, issue record.Issue) []standing {
+	first, ok := standingStep(w, issue)
+	if !ok {
+		return nil
+	}
+	steps := []standing{first}
+	if places := w.joinAt(record.TaskPlace{Kind: first.place.Kind, Position: first.place.Place}); len(places) > 1 {
+		for _, at := range places[1:] {
+			if step, ok := stepAt(w, issue, placeNamed(record.TaskPlace{Kind: record.PlaceStep, Position: at}, w.steps()[at-1])); ok {
+				steps = append(steps, step)
+			}
+		}
+	}
+	return steps
+}
+
 // StandingStepAgent is the role and the agent of the step issue stands in now, on the walk of the
 // task whose copy stands where issue stands, as store holds it in tx (standingScopeOn, as LineOf
 // reads it, then standingStep): the role that works the step the issue stands at
@@ -531,24 +552,23 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 	w := s.walk
 	worker := w.endingRole(at)
 	if place, ok := w.placeIn(at); ok {
-		step, planned := stepOf(w, place)
+		step, planned := w.stepAt(place)
 		return stepRunsOn(issue, worker, step, planned)
 	}
 	return stepClaim(issue, issue.Key, worker)
 }
 
 // agentOf is the agent of place on w by record.RunningStep.RunsAsAgent (record.PlaceAgents'
-// claimAgent, over the plan step stepOf finds for it), under which that agent's record of the
+// claimAgent, over the plan step Walk.stepAt finds for it), under which that agent's record of the
 // design news is kept: baselineTold writes and reads the records under it.
 func agentOf(w Walk, place record.TaskPlace) claim.Agent {
-	step, planned := stepOf(w, place)
+	step, planned := w.stepAt(place)
 	_, claimAgent := record.PlaceAgents(step, planned, record.PhaseAt(w.Line, place, record.TaskRunning))
 	return claimAgent
 }
 
-// stepRunsOn is the claim the step a role enters runs on (record.PlaceClaim under issue's project
-// token), which startAgent and entryClaim read. step and planned are stepOf's read of the place the
-// role stands at.
+// stepRunsOn is the claim a step runs on (record.PlaceClaim under issue's project token).
+// step and planned are Walk.stepAt's read of the place the role enters.
 func stepRunsOn(issue record.Issue, role claim.Role, step record.PlanStep, planned bool) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
@@ -572,7 +592,7 @@ func entryClaim(issue record.Issue, w Walk, role claim.Role) (claim.Token, claim
 		token, err := stepClaim(issue, issue.Key, role)
 		return token, claim.RoleAgentName(role), err
 	}
-	step, planned := stepOf(w, place)
+	step, planned := w.stepAt(place)
 	token, err := stepRunsOn(issue, role, step, planned)
 	if err != nil {
 		return "", "", err
@@ -580,14 +600,15 @@ func entryClaim(issue record.Issue, w Walk, role claim.Role) (claim.Token, claim
 	return token, agentOf(w, place), nil
 }
 
-// stepOf is the plan step whose agent works place on w, and whether the walk holds one
-// (record.StepOfPlace: the step at the place of a step, and for the retro the task's last step of
-// the type implementation, which runs it). A run with no plan rows holds none.
-func stepOf(w Walk, place record.TaskPlace) (record.PlanStep, bool) {
-	if !w.Stored {
-		return record.PlanStep{}, false
+// implementationAgent is the role of the task's implementation agent at phase at.
+// Callers address its step's worker, so the same agent is reached regardless of the role's name.
+func implementationAgent(w Walk, at phase.Phase) (claim.Role, bool) {
+	place, _ := w.placeIn(at)
+	step, ok := w.implementationPlace(place)
+	if !ok {
+		return "", false
 	}
-	return record.StepOfPlace(w.Steps, place)
+	return claim.Role(w.Steps[step.Position-1].Role), true
 }
 
 // baselineTold writes, at the start of a step of w, the walk of issue's run, the record of what
@@ -704,9 +725,12 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 // it into to with handoff as the completion's row: endOf's result, the place of the step at to on
 // w, the walk of the issue's run, where the work goes back (placeOnWalk; to is the place the move's
 // row moves the task to, Row.ToPlace, and no place, stepSite{}, for a failed step whose task
-// stops), and the handoff record handoff names when its role is the role of from's phase. Its
-// callers name it for the step they found the issue in: nameMoveEnd, and transition for the stop
-// it hands stopUnreturned. So from runs a step, and a completion of no role names no report.
+// stops), and the handoff record handoff names when its role is the role whose step the move of
+// w's task out of from ends (Walk.endingRole): at step the role the step at the task's place names,
+// a role the deployment or the plan defines, and elsewhere the role of from's phase. Its callers
+// name it for the step they found the issue in, on the walk as it stood before the move wrote it:
+// nameMoveEnd, and transition for the stop it hands stopUnreturned and stopLostRole. So from runs
+// a step, and a completion of no role names no report.
 //
 // The step's end commit is the commit its end read. A review decision (an approval or a request
 // for changes) ends the step at the head the decision names (record.ReviewDecision.Head, as
@@ -721,7 +745,7 @@ func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite,
 	if into, ok := placeOnWalk(w, to); returns && ok {
 		end.ReturnedTo = new(into.place.Place)
 	}
-	if handoff.Role == phase.RoleFor(from) {
+	if handoff.Role == w.endingRole(from) {
 		end.Report, end.Commit = handoff.HandoffRecord, handoff.HandoffCommit
 	}
 	if reviewed := reviewedCommitOf(trigger, handoff); reviewed != "" {
@@ -777,23 +801,21 @@ func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Is
 	var runs []record.IssueStepRun
 	read := false
 	for _, s := range scopes {
-		step, ok := standingStep(s.walk, s.issue)
-		if !ok {
-			continue
-		}
-		if !read {
-			if runs, err = e.store.StepRuns(ctx, tx, []string{issue.Key}); err != nil {
+		for _, step := range standingSteps(s.walk, s.issue) {
+			if !read {
+				if runs, err = e.store.StepRuns(ctx, tx, []string{issue.Key}); err != nil {
+					return err
+				}
+				read = true
+			}
+			if slices.ContainsFunc(runs, func(run record.IssueStepRun) bool {
+				return run.Place == step.place && run.Run == record.RunOpen && run.Generation == issue.Generation
+			}) {
+				continue
+			}
+			if err := e.startNamedStep(ctx, tx, s.of(claim.Role(step.role)), step); err != nil {
 				return err
 			}
-			read = true
-		}
-		if slices.ContainsFunc(runs, func(run record.IssueStepRun) bool {
-			return run.Place == step.place && run.Run == record.RunOpen && run.Generation == issue.Generation
-		}) {
-			continue
-		}
-		if err := e.startNamedStep(ctx, tx, s, step); err != nil {
-			return err
 		}
 	}
 	return nil

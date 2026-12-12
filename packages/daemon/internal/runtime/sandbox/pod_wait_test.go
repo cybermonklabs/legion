@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ var checkerTwoToken = claim.Token("legion-legion-legion-208-checker-2")
 
 // withChecker is a deployment that defines the role checker, acting as the review App.
 func withChecker(o *Options) {
-	o.DeploymentApps = appauth.DeploymentApps{"checker": appauth.Review}
+	o.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Review}
 }
 
 // brokered is a deployment whose roles enroll with the secrets broker (enrolledWith): a pod built
@@ -376,6 +377,72 @@ func withoutRoleFlags(containers []corev1.Container) []corev1.Container {
 		kept = append(kept, c)
 	}
 	return kept
+}
+
+// A plan role takes no deployment overlays keyed by its name, so a kept-pod launch judges its
+// actual slot alone. This legacy/injected alias deliberately launches coder on implementer's
+// claim in a pod holding that slot. New `implementer:a coder:a` transitions use coder's own
+// claim, and the production inventory gives coder a slot.
+// The control clears PlanRole, so the same alias must also have coder's deployment resources.
+// The pod lacks those resources, and the control waits for its update round.
+func TestALaunchOfARoleOfThePlanIntoAKeptPodNeedsItsSlotAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		planRole bool
+	}{
+		{"the plan's coder", true},
+		{"the control: a coder no plan defines", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, nil, withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planOfTheRigsIssue))
+			loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+			spec := testSpec(t, deploymentImplementer, "coder", testTree)
+			spec.PlanRole = tc.planRole
+			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-coder-g2", resumeSession
+			kept, err := g.r.Resume(g.ctx, &loc, spec)
+			if !tc.planRole {
+				if !errors.Is(err, runtime.ErrAwaitsPodUpdate) || !strings.Contains(err.Error(), "coder, the role of its step") {
+					t.Errorf("the launch = %v, want a wait that is runtime.ErrAwaitsPodUpdate naming coder as the role of its step", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the launch of the plan's coder into the kept pod = %v, want it launched", err)
+			}
+			if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
+				t.Errorf("the launch went into the pod %s, want the kept pod %s", kept.Sandbox.PodUID, loc.Sandbox.PodUID)
+			}
+		})
+	}
+}
+
+// This injected coder alias names a missing implementer-2 slot, not deployment resources.
+func TestALaunchOfARoleOfThePlanIntoAKeptPodWithoutItsSlotNamesTheSlot(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planOfTheRigsIssue))
+	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	g.clearActions()
+	spec := testSpec(t, secondImplementer, "coder", testTree)
+	spec.PlanRole = true
+	_, err := g.r.Spawn(refusalContext(t, g), spec)
+	if !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+		t.Fatalf("the launch of the plan's coder in implementer-2 = %v, want ErrAwaitsPodUpdate", err)
+	}
+	if text := err.Error(); !strings.Contains(text, "implementer-2, the slot of the claim's agent") || strings.Contains(text, "the role of its step") {
+		t.Errorf("the refusal = %v, want the agent's slot implementer-2 and no role of its step", err)
+	}
+	var refusal *runtime.AwaitingPodRound
+	if !errors.As(err, &refusal) || refusal.Pod.Claim != secondImplementer || refusal.Pod.Sandbox == nil ||
+		refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID || refusal.Pod.Sandbox.Name != loc.Sandbox.Name {
+		t.Errorf("the launch names %+v, want implementer-2's locator in the kept pod %s", err, loc.Sandbox.PodUID)
+	}
+	if writes := g.writes(); len(writes) > 0 {
+		t.Errorf("the launch wrote %v, want no write", writes)
+	}
+	if pod := g.pod(loc.Sandbox.Name); pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
+		t.Errorf("the issue's pod is %v, want the kept pod %s", pod, loc.Sandbox.PodUID)
+	}
 }
 
 // The gh refresh of a pod built before a role of the deployment reads the Secrets of the roles the

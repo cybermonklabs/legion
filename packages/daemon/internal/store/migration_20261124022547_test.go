@@ -58,6 +58,8 @@ func TestThePlanTasksParentStartsEmptyAndComesBackAfterTheOwnersPlanWayBack(t *t
 		t.Fatalf("the tasks after the release before's insert = %v, want %v: its row reads no parent", got, want)
 	}
 
+	// plan_roles holds a foreign key on issue_plans, so its way back runs before issue_plans drops.
+	runPlanRolesWayBack(t, store)
 	exec(strings.ReplaceAll(wayBackOf(t, ownerStepsVersion, ownerStepsRelease), "<PROJECT>", "LEGION"))
 	const recorded = `select version::text from schema_version where version in (20261117034837, 20261124022547) order by version`
 	if got := rowsAsText(t, store, recorded); len(got) != 0 {

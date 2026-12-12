@@ -26,6 +26,7 @@ go_test(
     timeout = "long",  # keep
     srcs = [
         "commits_test.go",
+        "plans_join_test.go",
         "plans_oracle_test.go",
         "plans_signal_test.go",
         "plans_test.go",

@@ -394,7 +394,9 @@ func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T)
 // which the daemon wires as Config.DefaultSteps). With default_steps [implementer, reviewer], the
 // plan node an issue whose owner gave no plan writes at its first step holds exactly the one task
 // default of those two steps, which needs no task, so a list the package held of its own would name
-// other steps there. An issue with no plan rows runs today's steps at today's places whatever the
+// other steps there. With default_steps [implementer, tester+reviewer], the stored steps hold the
+// join as the setting wrote it, and the plan node names each of its steps by its own word
+// (plan.Words). An issue with no plan rows runs today's steps at today's places whatever the
 // project names: under the same setting its implementer is step 2 and its tester step 3 of the task
 // default.
 func TestThereIsOneDefinitionOfTheDefaultSteps(t *testing.T) {
@@ -419,6 +421,19 @@ func TestThereIsOneDefinitionOfTheDefaultSteps(t *testing.T) {
 		if want := `[{"id":"default","needs":[],"steps":["implementer","reviewer"]}]`; tasks.String() != want {
 			t.Fatalf("the plan node's tasks = %s, want %s", tasks.String(), want)
 		}
+	})
+
+	t.Run("the stored steps hold the join of the project's default_steps", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := engineRunningByDefault(t, "implementer", "tester+reviewer")
+		root := stepRoot(t, pool, phase.Admitted)
+		firstStep(t, pool, engine, root.Key)
+		stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+		if got, want := stepsOfTask(stored, plan.DefaultTask), []string{"implementer/implementation", "tester/testing", "+reviewer/review"}; !slices.Equal(got, want) {
+			t.Fatalf("the stored steps of default = %q, want %q", got, want)
+		}
+		assertPlanNodes(t, pool, root.Key, "at the start", record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceDefault,
+			Tasks: []record.PlanRecordTask{{ID: plan.DefaultTask, Steps: []string{"implementer", "tester", "reviewer"}, Needs: &[]string{}}}})
 	})
 
 	t.Run("an issue with no plan rows keeps today's places under the project's default_steps", func(t *testing.T) {

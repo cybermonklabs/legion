@@ -1,12 +1,71 @@
 package plan
 
-// Words is steps as a plan writes them, in order, each `role` or `role:key` (Step.String): the
-// steps of a task in its plan node, a project's default_steps in the settings, and the line of
-// `legion config check` that names them. It is never nil, so no step is `[]` on the wire.
+import "strings"
+
+// Words is steps one word each, in order, each its own word `role` or `role:key` (Step.String)
+// with no JoinMark, so the word of the step at place n (from 1) is the answer's n-1: what a reader
+// that names each step by its place reads (the workflow's text of a step), and the steps of a
+// task in its plan node, which Dispatch's plan record takes from a Legion daemon in this form in
+// every release. Written is the steps as the plan writes them. It is never nil, so no step is `[]`
+// on the wire.
 func Words(steps []Step) []string {
 	words := make([]string, len(steps))
 	for i, step := range steps {
 		words[i] = step.String()
 	}
 	return words
+}
+
+// Written is steps as a plan writes them: one word for each step that runs with no step before it
+// (Step.String), with the word of each step that runs together with it after a JoinMark
+// (`tester+reviewer`), so ParseSteps of the words, joined by spaces, gives the steps back, and a
+// plan read from the store prints as it was given: a project's default_steps in the settings and
+// the line of `legion config check` that names them, as the file would write the list. A step
+// that runs together with no step before it, which ParseSteps never gives, starts a word. It is
+// never nil.
+func Written(steps []Step) []string {
+	words := make([]string, 0, len(steps))
+	for i, step := range steps {
+		if i > 0 && step.Together {
+			words[len(words)-1] += JoinMark + step.String()
+			continue
+		}
+		words = append(words, step.String())
+	}
+	return words
+}
+
+// joins is each join of steps, a run of two or more steps each but the first of which runs
+// together with the step before it (Step.Together), in step order: the part of steps it is and the
+// place (from 1) of its first step.
+func joins(steps []Step) []join {
+	var found []join
+	for first := 0; first < len(steps); {
+		end := first + 1
+		for end < len(steps) && steps[end].Together {
+			end++
+		}
+		if end-first > 1 {
+			found = append(found, join{steps: steps[first:end], at: first + 1})
+		}
+		first = end
+	}
+	return found
+}
+
+// join is one join of a task's steps (joins).
+type join struct {
+	steps []Step
+	at    int
+}
+
+// word is the join as the plan writes it, one word (Written), built only for a reason that names
+// it, so a plan of many joins builds no word for a cause past the bound of its kind.
+func (j join) word() string {
+	return strings.Join(Words(j.steps), JoinMark)
+}
+
+// last is the place (from 1) of the join's last step.
+func (j join) last() int {
+	return j.at + len(j.steps) - 1
 }

@@ -537,7 +537,7 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 		"a resume": resumeText(issue, at),
 	} {
 		t.Run(name, func(t *testing.T) {
-			told := namingTheReviewRound(composed, claim.RoleReviewer, phase.Reviewing, reviewer)
+			told := namingTheReviewRound(composed, claim.RoleReviewer, phase.Reviewing, nil, reviewer, "")
 			if !strings.HasSuffix(told, round) {
 				t.Fatalf("the reviewer's task %q does not end with the daemon's round %q", told, round)
 			}
@@ -599,7 +599,7 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return namingTheReviewRound(compose(issue, at), RoleFor(p), p, reviewer)
+		return namingTheReviewRound(compose(issue, at), RoleFor(p), p, nil, reviewer, "")
 	}
 	start := func(issue record.Issue, at Standing) string {
 		return composedTask(t, issue, at, handoff, &record.PullRequest{Number: 42}, reason)
@@ -754,7 +754,7 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					work, err = engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, nil, false)
+					work, _, _, err = engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, nil, false)
 					return err
 				})
 				return work
@@ -786,7 +786,7 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					returned, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, pr, false)
+					returned, _, _, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, pr, false)
 					if err != nil {
 						return err
 					}
@@ -882,12 +882,12 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		once, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, nil, false)
+		once, _, _, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, nil, false)
 		if err != nil {
 			return err
 		}
 		held.Task = once
-		if twice, err = engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, nil, false); err != nil {
+		if twice, _, _, err = engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, nil, false); err != nil {
 			return err
 		}
 		inTesting := issue

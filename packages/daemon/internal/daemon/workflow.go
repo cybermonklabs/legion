@@ -110,9 +110,10 @@ type workflowRuntime struct {
 	// so its own code and its tests hold the narrower type.
 	tokens appauth.Tokens
 	apps   appauth.Source
-	// deployed is plan.deploymentApps, set once openWorkflow returns, which identity and
-	// knownIdentity read each role's App over (appauth.AppRoleFor).
-	deployed appauth.DeploymentApps
+	// roleApps is the App of each role for a claim of an issue, the boot's one value (run's
+	// claimApps: plan.deploymentApps, and run's reader of a role of an issue's plan), set once
+	// openWorkflow returns, which identity reads through appauth.RoleApps.Of.
+	roleApps appauth.RoleApps
 	// forget drops the token source's cached leases for an App and owner, a token GitHub refused
 	// (tokenRefused).
 	forget          appauth.Forgetter
@@ -1651,9 +1652,12 @@ func (w *workflowRuntime) agentText(token claim.Token, field, text string) strin
 // engineConfig is the workflow engine's configuration from the daemon's and the review App's bot
 // login from its boot lease: its own project's production_check is the role that works the checks
 // a merge opens (empty, it opens none), its own project's default steps are what an issue whose
-// owner gives no plan runs, and its own project's declared experiments are what each issue the
-// engine records is drawn for. hookPrompts are the words boot read for the hooks that name a file
-// (readBoot), which engineHooks puts in the place of each such hook's path.
+// owner gives no plan runs, the file's deployment (config.Config.Deployment: Legion's own roles of
+// a step and each role of `roles`, each with its type, its model and its harness, and the listed
+// models) is the engine's, a stored step takes the type plan.RolesOf gives its role (the plan's
+// own role's, else the deployment's), and its own project's declared experiments are what each
+// issue the engine records is drawn for. hookPrompts are the words boot read for the hooks that
+// name a file (readBoot), which engineHooks puts in the place of each such hook's path.
 func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[string]string) workflow.Config {
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{
@@ -1661,6 +1665,7 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound, WorkerSilence: cfg.WorkerSilence,
 		ProductionCheckRole: project.ProductionCheck,
 		DefaultSteps:        project.RunsByDefault(),
+		Deployment:          cfg.Deployment(),
 		ReviewAppLogin:      reviewAppLogin,
 		RepositoryRenames:   cfg.RepositoryRenames, Hooks: engineHooks(cfg.Hooks, hookPrompts),
 		Experiments:  cfg.ExperimentsDeclared(),
@@ -1854,9 +1859,10 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // it stood in: an operator suspension keeps a claim's queued task (supervise's settle), so without
 // it the operator's resume would send the run that is over's task into the new run, ahead of the
 // new run's own. A task of no run (generation 0) is held to its phase alone. A task that carries a
-// phase entry (Delivery.Entry) is held to it as well: one of an entry below the one its role's
-// phases row stands at now is work a later entry has superseded, so it is dropped, which closes the
-// window between the outbox's start fence and the delivery.
+// phase entry (Delivery.Entry) is held to the entry of its claim's own step's phases row
+// (record.StepRowOfClaim): a task of an entry below that row's is work a later entry of that step
+// has superseded, so it is dropped, which closes the window between the outbox's start fence and
+// the delivery.
 //
 // A delivery of no phase holds here. Only the workflow names one, so an operator's delivery made
 // by hand through the API is not dropped for the phase its issue is in: the operator asked for
@@ -1868,6 +1874,15 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // Nothing else on the delivery would answer this: the id is rotated by a prompt retry, and the
 // task text is the workflow's prose. The phase is typed data, persisted with the delivery, and no
 // path rewrites it.
+//
+// The phase is compared, and for a task of the tester or the reviewer the claim's own step too,
+// read by the claim's agent (record.TaskHolds): the steps of a join stand at the phase of its
+// first step, `testing` for tester+reviewer, so the issue stays in it while a step that has
+// reported waits for the other.
+// A task queued for that step, one a provider error took back among them, holds no longer: the
+// ladder would hand its agent the work it has reported. A start that brings a claim back names
+// its phase and run alone (supervise's startHolds, a delivery with no id) and is judged by the
+// phase.
 //
 // A claim on an issue the daemon does not record holds too. The workflow never deletes an issue,
 // so there is no record only for a claim the workflow never made — the operator's own spawn, whose
@@ -1893,7 +1908,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	var issue *record.Issue
 	var retro *record.RunRetro
-	var rows []record.PhaseRow
+	var row record.PhaseRow
 	signOffHolds := true
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -1906,7 +1921,7 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 			}
 		}
 		if d.Entry > 0 && d.Phase != "" {
-			rows, err = w.records.Phases(ctx, tx, c.Issue)
+			row, err = record.StepRowOfClaim(ctx, tx, w.records, c.Project, *issue, c.Role, d.PlanTask, c.Token)
 		}
 		if err == nil && c.Role == claim.RoleMerger && d.Phase == phase.Merging && c.SignOffMarked() {
 			signOffHolds, err = signOffEntryHolds(ctx, w.records, tx, *issue, c.SignOffMarkEntry)
@@ -1918,15 +1933,24 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 	if retro != nil && retro.Open() && retro.Entry > 0 {
 		return true, nil
 	}
-	if !record.PhaseHolds(issue, d.Phase, d.Generation) || !signOffHolds {
+	if d.ID == "" {
+		if !record.PhaseHolds(issue, d.Phase, d.Generation) || !signOffHolds {
+			return false, nil
+		}
+	} else if !record.TaskHolds(issue, c.Role, c.Token, d.Phase, d.Generation) || !signOffHolds {
 		return false, nil
 	}
-	// A task of an entry its role has left is dropped rather than sent, the rule the outbox's start
-	// fence judges a start of that entry by (entryHolds), under the same guard the fence reads it at
-	// (the outbox's start): only a task that carries an entry and names a phase is held to it, where
-	// the phases rows read above name the role's entry now. It closes the window between that fence's
-	// read and the delivery: a move that raises the entry between them leaves the task dropped.
-	if d.Entry > 0 && d.Phase != "" && !entryHolds(d.Entry, record.PhaseRowOf(rows, c.Role).Entry) {
+	// A task of an entry its claim's own step has left is dropped rather than sent, the rule the
+	// outbox's start fence judges a start of that entry by (entryHolds), under the same guard the
+	// fence reads it at (the outbox's start): only a task that carries an entry and names a phase is
+	// held to it. Its row is the delivering claim's own step's row, read above as the fence reads it
+	// (record.StepRowOfClaim): the running step of the claim's role that the claim works on the plan
+	// task the delivery names (supervise.Delivery.PlanTask), and the role's row now where no running
+	// step matches. So where two claims of one role work steps of two tasks, each task is weighed at
+	// its own step's entry, never at the other task's. It closes the window between that fence's read
+	// and the delivery: a move that raises the entry of that step between them leaves the task
+	// dropped.
+	if d.Entry > 0 && d.Phase != "" && !entryHolds(d.Entry, row.Entry) {
 		return false, nil
 	}
 	return true, nil
@@ -2720,25 +2744,33 @@ func deploymentApps(roles []config.Role) appauth.DeploymentApps {
 	return apps
 }
 
-// identity is the bot a role's commits are authored by: its App's (appauth.AppRoleFor, over the
-// deployment's roles), from the lease the token source mints for the owner whose installation
-// holds the repository the role works (the identity is fetched once per App and cached). A role
-// that neither Legion nor the deployment defines is given no App by AppRoleFor, and its identity
-// is that error.
+// identity is the bot a role's commits are authored by on issue: its App's (appauth.RoleApps.Of:
+// Legion's roles, the deployment's, and a role of the issue's plan by its type), as identityAs
+// mints it. A role that none of Legion, the deployment and the issue's plan defines is given no
+// App, and its identity is that error. It is the identity of a working copy's adoption
+// (adoptIdentity), which holds no resolution of the claim's role; a launch resolved its role's App
+// already and asks identityAs.
+func (w *workflowRuntime) identity(ctx context.Context, issue string, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
+	app, err := w.roleApps.Of(ctx, issue, role)
+	if err != nil {
+		return runtime.GitIdentity{}, err
+	}
+	return w.identityAs(ctx, app, role, recorded)
+}
+
+// identityAs is the bot of app, the App role acts as, from the lease the token source mints for
+// the owner whose installation holds the repository the role works (the identity is fetched once
+// per App and cached).
 //
 // recorded is the repository the issue's record names, and the mint is made for the owner GitHub
 // serves it under now (repositories.serving): the record keeps the name it was written under
 // until the one-time rename pass writes the pair's `to` over it (renamePass), while after a
 // transfer the installation that covers the repository is the owner it moved to's. Taking the
-// repository rather than an owner is what keeps that rule here, in
-// the one place both callers reach — a launch's spec (specs.SpawnSpec) and a working copy's
-// adoption (adoptIdentity) — so neither can mint on an owner the repository has left and fail
-// every launch of a tree open at the transfer.
-func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
-	app, err := appauth.AppRoleFor(role, w.deployed)
-	if err != nil {
-		return runtime.GitIdentity{}, err
-	}
+// repository rather than an owner is what keeps that rule here, in the one place both callers
+// reach — a launch's spec (specs.SpawnSpec) and a working copy's adoption (identity,
+// adoptIdentity) — so neither can mint on an owner the repository has left and fail every launch
+// of a tree open at the transfer.
+func (w *workflowRuntime) identityAs(ctx context.Context, app appauth.AppRole, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
 	served := w.repositories.serving(recorded)
 	lease, err := w.tokens.Token(ctx, app, served.Owner())
 	if err != nil {
@@ -2747,20 +2779,17 @@ func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorde
 	return lease.Identity, nil
 }
 
-// knownIdentity is the bot identity role's App commits as where the token source already holds
-// it (appauth.KnownIdentities: the identity a lease of that App fetched), read with no mint and
-// no call to GitHub; false before that App's first lease, and for a token source that answers no
+// knownIdentity is the bot identity app commits as where the token source already holds it
+// (appauth.KnownIdentities: the identity a lease of that App fetched), read with no mint and no
+// call to GitHub; false before that App's first lease, and for a token source that answers no
 // such read, a test's fake among them. A bot identity is the App's own and no owner's, so it
-// needs no repository. A launch's table of every role's identity reads it for the roles of the
-// other App than the claim's own (specs.knownIdentity), so it costs that App no mint while the
-// daemon knows its identity. A role that acts as no App (appauth.ErrRoleNotDefined) has none.
-func (w *workflowRuntime) knownIdentity(role claim.Role) (runtime.GitIdentity, bool) {
+// needs no repository. A launch's table of every role's identity reads it for the other App than
+// the one the claim's role acts as on its issue (specs.knownIdentity), so it costs that App no
+// mint while the daemon knows its identity. The caller names the App, since the App of a role of
+// an issue's plan is that issue's (appauth.RoleApps.Of).
+func (w *workflowRuntime) knownIdentity(app appauth.AppRole) (runtime.GitIdentity, bool) {
 	known, ok := w.tokens.(appauth.KnownIdentities)
 	if !ok {
-		return runtime.GitIdentity{}, false
-	}
-	app, err := appauth.AppRoleFor(role, w.deployed)
-	if err != nil {
 		return runtime.GitIdentity{}, false
 	}
 	return known.KnownIdentity(app)
@@ -2777,9 +2806,9 @@ func (w *workflowRuntime) ensureWorkspace(ctx context.Context, issue string, rep
 	return w.outbox.ensureWorkspace(ctx, issue, repo, defaultBranch)
 }
 
-// ensureReviewObjects fills an issue workspace's shared object store with a tmux reviewer launch's
-// two commits through the outbox (outbox.ensureReviewObjects), which orders it with every other
-// provision of the shared clone, as ensureWorkspace does.
+// ensureReviewObjects fills an issue workspace's shared object store with a tmux review role's
+// launch's two commits through the outbox (outbox.ensureReviewObjects), which orders it with every
+// other provision of the shared clone, as ensureWorkspace does.
 func (w *workflowRuntime) ensureReviewObjects(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error {
 	if w.outbox == nil {
 		return fmt.Errorf("prepare review of %s: the workflow's outbox is not attached", issue)

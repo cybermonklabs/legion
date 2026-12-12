@@ -439,10 +439,11 @@ export function legionToolDescription(host: {
     "the daemon accepts a completion only from the role working the issue's current phase, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
-    "architect), `verdict` pass|fail from the tester alone on a phase completion (the daemon refuses a verdict from " +
-    "any other role there) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
+    "architect), `verdict` pass|fail on a phase completion from the tester and from a step of a role of the deployment or of the issue's plan, " +
+    "each of which gives one (the daemon refuses a verdict from any other role there: only a tester, a role of the deployment or a role of the issue's plan reports a verdict) " +
+    "and pass|pending|fail on a production check report (pending: production does not carry the merge " +
     "yet, or carries it with a requirement only the deploy can show still unobserved. On the check's last look, pending closes the check as not run). " +
-    "A tester's fail may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
+    "A fail of the tester or of such a role may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
     "to; without it, the task goes back to the first implementation step before the step that failed. Only a completion with the verdict " +
     "fail names it (RETURN_TO_NEEDS_FAIL), a place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
     "(RETURN_REFUSED). " +
@@ -451,8 +452,8 @@ export function legionToolDescription(host: {
     "This call reads from Dispatch the newest record of the phase your role works or, once the issue has moved on, of the phase it left, " +
     "and reports it with `commit`, the head that record's body names " +
     "(`head`, the 40-character lower-case commit the work it reports was done against); in implementing, the implementer's must be the commit its " +
-    "workspace stands on, `@-`, pushed to `legion/<issue>@origin`, so push the branch first; the merger's completion, the completion of the phase retro, which a run that started before this release keeps before the merge, and a phase you left with no record, or with an implement record naming no head, report the commit the workspace stands on. It " +
-    "refuses, posting nothing, a phase you work with no record, a Dispatch that does not answer, and, in implementing, an implement record naming no head, an " +
+    "workspace stands on, `@-`, pushed to `legion/<issue>@origin`, so push the branch first; the merger's completion, the completion of the phase retro, which a run that started before this release keeps before the merge, a step of a role of the deployment or a role of the issue's plan and a phase you left with no record, or with an implement record naming no head, report the commit the workspace stands on. It " +
+    "refuses, posting nothing, a planning, implementing, testing or reviewing phase you work with no record, a Dispatch that does not answer, and, in implementing, an implement record naming no head, an " +
     "implementer's `@-` not yet on `legion/<issue>@origin`, or an implement record whose head is not that pushed `@-`, each naming the remedy. " +
     "Once the daemon records the issue's pull request merged and GitHub deleted `legion/<issue>`, a completion whose `@-` is the merged head and whose record names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
     "That deleted-branch exception permits completion of the merged work, not resolution of a next change without its own pull request. " +
@@ -553,11 +554,11 @@ export interface PhaseOpRuntime {
   /** What a completion by `role` reports beside its summary while the issue stands at `phase`
    * (`findHandoffReport` with the pane's environment and Dispatch): the newest record of the
    * phase the role works or, once the issue has moved on, of the phase it left, or `@-` alone where
-   * that left phase has none or the implementer's left record names no head. Throws naming the remedy when the phase the role works has no
-   * handoff record, Dispatch does not answer, or, while the issue stands in implementing, the
-   * implementer's record names no head, the commit its workspace stands on is not pushed (save at
-   * the merged head of a branch GitHub deleted, `HandoffReporter`), or its record's head is not
-   * that commit. */
+   * that left phase has none or the implementer's left record names no head, or at `step`, whose
+   * deployment or issue-plan role writes no record. Throws naming the remedy when a phase that
+   * writes records has none, Dispatch does not answer, or, in implementing, the implementer's
+   * record names no head, its workspace commit is not pushed (except at the merged head of a
+   * branch GitHub deleted, `HandoffReporter`), or its record's head is not that commit. */
   readonly handoffReport: HandoffReporter;
   /** The head of `legion/<issue>@origin` the `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. A
@@ -669,11 +670,11 @@ export async function readBuild(runtime: {
  * A daemon refusal throws its code and sentence. Only check_opened_at selects a look report:
  * it goes straight to the daemon with no record or commit lookup, with the look_id it gives or
  * none. Without it, the tool reads the issue's phase: a completion carrying a plan rating and no
- * verdict, on a `done` issue or from the implementer while the issue stands in `merging` or is
- * `held` from it (`heldFrom: merging`) by any hold but a parent's for its children, is posted as
- * the report of the retro Legion runs as a task of no phase, after the close or beside the merge,
- * with no handoff or commit lookup (the daemon decides from the claim's own assignment whether it
- * serves that retro); every other call without
+ * verdict, on a `done` issue or from the implementer while the issue stands in `merging` or
+ * `verifying` or is `held` from either (`heldFrom`) by any hold but a parent's for its children,
+ * is posted as the report of the retro Legion runs as a task of no phase, after the close or
+ * beside the merge, with no handoff or commit lookup (the daemon decides from the claim's own
+ * assignment whether it serves that retro); every other call without
  * check_opened_at follows the step
  * completion path and reads the issue's phase to find its handoff, never to decide the call's
  * meaning. The daemon decides the check's state, its role, whether the look id is the current
@@ -1049,15 +1050,17 @@ async function completeHandoff(
   const record = await recordFrom(daemon, claim.issue);
   // A completion carrying a rating of the plan and no verdict is the report of a retro Legion runs
   // as a task of no phase: on a done issue, the retro after the close, and, from the implementer
-  // while the issue stands in merging or is held from it, the retro beside the merge, which goes on
-  // while a failed merger's claim holds the issue there. A parent held for its children (holdReason
-  // children) is not at its merge, whatever its hold is from: its completion takes a step's path, as
-  // the same parent's does where its hold is from retro. Neither retro writes a handoff or pushes
-  // anything, so no record or commit is looked up, and the daemon decides from the claim's own
-  // assignment whether it serves that retro.
+  // while the issue stands in merging or verifying or is held from either, the retro beside the
+  // merge, which goes on while a failed merger's claim holds the issue in merging and after the
+  // merge while the issue waits in verifying for its close, as the daemon gives its task
+  // (record.RetroTaskHolds). A parent held for its children (holdReason children) is not at its
+  // merge, whatever its hold is from: its completion takes a step's path, as the same parent's does
+  // where its hold is from retro. Neither retro writes a handoff or pushes anything, so no record
+  // or commit is looked up, and the daemon decides from the claim's own assignment whether it
+  // serves that retro.
+  const standsAt = record.phase === "held" ? record.heldFrom : record.phase;
   const atMerge =
-    record.phase === "merging" ||
-    (record.phase === "held" && record.heldFrom === "merging" && record.holdReason !== "children");
+    (standsAt === "merging" || standsAt === "verifying") && record.holdReason !== "children";
   const reportsRetro = record.phase === "done" || (atMerge && claim.role === "implementer");
   if (reportsRetro && rating !== undefined && args.verdict === undefined) {
     return daemon.handoffComplete({

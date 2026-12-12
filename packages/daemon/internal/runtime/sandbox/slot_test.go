@@ -207,8 +207,8 @@ func TestAnIssuePodHasASlotForEachAgentNameOfItsPlan(t *testing.T) {
 	if got, want := builtRoles(pod.Spec), append(slices.Clone(claim.Roles), "implementer-2"); !slices.Equal(got, want) {
 		t.Errorf("the pod's slots = %v, want %v (the launcher's command %q)", got, want, command)
 	}
-	for _, volume := range []string{roleVolume("launcher", "implementer-2"), roleVolume("private", "implementer-2"),
-		roleVolume(stateVolume, "implementer-2"), roleVolume(ghVolume, "implementer-2")} {
+	for _, volume := range []string{roleVolume(claim.SlotVolumeLauncher, "implementer-2"), roleVolume(claim.SlotVolumePrivate, "implementer-2"),
+		roleVolume(claim.SlotVolumeState, "implementer-2"), roleVolume(claim.SlotVolumeGH, "implementer-2")} {
 		if !slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == volume }) {
 			t.Errorf("the pod has no volume %s", volume)
 		}
@@ -255,8 +255,8 @@ func TestTheRefreshOfAPlanSlotWaitsForAClaimOfItsAgent(t *testing.T) {
 	first, second := "first", "second"
 	lease.Store(&first)
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}), withOptions(func(o *Options) {
-		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-			return namedAppBundle(*lease.Load())(ctx, role, repo)
+		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			return namedAppBundle(*lease.Load())(ctx, issue, role, repo)
 		})
 	}))
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
@@ -388,6 +388,21 @@ func TestTwoAgentsOfOneRoleRunAtOneTimeInTwoSlots(t *testing.T) {
 	for _, loc := range []runtime.Locator{first, second} {
 		if obs, err := g.r.Probe(g.ctx, loc); err != nil || obs.Kind != runtime.Alive {
 			t.Errorf("%s after both launches: %s (%v), want it alive", loc.Claim, obs.Kind, err)
+		}
+	}
+}
+
+// CheckPod runs before any Kubernetes object is created, even with no operator volumes.
+func TestCheckPodRefusesInvalidPhysicalSlotsBeforePodCreation(t *testing.T) {
+	t.Parallel()
+	for _, role := range []claim.Role{"probe-", "probe", "probe-2", "probe--2"} {
+		err := CheckPod(Pod{}, append(slices.Clone(claim.Roles), role), nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange)
+		if role == "probe-" {
+			if err == nil || !strings.Contains(err.Error(), "cannot name a physical slot") {
+				t.Fatalf("CheckPod(%s) = %v, want the Kubernetes slot refusal", role, err)
+			}
+		} else if err != nil {
+			t.Fatalf("CheckPod(%s) = %v, want the valid numbered or role slot accepted", role, err)
 		}
 	}
 }

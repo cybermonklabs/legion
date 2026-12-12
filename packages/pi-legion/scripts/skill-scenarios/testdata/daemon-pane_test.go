@@ -83,6 +83,92 @@ func TestTheToolRestatesTheDaemonsPlanGuidance(t *testing.T) {
 	}
 }
 
+// Each architect's addressing carries the daemon's models fragment for a deployment that lists
+// none, exactly once and immediately after daemon.AddressingFragment. The root architect's
+// design-gate fragment follows it, as workerSpawnSpec orders them. Later addressing fragments
+// are independent of the models fragment. A reviewer's addressing carries no models fragment.
+func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
+	repository, err := ghrepo.Parse("the test's repository", "example/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const defaultBranch = "trunk"
+	models := daemon.ModelsFragment(nil)
+	gate := daemon.DesignGateFragment(config.Gates{}.Steps())
+	for _, launch := range []struct {
+		role claim.Role
+		root bool
+	}{
+		{claim.RoleArchitect, true},
+		{claim.RoleArchitect, false},
+		{claim.RoleReviewer, false},
+	} {
+		c, err := rigClaim(launch.role, launch.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, addressing, err := rolePromptInputs(t.TempDir(), rigProject, c, repository, defaultBranch, config.Gates{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if launch.role != claim.RoleArchitect {
+			if strings.Contains(addressing, models) {
+				t.Errorf("the addressing of the %s on %s carries the daemon's models fragment:\n%q", launch.role, c.Issue, addressing)
+			}
+			continue
+		}
+		fragment, err := daemon.AddressingFragment(rigProject, c, repository, defaultBranch, []string{repository.Owner()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count := strings.Count(addressing, models); count != 1 {
+			t.Errorf("the addressing of the %s on %s carries the daemon's models fragment %d times, want once:\n%q", launch.role, c.Issue, count, addressing)
+		}
+		prefix := fragment + " " + models
+		if !strings.HasPrefix(addressing, prefix) {
+			t.Errorf("the addressing of the %s on %s is\n%q\nwant the daemon's models fragment immediately after its addressing:\n%q", launch.role, c.Issue, addressing, prefix)
+		}
+		if launch.root && strings.Index(addressing, gate) < len(prefix) {
+			t.Errorf("the root architect's addressing lacks the daemon's design-gate fragment after its models fragment:\n%q", addressing)
+		}
+	}
+}
+
+// Each architect's actual addressing ends with the daemon's production-check fragment for a
+// project that configures no role for the check. A reviewer's addressing carries no such fragment.
+func TestTheToolGivesProductionCheckToArchitectsAlone(t *testing.T) {
+	repository, err := ghrepo.Parse("the test's repository", "example/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const defaultBranch = "trunk"
+	productionCheck := daemon.ProductionCheckFragment("")
+	for _, launch := range []struct {
+		role claim.Role
+		root bool
+	}{
+		{claim.RoleArchitect, true},
+		{claim.RoleArchitect, false},
+		{claim.RoleReviewer, false},
+	} {
+		c, err := rigClaim(launch.role, launch.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, addressing, err := rolePromptInputs(t.TempDir(), rigProject, c, repository, defaultBranch, config.Gates{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if launch.role == claim.RoleArchitect {
+			if !strings.HasSuffix(addressing, " "+productionCheck) {
+				t.Errorf("the addressing of the %s on %s does not end with the daemon's production-check fragment %q:\n%q", launch.role, c.Issue, productionCheck, addressing)
+			}
+		} else if strings.Contains(addressing, productionCheck) {
+			t.Errorf("the addressing of the %s on %s carries the daemon's production-check fragment:\n%q", launch.role, c.Issue, addressing)
+		}
+	}
+}
+
 // The prompt the program prints for a launch, with a plan guidance and without one, is the prompt
 // runtime.ComposePrompt composes from the same parts: the program's join of the role's parts, the
 // addressing and the guidance copy is the daemon's, part for part and blank line for blank line.

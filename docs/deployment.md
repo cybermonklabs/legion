@@ -187,7 +187,7 @@ Both Apps are public GitHub Apps, so any GitHub account can install them.
 What such an install gives depends on where the daemon gets its tokens.
 A daemon that gets its tokens from the secrets broker through `token_command`, as this runbook configures it, is bounded by the broker: the broker releases a token only for the accounts the profile names, each an account of the secret's `github-owners` tag, so an install by any other account gives nothing.
 A daemon that mints with its own App key counts every installation and keeps no list of owners.
-There, an account that installs the implement App gets a directory with that App's write token in the gh bundle of every implementer and merger, and an install of the review App gives every other role that App's token the same way and the controller its read-only one.
+There, an account that installs the implement App gets a directory with that App's write token in the gh bundle of every role that acts as that App (the implementer, the merger, a role of the deployment that the issue's plan does not define whose `github_app` names it, and a role of an issue's plan of the type implementation), and an install of the review App gives every role that acts as the review App that App's token the same way and the controller its read-only one.
 The daemon reads the installations at every bundle it builds, so a running pane holds the new directory within a minute, and loses it within a minute of an uninstall.
 The one exception is the account that holds the pane's own issue repository: that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
 Until then every bundle built for the pane succeeds and the refresh keeps writing all of its directories, that one holding a token GitHub would no longer mint.
@@ -1031,7 +1031,9 @@ Restart the daemon to change which files `legion.yaml` names.
 `roles` defines roles of the deployment's own, and `role_types` the types such a role may have beside Legion's five.
 The loader and `legion config check` judge both keys, and the state's `settings` show both keys.
 `worker_backends`, `worker_stall_backstop_hours` and `role_config_files` take such a role.
-Under `runtime: kubernetes` each issue pod is built with a launcher and a role Secret for each such role, but no claim of a role of the deployment is launched yet: the operator's spawn and `register_plan` take Legion's roles alone.
+Under `runtime: kubernetes` each issue pod has a launcher and role Secret for each deployment role.
+`register_plan` accepts deployment roles and roles the issue's plan defines.
+`default_steps` and the operator's `legion claims spawn` accept Legion's roles alone.
 Each key of `roles` is the role's name: a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits, none of Legion's own names (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance`), and none of the names an issue pod uses for itself in its log and its roles directory (`launcher`, `legion-testpg`, `panic`, `runtime`, `testpg`, `workload-identity`, `session-writer`).
 Nor is the name one Legion gives a second or later agent of another role, that role's name with a dash and a number from 2, the role cut so that the name holds at most 32 characters, such as `planner-2`, or `checker-2` where `checker` is a role of `roles`.
 The loader refuses such a name, naming it and the role whose agent it names, since an agent of each role would hold one claim token, and so one slot and one session: the daemon does not boot, and `legion config check` exits 1.
@@ -1069,8 +1071,9 @@ worker_backends:
   implementer: claude
 ```
 
-Each key is an issue role (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`) or a role of `roles`
-and each value `omp` or `claude`; a role left out runs on Oh My Pi. What each harness may run is
+Each key is an issue role: one of Legion's (`architect`, `planner`, `implementer`, `tester`,
+`reviewer`, `merger`) or a role `roles` defines. Each value is `omp` or `claude`, and a role left
+out runs on Oh My Pi. What each harness may run is
 one table, `runtime.Backends` (`packages/daemon/internal/runtime/backend.go`): Claude Code runs the
 phase workers alone, since the architect's loop and the controller's are proven only on Oh My Pi,
 and it runs them under either runtime — a tmux
@@ -1241,13 +1244,15 @@ provider_keys:
   value. One such member costs the pane every attribute of the variable, the operator's own among
   them, because the detector's caller catches the throw with an empty hand.
 - **`pi_config_files`** paths resolve against `legion.yaml`'s directory and may not hold `:`.
-  Legion adds no overlay of its own to the list: it writes none, so the operator's are the whole of
-  it, with a role's own (`role_config_files`) after them. The
+  Legion adds no overlay of its own to the list, since it writes none. The operator's come first,
+  then a role's own (`role_config_files`), then those of each experiment arm the pane's unit was
+  drawn into. The
   boot plugin gate probes Oh My Pi under the same overlays and variables.
 - **`role_config_files`**, a top-level key beside the block, gives one role's panes overlays no
   other role's get (`role_config_files: {implementer: [/etc/legion-operator/fallback.yml]}`, the
-  controller's pane under `controller: daemon` too): such a pane's `PI_CONFIG_FILES` is
-  `pi_config_files`, then the role's own in order, and nothing after them. Each
+  controller's pane under `controller: daemon` too). Such a pane's `PI_CONFIG_FILES` is
+  `pi_config_files`, then the role's own in order, then those of each experiment arm its unit was
+  drawn into. Each
   path must be absolute; boot and `legion config check` refuse one the host does not hold
   as a file the daemon's user can read, naming the role and the path, and a pane of a role the key
   leaves out is told what it was told without it. After the plugin gate passes, the boot gate runs
@@ -1540,18 +1545,21 @@ then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreacha
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
 
-The reviewer's pane starts in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
-Fresh and resumed reviewers use the same workspace launch path as other issue roles.
+The reviewer's pane, and the pane of each deployment role of type `review`, starts in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
+Fresh and resumed review roles use the same workspace launch path as other issue roles.
 A resume uses the backend's ordinary session-resume path, with no reviewer-specific directory or flag check.
-The reviewer can inspect and edit tracked and untracked files, build, run tests and debug with normal tools.
+A review role can inspect and edit tracked and untracked files, build, run tests and debug with normal tools.
 
+The recorded head is the head of the review role's current task pull request: the pull request of the task whose step the claim's agent runs as that role, a task branch's included.
+A claim whose agent runs a step of another role is given no head.
+When the agent runs no step, including after its review step in accepting, merging or retro, it is given the issue pull request's head and base.
 The daemon takes the pull request's base tip from the same GitHub response that confirms its recorded head.
-Before it starts the reviewer, the daemon fills missing commits in the issue's object store with the existing read credential.
+Before it starts the review role, the daemon fills missing commits in the issue's object store with the existing read credential.
 It fetches each commit by its full ID, never by a branch, so the last head of a merged pull request whose branch was deleted is still read.
 The fetch does not change shared refs, the index or the working tree.
 On tmux, preparation and verified reads use the same compiled Git executable.
 If the daemon's workspace Git is a wrapper, the review uses the first compiled Git on the daemon's absolute `PATH` entries.
-If none is available, the reviewer launch stops and names `LEGION_GIT_PATH`.
+If none is available, the review role's launch stops and names `LEGION_GIT_PATH`.
 
 Review evidence identifies the recorded head in `LEGION_REVIEW_HEAD`, the base tip in `LEGION_REVIEW_BASE`, and the exact range.
 The reviewer can read recorded files with `git show "$LEGION_REVIEW_HEAD:<path>"` and the full change with `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"`.
@@ -1571,19 +1579,21 @@ Ordinary Git configuration can select external diff commands and text conversion
 Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone (`configureIssueCloneMaintenance`); the launcher packs its refs.
 Tmux shared clones keep Git's automatic maintenance for every role, the reviewer included.
 In issue pods, reviewers have no separate contract-floor launch or delivery wait; the general paced update round replaces a below-floor pod for every role ([Contract discipline](kubernetes.md#contract-discipline)).
+A deployment role of type `review` starts, and receives tasks and held messages, only in a pod whose role-init prepares its recorded review commits; a pod made before that support waits for its normal update round ([Contract discipline](kubernetes.md#contract-discipline)).
 The ordinary credential routing, commit trailers and push leak checks remain unchanged.
 The `ready_for_update` signal reads the remote bookmark without taking a Jujutsu snapshot of the working copy.
+A review role's phase task adopts no working copy, and its turns, sends and background work hold another role's adoption of the shared working copy as every role's do.
 
-Before the daemon sends a review task or a merge-forward message, it compares the recorded head with the head the current reviewer process received.
+Before the daemon sends a review task or a merge-forward message, it compares the recorded head with the head the current review role process received.
 If the head moved, the daemon starts a new process in the same session before sending the message.
-The daemon also compares the head when a reviewer's own turn ends.
+The daemon also compares the head when a review role's own turn ends.
 A replacement process uses the daemon's recorded head, which can lag GitHub after a push.
 The claim's row keeps the head each launch was given
-(`claims.review_launch_head`), so a daemon that restarts goes on sending a live reviewer its tasks
+(`claims.review_launch_head`), so a daemon that restarts goes on sending a live review role its tasks
 in the pane it found while the head has not moved; only a pane an earlier release launched, whose
 row records no head, is started again at its next task. The task or message goes to the new pane
 once it is ready, and the old pane is sent nothing. A relaunch whose launch still gives the
-reviewer another head is not raised a second time for that head: the task waits, with one error
+review role another head is not raised a second time for that head: the task waits, with one error
 line, until the record holds another head.
 
 When Dispatch moves an admitted issue onto another repository, the daemon corrects its record

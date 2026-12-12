@@ -302,17 +302,21 @@ func newInFlightRig(t *testing.T) *inFlightRig {
 	return r
 }
 
-// storeBeforeThePlans is the store the release before the owner's plan leaves (storeBefore its
-// first migration, inFlightPlanMigration).
+// storeBeforeThePlans is the store the release before the owner's plan leaves: every embedded
+// migration but the first one of the owner's plan, inFlightPlanMigration, and each above it
+// (storeBefore, migrationsFrom), since every release after that one ships only migrations above it.
 func storeBeforeThePlans(t *testing.T) (*store.Store, string) {
 	t.Helper()
-	return storeBefore(t, inFlightPlanMigration)
+	return storeBefore(t, migrationsFrom(t, inFlightPlanMigration)...)
 }
 
-// storeBefore is a database of this test's own carrying every embedded migration whose version is
-// below the one whose name ends suffix, applied by hand in version order (applyMigrationsByHand),
-// which is the schema the release before that migration leaves.
-func storeBefore(t *testing.T, suffix string) (*store.Store, string) {
+// storeBefore is a database of the calling test's own carrying every embedded migration the
+// release before holds, applied by hand in version order (applyMigrationsByHand): the schema that
+// release leaves. lacks ends the name of each migration that release does not hold, which the
+// caller names, since a version number does not say which release added a migration: a later
+// release can ship one whose version stands below migrations that release holds. A suffix that
+// ends no embedded migration's name fails the test.
+func storeBefore(t *testing.T, lacks ...string) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, "legion_in_flight")
 	st, err := store.Open(context.Background(), dsn)
@@ -324,24 +328,45 @@ func storeBefore(t *testing.T, suffix string) (*store.Store, string) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	first := 0
-	for _, migration := range all {
-		if strings.HasSuffix(migration.Name, suffix) {
-			first = migration.Version
-		}
+	lacked := func(migration migrations.Migration) bool {
+		return slices.ContainsFunc(lacks, func(suffix string) bool { return strings.HasSuffix(migration.Name, suffix) })
 	}
-	if first == 0 {
-		t.Fatalf("no embedded migration ends %s", suffix)
+	for _, suffix := range lacks {
+		if !slices.ContainsFunc(all, func(migration migrations.Migration) bool { return strings.HasSuffix(migration.Name, suffix) }) {
+			t.Fatalf("no embedded migration ends %s", suffix)
+		}
 	}
 	var before []migrations.Migration
 	for _, migration := range all {
-		if migration.Version < first {
+		if !lacked(migration) {
 			before = append(before, migration)
 		}
 	}
 	slices.SortFunc(before, func(x, y migrations.Migration) int { return cmp.Compare(x.Version, y.Version) })
 	applyMigrationsByHand(t, st, before)
 	return st, dsn
+}
+
+// migrationsFrom is the name of the embedded migration whose name ends suffix and of each embedded
+// migration above it, for storeBefore: what a release before that migration lacks where every
+// later release ships only migrations above it.
+func migrationsFrom(t *testing.T, suffix string) []string {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return strings.HasSuffix(migration.Name, suffix) })
+	if at < 0 {
+		t.Fatalf("no embedded migration ends %s", suffix)
+	}
+	var names []string
+	for _, migration := range all {
+		if migration.Version >= all[at].Version {
+			names = append(names, migration.Name)
+		}
+	}
+	return names
 }
 
 // seedInFlight writes issue as the release before leaves it in seeded, with plain SQL in that

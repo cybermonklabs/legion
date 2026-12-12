@@ -1,6 +1,7 @@
 package record
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -163,12 +164,14 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // columns are no part of it: what a unit was drawn is an assignment row of its own (AssignmentsOf,
 // AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
 // 20261111045636_experiment_assignments. The merge snapshot reads as the empty Merge where none
-// stands. Its second-last column is the time the issue's hold began (Hold.Since), read off
+// stands. Its third-last column is the time the issue's hold began (Hold.Since), read off
 // issue_holds, which only the engine's four moves into held write (MarkHoldBegan: a failed claim's
 // hold, the stop of a task, a parent's hold before its retro and the move of a task that leaves the
 // issue held for another task's hold); scanIssue keeps it for a held issue alone, so the lookup
-// runs for a held issue alone too. Its last column is no column of issues: it is the read of the
-// issue's running steps from the plan rows of its generation (pods.RunningColumn), one row for each
+// runs for a held issue alone too. Its last two columns are no columns of issues: the tasks of the
+// plan rows of its generation that stand at a join holding the reviewer's step
+// (pods.JoinedReviewColumn), which scanIssue reads as Issue.JoinedReviewTasks, and the
+// read of the issue's running steps from those plan rows (pods.RunningColumn), one row for each
 // task whose step runs, which scanIssue reads as Issue.Running. So issueColumns is no constant, and
 // each statement that selects it is a package variable built once (issueByKeySQL and those beside
 // each reader below), never text built again at every call.
@@ -178,6 +181,7 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, generatio
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
+	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
 	pods.RunningColumn("issues.key", "issues.generation"))
 
 var issueByKeySQL builtSQL = "select " + issueColumns + " from issues where key = $1"
@@ -981,7 +985,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&issue.NextChangeStart.Number, &issue.NextChangeStart.Base, &issue.NextChangeStart.Head, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &claimLeft,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &running); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -1421,7 +1425,7 @@ func (s *Postgres) ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx
 var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
-const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, coalesce(entry_from, ''), entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place`
+const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, coalesce(entry_from, ''), entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place, reviewed_heads`
 
 // phaseRowNowOrder is the order that puts first a role's row now among its phases rows, as
 // PhaseRowOf picks it (rowAbove): the highest entry, then the later step, by task and then place.
@@ -1592,6 +1596,14 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 			return fmt.Errorf("put %s phase on %s: encode the backward move counts: %w", phase.Role, phase.Issue, err)
 		}
 	}
+	// reviewed_heads uses the same empty-object convention as backward_moves.
+	reviews := []byte("{}")
+	if len(phase.Reviews) > 0 {
+		var err error
+		if reviews, err = json.Marshal(phase.Reviews); err != nil {
+			return fmt.Errorf("put %s phase on %s: encode the agents' reviewed heads: %w", phase.Role, phase.Issue, err)
+		}
+	}
 	// entry_raised_at and entry_from are null on a row no entry has been raised on: such a row has
 	// no moment to record, and the zero time would read as one; an entry no move raised has no
 	// phase it moved from. entry_awaiting is null on every entry no resume raised.
@@ -1610,8 +1622,8 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 		}
 	}
 	tag, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff,
-		decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, entry_from, entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
+		decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, entry_from, entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place, reviewed_heads)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
 		on conflict (issue, role, step_task, step_place) do update set claim = excluded.claim,
 		handoff_commit = excluded.handoff_commit, pass = excluded.pass,
 		handoff_record = excluded.handoff_record, handoff_version = excluded.handoff_version,
@@ -1622,11 +1634,11 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 		entry = excluded.entry, entry_task = excluded.entry_task, entry_awaiting = excluded.entry_awaiting,
 		entry_raised_at = excluded.entry_raised_at, entry_moved_back = excluded.entry_moved_back, entry_from = excluded.entry_from,
 		entry_given_task = excluded.entry_given_task, entry_given_entry = excluded.entry_given_entry, entry_given_generation = excluded.entry_given_generation,
-		reviewed_head = excluded.reviewed_head`,
+		reviewed_head = excluded.reviewed_head, reviewed_heads = excluded.reviewed_heads`,
 		phase.Issue, string(phase.Role), string(phase.Claim), phase.HandoffCommit, phase.Pass, phase.HandoffRecord, phase.HandoffVersion, phase.Rounds, phase.ConflictRounds,
 		backwardMoves, phase.CapTold, phase.Verdict, phase.Summary, phase.LastHandoff, decision, phase.CompletedAt,
 		phase.Entry, phase.EntryTask, awaiting, raisedAt, phase.EntryMovedBack, from, phase.Given.Task, phase.Given.Entry, int64(phase.Given.Generation),
-		phase.ReviewedHead, phase.StepTask, phase.StepPlace,
+		phase.ReviewedHead, phase.StepTask, phase.StepPlace, reviews,
 	)
 	if err != nil {
 		return fmt.Errorf("put %s phase on %s: %w", phase.Role, phase.Issue, err)
@@ -1653,13 +1665,13 @@ func (s *Postgres) MovePhaseToStep(ctx context.Context, tx pgx.Tx, issue string,
 func scanPhase(row scanner) (PhaseRow, error) {
 	var phase PhaseRow
 	var role, token string
-	var decision, backwardMoves, awaiting []byte
+	var decision, backwardMoves, awaiting, reviews []byte
 	var raisedAt *time.Time
 	var givenGeneration int64
 	if err := row.Scan(&phase.Issue, &role, &token, &phase.HandoffCommit, &phase.Pass, &phase.HandoffRecord, &phase.HandoffVersion, &phase.Rounds, &phase.ConflictRounds,
 		&backwardMoves, &phase.CapTold, &phase.Verdict, &phase.Summary, &phase.LastHandoff, &decision, &phase.CompletedAt,
 		&phase.Entry, &phase.EntryTask, &awaiting, &raisedAt, &phase.EntryMovedBack, &phase.EntryFrom, &phase.Given.Task, &phase.Given.Entry,
-		&givenGeneration, &phase.ReviewedHead, &phase.StepTask, &phase.StepPlace); err != nil {
+		&givenGeneration, &phase.ReviewedHead, &phase.StepTask, &phase.StepPlace, &reviews); err != nil {
 		return PhaseRow{}, err
 	}
 	phase.Given.Generation = uint64(givenGeneration)
@@ -1679,6 +1691,14 @@ func scanPhase(row scanner) (PhaseRow, error) {
 	}
 	if phase.BackwardMoves, err = decodeBackwardMoves(backwardMoves); err != nil {
 		return PhaseRow{}, err
+	}
+	if !bytes.Equal(reviews, []byte("{}")) {
+		if err := json.Unmarshal(reviews, &phase.Reviews); err != nil {
+			return PhaseRow{}, fmt.Errorf("decode the agents' reviewed heads: %w", err)
+		}
+		if len(phase.Reviews) == 0 {
+			phase.Reviews = nil
+		}
 	}
 	phase.Role, phase.Claim = claim.Role(role), claim.Token(token)
 	return phase, nil
@@ -3669,14 +3689,14 @@ func runStatements(where, phases string) []string {
 		// nothing of the old generation's counting survives it. conflict_read, a first conflicting
 		// read still waiting for its second (PullRequest.ConflictRead), stays for the same reason:
 		// it is GitHub's answer, and the second read that confirms or releases it is still owed.
-		// merge_forward goes (PullRequest.MergeForward): it is the old run's ask that a role
-		// merge the base forward, and the new generation decides afresh, on its own confirmed
-		// conflict, whether to ask again. forward_read goes too (PullRequest.ForwardRead): the
-		// observation and its answer belong to the old generation's work in merging.
-		// What the pull request remembers of its settled heads stays (PullRequest.SettledHeads,
-		// pull_request_settled_heads). Its head run's rows stay too, until the next write of the
-		// pull request deletes them: a record with no run open
-		// reads none of them (loadSettledHeads).
+		// merge_forward goes (PullRequest.MergeForward): it is the old run's ask that a role - the
+		// agent of its task's implementation step, or in merging the merger - merge the base
+		// forward, and the new generation decides afresh, on its own confirmed conflict, whether to
+		// ask again. forward_read goes too (PullRequest.ForwardRead): the observation and its answer
+		// belong to the old generation's work in merging. What the pull request remembers of its
+		// settled heads stays (PullRequest.SettledHeads, pull_request_settled_heads). Its head run's
+		// rows stay too, until the next write of the pull request deletes them: a record with no run
+		// open reads none of them (loadSettledHeads).
 		"update pull_requests set " +
 			"head_run = null, planned_red = false, checked_head = '', failing = '[]'::jsonb, cancelled = '[]'::jsonb, " +
 			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, merge_forward = null, forward_read = null, review_decision = null where " + where,
@@ -3714,11 +3734,12 @@ func runStatements(where, phases string) []string {
 		// it belongs to, and so does the move that raised it (entry_moved_back), which that same
 		// promotion writes again. The counts go with the rounds: the new generation counts its
 		// moves back from nothing, and the cap mark goes with them, so the architect is told again
-		// at the new generation's own first crossing of the cap. The commit the daemon recorded for
-		// the reviewer's own review goes with the decision: the new generation's first review reads
-		// the whole change.
+		// at the new generation's own first crossing of the cap. All review history goes with the
+		// generation: both the entering agent's projected head and every agent's reviewed_heads
+		// map, for the builtin reviewer and review-typed steps of deployment and plan roles. The
+		// new generation's first review reads the whole change.
 		"update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, rounds = 0, conflict_rounds = 0, " +
-			"backward_moves = '{}'::jsonb, cap_told = 0, verdict = '', summary = '', decision = null, reviewed_head = '', " +
+			"backward_moves = '{}'::jsonb, cap_told = 0, verdict = '', summary = '', decision = null, reviewed_head = '', reviewed_heads = '{}'::jsonb, " +
 			"entry_task = '', entry_awaiting = null, entry_given_task = '', entry_given_entry = 0, entry_given_generation = 0, step_task = '', step_place = 0 where " + phases,
 	}
 }
@@ -5771,8 +5792,9 @@ func (s *Postgres) enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow, create
 // pendingPhaseStart is an issue's queued start of a phase worker: the supervise start row that
 // names a phase and carries that phase's task, which workflow.StartOrOwe alone writes and
 // refuses to write without either. $1 is the issue. It is the shape of the row an issue holds
-// one of per wait, so it is what EnqueueStart takes out. The slot mark alone cannot do that
-// work: the start of an unbound issue in accepting, retro or merging carries none.
+// one of per wait, or one for each role of a join, whose starts stand side by side (EnqueueStart),
+// so it is what EnqueueStart takes out. The slot mark alone cannot do that work: the start of an
+// unbound issue in accepting, retro or merging carries none.
 //
 // The issue's other supervise starts name no phase or carry no task — a root's architect's
 // (admit's promotion), a child's own architect's plain start (workflow's gateOpened and
@@ -5786,6 +5808,10 @@ const pendingPhaseStart = `issue = $1 and ` + phaseStartRow
 const phaseStartRow = `kind = 'supervise'
 	and payload->>'op' = 'start' and payload ? 'task' and payload ? 'phase'`
 
+// joinRoles is plan.RolesThatRunTogether, read once: the roles whose pending starts of one plan
+// task and one phase EnqueueStart leaves side by side.
+var joinRoles = plan.RolesThatRunTogether()
+
 // EnqueueStart writes a phase worker's start as a row of its own, in one statement that takes
 // out the start the issue already owes its worker for the same wait — its oldest pending start
 // of a phase worker (pendingPhaseStart) whose slot mark is the mark row carries and that no live
@@ -5798,11 +5824,22 @@ const phaseStartRow = `kind = 'supervise'
 // run with no plan rows, or one the release before wrote, which names no plan task), and a start
 // that names none takes out only one that names none. So the starts of two tasks' steps stand side
 // by side, whatever agents work them, while the start of a task's later step takes the place of
-// its earlier step's, of another agent and another role as well. Either start also takes out a
-// pending start of a task the plan of row's generation no longer holds (plan_tasks): a version
-// that removes a task deletes its rows before the start of the task that replaces it (workflow's
-// writeVersion, then afterVersion), so that start takes the removed task's place in the waiting
-// line, and the removed task's step never starts.
+// its earlier step's, of another agent and another role as well. The one exception is the steps
+// that run together at a task's place (PlanStep.Together): their starts name one plan task, one
+// phase, the join's, and each its own role, and this release joins the steps of the tester and the
+// reviewer alone (plan.Supported), so the starts of a join are exactly a tester's and a reviewer's
+// start of one plan task at one phase. A start leaves a pending start of the same plan task and
+// the same phase alone only where the two starts' roles differ and both are roles that run
+// together (plan.RolesThatRunTogether, which the statement takes as joinRoles), so the tester's
+// and the reviewer's starts of tester+reviewer stand side by side. Every other pending start of
+// the same phase is taken out by the rules above: one of the other role of the pair that names no
+// plan task or a task the plan no longer holds, and one of any other pair of roles, such as a
+// critic's start under a checker's, both of the phase step, where the later step's start takes the
+// earlier's place. Either start also takes out a pending start of a task the plan of row's
+// generation no longer holds (plan_tasks): a version that removes a task deletes its rows before
+// the start of the task that replaces it (workflow's writeVersion, then afterVersion), so that
+// start takes the removed task's place in the waiting line, and the removed task's step never
+// starts.
 //
 // Two start rows of one issue the outbox cannot tell apart start that issue's worker twice for
 // one piece of work, and that is what this keeps to one row. The outbox's fences end a row that
@@ -5931,6 +5968,10 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 						or not exists (select from plan_tasks where plan_tasks.issue = $1
 							and plan_tasks.generation = coalesce((($2::jsonb)->>'generation')::bigint, 0)
 							and plan_tasks.task = outbox.payload->>'planTask'))
+					and not coalesce(payload->>'phase' = ($2::jsonb)->>'phase'
+						and payload->>'planTask' = ($2::jsonb)->>'planTask'
+						and payload->>'role' <> ($2::jsonb)->>'role'
+						and payload->>'role' = any($6::text[]) and ($2::jsonb)->>'role' = any($6::text[]), false)
 					and (lease_until is null or lease_until <= $3)
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
@@ -5944,7 +5985,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
 			coalesce(owed.created_at, now()), '', null
 		from (values (1)) as caller(one) left join owed on true`,
-		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError); err != nil {
+		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles); err != nil {
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
 	return nil

@@ -337,7 +337,13 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil
 	}
 	role := fact.Role
+	// A reviewer's round is named where the reviewer's step runs: in reviewing, and at a join whose
+	// reviewer's step runs (record.Issue.ReviewOpen), which stands in the phase of the join's first
+	// step.
 	stood := issue.Phase
+	if issue.ReviewOpen() {
+		stood = phase.Reviewing
+	}
 	issue = scope.issue
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
 	if err != nil || root == nil || root.Lingers() {
@@ -380,17 +386,23 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil
 	}
 	// The resume task writes the reports of the steps before from the ready's read of the rows
-	// (standingPart), so the composition reads them no second time.
-	resume, err := e.resumeTaskFrom(ctx, tx, scope, &workers)
+	// (standingPart), so the composition reads them no second time. It is composed for the role's
+	// own step, a later step of a join among them (TaskScope.of).
+	resume, err := e.resumeTaskFrom(ctx, tx, scope.of(role), &workers)
 	if err != nil {
 		return err
 	}
-	// A reviewer's task names its round from the ready's read of the rows, as the queue would name
-	// it from a read of its own (queuedRow, ReviewerTask): the phase the issue stands in, as the
-	// record holds it, and the reviewer's row.
-	named := role == claim.RoleReviewer
+	// The task of the reviewer, and of a review step of a role of the deployment or of the plan,
+	// names its round from the ready's read of the rows, as the queue would name it from a read of
+	// its own (queuedRow, RoundTask): the phase the issue stands in, as the record holds it, the
+	// role's row, and the type the plan of the scope, the plan in force, gives that row's step.
+	named := NamesTheRound(role)
 	if named {
-		resume = namingTheReviewRound(resume, claim.RoleReviewer, stood, row)
+		other, err := otherReviewForRound(issue, stood, scope.plan, workers.rows, row)
+		if err != nil {
+			return err
+		}
+		resume = namingTheReviewRound(resume, role, stood, scope.plan, row, other)
 	}
 	worker, err := claimNamed(issue, role, token)
 	if err != nil {

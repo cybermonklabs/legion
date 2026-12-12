@@ -1274,8 +1274,13 @@ func withoutDeletions(pushes []record.ClassifiedPush) []record.ClassifiedPush {
 // one it held before the merge. A closed one merges nothing until a reopen, and a reopen asks for
 // a read of the head again (the opened handler, then Apply's askMergeState). Projection's
 // mergeWaitView makes no state test of its own and relies on this one.
+//
+// It holds only where the round is open (record.Issue.ReviewRoundOpen): in reviewing, and at a
+// join that holds the reviewer's step, as tester+reviewer runs at testing, whether that step runs,
+// waits for its agent or has reported, where the approval waits on GitHub's answer for the head as
+// it waits in reviewing.
 func RoundWaitsOnMergeState(issue record.Issue, reviewer record.PhaseRow, pr *record.PullRequest) bool {
-	if issue.Phase != phase.Reviewing || pr == nil || reviewer.Decision == nil {
+	if !issue.ReviewRoundOpen() || pr == nil || reviewer.Decision == nil {
 		return false
 	}
 	// The moment passed is the record's own read time, not a clock: only whether the round ends is
@@ -1488,50 +1493,39 @@ func FirstConflictReadWaits(pr record.PullRequest) bool {
 }
 
 // MergeForwardStands says whether a merge forward is asked, and stands, at place, where a task
-// that walks line stands (the workflow's Walk.Line: one phase for each step, then retro and
-// merging, or merging alone on the line of the retro beside the merge; phase.Order for an issue
-// with no plan rows): the implementer's place, where the work already is, or any place after it on
-// that line (dispatch://INFRA-4374 R1). On the default steps that is testing, reviewing,
-// accepting, retro and merging. The retro's place and the merge's come after every step, whether
-// or not line holds the retro (record.TaskPlace.Rank). Where the task places a planner step after
-// the implementer, its planning is one too, since it works on a branch whose pull request is open.
-// The issue keeps that phase while the role asked (record.MergeForwardAsker) merges.
+// stands whose first step of the type implementation is at implementation (the workflow's
+// Walk.implementationStart: the implementer's step on the default steps and for an issue with no
+// plan rows, or a step of that type under another role's name; no place for a task with none):
+// that place, where the work already is, or any place after it on the task's line. On the default
+// steps that is implementing, testing, reviewing, accepting, retro and merging. The retro's place
+// and the merge's come after every step, whether or not the task's line holds the retro
+// (record.TaskPlace.Rank). Where the task places a planner step after the implementer, its planning
+// is one too, since it works on a branch whose pull request is open. The issue keeps that phase
+// while the role asked merges.
 //
-// It reads the place and never the phase, because every step of a role the deployment defines
-// runs as step: `checker implementer linter` reads step at place 1 and at place 3, and only the
-// place says that the checker's comes before the implementer's and the linter's after it. The
-// caller hands it the place the task stands at while its issue stands where it does (the
-// workflow's Walk.placeIn of record.PlacedAt, so a hold counts as standing at the place it is
-// held from), which is no place for an issue that stands anywhere else - admitted,
-// awaiting_person, or out of the workflow - and such an issue, and one at a planner's step before
-// the implementer, has no pull request work to merge forward and is asked for none. Where the
-// merge comes next before merging - retro, or accepting where no step of the task follows the
-// acceptance (MergeComesNext) - nothing is asked (ConflictNeedsMerge): the merger merges the base
-// forward once the issue reaches merging (cybermonklabs/legion#4979), and an ask made before
-// stands there until it lands.
-func MergeForwardStands(line []phase.Phase, place record.TaskPlace) bool {
-	implementer, held := implementerPlace(line)
-	return held && place.Started() && place.Rank() >= implementer.Rank()
-}
-
-// implementerPlace is the place of the implementer's step on line, and whether line holds one: a
-// line holds each step first, at its place from 1, and the implementer runs one step at most.
-func implementerPlace(line []phase.Phase) (record.TaskPlace, bool) {
-	for at, p := range line {
-		if p == phase.Implementing {
-			return record.TaskPlace{Kind: record.PlaceStep, Position: at + 1}, true
-		}
-	}
-	return record.TaskPlace{}, false
+// It reads the place and never the phase, because every step of a role the deployment or the
+// issue's plan defines runs as step: `checker implementer linter` reads step at place 1 and at
+// place 3, and only the place says that the checker's comes before the implementer's and the
+// linter's after it. The caller hands it the place the task stands at while its issue stands where
+// it does (the workflow's Walk.placeIn of record.PlacedAt, so a hold counts as standing at the
+// place it is held from), which is no place for an issue that stands anywhere else - admitted,
+// awaiting_person, or out of the workflow. Neither such an issue nor one at a step before the
+// implementation step is asked to merge forward, even if the task started that step before a move
+// back. Where the merge comes next before merging - retro, or accepting where no step of the task
+// follows the acceptance (MergeComesNext) - nothing is asked (ConflictNeedsMerge): the merger merges
+// the base forward once the issue reaches merging, and an ask made before stands there until it
+// lands.
+func MergeForwardStands(implementation, place record.TaskPlace) bool {
+	return implementation.Started() && place.Started() && place.Rank() >= implementation.Rank()
 }
 
 // ConflictDefersForRound reports whether the issue stands in testing or reviewing, the tester's
 // and the reviewer's rounds, which a confirmed conflict does not interrupt. A hold counts as the
 // phase it is held from (record.StandsAt). Entry to either phase withdraws the implementer's
 // earlier merge-forward ask, even one that would otherwise stand (workflow's mergeForwardOnEntry
-// and withdrawUnowed). ConflictNeedsMerge requests no merge in either phase, except for an issue
-// in reviewing itself, not held from it, after a technical handoff at the conflicting head
-// (ReviewedConflictingHead): ConflictNeedsMerge reads that case before this one and decides it
+// and withdrawUnowed). ConflictNeedsMerge requests no merge in either phase, except for an open
+// review round, not held, after a technical handoff at the conflicting head (ReviewedConflictingHead):
+// ConflictNeedsMerge reads that case before this one and decides it
 // with technicalReviewNeedsMerge.
 func ConflictDefersForRound(issue record.Issue) bool {
 	at := record.StandsAt(issue)
@@ -1559,7 +1553,7 @@ func MergeStateReadOnce(issue record.Issue) bool {
 //
 //   - Merging, or held from it but not for its children (record.StandsIn):
 //     record.ConflictMergeNext. The merger merges the base forward.
-//   - Reviewing, not held, after a technical handoff at the conflicting head
+//   - An open review round, not held, after a technical handoff at the conflicting head
 //     (ReviewedConflictingHead): technicalReviewNeedsMerge gives the answer.
 //   - Testing and reviewing otherwise (ConflictDefersForRound), retro, and an acceptance that no
 //     step of the task follows (MergeComesNext): empty. The round goes on at this head, or the
@@ -1582,7 +1576,7 @@ func ConflictNeedsMerge(issue record.Issue, line []phase.Phase, pr *record.PullR
 	switch {
 	case record.StandsIn(issue, phase.Merging):
 		return record.ConflictMergeNext
-	case issue.Phase == phase.Reviewing && ReviewedConflictingHead(reviewer, pr):
+	case issue.ReviewOpen() && ReviewedConflictingHead(reviewer, pr):
 		return technicalReviewNeedsMerge(pr, rules)
 	case !conflictDecidedByBaseRules(issue, line):
 		return ""
@@ -1621,9 +1615,10 @@ func conflictDecidedByBaseRules(issue record.Issue, line []phase.Phase) bool {
 // those checks: wherever it decides a confirmed conflict by the base's rules
 // (conflictDecidedByBaseRules: implementing, a planner's step after the implementer, a step of a
 // role the deployment defines, an acceptance a step of the task follows, and held from each),
-// where a required check with no pass waits while a check of the head runs; and in reviewing
-// itself, not held, after a technical handoff at the head (ReviewedConflictingHead), where
-// technicalReviewNeedsMerge decides on concluded checks alone. Everywhere else - testing,
+// where a required check with no pass waits while a check of the head runs; and in an open review
+// round (record.Issue.ReviewOpen: reviewing, or a join whose review step runs, as tester+reviewer
+// runs at testing), not held, after a technical handoff at the head (ReviewedConflictingHead),
+// where technicalReviewNeedsMerge decides on concluded checks alone. Everywhere else - testing and
 // reviewing otherwise, retro, merging, and an acceptance no step of the task follows - the
 // decision reads no check of the head, so the read asks GitHub for none. It reads no place of the
 // task, as ConflictNeedsMerge reads none: where no merge forward stands (MergeForwardStands), the
@@ -1637,7 +1632,7 @@ func ConflictReadsHeadChecks(issue record.Issue, line []phase.Phase, reviewer *r
 		return true
 	}
 	pr.ConflictingHead = pr.HeadSHA
-	return issue.Phase == phase.Reviewing && ReviewedConflictingHead(reviewer, &pr)
+	return issue.ReviewOpen() && ReviewedConflictingHead(reviewer, &pr)
 }
 
 // RequiredWithNoPass is each context the base's rules require (record.BaseRules.Required) that
@@ -1668,7 +1663,7 @@ func notGreen(green []string, context string) bool {
 	return at == len(green) || green[at] != context
 }
 
-// technicalReviewNeedsMerge is ConflictNeedsMerge's answer in reviewing after a technical handoff
+// technicalReviewNeedsMerge is ConflictNeedsMerge's answer in an open review after a technical handoff
 // at the conflicting head pr stands at (ReviewedConflictingHead). The first case that holds, in
 // this order, is the answer:
 //

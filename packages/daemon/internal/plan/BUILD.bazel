@@ -34,6 +34,7 @@ go_test(
         "plan_test.go",
         "rig_refusals_test.go",
         "slug_test.go",
+        "staged_join_test.go",
         "validate_test.go",
         "words_test.go",
     ],

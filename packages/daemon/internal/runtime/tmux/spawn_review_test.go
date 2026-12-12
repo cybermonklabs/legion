@@ -31,3 +31,25 @@ func TestAReviewerPaneUsesTheIssueWorkspace(t *testing.T) {
 		t.Fatalf("missing issue workspace: %v", err)
 	}
 }
+
+// A pane of each review role the deployment defines starts in the issue workspace, as the
+// reviewer's pane and every other role's do: no role has a directory of its own.
+func TestDeploymentReviewPanesUseTheIssueWorkspace(t *testing.T) {
+	stateDir := t.TempDir()
+	r := &Runtime{stateDir: stateDir}
+	spec := testSpec()
+	spec.Repository = ghrepo.MustParse("acme/widgets")
+	shared, err := WorkspaceDir(stateDir, spec.Repository, spec.Issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(shared, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []claim.Role{claim.RoleReviewer, "security-reviewer", "critic", claim.RoleTester, claim.RoleImplementer} {
+		spec.Role = role
+		if dir, err := r.workspaceDir(spec); err != nil || dir != shared {
+			t.Errorf("the %s's workspaceDir = %q, %v; want the issue's workspace %s", role, dir, err, shared)
+		}
+	}
+}

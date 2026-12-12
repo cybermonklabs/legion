@@ -85,10 +85,11 @@ type Options struct {
 	DispatchURL       string
 	DispatchTokenFile string
 	// GitHubBundles is the daemon's source of a role's gh bundle (appauth.GitHubBundles): each call
-	// is a fresh memo (appauth.Bundles) of the bundles appauth.GitHubCredential builds, whose doc
-	// says what a bundle holds. A launch takes one and asks it for the pane's role and repository,
-	// and writes the bundle under the claim's root (runtime.GHConfigDir), the pane's
-	// LEGION_GH_OWNERS_DIR, whose default owner's directory is the pane's GH_CONFIG_DIR; the
+	// is a fresh memo (appauth.Bundles) over the mint appauth.GitHubCredential wraps, whose doc
+	// says what a bundle holds. A launch takes one and asks it for the pane's role and repository on
+	// the claim's issue, whose plan can define the role and then decides its App
+	// (appauth.RoleApps.Of), and writes the bundle under the claim's root (runtime.GHConfigDir), the
+	// pane's LEGION_GH_OWNERS_DIR, whose default owner's directory is the pane's GH_CONFIG_DIR; the
 	// refresher started by Observe (refreshGitHubCredentials) takes one per walk and asks it again
 	// for every tracked tree pane's own repository, and rewrites each directory's hosts.yml when its
 	// render changed. The controller's pane is no caller of it at all: its launch and its refresh

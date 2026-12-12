@@ -18,12 +18,12 @@
 //	                         (rolePrompt), byte for byte as the daemon writes its prompt file, for
 //	                         the rig's claim on the root issue of its tree or on a child under it,
 //	                         whose repository (`owner/name`) and its default branch are the rig's
-//	                         world (rig-world.json); a root architect's prompt ends with the design
-//	                         gate steps of a deployment that sets no `gates.design`, as such a
-//	                         launch's does; with --plan-guidance, an owner's prompt (ownsPlan) then
-//	                         ends with the daemon's copy of that file (planGuidanceCopy), as the
-//	                         prompt of a deployment whose `plan_guidance` names it, and a checkout
-//	                         whose daemon has no key plan_guidance refuses the flag
+//	                         world (rig-world.json); a root architect is told the design gate
+//	                         steps of a deployment that sets no `gates.design`; with
+//	                         --plan-guidance, an owner's prompt (ownsPlan) then ends with the
+//	                         daemon's copy of that file (planGuidanceCopy), as the prompt of a
+//	                         deployment whose `plan_guidance` names it, and a checkout whose
+//	                         daemon has no key plan_guidance refuses the flag
 package main
 
 import (
@@ -81,10 +81,8 @@ func main() {
 // handoffWords is the word of the handoff each handoff phase ends with. It is this program's own
 // copy rather than the daemon's phase table because one program runs against each label's
 // checkout of the daemon module, and that table has had more than one name (phase.HandoffFile,
-// then phase.Handoff). The program's other copies of the daemon, each carried for the same reason
-// and each saying so, are realGH, the join of rolePrompt, the write of systemPromptArgument,
-// ownsPlan, readPlanGuidance and planGuidanceCopy; every other answer here is the daemon's own
-// function (daemon-pane.ts).
+// then phase.Handoff). Each other compatibility copy below says why the program carries it;
+// every other answer here is the daemon's own function (daemon-pane.ts).
 var handoffWords = map[phase.Phase]string{
 	phase.Planning: "plan", phase.Implementing: "implement", phase.Testing: "test", phase.Reviewing: "review",
 }
@@ -149,6 +147,20 @@ func planGuidanceKeyed() bool {
 	return slices.ContainsFunc(config.ConfigReference(), func(key config.ConfigKey) bool { return key.Name == "plan_guidance" })
 }
 
+// modelsFragmentCopy is this program's copy of daemon.ModelsFragment for the deployment that
+// lists no model, as the rig lists none. Older checkouts lack that function; daemon-pane_test.go
+// holds each architect's addressing that carries the sentence, and a reviewer's that does not,
+// to the daemon's at this checkout.
+func modelsFragmentCopy() string {
+	return "This deployment lists no model, so a role of your plan names none and starts on the default model."
+}
+
+// modelsKeyed is whether this checkout's daemon reads the key models (config.ConfigReference),
+// without which no architect's launch carries the models sentence.
+func modelsKeyed() bool {
+	return slices.ContainsFunc(config.ConfigReference(), func(key config.ConfigKey) bool { return key.Name == "models" })
+}
+
 func printPhase(role claim.Role) error {
 	for _, p := range phase.All {
 		if workflow.RoleFor(p) == role {
@@ -201,10 +213,10 @@ func guidedPrompt(stateDir string, c supervise.Claim, repository ghrepo.Reposito
 // printPrompt prints the system prompt a launch of role starts with (guidedPrompt), for the rig's
 // claim on the root issue of its tree (root) or on a child issue under it, in repo (`owner/name`)
 // whose default branch is defaultBranch, and nothing else: no newline is added, so the output is
-// the text of the claim's prompt file. A root architect's prompt ends with the design gate steps
-// of a deployment that leaves `gates.design` unset. A guidanceFile that is not "" is the
-// deployment's plan guidance. It is refused, before the file is read, by a checkout whose daemon
-// has no key plan_guidance, since no launch of that daemon carries one.
+// the text of the claim's prompt file. A root architect is told the design gate steps of a
+// deployment that leaves `gates.design` unset. A guidanceFile that is not "" is the deployment's
+// plan guidance. It is refused, before the file is read, by a checkout whose daemon has no key
+// plan_guidance, since no launch of that daemon carries one.
 func printPrompt(role claim.Role, root bool, repo, defaultBranch, guidanceFile string) error {
 	var guidance []byte
 	if guidanceFile != "" {
@@ -390,10 +402,13 @@ func firstBytes(path string, n int) ([]byte, error) {
 
 // rolePromptInputs is what a launch of c composes its prompt from, each the daemon's own answer:
 // the paths of the role's prompt files, snapshotted under stateDir, and its addressing for
-// repository and its default branch, which for the architect of a tree's root ends with the design
-// gate steps gates gives (config.Gates.Steps), as workerSpawnSpec appends them. They are the
-// prompt of a deployment with no instructions file and no experiment, whose roles run on Oh My Pi,
-// a backend whose launch is told no prompt part of its own.
+// repository and its default branch, with the models sentence for each architect where the
+// checkout reads models (modelsKeyed); the rig lists none. For the architect of a tree's root,
+// workerSpawnSpec then appends the design gate steps gates gives (config.Gates.Steps). Where the
+// checkout declares ProductionCheckFragment, the generated productionCheckAddressing adapter ends
+// every architect's addressing with its off fragment; the rig configures no role for the check.
+// They are the prompt of a deployment with no instructions file and no experiment, whose roles
+// run on Oh My Pi, a backend whose launch is told no prompt part of its own.
 func rolePromptInputs(stateDir, project string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string, gates config.Gates) (paths []string, addressing string, err error) {
 	composer, err := prompts.New(stateDir)
 	if err != nil {
@@ -407,8 +422,14 @@ func rolePromptInputs(stateDir, project string, c supervise.Claim, repository gh
 	if err != nil {
 		return nil, "", err
 	}
+	if c.Role == claim.RoleArchitect && modelsKeyed() {
+		addressing += " " + modelsFragmentCopy()
+	}
 	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		addressing += " " + daemon.DesignGateFragment(gates.Steps())
+	}
+	if c.Role == claim.RoleArchitect {
+		addressing += productionCheckAddressing()
 	}
 	return parts.RolePromptPaths, addressing, nil
 }

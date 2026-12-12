@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -404,6 +406,57 @@ func TestAPhaseTaskDoesNotWaitOnBackgroundWorkOfAProcessFoundGone(t *testing.T) 
 			rig.deliverTesterTask()
 			rig.requireTesterSent("once the implementer's process was found gone")
 		})
+	}
+}
+
+// A review role — the reviewer, or a review role the deployment defines — works in the issue's one
+// workspace, as every role does, so its turn and its background job hold a writer's adoption of
+// that working copy whatever launch it records (supervise.Claim.ReviewLaunchGeneration): the
+// tester's phase task waits until the turn ends and the job reports it ran out.
+func TestReviewProcessesProtectTheSharedCheckout(t *testing.T) {
+	t.Parallel()
+	for _, role := range []claim.Role{claim.RoleReviewer, "security-reviewer", "critic"} {
+		for _, launchGeneration := range []uint64{0, 1, 2} {
+			t.Run(fmt.Sprintf("%s/launch=%d", role, launchGeneration), func(t *testing.T) {
+				t.Parallel()
+				rig := newBackgroundRig(t)
+				deployment := stepplan.Deployment{Roles: stepplan.BuiltinRoles()}
+				deployment.Roles[string(role)] = stepplan.RoleDef{Name: string(role), Type: stepplan.TypeReview}
+				rig.sup.deps.RoleCommits = deployment.CommitsInPhase
+				token, err := claim.NewToken(rig.project, "LEGION-209", role)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c := liveClaim(2, token, rig.sup.deps.PluginContract)
+				c.Token, c.Project, c.Tree, c.Issue, c.Role = token, rig.project, "LEGION-208", "LEGION-209", role
+				c.Generation, c.ReviewLaunchGeneration = 2, launchGeneration
+				c.ReviewLaunchHead = "the-review-head"
+				holder, _, err := rig.sup.Create(rig.ctx, c, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				rig.conns.Register(token, fake.NewConn())
+				rig.reports.put(token, c.Generation, supervise.ActivityReport{At: rig.clock.Now(), Background: true, Kinds: []string{"async-job"}})
+				if got, holds := rig.sup.claimInTurn(c.Issue, rig.tester); !holds || got != token {
+					t.Fatalf("turn holder = %s, %t, want the review process %s", got, holds, token)
+				}
+				if got, err := rig.sup.claimBackgroundWork(rig.ctx, c.Issue); err != nil || got.Holder != token {
+					t.Fatalf("background holder = %+v, %v, want the review process %s", got, err, token)
+				}
+				rig.deliverTesterTask()
+				rig.requireHeld("a review process had a turn in the shared checkout")
+				if err := holder.Handle(rig.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
+					t.Fatal(err)
+				}
+				holder.Wait()
+				rig.wake()
+				rig.requireHeld("the review turn ended but its background job still ran")
+				rig.clock.advance(time.Minute)
+				rig.reports.put(token, c.Generation, supervise.ActivityReport{At: rig.clock.Now()})
+				rig.wake()
+				rig.requireTesterSent("after the review process ended its turn and reported no background work")
+			})
+		}
 	}
 }
 

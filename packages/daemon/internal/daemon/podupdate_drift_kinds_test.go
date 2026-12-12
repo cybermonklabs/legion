@@ -307,7 +307,7 @@ func TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the claims for the lane: %v", err)
 	}
-	rig.s.refreshStalePlugins(claims, "sweep")
+	rig.s.refreshStalePlugins(rig.ctx, claims, "sweep")
 	rig.awaitClaim(claim.RoleImplementer, "the stale claim to be relaunched onto the daemon's plugins", func(c supervise.Claim) bool {
 		return c.State == supervise.StateLaunching || c.PluginContract == api.DaemonAPIVersion()
 	})
@@ -343,7 +343,7 @@ func TestAClaudeCodeClaimOnAnotherContractKeepsItsPod(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the claims for the lane: %v", err)
 	}
-	rig.s.refreshStalePlugins(claims, "sweep")
+	rig.s.refreshStalePlugins(rig.ctx, claims, "sweep")
 	rig.sweepsSettled(2)
 	rig.wantNoRound("the sweeps over a pod with a Claude Code claim on another contract")
 	if c := rig.claimOf(claim.RoleReviewer); c.State != supervise.StateReady {

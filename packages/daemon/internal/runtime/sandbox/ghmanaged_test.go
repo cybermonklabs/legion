@@ -33,7 +33,7 @@ func servingManagedUser(o *Options) {
 	served := servesOneOf(func() []ghrepo.Repository { return []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion-smoke")} })
 	installed, left := appauth.NewInstalled(), appauth.NewLeftOut()
 	apps := sourceOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, installedOnOwners{managedUser, "sjawhar"})
-	o.GitHubBundles = appauth.GitHubBundles(apps, served, ghrepo.Renames{}, installed, left, o.DeploymentApps, o.Log)
+	o.GitHubBundles = appauth.GitHubBundles(apps, served, ghrepo.Renames{}, installed, left, o.RoleApps, o.Log)
 	o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 		return appauth.GitHubDirs(served, ghrepo.Renames{}, installed, left, roles, repo)
 	}
@@ -107,7 +107,7 @@ func TestAManagedUsersGhKeysReadBackAsItsDirectoryAndItsPodHasNotDrifted(t *test
 	if projected, _ := ghProjectionOf(pod, claim.RoleTester); !slices.Contains(projected.dirs, managedUser) {
 		t.Errorf("the tester's projection reads as the directories %q, want %s among them", projected.dirs, managedUser)
 	}
-	apps, err := podAppRoles(g.r.deploymentApps, podKindFor(claim.RoleTester).roles(g.r.issueRoles))
+	apps, err := podAppRoles(g.r.roleApps.Deployed, podKindFor(claim.RoleTester).roles(g.r.issueRoles))
 	if err != nil {
 		t.Fatal(err)
 	}

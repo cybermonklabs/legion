@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -40,7 +41,7 @@ func (r *recordedHead) reads() int {
 	return r.read
 }
 
-func (r *recordedHead) answer(context.Context, string) (string, error) {
+func (r *recordedHead) answer(context.Context, string, claim.Role, claim.Token) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.read++
@@ -427,5 +428,47 @@ func TestAnotherRolesTurnEndReadsNoReviewHead(t *testing.T) {
 	h.wantCalls("Resume", 0)
 	if n := recorded.reads(); n != 0 {
 		t.Fatalf("the implementer's turns read the head %d times, want none", n)
+	}
+}
+
+func TestDeploymentReviewRolesRelaunchAtTheNewReviewHead(t *testing.T) {
+	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+	for _, role := range []string{"security-reviewer", "critic"} {
+		deployment.Roles[role] = plan.RoleDef{Name: role, Type: plan.TypeReview}
+	}
+	for _, role := range []claim.Role{"security-reviewer", "critic"} {
+		t.Run(string(role), func(t *testing.T) {
+			h := newBareHarness(t)
+			head := &recordedHead{head: "head-1"}
+			h.deps.ReviewHead, h.deps.RoleCommits = head.answer, deployment.CommitsInPhase
+			h.specs.setReviewHead("head-1")
+			c := queuedClaim()
+			token, err := claim.NewToken("legion", c.Issue, role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Token, c.Role, h.token = token, role, token
+			if err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			h.reach(StateIdle)
+			if got := h.claim().ReviewLaunchHead; got != "head-1" {
+				t.Fatalf("%s launch recorded head %q, want head-1", role, got)
+			}
+			head.set("head-2")
+			h.specs.setReviewHead("head-2")
+			h.must(RequestDeliver{Claim: token, Task: "review the new head"})
+			h.m.Wait()
+			if got := h.wantCalls("Resume", 1)[0].Spec.ReviewHead; got != "head-2" {
+				t.Fatalf("%s relaunched at %q, want head-2", role, got)
+			}
+			h.wantPrompts(1)
+			h.relaunched()
+			h.m.Wait()
+			if prompts := h.wantPrompts(2); !strings.Contains(prompts[1].Message, "review the new head") {
+				t.Fatalf("%s's new process was sent %q", role, prompts[1].Message)
+			}
+		})
 	}
 }

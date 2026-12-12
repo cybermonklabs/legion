@@ -404,38 +404,42 @@ func (r *doneByChecksRig) walk(step string, run func()) {
 }
 
 // walkToMerging walks the walk's issue, a root, from its first step to merging on its pull request
-// number at head (walkToReviewing, then walkReviewingToMerging), each step's barrier the phase the
-// issue reaches.
+// number at head (walkToReview, then walkReviewToMerging), each step's barrier the phase the issue
+// reaches.
 func (r *doneByChecksRig) walkToMerging(number int, head string) {
 	r.t.Helper()
-	r.walkToReviewing(head)
-	r.walkReviewingToMerging(number, head)
+	r.walkToReview(head)
+	r.walkReviewToMerging(number, head)
 }
 
 // walkToMergingPassingBefore walks the walk's issue, a root, to merging on its pull request number
 // at head as walkToMerging does, with a pass of its check before the merge
-// (doneByChecksBeforeCheck) at head recorded once it reaches reviewing, before its review.
+// (doneByChecksBeforeCheck) at head recorded once its tester passed, before its review.
 // It answers that pass's real result ID, which a caller can retract through Dispatch.
 func (r *doneByChecksRig) walkToMergingPassingBefore(number int, head string) string {
 	r.t.Helper()
-	r.walkToReviewing(head)
+	r.walkToReview(head)
 	result := r.recordCheck(doneByChecksBeforeCheck, "pass", head)
-	r.walkReviewingToMerging(number, head)
+	r.walkReviewToMerging(number, head)
 	return result
 }
 
-// walkToReviewing walks the walk's issue, a root, from its first step to reviewing at head: its
-// planning, its implementing and its testing.
-func (r *doneByChecksRig) walkToReviewing(head string) {
+// walkToReview walks the walk's issue, a root, from its first step to its review at head: its
+// planning, its implementing and its testing. On explicitly stored steps that join the tester and
+// reviewer, the issue then stands in testing, its reviewer started beside its tester at the
+// implementer's pass. On serial steps, including this release's default, it stands in reviewing
+// (walkTesting).
+func (r *doneByChecksRig) walkToReview(head string) {
 	r.t.Helper()
 	r.walkPlanning()
 	r.walkImplementing(head)
 	r.walkTesting()
 }
 
-// walkReviewingToMerging walks the walk's issue from reviewing to merging on its pull request
-// number at head: its review, its sign-off and its retro.
-func (r *doneByChecksRig) walkReviewingToMerging(number int, head string) {
+// walkReviewToMerging walks the walk's issue from its review to merging on its pull request number
+// at head, its tester having passed at head: its review, which moves it to accepting, its sign-off
+// and its retro.
+func (r *doneByChecksRig) walkReviewToMerging(number int, head string) {
 	r.t.Helper()
 	r.walkReview(number, head)
 	r.walkSignOff()
@@ -459,14 +463,26 @@ func (r *doneByChecksRig) walkImplementing(head string) {
 	})
 }
 
-// walkTesting is one round of the tester, which passes.
+// walkTesting is one round of the tester, which passes. On stored steps whose tester and reviewer
+// run together, the pass moves nothing until the review is in, so the issue stays in testing.
+// On serial steps, including this release's default, the pass moves it to reviewing (testedInto).
 func (r *doneByChecksRig) walkTesting() {
 	r.t.Helper()
-	r.walk("testing", func() { r.stepOn(claim.RoleTester, "test", testCompletion, phase.Reviewing) })
+	r.walk("testing", func() { r.stepOn(claim.RoleTester, "test", testCompletion, r.testedInto(r.key)) })
+}
+
+func (r *doneByChecksRig) testedInto(issue string) phase.Phase {
+	r.t.Helper()
+	if r.runsTogetherOf(issue) {
+		return phase.Testing
+	}
+	return phase.Reviewing
 }
 
 // walkReview is the reviewer's round on pull request number at head, which it ends with its own
-// approval (reviewOf).
+// approval (reviewOf), and which moves the issue to accepting: its tester passed at head, so on
+// stored joined steps the approval is the last report of the join. On serial steps, including
+// this release's default, the issue stood in reviewing.
 func (r *doneByChecksRig) walkReview(number int, head string) {
 	r.t.Helper()
 	r.walk(fmt.Sprintf("an approving review of #%d at %s", number, head), func() { r.reviewOf(r.key, number, head, phase.Accepting) })

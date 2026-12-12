@@ -55,12 +55,12 @@ func (r *ownerStepsRig) planningRow() record.Assignment {
 
 // The project declares the experiment planning at mode on at its arm b, so the experiment's whole
 // share is on the second group, whose issues run the project's default steps. The issue drawn
-// there starts at planning. While its implementer works, its owner gives plan.md with the one
-// block default and a new text. register_plan answers 200 and names step 2, the implementer. The
-// issue keeps its group, the version keeps the source default, and the tester's and the
-// reviewer's start tasks hold the new text and the project's default steps. While the reviewer
-// works, the owner gives a version whose block
-// default names steps. Legion refuses it PLAN_NOT_TAKEN, not PLAN_REFUSED, and keeps the version
+// there starts at planning on explicitly stored joined defaults, while the current project
+// default stays serial. While its implementer works, its owner gives plan.md with the one block
+// default and a new text. register_plan answers 200 and names step 2, the implementer. The issue
+// keeps its group, the version keeps the source default, and the tester's and the reviewer's start
+// tasks hold the new text and the stored joined steps. While the reviewer works, the owner gives
+// a version whose block default names steps. Legion refuses it PLAN_NOT_TAKEN, not PLAN_REFUSED, and keeps the version
 // in force. The control takes out the exception for a change of the text alone: Legion then
 // refuses the first version PLAN_NOT_TAKEN, and the test fails there.
 func TestTheSecondGroupTakesAChangeOfTheTextOfDefault(t *testing.T) {
@@ -72,6 +72,7 @@ func TestTheSecondGroupTakesAChangeOfTheTextOfDefault(t *testing.T) {
 	if got := r.planningRow(); got != secondGroup {
 		t.Fatalf("%s was drawn into %+v, want %+v: the experiment's whole share is on its arm b", r.key, got, secondGroup)
 	}
+	r.seedStoredDefaultReviewJoin()
 	r.openGate(phase.Planning)
 	r.plan()
 	implementer := r.worker(claim.RoleImplementer)
@@ -96,14 +97,16 @@ func TestTheSecondGroupTakesAChangeOfTheTextOfDefault(t *testing.T) {
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 	tester := r.worker(claim.RoleTester)
 	holdsText(t, "tester", takeText(tester), now, was)
-	r.finish(tester, "test", testCompletion, phase.Reviewing)
+	// The reviewer starts with the tester on the same head and takes its task while the tester's
+	// turn runs: a review role commits nothing in its phase, so its task takes no working-copy
+	// adoption and waits for no other claim's turn.
 	task := takeText(r.worker(claim.RoleReviewer))
 	holdsText(t, "reviewer", task, now, was)
-	if steps := " Steps: 1 planner, 2 implementer, 3 tester, 4 reviewer, 5 acceptance:owner then"; !strings.Contains(task, "Task: default. Step 4 of 5: reviewer.") ||
+	if steps := " Steps: 1 planner, 2 implementer, 3 tester + 4 reviewer, 5 acceptance:owner then"; !strings.Contains(task, "Task: default. Step 4 of 5: reviewer.") ||
 		!strings.Contains(task, steps) {
 		t.Fatalf("the reviewer's start task = %q, want step 4 of the task default on the project's default steps", task)
 	}
-
+	r.finish(tester, "test", testCompletion, phase.Testing)
 	r.editPlan(document, map[string]any{"op": "retype", "block": "default", "type": "plan_task",
 		"attributes": map[string]any{"steps": "implementer reviewer"}}, 2)
 	status, body := r.registerPlan(document, 2)

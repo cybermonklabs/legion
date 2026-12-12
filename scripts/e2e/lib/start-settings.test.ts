@@ -1916,6 +1916,38 @@ function withoutLines(entries: readonly string[]): string[] {
   return entries.map((entry) => entry.replace(/^([^:]*:)\d+(?=: )/, "$1")).sort();
 }
 
+/** The text of an array refusal that comes before the words that reach the array, as
+ *  readCommand writes it: `"$x": an array whose words come at run time, from "$a" "${!b}"`. */
+const arrayOrigins = ": an array whose words come at run time, from ";
+
+/** `entry` with the words its array refusal names after `from` (arrayOrigins) sorted, and every
+ *  other byte kept; an entry with no such list stays as it is. The reader keeps those words in a
+ *  set (Taint.unread), in the order its rounds reached them, so their order says nothing about
+ *  the checkout, and an edit to another file can move it. Sorting both sides of a comparison
+ *  drops only that order: a word added or removed, or named a second time, still changes the
+ *  entry. The list is read as the arguments of `:`, each one shell word as shfmt parses it, and a
+ *  list that is not those words joined by one space each throws, naming the entry, rather than
+ *  lose a word. */
+function withOriginsSorted(entry: string): string {
+  const at = entry.indexOf(arrayOrigins);
+  if (at === -1) return entry;
+  const head = entry.slice(0, at + arrayOrigins.length);
+  const list = entry.slice(head.length);
+  const source = `: ${list}`;
+  const parsed = parseShellText(`start-settings-origins:${list}`, source);
+  if ("error" in parsed)
+    throw new Error(`the words of ${entry} are not shell words: ${parsed.error}`);
+  const text = Buffer.from(source);
+  const statements = nodes(parsed.tree, "Stmts");
+  const call = child(statements[0], "Cmd");
+  const origins = nodes(call, "Args")
+    .slice(1)
+    .map((word) => sourceOf(text, word));
+  if (statements.length !== 1 || call?.Type !== "CallExpr" || origins.join(" ") !== list)
+    throw new Error(`the words of ${entry} are not shell words joined by one space each`);
+  return `${head}${origins.sort().join(" ")}`;
+}
+
 /** A fresh tree for each control, laid out as the checkout is. A control written in the checkout
  *  is read by every scan of it that runs beside it on another worker, as a script of the tree: the
  *  rows above would report its planted leak or its refused source as real ones, or fail on a file
@@ -2006,7 +2038,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // A new refusal, or an exception no longer refused, fails this row. All files share one
   // namespace, so each group names where its unread words originate.
   // A refusal matches by its file, word and reason (withoutLines): a line written below says
-  // where it was found when it was named, and the row does not check it.
+  // where it was found when it was named, and the row does not check it. In an array's refusal,
+  // the words named after `from` match in any order, each as many times as it is named
+  // (withOriginsSorted).
   test("every start's settings can be read, but for the words named here", () => {
     const exceptions: { why: string; refused: string[] }[] = [
       {
@@ -2477,8 +2511,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       },
     ];
     expect(exceptions.every(({ why }) => why.length > 0)).toBe(true);
-    expect(withoutLines(unreadableStarts())).toEqual(
-      withoutLines(exceptions.flatMap(({ refused }) => refused))
+    expect(withoutLines(unreadableStarts().map(withOriginsSorted))).toEqual(
+      withoutLines(exceptions.flatMap(({ refused }) => refused).map(withOriginsSorted))
     );
   });
 

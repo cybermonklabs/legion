@@ -31,11 +31,11 @@ func TestARefreshOfALetGoPaneLeavesTheRelaunchsBundle(t *testing.T) {
 				}
 				relaunched = true
 			}
-			r.newGitHubBundles = appauth.BundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			r.newGitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 				if !relaunched {
 					relaunch()
 				}
-				return staticCredential(ctx, role, repo)
+				return staticCredential(ctx, issue, role, repo)
 			})
 			if name == "before the refresh snapshot" {
 				relaunch()
@@ -118,7 +118,7 @@ func credentialRelaunchRig(t *testing.T) (*Runtime, runtime.Locator, runtime.Loc
 		tracked:              map[string]*trackedProcess{},
 		writeBundle:          ghconfig.WriteBundle,
 	}
-	bundle, err := staticCredential(context.Background(), claim.RoleImplementer, repo)
+	bundle, err := staticCredential(context.Background(), "", claim.RoleImplementer, repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func credentialRelaunchRig(t *testing.T) (*Runtime, runtime.Locator, runtime.Loc
 
 func replaceCredentialPane(ctx context.Context, r *Runtime, old, next runtime.Locator, repo ghrepo.Repository) error {
 	r.untrack(old)
-	bundle, err := staticCredential(ctx, claim.RoleTester, repo)
+	bundle, err := staticCredential(ctx, "", claim.RoleTester, repo)
 	if err != nil {
 		return err
 	}

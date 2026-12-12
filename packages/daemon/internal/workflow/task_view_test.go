@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -15,10 +16,10 @@ import (
 )
 
 // planTask is one task of a plan these tests write through the store: its id, each of its steps
-// as `role` or `role:key` with the name of the step's agent beside it, the tasks it needs, and
-// where it stands. The agents are named as given: this release names one agent of each role of an
-// issue (record.NameAgents), and a plan of several tasks of one role needs one agent for each,
-// whose name the test gives.
+// as `role` or `role:key`, with a leading `+` (plan.JoinMark) on a step that runs together with
+// the step before it, the name of the step's agent beside it, the tasks it needs, and where it
+// stands. seedTasks writes each step's Agent exactly as the test gives it.
+// It calls record.PutPlan directly, so record.NameAgents names none of these agents.
 type planTask struct {
 	id     string
 	steps  []string
@@ -42,12 +43,20 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 		rows = append(rows, record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
 			Needs: task.needs, State: task.state, Place: task.place})
 		for i, word := range task.steps {
-			role, agentKey, _ := strings.Cut(word, ":")
+			role, agentKey, joined := stepWord(word)
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,
-				Type: roles[role].Type, Agent: task.agents[i]})
+				Type: roles[role].Type, Agent: task.agents[i], Together: joined})
 		}
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutPlan(t.Context(), tx, v, rows, steps) })
+}
+
+// stepWord is one step word of a planTask or a keyedTask: its role, its agent key ("" for none),
+// and whether a leading plan.JoinMark runs it together with the step before it.
+func stepWord(word string) (role, key string, together bool) {
+	together = strings.HasPrefix(word, plan.JoinMark)
+	role, key, _ = strings.Cut(strings.TrimPrefix(word, plan.JoinMark), ":")
+	return role, key, together
 }
 
 // onTask runs act in one transaction, as a fact applies it (applyInTx), on the scope of task of key
@@ -58,6 +67,9 @@ func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, 
 		issue, err := engine.store.Issue(ctx, tx, key)
 		if err != nil {
 			return err
+		}
+		if issue == nil {
+			return fmt.Errorf("the store holds no %s", key)
 		}
 		s, err := engine.scopeOf(ctx, tx, *issue, task)
 		if err != nil {

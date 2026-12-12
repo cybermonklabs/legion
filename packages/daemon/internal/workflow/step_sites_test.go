@@ -397,6 +397,59 @@ func TestTwoEndsOfOneRunQueueOneRow(t *testing.T) {
 	}
 }
 
+// Admission records both members on their own scopes. A numbered follower must not fall back
+// to its plain role claim, and another promotion must not duplicate either open record.
+func TestThePromotionRecordsEachJoinedStepsOwnNumberedAgent(t *testing.T) {
+	t.Parallel()
+	for _, joined := range []struct {
+		words string
+		at    phase.Phase
+		roles []claim.Role
+	}{
+		{"tester+reviewer", phase.Testing, []claim.Role{claim.RoleTester, claim.RoleReviewer}},
+		{"reviewer+tester", phase.Reviewing, []claim.Role{claim.RoleReviewer, claim.RoleTester}},
+	} {
+		t.Run(joined.words, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := stepEngine(nil)
+			root := stepRoot(t, pool, joined.at)
+			seedRunningPlan(t, pool, root.Key, root.Generation, 2, "implementer", joined.words)
+			if _, err := pool.Exec(t.Context(), `update plan_steps set agent = role || '-2'
+				where issue = $1 and generation = $2 and position in (2, 3)`, root.Key, int64(root.Generation)); err != nil {
+				t.Fatalf("name the joined agents: %v", err)
+			}
+			// Promotion precedes the boot pass: this run must get a counted start, not an
+			// uncounted upgrade row that StartStepRecord correctly leaves open.
+			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				return engine.StartStepRecord(ctx, tx, root)
+			})
+			onStored(t, pool, engine, root.Key, engine.StartStepRecord)
+			writes := stepWrites(t, pool, root.Key)
+			if len(writes) != 2 {
+				t.Fatalf("two promotions wrote %+v, want one start of each joined step", writes)
+			}
+			for i, role := range joined.roles {
+				want, err := claim.AgentToken("legion", root.Key, claim.Agent(string(role)+"-2"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				write := writes[i]
+				place := record.StepPlace{Task: "a", Kind: "step", Place: i + 2}
+				if !isStart(write) || write.Task != "a" || write.Step != i+2 || write.Role != string(role) ||
+					write.Agent != string(want) || write.ID != StepID(root.Key, root.Generation, place, 1) {
+					t.Fatalf("the %s's promotion record = %+v, want step %d of a under %s", role, write, i+2, want)
+				}
+			}
+			if got := issueOf(t, pool, engine, root.Key); got.Phase != joined.at {
+				t.Fatalf("promotion changed the join phase to %s, want %s", got.Phase, joined.at)
+			}
+			if got := taskOf(t, pool, engine, root.Key); got.Place != stepPlace(2) {
+				t.Fatalf("promotion changed the join's place to %+v, want step 2", got.Place)
+			}
+		})
+	}
+}
+
 // seedLaunch writes the claim_launches row of agent's launch at generation as the claim write that
 // records its process adds it (store's upsertClaim), naming profile, none for "".
 func seedLaunch(t *testing.T, pool *pgxpool.Pool, agent string, generation uint64, profile string) {
@@ -840,9 +893,11 @@ func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
 // An issue at admitted runs no step: the architect works that phase (phase.RoleFor), and the
 // task's first step is planning. So an end and a start of the step an issue at admitted stands in
 // write nothing, and the opening of its gate (StartFirstPhase) writes the start of planning and no
-// end. It is what the three readers of phase.RoleFor in steps.go answer for admitted
-// (internal/textcheck's roleForReaders): startAgent and upgradedStart are never asked there, and
-// endOfTransition's answer is read by no end.
+// end. It is what the readers of the phase's role in steps.go answer for admitted: startAgent,
+// upgradedStart and endOfTransition read the walk's ending role (Walk.endingRole), which is
+// RoleFor everywhere but a stored plan's step, and upgradedStart's one read of phase.RoleFor
+// (internal/textcheck's roleForReaders) is the retro's role at merging. startAgent and
+// upgradedStart are never asked there, and endOfTransition's answer is read by no end.
 func TestAnIssueAtAdmittedRunsNoStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

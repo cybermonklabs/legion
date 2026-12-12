@@ -14,10 +14,10 @@ import (
 
 // Each statement that picks one role's row of an issue among many issues' rows answers from the
 // row PhaseRowOf picks over the same rows (Phases): PhaseEntries, the implementer's commit of
-// HandedOffWithoutOpenOrMergedPullRequest, and the reviewer's row of DeferredReviewRows and
-// HasDeferredReviewRows. The rows of one role are written where the row now is not the first
-// written and rows stand level on entry, so neither the table's order nor the entry alone decides.
-// A stuck review's wait on an older row of the reviewer is no due review, and one on the row now is.
+// HandedOffWithoutOpenOrMergedPullRequest, and the reviewer's row of DeferredReviewRows. The rows
+// of one role are written where the row now is not the first written and rows stand level on
+// entry, so neither the table's order nor the entry alone decides. A stuck review's wait on an
+// older row of the reviewer is no due review, and one on the row now is.
 //
 // The record keys phases by the issue, the role and the step, so it holds several rows of one
 // role, which PutPhase writes.
@@ -121,11 +121,6 @@ func TestEveryStatementOfARolesRowAnswersFromItsRowNow(t *testing.T) {
 			must(t, err)
 			if got := claims(due); !slices.Equal(got, tc.want) {
 				t.Errorf("DeferredReviewRows(%s) = the rows of %q, want %q: the reviewer's row now where it waits, and no other", tc.project, got, tc.want)
-			}
-			has, err := records.HasDeferredReviewRows(ctx, tx, tc.project, completedBy)
-			must(t, err)
-			if has != (len(tc.want) > 0) {
-				t.Errorf("HasDeferredReviewRows(%s) = %t, want %t", tc.project, has, len(tc.want) > 0)
 			}
 		}
 	})

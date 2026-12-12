@@ -20,11 +20,14 @@ import (
 // tasks; a run with no plan rows is its issue itself, walking today's line (noPlanScope). Every
 // function that starts, moves, holds, stops or restarts a step takes one, and its fields are
 // unexported, so no package but workflow can make or change a scope: a bare record.Issue reaches
-// no step, and the one place a run with no plan rows becomes a scope is noPlanScope.
+// no step, and the one place a run with no plan rows becomes a scope is noPlanScope. join is the
+// phase the task stands at where the scope is the view of a later step of the join at the task's
+// place (stepView), whose copy stands at that step's own phase; "" for every other scope.
 type TaskScope struct {
 	issue record.Issue
 	walk  Walk
 	plan  *record.StoredPlan
+	join  phase.Phase
 }
 
 // Task is the id of s's task: a task of the plan, or defaultTask for a run with no plan rows.
@@ -310,32 +313,44 @@ func pullRequestIssueScope(ctx context.Context, store record.Store, tx pgx.Tx, p
 	return s, err == nil, err
 }
 
-// settlementReach is the copy of issue a CI settlement of pr, a pull request of issue, is told and
-// woken on (tellChecks, settlementWakeRoles), and the task whose steps alone it reaches (ownSteps):
-// where issue's plan holds several tasks, the task whose branch pr is on (pullRequestScopeOn) and
-// the copy read for it, which stands where that task stands, so no step of another task hears of
-// it. A plan of one task, a run with no plan rows, and a pull request on a branch no one task of a
-// plan of several holds reach issue itself and each of its steps (task ""), as before tasks held
-// branches of their own. A pull request whose branch is no task's (record.PullRequest.Task "",
-// read from the plan at the issue's generation in this transaction), which every pull request of a
-// run with no plan rows is, reaches issue itself with no read of the plan.
+// settlementReach is the copy of issue a CI settlement of pr, a pull request of issue, is woken on
+// (settlementWakeRoles), and the task whose steps alone it reaches (ownSteps): settlementReachOn
+// on the plan at the issue's generation, read in this transaction. A pull request whose branch is
+// no task's (record.PullRequest.Task ""), which every pull request of a run with no plan rows is,
+// reaches issue itself with no read of the plan. tellChecks reads the plan itself, once for its
+// two readers, and calls settlementReachOn.
 func (e *Engine) settlementReach(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (record.Issue, string, error) {
 	if pr.Task == "" {
 		return issue, "", nil
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil || len(stored.Tasks) <= 1 {
+	if err != nil {
 		return issue, "", err
+	}
+	reached, task := settlementReachOn(issue, stored, pr)
+	return reached, task, nil
+}
+
+// settlementReachOn is settlementReach on stored, the plan of issue's run, which the caller read,
+// nil where it read none: where that plan holds several tasks, the task whose branch pr is on
+// (pullRequestScopeOn) and the copy read for it, which stands where that task stands, so no step
+// of another task hears of it. A plan of one task, a run with no plan rows, a pull request whose
+// branch is no task's (record.PullRequest.Task "") and a pull request on a branch no one task of a
+// plan of several holds reach issue itself and each of its steps (task ""), as before tasks held
+// branches of their own.
+func settlementReachOn(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (record.Issue, string) {
+	if pr.Task == "" || stored == nil || len(stored.Tasks) <= 1 {
+		return issue, ""
 	}
 	s, ok := pullRequestScopeOn(issue, stored, pr)
 	if !ok {
-		return issue, "", nil
+		return issue, ""
 	}
-	return s.issue, s.walk.Task, nil
+	return s.issue, s.walk.Task
 }
 
 // ownSteps is each of steps that is a step of task (record.RunningStep.Task), and each of them for
-// task "", a settlement that reaches every step of its issue (settlementReach).
+// task "", a settlement that reaches every step of its issue (settlementReachOn).
 func ownSteps(steps []record.RunningStep, task string) []record.RunningStep {
 	if task == "" {
 		return steps
@@ -723,7 +738,9 @@ func (s TaskScope) pullRequestTask() string {
 // startMidPhaseMembers): the scope of the task whose step role works among the steps that take
 // work (OpenStepsOf, the first in task id order, as the promotion takes each role once), else the
 // plan's task that merges. The promotion starts the role (StartPromotedWorker) on it. A run with
-// no plan rows is its issue.
+// no plan rows is its issue. Where role works a later step of the join that task stands at, the
+// scope is that step's view (TaskScope.of), so the entry the promotion raises, its task and its
+// step record are that step's own.
 func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -732,7 +749,7 @@ func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 	open := OpenStepsOf(issue)
 	if at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == role }); at >= 0 {
 		if s, ok := scopeOn(issue, stored, open[at].Task); ok {
-			return s, nil
+			return s.of(role), nil
 		}
 	}
 	return mergingScopeOn(issue, stored)

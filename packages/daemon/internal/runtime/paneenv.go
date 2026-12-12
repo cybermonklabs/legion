@@ -56,7 +56,9 @@ const SessionExclusiveValue = "1"
 // LEGION_PRIVATE_NAME_RULES is leakguard.RulesSecret and LEGION_GIT_ORIGIN_CA is
 // workspace.GitOriginCASecret, written out so that this package imports neither the leak guard nor
 // the workspace package for one name; internal/daemon's
-// TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable holds the spellings together.
+// TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable holds the spellings together. The tmux
+// runtime writes each a launch carries to a file of the launch's claim in SecretsDir, named for it
+// lowercased (claimFiles).
 var launchSecrets = []string{"ENVOY_TOKEN", "LEGION_GIT_ORIGIN_CA", "LEGION_PRIVATE_NAME_RULES", "NATS_NKEY_SEED"}
 
 // urlPassword is a URL whose userinfo carries a password, `scheme://user:password@`, anywhere in

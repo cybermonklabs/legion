@@ -74,6 +74,9 @@ type stepRecordsRig struct {
 	// (overrides.streamWaitBegan) before it answered: what a test reads to tell a request that
 	// waited for its agent's stream from one that applied at once.
 	waited bool
+	// logTo, where a test sets it, is where each later boot writes the daemon's own log, in the
+	// text form liveProof.log writes, in place of the file liveDaemonLogEnv names.
+	logTo io.Writer
 	// logs is the daemon's JSON log across every boot of the rig, which usedReads and emptyReads
 	// read.
 	logs *syncBuffer
@@ -165,47 +168,47 @@ type walkIssue struct {
 // newStepRecordsRig is newStepRecordsRigWith for a run of issues issues over the package's broker
 // and a Dispatch of this checkout, which the package's own tests run. The live drivers call
 // newStepRecordsRigWith themselves, through newStepRecordsLive (step_records_live_test.go).
-func newStepRecordsRig(t *testing.T, issues int) *stepRecordsRig {
+func newStepRecordsRig(t *testing.T, issues int, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
 	t.Helper()
-	return newStepRecordsRigWith(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), issues)
+	return newStepRecordsRigWith(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), issues, beforeBoot...)
 }
 
 // newStepRecordsRigWith sets up dispatch, a running Dispatch, with the run's project, its
 // default repository and issues issues, seeds the daemon's store of proof with each issue at
 // admitted, its gate approved, on an open pull request of its own GitHub reports clean, boots the
-// daemon at Dispatch and registers each tree's architect. The admission pass then starts planning,
-// the first step of each walk. The walk's steps act on the first issue until on moves them. The
-// project names no setting of its own, and the daemon reads the test process's environment
+// daemon at Dispatch and registers each tree's architect. beforeBoot seeds any stored-plan fixture
+// before admission starts the first step. The walk's steps act on the first issue until on moves them.
+// The project names no setting of its own, and the daemon reads the test process's environment
 // (newStepRecordsRigOn).
-func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int) *stepRecordsRig {
+func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
 	t.Helper()
-	return newStepRecordsRigOn(t, proof, dispatch, issues, nil)
+	return newStepRecordsRigOn(t, proof, dispatch, issues, nil, beforeBoot...)
 }
 
 // newStepRecordsRigOn is newStepRecordsRigWith with environ the environment every boot's daemon
 // reads (nil for the test process's own).
-func newStepRecordsRigOn(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, environ []string) *stepRecordsRig {
+func newStepRecordsRigOn(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, environ []string, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
 	t.Helper()
 	return newStepRecordsRigOnSeeded(t, proof, dispatch, issues, environ, func(r *stepRecordsRig, created createdIssue, spec string) bool {
 		r.seed(created.Rank, created.LastSeq, spec)
 		return true
-	})
+	}, beforeBoot...)
 }
 
 // newStepRecordsRigSeeded is newStepRecordsRigWith whose seed of each issue is seed, called with
 // the walk on that issue, the issue as Dispatch answered its last write and its approved spec id:
 // it records the issue in the store as the test needs it, and answers whether it recorded its
 // architect's claim a launch the boot relaunches (seedArchitect), whose architect the rig then
-// registers.
-func newStepRecordsRigSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, seed func(*stepRecordsRig, createdIssue, string) bool) *stepRecordsRig {
+// registers. beforeBoot runs after every issue's seed and before the daemon boots.
+func newStepRecordsRigSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, seed func(*stepRecordsRig, createdIssue, string) bool, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
 	t.Helper()
-	return newStepRecordsRigOnSeeded(t, proof, dispatch, issues, nil, seed)
+	return newStepRecordsRigOnSeeded(t, proof, dispatch, issues, nil, seed, beforeBoot...)
 }
 
 // newStepRecordsRigOnSeeded is newStepRecordsRigOn whose seed of each issue is seed, as
 // newStepRecordsRigSeeded calls it.
 func newStepRecordsRigOnSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, environ []string,
-	seed func(*stepRecordsRig, createdIssue, string) bool) *stepRecordsRig {
+	seed func(*stepRecordsRig, createdIssue, string) bool, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
 	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
 	// project, so the run's project is a short one of its own.
@@ -236,6 +239,9 @@ func newStepRecordsRigOnSeeded(t *testing.T, proof liveProof, dispatch *scratchD
 		r.on(created.Key)
 		r.github.open("legion/"+r.key, r.number)
 		launched[created.Key] = seed(r, created, spec)
+	}
+	for _, seed := range beforeBoot {
+		seed(r)
 	}
 	r.boot()
 	// The architect's pane is met at the boot's relaunch, so it is a live session before any
@@ -415,7 +421,11 @@ func (r *stepRecordsRig) boot() {
 	if r.tune != nil {
 		r.tune(&o)
 	}
-	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
+	own := r.log()
+	if r.logTo != nil {
+		own = slog.New(slog.NewTextHandler(r.logTo, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
+	logger := slog.New(slog.NewMultiHandler(own.Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
 
@@ -571,10 +581,44 @@ func (r *stepRecordsRig) implement() {
 // testCompletion is the tester's completion of a round it passes.
 var testCompletion = api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass"}
 
-// test is one round of the tester, which passes.
+// test is one round of the tester, which passes. On a stored walk whose steps run the tester and
+// reviewer together (runsTogether), the pass moves nothing until the review is in, so the issue
+// stays in testing. On serial steps, including this release's default and a run with no plan rows,
+// the pass moves it to reviewing.
 func (r *stepRecordsRig) test() {
 	r.t.Helper()
-	r.work(claim.RoleTester, "test", testCompletion, phase.Reviewing)
+	next := phase.Reviewing
+	if r.runsTogether() {
+		next = phase.Testing
+	}
+	r.work(claim.RoleTester, "test", testCompletion, next)
+}
+
+// runsTogether is runsTogetherOf the walk's issue.
+func (r *stepRecordsRig) runsTogether() bool {
+	r.t.Helper()
+	return r.runsTogetherOf(r.key)
+}
+
+// runsTogetherOf says whether the stored steps of issue, an issue of the run, join a step to the
+// one before it (plan_steps.together). This release's default steps are serial. A store rolled back
+// below the mark, or below the plan's tables, holds no join: each step's row is read as a whole, so
+// a store without the column answers false, and so does one without the table.
+func (r *stepRecordsRig) runsTogetherOf(issue string) bool {
+	r.t.Helper()
+	ctx := context.Background()
+	var stored, joined bool
+	if err := r.st.Pool().QueryRow(ctx, `select to_regclass('plan_steps') is not null`).Scan(&stored); err != nil {
+		r.t.Fatalf("read whether the store holds the steps of a plan: %v", err)
+	}
+	if !stored {
+		return false
+	}
+	if err := r.st.Pool().QueryRow(ctx, `select exists (select 1 from plan_steps s where s.issue = $1 and to_jsonb(s)->>'together' = 'true')`,
+		issue).Scan(&joined); err != nil {
+		r.t.Fatalf("read whether the steps of %s run together: %v", issue, err)
+	}
+	return joined
 }
 
 // retro is the implementer's retro rating the plan 4 (rate, stepRecordsRating).
@@ -1305,8 +1349,10 @@ type stepClaimant struct {
 	bootToken string
 	prompts   chan shimwire.Prompt
 	mu        sync.Mutex
-	// model is the model the agent's answers name, `<provider>/<model>`: stepRecordsModel until
-	// its test gives the agent another.
+	// model is the model the agent's answers name, `<provider>/<model>`: the model its launch's
+	// spec named (runtime.SpawnSpec.Model: a role of the deployment's own model, or the model a role
+	// of the issue's plan names), and stepRecordsModel for a launch that named none, until its test
+	// gives the agent another.
 	model string
 	// sh is the shim's connection to the daemon now running, which a restart replaces.
 	sh *shim
@@ -1319,8 +1365,8 @@ type stepClaimant struct {
 	// oldest first.
 	alone      []string
 	aloneTurns aloneTurnQueue
-	// setModel is the launch's set model, which each read of its totals reports. It is
-	// stepRecordsModel at creation, and serve reads it under mu.
+	// setModel is the launch's model, or stepRecordsModel where the spec named none.
+	// serve reads it under mu.
 	setModel string
 	// counts, outsideForm and overflowed are the launch's calls, counted by the shim's rule
 	// (count). read numbers the reads answered and the final totals. mu guards all four, and
@@ -1367,8 +1413,12 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	r.built.mu.Lock()
 	address := r.built.address
 	r.built.mu.Unlock()
-	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: stepRecordsModel,
-		setModel: stepRecordsModel, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+	model := launch.Model
+	if model == "" {
+		model = stepRecordsModel
+	}
+	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: model,
+		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.secret = c.register(launch.BootToken)
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
@@ -1785,12 +1835,16 @@ func (c *stepClaimant) waitState(state supervise.ClaimState) {
 }
 
 // answer is the agent's model (c.model, `<provider>/<model>`) answering, which Oh My Pi's
-// message_end names as message.provider and message.model. It counts the call first, as the shim
-// counts each frame before the daemon reads it.
+// message_end names as message.provider and message.model. A model that names no provider, as a
+// role's `model` setting may (prober-model), is message.model alone, which the daemon records as
+// it is. It counts the call first, as the shim counts each frame before the daemon reads it.
 func (c *stepClaimant) answer() {
 	t := c.r.t
 	t.Helper()
-	provider, model, _ := strings.Cut(c.model, "/")
+	provider, model, named := strings.Cut(c.model, "/")
+	if !named {
+		provider, model = "", c.model
+	}
 	frame, err := json.Marshal(map[string]any{"type": "message_end", "message": map[string]any{"role": "assistant", "provider": provider, "model": model}})
 	if err != nil {
 		t.Fatal(err)

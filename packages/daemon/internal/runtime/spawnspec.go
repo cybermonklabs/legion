@@ -24,10 +24,10 @@ func IsEnvName(name string) bool { return envName.MatchString(name) }
 // daemon's state directory the daemon prunes it (internal/daemon/secrets.go): a claim's files go
 // when the claim is written with no process, and at boot every regular file that no claim with a
 // process owns goes, except the Dispatch token file; subdirectories are never pruned, except a
-// claim's `-gh` directory (GHConfigDir), which goes with the claim's files. So a claim's file is
-// named for its claim token (`<claim>` or `<claim>-<name>`), and a file the daemon holds across
-// claims is a subdirectory (config.ProviderEnvDir) or is kept by name in boot's prune. In a
-// Sandbox pod it is on the worker container's memory-backed state volume, which goes with the pod.
+// claim's `-gh` directory (GHConfigDir), which goes with the claim's files. A claim owns the names
+// ClaimOwns lists for its token and no other, and a file the daemon holds across claims is a
+// subdirectory (config.ProviderEnvDir) or is kept by name in boot's prune. In a Sandbox pod it is
+// on the worker container's memory-backed state volume, which goes with the pod.
 func SecretsDir(stateDir string) string { return filepath.Join(stateDir, "secrets") }
 
 // SecretFilePath is the secret file name in SecretsDir: `<state_dir>/secrets/<name>`.
@@ -50,13 +50,61 @@ type ControllerCredential func(ctx context.Context, defaultOwner string) (ghconf
 // directory empty.
 var ErrNoGitHubOwner = errors.New("the App is installed on no account, so there is no GitHub owner to mint a lease for")
 
-// GHConfigDir is the tmux pane's bundle root (LEGION_GH_OWNERS_DIR): `<state_dir>/secrets/<claim>-gh`,
-// the directory holding the claim's gh bundle (ghconfig.WriteBundle), named for its claim token so
-// the daemon prunes it with the claim's other secret files. Its default owner's directory
-// (ghconfig.Dir) is the pane's GH_CONFIG_DIR. A pod has no use for it: there the files are a
-// Secret volume the manifest mounts.
+// GHConfigDir is the tmux pane's bundle root (LEGION_GH_OWNERS_DIR): `<state_dir>/secrets/<claim>-gh`
+// (claim.GHDirSuffix), the directory holding the claim's gh bundle (ghconfig.WriteBundle), named
+// for its claim token so the daemon prunes it with the claim's other secret files (ClaimOwns). Its
+// default owner's directory (ghconfig.Dir) is the pane's GH_CONFIG_DIR. A pod has no use for it:
+// there the files are a Secret volume the manifest mounts.
 func GHConfigDir(stateDir string, token claim.Token) string {
-	return SecretFilePath(stateDir, string(token)+"-gh")
+	return SecretFilePath(stateDir, string(token)+claim.GHDirSuffix)
+}
+
+// RolePromptFile follows a claim's token and a "-" in the name of the daemon's copy of the prompt of
+// the claim's role, where an owner's plan defines the role (internal/daemon's planRolePromptName).
+const RolePromptFile = "role-prompt.md"
+
+// ClaimFile names a file a launch owns in SecretsDir, after its claim's token.
+func ClaimFile(token claim.Token, name string) string {
+	return string(token) + "-" + name
+}
+
+// claimFiles are the names a launch writes for its claim in SecretsDir after the claim's token and
+// a "-": the file of each launch secret, named for it lowercased (launchSecrets, the tmux runtime's
+// secretFiles), the claim's system prompt (WriteSystemPrompt) and the daemon's copy of its role's
+// prompt (RolePromptFile). With the token itself, the file of its boot token (secretFiles), and the
+// gh directory (GHConfigDir), they are every name a launch writes there, and this is the one list of
+// them (ClaimOwns): a launch that writes a file of another name adds the name here, or boot's prune
+// takes the file from a live claim. Each holds a "." or a "_", which no claim token holds, so no
+// token followed by "-" and one of them is another claim's token.
+var claimFiles = func() []string {
+	names := []string{SystemPromptFile, RolePromptFile}
+	for _, secret := range launchSecrets {
+		names = append(names, strings.ToLower(secret))
+	}
+	return names
+}()
+
+// ClaimOwns reports whether name, an entry of SecretsDir that is a directory where dir is true, is
+// one a launch writes for the claim token: the token itself and token, "-" and a name of
+// claimFiles, each a file, and the claim's gh directory (GHConfigDir), a directory. A name is
+// matched whole, never by a prefix, since one claim's token can extend another's with a "-": a
+// role of an owner's plan can be named `reviewer-security` beside Legion's `reviewer`, a second
+// agent of a role is named `implementer-2`, and the project controller's token
+// `legion-<project>-controller` begins the token of every claim of an issue whose Dispatch
+// project is CONTROLLER. A token can end in `-gh`, so the file of its boot token can bear the name
+// of the gh directory of the token before it; that name is owned as a directory alone.
+func ClaimOwns(token claim.Token, name string, dir bool) bool {
+	rest, ok := strings.CutPrefix(name, string(token))
+	switch {
+	case !ok:
+		return false
+	case dir:
+		return rest == claim.GHDirSuffix
+	case rest == "":
+		return true
+	}
+	file, ok := strings.CutPrefix(rest, "-")
+	return ok && slices.Contains(claimFiles, file)
 }
 
 // ValidateSpawnSpec is the refusal every runtime makes before anything touches its disk, its

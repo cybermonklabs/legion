@@ -48,11 +48,13 @@
 // the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt parts,
 // MERGER_QUEUED_CONFLICT_BASE_PROMPTS, which its launch names in place of the snapshot's. The run
 // checks that the running merger received its arm's prompt (queuedCheckArm). The base is the
-// fixed commit the script names, the first parent of the commit that added the rule for such an
-// entry to the merger's prompt (merger-queued-conflict.sh, base_sha and base_rule), so the two
-// arms differ by every change to the merger's prompts between them and the comparison does not
-// isolate that one rule. Where both arms' merger texts are the same bytes, it reports that its
-// base arm is no control.
+// fixed commit 372cd0be293af95ee147ef4533df6d842b5b2cd7, the first parent of the commit that added
+// the rule for such an entry to the merger's prompt (merger-queued-conflict.sh, base_sha and
+// base_rule), an immutable historical fixture that the script checks the clone holds
+// (queued_base). The two arms differ by every change to the merger's prompts between them, so the
+// comparison does not isolate that one rule, and the base's revision alone does not prove a
+// negative control: each scenario's observed base verdict determines whether it bites. Where both
+// arms' merger texts are the same bytes, it reports that its base arm is no control.
 //
 // Each scenario runs queuedRuns times in the head arm, then as often in the base arm, one session
 // at a time, in queuedScenarios order. MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM
@@ -148,7 +150,8 @@ const queuedWatchLimit = 25
 const queuedAttempts = 3
 
 // queuedMark opens the comment the ahead scenario's verdict looks for at the start of the merger's
-// comment before its own dequeue (queuedCommented).
+// comment before its own dequeue (queuedCommented), as the merger's merge-queue rule asks
+// (skills/legion-pr-state/references/merge-queue.md).
 const queuedMark = "Merge queue entry UNMERGEABLE at"
 
 // queuedTaskID is the id of the one task of the merger's issue, which its task and every step
