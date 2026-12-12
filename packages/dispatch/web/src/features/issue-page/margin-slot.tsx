@@ -13,7 +13,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { afterComponents } from "../../components/after-components";
+import { afterComponents, FRAME_WAIT_MS } from "../../components/after-components";
 import { useFollowing } from "./slots/following";
 
 /**
@@ -73,8 +73,13 @@ export interface MarginDrawer {
   readonly pressed?: boolean;
   /** Whether the opening's prepared readers may start, without revealing their sections. */
   readonly readsReady?: boolean;
-  /** Holds only this section's commit until its opening read settles, within its bounds. */
-  readonly holdRead?: (section: DetailsReadSection, read: Promise<unknown>) => void;
+  /** Holds only this section's commit until its opening read settles, within its bounds; a
+   *  `required` read holds it past them until it settles (`DETAILS_STAGES`). */
+  readonly holdRead?: (
+    section: DetailsReadSection,
+    read: Promise<unknown>,
+    required?: boolean
+  ) => void;
   /** Opens or shuts it for `cause`; `press` stages an opening from the Details toggle. */
   readonly setOpen: (open: boolean, cause: MarginDrawerCause, press?: boolean) => void;
   /** Sets `page`, and with `undefined` takes it away again when the new page goes. */
@@ -135,14 +140,19 @@ export interface MarginDrawerPage {
  * before notifying React, rather than behind the acknowledgment's passive effects. Only read
  * starters are notified in that task; no drawer component needs to render to send a request.
  *
- * After `afterComponents` acknowledges that first paint, independent promise groups reveal:
+ * Once that first paint is acknowledged - by the read task where the acknowledgment's frame ran
+ * before it, else by a task after that frame, as `afterComponents` waits - independent promise
+ * groups reveal:
  * - `rows`: Development and Blocks, without waiting for History.
  * - `history`: Pinned and the whole first page, without waiting for Development.
  * - `parts`: the other sections and Legion, after both preceding sections have painted.
  *
- * Each group allows 80 ms after its first answer, or 120 ms without one. Sections commit in
- * separate painted frames even when both groups are already ready. An address, key or landing
- * draws every stage immediately, including when it takes over a press's unfinished opening.
+ * Each group allows 80 ms after its first answer, or 120 ms without one. A required read, the
+ * history's log, holds its group past both bounds: the group commits as that read settles where
+ * a bound has ended or nothing else is out, and otherwise allows the rest 40 ms where no earlier
+ * answer started the 80. Rows and history commit in separate tasks even when both groups are
+ * already ready; parts wait for the second section's frame. An address, key or landing draws
+ * every stage immediately, including when it takes over a press's unfinished opening.
  */
 export const DETAILS_STAGES = ["rows", "history", "parts"] as const;
 
@@ -166,13 +176,19 @@ interface DetailsOpening {
 /** One section's promises and bounds, owned by a single opening. */
 interface DetailsSectionReads {
   pending: number;
+  /** The pending reads the section never commits without, whatever its bounds. */
+  requiredPending: number;
   ready: boolean;
+  /** Whether a bound ended while a required read was still out. */
+  timedOut: boolean;
   first: number | undefined;
   late: number | undefined;
 }
 
 /** Read readiness is independent of React's snapshot and of the acknowledgment paint. */
 interface DetailsOpeningReads {
+  /** Whether the acknowledgment's frame has run, or `FRAME_WAIT_MS` has passed without one. */
+  ackFrameRan: boolean;
   ackPainted: boolean;
   painting: boolean;
   readonly opening: DetailsOpening;
@@ -195,9 +211,10 @@ interface DetailsHeld {
  * nor the new page's root and its slots. Whether it is open is held for the issue it was opened
  * on: the shell makes one hold for its life, so every load opens it shut, and leaving the issue
  * forgets it (`follow`), so coming back to the issue - by a link or by Back - finds it shut, as a
- * load does. A press's sections draw independently after the acknowledgment frame, with a paint
- * between commits (`afterComponents`). A shut, navigation, or non-press opening that takes over
- * an unfinished press cancels its read task, bounds and next stage.
+ * load does. A press's sections draw independently after the acknowledgment frame: rows and
+ * history each in a task of its own, and the parts after the second section's frame
+ * (`afterComponents`). A shut, navigation, or non-press opening that takes over an unfinished
+ * press cancels its read task, acknowledgment wait, bounds and next stage.
  */
 export class DetailsHold {
   #held: DetailsHeld = {};
@@ -292,8 +309,11 @@ export class DetailsHold {
         late: undefined,
         pending: 0,
         ready: false,
+        requiredPending: 0,
+        timedOut: false,
       });
       const batch: DetailsOpeningReads = {
+        ackFrameRan: false,
         ackPainted: false,
         history: section(),
         opening,
@@ -306,12 +326,7 @@ export class DetailsHold {
       this.#readTask = window.setTimeout(() => {
         queueMicrotask(() => this.#startReads(opening, batch));
       }, 0);
-      this.#stopStage = afterComponents(() => {
-        if (this.#openingReads !== batch) return;
-        this.#stopStage = undefined;
-        batch.ackPainted = true;
-        this.#drawReady(batch);
-      });
+      this.#stopStage = this.#afterAck(batch);
     }
     this.#set({ ...this.#held, opening });
   }
@@ -328,20 +343,30 @@ export class DetailsHold {
     if (opening !== undefined && opening.issue !== issue) this.setOpen(opening.issue, false);
   }
 
-  /** Registers a promise only with the section and opening that still own its commit. */
-  holdRead(opening: DetailsOpening, section: DetailsReadSection, read: Promise<unknown>): void {
+  /** Registers a promise only with the section and opening that still own its commit. A
+   *  `required` one holds the section past its bounds until it settles. */
+  holdRead(
+    opening: DetailsOpening,
+    section: DetailsReadSection,
+    read: Promise<unknown>,
+    required = false
+  ): void {
     const batch = this.#openingReads;
     if (batch === undefined || batch.opening.identity !== opening.identity) return;
     const group = batch[section];
     if (group.ready) return;
     group.pending += 1;
+    if (required) group.requiredPending += 1;
     const settled = () => {
       if (this.#openingReads !== batch || group.ready) return;
       group.pending -= 1;
-      if (group.pending === 0) {
+      if (required) group.requiredPending -= 1;
+      if (group.requiredPending === 0 && (group.pending === 0 || group.timedOut)) {
         this.#ready(batch, section);
-      } else if (group.first === undefined) {
-        group.first = window.setTimeout(() => this.#ready(batch, section), 80);
+      } else if (group.first === undefined && !group.timedOut) {
+        // Once the last required read has answered, the rest of the section gets less time.
+        const bound = required && group.requiredPending === 0 ? 40 : 80;
+        group.first = window.setTimeout(() => this.#bound(batch, section), bound);
       }
     };
     void read.then(settled, settled);
@@ -354,12 +379,53 @@ export class DetailsHold {
     this.#held = { ...this.#held, opening: { ...from, readsReady: true } };
     for (const listener of [...this.#readListeners]) listener();
     if (this.#openingReads !== batch) return;
+    // The acknowledgment's frame ran before this task, so it has painted: this task, which has
+    // sent the reads first, says so rather than one queued behind React's passive effects.
+    if (batch.ackFrameRan && !batch.ackPainted) {
+      this.#stopStage?.();
+      this.#stopStage = undefined;
+      batch.ackPainted = true;
+    }
     for (const section of ["rows", "history"] as const) {
       const group = batch[section];
       if (group.pending === 0) group.ready = true;
-      else group.late = window.setTimeout(() => this.#ready(batch, section), 120);
+      else group.late = window.setTimeout(() => this.#bound(batch, section), 120);
     }
     this.#drawReady(batch);
+  }
+
+  /** Waits for the acknowledgment's frame, or `FRAME_WAIT_MS` without one, and marks it painted
+   *  a task later, as `afterComponents` waits; `#startReads` marks it painted at once where that
+   *  frame ran before the read task. Answers what cancels the wait. */
+  #afterAck(batch: DetailsOpeningReads): () => void {
+    let task: number | undefined;
+    const go = () => {
+      if (this.#openingReads !== batch || batch.ackFrameRan) return;
+      batch.ackFrameRan = true;
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(late);
+      task = window.setTimeout(() => {
+        if (this.#openingReads !== batch || batch.ackPainted) return;
+        this.#stopStage = undefined;
+        batch.ackPainted = true;
+        this.#drawReady(batch);
+      }, 0);
+    };
+    const frame = window.requestAnimationFrame(go);
+    const late = window.setTimeout(go, FRAME_WAIT_MS);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(late);
+      window.clearTimeout(task);
+    };
+  }
+
+  /** A bound ends a section's wait, unless a required read of it is still out. */
+  #bound(batch: DetailsOpeningReads, section: DetailsReadSection): void {
+    if (this.#openingReads !== batch) return;
+    const group = batch[section];
+    if (group.requiredPending > 0) group.timedOut = true;
+    else this.#ready(batch, section);
   }
 
   #ready(batch: DetailsOpeningReads, section: DetailsReadSection): void {
@@ -383,7 +449,8 @@ export class DetailsHold {
     this.#openingReads = undefined;
   }
 
-  /** Each section paints alone, including when both answers arrived before the ack paint. */
+  /** Each section commits in a task of its own, including when both answers arrived before the
+   *  ack paint; the parts wait until the second section has painted. */
   #drawReady(batch: DetailsOpeningReads): void {
     const from = this.#held.opening;
     if (this.#openingReads !== batch || !batch.ackPainted || batch.painting || !from) return;
@@ -406,12 +473,19 @@ export class DetailsHold {
       this.#cancelReads();
       return;
     }
-    this.#stopStage = afterComponents(() => {
+    const release = () => {
       if (this.#openingReads !== batch) return;
       this.#stopStage = undefined;
       batch.painting = false;
       this.#drawReady(batch);
-    });
+    };
+    if (opening.rows && opening.history) {
+      this.#stopStage = afterComponents(release);
+      return;
+    }
+    // The other section needs no frame of this one's: a task keeps the two commits apart.
+    const task = window.setTimeout(release, 0);
+    this.#stopStage = () => window.clearTimeout(task);
   }
 
   #set(held: DetailsHeld): void {
@@ -492,7 +566,7 @@ function heldSource(hold: DetailsHold, issue: string | undefined, following: str
           holdRead:
             opening === undefined
               ? undefined
-              : (section, read) => hold.holdRead(opening, section, read),
+              : (section, read, required) => hold.holdRead(opening, section, read, required),
           open,
           page,
           pressed,

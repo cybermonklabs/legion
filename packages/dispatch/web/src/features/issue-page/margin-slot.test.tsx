@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { act, render } from "@testing-library/react";
 
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
@@ -98,18 +98,24 @@ test("a cached opening paints rows, history and parts separately after ack", asy
       act(() => hold.setOpen("CORE-1", true, "reader", true));
       const pressDraws = openDraws;
       expect(stages).toEqual([[false, false, false]]);
-      for (const expected of [
-        [true, false, false],
-        [true, true, false],
-        [true, true, true],
-      ]) {
+      // Rows wait for the ack frame and a task, history for a task of its own after the rows
+      // commit, and parts for the history's frame and a task.
+      for (const [expected, framed] of [
+        [[true, false, false], true],
+        [[true, true, false], false],
+        [[true, true, true], true],
+      ] as const) {
         const before = stages.length;
+        if (framed) {
+          await tick(0);
+          expect(stages).toHaveLength(before);
+          await frames.run();
+          expect(stages).toHaveLength(before);
+        } else {
+          expect(frames.asked(), "history waited for the rows' frame").toEqual([]);
+        }
         await tick(0);
-        expect(stages).toHaveLength(before);
-        await frames.run();
-        expect(stages).toHaveLength(before);
-        await tick(0);
-        expect(stages.at(-1)).toEqual(expected);
+        expect(stages.at(-1)).toEqual([...expected]);
         expect(stages).toHaveLength(before + 1);
         expect(openDraws).toBe(pressDraws);
       }
@@ -151,7 +157,8 @@ test.each(["all settle", "first answer bound", "no answer bound"] as const)(
         if (how === "no answer bound") {
           await tick(117, 1);
           expect(hold.held().opening?.drawn).toBe(0);
-          await tick(1);
+          // One step alone: tick's last round of 0 ms would run the history's own task too.
+          await act(async () => jest.advanceTimersByTime(1));
         } else {
           await act(async () => first.resolve());
           expect(hold.held().opening?.drawn).toBe(0);
@@ -160,7 +167,7 @@ test.each(["all settle", "first answer bound", "no answer bound"] as const)(
           } else {
             await tick(78, 1);
             expect(hold.held().opening?.drawn).toBe(0);
-            await tick(1);
+            await act(async () => jest.advanceTimersByTime(1));
           }
         }
         expect(hold.held().opening?.drawn).toBe(1);
@@ -169,11 +176,11 @@ test.each(["all settle", "first answer bound", "no answer bound"] as const)(
           last.resolve();
         });
         expect(hold.held().opening?.drawn).toBe(1);
-        await frames.run();
-        expect(hold.held().opening?.drawn).toBe(1);
+        expect(frames.asked(), "history waited for the rows' frame").toEqual([]);
         await tick(0);
         expect(hold.held().opening?.drawn).toBe(2);
         await frames.run();
+        expect(hold.held().opening?.drawn).toBe(2);
         await tick(0);
         expect(hold.held().opening?.drawn).toBe(3);
       } finally {
@@ -251,9 +258,8 @@ test.each(["rows", "history"] as const)(
         expect(hold.held().opening?.[lastSection]).toBe(false);
         expect(hold.held().opening?.drawn).toBe(1);
         await act(async () => last.resolve());
-        expect(hold.held().opening?.drawn, "both sections committed in one frame").toBe(1);
-        await frames.run();
-        expect(hold.held().opening?.drawn).toBe(1);
+        expect(hold.held().opening?.drawn, "both sections committed in one task").toBe(1);
+        expect(frames.asked(), "the second section waited for the first one's frame").toEqual([]);
         await tick(0);
         expect(hold.held().opening?.rows).toBe(true);
         expect(hold.held().opening?.history).toBe(true);
@@ -270,6 +276,87 @@ test.each(["rows", "history"] as const)(
     });
   }
 );
+
+test.each(["resolves", "rejects"] as const)(
+  "a required read holds its section past both bounds until it %s, then commits at once",
+  async (how) => {
+    await onFakeClock(async () => {
+      const hold = new DetailsHold();
+      const frames = framesByHand();
+      const required = Promise.withResolvers<void>();
+      const other = Promise.withResolvers<void>();
+      let starts = 0;
+      const stop = hold.subscribeReads(() => {
+        const opening = hold.held().opening;
+        if (opening?.readsReady !== true || opening.drawn !== 0 || starts > 0) return;
+        starts += 1;
+        hold.holdRead(opening, "history", other.promise);
+        hold.holdRead(opening, "history", required.promise, true);
+      });
+      try {
+        hold.setOpen("CORE-1", true, "reader", true);
+        await tick(0);
+        await frames.run();
+        await tick(0);
+        expect(starts).toBe(1);
+        expect(hold.held().opening?.rows, "rows held nothing, yet waited").toBe(true);
+        // The other read's answer starts the 80 ms bound; the 120 ms one runs from the reads.
+        await act(async () => other.resolve());
+        await tick(200, 1);
+        expect(
+          hold.held().opening?.history,
+          "a bound committed history while its required read was out"
+        ).toBe(false);
+        expect(hold.held().opening?.drawn).toBe(1);
+        if (how === "resolves") await act(async () => required.resolve());
+        else await act(async () => required.reject(new Error("read failed")));
+        expect(hold.held().opening?.history, "history waited past its required read").toBe(true);
+        expect(hold.held().opening?.drawn).toBe(2);
+        await frames.run();
+        await tick(0);
+        expect(hold.held().opening?.drawn).toBe(3);
+      } finally {
+        hold.setOpen("CORE-1", false);
+        stop();
+        frames.restore();
+      }
+    });
+  }
+);
+
+test("a required read that answers first leaves the rest of its section 40 ms", async () => {
+  await onFakeClock(async () => {
+    const hold = new DetailsHold();
+    const frames = framesByHand();
+    const required = Promise.withResolvers<void>();
+    const other = Promise.withResolvers<void>();
+    let starts = 0;
+    const stop = hold.subscribeReads(() => {
+      const opening = hold.held().opening;
+      if (opening?.readsReady !== true || opening.drawn !== 0 || starts > 0) return;
+      starts += 1;
+      hold.holdRead(opening, "history", required.promise, true);
+      hold.holdRead(opening, "history", other.promise);
+    });
+    try {
+      hold.setOpen("CORE-1", true, "reader", true);
+      await tick(0);
+      await frames.run();
+      await tick(0);
+      expect(hold.held().opening?.drawn).toBe(1);
+      await act(async () => required.resolve());
+      await tick(38, 1);
+      expect(hold.held().opening?.history, "history went before its 40 ms").toBe(false);
+      await act(async () => jest.advanceTimersByTime(1));
+      expect(hold.held().opening?.history, "history waited past its 40 ms").toBe(true);
+      expect(hold.held().opening?.drawn).toBe(2);
+    } finally {
+      hold.setOpen("CORE-1", false);
+      stop();
+      frames.restore();
+    }
+  });
+});
 
 test("the press queues read starters before React listeners and notifies no render subscriber", async () => {
   await onFakeClock(async () => {

@@ -40,7 +40,7 @@ export interface HistoryReadOwner {
   readonly setActive: (
     active: boolean,
     open: boolean,
-    holdRead?: (read: Promise<unknown>) => void
+    holdRead?: (read: Promise<unknown>, required?: boolean) => void
   ) => void;
 }
 
@@ -231,6 +231,7 @@ function prepareHistoryReads(queryClient: QueryClient, issueKey: string): Histor
     if (starting && holdRead !== undefined) {
       // Join the query's existing promise directly. Observer.refetch also rebuilds options,
       // updates results and chains a second observer fetch, none of which starts another read.
+      // The log is required: the history never commits its first page empty while it is out.
       const cache = queryClient.getQueryCache();
       for (const queryKey of [
         options.log.queryKey,
@@ -239,7 +240,7 @@ function prepareHistoryReads(queryClient: QueryClient, issueKey: string): Histor
       ]) {
         const query = cache.find({ exact: true, queryKey });
         if (query?.state.fetchStatus !== "idle" && query?.promise !== undefined) {
-          holdRead(query.promise.then(publish, publish));
+          holdRead(query.promise.then(publish, publish), queryKey === options.log.queryKey);
         }
       }
     }

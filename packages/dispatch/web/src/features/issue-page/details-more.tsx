@@ -483,7 +483,9 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     reads.setActive(
       active && ready,
       open,
-      current?.holdRead === undefined ? undefined : (read) => current.holdRead?.("history", read)
+      current?.holdRead === undefined
+        ? undefined
+        : (read, required) => current.holdRead?.("history", read, required)
     );
   });
   // The handoffs folded during this issue's visit, shared with the handoff address's opener.

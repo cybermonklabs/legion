@@ -1278,6 +1278,7 @@ test("a press starts reads outside its event and paints rows and history in sepa
 // The opening can fail before the secondary rows subscribe. Their first subscription adopts
 // that failure; it is not a new attempt. The next answer belongs to the reader's Retry alone.
 test("a failed opening Blocks read stays visible when the secondary rows draw, until Retry", async () => {
+  const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({
     ...issue,
@@ -1294,10 +1295,16 @@ test("a failed opening Blocks read stays visible when the secondary rows draw, u
   try {
     await screen.findByRole("button", { name: MARGIN_SECTION_NAMES.development });
     act(() => screen.getByTestId("issue-details-control").click());
+    await afterFrameAndTasks();
     // This link appears only with the secondary rows, after their read observers subscribe.
     const link = await within(detailsRow(PROPERTY_LABELS.external_links)).findByRole("link", {
       name: "https://example.com/build",
     });
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("issue-history").closest(`[${DETAILS_STAGING_ATTRIBUTE}]`)
+      ).toBeNull()
+    );
     expect(link).toBeVisible();
     const blocks = within(detailsRow(PROPERTY_LABELS.blocks));
     expect(blocks.getByRole("alert")).toHaveTextContent("Could not read what this issue blocks.");
@@ -1305,7 +1312,7 @@ test("a failed opening Blocks read stays visible when the secondary rows draw, u
       references,
       "drawing the rows silently retried the opening's failure"
     ).toHaveBeenCalledTimes(1);
-    await userEvent.click(blocks.getByRole("button", { name: CONTROL_LABELS.retry }));
+    await user.click(blocks.getByRole("button", { name: CONTROL_LABELS.retry }));
     await waitFor(() =>
       expect(detailsRow(PROPERTY_LABELS.blocks)).toHaveTextContent("Ship the release")
     );
@@ -1340,6 +1347,9 @@ test("two rows sharing a failed opening names read keep both failures until one 
     const link = await within(detailsRow(PROPERTY_LABELS.external_links)).findByRole("link", {
       name: "https://example.com/build",
     });
+    await waitFor(() =>
+      expect(screen.getByTestId("issue-history")).not.toHaveAttribute("aria-busy")
+    );
     expect(link).toBeVisible();
     const blockedBy = within(detailsRow(PROPERTY_LABELS.blocked_by));
     const blocks = within(detailsRow(PROPERTY_LABELS.blocks));
@@ -5889,7 +5899,7 @@ test("Add reads no control in the commit that draws a press's rows, nor as a his
         visibility,
         "the commit that drew the press's rows read the controls Add reaches"
       ).not.toHaveBeenCalled();
-      await frames.run();
+      // The history commits in the task after the rows', with no frame between them.
       await tick(0);
       expect(visibility, "the history commit read the controls Add reaches").not.toHaveBeenCalled();
       await frames.run();

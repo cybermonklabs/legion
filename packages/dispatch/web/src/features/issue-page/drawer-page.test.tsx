@@ -2,7 +2,7 @@ import { expect, jest, spyOn, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
 import { Profiler, type ReactNode } from "react";
 
-import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import type { IssueDetails } from "../../api/types";
 import { useOpenDetailsAt } from "./details-rows";
 import { useDrawerPage } from "./drawer-page";
@@ -159,27 +159,44 @@ test("a cached press commits rows, history and parts in separate post-paint task
     const frames = framesByHand();
     const setTimer = spyOn(window, "setTimeout");
     const drawn: (number | undefined)[] = [];
+    let readsStarted = false;
     const stop = hold.subscribe(() => {
       const next = hold.held().opening?.drawn;
       if (drawn.at(-1) !== next) drawn.push(next);
     });
+    const stopReads = hold.subscribeReads(() => {
+      readsStarted ||= hold.held().opening?.readsReady === true;
+    });
     try {
       hold.setOpen(issue.key, true, "reader", true);
       expect(drawn).toEqual([0]);
+      // The read task is a zero-delay task queued in the press, so it runs before the
+      // acknowledgment's frame; whichever clock holds it, it has run before that frame is run.
+      await onRealTurns(() => readsStarted, "the press's read task", {
+        each: () => jest.advanceTimersByTime(0),
+      });
+      expect(drawn, "the read task committed a stage before the acknowledgment's frame").toEqual([
+        0,
+      ]);
       for (let stage = 1; stage <= DETAILS_STAGES.length; stage += 1) {
         const before = [...drawn];
-        expect(frames.asked(), `stage ${stage} asked for no frame of its own`).toHaveLength(1);
-        act(() => jest.advanceTimersByTime(0));
-        expect(drawn, `stage ${stage} committed before its frame`).toEqual(before);
-        await frames.run();
-        expect(drawn, `stage ${stage} committed inside its frame`).toEqual(before);
+        // History needs no frame: it follows the rows commit in a task of its own.
+        const framesAsked = stage === 2 ? 0 : 1;
+        expect(frames.asked(), `stage ${stage} asked for other frames`).toHaveLength(framesAsked);
+        if (framesAsked > 0) {
+          await tick(0);
+          expect(drawn, `stage ${stage} committed before its frame`).toEqual(before);
+          await frames.run();
+          expect(drawn, `stage ${stage} committed inside its frame`).toEqual(before);
+        }
         const beforeTask = setTimer.mock.calls.length;
         await tick(0);
-        expect(drawn, `stage ${stage} did not commit in the task after its frame`).toEqual([
+        expect(drawn, `stage ${stage} did not commit in a task of its own`).toEqual([
           ...before,
           stage,
         ]);
-        // A stage left to draw waits for its own frame, with one timer in case no frame comes.
+        // Rows leave history one task; history leaves parts the wait for its frame, with one
+        // timer in case no frame comes.
         expect(
           setTimer.mock.calls.length - beforeTask,
           `stage ${stage} queued other than its next stage's one wait`
@@ -188,6 +205,7 @@ test("a cached press commits rows, history and parts in separate post-paint task
       expect(frames.asked(), "the completed opening asked for another frame").toEqual([]);
     } finally {
       hold.setOpen(issue.key, false);
+      stopReads();
       stop();
       setTimer.mockRestore();
       frames.restore();
@@ -203,23 +221,30 @@ test.each(["close", "navigation", "takeover"] as const)(
       const frames = framesByHand();
       const setTimer = spyOn(window, "setTimeout");
       const clearTimer = spyOn(window, "clearTimeout");
+      let readsStarted = false;
+      const stopReads = hold.subscribeReads(() => {
+        readsStarted ||= hold.held().opening?.readsReady === true;
+      });
       try {
         hold.setOpen(issue.key, true, "reader", true);
+        await onRealTurns(() => readsStarted, "the press's read task", {
+          each: () => jest.advanceTimersByTime(0),
+        });
         await frames.run();
-        const beforeParts = setTimer.mock.results.length;
+        const beforeHistory = setTimer.mock.results.length;
         await tick(0);
         expect(hold.held().opening?.drawn).toBe(1);
-        expect(setTimer.mock.results.length - beforeParts).toBe(1);
-        const partsTimer = setTimer.mock.results[beforeParts]?.value;
-        expect(partsTimer).toBeDefined();
+        expect(setTimer.mock.results.length - beforeHistory).toBe(1);
+        const historyTask = setTimer.mock.results[beforeHistory]?.value;
+        expect(historyTask).toBeDefined();
         clearTimer.mockClear();
         if (how === "close") hold.setOpen(issue.key, false);
         else if (how === "navigation") hold.follow("CORE-2");
         else hold.setOpen(issue.key, true);
         const held = hold.held();
         expect(
-          clearTimer.mock.calls.some(([id]) => id === partsTimer),
-          "the ended opening did not cancel its parts timer"
+          clearTimer.mock.calls.some(([id]) => id === historyTask),
+          "the ended opening did not cancel its history task"
         ).toBe(true);
         if (how === "takeover") {
           expect(held.opening?.drawn).toBe(DETAILS_STAGES.length);
@@ -231,6 +256,7 @@ test.each(["close", "navigation", "takeover"] as const)(
         expect(hold.held(), "a cancelled stage replaced the newer opening").toBe(held);
       } finally {
         hold.setOpen(issue.key, false);
+        stopReads();
         clearTimer.mockRestore();
         setTimer.mockRestore();
         frames.restore();
