@@ -553,6 +553,19 @@
       "head_worker_image": true
     },
     {
+      "script": "claude-plugin-layout-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR",
+      "timeout_minutes": 150,
+      "why_hosted": "Capture only: an amd64 Linux runner with docker, go, git, jq, kubectl, curl, zstd, GNU tar, sha256sum, sha512sum and timeout runs a private kind cluster with pinned Agent Sandbox and gVisor, a static driver and listener, and private Postgres. No bun, Oh My Pi, jj, apt package or secret is needed on the host. The script inspects the exact pinned older image before boot, resolves and loads this checkout's head-built image, and captures three real Claude launches. The driver is bounded at 90 minutes; the whole script has a 140-minute guard, leaving 10 of the job's 150 minutes for workflow setup and upload. A completed capture is not a plugin-loading verdict.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
       "script": "automatic-upgrade-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
