@@ -37,7 +37,11 @@ export interface HistoryReadOwner {
   readonly getSnapshot: () => HistoryReads;
   readonly subscribe: (listener: () => void) => () => void;
   readonly update: (lastSeq: number, visitMark: number) => void;
-  readonly setActive: (active: boolean, open: boolean) => void;
+  readonly setActive: (
+    active: boolean,
+    open: boolean,
+    holdRead?: (read: Promise<unknown>) => void
+  ) => void;
 }
 
 /** The one option definition for the prepared owner and every later opening of it. */
@@ -137,14 +141,18 @@ function historyResult<TResult extends QueryObserverResult>(observer: {
   };
 }
 
-/** One history's public query observers, prepared without subscribing or sending a read. The
- *  opening notification activates them; busy, entries and takeover keep those same observers. */
+/** One history's disabled query observers, prepared before Details opens. Opening activates
+ *  them; the busy place, entries and takeover keep those same observers. */
 function prepareHistoryReads(queryClient: QueryClient, issueKey: string): HistoryReadOwner {
+  let active = false;
   let options = historyReadOptions(issueKey, 0, 0);
-  const log = new InfiniteQueryObserver(queryClient, options.log);
-  const unreadBoundary = new QueryObserver(queryClient, options.unreadBoundary);
+  const log = new InfiniteQueryObserver(queryClient, { ...options.log, enabled: false });
+  const unreadBoundary = new QueryObserver(queryClient, {
+    ...options.unreadBoundary,
+    enabled: false,
+  });
   const runs = new QueryObserver(queryClient, options.runs);
-  const handoffs = new QueryObserver(queryClient, options.handoffs);
+  const handoffs = new QueryObserver(queryClient, { ...options.handoffs, enabled: false });
   const listeners = new Set<() => void>();
   const handoffsResult = historyResult<HistoryReads["handoffs"]>(handoffs);
   const logResult = historyResult<HistoryReads["log"]>(log);
@@ -180,21 +188,23 @@ function prepareHistoryReads(queryClient: QueryClient, issueKey: string): Histor
     current = snapshot(unreadFrom);
     for (const listener of listeners) listener();
   };
-  // An answer publishes in TanStack's notification task, as it tells every `useQuery` reader
-  // (`notifyManager`), not inside the task that parses it. Answers parsed in one run of tasks
-  // then draw the history once, after every task scheduled before the first of them, such as
-  // the next stage of a press's opening (`DETAILS_STAGES`). Activation and `update` publish at
-  // once.
+  // Later answers keep TanStack's notification scheduling. Only the promises registered for
+  // a press's first content commit publish in their own answer microtasks below.
   const notified = notifyManager.batchCalls(publish);
   const configure = () => {
-    log.setOptions(options.log);
-    unreadBoundary.setOptions(options.unreadBoundary);
+    log.setOptions({ ...options.log, enabled: active });
+    unreadBoundary.setOptions({
+      ...options.unreadBoundary,
+      enabled: active && options.unreadBoundary.enabled,
+    });
     runs.setOptions(options.runs);
-    handoffs.setOptions(options.handoffs);
+    handoffs.setOptions({ ...options.handoffs, enabled: active });
   };
   let subscriptions: (() => void)[] | undefined;
   let stopCatchUp: (() => void) | undefined;
-  const setActive = (active: boolean, open: boolean) => {
+  const setActive: HistoryReadOwner["setActive"] = (nextActive, open, holdRead) => {
+    const starting = nextActive && subscriptions === undefined;
+    active = nextActive;
     if (active && subscriptions === undefined) {
       // A closed history may have expired from the cache. Rebind before public onSubscribe
       // applies the normal mount policy, rather than enabling a disabled fetching observer.
@@ -213,9 +223,21 @@ function prepareHistoryReads(queryClient: QueryClient, issueKey: string): Histor
       stopCatchUp?.();
       stopCatchUp = undefined;
     }
-    if (!active) {
-      for (const stop of subscriptions ?? []) stop();
+    if (!active && subscriptions !== undefined) {
+      for (const stop of subscriptions) stop();
       subscriptions = undefined;
+      configure();
+    }
+    if (starting && holdRead !== undefined) {
+      // refetch with cancelRefetch:false joins each observer's existing read, including the
+      // catch-up's initial runs read. Its promise ends after the query has stored its answer.
+      const hold = (read: Promise<unknown>) => holdRead(read.then(publish, publish));
+      if (log.getCurrentResult().isFetching) hold(log.refetch({ cancelRefetch: false }));
+      if (unreadBoundary.getCurrentResult().isFetching) {
+        hold(unreadBoundary.refetch({ cancelRefetch: false }));
+      }
+      if (runs.getCurrentResult().isFetching) hold(runs.refetch({ cancelRefetch: false }));
+      if (handoffs.getCurrentResult().isFetching) hold(handoffs.refetch({ cancelRefetch: false }));
     }
   };
   return {

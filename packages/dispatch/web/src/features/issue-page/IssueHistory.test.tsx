@@ -305,9 +305,8 @@ test("an event arriving while the reader is in the history leaves their entry wh
   }
 });
 
-/** The history as `DetailsHistory` draws it after a press's opening (`sliced`), with the fold the
- *  page holds for its issue, at an address that names no handoff and is no `/steps`, and with
- *  Details open. */
+/** An explicitly sliced standalone history, with the fold held for its issue, at an address
+ *  that names no handoff and is no `/steps`. Details itself now opens unsliced. */
 function SlicedHistory(
   props: Omit<ComponentProps<typeof IssueHistory>, "addressed" | "fold" | "open" | "sliced">
 ): ReactNode {
@@ -322,7 +321,7 @@ function SlicedHistory(
   );
 }
 
-test("the busy history does not render for read answers and mounts entries over those same answers", async () => {
+test("the busy history keeps its mounted observers and reveals entries over their answers", async () => {
   const log = Promise.withResolvers<DispatchEvent[]>();
   const runs = Promise.withResolvers<IssueSteps>();
   const handoffs = Promise.withResolvers<HandoffSummary[]>();
@@ -352,8 +351,17 @@ test("the busy history does not render for read answers and mounts entries over 
     </MemoryRouter>
   );
   const view = render(draw(true));
+  const newObservers: string[] = [];
+  const stop = queryClient.getQueryCache().subscribe((event) => {
+    const name = String(event.query.queryKey[0]);
+    if (event.type === "observerAdded" && ["comments", "issue-messages", "asks"].includes(name)) {
+      newObservers.push(name);
+    }
+  });
   try {
     const waiting = screen.getByTestId("issue-history");
+    const list = waiting.querySelector("ol");
+    expect(list).not.toBeNull();
     expect(waiting).toHaveAttribute("aria-busy", "true");
     expect(getIssueEvents).toHaveBeenCalledTimes(1);
     expect(stepsRead()).toHaveBeenCalledTimes(1);
@@ -367,14 +375,34 @@ test("the busy history does not render for read answers and mounts entries over 
     expect(commits, "the handoffs answer redrew the busy place").toHaveLength(busyCommits);
     expect(screen.getByTestId("issue-history")).toBe(waiting);
     expect(drawnEntries()).toHaveLength(0);
+    const observers = ["comments", "issue-messages", "asks"].map((name) =>
+      queryClient
+        .getQueryCache()
+        .find({ queryKey: [name, KEY] })
+        ?.getObserversCount()
+    );
 
     view.rerender(draw(false));
     await waitFor(() => expect(drawnEntries()).toHaveLength(2));
     expect(screen.getByTestId("issue-history")).not.toHaveAttribute("aria-busy");
+    expect(screen.getByTestId("issue-history")).toBe(waiting);
+    expect(
+      ["comments", "issue-messages", "asks"].map((name) =>
+        queryClient
+          .getQueryCache()
+          .find({ queryKey: [name, KEY] })
+          ?.getObserversCount()
+      )
+    ).toEqual(observers);
+    expect(newObservers, "revealing entries mounted another query observer").toEqual([]);
+    expect(waiting.querySelector("ol"), "revealing entries remounted the list infrastructure").toBe(
+      list
+    );
     expect(getIssueEvents, "mounting entries read the answered log again").toHaveBeenCalledTimes(1);
     expect(stepsRead(), "mounting entries restarted the runs' catch-up").toHaveBeenCalledTimes(1);
     expect(handoffsRead(), "entry mount reread handoffs").toHaveBeenCalledTimes(1);
   } finally {
+    stop();
     view.unmount();
     queryClient.clear();
     restoreReads();

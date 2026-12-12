@@ -24,10 +24,10 @@ const DETAILS = { ...issue, parent: "CORE-2", route: "role:controller" };
 function Panel(): ReactNode {
   const panel = useRef<HTMLDivElement>(null);
   const open = useMarginDrawerOpen();
-  const rows = useDetailsDrawn("rows");
+  const content = useDetailsDrawn("content");
   const whole = useDetailsWhole();
   return (
-    <div data-details-staging={open && !whole ? (rows ? "rows" : "") : undefined} ref={panel}>
+    <div data-details-staging={open && !whole ? (content ? "content" : "") : undefined} ref={panel}>
       <button aria-label={addPriorityControlName(issue.key)} type="button">
         Add a priority
       </button>
@@ -62,7 +62,7 @@ test("Add holds mutation rescans until the final stage paints, then catches up",
       expect(visibility).not.toHaveBeenCalled();
       await act(async () => control.setAttribute("aria-disabled", "true"));
       expect(view.queryByRole("button", { name: CONTROL_LABELS.add })).not.toBeNull();
-      for (const _ of [0, 1, 2]) {
+      for (const _ of DETAILS_STAGES) {
         await frames.run();
         await tick(0);
       }

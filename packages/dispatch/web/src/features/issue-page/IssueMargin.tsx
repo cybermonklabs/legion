@@ -13,6 +13,7 @@ import {
   type RefObject,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -206,9 +207,9 @@ function waitingKeys(answer: GraphReferences | undefined): string[] {
 }
 
 /**
- * Sends the reads for Development and References from Details' synchronous opening notification,
- * before the opening commit's layout, as the history's reads are sent (`DetailsHistory`).
- * Their rows draw in a later stage, with each read answered or in flight.
+ * Sends Development and References reads in the first task after a press's acknowledgment frame,
+ * beside the history's reads (`DetailsHistory`). Their promises hold the shared content commit,
+ * so the rows draw settled answers without a query-notification timer.
  * Each read uses its row's key and options and is
  * sent only where the row would read it: in an open Development, the blocker titles, what waits
  * on the issue and GitHub for each drawn link; in an open References, Referenced by's list if it
@@ -241,16 +242,27 @@ function PanelOpeningReads({
   referencedBy: boolean;
 }): null {
   const queryClient = useQueryClient();
-  const lifetime = useRef({ issueReference, open: false });
+  const lifetime = useRef({ issueReference, open: false, visit: 0 });
+  useLayoutEffect(
+    () => () => {
+      lifetime.current.open = false;
+      lifetime.current.visit += 1;
+    },
+    []
+  );
   useDetailsReadEffect((drawer, drawn) => {
     const open = drawer?.open === true;
     if (!open || !lifetime.current.open || lifetime.current.issueReference !== issueReference) {
       openingReads.clear();
+      lifetime.current.visit += 1;
     }
     lifetime.current.issueReference = issueReference;
     lifetime.current.open = open;
-    if (!open || drawer.pressed !== true || drawn !== 0) return;
+    if (!open || drawer.pressed !== true || !drawer.readsReady || drawn !== 0) return;
+    const visit = lifetime.current.visit;
     const claim = (key: QueryKey): boolean => {
+      // A dependent answer from an ended visit must not start reads in the shut drawer.
+      if (!lifetime.current.open || lifetime.current.visit !== visit) return false;
       const hash = hashKey(key);
       if (openingReads.has(hash)) return false;
       openingReads.add(hash);
@@ -258,23 +270,33 @@ function PanelOpeningReads({
     };
     if (development) {
       const titles = issueTitlesQuery(blockers);
-      if (blockers.length > 0 && claim(titles.queryKey)) void queryClient.prefetchQuery(titles);
+      if (blockers.length > 0 && claim(titles.queryKey)) {
+        const read = queryClient.prefetchQuery(titles);
+        drawer.holdRead?.(read);
+      }
       const waiting = waitingOnQuery(issueReference);
       if (claim(waiting.queryKey)) {
-        void queryClient.fetchQuery(waiting).then(
+        const read = queryClient.fetchQuery(waiting).then(
           (answer) => {
             const keys = waitingKeys(answer);
             const names = issueTitlesQuery(keys);
-            if (keys.length > 0 && claim(names.queryKey)) void queryClient.prefetchQuery(names);
+            if (keys.length > 0 && claim(names.queryKey)) {
+              const read = queryClient.prefetchQuery(names);
+              drawer.holdRead?.(read);
+            }
           },
           () => undefined
         );
+        drawer.holdRead?.(read);
       }
-      for (const link of links) sendGitHubLinkReads(queryClient, link, claim);
+      for (const link of links) {
+        sendGitHubLinkReads(queryClient, link, claim, drawer.holdRead);
+      }
     }
     const references = { ...referencesQuery(issueReference), ...EVENT_FRESH };
     if (referencedBy && claim(references.queryKey)) {
-      void queryClient.prefetchQuery(references);
+      const read = queryClient.prefetchQuery(references);
+      drawer.holdRead?.(read);
     }
   });
   return null;
@@ -309,8 +331,8 @@ function AdoptedRead<TQueryFnData, TError, TData, TQueryKey extends QueryKey>({
 
 /**
  * The panel's existing box, marked while Details is shut or a press's opening still has a stage
- * to draw. The browser skips Development's rows until the rows stage, then keeps only the other
- * marked parts hidden (`styles.css`). The mark goes in the mutation commit that draws Details
+ * to draw. The browser skips Development's rows until the content stage, then keeps only the
+ * other marked parts hidden (`styles.css`). The mark goes in the mutation commit that draws Details
  * whole, before layout effects measure a part. The children keep their identities.
  */
 function PanelStaging({
@@ -321,12 +343,12 @@ function PanelStaging({
   panel: RefObject<HTMLDivElement | null>;
 }): ReactNode {
   const staging = !useDetailsWhole();
-  const rows = useDetailsDrawn("rows");
+  const content = useDetailsDrawn("content");
   return (
     <div
       className="flex min-w-0 flex-col gap-3"
       ref={panel}
-      {...{ [DETAILS_STAGING_ATTRIBUTE]: staging ? (rows ? "rows" : "") : undefined }}
+      {...{ [DETAILS_STAGING_ATTRIBUTE]: staging ? (content ? "content" : "") : undefined }}
     >
       {children}
     </div>
@@ -339,7 +361,7 @@ function PanelStaging({
  * or the section unmounts these readers; a closed stage builds none of their elements.
  */
 function PanelRows({ children, open }: { children: () => ReactNode; open: boolean }): ReactNode {
-  const drawn = useDetailsDrawn("rows");
+  const drawn = useDetailsDrawn("content");
   return drawn && open ? children() : null;
 }
 
@@ -356,6 +378,9 @@ function PanelRows({ children, open }: { children: () => ReactNode; open: boolea
  * answers (`useTitlesRetry`); a changed set or an answer without that press hands nothing on.
  */
 function BlocksRow({ issueReference }: { issueReference: string }): ReactNode {
+  // Refresh the disabled observer's optimistic result in the content commit, not TanStack's
+  // later notification task. The row itself stays mounted through closes and section folds.
+  useDetailsDrawn("content");
   const queryClient = useQueryClient();
   const blockingRead = waitingOnQuery(issueReference);
   const blocking = useQuery({ ...blockingRead, enabled: false });

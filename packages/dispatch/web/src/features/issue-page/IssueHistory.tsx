@@ -65,7 +65,7 @@ import { scrollingAncestor } from "./scroll-box";
  *  above and below, its words as written. */
 const DAY_LINE = `py-[5px] text-xs leading-[18px] font-semibold ${pageMutedText}`;
 
-/** The history's section, as `IssueHistory` and its busy place (`HistoryWaiting`) draw it. */
+/** The history's section, kept mounted through its busy place and its entries. */
 const HISTORY_SECTION = "flex min-w-0 flex-col gap-1 outline-none";
 
 /** The history's heading. */
@@ -76,6 +76,9 @@ const HISTORY_LOADING = `text-xs ${pageQuietText}`;
 
 /** Shared empty list returned before the history's own reads have answered. */
 const EMPTY_DAYS: readonly HistoryDay[] = [];
+
+/** A waiting history keeps its hooks but does not subscribe to opening answers. */
+const noHistoryChanges = (): (() => void) => () => undefined;
 
 /**
  * The issue's history, a list in the panel (`history-model.ts`): newest first, every day drawn
@@ -122,9 +125,8 @@ const EMPTY_DAYS: readonly HistoryDay[] = [];
  * outline - closes it. A turn's own time is that turn's address, which opens Details here, so
  * it keeps Details open (`KEEPS_DETAILS_ATTRIBUTE`); a turn's Reply, a button, closes it itself,
  * so that the line at the foot can take the focus. What the line then sends opens it again where
- * its landing is the history's (`HeldLanding.opensDetails`), and the history, which the close took
- * off the page with how far it was drawn, is drawn down to the thread the reply answers to land
- * it there, reading the log on for that thread where the log, read anew, does not reach it yet;
+ * its landing is the history's (`HeldLanding.opensDetails`). The history draws down to the thread
+ * the reply answers to, reading the log on where its current pages do not reach that thread;
  * a close of Details before a read draws the reply ends its landing. A reply that lands in the
  * outline, as a person's reply to an agents' comment tied to no text does (decision 573), leaves
  * Details shut.
@@ -133,9 +135,8 @@ export const IssueHistory = memo(function IssueHistory({
   reads,
   ...props
 }: IssueHistoryProps & { reads: HistoryReadOwner }): ReactNode {
-  // The busy place reads no query fields. Its owner's reads stay active, but only the entries
-  // subscribe to their answers, so separate answers do not redraw an unchanged placeholder.
-  return props.waiting ? <HistoryWaiting /> : <HistoryEntries {...props} reads={reads} />;
+  // Keep the query hooks and list infrastructure mounted before a reader's first press.
+  return <HistoryEntries {...props} reads={reads} />;
 });
 
 interface IssueHistoryProps {
@@ -157,16 +158,15 @@ interface IssueHistoryProps {
    *  drawer, wherever it is drawn. The runs are read and the handoffs' bodies are read only while
    *  it is. */
   open: boolean;
-  /** Whether the first entries this list draws are drawn across tasks (`useHistoryPaint`), as a
-   *  press's opening of Details draws them (`DetailsHistory`): not where an address or the
-   *  writer's landing names a place in it, which lands as the list is first drawn. */
+  /** Whether an explicitly sliced list draws its first entries across tasks (`useHistoryPaint`).
+   *  Details' press opening draws its whole first page in the shared content commit instead. */
   sliced?: boolean;
   state: UserState | undefined;
   /** The reader's read mark for this visit (`DetailsHistory`), where the line that says what is
    *  new is drawn. */
   visitMark: number;
-  /** The press's busy place, until the frame and task that mount the entries. The read observers
-   *  stay mounted across that change, so an answer or failure is not read again by the mount. */
+  /** The busy place while shut or before the press's content commit. Hooks stay mounted, with
+   *  their reads disabled, so revealing entries creates no new observers. */
   waiting?: boolean;
 }
 
@@ -181,11 +181,13 @@ function HistoryEntries({
   sliced = false,
   state,
   visitMark,
+  waiting = false,
 }: IssueHistoryProps & { reads: HistoryReadOwner }): ReactNode {
   const issueKey = issue.key;
   const queryClient = useQueryClient();
+  const ready = open && !waiting;
   const { handoffs, log, runs, unreadFrom } = useSyncExternalStore(
-    owner.subscribe,
+    ready ? owner.subscribe : noHistoryChanges,
     owner.getSnapshot
   );
   // The outline's own reads the history's threads are drawn from, under its keys, so the threads
@@ -194,23 +196,26 @@ function HistoryEntries({
   // outline read it. The asks tell a reply under a question, the outline's, from one under an
   // approval request.
   const comments = useQuery({
+    enabled: ready,
     queryFn: () => api.listComments(issueKey),
     queryKey: ["comments", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
   const messages = useQuery({
+    enabled: ready,
     queryFn: () => api.listIssueMessages(issueKey),
     queryKey: ["issue-messages", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
   const asks = useQuery({
+    enabled: ready,
     queryFn: () => api.listIssueAsks(issueKey, "all"),
     queryKey: ["asks", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
   // The bodies of the handoffs it draws, read only while Details is open, for the entries within
   // one screen of its view, once the history has landed (`useHandoffBodies`).
-  const bodies = useHandoffBodies(issueKey, open);
+  const bodies = useHandoffBodies(issueKey, ready);
   const dismissed = state?.[issueKey]?.dismissed;
   const pinned = useCallback(
     (eventId: number) =>
@@ -228,7 +233,7 @@ function HistoryEntries({
   const results = useQuery({
     ...issueResultsQuery(issueKey),
     ...EVENT_FRESH,
-    enabled: refusesCheck,
+    enabled: ready && refusesCheck,
   });
   // When the oldest event read so far was made, while older pages remain: a thread that began
   // before it waits for its page (`HistoryInput.loadedFrom`).
@@ -254,12 +259,10 @@ function HistoryEntries({
   const timelineAnswered =
     (runs.data !== undefined || runs.errorUpdateCount > 0) &&
     (handoffs.data !== undefined || handoffs.errorUpdateCount > 0);
-  // The writer's landing where it is the history's (`HeldLanding.in`), which this list lands
-  // (`useHistoryLanding`), and the thread one the writer opened Details for answers
-  // (`HeldLanding.opensDetails`), which is drawn however far under the entries drawn it stands, as
-  // the thread of the turn an address names is: on a phone a turn's Reply closed Details, which
-  // took this list off the page with how far Show more had drawn it, so the list mounts again over
-  // its first entries, and a thread under them would draw no turn for the landing to go to.
+  // The writer's history landing, which draws its thread however far below the entries already
+  // drawn it stands, just as an address does. A phone's Reply closes Details while the outline's
+  // composer takes the focus; sending opens Details again at the answered thread, even if the
+  // history's log expired while it was shut.
   const writer = useOutlineWriter();
   const landing = writer?.landing?.in === "history" ? writer.landing : undefined;
   const reopenedFor = landing?.opensDetails === true ? landing.under?.id : undefined;
@@ -267,7 +270,8 @@ function HistoryEntries({
   // answers: the landing records the turns already present instead of ending for a missing
   // thread. An ordinary opening can wait before building a model it cannot draw yet.
   const buildsHistory =
-    item !== undefined || landing !== undefined || (log.data !== undefined && timelineAnswered);
+    ready &&
+    (item !== undefined || landing !== undefined || (log.data !== undefined && timelineAnswered));
   // The day the reader is in, read every render so a midnight rollover moves the `Today` label;
   // the model is rebuilt only when one of its reads changes.
   const today = dateKey(new Date().toISOString());
@@ -412,13 +416,11 @@ function HistoryEntries({
   // The first entries wait under the loading line while the history reads on for them; a press
   // of Show more made before the threads' reads answer finds them drawn, and keeps them.
   const firstFill = end === undefined && !asked && short && !stopped;
-  const listDrawn = log.data !== undefined && !firstFill && timelineAnswered;
+  const listDrawn = ready && log.data !== undefined && !firstFill && timelineAnswered;
   // Whether a press waits for the pages its next entries are read from.
   const pressWaits = asked && !stopped;
-  // The entries drawn now: after a press's opening, the first draw of the list is drawn across
-  // tasks, from its top, and Show more and the next page's failure under it wait for its last
-  // entry (`useHistoryPaint`). A place an address or the writer's landing names in the list is
-  // landed on as the list is first drawn, so that draw is whole.
+  // Explicitly sliced callers draw across tasks. Details' opening leaves slicing off so every
+  // first-page entry shares the content commit and the same answer-to-rows deadline.
   const paint = useHistoryPaint(
     drawn.days,
     listDrawn,
@@ -483,7 +485,7 @@ function HistoryEntries({
   // writer's landing, or for the entries it draws next (`short`), once the threads' reads have
   // answered, while no read of the log is out, and never after one failed: the next page's
   // failure, which a refetch leaves standing, is read again only by a press.
-  const readsOn = seeksThread || (short && settled && !log.isFetching && !readFailed);
+  const readsOn = ready && (seeksThread || (short && settled && !log.isFetching && !readFailed));
   useEffect(() => {
     if (readsOn) readOlderPage();
   });
@@ -559,17 +561,18 @@ function HistoryEntries({
   useLayoutEffect(() => {
     if (listDrawn) historyContainer(anchorRoot.current?.closest("section") ?? null);
   }, [historyContainer, listDrawn]);
-  // The band of the handoffs' bodies is the view of that box, one screen above and below it.
+  // Prepare the empty band before a press. No loader or entry is active while waiting, so this
+  // starts no reads. Rebinding is needed only if the panel's actual scroll box changes.
   useLayoutEffect(() => {
-    if (!listDrawn) return;
-    bodies.band.observeIn(scroller.current);
-    return () => bodies.band.stop();
-  }, [bodies.band, listDrawn]);
+    bodies.band.observeIn(drawerScrollBox?.current ?? scroller.current);
+  });
+  useLayoutEffect(() => () => bodies.band.stop(), [bodies.band]);
   // A reader whose focus is on another control of the box the history scrolls in - a chord
   // left it on the collaborators, a field of Details is being edited - is reading that control,
   // not the history: the history holds no place then, or holding one would scroll the box off
   // what the reader is on as the history fills in beneath it.
   const holdsPlace = () => {
+    if (!ready) return false;
     const active = document.activeElement;
     const box = scroller.current;
     return (
@@ -755,8 +758,8 @@ function HistoryEntries({
     keeping.current = false;
     anchor.current?.keepRow(null);
   });
-  // The write's watch gates both the turn's scroll and its first control's focus;
-  // the module doc of `components/focus-place.ts` states the rule.
+  // A live landing waits through the content gate, rather than being cancelled for entries the
+  // busy place has not drawn. A shut drawer still passes it through to end it immediately.
   useHistoryLanding({
     bringIntoBox: (element) => {
       if (landing?.mayFocus?.() !== false) bringIntoBox(element);
@@ -766,7 +769,7 @@ function HistoryEntries({
     handTo: (element) => {
       if (landing?.mayFocus?.() !== false) handTo(element);
     },
-    landing,
+    landing: ready || !open ? landing : undefined,
     list: anchorRoot,
     open,
     readsOnForThread: landingUnread && log.hasNextPage && !readFailed,
@@ -824,6 +827,7 @@ function HistoryEntries({
 
   return (
     <section
+      aria-busy={!ready ? true : undefined}
       aria-label={CONTROL_LABELS.history}
       className={HISTORY_SECTION}
       data-testid="issue-history"
@@ -833,65 +837,64 @@ function HistoryEntries({
       <h2 className={HISTORY_HEADING} ref={heading} tabIndex={-1} {...pageChrome}>
         {CONTROL_LABELS.history}
       </h2>
-      {nextPageFailed ? null : failed}
+      {!ready || nextPageFailed ? null : failed}
       <HistoryTasks
         handoffId={addressedHandoff?.id}
         handoffs={handoffs}
         heading={heading}
         runs={runs}
+        waiting={!ready}
       />
-      {!listDrawn && !logFailed ? (
+      {(!ready || (!listDrawn && !logFailed)) && (
         <p className={HISTORY_LOADING} {...pageChrome}>
           {ANSWER_LINES.loading_history}
         </p>
-      ) : listDrawn ? (
-        <ViewportAnchor
-          enabled={holdsPlace}
-          item={HISTORY_ENTRY_ATTRIBUTE}
-          ownsScrollAnchoring
-          ref={anchor}
-          rootRef={anchorRoot}
-          scroller={scroller}
-        >
-          <SharedSessionNames>
-            <TimestampClock>
-              <ol
-                aria-label={CONTROL_LABELS.history_list}
-                className="flex min-w-0 flex-col gap-1"
-                {...authorText}
-              >
-                {paint.days.map((day) => (
-                  <li className="flex min-w-0 flex-col" data-history-day={day.date} key={day.date}>
-                    <p className={DAY_LINE}>{day.label}</p>
-                    <ol className="flex min-w-0 flex-col">
-                      {day.entries.map((entry) => {
-                        const drawnId = drawnIds.get(entry.id) ?? entry.id;
-                        return (
-                          <Entry
-                            addressed={
-                              addressedHandoff === undefined ? undefined : addressedHere?.id
-                            }
-                            bodies={bodies.value}
-                            drawnId={drawnId}
-                            fold={fold}
-                            entry={entry}
-                            issueKey={issueKey}
-                            item={item?.id}
-                            key={drawnId}
-                            onPin={togglePin}
-                            pinned={pinned}
-                          />
-                        );
-                      })}
-                    </ol>
-                  </li>
-                ))}
-              </ol>
-            </TimestampClock>
-          </SharedSessionNames>
-        </ViewportAnchor>
-      ) : null}
-      {nextPageFailed && paint.done ? failed : null}
+      )}
+      <ViewportAnchor
+        enabled={holdsPlace}
+        item={HISTORY_ENTRY_ATTRIBUTE}
+        ownsScrollAnchoring
+        ref={anchor}
+        rootRef={anchorRoot}
+        scroller={scroller}
+      >
+        <SharedSessionNames>
+          <TimestampClock>
+            <ol
+              aria-label={CONTROL_LABELS.history_list}
+              className="flex min-w-0 flex-col gap-1"
+              hidden={!listDrawn}
+              {...authorText}
+            >
+              {(listDrawn ? paint.days : EMPTY_DAYS).map((day) => (
+                <li className="flex min-w-0 flex-col" data-history-day={day.date} key={day.date}>
+                  <p className={DAY_LINE}>{day.label}</p>
+                  <ol className="flex min-w-0 flex-col">
+                    {day.entries.map((entry) => {
+                      const drawnId = drawnIds.get(entry.id) ?? entry.id;
+                      return (
+                        <Entry
+                          addressed={addressedHandoff === undefined ? undefined : addressedHere?.id}
+                          bodies={bodies.value}
+                          drawnId={drawnId}
+                          fold={fold}
+                          entry={entry}
+                          issueKey={issueKey}
+                          item={item?.id}
+                          key={drawnId}
+                          onPin={togglePin}
+                          pinned={pinned}
+                        />
+                      );
+                    })}
+                  </ol>
+                </li>
+              ))}
+            </ol>
+          </TimestampClock>
+        </SharedSessionNames>
+      </ViewportAnchor>
+      {!ready || !nextPageFailed || !paint.done ? null : failed}
       {listDrawn && paint.done && (drawn.left > 0 || (log.hasNextPage && !nextPageFailed)) ? (
         <button
           aria-busy={readsPage || undefined}
@@ -949,30 +952,6 @@ function HistoryEntries({
           )}
         </button>
       ) : null}
-    </section>
-  );
-}
-
-/**
- * The history's place while a press's opening of Details has not drawn the history yet
- * (`margin-slot.tsx`'s `DETAILS_STAGES`): the section `IssueHistory` draws, read busy, with its
- * heading and the page's loading line, as the history draws them before its log answers.
- */
-function HistoryWaiting(): ReactNode {
-  return (
-    <section
-      aria-busy="true"
-      aria-label={CONTROL_LABELS.history}
-      className={HISTORY_SECTION}
-      data-testid="issue-history"
-      tabIndex={-1}
-    >
-      <h2 className={HISTORY_HEADING} tabIndex={-1} {...pageChrome}>
-        {CONTROL_LABELS.history}
-      </h2>
-      <p className={HISTORY_LOADING} {...pageChrome}>
-        {ANSWER_LINES.loading_history}
-      </p>
     </section>
   );
 }

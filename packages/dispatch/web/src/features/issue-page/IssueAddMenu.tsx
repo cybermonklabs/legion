@@ -154,7 +154,7 @@ export function IssueAddMenu({
     );
   }, []);
   // Keep the last list through the staged opening: answer commits can otherwise force layout
-  // before the rows or history paint. Reads still run while Details is shut. Opening Add reads
+  // before the content frame paints. Reads still run while Details is shut. Opening Add reads
   // immediately, using usableControl's layout-free staging rule, so its entries are current.
   const watcher = useRef<MutationObserver | null>(null);
   const committedIssue = useRef(issue);
@@ -203,7 +203,7 @@ export function IssueAddMenu({
     // name at a time, as the block does at each change of its live view. A read asks of a control
     // whether it is drawn (`checkVisibility()`), which lays the page out, so a batch of changes
     // made inside them alone reads nothing, and neither does one that draws or takes away either
-    // of them whole, as a press's opening of Details puts the history in its busy place's stead
+    // of them whole, as a press's opening of Details reveals the history's pre-mounted entries
     // and draws the block once its live read answers. A change of either's own element, or of
     // anything outside them, is read as before.
     const watching = new MutationObserver((records) => {

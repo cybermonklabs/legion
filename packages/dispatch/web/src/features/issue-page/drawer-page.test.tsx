@@ -159,7 +159,10 @@ test("a press commits one Details stage per painted frame and the task after it"
     const frames = framesByHand();
     const setTimer = spyOn(window, "setTimeout");
     const drawn: (number | undefined)[] = [];
-    const stop = hold.subscribe(() => drawn.push(hold.held().opening?.drawn));
+    const stop = hold.subscribe(() => {
+      const next = hold.held().opening?.drawn;
+      if (drawn.at(-1) !== next) drawn.push(next);
+    });
     try {
       hold.setOpen(issue.key, true, "reader", true);
       expect(drawn).toEqual([0]);
@@ -171,7 +174,7 @@ test("a press commits one Details stage per painted frame and the task after it"
         await frames.run();
         expect(drawn, `stage ${stage} committed inside its frame`).toEqual(before);
         const beforeTask = setTimer.mock.calls.length;
-        act(() => jest.advanceTimersByTime(0));
+        await tick(0);
         expect(drawn, `stage ${stage} did not commit in the task after its frame`).toEqual([
           ...before,
           stage,
@@ -193,7 +196,7 @@ test("a press commits one Details stage per painted frame and the task after it"
 });
 
 test.each(["close", "navigation", "takeover"] as const)(
-  "a %s between Details stages cancels the pending rows task",
+  "a %s between Details stages cancels the pending parts task",
   async (how) => {
     await onFakeClock(async () => {
       const hold = new DetailsHold();
@@ -203,20 +206,20 @@ test.each(["close", "navigation", "takeover"] as const)(
       try {
         hold.setOpen(issue.key, true, "reader", true);
         await frames.run();
-        const beforeHistory = setTimer.mock.results.length;
-        act(() => jest.advanceTimersByTime(0));
+        const beforeParts = setTimer.mock.results.length;
+        await tick(0);
         expect(hold.held().opening?.drawn).toBe(1);
-        expect(setTimer.mock.results.length - beforeHistory).toBe(1);
-        const rowsTimer = setTimer.mock.results[beforeHistory]?.value;
-        expect(rowsTimer).toBeDefined();
+        expect(setTimer.mock.results.length - beforeParts).toBe(1);
+        const partsTimer = setTimer.mock.results[beforeParts]?.value;
+        expect(partsTimer).toBeDefined();
         clearTimer.mockClear();
         if (how === "close") hold.setOpen(issue.key, false);
         else if (how === "navigation") hold.follow("CORE-2");
         else hold.setOpen(issue.key, true);
         const held = hold.held();
         expect(
-          clearTimer.mock.calls.some(([id]) => id === rowsTimer),
-          "the ended opening did not cancel its rows timer"
+          clearTimer.mock.calls.some(([id]) => id === partsTimer),
+          "the ended opening did not cancel its parts timer"
         ).toBe(true);
         if (how === "takeover") {
           expect(held.opening?.drawn).toBe(DETAILS_STAGES.length);

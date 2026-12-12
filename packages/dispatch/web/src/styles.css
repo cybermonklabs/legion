@@ -1350,7 +1350,7 @@ html:has([data-issue-page])
 }
 
 /* Details' acknowledgment keeps the header, section headings and history's busy place visible.
-   The empty staging mark hides Development's rows box without changing its DOM; "rows" reveals
+   The empty staging mark hides Development's rows box without changing its DOM; "content" reveals
    it and Pinned. The other marked parts stay at their intrinsic sizes until the final stage
    removes the mark. Add sits in Development's heading, outside its contained rows box.
    An address, key or landing opens every stage at once and measures the actual geometry. */
@@ -1376,7 +1376,7 @@ html:has([data-issue-page])
   contain-intrinsic-block-size: auto 80px;
 }
 
-[data-details-staging="rows"] [data-details-part="pins"] {
+[data-details-staging="content"] [data-details-part="pins"] {
   content-visibility: visible;
 }
 

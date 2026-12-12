@@ -327,13 +327,11 @@ export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNod
  * observe one live view of the issue's Legion state, so Details open holds one subscription of
  * it and Details shut holds none.
  *
- * A press opens Details with the history's busy place (`IssueHistory`'s `waiting`) and sends the
- * history's reads in the press's task. Development's rows mount after the acknowledgment paints,
- * then the history mounts over those same read observers after the rows paint, so even a read
- * that failed before that mount is not sent again. The history draws its first entries across
- * tasks (`IssueHistory`'s `sliced`). The remaining parts and Legion block draw after the
- * history's first frame. An address that takes over a staged press completes every stage
- * before its history landing is allowed to settle.
+ * HistoryEntries and its disabled hooks stay mounted while Details is shut. A press first draws
+ * their busy place, then starts the history's reads in the task after that frame. Those reads
+ * hold the shared content commit, which draws Development, Pinned and the whole first page
+ * together. The remaining parts and Legion block draw after the content frame. An address that
+ * takes over a staged press completes every stage before its history landing may settle.
  */
 export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const location = useLocation();
@@ -461,9 +459,8 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   ]);
   // The reader's read mark for this visit, where the history draws the line that says what is
   // new: where it stood when the history first drew for this issue, or its busy place did, and
-  // lower once it has been moved back elsewhere, never higher. It is held here and not in the
-  // history, which is not drawn while Details is shut, so a close and an open of Details keep the
-  // line where the reader found it, however far the mark moved on in between.
+  // lower once it has been moved back elsewhere, never higher. The prepared reads and entries
+  // share this mark, so an open after the reader's mark moved elsewhere keeps the original line.
   const lastReadSeq = stateForIssue(state, issue.key).last_read_seq;
   const visitMark = useRef<{ readonly issue: string; readonly seq: number } | undefined>(undefined);
   const held = visitMark.current?.issue === issue.key ? visitMark.current : undefined;
@@ -480,12 +477,13 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     ) {
       visitMark.current = { issue: issue.key, seq: lastReadSeq };
     }
-    reads.setActive(current?.open === true || opensHistory, current === undefined || current.open);
+    const open = current === undefined || current.open;
+    const ready = current?.pressed !== true || current.readsReady === true;
+    const active = current?.open === true || (current === undefined && opensHistory);
+    reads.setActive(active && ready, open, current?.holdRead);
   });
-  // The handoffs the reader folded on this issue's page, held beside the visit's read mark for
-  // the same reason: the history is not drawn while Details is shut, so a fold held there would
-  // not outlive a close and an open (the plan's D12). A handoff's page address opens its handoff
-  // once for each following.
+  // The handoffs folded during this issue's visit, shared with the handoff address's opener.
+  // A handoff's page address opens its fields once for each following.
   const fold = useHandoffFold(issue.key, handoff);
   useKeymap("issue", [
     // Each chord opens its address and reaches its section in Details, as the view chords do.
@@ -566,33 +564,30 @@ function DrawnHistory({
   visitMark: RefObject<{ readonly issue: string; readonly seq: number } | undefined>;
 }): ReactNode {
   const drawer = useMarginDrawer();
-  const historyDrawn = useDetailsDrawn("history");
+  const historyDrawn = useDetailsDrawn("content");
   // Where the margin is a column there is no staged opening, and the Legion block keeps its
   // drawer-only rule. A landing waits until intrinsic placeholders are gone from the commit.
   const partsDrawn = useDetailsDrawn("parts");
   const landingReady = drawer?.pressed !== true || partsDrawn;
   const drawsHistory = historyDrawn || opensHistory;
   const open = drawer === undefined || drawer.open;
-  const waiting = drawer?.open === true && !drawsHistory;
+  const waiting = !open || !drawsHistory;
   const legionOpen = open && (partsDrawn || opensHistory);
   const mark = visitMark.current?.issue === issue.key ? visitMark.current.seq : lastReadSeq;
   return (
     <>
       {legionOpen ? <LegionBlock issueKey={issue.key} /> : null}
       {legionOpen ? <LegionRunsFollower issueKey={issue.key} /> : null}
-      {drawsHistory || waiting ? (
-        <IssueHistory
-          {...props}
-          activityFollowing={landingReady ? activityFollowing : undefined}
-          addressed={landingReady ? addressed : undefined}
-          issue={issue}
-          item={landingReady ? item : undefined}
-          open={open}
-          sliced={drawer?.pressed === true}
-          visitMark={mark}
-          waiting={waiting}
-        />
-      ) : null}
+      <IssueHistory
+        {...props}
+        activityFollowing={landingReady ? activityFollowing : undefined}
+        addressed={landingReady ? addressed : undefined}
+        issue={issue}
+        item={landingReady ? item : undefined}
+        open={open}
+        visitMark={mark}
+        waiting={waiting}
+      />
     </>
   );
 }

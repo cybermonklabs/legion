@@ -26,6 +26,7 @@ import { EVENT_FRESH } from "../refs/reference-target";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { DETAILS_PART_ATTRIBUTE, useListPages } from "./details-leaves";
 import { historyLogKey } from "./history-log";
+import { useDetailsDrawn, useMarginDrawerControls } from "./margin-slot";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
@@ -78,9 +79,13 @@ export function IssuePins({
   issueKey: string;
 }): ReactNode {
   const queryClient = useQueryClient();
+  // The content commit reads the history log's optimistic result before TanStack's notification
+  // task. While shut or acknowledging a press, no pin starts a history or outline read.
+  const content = useDetailsDrawn("content");
+  const active = useMarginDrawerControls() === undefined || content;
   const pins = pinnedConversations([...(dismissed ?? [])]);
   const eventPins = pinnedEventIds([...(dismissed ?? [])]);
-  const reading = pins.length > 0;
+  const reading = active && pins.length > 0;
   const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH, enabled: reading });
@@ -102,7 +107,7 @@ export function IssuePins({
       : eventPins.filter((eventId) => !logEvents.some((one) => String(one.id) === eventId));
   const fetchedEventPins = useQuery({
     ...EVENT_FRESH,
-    enabled: missingEventPins.length > 0,
+    enabled: active && missingEventPins.length > 0,
     queryFn: () => fetchPinnedEvents(api.getIssueEvents.bind(api), issueKey, eventPins),
     queryKey: ["events", issueKey, "margin-pinned", eventPins],
   });

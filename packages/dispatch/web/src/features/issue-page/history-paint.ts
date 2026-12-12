@@ -3,8 +3,8 @@ import { flushSync } from "react-dom";
 
 import type { HistoryDay, HistoryEntry } from "./history-model";
 
-/** Entries in the first two slices of a staged opening. Six keeps a short history split without
- *  changing its order or Show more; later slices adapt to the measured cost per entry. */
+/** Entries in the first two slices of an explicitly sliced list. Details' press opening is
+ *  unsliced so its whole first page meets the shared content deadline. */
 export const FIRST_SLICE = 6;
 
 /** How long each later slice of a draw across tasks works for (`useHistoryPaint`): it draws as

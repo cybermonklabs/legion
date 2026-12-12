@@ -180,6 +180,15 @@ function readsHeld(): QueryClient {
   return client;
 }
 
+/** Shut and acknowledgment states keep one busy section, but never an entry. */
+function expectHistoryWaiting(): HTMLElement {
+  const history = screen.getByTestId("issue-history");
+  expect(history).toHaveAttribute("aria-busy", "true");
+  expect(history.querySelectorAll("[data-history-entry]")).toHaveLength(0);
+  expect(history).toHaveTextContent(ANSWER_LINES.loading_history);
+  return history;
+}
+
 /** Gives `node` the reader's focus, as the outline does when a row takes it. */
 function Focus({ node }: { node: FocusedNode }): ReactNode {
   const setFocused = useSetFocusedNode();
@@ -2186,8 +2195,8 @@ test("the line that says what is new holds across a close and an open of Details
     </MemoryRouter>
   );
   try {
-    // Shut, Details draws no history and reads no log.
-    expect(screen.queryByTestId("issue-history")).toBeNull();
+    // Shut, Details keeps the mounted busy section but reads no log.
+    expectHistoryWaiting();
     expect(getIssueEvents).not.toHaveBeenCalled();
 
     act(() => hold.open?.(true));
@@ -2198,7 +2207,7 @@ test("the line that says what is new holds across a close and an open of Details
     ).toEqual([0, 0, 0]);
 
     act(() => hold.open?.(false));
-    expect(screen.queryByTestId("issue-history")).toBeNull();
+    expectHistoryWaiting();
     act(() => hold.read?.(readTo(4)));
     act(() => hold.open?.(true));
 
@@ -2488,7 +2497,7 @@ describe("the runs are read as their table says", () => {
       await act(async () => {});
       expect(sockets.sockets, "Details shut opened the live socket").toHaveLength(0);
       expect(stepsReads(), "Details shut read the runs").not.toHaveBeenCalled();
-      expect(screen.queryByTestId("issue-history")).toBeNull();
+      expectHistoryWaiting();
       expect(document.querySelector("[data-step-run]")).toBeNull();
 
       act(() => hold.open?.(true));
@@ -2703,7 +2712,7 @@ describe("a fold lasts while the reader stays on the issue", () => {
     try {
       await userEvent.click(foldControl("handoff-1"));
       act(() => opened.hold.open?.(false));
-      expect(screen.queryByTestId("issue-history")).toBeNull();
+      expectHistoryWaiting();
       act(() => opened.hold.open?.(true));
       await waitFor(() =>
         expect(document.querySelector('[data-handoff-line="handoff-1"]')).not.toBeNull()
@@ -2867,10 +2876,7 @@ test("an agents' turn's address opens Details at it once every read the outline 
     // `render` ran the first commit's effects, where Details is opened; one more turn of the
     // loop draws what a state they set asks for, and lets the reads they started settle.
     await act(async () => {});
-    expect(
-      screen.queryByTestId("issue-history"),
-      "Details opened at the agents' turn while a read the outline lands by was out"
-    ).toBeNull();
+    expectHistoryWaiting();
     expect(getIssueCoverage, "nothing read the outline's coverage").toHaveBeenCalledTimes(1);
 
     await act(async () => coverage.resolve({ requirements: [] } as never));
@@ -2989,7 +2995,7 @@ test("the address of an agent's note opens no Details, and that of the daemon's 
     await act(async () => {});
     await nextFrames(2);
     expect(hold.isOpen, "the address of an agent's note opened Details").toBe(false);
-    expect(screen.queryByTestId("issue-history")).toBeNull();
+    expectHistoryWaiting();
 
     const id = AGENTS_THREAD.message.id;
     act(() => hold.navigate?.(buildIssuePath({ id, key: KEY, kind: "message" })));
@@ -3018,28 +3024,23 @@ function readAgainFromNothing(client: QueryClient, queryKey: readonly unknown[])
   });
 }
 
-/** Reads the outline's messages again from nothing (`readAgainFromNothing`), which takes the
- *  agents' turn back and the history with it while Details is shut; then answers that read with
- *  the agents' thread through `answer`, and waits for the history to mark the turn again and two
- *  frames past it, where an open of Details the answer asked for has run. */
+/** Resets and answers the outline's messages while Details stays shut. The cached answer must
+ *  return without drawing entries or sending another history read; two frames allow any
+ *  unintended address opening to run before the caller checks its explicit-close choice. */
 async function readMessagesAgainFromNothing(
   client: QueryClient,
   answer: (messages: MessageRead[]) => void
 ): Promise<void> {
   readAgainFromNothing(client, ["issue-messages", KEY]);
-  await waitFor(() =>
-    expect(
-      screen.queryByTestId("issue-history"),
-      "the outline's messages read out again with nothing held left the agents' turn told"
-    ).toBeNull()
-  );
+  const historyReads = (api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>).mock.calls
+    .length;
+  expectHistoryWaiting();
   await act(async () => answer([AGENTS_THREAD]));
   await waitFor(() =>
-    expect(
-      turnMarked(AGENTS_THREAD.message.id),
-      "the messages read answered again, and the history marked no turn"
-    ).toBe(true)
+    expect(client.getQueryState(["issue-messages", KEY])?.status).toBe("success")
   );
+  expectHistoryWaiting();
+  expect(api.getIssueEvents).toHaveBeenCalledTimes(historyReads);
   await nextFrames(2);
 }
 
@@ -3121,12 +3122,7 @@ test("a closed Details stays closed when the outline's reads answer again for th
     getIssueCoverage.mockImplementation(() => coverage.promise);
     readAgainFromNothing(client, issueCoverageQuery(KEY).queryKey);
     view.follow(`${address}#reply`);
-    await waitFor(() =>
-      expect(
-        screen.queryByTestId("issue-history"),
-        "a fragment typed while the outline's coverage was out left the agents' turn told"
-      ).toBeNull()
-    );
+    expectHistoryWaiting();
     expect(hold.isOpen, "a fragment typed while a read was out opened Details").toBe(false);
 
     await act(async () => coverage.resolve({ requirements: [] } as never));
@@ -4613,9 +4609,44 @@ function HistoryBesideControl({ hold }: { hold: ControlHold }): ReactNode {
   );
 }
 
-// The press starts the log read and paints a busy history. The first painted task is for rows;
-// only the task after their frame mounts the history. An address still draws it at once.
-test("a press starts the history read immediately and mounts entries only after the rows' painted task; an address draws the history at once", async () => {
+test("a pre-mounted shut history keeps every content query disabled and sends no reads", async () => {
+  const reads = [
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listIssueMessages").mockResolvedValue([]),
+    spyOn(api, "listIssueAsks").mockResolvedValue([]),
+    spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
+  ];
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["agents"], []);
+  const view = render(
+    <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
+      <QueryClientProvider client={client}>
+        <HistoryBesideControl hold={{}} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await act(async () => {});
+    expectHistoryWaiting();
+    for (const read of [...reads, stepsReads(), handoffsReads()]) {
+      expect(read).not.toHaveBeenCalled();
+    }
+    for (const name of ["comments", "issue-messages", "asks"]) {
+      const query = client.getQueryCache().find({ queryKey: [name, KEY] });
+      expect(query?.getObserversCount()).toBe(1);
+      expect(query?.isActive()).toBe(false);
+    }
+  } finally {
+    view.unmount();
+    client.clear();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
+// A press paints the pre-mounted busy history before reads start. The post-ack task starts
+// reads, whose answers draw the whole first page in the shared content commit.
+test("a press starts history reads after ack and reveals entries on their answers; an address draws at once", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([claim(1)]);
   const hold: ControlHold = {};
   const history = () => screen.getByTestId("issue-history");
@@ -4629,7 +4660,8 @@ test("a press starts the history read immediately and mounts entries only after 
   const frames = framesByHand();
   try {
     const control = screen.getByTestId("issue-details-control");
-    expect(screen.queryByTestId("issue-history"), "Details shut draws a history").toBeNull();
+    const section = expectHistoryWaiting();
+    expect(getIssueEvents).not.toHaveBeenCalled();
 
     act(() => control.click());
     expect(control.getAttribute("aria-expanded"), "the press opened no Details").toBe("true");
@@ -4637,29 +4669,23 @@ test("a press starts the history read immediately and mounts entries only after 
       "true"
     );
     expect(history().textContent).toContain(ANSWER_LINES.loading_history);
-    expect(getIssueEvents, "the log read waited past the press").toHaveBeenCalledTimes(1);
+    expect(getIssueEvents, "the press read the log before ack").not.toHaveBeenCalled();
     await frames.run();
     expect(history().getAttribute("aria-busy"), "the history mounted inside the frame").toBe(
       "true"
     );
-    await waitInAct(0);
-    expect(history().getAttribute("aria-busy"), "the history mounted in the rows' task").toBe(
-      "true"
-    );
-    await frames.run();
-    expect(history().getAttribute("aria-busy"), "the history mounted before the rows painted").toBe(
-      "true"
-    );
+    expect(getIssueEvents, "the frame read the log before painting ack").not.toHaveBeenCalled();
     await waitInAct(0);
     expect(
       history().getAttribute("aria-busy"),
-      "the task after the rows painted still draws the busy place and not the history"
+      "the answered reads did not reveal content in the post-ack task"
     ).toBeNull();
+    expect(history(), "revealing content replaced the pre-mounted section").toBe(section);
     await waitFor(() => expect(history().querySelector("[data-event-seq]")).not.toBeNull());
     expect(getIssueEvents, "the first task did not read the log once").toHaveBeenCalledTimes(1);
 
     act(() => control.click());
-    expect(screen.queryByTestId("issue-history"), "Details shut draws a history").toBeNull();
+    expectHistoryWaiting();
     act(() => hold.navigate?.(buildIssuePath({ key: KEY, kind: "activity" })));
     expect(control.getAttribute("aria-expanded"), "the address opened no Details").toBe("true");
     expect(
@@ -4710,9 +4736,10 @@ test("a press shares its pending runs read through entry mount without moving th
     const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([claim(1)]);
     const pending = Promise.withResolvers<IssueSteps>();
     const readsAt: number[] = [];
-    let openedAt = Date.now();
+    let startedAt: number | undefined;
     stepsReads().mockImplementation(() => {
-      readsAt.push(Date.now() - openedAt);
+      startedAt ??= Date.now();
+      readsAt.push(Date.now() - startedAt);
       return readsAt.length === 1 ? pending.promise : Promise.resolve(stepsOf());
     });
     const client = readsHeld();
@@ -4723,10 +4750,15 @@ test("a press shares its pending runs read through entry mount without moving th
         </QueryClientProvider>
       </MemoryRouter>
     );
+    const frames = framesByHand();
     try {
       const control = screen.getByTestId("issue-details-control");
-      openedAt = Date.now();
       act(() => control.click());
+      expect(readsAt).toEqual([]);
+      await frames.run();
+      expect(readsAt).toEqual([]);
+      await tick(0);
+      expect(readsAt).toEqual([0]);
       await tick(1_500, 100);
       expect(readsAt, "mounting the entries started a second catch-up").toEqual([0]);
       await act(async () => pending.resolve(stepsOf()));
@@ -4747,6 +4779,7 @@ test("a press shares its pending runs read through entry mount without moving th
     } finally {
       view.unmount();
       client.clear();
+      frames.restore();
       getIssueEvents.mockRestore();
     }
   });
@@ -4756,7 +4789,8 @@ test.each(["before entries mount", "after entries mount"] as const)(
   "unmounting open Details %s cancels every steps catch-up timer",
   async (when) => {
     await onFakeClock(async () => {
-      const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([claim(1)]);
+      const log = Promise.withResolvers<DispatchEvent[]>();
+      const getIssueEvents = spyOn(api, "getIssueEvents").mockReturnValue(log.promise);
       const steps = stepsReads();
       const client = readsHeld();
       const view = render(
@@ -4766,10 +4800,15 @@ test.each(["before entries mount", "after entries mount"] as const)(
           </QueryClientProvider>
         </MemoryRouter>
       );
+      const frames = framesByHand();
       try {
         act(() => screen.getByTestId("issue-details-control").click());
-        expect(steps, "the press did not start its steps read").toHaveBeenCalledTimes(1);
+        expect(steps, "the press read steps before ack").not.toHaveBeenCalled();
+        await frames.run();
+        await tick(0);
+        expect(steps, "the post-ack task did not start steps").toHaveBeenCalledTimes(1);
         if (when === "after entries mount") {
+          await act(async () => log.resolve([claim(1)]));
           await tick(1_000, 20);
           expect(screen.getByTestId("issue-history")).not.toHaveAttribute("aria-busy");
         }
@@ -4780,6 +4819,7 @@ test.each(["before entries mount", "after entries mount"] as const)(
       } finally {
         view.unmount();
         client.clear();
+        frames.restore();
         getIssueEvents.mockRestore();
       }
     });
@@ -4831,49 +4871,50 @@ test("a press reads the current log after it expires while Details is closed, in
   });
 });
 
-// After a press's opening the history draws its first page across tasks, from its top
-// (`history-paint.ts`), rather than every entry of it in the task that draws the history, and
-// Show more under it only once its last entry is drawn.
-test("a press's opening draws the history's first page across tasks from its top, and Show more once every entry of it is drawn", async () => {
-  const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue(
-    Array.from({ length: PAGE_SIZE + 5 }, (_, index) => claim(PAGE_SIZE + 5 - index))
-  );
-  // How many entries were drawn at each change of the page, and whether Show more was.
-  const draws: { readonly entries: number; readonly more: boolean }[] = [];
-  const changes = new MutationObserver(() =>
-    draws.push({
-      entries: historyEntries().length,
-      more: document.querySelector("[data-history-left]") !== null,
-    })
-  );
-  const view = render(
-    <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
-      <QueryClientProvider client={readsHeld()}>
-        <HistoryBesideControl hold={{}} />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  changes.observe(view.container, { childList: true, subtree: true });
-  try {
-    act(() => screen.getByTestId("issue-details-control").click());
-    await waitFor(() => expect(document.querySelector("[data-history-left]")).not.toBeNull());
-    const drawn = draws.filter((draw) => draw.entries > 0);
-    expect(drawn[0]?.entries, "the history drew its whole first page at once").toBeLessThan(
-      PAGE_SIZE
+// Every first-page entry shares the content deadline: neither eleven native-fixture entries
+// nor a full page may be split into separate frames.
+test.each([11, PAGE_SIZE + 5])(
+  "a press draws all %s first-page entries in one content commit",
+  async (count) => {
+    const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue(
+      Array.from({ length: count }, (_, index) => claim(count - index))
     );
-    expect(historyEntries(), "the history did not draw its whole first page").toHaveLength(
-      PAGE_SIZE
+    // How many entries were drawn at each change of the page, and whether Show more was.
+    const draws: { readonly entries: number; readonly more: boolean }[] = [];
+    const changes = new MutationObserver(() =>
+      draws.push({
+        entries: historyEntries().length,
+        more: document.querySelector("[data-history-left]") !== null,
+      })
     );
-    expect(
-      drawn.filter((draw) => draw.more).every((draw) => draw.entries === PAGE_SIZE),
-      "Show more was drawn before every entry of the first page"
-    ).toBe(true);
-  } finally {
-    changes.disconnect();
-    view.unmount();
-    getIssueEvents.mockRestore();
+    const view = render(
+      <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
+        <QueryClientProvider client={readsHeld()}>
+          <HistoryBesideControl hold={{}} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    changes.observe(view.container, { childList: true, subtree: true });
+    try {
+      act(() => screen.getByTestId("issue-details-control").click());
+      const expected = Math.min(count, PAGE_SIZE);
+      await waitFor(() => expect(historyEntries()).toHaveLength(expected));
+      const drawn = draws.filter((draw) => draw.entries > 0);
+      expect(drawn[0]?.entries, "the first content commit split the history").toBe(expected);
+      expect(historyEntries(), "the history did not draw its whole first page").toHaveLength(
+        expected
+      );
+      expect(
+        drawn.every((draw) => draw.entries === expected && draw.more === count > PAGE_SIZE),
+        "the first page or Show more was split across commits"
+      ).toBe(true);
+    } finally {
+      changes.disconnect();
+      view.unmount();
+      getIssueEvents.mockRestore();
+    }
   }
-});
+);
 
 for (const chord of ["tv", "to"] as const) {
   test.each(["reader act", "unrelated focus loss"] as const)(

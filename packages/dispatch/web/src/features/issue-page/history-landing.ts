@@ -269,7 +269,11 @@ export function useHistoryLanding({
   const landingFrom = useRef<LandingSight | undefined>(undefined);
   // The reader, whose own new turn a landing goes to, as the outline reads them: read only while
   // a landing waits, and answered by the shell's own read of them.
-  const signedIn = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH, enabled: landing !== undefined });
+  const signedIn = useQuery({
+    ...whoAmIQuery(),
+    ...EVENT_FRESH,
+    enabled: open && landing !== undefined,
+  });
   const reader = signedIn.data?.login;
   useLayoutEffect(() => {
     if (landing === undefined || endLanding === undefined) return;

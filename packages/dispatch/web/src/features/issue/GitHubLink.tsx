@@ -177,18 +177,23 @@ export function githubChecksQuery(link: ExternalLink, headSHA: string | undefine
 export function sendGitHubLinkReads(
   queryClient: QueryClient,
   link: ExternalLink,
-  claim: (key: QueryKey) => boolean
+  claim: (key: QueryKey) => boolean,
+  holdRead?: (read: Promise<unknown>) => void
 ): void {
   const reading = githubLinkQuery(link);
   if (parseGitHubAddress(link.url) === undefined || !claim(reading.queryKey)) return;
-  void queryClient.fetchQuery(reading).then(
+  const read = queryClient.fetchQuery(reading).then(
     (reference) => {
       const headSHA = isPullRequestLink(link) ? reference.head?.sha : undefined;
       const checks = githubChecksQuery(link, headSHA);
-      if (headSHA !== undefined && claim(checks.queryKey)) void queryClient.prefetchQuery(checks);
+      if (headSHA !== undefined && claim(checks.queryKey)) {
+        const checking = queryClient.prefetchQuery(checks);
+        holdRead?.(checking);
+      }
     },
     () => undefined
   );
+  holdRead?.(read);
 }
 
 /**

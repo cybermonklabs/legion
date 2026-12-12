@@ -250,9 +250,8 @@ test("activating an expired history publishes its fetching log without an idle i
   }
 });
 
-// The history's answers reach it as every `useQuery` reader's do, in TanStack's notification task
-// (`notifyManager`), never inside the task that parses an answer: answers told together publish
-// once, and a task scheduled before them, such as Details' next stage, runs first.
+// Ordinary history updates keep TanStack's notification task. A press's opening registers its
+// own promises separately, so its content commit need not wait for that scheduler.
 test("the history's answers publish in TanStack's notification task, once for answers told together", async () => {
   const log = Promise.withResolvers<DispatchEvent[]>();
   const handoffs = Promise.withResolvers<HandoffSummary[]>();
@@ -294,6 +293,52 @@ test("the history's answers publish in TanStack's notification task, once for an
     expect(owner.getSnapshot().handoffs.status).toBe("success");
   } finally {
     stop();
+    view.unmount();
+    client.clear();
+    getIssueEvents.mockRestore();
+    listHandoffs.mockRestore();
+  }
+});
+
+test("registered opening reads publish settled answers before query notifications", async () => {
+  const log = Promise.withResolvers<DispatchEvent[]>();
+  const handoffs = Promise.withResolvers<HandoffSummary[]>();
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockReturnValue(log.promise);
+  const listHandoffs = spyOn(api, "listHandoffs").mockReturnValue(handoffs.promise);
+  const client = appClient();
+  const issue = { key: OWNER.key, last_seq: 0 } as IssueDetails;
+  const view = renderHook(() => useHistoryReads(issue, 0), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  const owner = view.result.current;
+  const opening: Promise<unknown>[] = [];
+  const notifications = holdNotifications();
+  try {
+    expect(getIssueEvents).not.toHaveBeenCalled();
+    expect(listHandoffs).not.toHaveBeenCalled();
+    act(() => owner.setActive(true, false, (read) => opening.push(read)));
+    expect(opening).toHaveLength(2);
+    await act(async () => {
+      log.resolve([]);
+      handoffs.resolve([]);
+      await Promise.all(opening);
+    });
+    expect(notifications.held()).toBeGreaterThan(0);
+    expect(owner.getSnapshot().log.status).toBe("success");
+    expect(owner.getSnapshot().handoffs.status).toBe("success");
+    expect(getIssueEvents).toHaveBeenCalledTimes(1);
+    expect(listHandoffs).toHaveBeenCalledTimes(1);
+    act(() => owner.setActive(false, false));
+    expect(
+      client
+        .getQueryCache()
+        .find({ queryKey: historyLogKey(issue.key) })
+        ?.isActive()
+    ).toBe(false);
+  } finally {
+    notifications.tell();
     view.unmount();
     client.clear();
     getIssueEvents.mockRestore();

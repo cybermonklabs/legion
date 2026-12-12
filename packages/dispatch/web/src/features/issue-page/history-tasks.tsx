@@ -28,6 +28,7 @@ export function HistoryTasks({
   handoffs,
   heading,
   runs,
+  waiting = false,
 }: {
   /** The handoff the page address names, where it names one: said to be none under the heading
    *  once the list of handoffs has answered without it. */
@@ -36,6 +37,8 @@ export function HistoryTasks({
   /** The history's heading, which takes the focus a Retry held as its line goes. */
   heading: RefObject<HTMLElement | null>;
   runs: UseQueryResult<IssueSteps>;
+  /** Keeps the mounted task hooks quiet while the history draws only its busy place. */
+  waiting?: boolean;
 }): ReactNode {
   // A failed read of the runs, or of the list of handoffs, is said under the heading while it
   // holds no answer (`standsFailed`), and every entry the other reads give stays drawn: the
@@ -55,6 +58,7 @@ export function HistoryTasks({
     handoffId !== undefined &&
     handoffs.data !== undefined &&
     !handoffs.data.some((handoff) => handoff.id === handoffId);
+  if (waiting) return null;
   return (
     <>
       {standsFailed(runs) ? (

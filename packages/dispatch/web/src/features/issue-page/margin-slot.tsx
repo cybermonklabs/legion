@@ -71,6 +71,10 @@ export interface MarginDrawer {
    *  unset, for an open by anything else - an address, a key or a control that opens Details at a
    *  place in it, a landing - which looks for that place as Details draws. */
   readonly pressed?: boolean;
+  /** Whether opening reads may start: after the acknowledgment frame for a press. */
+  readonly readsReady?: boolean;
+  /** Holds the content commit until this opening read settles, subject to the opening's bounds. */
+  readonly holdRead?: (read: Promise<unknown>) => void;
   /** Opens or shuts it for `cause`; `press` stages an opening from the Details toggle. */
   readonly setOpen: (open: boolean, cause: MarginDrawerCause, press?: boolean) => void;
   /** Sets `page`, and with `undefined` takes it away again when the new page goes. */
@@ -127,22 +131,19 @@ export interface MarginDrawerPage {
 }
 
 /**
- * What Details draws only while it is open, in order after a press
- * (`MarginDrawer.pressed`). The press draws the drawer, the Details control and the history's
- * busy place. Its synchronous opening notification starts every read
- * (`IssueHistory`, `PanelOpeningReads`) in the press's own task, through each read's own key and
- * options. The history's read observers stay active while its entries wait. Every stage
- * runs after a painted frame (`afterComponents`), so the acknowledgment, rows, history and
- * remaining parts each have a chance to paint before the next stage starts. Pending
- * history reads hold no rows back. Other openings draw every stage at once, including an
- * address or key that takes over a press's unfinished opening.
+ * A press first paints the open drawer and the history's busy place without starting reads.
+ * The task after that frame starts the prepared readers (`useDetailsReadEffect`). Their own
+ * promises hold the content commit until they settle, without waiting for query notification
+ * timers. The first answer allows at most 40 ms for its siblings; no answer allows 120 ms.
+ * Cached openings draw content in that same post-ack task.
  *
- * - `rows`: reveals Development and Pinned and mounts the deferred row readers.
- *   The rows' HTTP reads are already answered or in flight.
- * - `history`: mounts the entries over the history's existing read observers.
- * - `parts`: reveals the remaining parts and mounts the Legion block.
+ * - `content`: reveals Development and Pinned and draws the history's whole first page.
+ * - `parts`: after the content frame, reveals the other sections and mounts the Legion block.
+ *
+ * An address, key or landing draws both stages immediately, including when it takes over a
+ * press's unfinished opening.
  */
-export const DETAILS_STAGES = ["rows", "history", "parts"] as const;
+export const DETAILS_STAGES = ["content", "parts"] as const;
 
 /** One of `DETAILS_STAGES`. */
 export type DetailsStage = (typeof DETAILS_STAGES)[number];
@@ -154,6 +155,15 @@ interface DetailsOpening {
   readonly drawn: number;
   readonly issue: string;
   readonly press: boolean;
+  readonly readsReady: boolean;
+}
+
+/** The reads registered in the post-ack task, owned by that opening alone. */
+interface DetailsOpeningReads {
+  readonly opening: DetailsOpening;
+  pending: number;
+  first: number | undefined;
+  late: number | undefined;
 }
 
 /** What a `DetailsHold` holds: Details' opening, undefined while it is shut, and what the new
@@ -180,6 +190,7 @@ export class DetailsHold {
   readonly #listeners = new Set<() => void>();
   /** Ends the wait for the next stage of a press's opening, while one is out. */
   #stopStage: (() => void) | undefined;
+  #openingReads: DetailsOpeningReads | undefined;
   #visit: { closed: boolean; following: string; owner: string | undefined } | undefined;
 
   /** Calls `listener` at each change of what the hold holds, until the answer is called. */
@@ -237,14 +248,24 @@ export class DetailsHold {
     } else if (!open && current === undefined) return;
     this.#stopStage?.();
     this.#stopStage = undefined;
+    this.#cancelReads();
     if (!open) {
       this.#set({ ...this.#held, opening: undefined });
       return;
     }
-    const opening: DetailsOpening = { drawn: press ? 0 : DETAILS_STAGES.length, issue, press };
+    const opening: DetailsOpening = {
+      drawn: press ? 0 : DETAILS_STAGES.length,
+      issue,
+      press,
+      readsReady: !press,
+    };
     this.#set({ ...this.#held, opening });
     if (press && this.#held.opening === opening) {
-      this.#stopStage = afterComponents(() => this.#drawStages(opening));
+      this.#stopStage = afterComponents(() => {
+        // Leave the timer callback before starting reads, but not its task. The read-attribution
+        // tracker reserves timer-started steps GETs for catch-up; this initial read is the press's.
+        queueMicrotask(() => this.#startReads(opening));
+      });
     }
   }
 
@@ -260,11 +281,54 @@ export class DetailsHold {
     if (opening !== undefined && opening.issue !== issue) this.setOpen(opening.issue, false);
   }
 
+  /** Registers a read only while its opening still owns the pending content commit. */
+  holdRead(opening: DetailsOpening, read: Promise<unknown>): void {
+    const batch = this.#openingReads;
+    if (batch === undefined || batch.opening !== opening) return;
+    batch.pending += 1;
+    const settled = () => {
+      if (this.#openingReads !== batch) return;
+      batch.pending -= 1;
+      if (batch.pending === 0) {
+        this.#drawStages(opening);
+      } else if (batch.first === undefined) {
+        batch.first = window.setTimeout(() => this.#drawStages(opening), 40);
+      }
+    };
+    void read.then(settled, settled);
+  }
+
+  #startReads(from: DetailsOpening): void {
+    if (this.#held.opening !== from) return;
+    this.#stopStage = undefined;
+    const opening = { ...from, readsReady: true };
+    const batch: DetailsOpeningReads = {
+      first: undefined,
+      late: undefined,
+      opening,
+      pending: 0,
+    };
+    this.#openingReads = batch;
+    this.#set({ ...this.#held, opening });
+    if (this.#held.opening !== opening) return;
+    if (batch.pending === 0) this.#drawStages(opening);
+    else batch.late = window.setTimeout(() => this.#drawStages(opening), 120);
+  }
+
+  #cancelReads(): void {
+    const batch = this.#openingReads;
+    if (batch === undefined) return;
+    window.clearTimeout(batch.first);
+    window.clearTimeout(batch.late);
+    this.#openingReads = undefined;
+  }
+
   /** Commits one stage, then waits for its painted frame before the next. A close, navigation or
    *  non-press takeover cancels that wait; the identity check also rejects a stale callback. */
   #drawStages(from: DetailsOpening): void {
     if (this.#held.opening !== from) return;
     this.#stopStage = undefined;
+    this.#cancelReads();
     const opening: DetailsOpening = { ...from, drawn: from.drawn + 1 };
     flushSync(() => this.#set({ ...this.#held, opening }));
     if (this.#held.opening !== opening || opening.drawn >= DETAILS_STAGES.length) return;
@@ -334,13 +398,24 @@ function heldSource(hold: DetailsHold, issue: string | undefined, following: str
       const { opening, page } = hold.held();
       const open = issue !== undefined && opening?.issue === issue;
       const pressed = open && opening?.press === true;
+      const readsReady = open && opening?.readsReady === true;
       if (
         last === undefined ||
         last.open !== open ||
         last.pressed !== pressed ||
+        last.readsReady !== readsReady ||
         last.page !== page
       ) {
-        last = { closedByReader, open, page, pressed, setOpen, setPage };
+        last = {
+          closedByReader,
+          holdRead: opening === undefined ? undefined : (read) => hold.holdRead(opening, read),
+          open,
+          page,
+          pressed,
+          readsReady,
+          setOpen,
+          setPage,
+        };
       }
       return last;
     },

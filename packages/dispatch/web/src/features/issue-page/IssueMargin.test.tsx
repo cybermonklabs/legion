@@ -13,9 +13,9 @@ import { createRoot } from "react-dom/client";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { holdNotifications } from "../../__tests__/commits";
+import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
-import { realClock } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
@@ -1029,15 +1029,10 @@ function ShellDetails({ children }: { children: ReactNode }): ReactNode {
 }
 
 /** Records each committed opening stage after the panel and history have sent their reads. */
-function OpeningStage({
-  record,
-}: {
-  record: (history: boolean, rows: boolean, parts: boolean) => void;
-}): null {
-  const history = useDetailsDrawn("history");
-  const rows = useDetailsDrawn("rows");
+function OpeningStage({ record }: { record: (content: boolean, parts: boolean) => void }): null {
+  const content = useDetailsDrawn("content");
   const parts = useDetailsDrawn("parts");
-  useEffect(() => record(history, rows, parts), [history, parts, record, rows]);
+  useEffect(() => record(content, parts), [content, parts, record]);
   return null;
 }
 
@@ -1045,7 +1040,7 @@ function OpeningStage({
  *  (`ShellDetails`), beside the Details control of the header's first row (`IssueIdentityRow`),
  *  whose press opens Details as the reader's own. */
 function renderBesideControl(
-  record: (history: boolean, rows: boolean, parts: boolean) => void,
+  record: (content: boolean, parts: boolean) => void,
   {
     beside,
     container,
@@ -1080,9 +1075,9 @@ function renderBesideControl(
   );
 }
 
-// Every read starts in the press with a busy history. Each subsequent painted frame reveals
-// rows, then history, then the remaining parts, without mounting a second owner for any read.
-test("a press starts each opening read with a busy history, then mounts rows before history in separate painted tasks", async () => {
+// A press paints the busy history without reads. The post-ack task starts every read, and their
+// answers draw rows and the whole history together before the remaining parts.
+test("a press starts reads after ack and commits rows and history together over their settled answers", async () => {
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({
     ...issue,
@@ -1136,23 +1131,22 @@ test("a press starts each opening read with a busy history, then mounts rows bef
   };
   const stages: {
     busy: string | null;
-    history: boolean;
+    content: boolean;
     links: number;
     parts: boolean;
     reads: typeof once;
-    rows: boolean;
     staging: string | null;
   }[] = [];
   let firstDeferredTask: typeof stages | undefined;
-  const view = renderBesideControl((history, rows, parts) => {
-    if (!rows) return;
+  let notifications: HeldNotifications | undefined;
+  const view = renderBesideControl((content, parts) => {
+    if (!content) return;
     stages.push({
       busy: screen.getByTestId("issue-history").getAttribute("aria-busy"),
-      history,
+      content,
       links: pullRequests().length,
       parts,
       reads: sent(from),
-      rows,
       staging:
         screen
           .getByTestId("issue-history")
@@ -1190,7 +1184,15 @@ test("a press starts each opening read with a busy history, then mounts rows bef
       "the press's commit drew the history"
     ).toBe("true");
     expect(pullRequests(), "the press's commit drew Development's links").toEqual([]);
-    expect(sent(from), "an opening read waited past the press's own task").toEqual(once);
+    expect(sent(from), "the press started reads before its acknowledgment frame").toEqual({
+      blocks: 0,
+      events: 0,
+      github: [],
+      handoffs: 0,
+      steps: 0,
+      titles: 0,
+    });
+    notifications = holdNotifications();
     const development = screen
       .getByRole("button", { name: MARGIN_SECTION_NAMES.development })
       .closest("[data-margin-section]");
@@ -1210,30 +1212,28 @@ test("a press starts each opening read with a busy history, then mounts rows bef
     await waitFor(() => expect(stages.length).toBeGreaterThan(0));
     expect(
       stages[0],
-      "the first task did not mount the rows over each opening read sent once, before the history stage"
+      "content did not draw rows and history together over each opening read sent once"
     ).toEqual({
-      busy: "true",
-      history: false,
+      busy: null,
+      content: true,
       links: 1,
       parts: false,
       reads: once,
-      rows: true,
-      staging: "rows",
+      staging: "content",
     });
     await waitFor(() =>
       expect(
-        firstDeferredTask?.map(({ history }) => history),
-        "the history committed in the rows' task without yielding"
-      ).toEqual([false])
+        firstDeferredTask?.map(({ content }) => content),
+        "the first content task did not draw its stage"
+      ).toEqual([true])
     );
     await waitFor(() =>
       expect(
-        stages.map(({ history, parts, rows, staging }) => ({ history, parts, rows, staging })),
-        "the opening did not draw rows, history and remaining parts in separate tasks"
+        stages.map(({ content, parts, staging }) => ({ content, parts, staging })),
+        "the opening did not draw content before the remaining parts"
       ).toEqual([
-        { history: false, parts: false, rows: true, staging: "rows" },
-        { history: true, parts: false, rows: true, staging: "rows" },
-        { history: true, parts: true, rows: true, staging: null },
+        { content: true, parts: false, staging: "content" },
+        { content: true, parts: true, staging: null },
       ])
     );
 
@@ -1241,6 +1241,10 @@ test("a press starts each opening read with a busy history, then mounts rows bef
       expect(screen.getByTestId("issue-history").getAttribute("aria-busy")).toBeNull()
     );
     await waitFor(() => expect(pullRequests()).toHaveLength(1));
+    expect(within(detailsRow(PROPERTY_LABELS.blocks)).getByText(CONTROL_LABELS.none)).toBeVisible();
+    expect(pullRequests()[0]).toHaveTextContent("Ship the web app");
+    notifications.tell();
+    notifications = undefined;
     // What the parts drawn since then would send has gone by now.
     await afterFrameAndTasks();
     expect(sent(from), "a part drawn after the press sent a read of the opening again").toEqual(
@@ -1248,6 +1252,7 @@ test("a press starts each opening read with a busy history, then mounts rows bef
     );
   } finally {
     view.unmount();
+    notifications?.tell();
     titles.mockRestore();
     getReferences.mockRestore();
     githubRest.mockRestore();
@@ -5764,7 +5769,7 @@ function AddInPanel({ hold }: { hold: PressHold }): ReactNode {
 
 /** The panel of `AddInPanel`, drawn again as Details draws its rows. */
 function RowsPanel(): ReactNode {
-  const rows = useDetailsDrawn("rows");
+  const rows = useDetailsDrawn("content");
   const panel = useRef<HTMLDivElement>(null);
   return (
     <div data-rows={rows ? "drawn" : "waiting"} data-testid="add-panel" ref={panel}>
@@ -5788,54 +5793,68 @@ function RowsPanel(): ReactNode {
 // taking away of a history or a Legion block whole reads a control: each read lays the drawer out
 // inside the task that draws them. A change of a control is read as before.
 test("Add reads no control in the commit that draws a press's rows, nor as a history or a Legion block is drawn or taken away whole", async () => {
-  const hold: PressHold = {};
-  const view = render(<AddInPanel hold={hold} />);
-  let visibility: Mock<Element["checkVisibility"]> | undefined;
-  try {
-    expect(
-      addMenuControl(),
-      "Advances has no value and its control takes a press, but no Add is drawn"
-    ).not.toBeNull();
-    act(() => hold.press?.());
-    visibility = spyOn(Element.prototype, "checkVisibility");
-    await waitFor(() =>
-      expect(screen.getByTestId("add-panel").getAttribute("data-rows")).toBe("drawn")
-    );
-    // A change the watch saw in that commit reaches it once this task's microtasks run.
-    await Promise.resolve();
-    expect(
-      visibility,
-      "the commit that drew the press's rows read the controls Add reaches"
-    ).not.toHaveBeenCalled();
-    const panel = screen.getByTestId("add-panel");
-    for (const testId of ["issue-history", "legion-block"]) {
-      const part = document.createElement("section");
-      part.setAttribute("data-testid", testId);
-      await act(async () => panel.append(part));
-      await act(async () => part.append(document.createElement("ol")));
-      await act(async () => part.remove());
+  await onFakeClock(async () => {
+    const hold: PressHold = {};
+    const frames = framesByHand();
+    const view = render(<AddInPanel hold={hold} />);
+    let visibility: Mock<Element["checkVisibility"]> | undefined;
+    try {
+      expect(
+        addMenuControl(),
+        "Advances has no value and its control takes a press, but no Add is drawn"
+      ).not.toBeNull();
+      act(() => hold.press?.());
+      visibility = spyOn(Element.prototype, "checkVisibility");
+      await frames.run();
+      await tick(0);
+      expect(screen.getByTestId("add-panel").getAttribute("data-rows")).toBe("drawn");
+      expect(
+        visibility,
+        "the commit that drew the press's rows read the controls Add reaches"
+      ).not.toHaveBeenCalled();
+      await frames.run();
+      await tick(0);
+      expect(visibility, "the parts commit read the controls Add reaches").not.toHaveBeenCalled();
+      // The one catch-up scan belongs after the parts frame, not to a later history mutation.
+      // Finish it before testing those mutations with the watcher unpaused.
+      await frames.run();
+      await tick(0);
+      expect(
+        visibility,
+        "the completed opening did not run its one catch-up scan"
+      ).toHaveBeenCalledTimes(1);
+      visibility.mockClear();
+      const panel = screen.getByTestId("add-panel");
+      for (const testId of ["issue-history", "legion-block"]) {
+        const part = document.createElement("section");
+        part.setAttribute("data-testid", testId);
+        await act(async () => panel.append(part));
+        await act(async () => part.append(document.createElement("ol")));
+        await act(async () => part.remove());
+      }
+      expect(
+        visibility,
+        "a history or a Legion block drawn or taken away whole read the controls Add reaches"
+      ).not.toHaveBeenCalled();
+      expect(addMenuControl(), "drawing Details' parts took Add away").not.toBeNull();
+      const control = screen.getByRole("button", { name: addPriorityControlName("CORE-1") });
+      await act(async () => control.setAttribute("aria-disabled", "true"));
+      await waitFor(() =>
+        expect(addMenuControl(), "Add lists Advances while its control refuses a press").toBeNull()
+      );
+      // Busy controls are rejected before the visibility check. Making the control usable again
+      // must read its visibility and restore Add, proving that later mutations are still watched.
+      await act(async () => control.removeAttribute("aria-disabled"));
+      await waitFor(() =>
+        expect(addMenuControl(), "Add stayed gone after its control became usable").not.toBeNull()
+      );
+      expect(visibility, "a change of a control read no control").toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      visibility?.mockRestore();
+      frames.restore();
     }
-    expect(
-      visibility,
-      "a history or a Legion block drawn or taken away whole read the controls Add reaches"
-    ).not.toHaveBeenCalled();
-    expect(addMenuControl(), "drawing Details' parts took Add away").not.toBeNull();
-    const control = screen.getByRole("button", { name: addPriorityControlName("CORE-1") });
-    await act(async () => control.setAttribute("aria-disabled", "true"));
-    await waitFor(() =>
-      expect(addMenuControl(), "Add lists Advances while its control refuses a press").toBeNull()
-    );
-    // Busy controls are rejected before the visibility check. Making the control usable again
-    // must read its visibility and restore Add, proving that later mutations are still watched.
-    await act(async () => control.removeAttribute("aria-disabled"));
-    await waitFor(() =>
-      expect(addMenuControl(), "Add stayed gone after its control became usable").not.toBeNull()
-    );
-    expect(visibility, "a change of a control read no control").toHaveBeenCalled();
-  } finally {
-    view.unmount();
-    visibility?.mockRestore();
-  }
+  });
 });
 
 /** The issue of the two cases below: a value for every property Add lists but the parent and the
