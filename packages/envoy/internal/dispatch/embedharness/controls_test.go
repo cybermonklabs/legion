@@ -35,12 +35,13 @@ func topItems(results []RunResult) []Item {
 
 // fusedThroughTheArms is, for each of queries, the answer the harness's fusion gives the
 // keyword-only answers of keywords, the meaning list of set as search's own arms read it
-// (meaningOnlyStatement), held to the query's conditions (keywordAnswerOf), and the windows in set
-// of the documents and comments of the query's body list as search's own-window legs read them
-// (ownWindowsOf), at floor: the fusion with nothing of the harness's sample or of its own ranking
-// in it. Every read runs as the caller whose answers keywords holds, who sees what viewer names
-// (copyRunViewer). vectors are the queries' vectors by set's embedder, whose identity is identity.
-// A query keywords holds no answer for is fused with no keyword hit.
+// (meaningOnlyStatement), its rows a fusion can place held to the query's conditions
+// (testConditions), and the windows in set of the documents and comments of the query's body list
+// as search's own-window legs read them (ownWindowsOf), at floor: the fusion with nothing of the
+// harness's sample or of its own ranking in it. Every read runs as the caller whose answers
+// keywords holds, who sees what viewer names (copyRunViewer). vectors are the queries' vectors by
+// set's embedder, whose identity is identity. A query keywords holds no answer for is fused with
+// no keyword hit.
 func fusedThroughTheArms(t testing.TB, ctx context.Context, database *store.Store, set vectorsets.Set, identity string, viewer model.Viewer, floor float64, queries []Query, vectors [][]float32, keywords SavedRun) [][]FusedRow {
 	t.Helper()
 	fused := make([][]FusedRow, len(queries))
@@ -50,14 +51,13 @@ func fusedThroughTheArms(t testing.TB, ctx context.Context, database *store.Stor
 		if err != nil {
 			t.Fatalf("query %s: %v", query.ID, err)
 		}
-		meaning := make([]Item, len(rows))
-		for at, row := range rows {
-			meaning[at] = row.Item
-		}
 		line, _ := keywords.Line(query.ID)
-		answer, _, err := keywordAnswerOf(ctx, database, viewer, query, line, meaning)
+		answer, _, err := keywordAnswerOf(ctx, database, viewer, query, line)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if _, err := testConditions(ctx, database, &answer, meaningPlaces(rows, floor)); err != nil {
+			t.Fatalf("query %s: %v", query.ID, err)
 		}
 		own, err := ownWindowsOf(ctx, database, set, identity, vectors[index], answer.Body)
 		if err != nil {

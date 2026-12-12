@@ -2001,11 +2001,13 @@ It writes every run or none: it refuses an output that was cut, a run whose line
 ### The floor fit
 
 With `--keywords`, `compare` fuses each setup's lists with `main`'s keyword-only answers as the head's search of the present fuses them, at each floor from 0.00 to 0.90 by 0.01 and at 1.01.
-A hit scores the sum of 1/(60 + its place) over the lists that hold it: its keyword-only score already sums the BM25 body and title lists, and the meaning list holds the setup's issues, asks and messages at or above the floor that meet the query's conditions, beside each document and comment of the BM25 body list, walked in that list's order while their windows fit its kind's window budget, at its nearest passage when that is at or above the floor.
+A hit scores the sum of 1/(60 + its place) over the lists that hold it.
+The hits are every candidate of the BM25 body and title lists, each kind's best of each to the depth search reads, whether the keyword-only answer's page holds it or not, and every row of the meaning list, which holds the setup's issues, asks and messages at or above the floor that meet the query's conditions, beside each document and comment of the body list, walked in that list's order while their windows fit its kind's window budget, at its nearest passage when that is at or above the floor.
 An issue the query names by key leads, and an issue stands above the best of its own documents.
-A saved run holds a lifted issue's lifted score and not the sum of its own places, nor the keyword lists or the query's conditions, so before any floor `compare` reads each query's keyword lists and conditions once on the copy, through the head's own bm25 read (`api.ReadBM25`), as the copy run's caller, the shared agent token, and takes from them each candidate's own places, the body list's order and the conditions, which it tests on each item of the sample; its test log gives what those reads cost.
+A saved run holds a lifted issue's lifted score and not the sum of its own places, nothing of a candidate past its page, and not the query's conditions, so before any floor `compare` reads, once for each query on the copy and as the copy run's caller, the shared agent token, the query's keyword lists and conditions through the head's own bm25 read (`api.ReadBM25`) and the time and owner of each of its candidates; before each setup's floors it tests the conditions of a query that writes an operator on the meaning rows a fusion at the floor 0.00 can place, each item once.
+The reads after the bm25 read run outside the bound of a search, each under 30 seconds of its own (`harnessReadBound`); its test log gives what those reads cost and how many rows the conditions were tested on.
 `fusion-control` reads them the same way.
-`Fuse` (`internal/dispatch/embedharness/fusion.go`) says where a saved keyword-only run still holds too little for the fused answer to be the head's own.
+`Fuse` (`internal/dispatch/embedharness/fusion.go`) names the head's code each rule of the fusion follows.
 That is 92 more saved runs for each setup.
 At 1.01 no meaning row passes, so the test fails when a fused answer is not the keyword-only answer.
 

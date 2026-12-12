@@ -52,20 +52,27 @@ const fusionTie = 1e-12
 
 // KeywordAnswer is one query's keyword-only answer, with what the head's bm25 read of the query
 // says beside it. Hits is the results of a keyword-only saved run's line, in the head's page
-// order, each with the score the answer gave it. Body is the read's body list in its order, every
-// candidate of every kind, which the head's own-window legs walk. UpdatedAt is the time the head's
-// arms order each hit and each candidate by. Own is each candidate's own keyword score, the sum its
-// places in the body and title lists give before the head lifts an issue above its documents: the
-// answer's score of an issue the head lifted is the lifted one, and the answer gives no score for a
-// candidate past its page. Unmet is each item whose meaning row the query's conditions leave out.
+// order, each with the score the answer gave it, the issues the query names by key leading it.
+// Own is each candidate of the head's keyword lists but those named issues, each kind's KindDepth
+// best of the body and the title list, with its own keyword score, the sum its places in those
+// lists give before the head lifts an issue above its documents: the answer's score of an issue
+// the head lifted is the lifted one, and the answer gives none for a candidate past its page. Body
+// is the read's body list in its order, every candidate of every kind, which the head's own-window
+// legs walk. UpdatedAt is the time the head's arms order each hit and each candidate by, and
+// Owners each one's owner as a saved run names it, which a document lifts its issue by.
+// Conditions is the query's conditions as the bm25 read reads them, empty for a query that writes
+// no operator, and Unmet each item they were tested on, true where they leave its meaning row out.
 // A saved run holds none of these but the hits: keywordAnswerOf reads them from the database the
-// answer is of, as the caller whose answer it is.
+// answer is of, as the caller whose answer it is, all but Unmet, which testConditions fills for the
+// rows of each meaning list before it is fused.
 type KeywordAnswer struct {
-	Hits      []RunResult
-	Body      []Item
-	UpdatedAt map[Item]time.Time
-	Own       map[Item]float64
-	Unmet     map[Item]bool
+	Hits       []RunResult
+	Own        map[Item]float64
+	Body       []Item
+	UpdatedAt  map[Item]time.Time
+	Owners     map[Item]string
+	Conditions string
+	Unmet      map[Item]bool
 }
 
 // OwnWindows is what the head's own-window legs read of a query's documents and comments:
@@ -100,10 +107,34 @@ func compareMeaningPlaces(a, b Row) int {
 	return cmp.Or(cmp.Compare(b.Similarity, a.Similarity), b.UpdatedAt.Compare(a.UpdatedAt), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ID, b.ID))
 }
 
+// meaningPlaces is the rows of meaning that can take a place in the meaning list at floor: those
+// at or above it, in the order the head's fusion places them (compareMeaningPlaces), each kind's
+// KindDepth nearest, as the head's meaning arms cut each kind to its depth before the query's
+// conditions are tested on their rows (searchBM25MeaningPage's ranked and legs). Each kind's rows
+// at a higher floor are among its rows at a lower one, so the rows at the lowest floor of a sweep
+// are every meaning row a fusion of the sweep can place.
+func meaningPlaces(meaning []Row, floor float64) []Row {
+	list := make([]Row, 0, len(meaning))
+	for _, row := range meaning {
+		if row.Similarity >= floor {
+			list = append(list, row)
+		}
+	}
+	slices.SortFunc(list, compareMeaningPlaces)
+	depth := map[string]int{}
+	return slices.DeleteFunc(list, func(row Row) bool {
+		depth[row.Kind]++
+		return depth[row.Kind] > KindDepth
+	})
+}
+
 // Fuse is the answer the head's full search of the present gives a query whose keyword-only
 // answer and keyword lists are keyword, whose meaning arms answer meaning and whose documents and
 // comments have the windows own, at the similarity floor floor. Each rule is the head's own:
 //
+//   - The hits are the keyword-only answer's (keyword.Hits), every candidate of the keyword lists
+//     (keyword.Own) whether the answer's page holds it or not, as each takes its places in the
+//     head's fusion (searchBM25QueryBody's ranked and legs), and every row of the meaning list.
 //   - The meaning list holds the rows of meaning at or above the floor, each kind's KindDepth
 //     nearest (searchBM25MeaningPage's ranked and legs), but for the rows whose items the query's
 //     conditions leave out (keyword.Unmet): searchBM25MeaningPage's ranked keeps a meaning row of
@@ -128,22 +159,17 @@ func compareMeaningPlaces(a, b Row) int {
 //     place in the meaning list.
 //   - An issue that is a hit scores at least issueAboveItsDocument above the best of its own
 //     documents that are hits (searchBM25FusedSQL's documents_best and fused), its documents being
-//     those whose owner is its key.
+//     those whose owner is its key, those past the keyword-only answer's page among them.
 //   - The page orders the hits by score, the named issues among themselves by id, then the newest
 //     first, then by id (searchPageAndTailReading).
 //
-// What a saved keyword-only run does not hold bounds how exact this is. It holds the first page of
-// the keyword answer, where the full search fuses each kind's KindDepth best rows of each keyword
-// list. A candidate past the page is a hit here only where it takes a meaning place, and it scores
-// its keyword.Own and that place: a document past the page that takes none lifts no issue above it
-// here, and an issue past the page that takes none is not lifted here above a document of its own
-// that takes one.
-//
-// The lists a run of the harness gives it have bounds of their own (runHarness).
-// TestHarnessFusionMatchesMainsFullSearch measures how far these bounds move a copy's top 10.
+// The keyword-only answer gives the named issues' lead and the owner and block of each of its
+// hits; every other keyword number Fuse reads is the head's bm25 read's. The lists a run of the
+// harness gives it have bounds of their own (runHarness); TestHarnessFusionMatchesMainsFullSearch
+// holds Fuse to main's full search on a copy, with the lists read through main's own arms and legs.
 func Fuse(keyword KeywordAnswer, meaning []Row, own OwnWindows, floor float64) []FusedRow {
-	rows := make([]fusedRow, 0, len(keyword.Hits)+len(meaning))
-	at := make(map[Item]int, len(keyword.Hits)+len(meaning))
+	rows := make([]fusedRow, 0, len(keyword.Hits)+len(keyword.Own)+len(meaning))
+	at := make(map[Item]int, cap(rows))
 	for _, hit := range keyword.Hits {
 		row := fusedRow{FusedRow: FusedRow{Item: hit.Item(), Owner: hit.Owner, BlockID: hit.BlockID}, updatedAt: keyword.UpdatedAt[hit.Item()]}
 		if hit.Score != nil {
@@ -156,19 +182,19 @@ func Fuse(keyword KeywordAnswer, meaning []Row, own OwnWindows, floor float64) [
 		at[row.Item] = len(rows)
 		rows = append(rows, row)
 	}
-
-	list := make([]Row, 0, len(meaning))
-	for _, row := range meaning {
-		if row.Similarity >= floor {
-			list = append(list, row)
+	for item, score := range keyword.Own {
+		if _, held := at[item]; held {
+			continue
 		}
+		row := fusedRow{FusedRow: FusedRow{Item: item, Score: score}, updatedAt: keyword.UpdatedAt[item]}
+		if owner := keyword.Owners[item]; owner != "" {
+			row.Owner = &owner
+		}
+		at[item] = len(rows)
+		rows = append(rows, row)
 	}
-	slices.SortFunc(list, compareMeaningPlaces)
-	depth := map[string]int{}
-	list = slices.DeleteFunc(list, func(row Row) bool {
-		depth[row.Kind]++
-		return depth[row.Kind] > KindDepth || keyword.Unmet[row.Item]
-	})
+
+	list := slices.DeleteFunc(meaningPlaces(meaning, floor), func(row Row) bool { return keyword.Unmet[row.Item] })
 	for _, kind := range ownWindowBudgets {
 		reach, walked := 0, 0
 		for _, item := range keyword.Body {
@@ -194,7 +220,7 @@ func Fuse(keyword KeywordAnswer, meaning []Row, own OwnWindows, floor float64) [
 		if !held {
 			index = len(rows)
 			at[found.Item] = index
-			rows = append(rows, fusedRow{FusedRow: FusedRow{Item: found.Item, Score: keyword.Own[found.Item]}, updatedAt: found.UpdatedAt})
+			rows = append(rows, fusedRow{FusedRow: FusedRow{Item: found.Item}, updatedAt: found.UpdatedAt})
 			if found.Owner != "" {
 				rows[index].Owner = &found.Owner
 			}

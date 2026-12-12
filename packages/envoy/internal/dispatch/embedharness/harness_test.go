@@ -169,7 +169,7 @@ func compareItems(a, b Item) int {
 }
 
 // harnessSample is the sample of one run: its items with what a meaning list says of each, in
-// kind and id order, the time search orders each by (itemTimes), and the passages of each
+// kind and id order, the time search orders each by (itemFacts), and the passages of each
 // windowed item at each text version.
 type harnessSample struct {
 	items    []RankedItem
@@ -300,11 +300,7 @@ func buildSample(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessC
 		choose(partRandom, item)
 	}
 	items := slices.SortedFunc(maps.Keys(chosen), compareItems)
-	facts, err := itemFacts(ctx, rig.database, items)
-	if err != nil {
-		t.Fatal(err)
-	}
-	times, err := itemTimes(ctx, rig.database, items)
+	facts, times, err := itemFacts(ctx, rig.database.Pool, items)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,10 +401,13 @@ var documentCommentKinds = []string{KindDocument, KindComment}
 // at the control floor, the documents and comments of each query's body list taking their nearest
 // passages and their counts of windows as the head's own-window legs take their windows
 // (harnessSetup's ownWindows), and holds the control: at 1.01 the fused answer of every query is
-// its keyword-only answer. Before any floor it reads each query's keyword lists and conditions
-// once, as the caller of the keyword-only run (cfg.viewer), through the head's own bm25 read
-// (keywordAnswerOf), tests the conditions on every item of the sample, and logs what those reads
-// cost. It answers the path of each saved run by its label.
+// its keyword-only answer. Before any floor it reads, once for each query and as the caller of the
+// keyword-only run (cfg.viewer), the query's keyword lists and conditions through the head's own
+// bm25 read and the time and owner of each of its candidates (keywordAnswerOf). Before each
+// setup's floors it tests the conditions of each query that writes an operator on the meaning rows
+// of the setup's list that a fusion at the sweep's lowest floor can place (testConditions). It
+// logs what those reads cost, and how many rows the conditions were tested on. It answers the path
+// of each saved run by its label.
 //
 // The lists a setup fuses are of the sample. A keyword candidate that the sample does not hold has
 // no meaning row and, a document or a comment the own-window walk reaches, spends none of its
@@ -443,19 +442,16 @@ func runHarness(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessCo
 	sample := buildSample(t, ctx, rig, cfg, queries, cfg.candidates[current], clients[current])
 	var answers []KeywordAnswer
 	if cfg.keywords != nil {
-		// Each query's keyword lists are read once, here, before any floor: the keyword half of the
-		// fused answer is then one at every floor.
+		// Each query's keyword lists, its candidates' times and owners and its conditions are read
+		// once, here, before any floor: the keyword half of the fused answer is then one at every
+		// floor.
 		answers = make([]KeywordAnswer, len(queries))
-		meaning := make([]Item, len(sample.items))
-		for index, item := range sample.items {
-			meaning[index] = item.Item
-		}
 		var reads int
 		var took time.Duration
 		statements := map[int]int{}
 		for index, query := range queries {
 			line, _ := cfg.keywords.Line(query.ID)
-			answer, read, err := keywordAnswerOf(ctx, rig.database, cfg.viewer, query, line, meaning)
+			answer, read, err := keywordAnswerOf(ctx, rig.database, cfg.viewer, query, line)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -467,7 +463,7 @@ func runHarness(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessCo
 			}
 		}
 		if reads > 0 {
-			t.Logf("the bm25 read of the keyword lists: %d of %d queries read once each, in %s, %s a query; statements a read, by how many reads sent that many: %v",
+			t.Logf("the reads of the keyword lists and their candidates: %d of %d queries read once each, in %s, %s a query; statements a query, by how many queries sent that many: %v",
 				reads, len(queries), took.Round(time.Millisecond), (took / time.Duration(reads)).Round(time.Microsecond), statements)
 		}
 	}
@@ -483,6 +479,10 @@ func runHarness(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessCo
 		return sample.issues(issueTexts[specRunes])
 	}
 	countsOne, countsTwo := windowCounts(sample.one), windowCounts(sample.two)
+	sweep := append(FittedFloors(), ControlFloor)
+	lowest := slices.Min(sweep).Value()
+	var tested, tests int
+	var testsTook time.Duration
 
 	written := map[string]string{}
 	for index, candidate := range cfg.candidates {
@@ -564,11 +564,24 @@ func runHarness(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessCo
 			if answers == nil {
 				continue
 			}
+			// The conditions of each query that writes an operator, tested on the meaning rows of
+			// this list a fusion at the sweep's lowest floor can place, which hold those of every
+			// floor of it (meaningPlaces).
+			for query := range queries {
+				began := time.Now()
+				checked, err := testConditions(ctx, rig.database, &answers[query], meaningPlaces(lists[query], lowest))
+				if err != nil {
+					t.Fatalf("%s, query %s: %v", setup.label, queries[query].ID, err)
+				}
+				if checked > 0 {
+					tested, tests, testsTook = tested+checked, tests+1, testsTook+time.Since(began)
+				}
+			}
 			owns := make([]OwnWindows, len(queries))
 			for query := range queries {
 				owns[query] = setup.ownWindows(query)
 			}
-			for _, floor := range append(FittedFloors(), ControlFloor) {
+			for _, floor := range sweep {
 				write(FloorLabel(setup.label, floor), listed, &floor, func(query int) []RunResult {
 					return FusedResults(Fuse(answers[query], lists[query], owns[query], floor.Value()), cfg.limit)
 				})
@@ -588,6 +601,9 @@ func runHarness(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessCo
 	}
 	if len(written) == 0 {
 		t.Fatal("no candidate is measured: every candidate has steps=none")
+	}
+	if tests > 0 {
+		t.Logf("the conditions tests of the meaning rows a fusion can place: %d rows tested in %d statements, in %s", tested, tests, testsTook.Round(time.Millisecond))
 	}
 	return written
 }

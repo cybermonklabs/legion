@@ -274,34 +274,27 @@ var ownWindowBlockKinds = refs.KindsOf(refs.BlockNodeKind, refs.ItemComment.Bloc
 // in the vector set set, for the query whose vector by set's embedder is vector (api's
 // searchOwnWindowLeg): how many windows of each the reader may see, which its kind's budget
 // counts, and the nearest of those to the query that set's embedder embedded, at its cosine
-// similarity, with the first block it covers and the item's owner as a saved run names it
-// (itemFacts), which a document the walk reaches past the keyword answer's page lifts its issue
-// by. The reader may see a window when the acting credential may see every block it covers, by
-// the registry's own predicate over the block's node; the credential is no proved author's, as
-// meaningOnlyRows binds it. Over the embeddings store's set the count reads the windows of every
-// model and the nearest those of identity, the set's embedder's, as main's legs do; over a set of
-// the new store both read the set's own rows. Fuse walks the budgets and applies the floor.
+// similarity, with the first block it covers. The reader may see a window when the acting
+// credential may see every block it covers, by the registry's own predicate over the block's
+// node; the credential is no proved author's, as meaningOnlyRows binds it. Over the embeddings
+// store's set the count reads the windows of every model and the nearest those of identity, the
+// set's embedder's, as main's legs do; over a set of the new store both read the set's own rows.
+// Fuse walks the budgets and applies the floor.
 func ownWindowsOf(ctx context.Context, database *store.Store, set vectorsets.Set, identity string, vector []float32, items []Item) (OwnWindows, error) {
 	own := OwnWindows{Nearest: map[Item]Row{}, Windows: map[Item]int{}}
 	blockKinds := map[string]string{KindDocument: refs.BlockNodeKind, KindComment: refs.ItemComment.BlockKind()}
-	var windowed []Item
 	var kinds, ids, windowKinds, ownerKeys, blocks []string
 	for _, item := range items {
-		blockKind, held := blockKinds[item.Kind]
-		if !held {
+		blockKind, windowed := blockKinds[item.Kind]
+		if !windowed {
 			continue
 		}
 		windowKind, ownerKey, _ := windowOwner(item)
-		windowed = append(windowed, item)
 		kinds, ids, blocks = append(kinds, item.Kind), append(ids, item.ID), append(blocks, blockKind)
 		windowKinds, ownerKeys = append(windowKinds, windowKind), append(ownerKeys, ownerKey)
 	}
 	if len(ids) == 0 {
 		return own, nil
-	}
-	facts, err := itemFacts(ctx, database, windowed)
-	if err != nil {
-		return OwnWindows{}, err
 	}
 	table, counted, match := "embeddings", "", "e.model = $7"
 	if set.Store == vectorsets.SetRowsStore {
@@ -343,7 +336,7 @@ func ownWindowsOf(ctx context.Context, database *store.Store, set vectorsets.Set
 		item := Item{Kind: kind, ID: id}
 		own.Windows[item] = windows
 		if similarity != nil {
-			own.Nearest[item] = Row{Item: item, Similarity: *similarity, Owner: facts[item].Owner, BlockID: block}
+			own.Nearest[item] = Row{Item: item, Similarity: *similarity, BlockID: block}
 		}
 		return nil
 	}); err != nil {
@@ -507,113 +500,71 @@ func randomItems(ctx context.Context, database *store.Store, seed string, size i
 	return items, nil
 }
 
-// itemFacts is what a meaning list says of each of items that the copy still holds, by the item:
-// the project it belongs to, as search's arms narrow a row to a project (an issue's own, a
-// document's, and a comment's, an ask's or a message's issue's, or its project document's), and
-// its owner as a saved run names it (the issue, or the project of a document under no issue).
-// A message on no issue is left out, as search's message arm lists none, and so is an item the
-// copy no longer holds.
-func itemFacts(ctx context.Context, database *store.Store, items []Item) (map[Item]RankedItem, error) {
-	ids := map[string][]string{}
-	for _, item := range items {
-		ids[item.Kind] = append(ids[item.Kind], item.ID)
-	}
-	statements := map[string]string{
-		KindIssue: `select i.key, i.project_key, i.key from issues i where i.key = any($1::text[])`,
-		KindDocument: `
-			select a.id::text, a.project_key, coalesce(a.issue_key, a.project_key)
-			from artifacts a where a.id = any($1::uuid[]) and a.kind = 'doc'`,
-		KindComment: `
-			select c.id::text, coalesce(i.project_key, d.project_key, ''), coalesce(c.issue_key, '')
-			from comments c
-			left join issues i on i.key = c.issue_key
-			left join artifacts d on d.id = c.artifact_id
-			where c.id = any($1::uuid[])`,
-		KindAsk: `
-			select k.id::text, coalesce(i.project_key, d.project_key, ''), coalesce(k.issue_key, '')
-			from asks k
-			left join issues i on i.key = k.issue_key
-			left join artifacts d on d.id = coalesce(k.artifact_id, k.block_artifact_id)
-			where k.id = any($1::uuid[])`,
-		KindMessage: `
-			select m.id::text, i.project_key, m.issue_key
-			from messages m join issues i on i.key = m.issue_key
-			where m.id = any($1::uuid[])`,
-	}
-	facts := make(map[Item]RankedItem, len(items))
-	for _, kind := range Kinds {
-		if len(ids[kind]) == 0 {
-			continue
-		}
-		found, err := database.Pool.Query(ctx, statements[kind], ids[kind])
-		if err != nil {
-			return nil, fmt.Errorf("read the sample's %ss: %w", kind, err)
-		}
-		var id, project, owner string
-		if _, err := pgx.ForEachRow(found, []any{&id, &project, &owner}, func() error {
-			item := Item{Kind: kind, ID: id}
-			facts[item] = RankedItem{Item: item, Project: project, Owner: owner}
-			return nil
-		}); err != nil {
-			return nil, fmt.Errorf("read the sample's %ss: %w", kind, err)
-		}
-	}
-	return facts, nil
+// rowQuerier is what the harness reads rows through: a database's pool, or a transaction of it.
+type rowQuerier interface {
+	Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error)
 }
 
-// itemTimes is the time the head's arms order each of items by, of those the copy holds (api's
+// itemFacts is what a meaning list and a search page say of each of items that the copy still
+// holds, by the item. facts holds the project it belongs to, as search's arms narrow a row to a
+// project (an issue's own, a document's, and a comment's, an ask's or a message's issue's, or its
+// project document's), and its owner as a saved run names it (the issue, or the project of a
+// document under no issue). times holds the time the head's arms order it by (api's
 // searchBM25Legs and its meaning arms): an issue's updated_at; for a document, a comment, an ask
 // or a message on an issue, its issue's; and otherwise a document's written_at in search_items, as
 // the bm25 read answers it, and a comment's or an ask's created_at. The page orders hits of one
-// score by it and the meaning list rows of one similarity, the newest first; a saved run holds no
-// time, so the harness reads it here (Fuse).
-func itemTimes(ctx context.Context, database *store.Store, items []Item) (map[Item]time.Time, error) {
+// score by that time and the meaning list rows of one similarity, the newest first; a saved run
+// holds no time, so the harness reads it here (Fuse). A message on no issue is left out, as
+// search's message arm lists none, and so is an item the copy no longer holds. One statement reads
+// every kind, through querier.
+func itemFacts(ctx context.Context, querier rowQuerier, items []Item) (facts map[Item]RankedItem, times map[Item]time.Time, err error) {
 	ids := map[string][]string{}
 	for _, item := range items {
 		ids[item.Kind] = append(ids[item.Kind], item.ID)
 	}
-	statements := map[string]string{
-		KindIssue: `select i.key, i.updated_at from issues i where i.key = any($1::text[])`,
-		KindDocument: `
-			select a.id::text, coalesce(i.updated_at, s.written_at)
-			from artifacts a
-			left join issues i on i.key = a.issue_key
-			left join search_items s on s.kind = 'document' and s.id = a.id::text
-			where a.id = any($1::uuid[]) and a.kind = 'doc'`,
-		KindComment: `
-			select c.id::text, coalesce(i.updated_at, c.created_at)
-			from comments c left join issues i on i.key = c.issue_key
-			where c.id = any($1::uuid[])`,
-		KindAsk: `
-			select k.id::text, coalesce(i.updated_at, k.created_at)
-			from asks k left join issues i on i.key = k.issue_key
-			where k.id = any($1::uuid[])`,
-		KindMessage: `
-			select m.id::text, i.updated_at
-			from messages m join issues i on i.key = m.issue_key
-			where m.id = any($1::uuid[])`,
+	found, err := querier.Query(ctx, `
+		select '`+KindIssue+`', i.key, i.project_key, i.key, i.updated_at
+		from issues i where i.key = any($1::text[])
+		union all
+		select '`+KindDocument+`', a.id::text, a.project_key, coalesce(a.issue_key, a.project_key), coalesce(i.updated_at, s.written_at)
+		from artifacts a
+		left join issues i on i.key = a.issue_key
+		left join search_items s on s.kind = 'document' and s.id = a.id::text
+		where a.id = any($2::uuid[]) and a.kind = 'doc'
+		union all
+		select '`+KindComment+`', c.id::text, coalesce(i.project_key, d.project_key, ''), coalesce(c.issue_key, ''), coalesce(i.updated_at, c.created_at)
+		from comments c
+		left join issues i on i.key = c.issue_key
+		left join artifacts d on d.id = c.artifact_id
+		where c.id = any($3::uuid[])
+		union all
+		select '`+KindAsk+`', k.id::text, coalesce(i.project_key, d.project_key, ''), coalesce(k.issue_key, ''), coalesce(i.updated_at, k.created_at)
+		from asks k
+		left join issues i on i.key = k.issue_key
+		left join artifacts d on d.id = coalesce(k.artifact_id, k.block_artifact_id)
+		where k.id = any($4::uuid[])
+		union all
+		select '`+KindMessage+`', m.id::text, i.project_key, m.issue_key, i.updated_at
+		from messages m join issues i on i.key = m.issue_key
+		where m.id = any($5::uuid[])`,
+		ids[KindIssue], ids[KindDocument], ids[KindComment], ids[KindAsk], ids[KindMessage])
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the items' projects, owners and times: %w", err)
 	}
-	times := make(map[Item]time.Time, len(items))
-	for _, kind := range Kinds {
-		if len(ids[kind]) == 0 {
-			continue
+	facts, times = make(map[Item]RankedItem, len(items)), make(map[Item]time.Time, len(items))
+	var kind, id, project, owner string
+	var at *time.Time
+	if _, err := pgx.ForEachRow(found, []any{&kind, &id, &project, &owner, &at}, func() error {
+		item := Item{Kind: kind, ID: id}
+		facts[item] = RankedItem{Item: item, Project: project, Owner: owner}
+		if at != nil {
+			times[item] = *at
 		}
-		found, err := database.Pool.Query(ctx, statements[kind], ids[kind])
-		if err != nil {
-			return nil, fmt.Errorf("read the times of the %ss: %w", kind, err)
-		}
-		var id string
-		var at *time.Time
-		if _, err := pgx.ForEachRow(found, []any{&id, &at}, func() error {
-			if at != nil {
-				times[Item{Kind: kind, ID: id}] = *at
-			}
-			return nil
-		}); err != nil {
-			return nil, fmt.Errorf("read the times of the %ss: %w", kind, err)
-		}
+		return nil
+	}); err != nil {
+		return nil, nil, fmt.Errorf("read the items' projects, owners and times: %w", err)
 	}
-	return times, nil
+	return facts, times, nil
 }
 
 // issuePassages is the text each of the issues keys is embedded as, by its key, read through the
@@ -824,19 +775,27 @@ func windowPassages(t testing.TB, ctx context.Context, rig harnessRig, items []I
 	return one, two, unwindowed
 }
 
-// keywordRead is what one bm25 read cost the harness: its wall time, and the statements sent
-// through its transaction.
+// keywordRead is what the reads of one query cost the harness (keywordAnswerOf): their wall time,
+// and the statements sent through their transaction.
 type keywordRead struct {
 	took       time.Duration
 	statements int
 }
 
+// harnessReadBound bounds each read of one query the harness runs on the copy after the head's
+// bm25 read: the times and owners of the query's candidates (keywordAnswerOf), and each test of
+// the query's conditions on the meaning rows of a list (testConditions). Neither runs within the
+// bound a search has, which the bm25 read spends. Each reads a few thousand rows at most, by their
+// keys, which took milliseconds in TestHarnessFusionIsTheHeadsFusion's world, so 30 seconds is far
+// above what either takes, and a read that stalls ends the run in that time, naming its query.
+const harnessReadBound = 30 * time.Second
+
 // keywordAnswerOf is the keyword-only answer line holds for query, read as the caller whose answer
 // it is, who sees what viewer names (copyRunViewer), with what the head's bm25 read of the query
 // says beside it (KeywordAnswer): the read's body list, the time the head's arms order each hit
-// and each candidate by (itemTimes), each candidate's own keyword score, and which items of
-// meaning, every item a meaning row of the query may name, the query's conditions leave out
-// (conditionsUnmet). It answers what its bm25 read cost too.
+// and each candidate by and each one's owner (itemFacts), each candidate's own keyword score, and
+// the query's conditions, which testConditions tests on the meaning rows of each list fused with
+// the answer. It answers what those reads cost too.
 //
 // The own scores are the places of the head's keyword lists of the query on database, read once
 // for the query by the head's own bm25 read (api.ReadBM25), as the caller, and placed as the head
@@ -845,9 +804,13 @@ type keywordRead struct {
 // the one the answer was read on. A hit the database holds no time for, or whose score the read's
 // places do not give (exactly for a hit of any kind but an issue, and as an upper bound for an
 // issue, which the head may lift above its documents), is of another database's answer or another
-// caller's, and is refused. A query answered with no hit is read as well, since its conditions
-// hold its meaning rows all the same.
-func keywordAnswerOf(ctx context.Context, database *store.Store, viewer model.Viewer, query Query, line RunLine, meaning []Item) (KeywordAnswer, keywordRead, error) {
+// caller's, and is refused, before any list is ranked. A query answered with no hit is read as
+// well, since its conditions hold its meaning rows all the same.
+//
+// The times and owners are read in one statement in the bm25 read's transaction after it, so they
+// are of the snapshot the read is. The read leaves the rest of the transaction what the search's
+// bound left; the statement runs under harnessReadBound in its place.
+func keywordAnswerOf(ctx context.Context, database *store.Store, viewer model.Viewer, query Query, line RunLine) (KeywordAnswer, keywordRead, error) {
 	if line.Standing() == nil {
 		return KeywordAnswer{}, keywordRead{}, nil
 	}
@@ -862,14 +825,13 @@ func keywordAnswerOf(ctx context.Context, database *store.Store, viewer model.Vi
 	if err != nil {
 		return KeywordAnswer{}, keywordRead{}, fmt.Errorf("query %s: begin the bm25 read: %w", query.ID, err)
 	}
+	defer func() { _ = begun.Rollback(context.WithoutCancel(ctx)) }()
 	tx := &countingTx{Tx: begun}
 	read, err := api.ReadBM25(ctx, tx, api.SearchParameters{Text: query.Text, Project: query.Project, Viewer: viewer}, api.SearchStatementBound)
-	_ = begun.Rollback(context.WithoutCancel(ctx))
 	if err != nil {
 		return KeywordAnswer{}, keywordRead{}, fmt.Errorf("query %s: the bm25 read: %w", query.ID, err)
 	}
-	cost := keywordRead{took: time.Since(began), statements: tx.statements}
-	answer := KeywordAnswer{Hits: line.Results, Own: map[Item]float64{}}
+	answer := KeywordAnswer{Hits: line.Results, Owners: map[Item]string{}, Own: map[Item]float64{}, Conditions: read.Conditions}
 	candidates := items(line.Results)
 	for index, list := range read.Lists {
 		item := Item{Kind: read.Kinds[index], ID: read.IDs[index]}
@@ -878,8 +840,16 @@ func keywordAnswerOf(ctx context.Context, database *store.Store, viewer model.Vi
 			answer.Body = append(answer.Body, item)
 		}
 	}
-	if answer.UpdatedAt, err = itemTimes(ctx, database, candidates); err != nil {
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(harnessReadBound)); err != nil {
+		return KeywordAnswer{}, keywordRead{}, fmt.Errorf("query %s: bound the read of the candidates: %w", query.ID, err)
+	}
+	facts, times, err := itemFacts(ctx, tx, candidates)
+	if err != nil {
 		return KeywordAnswer{}, keywordRead{}, fmt.Errorf("query %s: %w", query.ID, err)
+	}
+	answer.UpdatedAt = times
+	for item, fact := range facts {
+		answer.Owners[item] = fact.Owner
 	}
 	for _, hit := range line.Results {
 		if _, held := answer.UpdatedAt[hit.Item()]; !held {
@@ -907,43 +877,53 @@ func keywordAnswerOf(ctx context.Context, database *store.Store, viewer model.Vi
 			answer.Own[item] = score
 		}
 	}
-	if answer.Unmet, err = conditionsUnmet(ctx, database, read.Conditions, meaning); err != nil {
-		return KeywordAnswer{}, keywordRead{}, fmt.Errorf("query %s: %w", query.ID, err)
-	}
-	return answer, cost, nil
+	return answer, keywordRead{took: time.Since(began), statements: tx.statements}, nil
 }
 
-// conditionsUnmet is each of items whose meaning row the conditions of a query leave out, as the
-// head's bm25 read reads them (api.SearchBM25Read.Conditions), by the rule of
-// searchBM25MeaningPage's ranked: a meaning row takes a place only where the conditions are empty,
-// or search_items holds its kind and id with `search @@ conditions::tsquery`. Each item is tested
-// by one read of search_items by its kind and id. A query that writes no operator has no
-// conditions, and nothing is read for it.
-func conditionsUnmet(ctx context.Context, database *store.Store, conditions string, items []Item) (map[Item]bool, error) {
-	if conditions == "" || len(items) == 0 {
-		return nil, nil
+// testConditions tests the conditions of answer's query (KeywordAnswer.Conditions) on the item of
+// each of rows they were not yet tested on, by the rule of searchBM25MeaningPage's ranked: a
+// meaning row takes a place only where the conditions are empty, or search_items holds its kind
+// and id with `search @@ conditions::tsquery`. rows are the meaning rows a fusion can place
+// (meaningPlaces), as the head tests its own meaning candidates alone. It notes each item tested
+// in answer.Unmet, true where the conditions leave its row out, and answers how many items it
+// tested. Each is tested by one read of search_items by its kind and id, all in one statement,
+// under harnessReadBound. A query that writes no operator has no conditions, and nothing is read
+// for it.
+func testConditions(ctx context.Context, database *store.Store, answer *KeywordAnswer, rows []Row) (int, error) {
+	if answer.Conditions == "" {
+		return 0, nil
 	}
-	kinds, ids := make([]string, len(items)), make([]string, len(items))
-	for index, item := range items {
-		kinds[index], ids[index] = item.Kind, item.ID
+	var kinds, ids []string
+	for _, row := range rows {
+		if _, tested := answer.Unmet[row.Item]; !tested {
+			kinds, ids = append(kinds, row.Kind), append(ids, row.ID)
+		}
 	}
-	found, err := database.Pool.Query(ctx, `
-		select o.kind, o.id
-		from unnest($1::text[], $2::text[]) as o (kind, id)
-		where not exists (select from search_items s where s.kind = o.kind and s.id = o.id and s.search @@ $3::tsquery)`,
-		kinds, ids, conditions)
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	bounded, cancel := context.WithTimeout(ctx, harnessReadBound)
+	defer cancel()
+	found, err := database.Pool.Query(bounded, `
+		select o.kind, o.id,
+		       not exists (select from search_items s where s.kind = o.kind and s.id = o.id and s.search @@ $3::tsquery)
+		from unnest($1::text[], $2::text[]) as o (kind, id)`,
+		kinds, ids, answer.Conditions)
 	if err != nil {
-		return nil, fmt.Errorf("test the meaning rows against the query's conditions: %w", err)
+		return 0, fmt.Errorf("test the meaning rows against the query's conditions: %w", err)
 	}
-	unmet := map[Item]bool{}
+	if answer.Unmet == nil {
+		answer.Unmet = map[Item]bool{}
+	}
 	var item Item
-	if _, err := pgx.ForEachRow(found, []any{&item.Kind, &item.ID}, func() error {
-		unmet[item] = true
+	var unmet bool
+	if _, err := pgx.ForEachRow(found, []any{&item.Kind, &item.ID, &unmet}, func() error {
+		answer.Unmet[item] = unmet
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("test the meaning rows against the query's conditions: %w", err)
+		return 0, fmt.Errorf("test the meaning rows against the query's conditions: %w", err)
 	}
-	return unmet, nil
+	return len(ids), nil
 }
 
 // keywordScores is each candidate's keyword score as the head's keyword statement of the present

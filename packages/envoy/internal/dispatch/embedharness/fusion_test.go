@@ -192,6 +192,28 @@ func (w *world) seed(t *testing.T) {
 		"name":    "Tide register",
 		"content": sections(0, "Register", "Beacon ledger entry"),
 	})
+
+	// The lift's issue, whose spec is its own document, and the 55 comments of the lift's word
+	// that rank above both, more than the 50 results a search answers. The spec holds the word in
+	// one short section of a long text, so the document's keyword place and the issue's, whose
+	// text holds the spec's, fall below every comment's, each comment holding the word once in a
+	// shorter text of a length of its own; that section is the document's nearest window, near the
+	// word, and the issue's text and the comments' windows hold too many other words to be near it.
+	word := func(n int) string { return "k" + string(rune('a'+n/26)) + string(rune('a'+n%26)) }
+	var spec strings.Builder
+	for n := range 40 {
+		spec.WriteString("# Line " + word(n) + "\n\nSurvey line " + word(n) + " climbed ridge " + word(n) + " near camp " + word(n) + ".\n\n")
+	}
+	spec.WriteString("# Quartz\n\nQuartz seam.\n")
+	survey := issue("HARN", "Mineral survey", spec.String())
+	for n := range 55 {
+		var body strings.Builder
+		body.WriteString("Quartz")
+		for at := range 20 + n {
+			body.WriteString(" " + word(at))
+		}
+		post("/api/v1/issues/"+survey+"/comments", map[string]any{"body": body.String() + "."})
+	}
 }
 
 // index gives every owner of the world its windows, as the block-index tick's window arm writes
@@ -340,7 +362,7 @@ func exactRanking(t *testing.T, ctx context.Context, database *store.Store, set 
 	if err != nil {
 		t.Fatal(err)
 	}
-	facts, err := itemFacts(ctx, database, corpus)
+	facts, _, err := itemFacts(ctx, database.Pool, corpus)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,6 +448,10 @@ func topOf(got []Item, exact []Row, count int) bool {
 //   - walk: the words of the walk's two documents (seed), whose keyword-only answer places the one
 //     the title list holds ahead of the one the body list places first, so the head's walk of the
 //     body list gives the second its meaning and the first none;
+//   - lift: the word of the lift's comments, issue and document (seed), whose keyword-only answer
+//     is 50 comments, past which the issue and its document stand; the own-window walk gives the
+//     document a meaning place that brings it onto the full page, and the head lifts the issue,
+//     which has none, right above it;
 //   - nothing: a word no item holds;
 //   - held: a query of the held-out half, which the harness leaves out.
 func worldQueries() []Query {
@@ -438,6 +464,7 @@ func worldQueries() []Query {
 		{ID: "unmatched", Text: "the zebra crossing at the corner", Part: "a", Class: "short", Pool: map[string]int{}},
 		{ID: "exclusion", Text: "lamp -fog", Part: "a", Class: "short", Pool: map[string]int{}},
 		{ID: "walk", Text: "beacon ledger", Part: "a", Class: "short", Pool: map[string]int{}},
+		{ID: "lift", Text: "quartz", Part: "a", Class: "short", Pool: map[string]int{}},
 		{ID: "nothing", Text: "xylophone", Part: "a", Class: "short", Pool: map[string]int{}},
 		{ID: "held", Text: "pilot rota", Part: "a", Class: "short", HeldOut: true, Pool: map[string]int{}},
 	}
@@ -451,14 +478,14 @@ func worldQueries() []Query {
 // world's shared agent token, as a copy run's runner asks them. The keyword-only answers go into a
 // saved run, as a copy run of main collects them. The harness then runs as it runs on a copy
 // (runHarness), as that caller (copyRunViewer): it reads each query's keyword lists and conditions
-// once through the head's own bm25 read (keywordAnswerOf), samples the corpus, reads each item's
-// texts through the head's own window writer and SQL functions, embeds them through the
-// candidate's client, ranks each query's meaning list and fuses it with the keyword-only answers
-// at each floor. Its fused run at the floor 0.25 must be the head's full answers. So must the
-// keyword-only answers fused with the meaning list read through the meaning-only rendering of the
-// head's arms, the reading the two controls on a copy make (fusedThroughTheArms); and the
-// harness's top 10 must hold the whole of that rendering's as the sample control reads it
-// (sampleShare), since here the sample is the corpus.
+// once through the head's own bm25 read, with its candidates' times and owners (keywordAnswerOf),
+// samples the corpus, reads each item's texts through the head's own window writer and SQL
+// functions, embeds them through the candidate's client, ranks each query's meaning list and fuses
+// it with the keyword-only answers at each floor. Its fused run at the floor 0.25 must be the
+// head's full answers. So must the keyword-only answers fused with the meaning list read through
+// the meaning-only rendering of the head's arms, the reading the two controls on a copy make
+// (fusedThroughTheArms); and the harness's top 10 must hold the whole of that rendering's as the
+// sample control reads it (sampleShare), since here the sample is the corpus.
 //
 // The sample holds every kind, and the setup's two lists rank it: its meaning run holds only the
 // kinds main's meaning statement holds an arm for (meaningListKinds), and its run of documents
@@ -611,7 +638,7 @@ func TestHarnessFusionIsTheHeadsFusion(t *testing.T) {
 			}
 			titled, first := page[0], page[1]
 			walkLine, _ := keywords.Line(queries[walk].ID)
-			lists, _, err := keywordAnswerOf(ctx, w.rig.database, viewer, queries[walk], walkLine, nil)
+			lists, _, err := keywordAnswerOf(ctx, w.rig.database, viewer, queries[walk], walkLine)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -641,6 +668,49 @@ func TestHarnessFusionIsTheHeadsFusion(t *testing.T) {
 			alone, full := scores(keywordAnswers[walk]), scores(fullAnswers[walk])
 			if full[first] <= alone[first]+fusionTie || math.Abs(full[titled]-alone[titled]) > fusionTie {
 				t.Fatalf("the walk's documents score %v by keywords alone and %v in full; want the body list's first to take a meaning place and the other none", alone, full)
+			}
+			// The lift's keyword-only answer is a full page of 50 results. Its full answer holds,
+			// right above a document of its own, an issue that is neither on that page nor in the
+			// head's meaning list but is a candidate of the keyword lists, at exactly the
+			// document's score and issueAboveItsDocument; the document is not on that page either,
+			// is in the body list the own-window walk takes, has a window at or above the floor and
+			// fits the document window budget, and scores above its own keyword places in full.
+			lift := by["lift"]
+			liftPage := items(keywordAnswers[lift].results())
+			liftFull := fullAnswers[lift].results()
+			lifted := -1
+			for place := 0; place+1 < len(liftFull) && lifted < 0; place++ {
+				issue, document := liftFull[place], liftFull[place+1]
+				if issue.Kind == KindIssue && document.Kind == KindDocument && document.Owner != nil && *document.Owner == issue.ID &&
+					!slices.Contains(liftPage, issue.Item()) && !slices.Contains(liftPage, document.Item()) {
+					lifted = place
+				}
+			}
+			if len(liftPage) != 50 || lifted < 0 {
+				t.Fatalf("the lift answers %d results by keywords alone, and\n%s\nin full; want 50, and in full an issue right above a document of its own, neither of them among the 50", len(liftPage), describe(liftFull))
+			}
+			issue, document := liftFull[lifted], liftFull[lifted+1]
+			liftLine, _ := keywords.Line(queries[lift].ID)
+			liftLists, _, err := keywordAnswerOf(ctx, w.rig.database, viewer, queries[lift], liftLine)
+			if err != nil {
+				t.Fatal(err)
+			}
+			liftArms, err := meaningOnlyRows(ctx, w.rig.database, statements[false], vectors[lift], floor.Value(), identity, "", viewer)
+			if err != nil {
+				t.Fatalf("query lift: %v", err)
+			}
+			liftWindows, err := ownWindowsOf(ctx, w.rig.database, read, identity, vectors[lift], []Item{document.Item()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, candidate := liftLists.Own[issue.Item()]
+			meant := slices.ContainsFunc(liftArms, func(arm Row) bool { return arm.Item == issue.Item() })
+			window, near := liftWindows.Nearest[document.Item()]
+			if !candidate || meant || !slices.Contains(liftLists.Body, document.Item()) || !near || window.Similarity < floor.Value() ||
+				liftWindows.Windows[document.Item()] > budget || *document.Score <= liftLists.Own[document.Item()]+fusionTie ||
+				math.Abs(*issue.Score-*document.Score-issueAboveItsDocument) > fusionTie {
+				t.Fatalf("the lift's issue %s scores %v in full, a candidate of the keyword lists %t, in the head's meaning list %t; its document %s scores %v in full and %v by its keyword places, in the body list %t, with %d windows and the nearest %+v; want the issue a candidate outside the meaning list at the document's score and %v, and the document walked, near and raised",
+					issue.ID, *issue.Score, candidate, meant, document.ID, *document.Score, liftLists.Own[document.Item()], slices.Contains(liftLists.Body, document.Item()), liftWindows.Windows[document.Item()], window, issueAboveItsDocument)
 			}
 
 			var specRunes int
