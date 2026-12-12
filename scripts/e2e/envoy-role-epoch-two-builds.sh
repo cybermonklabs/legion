@@ -23,8 +23,9 @@
 # claim (the merge base with main); one that does not carry it gives a base build that drops it
 # (legion-envoy-v35.111.0). The repository must hold f3f6e061 too, so the run can tell.
 #
-# Each process serves on a port the kernel chose (docs/testing.md): natsd binds `-p -1` and the
-# run reads the port it logs (report_port, lib/rig.sh), and each listener binds PORT=0 and the
+# Each process serves on a port the kernel chose (docs/testing.md): natsd binds `-p -1` on a
+# loopback address it claims for itself (127.0.0.1 off Linux) and the run reads the address and
+# port it logs (report_address, lib/rig.sh), and each listener binds PORT=0 on 127.0.0.1 and the
 # run reads its "envoy-listener listening" line. Both listeners run with a 30m live window and a
 # 1h role claim reap interval, so no reaper frees a claim this proof is still reading.
 #
@@ -379,9 +380,9 @@ note "built the base build's listener from $base_sha, and this checkout's listen
 step services
 start_process natsd "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
 await_start natsd "$natsd_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$work/logs/natsd.log"
-nats_port=$(report_port "$work/logs/natsd.log" 'Listening for client connections on [^ ]*:') ||
-  fail "natsd logged no client port; see its log"
-nats_url=nats://127.0.0.1:$nats_port
+nats_address=$(report_address "$work/logs/natsd.log" 'Listening for client connections on ') ||
+  fail "natsd logged no client address; see its log"
+nats_url=nats://$nats_address
 note "NATS on $nats_url"
 
 (
