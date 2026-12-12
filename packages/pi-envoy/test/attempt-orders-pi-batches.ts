@@ -12,8 +12,11 @@
  * (`orderBatch`). A batch process holds at most one batch, while the launcher retains the shard's
  * plan beside it.
  *
- * The launcher picks the seed once, drawing one where ATTEMPT_ORDERS_SEED is unset, builds the
- * shard's plan once and prints each kind's plan. It writes each batch's own orders, with their row
+ * The launcher picks the fixed seed once, drawing one where ATTEMPT_ORDERS_SEED is unset, reads
+ * the eighth of the transition cover and the second seed once (`orderDraw`: from
+ * ATTEMPT_ORDERS_EIGHTH and ATTEMPT_ORDERS_SECOND_SEED, or else from the digest file
+ * ATTEMPT_ORDERS_DIGEST_FILE names), builds the shard's plan once and prints each kind's plan and
+ * the line that runs the shard again. It writes each batch's own orders, with their row
  * names, to a file of its scratch directory that ATTEMPT_ORDERS_BATCH_FILE names, so a batch
  * builds no graph, cover or plan of its own. It hands each batch Bun's JUnit reporter with a
  * report of its own and reads it: the run fails when a batch exits non-zero, writes no report, or
@@ -23,6 +26,12 @@
  * each batch whose report is missing or does not hold its orders. After the batches it prints, for
  * each kind, its passed orders of the whole shard and the seconds Bun's reports give their rows,
  * and one `pi-shard-memory` line: the memory of the launcher and its batches (ShardMemory).
+ *
+ * The launcher ends the run RUN_BOUND_MS after its start: it stops the batch process that is
+ * running, starts no other, and fails, naming the shard, the eighth, both seeds, the line that
+ * runs the shard again and how many orders ran. Bazel runs the order targets in the pi-envoy
+ * population under its default bounds, so this is their 480 s bound; each order keeps the row
+ * guard of the command it is given (`--timeout`).
  */
 import {
   appendFileSync,
@@ -40,10 +49,14 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { pipeline } from "node:stream/promises";
 import {
+  formatShardOrder,
+  type OrderDraw,
   type OrderShard,
-  orderCover,
+  orderDraw,
   orderSeed,
   orderShard,
+  rerunDirectory,
+  rerunLine,
   type ShardOrder,
   type ShardPlan,
   shardPlan,
@@ -51,18 +64,16 @@ import {
 import {
   type AttemptKind,
   type AttemptOrder,
-  formatSelectedOrder,
   ordersFor,
 } from "@legion/pi-shared/test/attempt-orders";
 import { ATTEMPT_KINDS } from "@legion/pi-shared/test/attempt-table";
 
 /**
- * Each kind's fixed count of seeded random orders. The seeded orders may add a tenth of the
- * cover's time. After the batches the launcher prints, for each kind, the milliseconds its passed
- * cover orders and seeded orders took, so a reader can compare them with that tenth; nothing
- * enforces the bound
- * (.github/ci-notes/ci.md#the-attempt-order-covers-each-hosts-shards-one-leg-each gives the
- * readings).
+ * Each kind's fixed count of seeded random orders, for each of the run's two seeds. One seed's
+ * orders may add a tenth of the whole cover's time. After the batches the launcher prints, for
+ * each kind, the milliseconds its passed cover orders and seeded orders took, so a reader can
+ * compare them with that bound; nothing enforces it (the attempt-order section of
+ * `.github/ci-notes/ci.md` gives the readings).
  */
 const RANDOM_ORDERS: Readonly<Record<AttemptKind, number>> = { plain: 900, command: 500 };
 
@@ -72,6 +83,11 @@ const RANDOM_ORDERS: Readonly<Record<AttemptKind, number>> = { plain: 900, comma
  * one a higher peak.
  */
 const BATCH_ORDERS = 300;
+/**
+ * The bound on a whole run of the launcher, from its start. Bazel runs the order targets in the
+ * pi-envoy population under its default bounds, so the launcher holds their 480 s itself.
+ */
+const RUN_BOUND_MS = 480_000;
 /** The path of the file that holds the orders of the batch one `bun test` process runs. */
 const BATCH_FILE_VARIABLE = "ATTEMPT_ORDERS_BATCH_FILE";
 const USAGE = `the launcher, \`bun run test:orders:pi\`, writes each batch of the shard's orders to a file of its own and names it in ${BATCH_FILE_VARIABLE}`;
@@ -86,7 +102,10 @@ interface PiShardOrder {
 
 interface PiShard {
   readonly shard: OrderShard;
+  /** The fixed seed. */
   readonly seed: number;
+  /** The eighth of the transition cover and the second seed. */
+  readonly draw: OrderDraw;
   readonly plans: readonly { readonly kind: AttemptKind; readonly plan: ShardPlan }[];
   /** Each kind's orders, in the order of ATTEMPT_KINDS: the order the batches take them in. */
   readonly orders: readonly PiShardOrder[];
@@ -109,18 +128,26 @@ interface BatchFile {
 
 function piShard(environment: Environment, seed: number): PiShard {
   const shard = orderShard(environment);
-  const cover = orderCover(environment);
+  const draw = orderDraw(environment);
   const plans = ATTEMPT_KINDS.map((kind) => ({
     kind,
-    plan: shardPlan(
-      ordersFor("pi", kind, "not-applicable"),
-      shard,
-      { seed, count: RANDOM_ORDERS[kind] },
-      cover
-    ),
+    plan: shardPlan(ordersFor("pi", kind, "not-applicable"), shard, draw, {
+      seed,
+      count: RANDOM_ORDERS[kind],
+    }),
   }));
   const orders = plans.flatMap(({ kind, plan }) => plan.orders.map((held) => ({ kind, held })));
-  return { shard, seed, plans, orders, batches: Math.ceil(orders.length / BATCH_ORDERS) };
+  return { shard, seed, draw, plans, orders, batches: Math.ceil(orders.length / BATCH_ORDERS) };
+}
+
+/** The eighth of the transition cover and the seeds `shard`'s orders come from. */
+function drawn(shard: PiShard): string {
+  const { eighth, secondSeed } = shard.draw;
+  const cover =
+    eighth === "all" ? "the whole transition cover" : `eighth ${eighth} of the transition cover`;
+  const seeds =
+    secondSeed === shard.seed ? `seed ${shard.seed}` : `seeds ${shard.seed} and ${secondSeed}`;
+  return `${cover} and ${seeds}`;
 }
 
 function batchOrders(shard: PiShard, index: number): readonly PiShardOrder[] {
@@ -131,10 +158,10 @@ function batchOrders(shard: PiShard, index: number): readonly PiShardOrder[] {
 function batchFile(shard: PiShard, index: number, orders: readonly PiShardOrder[]): BatchFile {
   const first = index * BATCH_ORDERS;
   return {
-    summary: `pi shard ${shard.shard.index}/${shard.shard.count} batch ${index}/${shard.batches} holds orders ${first} to ${first + orders.length - 1} of ${shard.orders.length}, of seed ${shard.seed}`,
+    summary: `pi shard ${shard.shard.index}/${shard.shard.count} batch ${index}/${shard.batches} holds orders ${first} to ${first + orders.length - 1} of ${shard.orders.length}, of ${drawn(shard)}`,
     orders: orders.map(({ kind, held }) => ({
       kind,
-      name: formatSelectedOrder(held.selection, held.index),
+      name: formatShardOrder(held),
       order: held.order,
     })),
   };
@@ -294,7 +321,8 @@ function readBatchReport(path: string, orders: readonly BatchOrder[]): BatchRepo
   return { suites, totals, rows, faults };
 }
 
-/** A failed entry of the launcher's own, for a batch whose report does not hold its orders. */
+/** A failed entry of the launcher's own, for a batch whose report does not hold its orders, or
+ *  for the batch the launcher's bound stopped or kept from starting. */
 function launcherEntry(name: string, message: string): string {
   const file = escaped(relative(process.cwd(), import.meta.path));
   return `\n  <testsuite name="${file}" file="${file}" tests="1" assertions="0" failures="1" skipped="0" time="0">\n    <testcase name="${escaped(name)}" classname="" time="0" file="${file}"><failure message="${escaped(message)}" /></testcase>\n  </testsuite>\n`;
@@ -430,6 +458,8 @@ class ShardMemory {
     return `pi-shard-memory ${JSON.stringify({
       shard: `${shard.shard.index}/${shard.shard.count}`,
       seed: shard.seed,
+      eighth: shard.draw.eighth,
+      second_seed: shard.draw.secondSeed,
       sampled_peak_tree_rss_bytes: this.#peak ?? null,
       sample_interval_ms: MEMORY_SAMPLE_MS,
       samples: this.#samples,
@@ -521,20 +551,23 @@ class ShardMemory {
 
 /**
  * Runs the shard ATTEMPT_ORDERS_SHARD names in batches, each a run of `argv`, a `bun test`
- * command, and answers the exit status: 0 when every batch passed whole.
+ * command, and answers the exit status: 0 when every batch passed whole within RUN_BOUND_MS of
+ * the launcher's start.
  */
 async function runOrderBatches(argv: readonly string[]): Promise<number> {
+  const launched = performance.now();
   const { command, outfile } = batchCommand(argv);
   const shard = piShard(process.env, orderSeed());
   for (const { plan } of shard.plans) console.log(plan.summary);
   const named = `pi shard ${shard.shard.index}/${shard.shard.count}`;
+  const again = `in ${rerunDirectory("pi")}, ${rerunLine("pi", shard.shard, shard.seed, shard.draw)} runs them again`;
   const total = shard.orders.length;
   if (total === 0) {
     console.error(`${named} holds no orders, so no batch runs`);
     return 1;
   }
   console.log(
-    `${named} holds ${total} orders of seed ${shard.seed}, run in ${shard.batches} batches of at most ${BATCH_ORDERS}, each a bun test process of its own`
+    `${named} holds ${total} orders of ${drawn(shard)}, run in ${shard.batches} batches of at most ${BATCH_ORDERS}, each a bun test process of its own; ${again}`
   );
   const memory = new ShardMemory();
   const spent: Record<AttemptKind, Tally> = {
@@ -543,10 +576,22 @@ async function runOrderBatches(argv: readonly string[]): Promise<number> {
   };
   const totals: Totals = { tests: 0, assertions: 0, failures: 0, skipped: 0, time: 0 };
   let failed = 0;
+  // The orders of the batches that ended, and how many batches those are.
+  let ran = 0;
+  let ended = 0;
   const scratch = mkdtempSync(join(tmpdir(), "pi-order-batches-"));
   const suites = join(scratch, "testsuites.xml");
   const started = performance.now();
   let rowSeconds = 0;
+  /** Fails the run at the launcher's bound, which kept `batch` from ending: `what` says how. */
+  const outOfTime = (batch: string, what: string): void => {
+    const message = `${named} reached the launcher's ${RUN_BOUND_MS / 1000} s bound ${((performance.now() - launched) / 1000).toFixed(1)} s after its start, so ${what}, and the run fails: ${ran} of its ${total} orders ran, in the ${ended} of its ${shard.batches} batches that ended; it holds ${drawn(shard)}, and ${again}`;
+    console.error(message);
+    appendFileSync(suites, launcherEntry(batch, message));
+    totals.tests++;
+    totals.failures++;
+    failed++;
+  };
   try {
     writeFileSync(suites, "");
     memory.start();
@@ -554,6 +599,11 @@ async function runOrderBatches(argv: readonly string[]): Promise<number> {
       const orders = batchOrders(shard, index);
       const first = index * BATCH_ORDERS;
       const batch = `batch ${index}/${shard.batches} (orders ${first} to ${first + orders.length - 1})`;
+      const left = launched + RUN_BOUND_MS - performance.now();
+      if (left <= 0) {
+        outOfTime(batch, `it starts no ${batch}`);
+        break;
+      }
       const reportPath = join(scratch, `batch-${index}.xml`);
       const filePath = join(scratch, `batch-${index}.json`);
       const file = batchFile(shard, index, orders);
@@ -568,9 +618,25 @@ async function runOrderBatches(argv: readonly string[]): Promise<number> {
           stderr: "inherit",
         }
       );
-      const status = await child.exited;
+      const outOfBound = Promise.withResolvers<"bound">();
+      const bound = setTimeout(() => outOfBound.resolve("bound"), left);
+      const exited = await Promise.race([child.exited, outOfBound.promise]);
+      clearTimeout(bound);
+      if (exited === "bound") {
+        child.kill("SIGKILL");
+        await child.exited;
+        memory.batchEnded(batch, child);
+        rmSync(reportPath, { force: true });
+        rmSync(filePath, { force: true });
+        outOfTime(
+          batch,
+          `it stopped ${batch}, which had run for ${((performance.now() - batchStarted) / 1000).toFixed(1)} s`
+        );
+        break;
+      }
+      const status = exited;
       memory.batchEnded(batch, child);
-      const ended =
+      const ending =
         child.signalCode === null ? `exit status ${status}` : `signal ${child.signalCode}`;
       const report = readBatchReport(reportPath, file.orders);
       rmSync(reportPath, { force: true });
@@ -595,17 +661,19 @@ async function runOrderBatches(argv: readonly string[]): Promise<number> {
         }
       }
       if ((status !== 0 || child.signalCode !== null) && failures === 0)
-        faults.push(`it ended with ${ended} and reported no failed row`);
+        faults.push(`it ended with ${ending} and reported no failed row`);
       if (faults.length > 0) {
         appendFileSync(suites, launcherEntry(batch, `${batch}: ${faults.join("; ")}`));
         totals.tests++;
         totals.failures++;
       }
       rowSeconds += seconds;
+      ran += orders.length;
+      ended++;
       const verdict = [...(failures > 0 ? [`${failures} rows failed`] : []), ...faults];
       if (status !== 0 || child.signalCode !== null || verdict.length > 0) failed++;
       console.log(
-        `${named} ${batch}: ${ended}, ${passed} of ${orders.length} orders passed; its rows took ${seconds.toFixed(1)} s of its ${((performance.now() - batchStarted) / 1000).toFixed(1)} s${verdict.length > 0 ? `; ${verdict.join("; ")}` : ""}`
+        `${named} ${batch}: ${ending}, ${passed} of ${orders.length} orders passed; its rows took ${seconds.toFixed(1)} s of its ${((performance.now() - batchStarted) / 1000).toFixed(1)} s${verdict.length > 0 ? `; ${verdict.join("; ")}` : ""}`
       );
     }
     memory.stop();
@@ -616,7 +684,7 @@ async function runOrderBatches(argv: readonly string[]): Promise<number> {
       );
     }
     console.log(
-      `${named} ran its ${shard.batches} batches in ${((performance.now() - started) / 1000).toFixed(1)} s, of which their rows took ${rowSeconds.toFixed(1)} s`
+      `${named} ran ${ended} of its ${shard.batches} batches in ${((performance.now() - started) / 1000).toFixed(1)} s, of which their rows took ${rowSeconds.toFixed(1)} s`
     );
     if (failed > 0) console.error(`${named}: ${failed} of ${shard.batches} batches failed`);
     if (outfile !== undefined) await writeReport(outfile, totals, suites);

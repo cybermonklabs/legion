@@ -166,8 +166,8 @@
         "tests/codex-shared-admission.ts",
         // tests/envoy-client.test.ts runs it as a process.
         "bin/envoy-send.ts",
-        // .github/workflows/ci-job-pi-shared.yaml's attempt-orders job runs each, through
-        // package.json's test:orders:claude and test:orders:codex.
+        // BUILD.bazel's order targets (bun_test_orders_claude_<index>, bun_test_orders_codex_0)
+        // run each, through package.json's test:orders:claude and test:orders:codex.
         "tests/attempt-orders-claude-transitions.ts",
         "tests/attempt-orders-codex-transitions.ts"
       ]
@@ -189,7 +189,7 @@
         "test/relay-session-process.ts",
         "test/session-pod-process.ts",
         "test/stopping-session.ts",
-        // .github/workflows/ci-job-pi-shared.yaml's attempt-orders job runs the launcher, through
+        // BUILD.bazel's order targets (bun_test_orders_pi_<index>) run the launcher, through
         // package.json's test:orders:pi, and the launcher runs the transitions file in batches.
         "test/attempt-orders-pi-batches.ts",
         "test/attempt-orders-pi-transitions.ts"
@@ -197,8 +197,8 @@
     },
     "packages/pi-shared": {
       "entry": [
-        // .github/workflows/ci-job-pi-shared.yaml's attempt-orders job runs it once per host,
-        // through package.json's test:models.
+        // BUILD.bazel's models targets (bun_test_models_<host>) run it once per host, through
+        // package.json's test:models.
         "test/attempt-orders-models.ts"
       ]
     },

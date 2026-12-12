@@ -255,28 +255,64 @@ bun_test(
     ],
 )
 
-# Job attempt-orders (units attempt-orders/orders and attempt-orders/orders-new-seed of
-# .github/ci/configurations.json): one immutable shard of one host's real state-store driver per
-# target, outside normal Bun discovery. The catalog's flags pass seed 2471 to the fixed run
-# (configuration attempt-orders), and random-only selection with no seed to the uncached daily
-# run (configuration attempt-orders-new-seed). Each script keeps its single named test's 480000 ms
-# guard; the catalog's flags also bound each Bazel execution to 480 s, and the workflow bounds its
-# runner leg to 10 minutes. Each host's count in the list below is its targets' denominator
-# (.github/ci-notes/ci.md#the-attempt-order-covers-each-hosts-shards-one-leg-each says what sets
-# it).
+# The digest of a host's order targets' inputs, which gives their eighth of the transition cover
+# and their second seed (packages/pi-shared/test/attempt-order-shards.ts): the SHA-256 of one line
+# per input file, its content's SHA-256 and its path with any bazel-out/<config>/bin/ prefix
+# removed, the lines sorted, so the digest is the same in every build configuration. A directory
+# among the inputs (a tree artifact) gives a line for each file under it. It is the command of
+# packages/pi-envoy/BUILD.bazel's digest of the Oh My Pi order targets.
+_ORDER_INPUTS_DIGEST = """
+set -euo pipefail
+for f in $(SRCS); do
+  if [ -d "$$f" ]; then find -L "$$f" -type f -print0; else printf '%s\\0' "$$f"; fi
+done | xargs -0 sha256sum | sed -E 's#^([0-9a-f]{64})  bazel-out/[^/]+/bin/#\\1  #' |
+  LC_ALL=C sort -u | sha256sum | cut -d ' ' -f 1 > $@
+"""
+
+# Each host's count of order targets, their denominator (the attempt-order section of
+# .github/ci-notes/ci.md says what sets it).
+_ORDER_SHARDS = {
+    "claude": 6,
+    "codex": 1,
+}
+
+# Each host's digest of the inputs its order targets name, their srcs and data, which each target
+# reads through ATTEMPT_ORDERS_DIGEST_FILE. _PACKAGE holds the transitions file too, and Bazel
+# refuses a label named twice in srcs, so each is named once.
+[
+    genrule(
+        name = "attempt_orders_%s_digest" % host,
+        srcs = {f: None for f in ["tests/attempt-orders-%s-transitions.ts" % host] + _TEST_DATA}.keys(),
+        outs = ["attempt-orders-%s.sha256" % host],
+        cmd = _ORDER_INPUTS_DIGEST,
+    )
+    for host in _ORDER_SHARDS
+]
+
+# The Claude Code and Codex order targets, which the pi-shared population runs
+# (.github/ci/configurations.json, configuration pi-shared, job pi-shared of
+# .github/workflows/ci-job-pi-shared.yaml): one shard of one host's real state-store driver per
+# target, outside normal Bun discovery. On a run that changes a host's targets' inputs, its targets
+# together run one eighth of the host's transition cover and the seeded orders of two seeds: 2471,
+# which each target's env passes, and a second seed. The eighth and the second seed come from the
+# digest of the targets' own inputs (attempt_orders_<host>_digest above), so a test result is a
+# pure function of its inputs and Bazel's cache holds. Each script keeps its single named test's
+# 480000 ms guard, and the population's flags give a "long" test a 480 s bound
+# (--test_timeout=60,300,480,3600).
 [
     bun_test(
         name = "bun_test_orders_%s_%d" % (host, shard),
         timeout = "long",
         srcs = ["tests/attempt-orders-%s-transitions.ts" % host],
-        data = _TEST_DATA,
-        env = {"ATTEMPT_ORDERS_SHARD": "%d/%d" % (shard, count)},
+        data = _TEST_DATA + [":attempt_orders_%s_digest" % host],
+        env = {
+            "ATTEMPT_ORDERS_DIGEST_FILE": "attempt-orders-%s.sha256" % host,
+            "ATTEMPT_ORDERS_SEED": "2471",
+            "ATTEMPT_ORDERS_SHARD": "%d/%d" % (shard, count),
+        },
         script = "test:orders:" + host,
     )
-    for host, count in [
-        ("claude", 44),
-        ("codex", 8),
-    ]
+    for host, count in _ORDER_SHARDS.items()
     for shard in range(count)
 ]
 

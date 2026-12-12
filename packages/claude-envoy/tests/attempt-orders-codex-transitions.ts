@@ -1,6 +1,8 @@
 /**
- * CI's attempt-orders job runs this file explicitly; its name keeps it out of normal Bun discovery.
- * One test runs the shard's transition cover and seeded full orders through the existing driver.
+ * Bazel's Codex order target (BUILD.bazel's bun_test_orders_codex_0) runs this file explicitly,
+ * through package.json's test:orders:codex; its name keeps it out of normal Bun discovery. One
+ * test runs the shard's orders of an eighth of each variant's transition cover and of its two
+ * seeds' seeded full orders (`shardPlan`) through the existing driver.
  * Every failure names the model order, its replay call and the requests Dispatch received.
  */
 import { afterEach, test } from "bun:test"
@@ -9,18 +11,14 @@ import { join } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
 import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
 import {
-  orderCover,
+  formatShardOrder,
+  orderDraw,
   orderSeed,
   orderShard,
   type ShardOrder,
   shardPlan,
 } from "@legion/pi-shared/test/attempt-order-shards"
-import {
-  type AttemptKind,
-  formatSelectedOrder,
-  ordersFor,
-  runOrder,
-} from "@legion/pi-shared/test/attempt-orders"
+import { type AttemptKind, ordersFor, runOrder } from "@legion/pi-shared/test/attempt-orders"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import {
   CODEX_ORDER_VARIANTS,
@@ -29,11 +27,10 @@ import {
 } from "./attempt-orders-codex-driver"
 
 /**
- * Each variant's fixed count of seeded random orders. The seeded orders may add a tenth of the
- * cover's time. Each variant's last line prints the milliseconds its cover orders and its seeded
- * orders took, so a reader can compare them with that tenth; nothing enforces the bound
- * (.github/ci-notes/ci.md#the-attempt-order-covers-each-hosts-shards-one-leg-each gives the
- * readings).
+ * Each variant's fixed count of seeded random orders, for each of its two seeds. One seed's orders
+ * may add a tenth of the whole cover's time. Each variant's last line prints the milliseconds its
+ * cover orders and its seeded orders took, so a reader can compare them with that bound; nothing
+ * enforces it (the attempt-order section of `.github/ci-notes/ci.md` gives the readings).
  */
 const RANDOM_ORDERS: Readonly<Record<AttemptKind, number>> = { plain: 450, command: 60 }
 
@@ -48,7 +45,7 @@ afterEach(async () => {
   try {
     if (active !== undefined) {
       console.error(
-        `The row ended while its body ran ${formatSelectedOrder(active.held.selection, active.held.index)}\nIts teardown waits for that order to end before it resets the attempt owner's records`,
+        `The row ended while its body ran ${formatShardOrder(active.held)}\nIts teardown waits for that order to end before it resets the attempt owner's records`,
       )
       try {
         await active.order
@@ -65,7 +62,7 @@ afterEach(async () => {
 
 const shard = orderShard()
 const seed = orderSeed()
-const cover = orderCover()
+const draw = orderDraw()
 const directory = join(temporaryDirectory("codex-attempt-transitions-"), "order")
 
 /** Runs one order of the shard in `directory`, made for it and removed after it. */
@@ -77,7 +74,7 @@ async function runShardOrder(variant: CodexOrderVariant, held: ShardOrder): Prom
     await runOrder(held.order, driver)
   } catch (error) {
     throw new Error(
-      `${formatSelectedOrder(held.selection, held.index)}\n${messageFor(error)}\nDispatch received ${driver?.posted() ?? "no driver started"}`,
+      `${formatShardOrder(held)}\n${messageFor(error)}\nDispatch received ${driver?.posted() ?? "no driver started"}`,
       { cause: error },
     )
   } finally {
@@ -85,14 +82,12 @@ async function runShardOrder(variant: CodexOrderVariant, held: ShardOrder): Prom
   }
 }
 
-test("Codex attempt-order transition cover and seeded orders", async () => {
+test("Codex attempt-order transition-cover eighth and seeded orders", async () => {
   for (const variant of CODEX_ORDER_VARIANTS) {
-    const plan = shardPlan(
-      ordersFor(variant.host, variant.kind, variant.mode),
-      shard,
-      { seed, count: RANDOM_ORDERS[variant.kind] },
-      cover,
-    )
+    const plan = shardPlan(ordersFor(variant.host, variant.kind, variant.mode), shard, draw, {
+      seed,
+      count: RANDOM_ORDERS[variant.kind],
+    })
     console.log(plan.summary)
     const spent = { cover: { orders: 0, ms: 0 }, seeded: { orders: 0, ms: 0 } }
     for (const held of plan.orders) {

@@ -59,18 +59,19 @@ bun_test(
     script = "test:jj",
 )
 
-# Job attempt-orders (unit attempt-orders/orders of .github/ci/configurations.json): each host's
-# model rows and /order-cell witnesses, outside normal Bun discovery. Each target runs the one
-# `test:models` script, and its ATTEMPT_ORDERS_MODEL_HOST alone selects the host. The script sets
-# a 480000 ms row guard, but the catalog's 480 s bound on each Bazel execution
-# (`--test_timeout=480`) starts before Bun does, so it ends a hung row first; the workflow's bound
-# on the runner leg is 10 minutes. :test_support leaves out the model rows and their
-# reference driver, so each target names the rows' file in srcs and test/attempt-orders-reference.ts
-# in data. The rows' other imports, test/attempt-orders.ts, test/attempt-table.ts and the
-# envoy-client, cipher-client, contracts and test-fixtures modules they import, are in
-# :test_support, and none reads a witness's test file. They reach contracts' generated Dispatch API
-# modules only through `import type` and `export type`, which Bun erases, so the copy runs no
-# gen-api.ts (GEN_API).
+# The three models targets, which the pi-shared population runs (.github/ci/configurations.json,
+# configuration pi-shared, job pi-shared of .github/workflows/ci-job-pi-shared.yaml) beside the
+# Claude Code and Codex order targets: each host's model rows and /order-cell witnesses, whole,
+# outside normal Bun discovery. Each target runs the one `test:models` script, and its
+# ATTEMPT_ORDERS_MODEL_HOST alone selects the host. The script sets a 480000 ms row guard, but the
+# population's flags bound a "long" test to 480 s (`--test_timeout=60,300,480,3600`), a bound that
+# starts before Bun does, so it ends a hung row first. :test_support leaves out the model rows and
+# their reference driver, so each target names the rows' file in srcs and
+# test/attempt-orders-reference.ts in data. The rows' other imports, test/attempt-orders.ts,
+# test/attempt-table.ts and the envoy-client, cipher-client, contracts and test-fixtures modules
+# they import, are in :test_support, and none reads a witness's test file. They reach contracts'
+# generated Dispatch API modules only through `import type` and `export type`, which Bun erases,
+# so the copy runs no gen-api.ts (GEN_API).
 [
     bun_test(
         name = "bun_test_models_%s" % host,

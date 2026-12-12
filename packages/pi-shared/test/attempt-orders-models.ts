@@ -1,7 +1,7 @@
 /**
- * CI's attempt-orders job runs this file once per host through package.json's test:models, with
- * ATTEMPT_ORDERS_MODEL_HOST naming the host. Its name keeps it out of normal Bun discovery, so
- * pi-shared's own test lanes do not run these rows.
+ * Bazel's models targets (BUILD.bazel's bun_test_models_<host>) run this file once per host
+ * through package.json's test:models, with ATTEMPT_ORDERS_MODEL_HOST naming the host. Its name
+ * keeps it out of normal Bun discovery, so pi-shared's own test lanes do not run these rows.
  */
 import { expect, test } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
