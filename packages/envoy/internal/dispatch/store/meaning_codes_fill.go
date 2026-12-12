@@ -11,8 +11,9 @@ import (
 )
 
 // The meaning codes fill writes each vector set's codes from the vectors stored before the set's
-// triggers existed (migration 20261210033016), one short transaction a batch. A set moves through
-// four phases, recorded in its row of meaning_codes_sets with the cursor of the phase:
+// triggers existed (meaning_codes_create_set, which migration 20261210033017 calls for the current
+// set), one short transaction a batch. A set moves through four phases, recorded in its row of
+// meaning_codes_sets with the cursor of the phase:
 //
 //   - fill: each window with a vector, by key, comments then documents, MeaningCodesFillBatch at a
 //     time. A batch takes its source rows `for share skip locked`, so it waits on no row a writer

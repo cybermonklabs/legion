@@ -30,8 +30,8 @@ var MeaningCodeStores = []string{MeaningCodeStoreEmbeddings, MeaningCodeStoreSet
 
 // MeaningCodeSet is one vector set's meaning codes, as its row of meaning_codes_sets registers
 // them: the tables that hold each window's binary key and half-precision vector, and the store
-// they are kept from (migration 20261210033016, which gives the current set's tables, and
-// meaning_codes_create_set, which makes any other's).
+// they are kept from (meaning_codes_create_set, migration 20261210033016, which makes every set's
+// tables, the current set's through migration 20261210033017).
 type MeaningCodeSet struct {
 	// Suffix ends the name of each of the set's tables: "" for the current set, "_s" and the set's
 	// id for a set of embedding_set_rows.

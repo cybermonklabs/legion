@@ -211,7 +211,7 @@ func TestSeedAtASmallScale(t *testing.T) {
 }
 
 // assertMeaningCodesEqualTheSeededVectors holds the seed's database to what migration
-// 20261210033016 promises of one: the current set registers done, since the migration ran before
+// 20261210033017 promises of one: the current set registers done, since the migration ran before
 // any vector was written, and the triggers coded every comment and document window the seed gave a
 // vector, so the codes equal their source (store.MeaningCodesDifferences) and some exist. The
 // control deletes one code of the other seeded database, which the same comparison must report.

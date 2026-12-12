@@ -254,7 +254,7 @@ var checkKinds = map[string]checkClass{
 	"meaning_codes_sets.meaning_codes_sets_check3":                                    rowInvariant,
 	"meaning_codes_sets.meaning_codes_sets_dimension_check":                           numericInvariant,
 	"meaning_codes_sets.meaning_codes_sets_identity_check":                            canonicalText,
-	"meaning_codes_sets.meaning_codes_sets_suffix_check":                              onlySQL("meaning_codes_create_set and migration 20261210033017 write the suffix; Go reads it and writes none"),
+	"meaning_codes_sets.meaning_codes_sets_suffix_check":                              onlySQL("meaning_codes_create_set writes the suffix, migration 20261210033017's call included; Go reads it and writes none"),
 	"meaning_codes_sets.meaning_codes_sets_sweeps_check":                              numericInvariant,
 	"merge_group_cancel_events.merge_group_cancel_events_check":                       rowInvariant,
 	"merge_group_cancel_events.merge_group_cancel_events_check1":                      rowInvariant,

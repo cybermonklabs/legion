@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// currentCodes is the current vector set's meaning codes (store migration 20261210033016).
+// currentCodes is the current vector set's meaning codes (store migration 20261210033017).
 var currentCodes = store.MeaningCodeSet{Store: store.MeaningCodeStoreEmbeddings, Dimension: embed.Dimension}
 
 // textEmbedder is a fake embedder of a chosen identity that answers each text its own vector,

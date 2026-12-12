@@ -66,7 +66,7 @@ func (startup *startupState) startStoreLoops() {
 	//
 	// The meaning codes fill follows it on the same goroutine and the same connection: it writes
 	// each comment and document window's binary key and half-precision vector stored before
-	// migration 20261210033016's triggers, under the lease meaning-codes-fill, paced by
+	// migration 20261210033017's triggers, under the lease meaning-codes-fill, paced by
 	// DISPATCH_MEANING_FILL_DUTY and DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND, and stops for
 	// good once every set's codes are done. A set an operator paused writes nothing, and the fill
 	// reads its row again each minute; a deployment's first fill starts paused until a backup is

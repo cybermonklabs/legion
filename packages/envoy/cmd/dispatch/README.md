@@ -6557,7 +6557,7 @@ A ranking or latency change is measured on a restored copy of the production cor
 
 ### Meaning codes
 
-Each comment and document window that holds a vector also has a binary key and a half-precision copy of that vector, kept beside it (migration `20261210033016`):
+Each comment and document window that holds a vector also has a binary key and a half-precision copy of that vector, kept beside it (migrations `20261210033016` and `20261210033017`):
 `meaning_codes_comment` and `meaning_codes_document` hold one row per window, with its owner's id, issue, project and author, its model and `embedded_at`, and its key, `binary_quantize(embedding)` as `bit(1536)`;
 `meaning_halfvecs` holds the window's vector as `halfvec(1536)` and the blocks it covers.
 No search reads them in this release.
@@ -6567,8 +6567,8 @@ Triggers keep the tables in step with every write of a window's vector, in the w
 the queue's embed, its settling of a window with nothing to embed, the window writer's drop of a window or change of its covers, an embedder's change of identity, a deleted comment's tombstone, the seed, a truncate.
 A document's removal deletes the document's windows too, through `meaning_owner_removed` on `artifacts`, so its codes go with it.
 The queue's claims and retries write no code.
-Each set of vectors search can read has its own tables:
-the current set, the vectors of `embeddings`, is the one above, and a later set of `embedding_set_rows` gets the same three tables with the suffix `_s<id>`, made and dropped by `meaning_codes_create_set` and `meaning_codes_drop_set`.
+Each set of vectors search can read has its own tables, made and dropped by `meaning_codes_create_set` and `meaning_codes_drop_set`:
+the current set, the vectors of `embeddings`, is the one above, which migration `20261210033017` makes, and a later set of `embedding_set_rows` gets the same three tables with the suffix `_s<id>`.
 
 The vectors stored before the triggers are coded by the meaning codes fill (`api.RunMeaningCodesFill`, lease `meaning-codes-fill`, Running more than one process, above), which records each set's progress in its row of `meaning_codes_sets`:
 `fill` codes each window with a vector in key order, 500 a batch, comments then documents;

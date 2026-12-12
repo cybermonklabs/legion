@@ -16,17 +16,15 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The meaning codes' migrations: the vector floor, the tables and triggers, the current set's
-// registry row, and the three owner-side indexes.
+// The meaning codes' migrations the tests migrate to: the vector floor, the current set, and the
+// version before them.
 const (
 	meaningCodesFloorVersion      = 20261210033015
-	meaningCodesVersion           = 20261210033016
 	meaningCodesCurrentSetVersion = 20261210033017
-	meaningCodesIndexesVersion    = 20261210033020
 	beforeMeaningCodesVersion     = 20261209083726
 )
 
-// currentMeaningCodeSet is the current set as 20261210033017 registers it.
+// currentMeaningCodeSet is the current set as 20261210033017 makes and registers it.
 var currentMeaningCodeSet = MeaningCodeSet{Suffix: "", Store: MeaningCodeStoreEmbeddings, Dimension: 1536}
 
 // meaningVectorSQL is a vector of 1,536 dimensions drawn from the integer expression n, a
@@ -47,7 +45,8 @@ type meaningWindows struct {
 // seedMeaningWindows stores, in project, an issue, a document of it with documents windows, and
 // comments comments on the issue with one window each, every window with a vector drawn from its
 // place (meaningVectorSQL), the model seed-embed and covers naming its first block. The triggers
-// of 20261210033016, where the database has them, code each window as it is inserted.
+// 20261210033017 puts on embeddings, where the database has them, code each window as it is
+// inserted.
 func seedMeaningWindows(t *testing.T, database *Store, project string, comments, documents int) meaningWindows {
 	t.Helper()
 	ctx := context.Background()
@@ -132,69 +131,6 @@ func execMeaning(t *testing.T, q interface {
 	t.Helper()
 	if _, err := q.Exec(context.Background(), statement, args...); err != nil {
 		t.Fatalf("%s: %v", strings.TrimSpace(statement), err)
-	}
-}
-
-// The current set's tables, functions and triggers are written out in 20261210033016, because the
-// census would neither count nor check the triggers a function's body creates, and every other set
-// is made by meaning_codes_create_set. The two must be the same objects, or the current set would
-// behave unlike any set after it. Here the migration's objects are read from the catalog, dropped
-// by meaning_codes_drop_set - which leaves no table, function, trigger or registry row of the set -
-// and made again by meaning_codes_create_set(”, null, 'embeddings', null, 1536), and read again:
-// every column, storage, option, constraint, index, whole function definition (pg_get_functiondef:
-// its body, strictness, volatility, security, settings, cost and parallel safety) and trigger,
-// with whether the trigger is enabled, is the same.
-//
-// Negative controls: a function made STRICT - a property the review of c49b480eedf7 showed this
-// comparison blind to, where a strict row writer then left a window with no covers uncoded - reads
-// unlike the function's own, and so does a function body changed by one word; seen failing so.
-func TestTheCurrentSetIsWhatTheSetFunctionMakes(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := openTestStore(t)
-	written := meaningCodeSetCatalog(t, database, "")
-	if len(written) < 40 {
-		t.Fatalf("read %d catalog facts of the current set, too few to be its objects:\n%s", len(written), strings.Join(written, "\n"))
-	}
-	execMeaning(t, database.Pool, `select meaning_codes_drop_set('')`)
-	if left := meaningCodeSetCatalog(t, database, ""); len(left) > 0 {
-		t.Fatalf("meaning_codes_drop_set('') left objects of the set:\n%s", strings.Join(left, "\n"))
-	}
-	if rows := countMeaningRows(t, database, `select count(*) from meaning_codes_sets where suffix = ''`); rows != 0 {
-		t.Fatalf("meaning_codes_drop_set('') left the set's registry row")
-	}
-	execMeaning(t, database.Pool, `select meaning_codes_create_set('', null, 'embeddings', null, 1536)`)
-	made := meaningCodeSetCatalog(t, database, "")
-	if !slices.Equal(written, made) {
-		t.Errorf("the migration's current set and meaning_codes_create_set's differ\nthe migration's:\n%s\nthe function's:\n%s",
-			strings.Join(written, "\n"), strings.Join(made, "\n"))
-	}
-	var phase string
-	var paused, requiresBackup bool
-	if err := database.Pool.QueryRow(ctx, `select phase, paused, requires_backup from meaning_codes_sets where suffix = ''`).
-		Scan(&phase, &paused, &requiresBackup); err != nil || phase != MeaningCodesPhaseDone || paused || requiresBackup {
-		t.Errorf("the made set's row = (%s, paused %v, requires backup %v), %v; want done, unpaused, no backup on a database with no window", phase, paused, requiresBackup, err)
-	}
-
-	// The controls: a property that changes what the function does, and then one word of a body.
-	execMeaning(t, database.Pool, `alter function meaning_codes_write(text[], text[]) strict`)
-	if changed := meaningCodeSetCatalog(t, database, ""); slices.Equal(made, changed) {
-		t.Error("a function made STRICT reads as the function's own, so this test's comparison proves nothing")
-	} else {
-		for _, fact := range changed {
-			if !slices.Contains(made, fact) {
-				head, _, _ := strings.Cut(fact, "\n")
-				t.Logf("control: the function made STRICT reads unlike the function's own: %s ... STRICT=%v", head, strings.Contains(fact, "\n STRICT\n"))
-			}
-		}
-	}
-	execMeaning(t, database.Pool, `alter function meaning_codes_write(text[], text[]) called on null input`)
-	if restored := meaningCodeSetCatalog(t, database, ""); !slices.Equal(made, restored) {
-		t.Fatalf("the function made STRICT and back reads unlike the function's own:\n%s", strings.Join(restored, "\n"))
-	}
-	execMeaning(t, database.Pool, strings.Replace(meaningCodesFunctionDef(t, database, "meaning_codes_updated"), "return null;", "return NULL;", 1))
-	if changed := meaningCodeSetCatalog(t, database, ""); slices.Equal(written, changed) {
-		t.Error("a function body changed by one word reads as the migration's, so this test's comparison proves nothing")
 	}
 }
 

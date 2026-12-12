@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// currentMeaningCodes is the current vector set's meaning codes (store migration 20261210033016).
+// currentMeaningCodes is the current vector set's meaning codes (store migration 20261210033017).
 var currentMeaningCodes = store.MeaningCodeSet{Store: store.MeaningCodeStoreEmbeddings, Dimension: 1536}
 
 // unpacedMeaningCodes is a pacing whose sleeps are all zero on a clock no batch moves: a duty of 1

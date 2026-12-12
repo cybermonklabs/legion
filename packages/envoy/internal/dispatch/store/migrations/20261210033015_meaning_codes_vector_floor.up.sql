@@ -17,9 +17,8 @@
 -- at the first update of embeddings rather than at the migration. Production's Cloud SQL, CI's
 -- service and the development image run 18.
 --
--- The function goes again at the end: it is the check of this one migration. Its select names no
--- table, and the census reads no function's body, so the migration touches no table and its census
--- answers 0.
+-- The function goes again at the end: it is the check of this one migration, and it reads the
+-- catalog alone.
 create function public.meaning_codes_vector_floor() returns void
 language plpgsql as $$
 declare

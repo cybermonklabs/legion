@@ -1,24 +1,25 @@
--- 20261210033017_meaning_codes_current_set.up.sql — registers the current vector set's meaning
--- codes (20261210033016), with the fill's progress at its start.
+-- 20261210033017_meaning_codes_current_set.up.sql — makes and registers the current vector set's
+-- meaning codes, with the fill's progress at its start.
 --
--- The row is meaning_codes_create_set's for the current set: the empty suffix, no set id, the
--- embeddings store, no identity, 1536 dimensions. A database whose embeddings holds no comment or
--- document window with a vector - a fresh database, a test template, the seed's database before
--- it writes its vectors - starts done: every vector it gains comes through the triggers. Any other
--- starts at the fill, paused, and requires a backup before it may run:
+-- The current set is the vectors of embeddings: the empty suffix, no set id, no identity, 1536
+-- dimensions. meaning_codes_create_set (20261210033016) makes it as it makes every set:
+-- meaning_codes_comment, meaning_codes_document and meaning_halfvecs, the set's write and trigger
+-- functions, its four statement triggers on embeddings, and its row of meaning_codes_sets. A
+-- database whose embeddings holds no comment or document window with a vector - a fresh database,
+-- a test template, the seed's database before it writes its vectors - starts done: every vector it
+-- gains comes through the triggers. Any other starts at the fill, paused, and requires a backup
+-- before it may run:
 -- `update meaning_codes_sets set backup_ref = '<backup id and time>', paused = false where suffix = ''`
 -- is the one statement that starts the first fill, and the check refuses it without backup_ref
 -- (cmd/dispatch/README.md, "Meaning codes", has the operator's steps).
 --
--- Why a migration of its own. The insert reads embeddings, which the census does not count (a
--- read takes ACCESS SHARE), but it is no catalog-only statement, and 20261210033016 is exempt from
--- the census's table limit only because every statement of it is. It comes after the triggers, so
--- a window vector written between the two migrations is coded by its trigger and counted here: the
--- row starts at the fill rather than done.
---
--- Census: the migration writes one row of meaning_codes_sets, which 20261210033016 created empty,
--- and reads one row of embeddings at most, so nothing can refuse or be rewritten.
-insert into public.meaning_codes_sets (suffix, set_id, store, identity, dimension, phase, paused, requires_backup)
-select '', null, 'embeddings', null, 1536, case when w.windows then 'fill' else 'done' end, w.windows, w.windows
-  from (select exists (select 1 from public.embeddings e
-                        where e.kind in ('comment_block', 'document_block') and e.embedding is not null) as windows) w;
+-- What it locks. Each create trigger takes SHARE ROW EXCLUSIVE on embeddings until the commit: a
+-- read waits for nothing, a write of embeddings waits for the migration. The function reads
+-- embeddings for a window vector after it creates the triggers, under that lock, so a vector
+-- written before the migration is counted (the row starts at the fill) and one written after it is
+-- coded by its trigger. The lock_timeout below keeps writers of embeddings from queueing behind
+-- the migration's lock request for longer than half a second; pgmigrate applies the migration
+-- again after a lock timeout.
+set local lock_timeout = '500ms';
+
+select public.meaning_codes_create_set('', null, 'embeddings', null, 1536);
