@@ -149,7 +149,7 @@ func TestASweepDoesNotReportLaneDiscoveryItsShutdownCancelled(t *testing.T) {
 	if err := client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(role, previous, id.New()), record); err != nil {
 		t.Fatalf("write the takeover record: %v", err)
 	}
-	records, err := client.TakeoverRecords(ctx, role)
+	records, _, err := client.TakeoverRecords(ctx, role)
 	if err != nil || len(records) != 1 {
 		t.Fatalf("read the takeover record: got %v, %v; want one record", records, err)
 	}
@@ -190,7 +190,7 @@ func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
 	if err := client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(role, previous, id.New()), record); err != nil {
 		t.Fatalf("write the takeover record: %v", err)
 	}
-	records, err := client.TakeoverRecords(ctx, role)
+	records, _, err := client.TakeoverRecords(ctx, role)
 	if err != nil || len(records) != 1 {
 		t.Fatalf("read the takeover record: got %v, %v; want one record", records, err)
 	}

@@ -19,7 +19,8 @@ import (
 // unfinished record, every time. A pass cannot write over a finished record
 // (ErrTakeoverRecordFinished), so the row stores that later message with a plain publish. The
 // reads are read off the wire from a second connection, up to a mark the client publishes after
-// each read of the records.
+// each read of the records. Each read answers both records as read, the one its hold answered
+// among them, since the listener counts every record a read of the lane reached.
 func TestAFinishedTakeoverRecordIsReadOnceUntilItsSubjectChanges(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -63,10 +64,10 @@ func TestAFinishedTakeoverRecordIsReadOnceUntilItsSubjectChanges(t *testing.T) {
 	write(unfinished, TakeoverRecord{Role: "cache", Previous: "ses_unfinished", ClaimedAt: 1, Next: 9})
 
 	// read reads the records and returns them by subject, with how many reads of each subject's
-	// newest message the wire carried.
-	read := func() (map[string]TakeoverRecord, map[string]int) {
+	// newest message the wire carried and how many records the read answered it read.
+	read := func() (map[string]TakeoverRecord, map[string]int, int) {
 		t.Helper()
-		records, err := client.TakeoverRecords(ctx, "")
+		records, messages, err := client.TakeoverRecords(ctx, "")
 		if err != nil {
 			t.Fatalf("read the takeover records: %v", err)
 		}
@@ -81,7 +82,7 @@ func TestAFinishedTakeoverRecordIsReadOnceUntilItsSubjectChanges(t *testing.T) {
 		for {
 			msg := testwait.Receive(t, "the mark to come back", wire)
 			if msg.Subject == mark {
-				return bySubject, reads
+				return bySubject, reads, messages
 			}
 			var request struct {
 				Last string `json:"last_by_subj"`
@@ -93,16 +94,16 @@ func TestAFinishedTakeoverRecordIsReadOnceUntilItsSubjectChanges(t *testing.T) {
 		}
 	}
 
-	records, reads := read()
-	if len(records) != 2 || !records[finished].Finished || records[unfinished].Finished || reads[finished] != 1 || reads[unfinished] != 1 {
-		t.Fatalf("the first read answered %+v with reads %v, want both records, each read once", records, reads)
+	records, reads, messages := read()
+	if len(records) != 2 || !records[finished].Finished || records[unfinished].Finished || reads[finished] != 1 || reads[unfinished] != 1 || messages != 2 {
+		t.Fatalf("the first read answered %+v with reads %v, %d messages read, want both records, each read once", records, reads, messages)
 	}
-	again, reads := read()
+	again, reads, messages := read()
 	if reads[finished] != 0 {
 		t.Fatalf("the second read read the finished record %d times, want none: its subject holds what it held", reads[finished])
 	}
-	if reads[unfinished] != 1 || again[finished] != records[finished] || again[unfinished] != records[unfinished] {
-		t.Fatalf("the second read answered %+v with reads %v, want the same records and the unfinished one read again", again, reads)
+	if reads[unfinished] != 1 || again[finished] != records[finished] || again[unfinished] != records[unfinished] || messages != 2 {
+		t.Fatalf("the second read answered %+v with reads %v, %d messages read, want the same records, the unfinished one read again and both answered as read", again, reads, messages)
 	}
 
 	raced := TakeoverRecord{Role: "cache", Previous: "ses_finished", ClaimedAt: 1, Next: 8}
@@ -116,9 +117,9 @@ func TestAFinishedTakeoverRecordIsReadOnceUntilItsSubjectChanges(t *testing.T) {
 	if _, err := client.JS().Publish(finished, data); err != nil {
 		t.Fatalf("store a later message on %s: %v", finished, err)
 	}
-	after, reads := read()
-	if reads[finished] != 1 || after[finished] != raced {
-		t.Fatalf("after a write to the finished record's subject the read answered %+v with %d reads of it, want the write, read once", after[finished], reads[finished])
+	after, reads, messages := read()
+	if reads[finished] != 1 || after[finished] != raced || messages != 2 {
+		t.Fatalf("after a write to the finished record's subject the read answered %+v with %d reads of it and %d messages read, want the write, read once, and both records read", after[finished], reads[finished], messages)
 	}
 }
 
@@ -163,7 +164,7 @@ func TestAHandoverRecordNamesItsRoleAndSessionsInItsSubjectAlone(t *testing.T) {
 		t.Errorf("the handover record's body is %s; want its role and previous session empty", stored.Data)
 	}
 
-	records, err := client.TakeoverRecords(ctx, role)
+	records, _, err := client.TakeoverRecords(ctx, role)
 	if err != nil {
 		t.Fatalf("read role %s's takeover records: %v", role, err)
 	}
@@ -190,7 +191,8 @@ func TestAHandoverRecordNamesItsRoleAndSessionsInItsSubjectAlone(t *testing.T) {
 // their successor, a second record of a role under a project naming a successor already named
 // adds nothing, and a plain takeover record of the same session, and a handover record of another
 // session, name none. Each successor is named by records of one form alone, so a read that misses
-// either form misses a successor. A session id no record can be written under answers none.
+// either form misses a successor. A session id no record can be written under answers none. The
+// read answers how many records it listed, the plain takeover record among them.
 func TestHandoverSuccessorsAreTheSessionsTheHandoverRecordsOfASessionName(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -213,19 +215,19 @@ func TestHandoverSuccessorsAreTheSessionsTheHandoverRecordsOfASessionName(t *tes
 		}
 	}
 
-	successors, err := client.HandoverSuccessors(ctx, "ses_a")
+	successors, listed, err := client.HandoverSuccessors(ctx, "ses_a")
 	if err != nil {
 		t.Fatalf("read the successors of ses_a: %v", err)
 	}
-	if want := []string{"ses_b", "ses_c"}; !slices.Equal(successors, want) {
-		t.Errorf("the successors of ses_a = %v, want %v", successors, want)
+	if want := []string{"ses_b", "ses_c"}; !slices.Equal(successors, want) || listed != 4 {
+		t.Errorf("the successors of ses_a = %v from %d records listed, want %v from 4", successors, listed, want)
 	}
-	if successors, err := client.HandoverSuccessors(ctx, "ses_other"); err != nil || !slices.Equal(successors, []string{"ses_d"}) {
-		t.Errorf("the successors of ses_other = %v, %v; want [ses_d]", successors, err)
+	if successors, listed, err := client.HandoverSuccessors(ctx, "ses_other"); err != nil || !slices.Equal(successors, []string{"ses_d"}) || listed != 1 {
+		t.Errorf("the successors of ses_other = %v from %d records listed, %v; want [ses_d] from 1", successors, listed, err)
 	}
 	for _, previous := range []string{"ses_none", "ses.a", ""} {
-		if successors, err := client.HandoverSuccessors(ctx, previous); err != nil || len(successors) != 0 {
-			t.Errorf("the successors of %q = %v, %v; want none", previous, successors, err)
+		if successors, listed, err := client.HandoverSuccessors(ctx, previous); err != nil || len(successors) != 0 || listed != 0 {
+			t.Errorf("the successors of %q = %v from %d records listed, %v; want none from none", previous, successors, listed, err)
 		}
 	}
 }

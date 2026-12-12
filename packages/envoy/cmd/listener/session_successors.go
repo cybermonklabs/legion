@@ -68,7 +68,7 @@ func sessionSuccessorsHandler(d *listenerDeps) http.HandlerFunc {
 		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
-		principal, successors, err := handoverSuccessors(ctx, d.clk(), d.client, d.known, sessionID)
+		principal, successors, err := handoverSuccessors(ctx, d.clk(), d.client, d.known, d.retirementCounts, sessionID)
 		readPending := errors.Is(err, session.ErrKnownSessionsUnavailable)
 		if err != nil && !readPending {
 			writeBusUnavailable(w, fmt.Errorf("read the sessions that replaced session %s: %w", sessionID, err))
@@ -102,8 +102,9 @@ func sessionSuccessorsHandler(d *listenerDeps) http.HandlerFunc {
 // named, nor is any session only it leads to. Each session is read once, so a chain that comes
 // back round ends there. A session with no recorded principal has no confirmed successors.
 // An unavailable store returns ErrKnownSessionsUnavailable. An unfinished read never returns a
-// partial chain. Each read of a principal is bounded on clk (recordedPrincipal).
-func handoverSuccessors(ctx context.Context, clk clock.Timeouts, client *bus.Client, known *session.KnownSessions, sessionID string) (string, []string, error) {
+// partial chain. Each read of a principal is bounded on clk (recordedPrincipal). Each stored record
+// a read of the handover records reached is counted on counts, the role retirement counts.
+func handoverSuccessors(ctx context.Context, clk clock.Timeouts, client *bus.Client, known *session.KnownSessions, counts *roleRetirementCounts, sessionID string) (string, []string, error) {
 	principal, state, err := recordedPrincipal(ctx, clk, known, sessionID)
 	if err == nil && state == principalUnavailable {
 		return "", nil, session.ErrKnownSessionsUnavailable
@@ -116,7 +117,8 @@ func handoverSuccessors(ctx context.Context, clk clock.Timeouts, client *bus.Cli
 	for from := []string{sessionID}; len(from) > 0; {
 		var next []string
 		for _, replaced := range from {
-			listed, err := client.HandoverSuccessors(ctx, replaced)
+			listed, read, err := client.HandoverSuccessors(ctx, replaced)
+			counts.takeoverRead(read)
 			if err != nil {
 				return "", nil, err
 			}
