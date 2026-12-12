@@ -124,6 +124,7 @@ import { admissionClaims } from "./background-read-fixture";
 import { stackValue } from "./harness-ports";
 import { openIssueDetails } from "./issue-details";
 import { issueReferenceName } from "./reference-surfaces";
+import { settledState } from "./settled";
 import { expect, type Page, type Request, type Response, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { asUser } from "./users";
@@ -478,8 +479,16 @@ test("question-map requests for each event, by event class, and the entry chunk 
       // timeouts that come due together can hold the refresh that draws the comment past the
       // wait below. Stepped, that batch runs inside `runFor`, and the wait below only ends a
       // window whose comment never draws.
+      // Each step reads the turns list once it has settled on one of the two states, never with
+      // one zero-wait probe (docs/testing/a-dispatch-browser-row.md).
       const closingTurn = page.locator(`[data-turn="comment:${closing.id}"]`);
-      for (let turn = 0; turn < SETTLE_TURNS && !(await closingTurn.isVisible()); turn += 1) {
+      const turns = page.getByRole("list", { name: "Conversation turns" });
+      const closingDrawn = () =>
+        settledState(`${when}'s closing comment`, [
+          ["drawn", closingTurn],
+          ["not drawn", turns.filter({ hasNot: closingTurn })],
+        ]);
+      for (let turn = 0; turn < SETTLE_TURNS && (await closingDrawn()) === "not drawn"; turn += 1) {
         await page.clock.runFor(ADMISSION_TURN_MS);
       }
       await page.clock.resume();
