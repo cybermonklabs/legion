@@ -75,7 +75,7 @@ func (op Operator) Do(ctx context.Context, method, path string, body any) (int, 
 	if err != nil {
 		return 0, nil, fmt.Errorf("%s %w", method, redact.RequestError(DaemonServer, route, err))
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
 		return 0, nil, fmt.Errorf("read the answer to %s %w", method, redact.RequestError(DaemonServer, route, err))

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/spf13/cobra"
 )
@@ -26,6 +27,12 @@ func forwardAtStartup(args []string) string {
 		if len(args) > 1 && args[1] == "check" {
 			return "config check"
 		}
+	case "controller":
+		if len(args) > 1 && args[1] == "start" {
+			return "controller start"
+		}
+	case "probe-boot", "merge-history-report":
+		return args[0]
 	}
 	return ""
 }
@@ -35,18 +42,11 @@ func addDaemonForwards(root *cobra.Command) {
 		words := strings.Fields(route)
 		parent := root
 		for _, word := range words[:len(words)-1] {
-			found := false
 			for _, child := range parent.Commands() {
 				if child.Name() == word {
 					parent = child
-					found = true
 					break
 				}
-			}
-			if !found {
-				intermediate := &cobra.Command{Use: word}
-				parent.AddCommand(intermediate)
-				parent = intermediate
 			}
 		}
 		short := "run the Legion daemon from legion.yaml in the foreground"
@@ -64,7 +64,7 @@ func addDaemonForwards(root *cobra.Command) {
 		cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 			signal.Reset(os.Interrupt, syscall.SIGTERM)
 			if status, ok := signalled(cmd.Context()); ok {
-				return exitCode(status)
+				return clicmd.ExitCode(status)
 			}
 			if err := cmd.Context().Err(); err != nil {
 				return err

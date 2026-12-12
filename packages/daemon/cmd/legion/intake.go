@@ -9,13 +9,14 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
 // newIntakeCommand is `legion intake`: the operator's replay and discard of the messages the
 // daemon's intake gave up on, which `legion state` lists under its give-up lines.
 func newIntakeCommand(stdout, stderr io.Writer) *cobra.Command {
-	return group(&cobra.Command{Use: "intake", Short: "replay or discard the messages the daemon's intake gave up on"},
+	return clicmd.Group(&cobra.Command{Use: "intake", Short: "replay or discard the messages the daemon's intake gave up on"},
 		newIntakeReplayCommand(stdout, stderr),
 		newIntakeDiscardCommand(stdout, stderr),
 	)
@@ -54,11 +55,11 @@ func (c *intakeCall) selection(required ...string) (api.IntakeSelection, int, bo
 	bulk := consumer || through
 	switch {
 	case one && bulk:
-		return api.IntakeSelection{}, refuse(c.cmd, "name --give-up, or --consumer with --through-seq, not both"), false
+		return api.IntakeSelection{}, clicmd.Refuse(c.cmd, "name --give-up, or --consumer with --through-seq, not both"), false
 	case !one && !bulk:
-		return api.IntakeSelection{}, refuse(c.cmd, "name --give-up <id>, or --consumer <name> with --through-seq <seq>"), false
+		return api.IntakeSelection{}, clicmd.Refuse(c.cmd, "name --give-up <id>, or --consumer <name> with --through-seq <seq>"), false
 	case bulk && !(consumer && through):
-		return api.IntakeSelection{}, refuse(c.cmd, "give --consumer and --through-seq together"), false
+		return api.IntakeSelection{}, clicmd.Refuse(c.cmd, "give --consumer and --through-seq together"), false
 	}
 	return api.IntakeSelection{GiveUp: *c.giveUp, Consumer: *c.consumer, ThroughSeq: *c.throughSeq}, 0, true
 }
@@ -70,10 +71,10 @@ func newIntakeReplayCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "replay --operator-token-file <file> (--give-up <id> | --consumer <name> --through-seq <seq>)",
 		Short: "apply again, through the live handling, one give-up or a consumer's open give-ups at or below a stream sequence",
-		Args:  noArguments,
+		Args:  clicmd.NoArguments,
 	}
 	c := newIntakeCall(cmd, stdout, stderr)
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int { return runIntakeReplay(ctx, c) })
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int { return runIntakeReplay(ctx, c) })
 	return cmd
 }
 
@@ -144,11 +145,11 @@ func newIntakeDiscardCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "discard --operator-token-file <file> (--give-up <id> | --consumer <name> --through-seq <seq>) --reason <text>",
 		Short: "close one give-up, or a consumer's open give-ups at or below a stream sequence, as discarded for a reason, applying nothing",
-		Args:  noArguments,
+		Args:  clicmd.NoArguments,
 	}
 	c := newIntakeCall(cmd, stdout, stderr)
 	reason := c.flags.String("reason", "", "why the give-ups are let go, which each record keeps (required)")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int { return runIntakeDiscard(ctx, c, *reason) })
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int { return runIntakeDiscard(ctx, c, *reason) })
 	return cmd
 }
 

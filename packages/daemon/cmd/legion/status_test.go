@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 )
 
@@ -162,7 +163,7 @@ func TestRefusalNamesTheCodeOfACodedBodyAlone(t *testing.T) {
 		{"not the coded shape", `{"code":"ISSUE_CHANGED","error":7}`, `the daemon answered 409 Conflict: {"code":"ISSUE_CHANGED","error":7}`},
 		{"empty", "", "the daemon answered 409 Conflict"},
 	} {
-		if got := refusal(http.StatusConflict, []byte(row.body)); got != row.want {
+		if got := clicmd.Refusal(http.StatusConflict, []byte(row.body)); got != row.want {
 			t.Errorf("%s: refusal(409, %q) = %q, want %q", row.name, row.body, got, row.want)
 		}
 	}

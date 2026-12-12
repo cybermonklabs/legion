@@ -66,11 +66,33 @@ func Runs(do Action) func(*cobra.Command, []string) error {
 // and answers 2, the status of a usage error.
 func Refuse(cmd *cobra.Command, format string, a ...any) int {
 	path := cmd.CommandPath()
-	fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\nRun '%s --help' for usage.\n", path, fmt.Sprintf(format, a...), path)
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\nRun '%s --help' for usage.\n", path, fmt.Sprintf(format, a...), path)
 	return 2
 }
 
-// RequestTimeout bounds a CLI read of a daemon's HTTP API.
+// RequestTimeout bounds a CLI read of a daemon's HTTP API: one budget for every read these
+// commands make, rather than one per route, because a budget sized for a small body and a second
+// sized for a large one drift apart and nobody re-sizes either as the fleet grows.
+//
+// Sixty seconds, from a measurement rather than from a failure. Read on 2026-11-12 from an issue
+// pod of the INFRA deployment (the test handoff of dispatch://INFRA-2554): six reads of `GET
+// /legion/v1/state` of that daemon, 2368 issues and 610 of them waiting, answered in 7.05 s,
+// 7.06 s and 7.30 s to the first byte and 7.07 s, 7.08 s and 7.32 s for the whole 4.0 MB body.
+// That is a dated reading of one deployment and no property of the daemon: the body grows with
+// the issues a project holds, and the issue that reading came from adds a sentence to every
+// waiting issue and an answer to every issue that is not working. A reader who needs another
+// number re-sizes from that measurement rather than from a guess, and takes a reading of the
+// deployment in hand.
+//
+// What it buys and what it costs, both halves, since the second is the price of the first. A
+// daemon that is merely slow is read instead of given up on, which is the common case, and a
+// command that cannot run at all is the worse failure. A daemon that accepts a connection and then
+// hangs now keeps an operator waiting a minute, where five seconds used to end it; a daemon that
+// is down refuses the connection and still fails at once, so the minute is the hung case alone.
+// The refusal names the route, how long the read took and this budget (legion's get), so that
+// minute reads as a budget passed rather than as a mystery. It is a variable so that a test can
+// give it its own deadline (programbound): a stand-in daemon a loaded machine made slower than
+// the minute would be given up on, and the row would read the refusal.
 var RequestTimeout = 60 * time.Second
 
 func init() {

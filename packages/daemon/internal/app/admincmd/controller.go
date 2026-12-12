@@ -48,6 +48,9 @@ import (
 // a secret file.
 const controllerSecretVariable = "LEGION_CONTROLLER_SECRET"
 
+// controllerLegionExecutable is replaced by the in-process controller tests.
+var controllerLegionExecutable = func() (string, error) { return clikit.Sibling("legion") }
+
 // newControllerStartCommand is `legion controller start` (controllerStart). stderr takes the
 // command's own lines, through the URL rule (newRoot), and attempts is the process's stderr as it
 // is, which the Oh My Pi probe hands each foreground attempt as that child's own.
@@ -292,7 +295,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	if err := writeRepositorySkills(controllerDir, answer.RepositorySkills); err != nil {
 		return 0, err
 	}
-	executable, err := clikit.Sibling("legion")
+	executable, err := controllerLegionExecutable()
 	if err != nil {
 		return 0, fmt.Errorf("resolve the legion executable the controller's launcher runs: %w", err)
 	}

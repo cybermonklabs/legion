@@ -23,6 +23,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -47,30 +48,6 @@ const (
 	// aliveInterval is how often a wait re-asks whether a process is gone.
 	aliveInterval = 20 * time.Millisecond
 )
-
-// requestTimeout bounds a CLI read of a daemon's HTTP API: one budget for every read these
-// commands make, rather than one per route, because a budget sized for a small body and a second
-// sized for a large one drift apart and nobody re-sizes either as the fleet grows.
-//
-// Sixty seconds, from a measurement rather than from a failure. Read on 2026-11-12 from an issue
-// pod of the INFRA deployment (the test handoff of dispatch://INFRA-2554): six reads of `GET
-// /legion/v1/state` of that daemon, 2368 issues and 610 of them waiting, answered in 7.05 s,
-// 7.06 s and 7.30 s to the first byte and 7.07 s, 7.08 s and 7.32 s for the whole 4.0 MB body.
-// That is a dated reading of one deployment and no property of the daemon: the body grows with
-// the issues a project holds, and the issue that reading came from adds a sentence to every
-// waiting issue and an answer to every issue that is not working. A reader who needs another
-// number re-sizes from that measurement rather than from a guess, and takes a reading of the
-// deployment in hand.
-//
-// What it buys and what it costs, both halves, since the second is the price of the first. A
-// daemon that is merely slow is read instead of given up on, which is the common case, and a
-// command that cannot run at all is the worse failure. A daemon that accepts a connection and then
-// hangs now keeps an operator waiting a minute, where five seconds used to end it; a daemon that
-// is down refuses the connection and still fails at once, so the minute is the hung case alone.
-// The refusal names the route, how long the read took and this budget (get), so that minute reads
-// as a budget passed rather than as a mystery. It is a variable so that this package's tests can
-// give it their own deadline (programbound): a stand-in daemon a loaded machine made slower than
-// the minute would be given up on, and the row would read the refusal.
 
 // revision is the commit the binary was built from, linked in by the worker image's build
 // (packages/daemon/docker/worker.Dockerfile) and the legion release (.github/workflows/release.yaml)
@@ -101,10 +78,10 @@ func newVersionCommand(stdout io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "version",
 		Short: "print the version and the commit the binary was built from",
-		Args:  noArguments,
+		Args:  clicmd.NoArguments,
 	}
 	contracts := cmd.Flags().Bool("contracts", false, "print this build's daemon API contract, whether its entries are numbered in the order a stamp gives or by id, and each entry's id, number and slug")
-	cmd.RunE = runs(func(context.Context, []string) int {
+	cmd.RunE = clicmd.Runs(func(context.Context, []string) int {
 		if *contracts {
 			versioninfo.Contracts(stdout)
 		} else {
@@ -119,10 +96,10 @@ func newStopCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "stop",
 		Short: "stop the daemon registered for legion.yaml's project",
-		Args:  configOnly,
+		Args:  clicmd.ConfigOnly,
 	}
-	configPath := cmd.Flags().String("config", defaultConfigPath, "path to legion.yaml")
-	cmd.RunE = runs(func(context.Context, []string) int { return stopLegion(*configPath, stdout, stderr) })
+	configPath := cmd.Flags().String("config", clicmd.DefaultConfigPath, "path to legion.yaml")
+	cmd.RunE = clicmd.Runs(func(context.Context, []string) int { return stopLegion(*configPath, stdout, stderr) })
 	return cmd
 }
 
@@ -181,11 +158,11 @@ func newStateCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "state",
 		Short: "print the daemon's state: admission, the project's pause, issues, pending Dispatch status writes, the claims nothing will wake, the live records' repositories GitHub did not read or a GitHub App is missing from, the durable consumers' lag, the intake's open give-ups (--json for all of it)",
-		Args:  configOnly,
+		Args:  clicmd.ConfigOnly,
 	}
 	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names, which the state read presents; the operator_token_file of the legion.yaml the command reads when it is left out", stdout, stderr)
 	asJSON := cmd.Flags().Bool("json", false, "print the state as the daemon serves it")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int { return runState(ctx, c, *asJSON, stdout, stderr) })
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int { return runState(ctx, c, *asJSON, stdout, stderr) })
 	return cmd
 }
 
@@ -1170,11 +1147,11 @@ func wakesWaitingSummary(wakes []api.WakeWaiting) string {
 // bearer or answers nothing, the lookup is empty and every stranded claim reads as the plain
 // suspension it is, which `legion claims list --json` tells apart. The state is the operator's
 // one unguarded read, so nothing here fails the command.
-func strandedSuspenders(ctx context.Context, op operator, stranded []api.StrandedClaim) api.Suspenders {
+func strandedSuspenders(ctx context.Context, op clicmd.Operator, stranded []api.StrandedClaim) api.Suspenders {
 	if len(stranded) == 0 || op.Bearer == "" {
 		return nil
 	}
-	timed, cancel := context.WithTimeout(ctx, programbound.Of(&requestTimeout))
+	timed, cancel := context.WithTimeout(ctx, programbound.Of(&clicmd.RequestTimeout))
 	defer cancel()
 	// The list is read page by page to its end (everyClaimPaged), as a daemon that pages it serves
 	// it; a daemon before pages answers every claim to the first request.
@@ -1345,7 +1322,7 @@ func stateAddress(configPath string, port int) (string, *config.Config, error) {
 		return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil, nil
 	}
 	if configPath == "" {
-		configPath = defaultConfigPath
+		configPath = clicmd.DefaultConfigPath
 	}
 	cfg, err := config.LoadForLookup(configPath, nil)
 	if err != nil {
@@ -1361,10 +1338,10 @@ func newLegionsCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "legions",
 		Short: "list the daemons registered on this machine",
-		Args:  noArguments,
+		Args:  clicmd.NoArguments,
 	}
 	asJSON := cmd.Flags().Bool("json", false, "print the registry as JSON")
-	cmd.RunE = runs(func(context.Context, []string) int { return runLegions(*asJSON, stdout, stderr) })
+	cmd.RunE = clicmd.Runs(func(context.Context, []string) int { return runLegions(*asJSON, stdout, stderr) })
 	return cmd
 }
 
@@ -1403,7 +1380,7 @@ func runLegions(asJSON bool, stdout, stderr io.Writer) int {
 func exactWords(n int, what string) cobra.PositionalArgs {
 	return func(_ *cobra.Command, args []string) error {
 		if len(args) != n {
-			return usageError{Err: fmt.Errorf("name %s (got %d words)", what, len(args))}
+			return clicmd.UsageError{Err: fmt.Errorf("name %s (got %d words)", what, len(args))}
 		}
 		return nil
 	}
@@ -1414,7 +1391,7 @@ func newStatusCommand(stdout, stderr io.Writer) *cobra.Command {
 		Use:   "status <team>",
 		Short: "say whether a team's daemon is running",
 		Args:  exactWords(1, "one team"),
-		RunE: runs(func(ctx context.Context, args []string) int {
+		RunE: clicmd.Runs(func(ctx context.Context, args []string) int {
 			return runStatus(ctx, args[0], stdout, stderr)
 		}),
 	}
@@ -1459,7 +1436,7 @@ func newRestartCommand(stderr io.Writer) *cobra.Command {
 		Use:   "restart <team>",
 		Short: "stop a registered daemon and start it again from the configuration it recorded",
 		Args:  exactWords(1, "one team"),
-		RunE: runs(func(ctx context.Context, args []string) int {
+		RunE: clicmd.Runs(func(ctx context.Context, args []string) int {
 			return runRestart(ctx, args[0], stderr)
 		}),
 	}
@@ -1548,7 +1525,7 @@ func findLegion(team string) (registry.Entry, bool, error) {
 }
 
 // get reads one route of a daemon's API, under the one budget every CLI read of it takes
-// (requestTimeout), presenting bearer as its Authorization where it is not empty. A read the
+// (clicmd.RequestTimeout), presenting bearer as its Authorization where it is not empty. A read the
 // budget ends says so in the words a reader needs — the route, how long it took and the budget it
 // passed — rather than in the transport's own `context deadline exceeded`, which names none of the
 // three and leaves the reader to guess whether the daemon is slow, the body is large or the command
@@ -1557,7 +1534,7 @@ func findLegion(team string) (registry.Entry, bool, error) {
 // route can be LEGION_DAEMON_URL's, userinfo and all, and Go's *url.Error quotes it with only the
 // password masked.
 func get(ctx context.Context, route, bearer string) ([]byte, error) {
-	budget := programbound.Of(&requestTimeout)
+	budget := programbound.Of(&clicmd.RequestTimeout)
 	timed, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	began := time.Now()
@@ -1567,7 +1544,7 @@ func get(ctx context.Context, route, bearer string) ([]byte, error) {
 			return fmt.Errorf("read %s: no answer in %s, past the %s this command allows one read of a daemon's API",
 				shown, time.Since(began).Round(time.Millisecond), budget)
 		}
-		return fmt.Errorf("read %w", redact.RequestError(daemonServer, route, err))
+		return fmt.Errorf("read %w", redact.RequestError(clicmd.DaemonServer, route, err))
 	}
 	request, err := http.NewRequestWithContext(timed, http.MethodGet, route, nil)
 	if err != nil {
@@ -1576,7 +1553,7 @@ func get(ctx context.Context, route, bearer string) ([]byte, error) {
 	if bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	response, err := daemonClient().Do(request)
+	response, err := clicmd.DaemonClient().Do(request)
 	if err != nil {
 		return nil, refuse(err)
 	}
