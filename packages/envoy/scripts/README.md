@@ -146,8 +146,12 @@ Missing evidence takes precedence over a measured failure, and a skip or smoke-o
 Run process modes on an external disposable proof worker, not an issue pod.
 `pending`, `skew`, `held`, `reread`, `page-accounting` and `membership-migrate` invoke their named `TestCipherd…Process` drivers with `ACTION=run`.
 The wrapper sets each driver's exact prefixed `SOURCE_ROOT`, `INPUTS`, `CAPTURE` and `LABEL` variables.
-Head runs before the declared controls.
+Head must finish with passing native and structured evidence before the wrapper starts any control executable.
+A failed or incomplete head ends that mode, retaining its FAIL or UNKNOWN verdict.
 Each control must retain its driver's `control=CAUGHT` summary, not just a nonzero exit.
+The first uncaught or incomplete control ends the remaining control sequence for that mode.
+Completed evidence is retained; missing or unrun controls remain unproven, never passed.
+A passing head followed by caught controls still runs the full declared inventory.
 The wrapper requires both the native named terminal test event and the driver's single final `evidence.jsonl` summary.
 It records `test-exit-code` for the held/reread controls' passing-head checks.
 Raw test output stays in private temporary storage; only safe structured driver records and native terminal events enter the report.
