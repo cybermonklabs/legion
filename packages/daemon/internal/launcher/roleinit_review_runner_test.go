@@ -222,6 +222,7 @@ func TestReviewRunnerHelper(t *testing.T) {
 	told := map[string]string{
 		"PATH": plan.Bin + string(os.PathListSeparator) + os.Getenv("PATH"), "LEGION_WORKSPACE": plan.Workspace,
 		workspace.ReviewHeadEnv: strings.Repeat("1", 40), workspace.ReviewBaseEnv: strings.Repeat("2", 40),
+		"LEGION_ROLE": string(claim.RoleReviewer),
 	}
 	if plan.TempDir != "" {
 		// The helper is told the plan's scratch and none of this process's own, which are the
@@ -241,7 +242,7 @@ func TestReviewRunnerHelper(t *testing.T) {
 			os.Exit(2)
 		}
 	}
-	err := roleWorkspace(context.Background(), RoleInitConfig{Role: string(claim.RoleReviewer)})
+	err := roleWorkspace(context.Background())
 	fmt.Println("helper role-init:", err)
 	if plan.Plain {
 		_, err = workspace.NewRunner(procgroup.NoReaper, time.Minute, map[string]string{"git": filepath.Join(plan.Bin, "git")}).Run(context.Background(),

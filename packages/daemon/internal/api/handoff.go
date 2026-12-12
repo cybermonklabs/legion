@@ -43,13 +43,16 @@ import (
 // holds to be its pushed @- on its task's branch at origin (legion/<issue>@origin for the task
 // that holds the issue's own branch); the commit the implementer stands on for retro; and the commit
 // the merger's own completion stands on. The entry fence reads it against the head the record holds
-// (intake.BehindEntryClause). The workflow refuses a record the role already named for its previous
-// phase (HANDOFF_NOT_NEW). The implementer's completion of implementing is also held to an open
+// (intake.BehindEntryClause). The workflow refuses a record the completing agent named before, on
+// any row of its runs (HANDOFF_NOT_NEW, record.PriorHandoff). The implementer's completion of
+// implementing is also held to an open
 // pull request on its branch at its commit, or a merged one recorded (implementationPullRequest:
 // HANDOFF_NO_PULL_REQUEST). If the task's base is a need's branch or its join branch, the open
 // pull request must be against that base (HANDOFF_PULL_REQUEST_BASE). A check report carries no
 // commit and no record (nothing was pushed or written) and a Verdict of pass, pending or fail;
-// a tester's completion a Verdict of pass or fail.
+// a tester's completion a Verdict of pass or fail. A role the deployment defines completes its step
+// with pass or fail and the commit it read, and no handoff record. Other builtin phase completions
+// give no verdict.
 // WakeAt is the check report's alone: on a pending it is when the checking agent asks to be woken
 // for its next look, which no other verdict and no phase completion carries (checkReport). It is a
 // pointer so that a report naming no time is told from one naming a time at all: with the field
@@ -68,8 +71,9 @@ import (
 // (packages/pi-shared/src/daemon-client.ts) parses each completion with, refuses null, so no
 // plugin sends one. ReturnTo is the step of the issue's running task that a failed
 // step names as the one its task returns to, by its place in the task, 1 for its first: only
-// a tester's completion with the verdict fail names one (returnToRefusal), and it is a pointer for
-// the reason PlanRating is, so a completion naming 0 is refused rather than read as naming none.
+// the completion of a tester or a role of the deployment with the verdict fail names one
+// (returnToRefusal), and it is a pointer for the reason PlanRating is, so a completion naming 0 is
+// refused rather than read as naming none.
 // Which step it may name is the workflow's to judge against the task's steps (RETURN_REFUSED).
 type HandoffCompleteRequest struct {
 	GrantID        string     `json:"grantId"`
@@ -205,10 +209,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_CLAIM", "the daemon supervises no claim for this grant")
 		return
 	}
-	// c is the stored claim of grant.Claim, which handoffPosition reads through its transaction
-	// only where no check is named. The check route returns below before any read of c.
+	// This completion reports its handoff record or its commit (reported, below), each compared as
+	// the store keeps it. The position reads the runs that say whose row holds one only where a row
+	// of the role holds it (handoffPosition). c is the stored claim of grant.Claim, which
+	// handoffPosition reads through its transaction only where no check is named. The check route
+	// returns below before any read of c.
 	var c supervise.Claim
-	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, req.CheckOpenedAt, &c)
+	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, req.CheckOpenedAt,
+		[]string{storetext.Text(req.HandoffID), storetext.Text(req.Commit)}, &c)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
@@ -302,19 +310,24 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	// A keyed or owner claim reports the immutable role of the run it works.
 	role := position.stepRole(grant.Role)
-	if (role == claim.RoleImplementer || role == claim.RoleMerger) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
+	deploymentRole := claim.IsDeploymentRole(role)
+	if (role == claim.RoleImplementer || role == claim.RoleMerger || deploymentRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
 		return
 	}
 	if role == claim.RoleTester && req.Verdict != "pass" && req.Verdict != "fail" {
 		s.writeFailure(w, r, http.StatusBadRequest, "TESTER_VERDICT_REQUIRED", "tester verdict must be pass or fail")
 		return
 	}
-	if role != claim.RoleTester && req.Verdict != "" {
-		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", "only a tester may report a verdict")
+	if deploymentRole && req.Verdict != "pass" && req.Verdict != "fail" {
+		s.writeFailure(w, r, http.StatusBadRequest, "STEP_VERDICT_REQUIRED", fmt.Sprintf("a step of the role %s reports the verdict pass or fail; nothing was recorded", role))
 		return
 	}
-	// The step a failed step's task returns to is the tester's fail's alone (returnToRefusal),
-	// refused here on every other completion before anything is read or recorded.
+	if role != claim.RoleTester && !deploymentRole && req.Verdict != "" {
+		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", "only a tester or a role of the deployment reports a verdict")
+		return
+	}
+	// A fail alone, from a tester or a deployment role, may name the step its task returns to
+	// (returnToRefusal), refused here on every other completion before anything is read or recorded.
 	if refusal := returnToRefusal(req, req.Verdict == "fail", fmt.Sprintf("this completion of phase %s of %s", stands, grant.Issue)); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
@@ -335,8 +348,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// (claimServes), at the phase the task stands at, for the role of the run the claim works
 	// (role). For a merger's completion in verifying, that task may also be the merging task of
 	// the entry the merger's run stands on, whose merge moved the task on before the completion
-	// came, so the function reads the entry of the completing role's run (completing, roleEntry,
-	// which the entry fence below reads too). A completion the function attributes to no run is
+	// came, so the function reads the entry of the completing role's run (completing, roleEntry). A
+	// completion the function attributes to no run is
 	// refused here, with the reason it gives for the task the claim holds (noRunCompletion). The
 	// owed route reads the same function (owedBy), so it never tells a claim it owes a completion
 	// this route refuses for its run or its entry.
@@ -387,16 +400,29 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_STALE_GENERATION", staleCompletion(grant.Issue, issue.Generation, serving, c.Pending))
 		return
 	}
-	// Refuse another worker before recording any pull request read.
-	if refusal := intake.StepWorkerFence(grant.Issue, role, grant.Claim, position.stepClaim); refusal != nil {
-		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-		return
+	// Fence the run this completion reports, not the role's nearest step where the
+	// task now stands: a later step's agent may report after the task moved back.
+	// Keep this before implementationPullRequest, so a refusal records nothing.
+	stepRun := position.reported(role, entry)
+	if stepRun.row.StepTask != "" {
+		worker, err := position.stepWorker(s.project, role, stepRun.entry)
+		if err != nil {
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
+			return
+		}
+		if refusal := intake.StepWorkerFence(grant.Issue, role, grant.Claim, worker); refusal != nil {
+			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+			return
+		}
 	}
 	// The entry fence holds the completion to the phase entry its claim serves (intake.EntryFence),
 	// on this route's read, before the fact's lock: the refusal here is the early one, and the
 	// workflow judges the same rule again on the run its own transaction reads. The entry the role
-	// stands on is its run's, the run of its step where the task stands (roleEntry, completing).
-	if refusal := intake.EntryFence(*issue, stands, role, entry, completing.Entry.Entry, completing.Entry.MovedBack, req.Commit, position.pullRequest, c.Pending); refusal != nil {
+	// stands on is its run's: the run of the step the completion reports (completionPosition.reported),
+	// the role's step where the task stands for a completion of the phase the task stands in, and
+	// for one of a phase the task has left the step whose run raised the entry served, so a role at
+	// two steps is held to the step it reports.
+	if refusal := intake.EntryFence(*issue, stands, role, entry, stepRun.entry.Entry.Entry, record.OtherRunEntry(position.entries, stepRun.entry, entry), stepRun.entry.Entry.MovedBack, req.Commit, position.pullRequest, c.Pending); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
@@ -477,7 +503,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	//
 	// Who completed is in the key by its role, and by its claim's agent where that is not the role
 	// (completionWho): two claims of one issue can hold one role (a second agent of the role runs its
-	// step on its own numbered claim, record.PlaceAgents), and the same
+	// step on its own numbered claim, record.PlaceAgent), and the same
 	// report from each is a fact of its own, so the workflow's refusal of the one recorded under the
 	// key (HANDOFF_NOT_THE_STEPS_WORKER) never answers the other's completion as its duplicate. A
 	// role's own claim keeps the key it had.
@@ -490,6 +516,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		counted = position.task + ":" + counted
 	}
 	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), stands, counted, reported, req.Verdict)
+	// A role at two steps keeps its two completions distinct within one pass.
+	if stepRun.place > 0 {
+		eventID += fmt.Sprintf(":p%d", stepRun.place)
+	}
 	returnTo := 0
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
@@ -532,17 +562,23 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if !goesOn {
 		return
 	}
-	// The phase's last handoff is stored text, so what this completion reports is compared as the
-	// store would keep it (storetext.Text). The implementer's row of the completing step keeps it
-	// (completionPosition.roleRow); its entry is the run's, read above. A completion the route
-	// could not read GitHub for says so on its fact (intake.HandoffComplete.GitHubUnread), which
-	// the workflow holds to the record.
+	// A completion naming a record any row of its agent holds is refused by the workflow
+	// (HANDOFF_NOT_NEW, record.PriorHandoff), so reading GitHub cannot change its answer; what it
+	// reports is compared as the store keeps it (storetext.Text). A completion the route could not
+	// read GitHub for says so on its fact (intake.HandoffComplete.GitHubUnread), which the workflow
+	// holds to the record.
 	githubUnread := false
-	if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers &&
-		storetext.Text(reported) != reportRow.LastHandoff {
-		var goesOn bool
-		if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
+	if position.asksPriorHandoff(role) {
+		_, namedBefore, err := record.PriorHandoff(position.rows, position.rowRuns, *issue, role, grant.Claim, storetext.Text(reported))
+		if err != nil {
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 			return
+		}
+		if !namedBefore {
+			var goesOn bool
+			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
+				return
+			}
 		}
 	}
 	// A retry whose run and entry the route took from the record's evidence that the workflow
@@ -605,7 +641,7 @@ func (s *server) completionAlreadyRecorded(w http.ResponseWriter, r *http.Reques
 
 // completionWho is who completed, as a completion's key names it (answerCompletion): the grant's
 // role, and `@<agent>` after it where the grant's claim is an agent of another name than the role,
-// a numbered agent on that role's step (record.PlaceAgents).
+// a numbered agent on that role's step (record.PlaceAgent).
 func completionWho(grant credential.Grant) string {
 	who := string(grant.Role)
 	if _, agent, ok := grant.Claim.Cut(); ok && string(agent) != string(grant.Role) {
@@ -615,10 +651,10 @@ func completionWho(grant credential.Grant) string {
 }
 
 // returnToRefusal holds a completion's returnTo to its rule, and is nil when the completion
-// names none or names one it may. failsAStep is whether the completion fails a step (a tester's
-// verdict fail, which VERDICT_ROLE_FORBIDDEN leaves to the tester alone), and what names the
-// completion in a refusal. Every refusal is a 400 its caller writes before anything is recorded,
-// so the same completion sent again, corrected, is taken:
+// names none or names one it may. failsAStep is whether the completion fails a step (the verdict
+// fail of a tester or a role of the deployment, the roles VERDICT_ROLE_FORBIDDEN leaves a verdict
+// to), and what names the completion in a refusal. Every refusal is a 400 its caller writes before
+// anything is recorded, so the same completion sent again, corrected, is taken:
 //
 //   - INVALID_RETURN_TO: returnTo below 1, which names no step of a task.
 //   - RETURN_TO_NEEDS_FAIL: a completion that fails no step names returnTo: a pass, another role's
@@ -716,10 +752,14 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 // with that reason (noRunCompletion); for a merger's completion of run 0, it first reads whether
 // the record shows the workflow accepted that completion (recordedMergerCompletion). It refuses a
 // completion of a run the issue has left HANDOFF_STALE_GENERATION (staleCompletion). It holds a
-// completion of the current run to the entry its role's run stands on (intake.EntryFence), which
-// runEntry names. The owed route (owedBy) reads the same answers for the first and the third term
-// of what a claim owes (record.PhaseOwed), so a claim it tells it owes a completion is one this
-// function attributes to the issue's current run and to the entry the role's run stands on.
+// completion of the current run to the entry of the run of the step the completion reports
+// (intake.EntryFence, completionPosition.reported), which for a role at two steps can be another run
+// than the role's run where the task stands. runEntry is the entry of that run where the task
+// stands (completionPosition.roleEntry), which only the merger's exception below and its refusal
+// (heldTaskNotCurrent) read. The owed route (owedBy) reads the same answers for the first and the
+// third term of what a claim owes (record.PhaseOwed), so a claim it tells it owes a completion is
+// one this function attributes to the issue's current run and to the entry the role's run stands
+// on.
 //
 // The merger's merge can move its task to verifying before the merger completes it. Such a
 // completion is the merge's: the workflow records it while the issue owes it
@@ -751,8 +791,8 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 // keeps such an entry's completion from being the entry before it is the held task's own entry —
 // each entry hands the role a task of its own number, and the entry fence compares the task's
 // against the row's — and, for a phase that ends with a handoff record, the workflow's
-// HANDOFF_NOT_NEW, which refuses a completion naming the record the role wrote for its previous
-// entry. Neither fence is the fallback's doing; they are the ones every completion passes.
+// HANDOFF_NOT_NEW, which refuses a record the agent named before (record.PriorHandoff).
+// Neither fence is the fallback's doing; they are the ones every completion passes.
 //
 // Every other fence of the route reads what it read before. The adopted run is the issue's own
 // generation, so the stale-generation refusal and its two tails never fire for it, and the phase
@@ -961,8 +1001,8 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //
 // A completion the workflow refuses whatever GitHub shows reads nothing: the route calls this only
 // for one that is not already applied (eventID, its key, read with intake.Applied), whose tree does
-// not linger and whose handoff record is not the one the implementer named for its previous phase
-// (workflow's HANDOFF_NOT_NEW). It answers whether the completion goes on, false when it wrote the
+// not linger and whose handoff record no row of its agent holds (record.PriorHandoff,
+// the workflow's HANDOFF_NOT_NEW). It answers whether the completion goes on, false when it wrote the
 // answer, and whether it goes on with GitHub unread. Its mint and its read count as
 // handoffPullRequestCaller's (githubrate.WithCaller).
 func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, position completionPosition, commit, eventID string) (goesOn, unread bool) {

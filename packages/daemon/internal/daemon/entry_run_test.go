@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -64,6 +65,65 @@ func restartRun(ctx context.Context, tx pgx.Tx, records record.Store, run record
 			kept.Agent, kept.StartedAt = string(token), &at
 			return kept
 		}})
+}
+
+// keyedRun records the run of role's step of issue under token, the claim of the keyed agent that
+// works it, with entry, in a transaction of its own, and answers it: the place of role's step on
+// the line of issue's one task where that task stands (record.RunPlaceAt), its open run ended and a
+// run of token's started there, open where the task stands at that place, as the entry into the
+// step opens it, and ended where the task stands past it, as the move off the step leaves it. A
+// phase worker's entry and its worker are its run's (record.Run.Entry, record.Run.Claim), and no
+// phases row names either, so a key's agent that works the steps of two roles is recorded by the
+// runs of both steps under its one claim. A place past the task's is refused: no step there ran.
+func keyedRun(t *testing.T, pool store.TxPool, records record.Store, issue string, role claim.Role, token claim.Token, entry int64) record.Run {
+	t.Helper()
+	var run record.Run
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		held, err := records.Issue(ctx, tx, issue)
+		if err != nil || held == nil {
+			return fmt.Errorf("the store holds %s %t: %v", issue, held != nil, err)
+		}
+		stored, err := records.Plan(ctx, tx, issue, held.Generation)
+		if err != nil {
+			return err
+		}
+		if stored == nil || len(stored.Tasks) != 1 {
+			return fmt.Errorf("%s holds no plan of one task at generation %d", issue, held.Generation)
+		}
+		task := stored.Tasks[0]
+		merging, merges := stored.MergingTask()
+		place, placed := record.RunPlaceAt(role, task.Task, task.Place, stored.Steps[task.Task], merges && merging == task.Task,
+			record.StandsAtOf(held.Phase, held.Hold))
+		switch {
+		case !placed:
+			return fmt.Errorf("task %s of %s gives the %s no step", task.Task, issue, role)
+		case place.TaskPlace().Rank() > task.Place.Rank():
+			return fmt.Errorf("the %s's step of task %s stands past the place %+v the task stands at", role, task.Task, task.Place)
+		}
+		latest, ran, err := records.LatestRun(ctx, tx, issue, place)
+		if err != nil {
+			return err
+		}
+		if ran && latest.Mark == record.RunOpen {
+			if _, _, err := records.EndRun(ctx, tx, latest.Ref, ""); err != nil {
+				return err
+			}
+		}
+		at := time.Now().UTC()
+		run, err = records.StartRun(ctx, tx, task.ID, place.TaskPlace(), record.RunStart{Claim: token, StartedAt: at,
+			Entry: record.RunEntry{Entry: entry}, Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(issue, held.Generation, place, ref.Starts()), Task: place.Task, Step: place.Place,
+					Kind: place.Kind, Role: string(role), Agent: string(token), Generation: held.Generation, StartedAt: &at}
+			}})
+		if err != nil || place == task.Place.StepPlace(task.Task) {
+			return err
+		}
+		run, _, err = records.EndRun(ctx, tx, run.Ref, "")
+		return err
+	}); err != nil {
+		t.Fatalf("record the %s's run of %s under %s: %v", role, issue, token, err)
+	}
+	return run
 }
 
 // roleRowNowTx reads issue's role row now and the entry runs that select it, in tx.

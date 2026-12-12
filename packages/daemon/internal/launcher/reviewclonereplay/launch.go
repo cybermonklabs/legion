@@ -290,6 +290,7 @@ func (b *binaryRun) launch(n int, kind launchKind) launchRecord {
 	argv[0] = b.legion
 	record.Argv = argv
 	record.Env = []string{
+		"LEGION_ROLE=" + role,
 		"LEGION_WORKSPACE=" + b.state.ReviewClone,
 		"LEGION_ISSUE=" + issue,
 		"LEGION_DEFAULT_BRANCH=" + defaultBranch,

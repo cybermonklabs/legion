@@ -9,12 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// A new start uses its stored plan name, however it is spelled, where the step is of its agent's
-// own role, for one task and several tasks alike; a keyed agent's step of another role
-// (PlanStep.OfAnotherRole, RunningRow.OfAnotherRole) and a row whose name is empty start on the
-// role's own claim. Existing runs keep the full claim their start recorded, including a release
-// before's run on the role's own claim and a run of a keyed agent's step of another role on its
-// own name's claim: a later start's choice cannot change a stored run's worker.
+// Every named non-owner step starts on its stored agent's claim, across roles and tasks.
+// Unnamed migrated steps still start on the role's own claim. Existing runs keep their full
+// recorded claim, including a release before's run on the role's own claim: a later start's
+// choice cannot change a stored run's worker.
 func TestStepWorkerOfRunningMatchesTheClaimOfItsPlace(t *testing.T) {
 	t.Parallel()
 	const project, key = "legion", "LEGION-208"
@@ -31,8 +29,8 @@ func TestStepWorkerOfRunningMatchesTheClaimOfItsPlace(t *testing.T) {
 			[]PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"}}, "implementer-2", "implementer-2"},
 		{"arbitrary keyed name", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "implementer", Key: "b", Agent: "impl-b", At: 1},
 			[]PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "b", Agent: "impl-b"}}, "implementer", "impl-b"},
-		{"keyed step of another role", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "tester", Key: "a", Agent: "implementer-2", At: 1, OfAnotherRole: true},
-			[]PlanStep{{Task: "b", Position: 1, Role: "tester", Type: "testing", AgentKey: "a", Agent: "implementer-2", OfAnotherRole: true}}, "implementer-2", "tester"},
+		{"keyed step of another role", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "tester", Key: "a", Agent: "implementer-2", At: 1},
+			[]PlanStep{{Task: "b", Position: 1, Role: "tester", Type: "testing", AgentKey: "a", Agent: "implementer-2"}}, "tester", "implementer-2"},
 		{"unnamed legacy plan starts new work on its role's own claim", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "tester", At: 1},
 			[]PlanStep{{Task: "b", Position: 1, Role: "tester", Type: "testing"}}, "tester", "tester"},
 		{"owner acceptance", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "acceptance", Key: "owner", At: 1},
@@ -50,10 +48,10 @@ func TestStepWorkerOfRunningMatchesTheClaimOfItsPlace(t *testing.T) {
 			[]PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "b", Agent: "impl-b"}}, "merger", "merger"},
 		{"deployment numbered same-role", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "checker", Key: "c", Agent: "checker-2", At: 1},
 			[]PlanStep{{Task: "b", Position: 1, Role: "checker", Type: "testing", AgentKey: "c", Agent: "checker-2"}}, "checker-2", "checker-2"},
-		{"deployment cross-role", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "critic", Key: "c", Agent: "checker", At: 1, OfAnotherRole: true},
-			[]PlanStep{{Task: "b", Position: 1, Role: "critic", Type: "review", AgentKey: "c", Agent: "checker", OfAnotherRole: true}}, "checker", "critic"},
-		{"deployment cross-role numbered", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "critic", Key: "c", Agent: "checker-2", At: 1, OfAnotherRole: true},
-			[]PlanStep{{Task: "b", Position: 1, Role: "critic", Type: "review", AgentKey: "c", Agent: "checker-2", OfAnotherRole: true}}, "checker-2", "critic"},
+		{"deployment cross-role", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "critic", Key: "c", Agent: "checker", At: 1},
+			[]PlanStep{{Task: "b", Position: 1, Role: "critic", Type: "review", AgentKey: "c", Agent: "checker"}}, "critic", "checker"},
+		{"deployment cross-role numbered", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "critic", Key: "c", Agent: "checker-2", At: 1},
+			[]PlanStep{{Task: "b", Position: 1, Role: "critic", Type: "review", AgentKey: "c", Agent: "checker-2"}}, "critic", "checker-2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			step := stepOfRow(tc.row)
@@ -87,12 +85,10 @@ func TestStepWorkerOfRunningMatchesTheClaimOfItsPlace(t *testing.T) {
 	}
 }
 
-// The plan and running-step projections must choose the same claims. impl-k's stored claim
-// fixes its implementer role even when an earlier task now gives its key a tester step.
-// builder has not started, so its first planned step supplies its role; rev-x has only review.
-// Controls: restoring the spelling rule collapses b/c/d onto role claims; ignoring claim
-// ownership swaps a/b; marking every step same-role wrongly starts a/e on their stored names.
-func TestAStepOfAnotherRoleThanTheRoleItsAgentFirstStartedOnStartsOnThatRolesClaim(t *testing.T) {
+// The plan and running-step projections select each key's one claim across roles. A claim's
+// current role, the first role in the current plan and a role-shaped name cannot send a later
+// step to a different claim. The already recorded run remains the worker of its own step.
+func TestAStepOfAnotherRoleStartsOnTheClaimOfItsStoredAgent(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
 	ctx := t.Context()
@@ -120,22 +116,15 @@ func TestAStepOfAnotherRoleThanTheRoleItsAgentFirstStartedOnStartsOnThatRolesCla
 		values ($1, 'legion', $2, $2, $3, 1, 'ses-k', '/sessions/k.jsonl', 'idle', 0, 0, 0, 0)`,
 		string(implK), key, string(claim.RoleImplementer))
 	must(t, err)
-	want := map[string]struct {
-		another      bool
-		agent, claim claim.Agent
-	}{
-		"a": {true, "impl-k", "tester"}, "b": {false, "impl-k", "impl-k"}, "c": {false, "rev-x", "rev-x"},
-		"d": {false, "builder", "builder"}, "e": {true, "builder", "tester"},
+	want := map[string]claim.Agent{
+		"a": "impl-k", "b": "impl-k", "c": "rev-x", "d": "builder", "e": "builder",
 	}
 
 	stored := readPlan(t, tx, key, 1)
 	for task, wanted := range want {
 		step := stored.Steps[task][0]
-		if step.OfAnotherRole != wanted.another {
-			t.Errorf("the plan read marks task %s's step of another role %t, want %t", task, step.OfAnotherRole, wanted.another)
-		}
 		token, err := StepRunClaim("legion", key, claim.Role(step.Role), step, true)
-		if wantToken, tokenErr := claim.AgentToken("legion", key, wanted.claim); err != nil || tokenErr != nil || token != wantToken {
+		if wantToken, tokenErr := claim.AgentToken("legion", key, wanted); err != nil || tokenErr != nil || token != wantToken {
 			t.Errorf("the start of task %s's step runs on %s (%v), want %s", task, token, err, wantToken)
 		}
 	}
@@ -145,11 +134,11 @@ func TestAStepOfAnotherRoleThanTheRoleItsAgentFirstStartedOnStartsOnThatRolesCla
 	if len(rows) != len(want) || len(running) != len(want) {
 		t.Fatalf("the running rows of %s = %+v and its running steps %+v, want one of each task", key, rows, running)
 	}
-	for i, step := range running {
+	for _, step := range running {
 		wanted := want[step.Task]
-		if rows[i].OfAnotherRole != wanted.another || step.Agent != wanted.agent || step.RunsAsAgent != wanted.claim {
-			t.Errorf("task %s's running row is of another role %t and its step names the agents (%q, %q), want %t, (%q, %q)",
-				step.Task, rows[i].OfAnotherRole, step.Agent, step.RunsAsAgent, wanted.another, wanted.agent, wanted.claim)
+		if step.Agent != wanted || step.RunsAsAgent != wanted {
+			t.Errorf("task %s names agents (%q, %q), want (%q, %q)",
+				step.Task, step.Agent, step.RunsAsAgent, wanted, wanted)
 		}
 	}
 }

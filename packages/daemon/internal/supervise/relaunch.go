@@ -226,10 +226,12 @@ func HoldsWork(pending *Delivery) bool { return HoldsTask(pending) && !pending.N
 
 // queueRelaunch gives a claim that holds no delivery at its ready a delivery of the daemon's own
 // that carries the sentence of its untold record alone (RelaunchSentence), so the next prompted
-// turn of the new process reads what the last one ended at once, whatever the role: a root
-// architect's goal-red-team reading that died while it held nothing is the measured case
-// (dispatch://INFRA-3276 R3). A claim that holds a delivery needs none: its task carries the
-// sentence in front of it (Delivery.message).
+// turn of the new process reads what the last one ended at once, whatever the role. An untold role
+// change gives it one as well, carrying that sentence (roleChangedTask) in front of the record's, or
+// alone where no record tells: a re-roled generation that holds no task would otherwise run every
+// turn another input starts in its new role before any prompt says the earlier role's tokens are no
+// longer its to use. A claim that holds a delivery needs none: its task carries the sentences in
+// front of it (Delivery.message).
 //
 // The delivery has no phase, no run, no entry and no look, so nothing holds it back
 // (stepStands, asksRoot), no working copy is adopted for it (adopts), and its confirmation and
@@ -242,9 +244,10 @@ func HoldsWork(pending *Delivery) bool { return HoldsTask(pending) && !pending.N
 // the claim holding nothing, so a phase worker is still queued its resume task
 // (workflow's readyWorkerTask), and that task takes this delivery's place while no prompt of it is
 // waiting on a result, or waits for its turn to end (queue, replaceable). It is queued again where
-// sendPending drops the task a claim held and leaves it holding nothing, and where the workflow's
-// stop of a phase retires that phase's task (RetireStoppedTask), both through relaunchAfterDrop,
-// since the task that would have carried the sentence is gone.
+// sendPending drops the task a claim held and leaves it holding nothing, where the workflow's
+// stop of a phase retires that phase's task (RetireStoppedTask), and where a re-role retires the
+// earlier role's task (Rerole), each through relaunchAfterDrop, since the task that would have
+// carried the sentence is gone.
 //
 // One claim is given none: the daemon-launched controller. Its keeper sends its start message at
 // every ready and only logs a refusal of it (the daemon's controllerKeeper.ready), so a delivery
@@ -254,11 +257,13 @@ func HoldsWork(pending *Delivery) bool { return HoldsTask(pending) && !pending.N
 // tells here is one of the fresh session's own processes (forgetStored), and the delivery carries
 // the abandoned session's sentence and then the record's (Delivery.message).
 func (m *Machine) queueRelaunch(ctx context.Context) error {
-	ended := m.claim.EndedWork
-	if !ended.Tells() || m.claim.Pending != nil || m.claim.Role == claim.RoleController {
+	ended, changed := m.claim.EndedWork, m.claim.RoleChange
+	if !(ended.Tells() || changed.Tells()) || m.claim.Pending != nil || m.claim.Role == claim.RoleController {
 		return nil
 	}
-	m.log.Info("supervise: the claim holds no task; a delivery of the daemon's own tells its agent what the relaunch ended",
-		"cause", ended.Cause, "ended", ended.Generation)
-	return m.queue(ctx, RequestDeliver{Claim: m.claim.Token, ID: relaunchTaskID(), Task: RelaunchSentence(ended)})
+	m.log.Info("supervise: the claim holds no task; a delivery of the daemon's own tells its agent what the relaunch ended or the role it took",
+		"cause", ended.Cause, "ended", ended.Generation, "roleChangedFrom", changed.From)
+	d := Delivery{ID: relaunchTaskID()}
+	task, _ := d.message(m.claim)
+	return m.queue(ctx, RequestDeliver{Claim: m.claim.Token, ID: d.ID, Task: task})
 }

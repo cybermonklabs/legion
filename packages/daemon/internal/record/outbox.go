@@ -1305,8 +1305,11 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // architect is the role that would be, and each arm is a reading that it did not take, cannot be
 // reached, or has not moved (dispatch://INFRA-2614).
 //
-// A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
-// whose start waits for it (the outbox's roleWaitsForItsPod), where something holds back what
+// A pod-wait-held notice names an issue whose pod a start waits for: one built without the slot
+// of the start's claim or before the deployment defined the role of its step (the outbox's
+// roleWaitsForItsPod), or one whose launcher of the slot of a claim the start gives another role
+// starts a child before its gh files hold the new role's credential or readies a child by its slot
+// (reroleWaitsForCredential), where something holds back what
 // would end that wait: the idle rule keeps the pod because a suspension the operator or the
 // controller holds keeps a claim of it (the daemon's releaseUnownedPod, told once per streak of
 // that hold); or no claim records the pod, no update round is open over it and no pause's hold
@@ -1850,6 +1853,14 @@ type SuperviseRequest struct {
 	// carries it (DisallowUnknownFields), so the way back of store migration
 	// 20261206053940_sign_off_wake takes it off every supervise row.
 	AfterSignOff bool `json:"afterSignOff,omitempty"`
+	// RefusedPod marks a start a refused launch queued (workflow's queueRefusedStart): the uid of
+	// the issue pod whose refusal of the claim's launch queued it (supervise.Machine.RefusedPod).
+	// The end of a start marked with the pod that still refuses the claim asks the workflow for no
+	// further start (the daemon outbox's startRowEnded, which says why). Every other start carries
+	// none. The release before decodes strictly (DisallowUnknownFields), so the way back of
+	// 20261210153124_claim_role_change deletes the key from each queued row before that release
+	// boots.
+	RefusedPod string `json:"refusedPod,omitempty"`
 }
 
 // signOffStart is whether value has a shape that may carry AfterSignOff: the merger's start in
@@ -4416,6 +4427,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.WakeDetail != "" && value.WakeKind == "" {
 			return fmt.Errorf("a supervise %s names a wake detail and no wake kind; only a wake's start names one", value.Op)
 		}
+		if value.RefusedPod != "" && value.Op != "start" {
+			return fmt.Errorf("a supervise %s names the refused pod %q; only a start a refused launch queued names one", value.Op, value.RefusedPod)
+		}
 		if value.TurnStart != nil && value.Op != "suspend" {
 			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's suspend names one", value.Op)
 		}
@@ -4541,8 +4555,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return err
 		}
 		// A move back is one by the order of the issue's task (workflow's Walk.MovesBack), which need
-		// not be today's, so the pair is any pair the daemon counts (phase.MovePairs): two different
-		// workflow phases, or step-step.
+		// not be today's, so the pair is any pair the daemon counts (phase.IsMovePair).
 		if !phase.IsMovePair(value.From, value.To) {
 			return fmt.Errorf("a hook prompt names the move back that fired it; %q to %q is no move back", value.From, value.To)
 		}
@@ -4914,13 +4927,17 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // PLAN_NOT_TAKEN for.
 //
 // `session-forgotten` is the worker whose claim forgot its recorded session while a store may still
-// hold it, for one of two causes (workflow's sessionLost): the pod's launcher, older than the
+// hold it, for one of four causes (workflow's sessionLost): the pod's launcher, older than the
 // release that added the kind, could not look the session up by its id, and Oh My Pi did not
-// resume it by that id; or the runtime did not resume it because the claim's kept pod, which an
-// earlier release made on another image, cannot show its Oh My Pi takes --resume-in-cwd. It is a
-// kind of its own and not `session-lost` because the kind is published as the notice's one-line
-// message, and that session was not lost: nothing of it was deleted. No earlier release decodes
-// it, so the way back of migration 20261120042902 deletes its unsent rows.
+// resume it by that id; the runtime did not resume it because the claim's kept pod, which an
+// earlier release made on another image, cannot show its Oh My Pi takes --resume-in-cwd; the
+// claim's next launch runs on another backend than the session ran on, and neither Oh My Pi nor
+// Claude Code can resume a session the other wrote; or the claim's next launch runs on Claude
+// Code as another role than the session ran as, and a resumed Claude Code session keeps the system
+// prompt of its earlier launch, so it would run the earlier role's instructions. It is a kind of
+// its own and not `session-lost` because the kind is published as the notice's one-line message,
+// and that session was not lost: nothing of it was deleted. No earlier release decodes it, so the
+// way back of migration 20261120042902 deletes its unsent rows.
 //
 // `next-change-workspace` is a next change's branch or working copy the owning architect must look
 // at before the change's work can go on: a branch tip that is neither the merged head nor holds the

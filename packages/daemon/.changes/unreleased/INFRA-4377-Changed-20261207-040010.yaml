@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `HANDOFF_NOT_NEW` refuses a completion naming a record any phases row of the completing
+  agent's runs holds, not just the completion's own row. It names the holding task and
+  step, retro, or row of no step. A stopped step's spent late report counts too. Ownership
+  is read from `Run.Claim`; another agent's record does not count. The refusal stays under
+  the call's key, so a repeated call is answered `HANDOFF_ALREADY_RECORDED`. Dispatch's
+  write time is not read: a stale-generation refusal leaves a record unused for the new
+  run's turn. Nothing to migrate.
+time: 2026-12-07T04:00:10Z
+custom:
+    Issue: INFRA-4377

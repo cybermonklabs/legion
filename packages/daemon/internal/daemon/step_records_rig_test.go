@@ -61,6 +61,8 @@ type stepRecordsRig struct {
 	github           *stepRecordsGitHub
 	issues           []walkIssue
 	claims           map[claim.Token]*stepClaimant
+	// wrapRuntime adds issue-pod capabilities around the same recorded fake, where a test needs them.
+	wrapRuntime func(*fake.Runtime) runtime.Runtime
 	// reviews counts the reviews published, which numbers each.
 	reviews int
 	// waits names the claim of each agent's request that began its wait for the claim's machine
@@ -254,7 +256,7 @@ func newStepRecordsRigOnSeeded(t *testing.T, proof liveProof, dispatch *scratchD
 // walkTitles is the title of each issue of a run, in order. Dispatch refuses a new issue whose
 // title is a near copy of an open one's (POSSIBLE_DUPLICATE), so no two share a word that counts.
 var walkTitles = []string{"One issue walks to done", "A second change rates its plan", "Third piece merges after its retro", "Fourth job refused unrated",
-	"Fifth ticket runs reordered"}
+	"Fifth ticket runs reordered", "Sixth request names absent role"}
 
 // on moves the walk's steps to issue key of the run.
 func (r *stepRecordsRig) on(key string) {
@@ -380,7 +382,11 @@ func (r *stepRecordsRig) boot() {
 		}
 		return nil
 	}
-	o := fakeRuntime(r.rt, r.built)
+	var rt runtime.Runtime = r.rt
+	if r.wrapRuntime != nil {
+		rt = r.wrapRuntime(r.rt)
+	}
+	o := fakeRuntime(rt, r.built)
 	o.environ = r.environ
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
@@ -804,9 +810,15 @@ func (r *stepRecordsRig) signOff(issue string) phase.Phase {
 // needs one of them waits for it.
 func (r *stepRecordsRig) merge() {
 	r.t.Helper()
+	r.mergeAt(stepRecordsHead)
+}
+
+// mergeAt is merge of the pull request at head, the head its branch stands at.
+func (r *stepRecordsRig) mergeAt(head string) {
+	r.t.Helper()
 	r.awaitLaunch(r.token(claim.RoleMerger))
 	r.github.merged(r.number)
-	r.publishMergeOf(r.number, r.key, stepRecordsHead, "main")
+	r.publishMergeOf(r.number, r.key, head, "main")
 	r.waitPhaseOf(r.key, phase.Verifying, phase.Done)
 }
 
@@ -1307,8 +1319,8 @@ type stepClaimant struct {
 	bootToken string
 	prompts   chan shimwire.Prompt
 	mu        sync.Mutex
-	// model is the model the agent's answers name, `<provider>/<model>`: stepRecordsModel until
-	// its test gives the agent another.
+	// model is the model the agent's answers name: the launch's model, or stepRecordsModel
+	// when the launch names none, until its test gives the agent another.
 	model string
 	// sh is the shim's connection to the daemon now running, which a restart replaces.
 	sh *shim
@@ -1321,8 +1333,8 @@ type stepClaimant struct {
 	// oldest first.
 	alone      []string
 	aloneTurns aloneTurnQueue
-	// setModel is the launch's set model, which each read of its totals reports. It is
-	// stepRecordsModel at creation, and serve reads it under mu.
+	// setModel is the launch's set model, which each read of its totals reports. It starts with
+	// the launch's model, or stepRecordsModel when none is named. serve reads it under mu.
 	setModel string
 	// counts, outsideForm and overflowed are the launch's calls, counted by the shim's rule
 	// (count). read numbers the reads answered and the final totals. mu guards all four, and
@@ -1369,13 +1381,20 @@ func (r *stepRecordsRig) worker(role claim.Role) *stepClaimant {
 	return r.workerOf(r.key, role)
 }
 
-// workerOf is role's claimant on issue, an issue of the tree of the walk's issue: the one already
-// registered, or the launch the daemon makes now, registered and ready under a session of its own.
-// Its shim counts the agent's calls (dialCountingShim).
+// workerOf is the claimant of role's own agent on issue.
 func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
+	r.t.Helper()
+	return r.claimantOf(issue, claim.RoleAgentName(role), role)
+}
+
+// claimantOf registers the named agent's launch, or returns its existing session.
+func (r *stepRecordsRig) claimantOf(issue string, agent claim.Agent, role claim.Role) *stepClaimant {
 	t := r.t
 	t.Helper()
-	token := r.tokenOf(issue, role)
+	token, err := claim.AgentToken(r.project, issue, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if c, ok := r.claims[token]; ok {
 		return c
 	}
@@ -1384,8 +1403,12 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	r.built.mu.Lock()
 	address := r.built.address
 	r.built.mu.Unlock()
-	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: stepRecordsModel,
-		setModel: stepRecordsModel, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+	model := launch.Model
+	if model == "" {
+		model = stepRecordsModel
+	}
+	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: "ses_" + string(agent) + "_" + randomSuffix(t)[:6], model: model,
+		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.secret = c.register(launch.BootToken)
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
@@ -1842,13 +1865,16 @@ func (c *stepClaimant) waitState(state supervise.ClaimState) {
 	}
 }
 
-// answer is the agent's model (c.model, `<provider>/<model>`) answering, which Oh My Pi's
-// message_end names as message.provider and message.model. It counts the call first, as the shim
-// counts each frame before the daemon reads it.
+// answer is the agent's model (c.model) answering, which Oh My Pi's message_end names as
+// message.provider and message.model. A model that names no provider is message.model alone.
+// It counts the call first, as the shim counts each frame before the daemon reads it.
 func (c *stepClaimant) answer() {
 	t := c.r.t
 	t.Helper()
-	provider, model, _ := strings.Cut(c.model, "/")
+	provider, model, named := strings.Cut(c.model, "/")
+	if !named {
+		provider, model = "", c.model
+	}
 	frame, err := json.Marshal(map[string]any{"type": "message_end", "message": map[string]any{"role": "assistant", "provider": provider, "model": model}})
 	if err != nil {
 		t.Fatal(err)
@@ -2093,8 +2119,9 @@ type stepRecordsGitHub struct {
 // stepRecordsPull is one pull request of the walk: its number, the branch it is open on, whether
 // GitHub has merged it, whether GitHub closed it without a merge, its repository, liveRepo where
 // empty, the base it merges into, main where empty, when GitHub last updated it,
-// stepRecordsPullUpdated where the walk names no time, its head, stepRecordsHead where empty, and
-// the commit GitHub's merge of it left on its base, merge-<head> where empty.
+// stepRecordsPullUpdated where the walk names no time, the head of its branch, the one the walk
+// pushed (pushTo) or merged it at (mergedBefore), stepRecordsHead where empty (headSHA), and the
+// commit GitHub's merge of it left on its base, merge-<head> where empty.
 type stepRecordsPull struct {
 	number   int
 	branch   string
@@ -2105,6 +2132,15 @@ type stepRecordsPull struct {
 	updated  time.Time
 	head     string
 	mergeSHA string
+}
+
+// headSHA is the head of p's branch: the one the walk pushed (pushTo) or merged it at
+// (mergedBefore), else stepRecordsHead.
+func (p stepRecordsPull) headSHA() string {
+	if p.head != "" {
+		return p.head
+	}
+	return stepRecordsHead
 }
 
 // stepRecordsPullUpdated is when GitHub last updated a pull request the walk opened with no time
@@ -2149,13 +2185,17 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 		case r.Method == http.MethodGet && isRepository && strings.HasPrefix(rest, "/git/ref/heads/"):
 			branch := strings.TrimPrefix(rest, "/git/ref/heads/")
 			g.mu.Lock()
-			opened := slices.ContainsFunc(g.pulls, func(pull stepRecordsPull) bool { return pull.branch == branch })
+			at := slices.IndexFunc(g.pulls, func(pull stepRecordsPull) bool { return pull.branch == branch })
+			head := ""
+			if at >= 0 {
+				head = g.pulls[at].headSHA()
+			}
 			g.mu.Unlock()
-			if !opened {
+			if at < 0 {
 				http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": stepRecordsHead, "type": "commit"}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": head, "type": "commit"}})
 		case r.Method == http.MethodPost && isRepository && rest == "/git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)
@@ -2244,6 +2284,20 @@ func (g *stepRecordsGitHub) closedUnmerged(number int) {
 	pull.closed = true
 }
 
+// pushTo is a push of head onto the branch of pull request number: every read from now on answers
+// the branch and the pull request at head, updated now. A number the walk never opened fails the
+// walk's test, as merged does.
+func (g *stepRecordsGitHub) pushTo(number int, head string) {
+	g.t.Helper()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pull := g.find(number)
+	if pull == nil {
+		g.t.Fatalf("a push onto pull request #%d, which the walk never opened", number)
+	}
+	pull.head, pull.updated = head, time.Now().UTC()
+}
+
 // inRepository says whether pull request number is of repo.
 func (g *stepRecordsGitHub) inRepository(number int, repo string) bool {
 	g.mu.Lock()
@@ -2313,9 +2367,10 @@ func (g *stepRecordsGitHub) pullRequest(number int) (string, bool) {
 	return pull.answer(), true
 }
 
-// answer is the pull request as GitHub's REST API answers it: open at its head on stepRecordsBase
-// and clean until it merges, closed and merged from then on, and closed and not merged once GitHub
-// closed it without a merge.
+// answer is the pull request as GitHub's REST API answers it: open at the head of its branch
+// (headSHA) on stepRecordsBase and clean until it merges, closed and merged from then on, with the
+// merge commit mergeSHA, merge-<head> where empty, and closed and not merged once GitHub closed it
+// without a merge.
 func (p stepRecordsPull) answer() string {
 	state, merged, mergeable := "open", false, "clean"
 	switch {
@@ -2331,7 +2386,7 @@ func (p stepRecordsPull) answer() string {
 	if p.base != "" {
 		base = p.base
 	}
-	head := cmp.Or(p.head, stepRecordsHead)
+	head := p.headSHA()
 	mergeSHA := cmp.Or(p.mergeSHA, "merge-"+head)
 	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"updated_at":%q}`,
 		p.number, state, merged, mergeSHA, mergeable, p.branch, head, repo, base, stepRecordsBase, repo, p.updated.UTC().Format(time.RFC3339))

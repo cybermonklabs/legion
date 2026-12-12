@@ -30,10 +30,10 @@ const taskHeldRelease = "the release that holds a task where it stands"
 var taskHeldAddedFields = []string{"PlanTask"}
 
 // claimReadVersions are the migrations above 20261207052831_step_runs whose columns the store's
-// read of a claim (claims.go) names: the claim's process lifetime, a delivery's step-run wait, the
-// incarnation its pod session registered in, and the completed phase assignment and work revision
-// of a claim and its delivery.
-var claimReadVersions = []int{claimProcessLifetimeVersion, stepRunWaitsVersion, 20261210175931, 20261211074433, 20261211130303}
+// read of a claim (claims.go) names, in version order: the claim's process lifetime, a delivery's
+// step-run wait, the claim's role change, the incarnation its pod session registered in, and the
+// completed phase assignment and work revision of a claim and its delivery.
+var claimReadVersions = []int{claimProcessLifetimeVersion, stepRunWaitsVersion, roleChangeVersion, 20261210175931, 20261211074433, 20261211130303}
 
 // decodeWithout decodes payload strictly (record.DecodeOutboxPayload's DisallowUnknownFields) into
 // shape's type without the fields added: the type as a release before the one that added them
@@ -100,9 +100,15 @@ func keptAllBut(t *testing.T, what, queued string, payload []byte, keys ...strin
 // The way back runs again with no error, as each project's session of a rollback runs it: where
 // the columns are gone, and where plan_tasks is gone, which the way back of 20261117034837 drops.
 // Each migrate stops before 20261207052831_step_runs, which drops the columns of a task's held
-// start: there they stand. The store's read of a claim names columns that five migrations above it
-// add (claimReadVersions), which no column this test reads depends on, so the test applies those
-// alone after its first migrate, before it reads a claim.
+// start: there they stand. The store's read of a claim names columns that six migrations above it
+// add (claimReadVersions): the claims columns of 20261207224058_claim_process_lifetime,
+// pending_task_deliveries.wait_id of 20261208231848_step_run_waits, claims.role_change of
+// 20261210153124_claim_role_change, claims.agent_secrets_registered_incarnation of
+// 20261210175931_claim_pod_session_registered, and the completed phase assignment and work revision
+// columns of claims and pending_task_deliveries of 20261211074433_completed_phase_assignment and
+// 20261211130303_phase_work_revision. None of them depends on the columns this test keeps, and no
+// column this test reads depends on them, so the test applies only those six expansions after its
+// first migrate, before it reads a claim.
 //
 // The fault it catches is an upgrade that leaves the running task of a held issue running (its
 // control: the migration without its update, where the task of each held issue reads running), a
@@ -223,8 +229,8 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	// The store's read of a claim names the columns of later migrations, so they run here too, in
-	// their order, before the reads below.
+	// The store's read of a claim names the columns of six later migrations (claimReadVersions), so
+	// they run here too, in their order, before the reads below.
 	for _, migration := range all {
 		if !slices.Contains(claimReadVersions, migration.Version) {
 			continue

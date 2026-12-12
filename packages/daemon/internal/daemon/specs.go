@@ -827,9 +827,12 @@ func AddressingFragment(project string, c supervise.Claim, repo ghrepo.Repositor
 
 // addressingFragment is the sentence that tells an agent where it and its peers are reached: its
 // own role topic, the topic of architect, and the project controller's, spelled from the tokens so
-// the model never hand-encodes one; then, when repo is not the zero repository, the issue's own
-// repository and default branch and the reach its role's own App gives it (RepositoriesClause) —
-// left off entirely for a daemon that runs no workflow, whose claims name no repository.
+// the model never hand-encodes one, and that the agent of another step is reached on the topic of
+// that agent's own claim token, which a second agent of a role (`<role>-2`) holds apart from the
+// role's first, so no topic built from a role names it; then, when repo is not the zero
+// repository, the issue's own repository and default branch and the reach its role's own App
+// gives it (RepositoriesClause) — left off entirely for a daemon that runs no workflow, whose
+// claims name no repository.
 //
 // architect is the architect that owns c (specs.ownerOf): its tree's architect for a claim on the
 // tree root, and for a claim on any other issue the end of the owner walk read at the launch. The
@@ -870,8 +873,10 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 		owner = "the architect above you is"
 	}
 	fragment := fmt.Sprintf("Legion addressing: your role topic is `%s%s`; %s `%s%s`; "+
-		"the project's controller is `%s%s`; a sibling role on your issue is your topic with the trailing `-<role>` replaced.",
-		notify.RoleTopicPrefix, c.Token, owner, notify.RoleTopicPrefix, architect, notify.RoleTopicPrefix, claim.ControllerToken(project))
+		"the project's controller is `%s%s`; the agent of another step on your issue is reached on `%s` followed by its own claim token, "+
+		"which `dispatch steps --issue %s` names, and never on a token built from its role.",
+		notify.RoleTopicPrefix, c.Token, owner, notify.RoleTopicPrefix, architect, notify.RoleTopicPrefix, claim.ControllerToken(project),
+		notify.RoleTopicPrefix, c.Issue)
 	// The agent a launch after a forget starts is a fresh session on a claim that had one: nothing in
 	// it says an earlier session existed, so it would read an empty transcript as a fresh start and
 	// redo work that is already pushed (dispatch://INFRA-714 R8). A session the launcher could not
@@ -897,6 +902,14 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 			"so the session %q this claim recorded was not resumed: it could have run in the directory it was saved in rather than this workspace. "+
 			"The session and the workspace's files are kept, but this is a new session: the turns, tool calls and subagents of your earlier work are not in it, "+
 			"and you know only what the workspace, your pushes and Dispatch hold. ", c.Abandoned.Session) + readFirst
+	case supervise.SessionLossBackendChanged:
+		fragment += fmt.Sprintf(" The session %q this claim recorded ran on another backend than the one your step runs on, and neither backend resumes a session the other wrote, "+
+			"so the launch left that session behind and this is a new session: the turns, tool calls and subagents of your earlier work are not in it, "+
+			"and only what you pushed and committed survives. ", c.Abandoned.Session) + readFirst
+	case supervise.SessionLossRoleChanged:
+		fragment += fmt.Sprintf(" The Claude Code session %q this claim recorded ran as another role than your step's, and a resumed Claude Code session keeps the system prompt "+
+			"of its earlier launch, so the launch left that session behind and this is a new session on your role's instructions: "+
+			"the turns, tool calls and subagents of your earlier work are not in it, and only what you pushed and committed survives. ", c.Abandoned.Session) + readFirst
 	default:
 		fragment += " The session this claim recorded was found in no session store, so this is a new session: " +
 			"the turns, tool calls and subagents of your earlier work are gone, and only what you pushed and committed survives. " + readFirst

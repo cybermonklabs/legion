@@ -758,6 +758,7 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 			"limit", m.deps.Limits.PromptFailures)
 		return m.persist(ctx)
 	}
+	m.giveWayToRoleWork(ctx)
 	if m.held != nil {
 		return m.suspendHeld(ctx)
 	}

@@ -626,7 +626,7 @@ const (
 		"It does not know which repository is origin in the new pod. " +
 		"To see that work, each role must read the issue branch of the repository `" + podUpdateRepo + "`."
 	podUpdateKeptVolumeUnread = "The pod's disk is a kept volume, and the volume is still there. " +
-		"Work that these roles did not push is on that volume, " +
+		"Work that these agents did not push is on that volume, " +
 		"in the workspace of `" + podUpdateRepo + "` at `" + podUpdateOldWorkspace + "`. " +
 		"The next pod of this issue mounts the volume. " +
 		"If that pod makes a workspace of a different repository, " +

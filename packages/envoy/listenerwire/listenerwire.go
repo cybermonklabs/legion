@@ -9,8 +9,8 @@
 // listener (cmd/listener) writes and reads these types, and so does each of its Go clients: the
 // broker's wake (internal/cipher/wake), Dispatch's client (internal/dispatch/envoy), the load-test
 // harness's listener client (loadtest/listenerclient), the refill rig
-// (internal/testnats/cmd/refillrig), and the Legion daemon's publisher, controller probe and agent
-// registry writer, which are another module and so need this package public. LegionHandoff is not
+// (internal/testnats/cmd/refillrig), and the Legion daemon's publisher and controller probe,
+// which are another module and so need this package public. LegionHandoff is not
 // an HTTP body: the listener publishes it on the bus for a prospective daemon hand-off reader;
 // no daemon opens that reader yet.
 //
@@ -171,9 +171,7 @@ const CodeRoleNotKept = "role_not_kept"
 // key's or a project's answering record): on a read that meets it, and on an entry write, PUT
 // /v1/legion/agents/sessions/<session_id> or a batch of PUT /v1/legion/agents, whose session's
 // stored entry it is, since each write reads that entry first. Asking again reads the same
-// record, so a writer drops the write of that one entry rather than send it again; the Legion
-// daemon's registry writer logs it once at ERROR, counts it, and goes on with the rest of its
-// mirror. Every other 500 of those routes leaves the code out.
+// record. Every other 500 of those routes leaves the code out.
 const CodeMalformedRecord = "malformed_record"
 
 // ReadsHeader is the request header in which a client of the send and the publish routes names
@@ -916,9 +914,8 @@ type CapabilityRefusal struct {
 }
 
 // LegionAgentEntry is one Legion session as the listener's Legion agent registry stores it
-// (internal/legionagents), and as the Legion daemon's mirror writes it (PUT
-// /v1/legion/agents/sessions/<session_id>, and each entry of LegionAgentBatch). Readers ignore
-// fields they do not know, so a later writer may add some.
+// (internal/legionagents), and the entry carried by PUT /v1/legion/agents/sessions/<session_id>
+// and LegionAgentBatch. Readers ignore fields they do not know, so a later writer may add some.
 type LegionAgentEntry struct {
 	// SessionID is the Oh My Pi or Claude Code session id.
 	SessionID string `json:"session_id"`
@@ -929,10 +926,13 @@ type LegionAgentEntry struct {
 	// Issue is the Dispatch issue key the session works, upper case.
 	Issue string `json:"issue"`
 	// Role is one of the six workflow roles (legionclaim.Roles) or a role the deployment defines
-	// in its settings: a name of the role grammar ^[a-z][a-z0-9-]{0,31}$ but controller.
+	// in its settings: a name of the role grammar ^[a-z][a-z0-9-]{0,31}$ but controller. It is the
+	// role of the step the session's agent runs as of this entry's write, and changes as its steps
+	// do.
 	Role string `json:"role"`
-	// RoleToken is legion-<legion_project>-<issue lower-cased>-<role>, byte for byte what
-	// claim.NewToken and roleToken build.
+	// RoleToken is the stable claim token of the session's agent,
+	// legion-<legion_project>-<issue lower-cased>-<agent>, byte for byte what claim.AgentToken
+	// builds. It need not name the role of the current step. A session keeps its token for good.
 	RoleToken string `json:"role_token"`
 	// Title is the session's title as stamped (`Legion tester · ACME-71`).
 	Title string `json:"title"`
@@ -1004,8 +1004,7 @@ type LegionAgentBatch struct {
 }
 
 // LegionProjectRequest is the body of PUT /v1/legion/projects/<legion_project>: the project's
-// answering record, which the Legion daemon writes at boot and every minute (its agent registry
-// mirror's heartbeat). Answering is a pointer because the listener refuses a body that leaves it
+// answering record. Answering is a pointer because the listener refuses a body that leaves it
 // out, 400, rather than read it as false. UpdatedAt is RFC 3339 UTC.
 type LegionProjectRequest struct {
 	Answering *bool  `json:"answering,omitempty"`

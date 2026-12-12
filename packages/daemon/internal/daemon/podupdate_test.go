@@ -225,10 +225,11 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 // pod is what the issue's live pod was built without, as the runtime the sweep reads answers it
 // (runtime.IssuePodRoles, runtime.IssuePodTaskBranches, runtime.IssuePodMergedHeads and
 // runtime.PlanSlotsDrift, podRolesRuntime): each role or slot the pod lacks, with that pod's uid,
-// the uid of a pod that lacks task-branch adoption, the contract the pod records its maker at, and
-// the pod's drift from the slots the issue's plan names. It is set before the supervision is
-// built, so no launch the boot restores reads another runtime. The zero value is a pod built with
-// every role and with task-branch adoption by this daemon, with no plan-slot drift.
+// the uid of a pod that lacks task-branch adoption, the slots whose launchers were built before the
+// credential wait, the contract the pod records its maker at, and the pod's drift from the slots
+// the issue's plan names. It is set before the supervision is built, so no launch the boot restores
+// reads another runtime. The zero value is a pod built with every role, with task-branch adoption
+// and launchers by this daemon, with no plan-slot drift.
 //
 // pauseStopped is the stop transaction a project pause's suspension ends in
 // (supervise.Deps.PauseStopped), as openSupervision hands the daemon's projectPause.stopped to its
@@ -1547,9 +1548,9 @@ const podUpdateOldWorkspace = "/legion/workspaces/acme/widgets/legion-484"
 // last sentence on a round of an issue that moved to no other repository, whatever the disk.
 const (
 	podUpdateKeptVolumeStays = "The pod's disk is a kept volume, and the volume is still there. " +
-		"Work that these roles did not push is on that volume. " +
+		"Work that these agents did not push is on that volume. " +
 		"The next pod of this issue mounts the volume."
-	podUpdateDiskLost = "The pod's disk went with the pod. Work that these roles did not push is lost."
+	podUpdateDiskLost = "The pod's disk went with the pod. Work that these agents did not push is lost."
 	podUpdateAtOrigin = "Each role must read its issue branch at origin " +
 		"to see the work that it pushed."
 )
@@ -1562,7 +1563,7 @@ func implementerLostWith(reasons, disk, pushed string) string {
 		"The daemon opened an update round over that pod (" + podUpdateRound + "). " +
 		"The reasons were: " + reasons + ". " +
 		"The pod went before the round was over.\n\n" +
-		"These roles did not answer the update round before the pod went: " +
+		"These agents did not answer the update round before the pod went: " +
 		"implementer (ready). " + disk +
 		"\n\nThe daemon starts each role again, in the same session, on a new pod. " + pushed
 }
@@ -1572,7 +1573,7 @@ func implementerLostWith(reasons, disk, pushed string) string {
 // the message is written, whatever drift opened the round.
 func keptVolumeMovedTo(to string) string {
 	return "The pod's disk is a kept volume, and the volume is still there. " +
-		keptWorkMovedTo("Work that these roles did not push", to)
+		keptWorkMovedTo("Work that these agents did not push", to)
 }
 
 // keptWorkMovedTo is what a message of a round on the issue says of the work on such a kept
@@ -2062,7 +2063,11 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	r.t.Cleanup(st.Close)
 	rt := fake.NewRuntime()
 	rt.Now = r.clock.Now
-	swept := r.pod.over(rt)
+	// No launcher has connected to the second daemon. This rig reads all launchers as current;
+	// slotLauncherUnread separately exercises the Sandbox runtime's unread-until-connected case.
+	pod := r.pod
+	pod.oldLaunchers = nil
+	swept := pod.over(rt)
 	conns := fake.NewConns()
 	sup := newSupervisor(r.ctx, st, podUpdateProject, r.t.TempDir(), quietLogger())
 	sup.beforeDecision = r.sup.beforeDecision

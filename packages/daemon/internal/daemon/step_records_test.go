@@ -481,6 +481,27 @@ func (r *stepRecordsRig) phaseOf(role claim.Role) record.PhaseRow {
 	return record.PhaseRow{}
 }
 
+// rollBackBeforeClaimSessionAgent runs, newest first, the way back of each migration strictly
+// above 20261203110224_claim_session_agent (testrollback.Run). The step-run way back copies run
+// entries onto the historical phases rows and restores step_starts.agent, which the
+// claim-session-agent migration must read when the daemon rolls forward again. Run with the daemon
+// stopped, before rollBackClaimSessionAgent and rollBackStepKey.
+func (r *stepRecordsRig) rollBackBeforeClaimSessionAgent() {
+	r.t.Helper()
+	sessionAgent := r.migrationEnding("_claim_session_agent.up.sql")
+	testrollback.Run(r.t, sessionAgent.Version, 0, []string{r.cfg.Project}, func(block string) error {
+		_, err := r.st.Pool().Exec(context.Background(), block)
+		return err
+	})
+}
+
+// rollBackClaimSessionAgent runs the way back of the claim session agent migration as an operator
+// runs it with the daemon stopped, after rollBackBeforeClaimSessionAgent and before rollBackStepKey.
+func (r *stepRecordsRig) rollBackClaimSessionAgent() {
+	r.t.Helper()
+	r.exec(wayBackOf(r.t, "_claim_session_agent.up.sql"))
+}
+
 // rollBackStepRecords runs the way back the roll forward's migration carries in its header
 // (migrations.WayBack), as an operator runs it with the daemon stopped.
 func (r *stepRecordsRig) rollBackStepRecords() {

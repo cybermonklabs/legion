@@ -3078,6 +3078,21 @@ export const LegionOperatorClaimResponse = z.object({
    * for another reason. These routes are the only surface the controller's claim reaches, so the
    * controller's cause is read here alone. */
   leakCheckCause: nonEmptyString.optional(),
+  /** The oldest fact of a launch of the claim its issue's pod refused that the daemon's store has
+   * not taken (`supervise.Claim.UnrecordedRefusal`): the report that tells the issue and the
+   * controller and queues the claim's start, or a re-check at the end of a start row. The daemon
+   * tries each such fact again, at least once an hour, for as long as it fails and the refusal it
+   * names stands; `since` is when that fact's first try failed, `attempts` how many of its tries
+   * have failed, `error` its last try's error. Absent while no such fact fails. The store never
+   * writes it, so these routes, which read the live machine, alone carry it, and
+   * `legion claims list` prints it as the cause word `refusal-unrecorded`. */
+  unrecordedRefusal: z
+    .object({
+      since: timestamp,
+      attempts: z.number().int().positive(),
+      error: nonEmptyString,
+    })
+    .optional(),
   /** The role profile the claim's latest launch ran, `legacy` or `rebuilt`; absent where the
    * claim_launches row of that launch names none or the claim has none. These routes are the only
    * surface the controller's claim reaches, so the controller's launch profile is read here alone. */
@@ -3380,15 +3395,22 @@ export function legionPlanRatingLoneField(
  * neither commit nor record (nothing was pushed), so all three are optional here, and the daemon
  * requires each where it applies. A named check report with any of these phase fields is refused
  * (`CHECK_PHASE_FIELDS_UNEXPECTED`).
+ * A step of a role the deployment defines ends with no handoff record and requires the commit it
+ * read (`MISSING_FIELD` when absent; entry 20261211010704 (deployment-role-completion)).
  * The daemon refuses the implementer's completion of implementing, and records nothing, when the
  * open pull request on its task's branch is against another branch than the task's base, for a
  * task whose base is a need's branch or its join branch (`HANDOFF_PULL_REQUEST_BASE`, entry
  * 20261204144550 (task-pull-request-base)); the one task of a plan, and a task that needs none,
  * are held to no base.
- * `verdict` is `pass`
- * or `fail` for the tester's completion, `pass`, `pending` or `fail` for a check report
- * (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion; it stays a string
- * on the wire, as the Go field is. `wakeAt` is the check report's alone (contract 54): when the
+ * `verdict` is `pass` or `fail` for the tester's completion and for a deployment role's step
+ * (`TESTER_VERDICT_REQUIRED` and `STEP_VERDICT_REQUIRED` respectively), `pass`, `pending` or `fail`
+ * for a check report (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion.
+ * Builtin roles other than tester cannot report a verdict on a phase completion
+ * (`VERDICT_ROLE_FORBIDDEN`). The daemon selects the completing claim's latest open run, or its
+ * latest run if none is open, within the issue's current generation. Its immutable role decides
+ * these rules when nonempty; otherwise the grant's role applies, including when no run exists.
+ * The field stays a string on the wire, as the Go field is.
+ * `wakeAt` is the check report's alone (contract 54): when the
  * checking agent asks to be woken for its next look, which a pending report on a look that is not
  * the check's last must name (`CHECK_WAKE_REQUIRED`) and which no other verdict and no phase
  * completion may carry (`CHECK_WAKE_UNEXPECTED`). It is a `LegionInstant`, not a `timestamp`:
@@ -3406,10 +3428,11 @@ export function legionPlanRatingLoneField(
  * (`PLAN_RATING_INPUT`). A plugin at contract 168 or later must send both on its retro
  * (`PLAN_RATING_REQUIRED`). `returnTo` (contract 219) is the step a step that failed names for its
  * task to return to, by its place in the issue's running task, 1 for its first: a whole number of
- * 1 or more (`INVALID_RETURN_TO`), carried only by a completion with the verdict `fail`
- * (`RETURN_TO_NEEDS_FAIL`, which the daemon also answers a production check's report that names
- * one, whatever its verdict). Which step the task then runs is the workflow's to decide. The
- * report of the retro after a close is a completion of a `done` issue with that rating and the
+ * 1 or more (`INVALID_RETURN_TO`), carried only by a tester's or deployment role's completion
+ * with the verdict `fail` (`RETURN_TO_NEEDS_FAIL`, which the daemon also answers a production
+ * check's report that names one, whatever its verdict). Which step the task then runs is the
+ * workflow's to decide.
+ * The report of the retro after a close is a completion of a `done` issue with that rating and the
  * summary alone: no verdict (`RETRO_VERDICT_UNEXPECTED`), no commit (`RETRO_COMMIT_UNEXPECTED`),
  * no handoff record, no `wakeAt` and no `returnTo`. The report of the retro beside the merge
  * (entry 20261201105125 (retro-beside-merge)) is the same completion of the implementer while its

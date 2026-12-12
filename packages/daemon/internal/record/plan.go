@@ -384,10 +384,6 @@ type PlanStep struct {
 	AgentKey   string
 	// Agent is the stored name NameAgents assigns. The run stores the claim that actually starts.
 	Agent claim.Agent
-	// OfAnotherRole selects the role's own claim instead of the stored name: this is another
-	// role's step (pods.AgentRoleSQL), or the retained name is another configured role's reserved
-	// claim identity (pods.ClaimNameReserved). Reads compute it; no plan column stores it.
-	OfAnotherRole bool
 }
 
 // PlanAgent is the agent of the step (plan.AgentOf): the agent of its key, which every step of that
@@ -906,13 +902,8 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 	if plan.Tasks, err = scanPlanTasks(rows); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	// role_steps reads the generation's steps from plan_steps once, materialized for agent_roles
-	// and the aggregation by task both. The parenthesized groups keep the text within the claims
-	// walk's depth (internal/textcheck/claimwalk's maxDepth, 64).
-	steps, err := tx.Query(ctx, (`with role_steps as materialized (
-		select s.* from plan_steps s where s.issue = $1 and s.generation = $2), `+
-		string(planAgentRoles)+` select s.task, `+string(planStepArrays)+` from role_steps s `)+
-		(string(planStepRoleJoin)+` group by s.task order by s.task`), issue, int64(generation))
+	steps, err := tx.Query(ctx, `select s.task, `+planStepArrays+` from plan_steps s
+		where s.issue = $1 and s.generation = $2 group by s.task order by s.task`, issue, int64(generation))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -923,7 +914,7 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 		if err := steps.Scan(append([]any{&task}, scan.targets()...)...); err != nil {
 			return nil, fmt.Errorf("%s: %w", describe, err)
 		}
-		scan.addTo(ctx, plan.Steps, issue, generation, task)
+		scan.addTo(plan.Steps, issue, generation, task)
 	}
 	if err := steps.Err(); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -952,27 +943,16 @@ func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map
 	// the task (planStepArrays), and one row of no task for a version that holds none, which the
 	// last column, no_task, marks, so the versions, the tasks and the steps are one statement. The
 	// version's row carries the line its run walks, its run's retro_beside_merge (false for a run
-	// with no row of run_retros), as the last column of v. role_steps reads the versions' steps
-	// from plan_steps once, materialized for agent_roles and task_steps both. The parenthesized
-	// groups keep the text within the claims walk's depth (internal/textcheck/claimwalk's
-	// maxDepth, 64).
-	rows, err := tx.Query(ctx, (`with v as materialized (select distinct on (issue) `+
-		planVersionColumns+", "+planRetroBesideMerge+` as retro_beside_merge, `+planTaskAttestations+` as task_attestations
+	// with no row of run_retros), as the last column of v.
+	rows, err := tx.Query(ctx, `select v.*, `+planTaskColumns+`, steps.*, plan_tasks.task is null as no_task
+		from (select distinct on (issue) `+planVersionColumns+", "+planRetroBesideMerge+` as retro_beside_merge, `+planTaskAttestations+` as task_attestations
 			from issue_plans
 			where issue = any($1) and (issue, generation) in (select key, generation from issues where key = any($1))
-			order by issue, version desc),
-		role_steps as materialized (select s.* from plan_steps s
-			join v on v.issue = s.issue and v.generation = s.generation), `)+
-		(string(planAgentRoles)+`, task_steps as (select s.issue, s.generation, s.task, `+string(planStepArrays)+`
-			from role_steps s `+string(planStepRoleJoin)+`
-			group by s.issue, s.generation, s.task) `)+
-		(`select v.*, `+planTaskColumns+`,
-			coalesce(steps.positions, '{}'), coalesce(steps.roles, '{}'), coalesce(steps.types, '{}'),
-			coalesce(steps.keys, '{}'), coalesce(steps.agents, '{}'), coalesce(steps.of_another_role, '{}'),
-			plan_tasks.task is null as no_task
-		from v left join plan_tasks on plan_tasks.issue = v.issue and plan_tasks.generation = v.generation
-		left join task_steps steps on steps.issue = plan_tasks.issue and steps.generation = plan_tasks.generation and steps.task = plan_tasks.task
-		order by v.issue, plan_tasks.task`), issues)
+			order by issue, version desc) v
+		left join plan_tasks on plan_tasks.issue = v.issue and plan_tasks.generation = v.generation
+		cross join lateral (select `+planStepArrays+`
+			from plan_steps s where s.issue = plan_tasks.issue and s.generation = plan_tasks.generation and s.task = plan_tasks.task) steps
+		order by v.issue, plan_tasks.task`, issues)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -1022,7 +1002,7 @@ func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map
 			return nil, fmt.Errorf("%s: %w", describe, err)
 		}
 		stored.Tasks = append(stored.Tasks, planned)
-		steps.addTo(ctx, stored.Steps, planned.Issue, planned.Generation, planned.Task)
+		steps.addTo(stored.Steps, planned.Issue, planned.Generation, planned.Task)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -1185,48 +1165,34 @@ func (s *planTaskScan) task() (PlanTask, error) {
 	return task, nil
 }
 
-// planAgentRoles declares agent_roles over role_steps (pods.AgentRolesCTE): the own role of each
-// distinct named agent of the statement's steps, resolved once before any task's aggregation.
-var planAgentRoles = builtSQL(pods.AgentRolesCTE("role_steps"))
-
-// planStepRoleJoin joins each step s of role_steps to its agent's one row of agent_roles
-// (pods.AgentRoleJoinSQL), whose role planStepArrays compares the step's role with.
-var planStepRoleJoin = builtSQL(pods.AgentRoleJoinSQL("s"))
-
-// planStepArrays supplies the columns planStepsScan reads, ordered by step position: each step's
-// own columns and whether it is of another role than its agent's own (pods.OfAnotherRoleSQL),
-// over the role planStepRoleJoin joins.
-var planStepArrays = builtSQL(`coalesce(array_agg(s.position order by s.position), '{}') positions,
+// planStepArrays supplies the columns planStepsScan reads, ordered by step position.
+const planStepArrays = `coalesce(array_agg(s.position order by s.position), '{}') positions,
 	coalesce(array_agg(s.role order by s.position), '{}') roles, coalesce(array_agg(s.type order by s.position), '{}') types,
-	coalesce(array_agg(s.agent_key order by s.position), '{}') keys, coalesce(array_agg(s.agent order by s.position), '{}') agents,
-	coalesce(array_agg(` + pods.OfAnotherRoleSQL("s") + ` order by s.position), '{}') of_another_role`)
+	coalesce(array_agg(s.agent_key order by s.position), '{}') keys, coalesce(array_agg(s.agent order by s.position), '{}') agents`
 
 type planStepsScan struct {
 	positions                  []int
 	roles, types, keys, agents []string
-	ofAnotherRole              []bool
 }
 
 func (s *planStepsScan) targets() []any {
-	return []any{&s.positions, &s.roles, &s.types, &s.keys, &s.agents, &s.ofAnotherRole}
+	return []any{&s.positions, &s.roles, &s.types, &s.keys, &s.agents}
 }
 
-func (s *planStepsScan) steps(ctx context.Context, issue string, generation uint64, task string) []PlanStep {
+func (s *planStepsScan) steps(issue string, generation uint64, task string) []PlanStep {
 	steps := make([]PlanStep, len(s.positions))
 	for i, position := range s.positions {
-		name := plan.StoredAgentName(s.keys[i], claim.Agent(s.agents[i]))
 		steps[i] = PlanStep{Issue: issue, Generation: generation, Task: task, Position: position,
-			Role: s.roles[i], Type: plan.Type(s.types[i]), AgentKey: s.keys[i], Agent: claim.Agent(s.agents[i]),
-			OfAnotherRole: s.ofAnotherRole[i] || pods.ClaimNameReserved(ctx, name, claim.Role(s.roles[i]))}
+			Role: s.roles[i], Type: plan.Type(s.types[i]), AgentKey: s.keys[i], Agent: claim.Agent(s.agents[i])}
 	}
 	return steps
 }
 
 // addTo adds to steps, under task, the steps the row read of task of issue at generation, in place
 // order. A task of no step adds nothing, so it gets no entry.
-func (s *planStepsScan) addTo(ctx context.Context, steps map[string][]PlanStep, issue string, generation uint64, task string) {
+func (s *planStepsScan) addTo(steps map[string][]PlanStep, issue string, generation uint64, task string) {
 	if len(s.positions) != 0 {
-		steps[task] = s.steps(ctx, issue, generation, task)
+		steps[task] = s.steps(issue, generation, task)
 	}
 }
 
@@ -1514,7 +1480,7 @@ func (s *Postgres) AgentWaiters(ctx context.Context, tx pgx.Tx, issue string, ge
 	if err := tx.QueryRow(ctx, string(agentWaitersQuery), issue, int64(generation)).Scan(&raw); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	rows, _, err := pods.DecodeRunning(ctx, raw)
+	rows, _, err := pods.DecodeRunning(raw)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}

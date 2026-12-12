@@ -218,7 +218,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 
 // mayHandOff reports whether handOffToLegion can hand target off before any read. The listener
 // needs a hand-off service, the target must not have opted out, and the source must not be envoy.
-// A role token must belong to a Legion workflow role (legionagents.ValidateRoleToken). The caller
+// A role token must have an agent claim token's form (legionagents.ValidateRoleToken). The caller
 // pays for the confirmMiss read only after these checks pass and the role's project answers.
 func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 	return h != nil && !target.optedOut && target.envelope.Source != "envoy" &&

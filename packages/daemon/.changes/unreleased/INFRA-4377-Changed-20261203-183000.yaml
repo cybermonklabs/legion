@@ -19,7 +19,7 @@ body: |-
     `intake.StepWorkerFence` refuses a completion from another claim of the role.
     The release before refused a plan version that needed this second agent.
     The step's design news is kept under the claim's agent name
-    (`record.PlaceAgents`, `record.RunningStep.RunsAsAgent`).
+    (`record.PlaceAgent`, `record.RunningStep.RunsAsAgent`).
     The launch of a claim whose role the deployment no longer defines is refused, naming that role,
     where the pod it would keep lacks the role's slot and the role names no App, so the pod can
     never be built with its slot: a keyed agent's process never starts holding another role's App

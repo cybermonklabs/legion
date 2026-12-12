@@ -109,9 +109,10 @@ func TestAKernelKillTellsItsRoleTheKernelStoppedItsProcess(t *testing.T) {
 // One of the processes that run a role's session, which the microVM pod's own kernel stopped, is
 // told to the role whose connection reported it in words of its own: the process, its size, the
 // pod's memory counter and its limit as the kernel's note of a command gives them; that it was no
-// command the role ran; that, were it the agent, its turn and every process of the role ended with
-// it; and what the daemon does next, the relaunch of the same session and the failed launch it
-// counts. It never says the session goes on, and it still says where heavy work runs.
+// command the role ran; that, were it the agent, its turn and every process of its agent ended
+// with it, while each other agent's processes go on; and what the daemon does next, the relaunch
+// of the same session and the failed launch of its claim it counts. It never says the session goes
+// on, and it still says where heavy work runs.
 func TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -127,7 +128,17 @@ func TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped(t *testin
 		t.Fatalf("apply the kill: %v", err)
 	}
 
-	assertMemoryNotice(t, pool, "LEGION-209", token, "kernel", "`omp`", "4242", "812.40 MiB", "3.26 GiB", "4.00 GiB", "failed launch")
+	// The whole note, which names the end of the agent's own processes alone and charges the
+	// launch failure to the agent's claim.
+	want := "The pod's kernel stopped one of your processes because the pod ran out of memory: " +
+		"`omp` (pid 4242) held 812.40 MiB when the pod's memory read 3.26 GiB of its 4.00 GiB limit. " +
+		"It was one of the processes that run your session, not a command you ran. " +
+		"If it was your agent, your turn ended with it, and so did every other process of your agent. " +
+		"The processes of each other agent go on, another agent of your role included. " +
+		"The daemon then starts the same session again and sends again any task that the turn was running. " +
+		"It counts each such exit of your agent's process as a failed launch of your claim, and at the limit of failed launches it fails your claim instead. " +
+		"Run heavy work where your deployment instructions say, not in this pod."
+	assertMemoryNotice(t, pool, "LEGION-209", token, "kernel", "`omp`", "4242", "812.40 MiB", "3.26 GiB", "4.00 GiB", "failed launch", want)
 	if rows := outboxRowsOf(t, pool, "LEGION-209"); rows != 1 {
 		t.Fatalf("the outbox holds %d rows of LEGION-209, want the one role message", rows)
 	}
@@ -137,12 +148,13 @@ func TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped(t *testin
 // whose connection reported it, in words of its own: that the guard stopped its agent, with the
 // agent's executable, its size and the pod's reading against its limit; why, in words true at both
 // places the guard does so, where the commands held less than the floor and where the wait after a
-// kill passed while flat commands held more; that its turn and every process of the role ended
-// with the agent; and what the daemon does next, the same session started again with the task the
-// turn was running sent again, as for one of the processes that run the session that a microVM's
-// kernel stopped. It never says the session goes on, and it still says where heavy work runs. One
-// report is of each place, and each is applied twice under its own id, as a report a launcher sends
-// again on its next connection is: the role is told of each once.
+// kill passed while flat commands held more; that its turn and every process of its agent ended
+// with the agent, while each other agent's processes go on; and what the daemon does next, the
+// same session started again with the task the turn was running sent again, as for one of the
+// processes that run the session that a microVM's kernel stopped. It never says the session goes
+// on, and it still says where heavy work runs. One report is of each place, and each is applied
+// twice under its own id, as a report a launcher sends again on its next connection is: the role
+// is told of each once.
 func TestAGuardAgentKillTellsItsRoleTheGuardStoppedItsAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -154,6 +166,16 @@ func TestAGuardAgentKillTellsItsRoleTheGuardStoppedItsAgent(t *testing.T) {
 			SizeBytes: size, ReadingBytes: reading, CounterBytes: 7 << 30, LimitBytes: 8 << 30,
 			At: time.Date(2026, 12, 3, 6, 0, 0, 0, time.UTC), Cause: shimwire.MemoryKillCauseGuardAgent}
 	}
+	// What follows the lead of each note: why the guard stopped the agent, that the end of the
+	// agent's own processes alone follows, the launch failure charged to the agent's claim, and
+	// where heavy work runs.
+	const after = "Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, " +
+		"and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. " +
+		"Your turn ended with your agent, and so did every other process of your agent. " +
+		"The processes of each other agent go on, another agent of your role included. " +
+		"The daemon then starts the same session again and sends again any task that the turn was running. " +
+		"It counts each such exit of your agent's process as a failed launch of your claim, and at the limit of failed launches it fails your claim instead. " +
+		"Run heavy work where your deployment instructions say, not in this pod."
 	for _, tc := range []struct {
 		name   string
 		report shimwire.LauncherMemoryKill
@@ -183,6 +205,9 @@ func TestAGuardAgentKillTellsItsRoleTheGuardStoppedItsAgent(t *testing.T) {
 			if !strings.Contains(body, fact) {
 				t.Errorf("%s: notice omits %q", tc.name, fact)
 			}
+		}
+		if !strings.HasSuffix(body, after) {
+			t.Errorf("%s: notice %q does not end with %q", tc.name, body, after)
 		}
 		if strings.Contains(body, "your session go on") {
 			t.Errorf("%s: notice says the session continued after its agent was stopped", tc.name)

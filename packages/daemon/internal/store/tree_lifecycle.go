@@ -381,12 +381,12 @@ func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (st
 	return home, nil
 }
 
-// PlanAgents is each usable named slot of the plan in force, with the own role used by its
-// starts and App (pods.AgentRoleSQL). An existing claim keeps its recorded role after plan edits;
-// before a claim exists, the first current planned step supplies the role. A retained name
-// reserved for another configured role gets no named slot: its steps use canonical role slots.
-// Owner and unnamed migrated steps, issues without a current plan and records from another project
-// have none. Resolve each distinct agent once, before checking its role's reserved identities.
+// PlanAgents supplies the pod slots' initial Apps, using a claim's current recorded role or
+// the first planned step before its claim exists (pods.AgentRolesSQL, pods.AgentRoleSQL). A
+// canonical role name gets no extra named slot: its role slot keeps its initial App until a launch
+// writes the credential of that claim's next step. Owner and unnamed migrated steps, issues without
+// a current plan and records from another project have none. Resolve each distinct agent once,
+// before checking its role's reserved identities.
 func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error) {
 	what := fmt.Sprintf("read the agents of the plan of %s", issue)
 	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) (map[claim.Agent]claim.Role, error) {
@@ -406,8 +406,7 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 				return nil, fmt.Errorf("%s: %w", what, err)
 			}
 			name := claim.Agent(stored)
-			// A retained name reserved for another configured role never gets a plan slot.
-			// Its steps use their own canonical role slots instead (record.PlaceAgents).
+			// The canonical role slot already exists; its next launch writes its own credential.
 			if pods.ClaimNameReserved(ctx, name, claim.Role(role)) {
 				continue
 			}

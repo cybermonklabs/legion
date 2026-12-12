@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -117,8 +118,8 @@ func standingStep(s TaskScope) (standing, bool) {
 }
 
 // StandingStepAgent is the role and the agent of the step issue stands in now, on the walk of the
-// task whose standing is the issue's computed phase, as store holds it in tx (standingScopeOn, as
-// LineOf reads it, then standingStep): the role that works that task's step and the identity of
+// task whose standing is the issue's computed phase, as store holds it in tx (standingScopeOn,
+// then standingStep): the role that works that task's step and the identity of
 // the agent that does it (stepAgent as started names it), ""
 // where the step names no agent of the issue — a walk with no plan rows, a step of the key owner,
 // the merge. ok is false where the issue stands in no step at all.
@@ -567,16 +568,15 @@ func placeClaim(s TaskScope, at phase.Phase) (claim.Token, error) {
 	return stepClaim(s.issue, s.issue.Key, worker)
 }
 
-// agentOf is the agent of place on w by record.RunningStep.RunsAsAgent (record.PlaceAgents'
-// claimAgent, over the plan step stepOf finds for it), under which that agent's record of the
-// design news is kept: baselineTold writes and reads the records under it.
+// agentOf is the agent of place on w by record.RunningStep.RunsAsAgent (the one name
+// record.PlaceAgent gives over the plan step stepOf finds for it), under which that agent's record
+// of the design news is kept: baselineTold writes and reads the records under it.
 func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 	if place.Kind == record.PlaceRetro && ownersRetro(w) {
 		return ""
 	}
 	step, planned := stepOf(w, place)
-	_, claimAgent := record.PlaceAgents(step, planned, record.PlaceRoleAt(w.Steps, place))
-	return claimAgent
+	return record.PlaceAgent(step, planned, record.PlaceRoleAt(w.Steps, place))
 }
 
 // stepOf reads the plan step whose agent will work this place before a run starts.
@@ -604,9 +604,14 @@ func ownersRetro(w Walk) bool {
 // own record lacks. Otherwise the agent is fresh, and its record is written from what the agent of
 // its task's step that ran last before it took.
 //
-// A claim's session is reused only for the same logical agent.
-// The prior agent is read from this task's stored runs, not another task's phase row.
-func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, agent claim.Agent, id plan.AgentID, token claim.Token) error {
+// The session is the one token's claim records (record.Store.ClaimSession), reused only where that
+// session is the same logical agent's, id (supervise.Claim.SessionOfAnotherAgent). A step of the
+// key owner names no agent of the issue, so its record, the issue's own (record.DesignTold.Agent
+// ""), names no session. The agent before it is read from runs, the task's step records of the
+// issue's generation (latestRuns, record.Store.Runs, the latest run of each place), and only for a
+// fresh agent: the agent of the place whose latest start came last, among the places another agent
+// works, by the claim that run was on, not another task's phase row.
+func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, agent claim.Agent, id plan.AgentID, token claim.Token, runs latestRuns) error {
 	told := record.ToldAgent{Name: agent}
 	if token != "" && told.Name != "" {
 		session, held, err := e.store.ClaimSession(ctx, tx, token)
@@ -618,13 +623,13 @@ func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue
 		}
 	}
 	told.BeforeOf = func() (claim.Agent, error) {
-		runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
+		latest, err := runs()
 		if err != nil {
 			return "", err
 		}
 		var before claim.Agent
 		var last time.Time
-		for _, run := range runs {
+		for _, run := range latest {
 			place := run.Ref.Place()
 			if place.Task != w.Task || run.Ref.Generation() != issue.Generation || run.StartedAt.IsZero() || !run.StartedAt.After(last) {
 				continue
@@ -640,6 +645,19 @@ func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return before, nil
 	}
 	return e.store.BaselineAgentTold(ctx, tx, issue.Key, told, issue.Tree, e.now())
+}
+
+// latestRuns is the latest run of each place of one issue (record.Store.Runs) as one transaction
+// reads them (onceLatestRuns).
+type latestRuns func() ([]record.Run, error)
+
+// onceLatestRuns is the latest runs of issue (latestRuns), read in tx at the first call and
+// answered again, failure included, at every later one. A phase worker's entry (enter) hands the
+// one read to the row it raises (stepRunRow) and to its agent's baseline (baselineTold), both
+// before its start writes the step's run (startStep), so each reads what a read of its own would,
+// and an entry that needs neither reads nothing.
+func (e *Engine) onceLatestRuns(ctx context.Context, tx pgx.Tx, issue string) latestRuns {
+	return sync.OnceValues(func() ([]record.Run, error) { return e.store.Runs(ctx, tx, []string{issue}) })
 }
 
 // startNamedStep writes the start of step, the step s's task stands in on s's walk (standingStep),
@@ -677,7 +695,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 	}
 	if step.at == phase.Accepting {
 		place := step.place.TaskPlace()
-		if err := e.baselineTold(ctx, tx, s.issue, s.walk, agentOf(s.walk, place), step.agent, agent); err != nil {
+		if err := e.baselineTold(ctx, tx, s.issue, s.walk, agentOf(s.walk, place), step.agent, agent, e.onceLatestRuns(ctx, tx, s.issue.Key)); err != nil {
 			return err
 		}
 	}

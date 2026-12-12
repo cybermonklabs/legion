@@ -715,7 +715,9 @@ func TestTheRefreshPassesOverADroppedRolesClaimAndRefreshesAPlanAgentsClaim(t *t
 // waits for that credential. Each row has its control: the same launch of a role that names an App,
 // which starts in the same pod, so no refusal is the rig's own. Each row runs again for the
 // reviewer's slot, where the store holds the reviewer's claim as a key's at the checker's step and
-// the plan that moved that key there (keyedReviewerAtADroppedStep).
+// the plan that moved that key there (keyedReviewerAtADroppedStep); there a launcher waiting for no
+// credential, which readies a start by its slot, refuses the row and its control alike
+// (readiesOtherWorkspace).
 func TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart(t *testing.T) {
 	t.Parallel()
 	const checker claim.Role = "checker"
@@ -750,6 +752,7 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart(t
 		})
 	}
 	const noAppRefusal = "write its slot's github credential: the role checker is none of Legion's"
+	const slotRefusal = "was built before its launchers readied a start's workspace by its role"
 	defined := appauth.DeploymentApps{checker: appauth.Implement, "critic": appauth.Review}
 	for _, keyed := range []bool{false, true} {
 		for _, tc := range []struct {
@@ -787,7 +790,15 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart(t
 				})()
 				launcher := redialWaiting(t, g, token, 0, false, tc.waits)
 				again, err := restarted.Spawn(g.ctx, nextGeneration(testSpec(t, token, checker, testTree), 2))
-				if tc.refusal == "" {
+				refusal := tc.refusal
+				if keyed && !tc.waits {
+					// A launcher before the credential wait readies a start by its slot, so a
+					// reviewer's claim at the checker's step cannot start in the reviewer's slot in
+					// that pod whether or not the deployment defines the checker; the pod's round
+					// replaces it.
+					refusal = slotRefusal
+				}
+				if refusal == "" {
 					if err != nil || again.Sandbox == nil || again.Sandbox.PodUID != loc.Sandbox.PodUID {
 						t.Fatalf("Spawn of generation 2 as the checker = %+v, %v, want it started in the kept pod %s", again.Sandbox, err, loc.Sandbox.PodUID)
 					}
@@ -796,8 +807,8 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart(t
 					}
 					return
 				}
-				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
-					t.Fatalf("Spawn of generation 2 as the checker = %v, want it refused with %q", err, tc.refusal)
+				if err == nil || !strings.Contains(err.Error(), refusal) {
+					t.Fatalf("Spawn of generation 2 as the checker = %v, want it refused with %q", err, refusal)
 				}
 				if got := launcher.commands(); got != "" {
 					t.Errorf("the refused launch sent the launcher of %s %q, want nothing", token, got)

@@ -16,7 +16,7 @@ import (
 
 // twoReviewerClaims seeds LEGION-208 in reviewing with tasks a and b each at its reviewer step,
 // each on its own branch with its own pull request, and c, which needs both, waiting: a's step
-// runs on the reviewer's own claim and b's on its second agent's, reviewer-2 (record.PlaceAgents),
+// runs on the reviewer's own claim and b's on its second agent's, reviewer-2 (record.PlaceAgent),
 // and b stands in state b. Each step's open run is on its claim (seedRunAt), a's at the higher
 // entry, so the reviewer's entry now across the issue (record.RoleEntryRun) is a's run's, the
 // role's own token, while b's own run is reviewer-2's. It answers the pool, the engine, the
@@ -109,7 +109,7 @@ func TestAFailureOrARetryNamingAClaimIsOfThatClaimsTask(t *testing.T) {
 // it: the step-worker fence of a completion and a move back (entryWorker over entryRunOn), the
 // start (placeClaim, the start's own rule, record.StepRunClaim) and the holder of the step's
 // design news (record.PhaseHolder) each name the claim the step's run will open on
-// (record.PlaceAgents). Task
+// (record.PlaceAgent). Task
 // a of LEGION-208, `implementer reviewer implementer` with the last step's agent implementer-2,
 // stands at that third step before its entry, its first two steps' runs ended; in a second issue
 // at its retro, which the agent of its last step of the type implementation runs, before the

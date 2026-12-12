@@ -9,15 +9,19 @@
 # It runs `dispatch steps --issue <KEY>` once for each --issue, in the order given, and prints
 # what each run printed. lib/step-models-check.ts then judges the records. --daemon-log names the
 # daemon's JSON log, whose lines "workflow: a step used a read of its agent's calls" it reads.
-# --agents names a JSON file that gives each claim its harness (omp or claude), its transcript
-# and its setModel. setModel is the model that the deployment's settings give the claim's role.
-# Read it from those settings, never from a record, and keep a copy of the settings as evidence.
+# --agents gives each claim its harness (omp or claude), transcript and setModel, and may give it
+# setModelByRole, an object from each role to its configured model. setModel is the model of the
+# claim's own role, including numbered agents and the architect's acceptance; setModelByRole
+# supplies or overrides each step's role model on a keyed claim. Each key is a claim token,
+# legion-<project>-<issue>-<name>. Read the models from settings, never from a step record.
+# Keep a copy of those settings as evidence.
 #
 # For each harness of the agents file, c-real takes the first step that its agent ended. Both
 # reads of that step must lie more than 2 s from any response of the transcript. The end read
 # leaves out the response of the step's completion call, a call of the legion tool with the op
-# handoff_complete or sign_off. The step's set model must be the settings'. Its counts must be
-# known, at least 1, and equal to the transcript's responses between the two reads, with the
+# handoff_complete or sign_off. The step's set model must be its own role's configured model,
+# and a role with no model on that claim is UNKNOWN unless another test fails. Its counts must
+# be known, at least 1, and equal to the transcript's responses between the reads, with the
 # completion's response. No record may name a model its transcript does not hold.
 # live-at-both-reads holds a step that another fact ended to the same four things. --lower-one
 # lowers the first count of each taken step by 1, the negative control. Each verdict whose

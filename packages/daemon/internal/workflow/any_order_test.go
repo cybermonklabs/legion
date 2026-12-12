@@ -27,9 +27,16 @@ func reportsHandoff(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string
 // (rootsSignOff).
 func signsOff(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(t.Context(), pool, "api", "sign-off-"+key, rootsSignOff(t, pool, engine, key), engine, admissionStub{})
+	return signsOffAs(t, pool, engine, key, "sign-off-"+key)
+}
+
+// signsOffAs is signsOff under the fact id id, for a test that signs key off more than once and
+// gives each sign-off its own id.
+func signsOffAs(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, id string) intake.Result {
+	t.Helper()
+	result, err := intake.ApplyFact(t.Context(), pool, "api", id, rootsSignOff(t, pool, engine, key), engine, admissionStub{})
 	if err != nil {
-		t.Fatalf("the sign-off of %s: %v", key, err)
+		t.Fatalf("the sign-off %s of %s: %v", id, key, err)
 	}
 	return result
 }

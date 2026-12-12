@@ -320,20 +320,13 @@ func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 	}
 }
 
-// CanMoveBack holds every pair MovePairs holds but the 29 no line of a task Supported takes makes
-// as a move back, written out here rather than read from the checks: each step phase to retro or
-// to merging, and retro to merging, since the retro and the merge end every line, and
-// implementing to testing, reviewing or accepting, since the steps that read the implementer's
-// pull request come after it; and the 15 pairs of step, step-step among them, since no task this
-// release takes holds a step of a role the deployment defines. Among the 28 it holds: a move back
-// of another order than today's (testing-reviewing, on implementer reviewer tester), a planner's
-// move back to the implementer (planning-implementing, on implementer planner), and the merge's
-// move back to the retro.
+// CanMoveBack holds every pair except moves into the once-only end phases and
+// pairs of step, which this release's public plan checks do not take.
 func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 	never := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
 		"planning-merging", "implementing-merging", "testing-merging", "reviewing-merging", "accepting-merging",
-		"retro-merging", "implementing-testing", "implementing-reviewing", "implementing-accepting",
+		"retro-merging",
 		"step-planning", "step-implementing", "step-testing", "step-reviewing", "step-accepting", "step-retro", "step-merging",
 		"planning-step", "implementing-step", "testing-step", "reviewing-step", "accepting-step", "retro-step", "merging-step",
 		"step-step",
@@ -345,9 +338,38 @@ func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 			t.Errorf("CanMoveBack(%s, %s) = %t, want %t", from, to, can, fires)
 		}
 	}
-	for _, move := range [][2]phase.Phase{{phase.Testing, phase.Reviewing}, {phase.Planning, phase.Implementing}, {phase.Merging, phase.Retro}} {
+	for _, move := range [][2]phase.Phase{{phase.Testing, phase.Reviewing}, {phase.Planning, phase.Implementing}, {phase.Merging, phase.Retro},
+		{phase.Implementing, phase.Reviewing}, {phase.Implementing, phase.Implementing}} {
 		if !CanMoveBack(move[0], move[1]) {
 			t.Errorf("CanMoveBack(%s, %s) = false, want a move back", move[0], move[1])
 		}
+	}
+}
+
+func TestEveryMoveBackIsAMovePair(t *testing.T) {
+	t.Parallel()
+	for pair := range movesBack() {
+		if _, _, ok := phase.ParsePair(pair); !ok {
+			t.Errorf("movesBack holds %q, which phase.MovePairs does not", pair)
+		}
+	}
+}
+
+// Lowering the bound to two loses moves requiring the first implementer and two later steps.
+func TestMovesBackPairsLoseNoPairPastMostEnumeratedSteps(t *testing.T) {
+	t.Parallel()
+	at, past := movesBackOf(mostEnumeratedSteps), movesBackOf(mostEnumeratedSteps+1)
+	if !reflect.DeepEqual(at, past) {
+		var lost []string
+		for _, pair := range phase.MovePairs() {
+			if past[pair] && !at[pair] {
+				lost = append(lost, pair)
+			}
+		}
+		t.Fatalf("the tasks of at most %d steps make %d pairs, and those of at most %d make %d: the bound loses %q",
+			mostEnumeratedSteps, len(at), mostEnumeratedSteps+1, len(past), lost)
+	}
+	if got := movesBack(); !reflect.DeepEqual(got, at) {
+		t.Fatalf("CanMoveBack's set = %v, want %v", got, at)
 	}
 }

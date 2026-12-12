@@ -416,10 +416,9 @@ func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	seedTaskBranch(t, pool, root.Key, "p", claim.TaskBranch(root.Key, "p"))
 	firstStep(t, pool, engine, root.Key)
 	taskMoves(t, pool, engine, root.Key, "x", TriggerTesterPassed, "")
-
-	tasks := tasksOf(t, pool, engine, root.Key)
-	assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitAgent)
-	assertWaits(t, tasks, "m", stepPlace(1), record.StepWaitNone)
+	standing := tasksOf(t, pool, engine, root.Key)
+	assertWaits(t, standing, "a", stepPlace(1), record.StepWaitAgent)
+	assertWaits(t, standing, "m", stepPlace(1), record.StepWaitNone)
 	return pool, engine, root
 }
 

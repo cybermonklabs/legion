@@ -90,9 +90,8 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // lifecycles, the design gates, the outbox rows of the starts owed (OwedStarts), the Dispatch
 // mirror with its claims (DispatchIssuesOf, DispatchChildren), the plan rows each issue's
 // record reads its running steps from (issueColumns' last column, pods.RunningColumn,
-// Issue.Running), the daemon's claims, whose recorded role says whether each such step is of its
-// agent's own role and so which claim it runs on (pods.AgentRoleSQL, PlanStep.OfAnotherRole), the
-// step-run rows the record of an issue at step, or held from step, computes its step role from
+// Issue.Running), the daemon's claims, and the step-run rows the record of an issue at step,
+// or held from step, computes its step role from
 // (observedStepRoleColumn, pods.StepRoleSQL, Issue.ObservedStepRole), and the delivery rank state
 // the line is ordered by (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
@@ -1197,7 +1196,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	issue.ObservedStepRole = claim.Role(observedStepRole)
 	// Decode running steps only where the stored standing names a step.
 	if standsAtStep(PlacedAt(issue)) {
-		rows, planned, err := pods.DecodeRunning(ctx, running)
+		rows, planned, err := pods.DecodeRunning(running)
 		if err != nil {
 			return nil, fmt.Errorf("issue %s: %w", issue.Key, err)
 		}
@@ -1238,7 +1237,7 @@ func readStepRows(ctx context.Context, tx pgx.Tx, query builtSQL, what string, i
 	if err := tx.QueryRow(ctx, string(query), issue.Key, int64(issue.Generation)).Scan(&raw); err != nil {
 		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
 	}
-	rows, planned, err := pods.DecodeRunning(ctx, raw)
+	rows, planned, err := pods.DecodeRunning(raw)
 	if err != nil {
 		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
 	}
@@ -1306,7 +1305,7 @@ func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (m
 		if err := rows.Scan(&key, &raw); err != nil {
 			return nil, fmt.Errorf("read the task acts of %s: %w", project, err)
 		}
-		steps, _, err := pods.DecodeRunning(ctx, raw)
+		steps, _, err := pods.DecodeRunning(raw)
 		if err != nil {
 			return nil, fmt.Errorf("decode the task acts of %s: %w", key, err)
 		}
@@ -3838,6 +3837,20 @@ func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Toke
 		return "", "", fmt.Errorf("read the session of claim %s: %w", token, err)
 	}
 	return session, plan.AgentID(agent), nil
+}
+
+func (s *Postgres) ClaimLaunchedSince(ctx context.Context, tx pgx.Tx, token claim.Token, generation uint64) (bool, error) {
+	if generation == 0 {
+		return false, nil
+	}
+	var stored int64
+	if err := tx.QueryRow(ctx, "select generation from claims where token = $1 for update", string(token)).Scan(&stored); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read the generation of claim %s: %w", token, err)
+	}
+	return uint64(stored) > generation, nil
 }
 
 // IssueClaim is one stored claim of an issue: its token, which names its agent, and its stored
@@ -7104,9 +7117,9 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 }
 
 // StartsWaitingForPodSince is, for each issue of project, the starts whose row waits because the
-// issue's pod was built without the slot its claim runs in or the role of its step, or, for a start
-// on a task's own branch, by a daemon whose shim cannot adopt that branch
-// (pods.StartWaitsForPodSQL), one for each role, claim and task branch and in the order of its
+// issue's pod was built without the slot its claim runs in or the role of its step, cannot adopt
+// the task branch it starts on, or cannot change the claim's role until the slot's launcher is
+// updated (pods.StartWaitsForPodSQL), one for each role, claim and task branch and in the order of its
 // oldest row, each with the claim it acts on (SuperviseRequest.ClaimOf: the claim its row names,
 // else the role's own), the slot that claim runs in (claim.Token.Slot), its branch, the row's task
 // branch, "" for the issue's own, and when its wait began: the oldest awaits_pod_since of its rows
@@ -7684,7 +7697,8 @@ type roleRunIdentity struct {
 	named      claim.Token
 }
 
-// RoleRuns reads the queued supervise rows and the claims of keys in two bounded queries. The
+// RoleRuns reads the queued supervise rows and the claims of keys in two bounded queries,
+// keeping each role's queued rows and each claim's role-local entries apart. The
 // outbox query reads the selected issues' supervise rows by the outbox_issue index with each
 // payload's role and generation as text, whether it is a start and the claim it names, each row's
 // age in the store's own clock (QueuedSupervise.Age) and whether a live lease holds the row at that
@@ -7749,10 +7763,7 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 		tokens = append(tokens, string(key.token))
 	}
 
-	rows, err := tx.Query(ctx, `select `+outboxColumns+`, coalesce(payload->>'role', ''), coalesce(payload->>'generation', ''),
-		coalesce(payload->>'claim', ''),
-		coalesce(payload->>'op', '') = 'start', now() - created_at, coalesce(lease_token <> '' and lease_until > now(), false)
-		from outbox where kind = $1 and issue = any($2) order by id`, string(OutboxKindSupervise), issues)
+	rows, err := tx.Query(ctx, queuedSuperviseSQL, string(OutboxKindSupervise), issues)
 	if err != nil {
 		return nil, fmt.Errorf("read the queued role runs of %d issues: %w", len(issues), err)
 	}
@@ -7771,15 +7782,10 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 		if !wanted {
 			continue
 		}
-		decoded, err := DecodeOutboxPayload(row)
+		request, err := decodeSupervise(row)
 		if err != nil {
 			rows.Close()
 			return nil, err
-		}
-		request, ok := decoded.(SuperviseRequest)
-		if !ok {
-			rows.Close()
-			return nil, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
 		}
 		run := runs[token]
 		run.Queued = append(run.Queued, QueuedSupervise{ID: row.ID, Request: request, Attempts: row.Attempts,
@@ -7800,6 +7806,72 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 		return nil, err
 	}
 	return runs, nil
+}
+
+// queuedSuperviseSQL reads the outbox rows of kind $1 of the issues $2 names, oldest first, with
+// each payload's role, generation and named claim, whether it starts, the row's age and whether a
+// live lease holds it: the one select of queued supervise rows RoleRuns and ClaimQueued share.
+const queuedSuperviseSQL = `select ` + outboxColumns + `, coalesce(payload->>'role', ''), coalesce(payload->>'generation', ''),
+	coalesce(payload->>'claim', ''), coalesce(payload->>'op', '') = 'start',
+	now() - created_at, coalesce(lease_token <> '' and lease_until > now(), false)
+	from outbox where kind = $1 and issue = any($2) order by id`
+
+// decodeSupervise decodes a supervise row's payload as strictly as the outbox does
+// (DecodeOutboxPayload), and refuses a payload that decodes to another kind's request: the one
+// decode of a queued supervise row that RoleRuns and ClaimQueued share.
+func decodeSupervise(row OutboxRow) (SuperviseRequest, error) {
+	decoded, err := DecodeOutboxPayload(row)
+	if err != nil {
+		return SuperviseRequest{}, err
+	}
+	request, ok := decoded.(SuperviseRequest)
+	if !ok {
+		return SuperviseRequest{}, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
+	}
+	return request, nil
+}
+
+// ClaimQueued reads issue's supervise rows (queuedSuperviseSQL), oldest first, with each
+// payload's role, generation and named claim, and keeps the rows of generation that reach token
+// (SuperviseRequest.ClaimOf's rule: the claim a row names, else its role's own token), decoding
+// only those, as RoleRuns decodes only the rows of its keys.
+func (s *Postgres) ClaimQueued(ctx context.Context, tx pgx.Tx, token claim.Token, issue string, generation uint64) ([]QueuedSupervise, error) {
+	project, err := claim.ProjectToken(keyProject(issue))
+	if err != nil {
+		return nil, fmt.Errorf("read the queued rows of claim %s of %s: %w", token, issue, err)
+	}
+	at := strconv.FormatUint(generation, 10)
+	rows, err := tx.Query(ctx, queuedSuperviseSQL, string(OutboxKindSupervise), []string{issue})
+	if err != nil {
+		return nil, fmt.Errorf("read the queued rows of claim %s of %s: %w", token, issue, err)
+	}
+	defer rows.Close()
+	var queued []QueuedSupervise
+	for rows.Next() {
+		var role, rowGeneration string
+		var named claim.Token
+		var age time.Duration
+		var start, running bool
+		row, err := scanOutbox(rows, &role, &rowGeneration, &named, &start, &age, &running)
+		if err != nil {
+			return nil, fmt.Errorf("read the queued rows of claim %s of %s: %w", token, issue, err)
+		}
+		if rowGeneration != at {
+			continue
+		}
+		if reached, err := ClaimOrOwn(project, issue, claim.Role(role), named); err != nil || reached != token {
+			continue
+		}
+		request, err := decodeSupervise(row)
+		if err != nil {
+			return nil, err
+		}
+		queued = append(queued, QueuedSupervise{ID: row.ID, Request: request, Attempts: row.Attempts, Running: running, Age: age})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the queued rows of claim %s of %s: %w", token, issue, err)
+	}
+	return queued, nil
 }
 
 // RoleClaims reads the claims of tokens and nothing else, keyed by token: RoleRuns' second
@@ -7870,8 +7942,10 @@ func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string
 
 // readRoleClaims hands each claim of tokens to found, in no order: the one statement RoleRuns and
 // RoleClaims share, with the task pending on each claim read beside it (the two tables are
-// written apart and read together, as claimSelect reads them). The task's id is read with it,
-// since the id is what says a delivery is the daemon's own delivery of a relaunch's record, which
+// written apart and read together, as claimSelect reads them). The role the claim holds is read
+// with it (RoleClaim.Role), beside each role's own entry count (RoleClaim.GivenEntryOf). The task's
+// id is read with it, since the id is what says a delivery is the daemon's own delivery of a
+// relaunch's record, which
 // a reader of a role run reads as no work (supervise.Delivery.Relaunch; workflow's owed and
 // readyWorkerTask). So is whether the task is one of news alone (supervise.Delivery.NewsOnly),
 // read from the delivery's own column (pending_task_deliveries.news_only), which is no task of its

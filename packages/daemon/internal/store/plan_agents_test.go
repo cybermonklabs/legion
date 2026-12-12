@@ -94,11 +94,10 @@ func TestThePlanAgentsAreTheAgentsOfThePlanInForce(t *testing.T) {
 	}
 }
 
-// A plan edit before claim creation changes the role its first start will use. Once the claim
-// exists, its recorded role survives removal of that first place. Slots and starts must agree.
-// Controls: always reading the current plan fails the claim-created case; always using run
-// history fails the pre-claim case. Neither case may rewrite an earlier run's stored worker.
-func TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved(t *testing.T) {
+// A plan edit keeps the key's claim while changing the role of its next step. The pod's slot
+// keeps the claim's current role until its start changes that role with the credential wait.
+// Neither case may rewrite an earlier run's stored worker.
+func TestAPlanEditKeepsAKeysClaimAndItsEarlierRunAcrossRoles(t *testing.T) {
 	t.Parallel()
 	for _, delivered := range []bool{false, true} {
 		t.Run(map[bool]string{false: "start awaiting delivery", true: "claim created"}[delivered], func(t *testing.T) {
@@ -180,12 +179,7 @@ func TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved(t *tes
 					return err
 				}
 				wantWorker := token
-				if delivered {
-					if wantWorker, err = claim.NewToken("legion", key, claim.RoleTester); err != nil {
-						return err
-					}
-				}
-				if step.OfAnotherRole != delivered || worker != wantWorker {
+				if worker != wantWorker {
 					t.Fatalf("the remaining step = %+v, worker %s; want %s", step, worker, wantWorker)
 				}
 				prior, found, err := records.LatestRun(ctx, tx, key,
@@ -201,11 +195,10 @@ func TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved(t *tes
 	}
 }
 
-// A retained canonical role name cannot become another role's claim before its first start.
-// checker is configured but absent from all current plan/claim rows: only configuration can
-// reserve its identity. Controls: ignoring reservations gives the tester implementer's canonical
-// token; using only built-in or recorded roles gives it checker in the second case.
-func TestARetainedRoleNameCannotTakeAnotherRolesClaimOrSlot(t *testing.T) {
+// A key keeps its retained name even when its next step is of another role. It never takes the
+// independent agent's claim. A canonical role slot keeps its own App before the keyed claim's
+// start writes that step's credential; PlanAgents does not replace the role slot's App.
+func TestARetainedRoleNameKeepsAKeysClaimWithoutTakingAnotherAgentsSlot(t *testing.T) {
 	t.Parallel()
 	for _, reserved := range []claim.Role{claim.RoleImplementer, "checker"} {
 		t.Run(string(reserved), func(t *testing.T) {
@@ -290,17 +283,13 @@ func TestARetainedRoleNameCannotTakeAnotherRolesClaimOrSlot(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				own, err := claim.NewToken("legion", key, claim.RoleTester)
+				keyedToken, err := claim.NewToken("legion", key, reserved)
 				if err != nil {
 					return err
 				}
-				forbidden, err := claim.NewToken("legion", key, reserved)
-				if err != nil {
-					return err
-				}
-				if !testStep.OfAnotherRole || tester != own || tester == forbidden || tester == worker {
-					t.Fatalf("test/work claims = %s/%s, plan step %+v; want distinct roles, tester %s and never %s",
-						tester, worker, testStep, own, forbidden)
+				if tester != keyedToken || tester == worker {
+					t.Fatalf("test/work claims = %s/%s, plan step %+v; want the retained claim %s and an independent worker",
+						tester, worker, testStep, keyedToken)
 				}
 				running, err := records.RunningSteps(ctx, tx, issue, record.PhaseCopy{Phase: phase.Implementing})
 				if err != nil {
@@ -310,8 +299,8 @@ func TestARetainedRoleNameCannotTakeAnotherRolesClaimOrSlot(t *testing.T) {
 					t.Fatalf("running projections = %+v; want both independent tasks", running)
 				}
 				for _, step := range running {
-					if step.Task == "test" && (step.Agent != claim.Agent(reserved) || step.RunsAsAgent != "tester") {
-						t.Fatalf("the tester's running projection = %+v; want retained logical name and tester claim", step)
+					if step.Task == "test" && (step.Agent != claim.Agent(reserved) || step.RunsAsAgent != claim.Agent(reserved)) {
+						t.Fatalf("the tester's running projection = %+v; want its retained key's claim", step)
 					}
 				}
 				return nil
@@ -321,24 +310,18 @@ func TestARetainedRoleNameCannotTakeAnotherRolesClaimOrSlot(t *testing.T) {
 			agents, err := st.PlanAgents(ctx, "legion", key)
 			want := map[claim.Agent]claim.Role{workName: claim.RoleImplementer}
 			if err != nil || !maps.Equal(agents, want) {
-				t.Fatalf("plan slots = %v (%v), want %v: the tester uses its canonical tester slot, never %s's App",
-					agents, err, want, reserved)
+				t.Fatalf("plan slots = %v (%v), want %v: the retained role slot keeps its own App until the launch writes the step's credential",
+					agents, err, want)
 			}
 		})
 	}
 }
 
-// Before any claim exists, a key's stored name and the role that owns it agree, whatever order the
-// owner's document lists its tasks in. The plan lists build-a (implementer, no key), build-b
-// (implementer:k) and audit (needs build-b, reviewer:k), in that order. audit is k's first task by
-// task id, so the store's own-role read gives k to reviewer, and k is named reviewer. build-b's
-// implementer step starts on the implementer's own claim beside build-a's, the accepted cost until
-// one claim spans roles. No claim serves two roles, and no step runs in a slot whose
-// App is another role's: the slot of each step's claim is that claim's plan agent's, holding that
-// agent's own role, or the step role's own.
-//
-// Control: naming agents in the document's order names k implementer-2, a numbered implementer,
-// while the own-role read gives k to reviewer, so audit's reviewer step runs on implementer-2.
+// Naming orders tasks by id before it assigns new agents. Key k starts with reviewer in audit,
+// whatever order the document lists audit and build-b in. Its implementer and reviewer steps
+// therefore share the reviewer-named claim, while build-a keeps its independent implementer.
+// The claim's launch gives it each step's role and credential; the initial pod slot's App does
+// not select the claim.
 func TestAKeysNameAgreesWithTheRoleThatOwnsItWhateverTheTaskOrder(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -391,7 +374,7 @@ func TestAKeysNameAgreesWithTheRoleThatOwnsItWhateverTheTaskOrder(t *testing.T) 
 			t.Fatalf("the agent %s is owned by %s: its stored name is another role's", name, own)
 		}
 	}
-	served := map[claim.Token]claim.Role{}
+	served := map[string]claim.Token{}
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := records.Plan(ctx, tx, key, 1)
 		if err != nil {
@@ -403,18 +386,7 @@ func TestAKeysNameAgreesWithTheRoleThatOwnsItWhateverTheTaskOrder(t *testing.T) 
 			if err != nil {
 				return err
 			}
-			if role, ok := served[worker]; ok && role != claim.Role(step.Role) {
-				t.Fatalf("the claim %s serves %s and %s's %s step: one claim of two roles", worker, role, task, step.Role)
-			}
-			served[worker] = claim.Role(step.Role)
-			_, name, _ := worker.Cut()
-			slot, planned := agents[name]
-			if !planned {
-				slot = claim.Role(name)
-			}
-			if slot != claim.Role(step.Role) {
-				t.Fatalf("%s's %s step runs on %s, whose slot holds the App of %s", task, step.Role, worker, slot)
-			}
+			served[task] = worker
 		}
 		return nil
 	}); err != nil {
@@ -428,7 +400,7 @@ func TestAKeysNameAgreesWithTheRoleThatOwnsItWhateverTheTaskOrder(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (map[claim.Token]claim.Role{implementer: claim.RoleImplementer, reviewer: claim.RoleReviewer}); !maps.Equal(served, want) {
+	if want := (map[string]claim.Token{"build-a": implementer, "build-b": reviewer, "audit": reviewer}); !maps.Equal(served, want) {
 		t.Fatalf("the claims the plan's steps start on = %v, want %v", served, want)
 	}
 }

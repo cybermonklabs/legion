@@ -768,7 +768,11 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return nil, err
 					}
-					left, err := h.r.engine.leftItsPhase(ctx, tx, s, row, entry, role, token)
+					of, _, err := h.r.engine.reportedRun(ctx, tx, s, intake.HandoffComplete{Issue: key, Role: role, Claim: token})
+					if err != nil {
+						return nil, err
+					}
+					left, err := h.r.engine.leftItsPhase(ctx, tx, s, row, entry, role, token, of)
 					if err != nil {
 						return nil, err
 					}

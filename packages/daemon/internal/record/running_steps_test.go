@@ -217,13 +217,14 @@ func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []Plan
 // and b in task id order, with the role, the phase and the agent of each, through Issue, Issues,
 // LiveIssues, SlottedIssues and TreeIssues alike. An issue held from implementing, its two running
 // tasks held for its hold's reason, reads the same two steps, each marked held as its task is.
-// RunningAt(implementing) holds a alone. Each step names two agents (PlaceAgents): the plan's name
-// of its agent (Agent) and the agent of the claim it runs on (RunsAsAgent), which is the step's
-// stored name: b's are r and r. So the running step whose plan agent is "r" is b, and "reviewer",
-// the role of b's step and no plan's name of a running step's agent, names none, nor does
-// "tester": the stopped task c stands at the tester's step, and a stopped task's step is no
-// running step. The run of r's claim, which b's run starts on, is b's (RunOfClaim), the reviewer's
-// own claim runs none, and the agent of the stopped task c runs no step, so its claim has no run.
+// RunningAt(implementing) holds a alone. Each step names two agents, each the one name PlaceAgent
+// gives: the plan's name of its agent (Agent) and the agent of the claim it runs on (RunsAsAgent),
+// which is the step's stored name: b's are r and r. So the running step whose plan agent is "r" is
+// b, and "reviewer", the role of b's step and no plan's name of a running step's agent, names
+// none, nor does "tester": the stopped task c stands at the tester's step, and a stopped task's
+// step is no running step. The run of r's claim, which b's run starts on, is b's (RunOfClaim), the
+// reviewer's own claim runs none, and the agent of the stopped task c runs no step, so its claim
+// has no run.
 // An issue on the default plan of today's line (seedAt) holds one
 // step of the task default, at the place of its phase on that line, with the role of that phase,
 // and none while it stands at admitted, where it has no plan rows.
@@ -475,7 +476,7 @@ func TestAParentHeldForItsChildrenReadsTheStepAtItsMergeAsItsRetros(t *testing.T
 	records := NewStore()
 	retro, merge := TaskPlace{Kind: PlaceRetro}, TaskPlace{Kind: PlaceMerge}
 	// The retro runs on the claim of the stored name of the task's last implementation step,
-	// builder, as every planned step runs on its stored name (PlaceAgents).
+	// builder, as every planned step runs on its stored name (PlaceAgent).
 	atRetro := []RunningStep{{Task: "a", Place: retro, Role: claim.RoleImplementer, Phase: phase.Retro, Agent: "builder", RunsAsAgent: "builder", Held: true}}
 	atMerge := []RunningStep{{Task: "a", Place: merge, Role: claim.RoleMerger, Phase: phase.Merging, Agent: "merger", RunsAsAgent: "merger"}}
 	heldAtMerge := []RunningStep{{Task: "a", Place: merge, Role: claim.RoleMerger, Phase: phase.Merging, Agent: "merger", RunsAsAgent: "merger", Held: true}}

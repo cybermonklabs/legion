@@ -32,6 +32,8 @@ gh run download <run id>    # every evidence directory the run uploaded
 Each job writes its evidence to one directory and uploads it as `e2e-<script>-<run id>-<run attempt>`, on a pass and on a failure.
 The job sets the evidence variable of the script it runs, as `.github/e2e-scripts.json` names each, so that script writes its transcript and its logs there:
 
+- `AGENTS_EVIDENCE_DIR`
+
 - `AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR`
 
 - `BEHIND_ENTRY_FENCE_EVIDENCE_DIR`

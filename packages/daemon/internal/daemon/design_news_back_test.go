@@ -46,10 +46,6 @@ func (r *newsReconcileRig) planSteps(key string, position int, words ...string) 
 // and its draft carries that empty move back. A member in accepting whose task holds no
 // acceptance is an error. Read from the default steps, the answer would name the first case's
 // phases in every case.
-//
-// The fault the acceptance-first row catches is that task's news refused at its send (its
-// control: workflow.MoveBackTargets's `if at < 0 {` read as `if at < 1 {`, under which moveBackOf
-// answers an error for it).
 func TestTheAcceptingAnswerReadsTheTasksStepsBeforeTheAcceptance(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

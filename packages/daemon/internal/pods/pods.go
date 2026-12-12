@@ -238,15 +238,14 @@ type IdleRoot struct {
 	Answered       bool
 }
 
-// StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
-// because the issue's pod was built before the deployment defined its role (the outbox's
-// roleWaitsForItsPod), or because it is a start on a task's own branch and a daemon whose shim
-// cannot adopt that branch made the pod (taskBranchWaitsForItsPod), and operators read it there.
+// StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits for the
+// issue's live pod: it lacks the slot or role (roleWaitsForItsPod), task-branch adoption
+// (taskBranchWaitsForItsPod), or a launcher that can change the slot's claim's role safely
+// (reroleWaitsForCredential, runtime.DriftCredentialWait). Operators read it there.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
-// StartWaitsForPodSQL is the predicate of a start that waits for the issue's pod, built before the
-// deployment defined its role or, for a start on a task's own branch, by a daemon whose shim cannot
-// adopt that branch (StartWaitsForPodPrefix), over row, an SQL name of the outbox row: a supervise
+// StartWaitsForPodSQL is the predicate of a start that waits for the issue's pod, for one of the
+// causes StartWaitsForPodPrefix names, over row, an SQL name of the outbox row: a supervise
 // start whose awaits_pod_since is set. record.Store.RetryOutbox sets that column when a try of
 // the row ends in a wait for the pod (runtime.ErrAwaitsPodUpdate) and clears it at every other
 // end of a try, and every write that resets the row's attempt clears it too, so the column alone
@@ -380,21 +379,19 @@ func QueuedStartStandsSQL(row string) string {
 // merger's own, which no plan step names, and its row carries the step for the one read of a merge
 // as the retro: a parent held for its children before both, which stands at its retro on every
 // line (record.RunningOf). Role, Key, Agent and At are that step's role, agent key, agent name and
-// place (record.PlanStep's Role, AgentKey, Agent and Position), and OfAnotherRole whether that step
-// is of another role than its agent's own (OfAnotherRoleSQL, record.PlanStep.OfAnotherRole), each
-// empty, zero or false where the task has no such step: a retro or a merge of a task with no step
+// place (record.PlanStep's Role, AgentKey, Agent and Position), each empty or zero where the task
+// has no such step: a retro or a merge of a task with no step
 // of the type implementation. It holds the rows as the store keeps them and decides nothing:
 // record.RunningOf reads the steps from them.
 type RunningRow struct {
-	Task          string `json:"task"`
-	Held          bool   `json:"held"`
-	Kind          string `json:"kind"`
-	Position      int    `json:"position"`
-	Role          string `json:"role"`
-	Key           string `json:"key"`
-	Agent         string `json:"agent"`
-	At            int    `json:"at"`
-	OfAnotherRole bool   `json:"of_another_role"`
+	Task     string `json:"task"`
+	Held     bool   `json:"held"`
+	Kind     string `json:"kind"`
+	Position int    `json:"position"`
+	Role     string `json:"role"`
+	Key      string `json:"key"`
+	Agent    string `json:"agent"`
+	At       int    `json:"at"`
 }
 
 // RunningColumn is the one read of an issue's running steps from its plan rows: an SQL expression
@@ -434,27 +431,17 @@ func AgentWaitersColumn(key, generation string) string {
 
 // stepsColumn is the read RunningColumn, StoppedColumn, ActsColumn and AgentWaitersColumn make, of
 // the tasks the SQL condition which names, over their alias t, in the SQL order order names.
-// Pick the steps before resolving their distinct named agents, so sharing an agent across tasks
-// reads its claim once. Join those materialized roles as a set, not a per-step subquery.
-// The parenthesized groups keep each concatenation chain short, so the claims walk reads every
-// statement that embeds this text within its depth (internal/textcheck/claimwalk's maxDepth, 64).
 func stepsColumn(key, generation, which, order string) string {
-	return (`case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
-		`coalesce((with task_steps as materialized (`) +
-		(`select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, t.step_wait_since,
-			a.role, a.agent_key, a.agent, a.position as at
-			from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s
-			where s.issue = t.issue and s.generation = t.generation and s.task = t.task
-			and (t.running_kind = 'step' and s.position = t.position or t.running_kind in ('retro', 'merge') and s.type = 'implementation')
-			order by s.position desc limit 1) a on true
-			where t.issue = ` + key + ` and t.generation = ` + generation + ` and ` + which +
-			` and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)),
-			` + AgentRolesCTE("task_steps") + ` `) +
-		(`select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind,
-			'position', t.position, 'role', coalesce(t.role, ''), 'key', coalesce(t.agent_key, ''), 'agent', coalesce(t.agent, ''),
-			'at', coalesce(t.at, 0), 'of_another_role', coalesce(` + OfAnotherRoleSQL("t") +
-			`, false)) order by ` + order + `)
-			from task_steps t ` + AgentRoleJoinSQL("t") + `), '[]') end`)
+	return `case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
+		`coalesce((select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind, ` +
+		`'position', t.position, 'role', coalesce(a.role, ''), 'key', coalesce(a.agent_key, ''), 'agent', coalesce(a.agent, ''), ` +
+		`'at', coalesce(a.position, 0)) order by ` + order + `) ` +
+		`from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s ` +
+		`where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
+		`and (t.running_kind = 'step' and s.position = t.position or t.running_kind in ('retro', 'merge') and s.type = 'implementation') ` +
+		`order by s.position desc limit 1) a on true ` +
+		`where t.issue = ` + key + ` and t.generation = ` + generation + ` and ` + which + ` ` +
+		`and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)), '[]') end`
 }
 
 // ClaimRolesOf lists canonical role-claim identities from the deployment, including Legion's
@@ -502,15 +489,14 @@ func ClaimNameReserved(ctx context.Context, name claim.Agent, role claim.Role) b
 	return slices.Contains(roles, claim.Role(name))
 }
 
-// AgentRoleSQL is the own role of a named agent identified by issue, generation and agent.
-// Its claim's recorded role decides after that claim exists. Before then, its first step in the
-// current plan supplies the role, by task id byte for byte (collate "C") and then place: the one
-// order record.NameAgents names new agents in. AgentRolesSQL applies this expression only after
-// deduplicating the agents a read needs. A stored run's worker remains its own recorded claim,
-// independent of later plan changes.
-// The parenthesized groups here and in AgentRolesSQL, AgentRoleJoinSQL and OfAnotherRoleSQL keep
-// each concatenation chain short, so the claims walk reads every statement that embeds them within
-// its depth (internal/textcheck/claimwalk's maxDepth, 64).
+// AgentRoleSQL supplies the App of a plan agent's pod slot before a launch: the claim's current
+// role where it exists, otherwise the first step's role in naming order (task id, then place).
+// AgentRolesSQL applies this expression only after deduplicating the agents a read needs. A start
+// selects its claim by the stored agent name and changes that claim to its step's role after the
+// credential wait. A stored run keeps its own worker and role.
+// The parenthesized groups here and in AgentRolesSQL keep each concatenation chain short, so the
+// claims walk reads every statement that embeds them within its depth
+// (internal/textcheck/claimwalk's maxDepth, 64).
 func AgentRoleSQL(step string) string {
 	token := (`'legion-' || (select regexp_replace(lower(agent_issue.project), '[^a-z0-9]', '', 'g') from issues agent_issue ` +
 		`where agent_issue.key = ` + step + `.issue) || '-' || lower(` + step + `.issue) || '-' || `) + step + `.agent`
@@ -520,49 +506,22 @@ func AgentRoleSQL(step string) string {
 			`and agent_step.agent_key <> 'owner' order by agent_step.task collate "C", agent_step.position limit 1))`)
 }
 
-// AgentRolesSQL reads one own role for each distinct named agent of the bounded steps relation.
-// AgentRolesCTE materializes it before a join to the steps, so a claim's token is probed once even
-// when several steps share the name. Owner and unnamed migrated steps name no agent.
+// AgentRolesSQL reads one own role for each distinct named agent of the bounded steps relation,
+// so a claim's token is probed once even when several steps share the name. Owner and unnamed
+// migrated steps name no agent.
 func AgentRolesSQL(steps string) string {
 	return (`select agent.issue, agent.generation, agent.agent, ` + AgentRoleSQL("agent") + ` as role `) +
 		(`from (select distinct issue, generation, agent from ` + steps + ` where agent <> '' and agent_key <> 'owner') agent`)
 }
 
-// AgentRolesCTE declares agent_roles, the materialized AgentRolesSQL of the bounded steps
-// relation, for a statement that joins it to each of those steps by AgentRoleJoinSQL.
-func AgentRolesCTE(steps string) string {
-	return `agent_roles as materialized (` + AgentRolesSQL(steps) + `)`
-}
-
-// AgentRoleJoinSQL joins the plan step alias step to its agent's row of agent_roles
-// (AgentRolesCTE) as agent_role, by issue, generation and agent. That relation holds one row for
-// each distinct named agent, so the join repeats no step; OfAnotherRoleSQL reads its role.
-func AgentRoleJoinSQL(step string) string {
-	return (`left join agent_roles agent_role on agent_role.issue = ` + step + `.issue`) +
-		(` and agent_role.generation = ` + step + `.generation and agent_role.agent = ` + step + `.agent`)
-}
-
-// OfAnotherRoleSQL compares the plan step alias step with its agent's own role, agent_role.role,
-// which AgentRoleJoinSQL joins. Owner and unnamed migrated steps have no named issue agent. After
-// a run starts, readers take the worker from that run's stored claim.
-func OfAnotherRoleSQL(step string) string {
-	return (`(` + step + `.agent <> '' and ` + step + `.agent_key <> 'owner' and `) +
-		(step + `.role <> agent_role.role)`)
-}
-
 // DecodeRunning reads what RunningColumn, StoppedColumn and ActsColumn answer: planned is false
 // for NULL, a run with no plan rows, and rows is the array otherwise, in its order.
-func DecodeRunning(ctx context.Context, raw []byte) (rows []RunningRow, planned bool, err error) {
+func DecodeRunning(raw []byte) (rows []RunningRow, planned bool, err error) {
 	if raw == nil {
 		return nil, false, nil
 	}
 	if err := json.Unmarshal(raw, &rows); err != nil {
 		return nil, false, fmt.Errorf("decode the plan rows %s: %w", raw, err)
-	}
-	for i := range rows {
-		row := &rows[i]
-		row.OfAnotherRole = row.OfAnotherRole ||
-			ClaimNameReserved(ctx, plan.StoredAgentName(row.Key, claim.Agent(row.Agent)), claim.Role(row.Role))
 	}
 	return rows, true, nil
 }
@@ -613,16 +572,17 @@ type IdleView struct {
 	// prompt the claim the row names, and for a hook prompt or a phase-ended message the claim the
 	// row names, else its role's own (record.ClaimOrOwn), as the daemon's executor delivers it.
 	// Such a claim comes back only by a start or a resume, the operator's or the controller's,
-	// which brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built
-	// before its role or unable to adopt its task's branch (StartWaitsForPodSQL), is no such delivery
-	// either: the pod cannot run it, so it is counted in StartsWaitingForPod instead. The rule
-	// reads only whether there is one, so the store reads only that.
+	// which brings a pod of its own (store's idleWaitingRow). A start that waits for the pod
+	// (StartWaitsForPodSQL, whose causes StartWaitsForPodPrefix names) is no such delivery either:
+	// the pod cannot run it, so it is counted in StartsWaitingForPod instead. The rule reads only
+	// whether there is one, so the store reads only that.
 	Waiting bool
-	// StartsWaitingForPod are the roles, distinct and in the order their rows were queued, whose
-	// start waits for the issue's pod, built before the deployment defined them or, for a start on
-	// a task's own branch, by a daemon whose shim cannot adopt that branch (an outbox start row
-	// StartWaitsForPodSQL holds): only the pod's update round or its release lets them start.
-	StartsWaitingForPod []claim.Role
+	// Each waiting start is named by its claim's slot, so two agents of one role are distinct.
+	// StartsWaitingForPod lists the starts that wait for the issue's pod (an outbox start row
+	// StartWaitsForPodSQL holds, for one of the causes Waiting names): only the pod's update round
+	// or its release lets them start. Starts are distinct by slot and ordered by when their outbox
+	// rows were queued.
+	StartsWaitingForPod []PodWait
 	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
 	HeldFor string
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
@@ -982,4 +942,10 @@ func (d IdleDecline) checked() time.Time {
 		return d.At
 	}
 	return d.CheckedAt
+}
+
+// PodWait is a start that waits for its issue's pod, named by its step's role and claim's slot.
+type PodWait struct {
+	Role claim.Role
+	Slot claim.Agent
 }

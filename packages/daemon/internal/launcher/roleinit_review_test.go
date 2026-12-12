@@ -86,6 +86,10 @@ func newReviewStagePlan(t *testing.T) reviewStagePlan {
 // success. A retired review clone an earlier build kept on the volume stays there, and no role,
 // the reviewer included, sees it or writes through its cover to the volume. The implementer's
 // checkout does not move.
+// Each goes by the step's start role (LEGION_ROLE), not the slot the agent runs in: the agent
+// of tester:b reviewer:b, on its reviewer step in the tester's slot, prepares and reads the head
+// it is given, and the agent of reviewer:c tester:c, on its tester step in the reviewer's slot,
+// starts in the issue workspace under the reviews cover as every other role does.
 func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	requireRoleNamespaces(t)
 	plan := newReviewStagePlan(t)
@@ -121,6 +125,9 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 		{"agent-reviewer2 file", `"base\nfirst\nsecond\n"`, "the next reviewer reads the newer pinned file"},
 		{"agent-reviewer2 reviews", "0", "the next reviewer sees no retired review clone"},
 		{"stage reviewer3 status", "none", "a missing review commit stops the launch"},
+		{"stage keyb status", "0", "key b's reviewer step, in the tester's slot, prepared the recorded head it is given and ran its shim"},
+		{"agent-keyb pwd", report["stage workspace"], "key b's reviewer step starts in the issue workspace"},
+		{"agent-keyb file", `"base\nfirst\nsecond\nthird\n"`, "key b's reviewer step reads the head it is given"},
 		{"stage review-kept", "present", "the retired review clone stays on the volume, under every role's cover"},
 		{"stage checkout", report["stage first"], "the implementer's checkout does not move"},
 	} {
@@ -131,24 +138,27 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	if pwd, ran := report["agent-reviewer3 pwd"]; ran {
 		t.Errorf("the reviewer's shim ran in %s at a head the shared clone does not hold\n%s", pwd, output)
 	}
-	for _, start := range []struct{ name, head string }{{"first", report["stage first"]}, {"second", report["stage second"]}} {
+	starts := []struct{ name, head string }{{"first", report["stage first"]}, {"second", report["stage second"]}, {"key b's reviewer", report["stage third"]}}
+	for _, start := range starts {
 		want := "role-init: recorded review commits verified in " + report["stage workspace"] + ": head " + start.head + ", base " + report["stage base"] + "\n"
 		if start.head == "" || !strings.Contains(string(output), want) {
 			t.Errorf("the %s start logged no verified launch commits %q\n%s", start.name, want, output)
 		}
 	}
-	if third := report["stage third"]; third == "" || strings.Contains(string(output), ": head "+third+", base ") {
+	// Key b's reviewer step verifies the third head once the shared clone holds it, so that line is
+	// key b's alone: the refused start before it logs none.
+	if third := report["stage third"]; third == "" || strings.Count(string(output), ": head "+third+", base ") > 1 {
 		t.Errorf("the refused start logged a verified head %q\n%s", third, output)
 	}
-	for _, role := range []string{"tester", "implementer"} {
+	for _, label := range []string{"tester", "implementer", "keyc"} {
 		for _, want := range []struct{ key, value, why string }{
-			{"stage " + role + " status", "0", "the role's role-init covered the reviews directory and ran its shim"},
-			{"agent-" + role + " pwd", report["stage workspace"], "every other role starts in the issue's workspace"},
-			{"agent-" + role + " workspace", report["stage workspace"], "every other role is told the issue's workspace"},
-			{"agent-" + role + " project-config", filepath.Join(report["stage workspace"], ".omp"), "control: a role that starts in the workspace sees its project setting"},
-			{"agent-" + role + " reviews", "0", "no other role sees a retired review clone"},
-			{"agent-" + role + " planted", "written", "what another role writes there lands on its own cover"},
-			{"stage " + role + "-planted", "absent", "what another role writes there never reaches the volume"},
+			{"stage " + label + " status", "0", "the role's role-init covered the reviews directory and ran its shim"},
+			{"agent-" + label + " pwd", report["stage workspace"], "every other role starts in the issue's workspace"},
+			{"agent-" + label + " workspace", report["stage workspace"], "every other role is told the issue's workspace"},
+			{"agent-" + label + " project-config", filepath.Join(report["stage workspace"], ".omp"), "control: a role that starts in the workspace sees its project setting"},
+			{"agent-" + label + " reviews", "0", "no other role sees a retired review clone"},
+			{"agent-" + label + " planted", "written", "what another role writes there lands on its own cover"},
+			{"stage " + label + "-planted", "absent", "what another role writes there never reaches the volume"},
 		} {
 			if got, ok := report[want.key]; !ok || got != want.value || got == "" {
 				t.Errorf("%s = %q, want %q: %s\n%s", want.key, got, want.value, want.why, output)
@@ -160,7 +170,9 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 // TestReviewStageHelper is the issue pod's roles container: a roles directory, a fixed root and a
 // home on a memory filesystem of its own, and an issue volume whose shared clone holds the
 // issue's branch at origin and whose workspace is the issue's. It runs the reviewer's role-init
-// twice, the branch moving between them, then the tester's, and reports what it can see.
+// three times, the branch moving between them, then the tester's and the implementer's, then key
+// b's reviewer step in the tester's slot and key c's tester step in the reviewer's slot, and
+// reports what it can see.
 func TestReviewStageHelper(t *testing.T) {
 	encoded := os.Getenv(reviewStageEnv)
 	if encoded == "" {
@@ -330,9 +342,10 @@ func (s *reviewStage) commit(body, message string) (string, error) {
 }
 
 // roleEnv is a generation's environment: the stage's guarded environment without its scratch
-// variables, the shared workspace, the issue, the roles' TMPDIR, extra, and the recorded commits.
-func (s *reviewStage) roleEnv(workspaceDir, head string, extra ...string) []string {
-	env := append(slices.Clip(s.roleBase), "LEGION_WORKSPACE="+workspaceDir, "LEGION_ISSUE=ACME-1",
+// variables, the step role, the shared workspace, the issue, the roles' TMPDIR, extra, and the
+// recorded commits.
+func (s *reviewStage) roleEnv(role, workspaceDir, head string, extra ...string) []string {
+	env := append(slices.Clip(s.roleBase), "LEGION_ROLE="+role, "LEGION_WORKSPACE="+workspaceDir, "LEGION_ISSUE=ACME-1",
 		"TMPDIR="+s.tmp)
 	env = append(env, extra...)
 	if head != "" {
@@ -347,11 +360,13 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		return err
 	}
 	fmt.Printf("stage workspace=%s\nstage base=%s\nstage first=%s\nstage tmpdir-before=%s\n", s.located.Dir, s.base, s.first, presence(s.tmp))
-	generation := func(role, label, workspaceDir, head string) error {
+	// generation runs one start of the step role in the agent's slot: role-init binds the slot's
+	// directories, and the start tells it the step's role, as the daemon's does.
+	generation := func(slot, role, label, workspaceDir, head string) error {
 		process, err := newRoleProcess(RoleInitConfig{
-			RoleCover: s.cover, Role: role, Generation: 1,
+			RoleCover: s.cover, Role: slot, Generation: 1,
 			Argv: []string{s.self, "-test.run=^TestReviewAgentHelper$"},
-		}, s.roleEnv(workspaceDir, head, reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(s.state)), os.Stdout, os.Stdout)
+		}, s.roleEnv(role, workspaceDir, head, reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(s.state)), os.Stdout, os.Stdout)
 		if err != nil {
 			return err
 		}
@@ -369,7 +384,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		fmt.Printf("stage %s-planted=%s\n", strings.TrimPrefix(label, "agent-"), presence(filepath.Join(workspace.ReviewRoot(s.state), "planted-by-"+label)))
 		return nil
 	}
-	if err := generation("reviewer", "agent-reviewer", s.located.Dir, s.first); err != nil {
+	if err := generation("reviewer", "reviewer", "agent-reviewer", s.located.Dir, s.first); err != nil {
 		return err
 	}
 	second, err := s.commit("base\nfirst\nsecond\n", "second")
@@ -384,7 +399,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		return err
 	}
 	fmt.Printf("stage second=%s\n", second)
-	if err := generation("reviewer", "agent-reviewer2", s.located.Dir, second); err != nil {
+	if err := generation("reviewer", "reviewer", "agent-reviewer2", s.located.Dir, second); err != nil {
 		return err
 	}
 	// The branch moves at origin again, and the shared clone does not fetch it.
@@ -393,13 +408,26 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		return err
 	}
 	fmt.Printf("stage third=%s\n", third)
-	if err := generation("reviewer", "agent-reviewer3", s.located.Dir, third); err != nil {
+	if err := generation("reviewer", "reviewer", "agent-reviewer3", s.located.Dir, third); err != nil {
 		return err
 	}
 	for _, role := range []string{"tester", "implementer"} {
-		if err := generation(role, "agent-"+role, s.located.Dir, ""); err != nil {
+		if err := generation(role, role, "agent-"+role, s.located.Dir, ""); err != nil {
 			return err
 		}
+	}
+	// Key b of tester:b reviewer:b: the agent whose slot is the tester's runs its reviewer step
+	// there, in the issue workspace, at the head the shared clone now holds.
+	if _, err := s.git(s.located.Clone, "fetch", "--quiet", "origin"); err != nil {
+		return err
+	}
+	if err := generation("tester", "reviewer", "agent-keyb", s.located.Dir, third); err != nil {
+		return err
+	}
+	// Key c of reviewer:c tester:c: the agent whose slot is the reviewer's runs its tester step
+	// there, in the issue's workspace.
+	if err := generation("reviewer", "tester", "agent-keyc", s.located.Dir, ""); err != nil {
+		return err
 	}
 	fmt.Printf("stage review-kept=%s\n", presence(filepath.Join(s.review, ".jj")))
 	checkout, err := s.git(s.located.Dir, "rev-parse", "HEAD")
@@ -635,7 +663,7 @@ func runReviewLeftoverStage(t *testing.T, plan reviewLeftoverPlan) error {
 	process, err := newRoleProcess(RoleInitConfig{
 		RoleCover: s.cover, Role: "reviewer", Generation: 1, MicroVM: plan.MicroVM,
 		Argv: []string{filepath.Join(plan.Mount, "no-such-shim")},
-	}, s.roleEnv(s.located.Dir, head, told...), &stdout, &stderr)
+	}, s.roleEnv("reviewer", s.located.Dir, head, told...), &stdout, &stderr)
 	if err != nil {
 		return err
 	}

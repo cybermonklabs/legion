@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The daemon API entry 20261203065507 (`role-at-two-steps`) takes a task whose steps name
+  one role twice with one key, such as `implementer:a reviewer implementer:a`. Both steps
+  run in one agent. No field is added, removed or retyped.
+time: 2026-12-03T07:05:27Z
+custom:
+    Issue: INFRA-4377

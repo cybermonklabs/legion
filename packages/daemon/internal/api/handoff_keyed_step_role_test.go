@@ -137,7 +137,7 @@ func TestARetiredKeyedClaimsCompletionAndOwedReadTheStepEntry(t *testing.T) {
 	h, _, keyed := retiredKeyedReviewer(t)
 	c := h.stored(keyed.token)
 	s := &server{pool: h.store.Pool(), records: record.NewStore(), project: testProject}
-	position, err := s.handoffPosition(h.ctx, keyed.issue, c.Role, c.Token, nil, nil)
+	position, err := s.handoffPosition(h.ctx, keyed.issue, c.Role, c.Token, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("read the retired keyed claim's completion position: %v", err)
 	}
@@ -158,10 +158,10 @@ func TestARetiredKeyedClaimsCompletionAndOwedReadTheStepEntry(t *testing.T) {
 		run.Claim != keyed.token || run.Role != claim.RoleReviewer || run.Entry.Entry != 2 {
 		t.Fatalf("the reviewer's entry run = %+v, want its stored run of task b step 2 at entry 2 under %s", run, keyed.token)
 	}
-	if refusal := intake.EntryFence(*position.issue, position.phase, role, entry, run.Entry.Entry, run.Entry.MovedBack, "", position.pullRequest, c.Pending); refusal != nil {
+	if refusal := intake.EntryFence(*position.issue, position.phase, role, entry, run.Entry.Entry, record.OtherRunEntry(position.entries, run, entry), run.Entry.MovedBack, "", position.pullRequest, c.Pending); refusal != nil {
 		t.Errorf("completion refused %d %s: %s", refusal.Status, refusal.Code, refusal.Message)
 	}
-	if refusal := intake.EntryFence(*position.issue, position.phase, role, c.ServedEntry, run.Entry.Entry, run.Entry.MovedBack, "", position.pullRequest, c.Pending); refusal == nil || refusal.Status != 409 || refusal.Code != "HANDOFF_STALE_ENTRY" {
+	if refusal := intake.EntryFence(*position.issue, position.phase, role, c.ServedEntry, run.Entry.Entry, record.OtherRunEntry(position.entries, run, c.ServedEntry), run.Entry.MovedBack, "", position.pullRequest, c.Pending); refusal == nil || refusal.Status != 409 || refusal.Code != "HANDOFF_STALE_ENTRY" {
 		t.Fatalf("the role-blind tester entry 4 = %+v, want 409 HANDOFF_STALE_ENTRY against reviewer entry 2", refusal)
 	}
 	if owed := owedBy(c, position, ""); !owed.Owes || owed.Work != "the reviewing phase of "+keyed.issue {

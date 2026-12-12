@@ -1311,16 +1311,16 @@ func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.Answere
 // Held says the step's task is held (TaskHeld, the row's pods.RunningRow.Held), which holds that
 // step alone.
 //
-// A step has two names of the agent that works it, which PlaceAgents gives from one plan step, so
-// the two never name two steps. Agent is the plan's name of that agent (PlaceAgent), under which a
-// keyed agent is one agent across the tasks of its key. RunsAsAgent names the pre-run claim
-// (PlaceAgents' claimAgent): an own-role step keeps its stored name unless that exact name is
-// reserved for another configured role. A cross-role step or reserved-name collision uses the
-// step role's canonical claim instead (PlanStep.OfAnotherRole). Owner and unnamed migrated steps
-// name no agent; StepRunClaim supplies their role claim. A reader that goes from
-// a claim to its step reads neither name but the claim's run (Store.RunOfClaim), since a run names
-// the claim it runs on. Busy-agent readers check both the logical agent and the actual claim —
-// workflow's waitForAgent, agentBusyIn and handOn, and the agent waiters (Store.AgentWaiters).
+// A step has two names of the agent that works it. Before a run both are the one name PlaceAgent
+// gives from its plan step, so the two never name two steps. Agent is the plan's name of that
+// agent, under which a keyed agent is one agent across the tasks of its key. RunsAsAgent names the
+// agent of the claim the step runs on: before a run, every named step runs on its stored agent's
+// claim, whatever role the step names, and the workflow sets it to the agent of the run's stored
+// claim once a run exists. Owner and unnamed migrated steps name no agent; StepRunClaim supplies
+// their role claim. A reader that goes from a claim to its step reads neither name but the claim's
+// run (Store.RunOfClaim), since a run names the claim it runs on. Busy-agent readers check both the
+// logical agent and the actual claim — workflow's waitForAgent, agentBusyIn and handOn, and the
+// agent waiters (Store.AgentWaiters).
 // The design news is kept under RunsAsAgent (DesignTold.Agent), so it follows the claim and its
 // session: the holder of an agent's news (PhaseHolder, NewsClaims.HoldsRecord), the records
 // OwedNews weighs (newsRecords), the opening a gate's move settles (workflow's tellGateMoved and
@@ -1383,8 +1383,8 @@ func RunningOf(stands PhaseCopy, planned bool, rows []pods.RunningRow) []Running
 		if role == "" {
 			return nil
 		}
-		agent, claimAgent := PlaceAgents(PlanStep{}, false, role)
-		return []RunningStep{{Task: plan.DefaultTask, Place: place, Role: role, Phase: at, Agent: agent, RunsAsAgent: claimAgent}}
+		agent := PlaceAgent(PlanStep{}, false, role)
+		return []RunningStep{{Task: plan.DefaultTask, Place: place, Role: role, Phase: at, Agent: agent, RunsAsAgent: agent}}
 	}
 	beforeRetro := HeldForOf(stands.Phase, stands.Hold, HoldForChildren)
 	var steps []RunningStep
@@ -1415,10 +1415,10 @@ var stepPhases = append([]phase.Phase{phase.Step}, phase.Order...)
 
 // stepOfRow is the step one row of the read of an issue's plan rows works (pods.RunningRow): its
 // task and place, the phase and the role of that place and the two names of the agent that works
-// it (PlaceAgents), as RunningStep says. A merge is the merger's own, so the plan step its row
-// carries, the one that runs the task's retro, names no agent of it. It is the one reading of a
-// row: the running steps (RunningOf), the step a stop ended (Postgres.StoppedStep) and the steps
-// that wait for their agent (Postgres.AgentWaiters) each read it.
+// it, each the one name PlaceAgent gives, as RunningStep says. A merge is the merger's own, so the
+// plan step its row carries, the one that runs the task's retro, names no agent of it. It is the
+// one reading of a row: the running steps (RunningOf), the step a stop ended (Postgres.StoppedStep)
+// and the steps that wait for their agent (Postgres.AgentWaiters) each read it.
 func stepOfRow(row pods.RunningRow) RunningStep {
 	step := RunningStep{Task: row.Task, Place: TaskPlace{Kind: row.Kind, Position: row.Position}}
 	switch row.Kind {
@@ -1433,16 +1433,21 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 	if row.Kind == PlaceRetro && row.Role == "" {
 		return step
 	}
-	step.Agent, step.RunsAsAgent = PlaceAgents(PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent),
-		OfAnotherRole: row.OfAnotherRole}, row.Role != "" && row.Kind != PlaceMerge, step.Role)
+	step.Agent = PlaceAgent(PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent)},
+		row.Role != "" && row.Kind != PlaceMerge, step.Role)
+	step.RunsAsAgent = step.Agent
 	return step
 }
 
 // PlaceAgent is the plan's name of the agent that works a place of a task, whose role is role
-// (PlaceRole), as RunningStep.Agent names it: where a plan step works the place (planned), that
-// step's agent (PlanStep.AgentName, "" for a step of the key owner, whose agent has no name on the
-// issue); and otherwise — the merge, a retro no step of the type implementation runs, every place
-// of a run with no plan rows — the name of role, as the role's own claim token names it.
+// (PlaceRole), as RunningStep.Agent names it, and the name of the claim a run of that place starts
+// on (StepRunClaim), as RunningStep.RunsAsAgent names it before a run: where a plan step works the
+// place (planned), that step's agent (PlanStep.AgentName, "" for a step of the key owner, whose
+// agent has no name on the issue, and for an unnamed migrated step; StepRunClaim supplies their
+// role claim); and otherwise — the merge, a retro no step of the type implementation runs, every
+// place of a run with no plan rows — the name of role, as the role's own claim token names it.
+// Every named non-owner step runs on its stored agent's claim, across roles and tasks alike. Once
+// a run exists its stored claim, not a later plan's name, identifies its worker.
 func PlaceAgent(step PlanStep, planned bool, role claim.Role) claim.Agent {
 	if planned {
 		return step.AgentName()
@@ -1450,34 +1455,19 @@ func PlaceAgent(step PlanStep, planned bool, role claim.Role) claim.Agent {
 	return claim.Agent(role)
 }
 
-// PlaceAgents returns the logical agent name and the claim name selected before a run starts.
-// Own-role steps keep the stored name, regardless of spelling. Cross-role steps and retained
-// names reserved for another configured role use the step role's own claim (PlanStep.OfAnotherRole).
-// Owner and unnamed migrated steps return two empty names; StepRunClaim supplies their role
-// claim. A place without a plan step returns the canonical role name twice.
-// Design news uses the selected claim name. After a start, readers use the stored run's claim.
-func PlaceAgents(step PlanStep, planned bool, role claim.Role) (agent, claimAgent claim.Agent) {
-	agent = PlaceAgent(step, planned, role)
-	if !planned || agent == "" || !step.OfAnotherRole {
-		return agent, agent
-	}
-	return agent, claim.RoleAgentName(claim.Role(step.Role))
-}
-
-// StepRunClaim selects the claim for a new run: the token of the name PlaceAgents gives the claim
-// of a planned step (its claimAgent), and role's own token where that name is none (the owner's
-// step, and a planned step whose row holds no name: a release before plan_steps.agent leaves the
-// column's default, the empty string, on every row it writes, store migration
-// 20261128145833_plan_step_agent, and that release ran such a step on its role's own claim) and
-// for a place no plan step works. It is the start's rule alone: a reader of a running step's worker
-// reads the claim the step's stored run names. Existing runs keep the claim they stored, including
-// runs admitted by an earlier release.
+// StepRunClaim selects the claim for a new run: the token of the name PlaceAgent gives a planned
+// step, and role's own token where that name is none (the owner's step, and a planned step whose
+// row holds no name: a release before plan_steps.agent leaves the column's default, the empty
+// string, on every row it writes, store migration 20261128145833_plan_step_agent, and that release
+// ran such a step on its role's own claim) and for a place no plan step works. It is the start's
+// rule alone: a reader of a running step's worker reads the claim the step's stored run names.
+// Existing runs keep the claim they stored, including runs admitted by an earlier release.
 func StepRunClaim(project, issue string, role claim.Role, step PlanStep, planned bool) (claim.Token, error) {
 	project, err := claim.ProjectToken(project)
 	if err != nil {
 		return "", err
 	}
-	if _, agent := PlaceAgents(step, planned, role); planned && agent != "" {
+	if agent := PlaceAgent(step, planned, role); planned && agent != "" {
 		return claim.AgentToken(project, issue, agent)
 	}
 	return claim.NewToken(project, issue, role)
@@ -1757,10 +1747,10 @@ type PhaseRow struct {
 	// Summary is what the role reported with its completion, which the architect is told when the
 	// phase ends.
 	Summary string
-	// LastHandoff is the handoff record the role last named for a file-backed phase (a commit, on a
-	// row a daemon before the records last wrote, which no record id equals). Unlike HandoffRecord
-	// it survives the next phase's start, so a completion naming it again is known to carry no
-	// handoff written since.
+	// LastHandoff is the record this row's agent last named for a file-backed phase (a commit
+	// on a legacy row, which no record id equals). It survives a start. A completion cannot
+	// name a record any row of the agent's runs holds (PriorHandoff); ownership comes from
+	// those runs, and stepRunRow carries only that agent's records to new rows.
 	LastHandoff string
 	// Decision is the review round's decision, on the reviewer's row: the newest review the
 	// reviewer's own review-App session (told from any other review-App session's by its Legion
@@ -1788,8 +1778,9 @@ type PhaseRow struct {
 	// task on the runs until the next start raises an entry, so the first review of a re-admitted
 	// root, of a child run again and of an adopted member reads the whole change, and a review of an
 	// entry before the clear moves nothing, however late it is applied; a carried hand-over keeps its
-	// rows, and the commit with them. Empty until such a review, and on every row the release before
-	// the column wrote.
+	// rows, and the commit with them. Each review entry carries the commit from this agent's
+	// own runs on this task (workflow's stepRunRow), including its other review steps.
+	// Another agent's review never sets it. Empty until this agent has reviewed.
 	ReviewedHead string
 	// CompletedAt is when the workflow applied the role's completion of its current phase, zero until
 	// then. The reviewer's orders the reviews its round receives against the completion (workflow's
@@ -4303,6 +4294,13 @@ type Store interface {
 	// step's entry reads both: where the session is another agent's than the step's, the record it
 	// writes names no session (workflow's baselineTold).
 	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, plan.AgentID, error)
+	// ClaimLaunchedSince is whether claims holds token at a generation above generation: the
+	// claim's generation when a launch of it was refused, so a claim held at a later one has
+	// launched since (each try of a launch writes the claim at the next generation first). It locks
+	// the claim's row for the rest of tx (for update), so a launch whose first write comes after
+	// this read waits for tx's commit. False where the token holds no row, and for generation 0,
+	// which names no refused launch.
+	ClaimLaunchedSince(ctx context.Context, tx pgx.Tx, token claim.Token, generation uint64) (bool, error)
 	// IssueClaims is every stored claim of issue in project (the claims' project token), in any
 	// state, with its stored role, ordered by token: what a walk over every claim of an issue
 	// reads (workflow's claimTargets), so each row it writes names one stored claim.
@@ -5226,6 +5224,13 @@ type Store interface {
 	// RoleRuns is RoleRun for a bounded batch, keyed by token. Each batch reads its queued starts
 	// and claims from the caller's transaction snapshot rather than one query pair per role.
 	RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (map[claim.Token]RoleRun, error)
+	// ClaimQueued is every supervise row of issue at generation that reaches token when it runs,
+	// whatever role its payload names, oldest first: a row that names the claim, and a row that
+	// names none whose role's own token is token (SuperviseRequest.ClaimOf, the one reading of a
+	// row's claim). A keyed agent's claim holds the role of each of its steps in turn, so the start
+	// of its next step reaches it as much as a start of the role it holds now, which RoleRuns,
+	// keyed by one role, does not read.
+	ClaimQueued(ctx context.Context, tx pgx.Tx, token claim.Token, issue string, generation uint64) ([]QueuedSupervise, error)
 	// RoleClaims is the claims of tokens alone, keyed by token: RoleRuns' second statement
 	// without its first, for a caller that judges a run by its claim and reads no queued start
 	// beside it. A token the store holds no claim for is absent, the nil claim RoleRuns reports.
@@ -5239,7 +5244,8 @@ type Store interface {
 }
 
 // WaitingStart is a start row that waits because its issue's pod was built without the slot its
-// claim runs in or the role of its step, or cannot adopt the task branch it starts on, and when
+// claim runs in or the role of its step, cannot adopt the task branch it starts on, or gives its
+// claim another role in a slot whose launcher is one runtime.DriftCredentialWait names, and when
 // that wait began: the oldest awaits_pod_since of the rows that wait with that role, claim and
 // branch (Store.StartsWaitingForPodSince). Role is the role of the step; Token is the claim the
 // start acts on (SuperviseRequest.ClaimOf), the claim its row names or the role's own, which the
@@ -5323,11 +5329,11 @@ type QueuedSupervise struct {
 	Age      time.Duration
 }
 
-// RoleClaim is a claim as RoleRun reads it: its state, its launch (generation), the word for what
-// last failed it (failure_cause), the tree it is in, who suspended it while it is suspended, the
-// newest start the outbox ran against it (last_start_row), the update round it is in
-// (update_round), the write mark its retirement took (retired_at_write_mark), the phase entry
-// it was last given work of (given_entry), the moment its agent last said it was ready
+// RoleClaim is a claim as RoleRun reads it: the role it holds (role), its state, its launch
+// (generation), the word for what last failed it (failure_cause), the tree it is in, who suspended
+// it while it is suspended, the newest start the outbox ran against it (last_start_row), the update
+// round it is in (update_round), the write mark its retirement took (retired_at_write_mark), the
+// phase entry it was last given work of (given_entry), the moment its agent last said it was ready
 // (last_ready), its handshake of the last entry it was queued a task of (handshake_entry,
 // handshake_generation, handshake_queued_at, handshake_confirmed_at), the moment its agent last
 // stepped (step_at, turn_started_at), what its own session last reported it was doing
@@ -5410,9 +5416,8 @@ type RoleClaim struct {
 	Role claim.Role
 	// GivenEntry is the phase entry of the last task of the claim's own role this claim was queued
 	// (supervise.Claim.GivenEntry), and 0 for a claim that has been queued no task carrying one.
-	// Its reader is the admission pass, which tells a claim behind the entry its role's phases
-	// row names — one owed that entry's work — from one already holding it, through
-	// GivenEntryOf.
+	// Every reader reads the entry of the role it is judging through GivenEntryOf, so another
+	// role's entries never count as this role's.
 	GivenEntry int64
 	// RoleEntries is what the claim records of the entries of each other role whose step's task it
 	// was queued (supervise.Claim.RoleEntries, claims.role_entries), none for a claim that works

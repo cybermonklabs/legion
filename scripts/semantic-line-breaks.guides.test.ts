@@ -251,6 +251,7 @@ const HISTORICAL_HEADINGS = [
   "Rolling back the release that rates each plan",
   "Rolling back the release that binds an admission slot to a review approval",
   "Rolling back the release that runs a task's steps in any order",
+  "Rolling back the release that takes a role at two steps of one task, keyed or unkeyed",
   "Rolling back the release that counts each step's models",
   "Rolling back the release that holds every worker while a merge forward is owed",
   "Rolling back the release that names the checks a merge forward waits on",

@@ -394,6 +394,11 @@ type workflowRuntime struct {
 	// the daemon with it: the claim's terminal state is durable, so the next boot's replay applies
 	// the fact the failed callback lost.
 	failed chan error
+	// stopped ends at the daemon's stop: the facts a machine reports on goroutines of their own and
+	// that are tried again until applied (podRefused) are tried until it ends (untilStop). run
+	// opens the runtime on its own context (openWorkflow), which the stop ends; a runtime a test
+	// builds by hand holds none.
+	stopped context.Context
 	// readied is the architects claimReady recorded whose waiting notices releaseReadied has not
 	// released yet.
 	readied *wakeSet[claim.Token]
@@ -906,6 +911,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, log: log,
 		failed:     make(chan error, 1),
+		stopped:    ctx,
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1),
 		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newMergeStateSet(),
@@ -1903,8 +1909,8 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		// A task of an entry its role has left is dropped rather than sent, the rule the outbox's
 		// start fence judges a start of that entry by (entryHolds), under the same guard the fence
 		// reads it at (the outbox's start): only a task that carries an entry and names a phase is
-		// held to it, against the entry the role stands on now, read as the fence reads it
-		// (roleEntryTx). It closes the window between that fence's read and the delivery: a move
+		// held to it, against the entry of the claim's run, read as the fence reads it
+		// (record.Store.RunOfClaim). It closes the window between that fence's read and the delivery: a move
 		// that raises the entry between them leaves the task dropped.
 		if (d.Entry > 0 || d.PlanTask != "") && d.Phase != "" {
 			run, found, err := w.records.RunOfClaim(ctx, tx, c.Issue, generation, c.Token)
@@ -1933,17 +1939,17 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 
 // stepStandsIn is the one rule of whether the step a task or a start of token's claim was queued
 // for, at phase at on run generation of issue, still stands, read in tx: the claim runs an open
-// run there whose task is neither held nor stopped (record.Store.StepStands). Its two judges are
-// the supervisor's, of a delivery and of a start under the machine's lock (workflowRuntime's
-// stepStands, supervise.Deps.StepStands), and the outbox's, of a start row before it acts
-// (outbox's supervise).
+// run there whose task is neither held nor stopped (record.Store.StepStands). The supervisor
+// checks it for a delivery and a start under the machine's lock (workflowRuntime.stepStands).
+// The outbox checks it before a start acts (outbox.supervise) and again under the machine's
+// lock before a re-role (outbox.stepStands).
 //
 // The retro after the close, or beside the merge, of run generation (record.RunRetro.Open) keeps
 // its run open while the issue has left its phases, and decides a task of the retro phase on its
 // own: such a task stands where that retro was running at the close (its Entry set). The close
-// keeps that retro's turn and sends it no task of its own (workflow's retroAtClose, P4 of
-// dispatch://INFRA-5602), so this task is the retro's whole work: one the claim holds and no turn
-// has taken yet, its claim booting after a resume, queued behind a turn of the agent's own or in a
+// keeps that retro's turn and sends it no task of its own (workflow's retroAtClose), so this task
+// is the retro's whole work: one the claim holds and no turn has taken yet, its claim booting
+// after a resume, queued behind a turn of the agent's own or in a
 // send's backoff, and one a provider error took back from the turn that had it, which goes again
 // on the ladder. Dropped, it would leave the retro to end at its bound with no rating; held, its
 // turn's completion is the retro's report (api's servedRetroRun, on the record's entry). A retro
@@ -3186,25 +3192,27 @@ const (
 // second census or repair. Only the daemon's stop leaves them unapplied, and the next boot applies
 // its own.
 func (w *workflowRuntime) runBooted(ctx context.Context, bootID int64) {
-	retryUntilApplied(ctx, w.log, bootRetryFirst, bootRetryMax, func(ctx context.Context) error {
-		if err := w.booted(ctx, bootID); err != nil {
-			return err
-		}
-		return w.repairOwnersAcceptances(ctx, bootID)
-	})
+	retryUntilApplied(ctx, w.log, "legion daemon could not apply its boot; retrying", bootRetryFirst, bootRetryMax,
+		func(ctx context.Context) error {
+			if err := w.booted(ctx, bootID); err != nil {
+				return err
+			}
+			return w.repairOwnersAcceptances(ctx, bootID)
+		})
 }
 
 // retryUntilApplied runs apply until it succeeds or ctx ends, waiting first, then twice as long up
-// to most, between attempts, and logging each failure at ERROR. A failure once ctx has ended is the
-// stop, and logs nothing.
-func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.Duration, apply func(context.Context) error) {
+// to most, between attempts, and logging each failure on log at ERROR as line, with the attempt,
+// the wait before the next and the error. A failure once ctx has ended is the stop, and logs
+// nothing.
+func retryUntilApplied(ctx context.Context, log *slog.Logger, line string, first, most time.Duration, apply func(context.Context) error) {
 	wait := first
 	for attempt := 1; ; attempt++ {
 		err := apply(ctx)
 		if err == nil || ctx.Err() != nil {
 			return
 		}
-		log.Error("legion daemon could not apply its boot; retrying", "attempt", attempt, "retryIn", wait, "error", err)
+		log.Error(line, "attempt", attempt, "retryIn", wait, "error", err)
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():

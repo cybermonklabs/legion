@@ -159,6 +159,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [step-records.sh](docs/step-records.md)
 
+## [agents.sh](docs/agents.md)
+
 ## [step-records-read.sh](docs/step-records-read.md)
 
 ## [plan-ratings.sh](docs/plan-ratings.md)

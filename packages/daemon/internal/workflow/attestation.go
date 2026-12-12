@@ -99,10 +99,16 @@ func evidenceOf(evidence []record.Attestation, task, attester string, position i
 	return record.Attestation{}, false
 }
 
-// attesterCovered checks all inputs of all the task's attesting steps. In particular, B is not
-// final while a later re-read of the same joined work can still return it alongside A.
+// An input cannot become final while a later co-read can still return it alongside
+// another input. For a task that implements its own work, later implementation
+// supersedes earlier attestations: comparing those with the final head would
+// require a completed step to attest work produced after it ran.
 func attesterCovered(stored *record.StoredPlan, task string, evidence []record.Attestation) bool {
+	last, implements := record.StepOfPlace(stored.Steps[task], record.TaskPlace{Kind: record.PlaceRetro})
 	for _, step := range stored.Steps[task] {
+		if implements && stored.Implements(task) && step.Position < last.Position {
+			continue
+		}
 		for _, id := range stored.AttestedInputs(task, step.Position) {
 			input, _ := stored.TaskOf(id)
 			a, ok := evidenceOf(evidence, id, task, step.Position)
@@ -342,7 +348,8 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		if err != nil {
 			return err
 		}
-		if err := e.recordPass(ctx, tx, back, s.at(), to, pr, len(open) > 0); err != nil {
+		returned := Row{From: s.at(), To: to, ToPlace: record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}}
+		if err := e.recordPass(ctx, tx, back, returned, pr, len(open) > 0); err != nil {
 			return err
 		}
 		if trigger == TriggerReviewRejected {

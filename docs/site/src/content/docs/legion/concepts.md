@@ -245,15 +245,17 @@ with `implementer` among them and before each `tester`, `reviewer` and `acceptan
 since each of those reads the pull request the implementer opens,
 where `acceptance:owner` is the architect's own acceptance in `accepting`.
 Any other step may carry a key after its role, as in `planner:a implementer:a tester reviewer`,
-which records that one agent works the steps of that key.
+which runs one agent on one claim and session across roles, with each step's own role, prompt and GitHub App.
 A key holds lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes.
-To a `tester` or `reviewer` step that reads the work of a task, the owner gives a key that
-no step of the type implementation in that task holds, since an agent passes no work that it
-wrote: that rule is the owner's to keep, and Legion does not check it. This release stores each
-key and the name of its agent, but still runs each step in the
-agent of its role. A key keeps the name it held in an earlier version, and any other agent takes
-the name of its first step's role, so a later version that needs a name another agent or key
-holds is refused. The owner writes
+To a `tester` or `reviewer` step that attests the work of a task, the owner gives a key that no implementation step of that task holds.
+This independence is the owner's responsibility, and Legion does not check it.
+Each step with no key gets an agent of its own.
+This release stores each key and its agent's name, and starts each named non-owner step on that agent's claim in a plan of one task or several.
+A key keeps the name it held in an earlier version.
+Other agents take the name of their first step's role, with a number from 2 when another agent or key holds that name.
+When a keyed agent loses its session, its step starts fresh on the same claim, and the owner is told that its later steps use that fresh session too.
+So does a keyed agent whose next step runs on another backend than its session ran on, or on Claude Code as another role than its session ran as: neither backend resumes a session the other wrote, and a resumed Claude Code session keeps the system prompt of its earlier launch.
+The owner writes
 the plan as the issue's `plan.md` document, with one `plan_task` block such as
 `:::plan_task{#a steps="implementer reviewer"}` whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
@@ -266,7 +268,7 @@ yet, and the child's first step takes the newest plan its owner gave. Legion run
 in the order the plan names them, then the merge with the retro beside it, so an issue with that plan runs no
 planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
 rule it checks, among them the roles and their order, the keys `acceptance` and the other roles
-take, a key's 32 bytes and a name another agent or key holds. The answer holds the
+take and a key's 32 bytes. The answer holds the
 first reasons of each kind of cause, and one more reason for each kind with more that counts the
 rest of it. Each reason quotes the plan's words and lists its task ids within a bound of bytes,
 and a task id outside the form Dispatch records a step's task under (lowercase letters, digits and
@@ -589,7 +591,8 @@ and `plan.md` with its plan checks and its departures from the spec.
 
 A worker's completion names its record, and the daemon reads that record back from Dispatch before
 it moves the issue: it refuses a record another session wrote, one of another issue, phase or
-version, and the record the role named for its previous phase. No handoff is a commit, so the
+version, and a record that a row of the completing agent's runs still holds.
+No handoff is a commit, so the
 issue branch carries only work, every push gets its own CI, and the merge brings no handoff onto
 the default branch. Retro commits nothing, so nothing of retro's sits above the head the issue's
 last step passed — the head the reviewer approved, where its plan has a review step — and nothing
@@ -696,8 +699,14 @@ Legion uses GitHub's own review mechanisms rather than labels:
   are read at the phase they stand at (`record.StandsAt`), and a stopped task with plan rows
   refuses the report of the step its stop ended (`TASK_STOPPED`).
   `HANDOFF_STALE_ENTRY` comes once the issue has handed that role the phase again, and only
-  while the issue stands in that phase. A completion of another entry than the role's phases row
-  names, from a role whose phase the issue is no longer in, is answered
+  while the issue stands in that phase.
+  It also refuses another step's turn of the same agent,
+  even at the same head: its served entry is at or below the highest entry another step or retro
+  of that claim raised (`record.OtherRunEntry`, over the step runs).
+  Another agent of the role cannot report the current step: the step-worker fence refuses it
+  `HANDOFF_NOT_THE_STEPS_WORKER`, naming both claims.
+  A completion of another entry than the run of the role's step names,
+  from a role whose phase the issue is no longer in, is answered
   `HANDOFF_NOT_CURRENT_PHASE` as well, before anything is recorded: the task of that entry was
   queued for the phase the issue has left, so the daemon drops it unsent and owes the claim none.
   One completion behind its entry goes on all the same: a verdict on the head the record holds,
@@ -748,7 +757,8 @@ Legion uses GitHub's own review mechanisms rather than labels:
   rounds left out.
 - Each move back is counted by its kind, as the pair `<from>-<to>` of the phase it leaves
   and the phase it goes to — `testing-implementing`, `reviewing-implementing`, `merging-implementing`,
-  or any other of the 28 moves back a task's line can make, such as `testing-reviewing` on a
+  or any other of the 36 moves back a task's line can make, including a step phase's self-pair,
+  such as `implementing-implementing`, and `testing-reviewing` on a
   task whose reviewer step comes before its tester step —
   beside the round count.
   The move back from `step`, the phase a role the deployment defines runs as

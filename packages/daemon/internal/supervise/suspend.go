@@ -65,6 +65,11 @@ func suspend(m *Machine, ctx context.Context, ev Event) error {
 //   - A process that dies first, or is found at a stale address (repoint), leaves the claim
 //     suspended, charged nothing (endHeld). A prompt retirement meanwhile is the held stop itself
 //     (suspendHeld), charged nothing.
+//   - A re-role's hold (RequestSuspend.Rerole) gives way instead of running, at each of those
+//     places and at every other place a held suspension lands, where the claim holds the task
+//     untakenRoleWorkStands names: it is dropped, and the caller goes on as over no hold, so the
+//     task is sent (giveWayToRoleWork, which names the places). A hold another suspension also
+//     reached is no re-role's (reroleMark), and runs as this list says.
 //   - A start run against the claim drops a daemon's hold (StartedBy); one a suspension that holds
 //     — the operator's or the controller's — holds waits instead, and a project pause's
 //     hold whose pause is still the open one stays. Every other end of the process drops it
@@ -125,6 +130,8 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 	if ev.(RequestSuspend).By.Holds() {
 		deadline = m.deps.Clock.Now().Add(m.deps.Timeouts.Stop)
 	}
+	// Read before the switch replaces the hold: the new hold's literal carries no mark.
+	rerole := reroleMark(m.held, ev.(RequestSuspend))
 	switch {
 	case m.held == nil:
 		m.held, m.heldLaunch = &RequestSuspend{Claim: request.Claim, Reason: request.Reason, By: request.By, Pause: request.Pause}, false
@@ -140,6 +147,7 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 	}
 	// The held suspension's mark follows this request by the rank rule (stepMark).
 	m.held.StepSuspend = stepMark(m.held.By, m.held.StepSuspend, request)
+	m.held.Rerole = rerole
 	// The held deadline only moves earlier, and the timer is re-armed only when that deadline comes
 	// before the one already armed: a stop the runtime refused is retried at the probe interval
 	// (suspendHeld), and a deadline later than that retry must not push it back.
@@ -258,6 +266,8 @@ func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
 			"reason", request.Reason, "pause", request.Pause, "kind", m.wake.kind, "due", m.wake.due(), "incarnation", m.claim.Locator.Incarnation)
 		return m.letProcessGoFor(ctx, request, true, stopOwed)
 	}
+	// Read before the switch replaces the hold with this request, which carries its own mark.
+	rerole := reroleMark(m.held, ev.(RequestSuspend))
 	switch held := m.held; {
 	case held != nil && request.By == SuspendedByReleased && held.By != SuspendedByReleased:
 		m.log.Info("supervise: the held suspension keeps its own source over a released one", "reason", request.Reason,
@@ -269,6 +279,7 @@ func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
 		m.held, m.heldLaunch = &request, true
 		m.log.Info("supervise: the suspension waits for the rule-resuming agent to become ready", "reason", request.Reason, "by", request.By)
 	}
+	m.held.Rerole = rerole
 	return ErrSuspendHeld
 }
 
@@ -347,10 +358,29 @@ func stepMark(source SuspendSource, mark bool, request RequestSuspend) bool {
 	return mark
 }
 
+// reroleMark is whether a held suspension is a re-role's (RequestSuspend.Rerole) once request has
+// reached it, held being the hold that stood before it, nil for none: a hold is a re-role's only
+// while every request that reached it was one. It is the one statement of that merge rule, read
+// where a suspension is held for a turn (holdSuspension) and for a launch (holdSuspendUntilReady).
+// So an operator's, the controller's or another of the daemon's suspension that reached a
+// re-role's hold, before it or after it, lands where a held suspension lands and never gives way
+// (giveWayToRoleWork).
+func reroleMark(held *RequestSuspend, request RequestSuspend) bool {
+	return request.Rerole && (held == nil || held.Rerole)
+}
+
 // suspendAtTimeout is the held suspension's timer: the turn did not end by the hold's deadline, so
 // the process is stopped mid-turn; or an earlier stop failed, and it is tried again. A project
 // pause's hold whose pause has ended by then is dropped at the start of the decision, and this
 // timer with it (dropEndedPauseHold, dropHeld), so the fence drops the timer and the turn runs on.
+//
+// A re-role's hold gives way first, as at every place a held suspension lands (giveWayToRoleWork),
+// and so before a working claim's task is taken back: a turn the agent started on its own after
+// the runtime refused the hold's stop runs on, and the untaken task is sent at that turn's end. A
+// task the turn has taken is no task that hold gives way to (untakenRoleWorkStands), and the hold
+// then lands as below. Dropped, the hold leaves the claim as no hold would have: a claim whose
+// ready met the refused stop is readied as that ready would have readied it (finishReady), and
+// any other is sent its task where it can take one now (sendPending).
 //
 // A stop forced mid-turn is not the turn's end: the confirmed task did not finish, so it goes back
 // interrupted, as a death in a turn takes it back. The task is taken back before the stop, as died
@@ -365,6 +395,13 @@ func stepMark(source SuspendSource, mark bool, request RequestSuspend) bool {
 func suspendAtTimeout(m *Machine, ctx context.Context, _ Event) error {
 	if m.held == nil {
 		return nil
+	}
+	m.giveWayToRoleWork(ctx)
+	if m.held == nil {
+		if m.claim.State == StateReady {
+			return finishReady(m, ctx)
+		}
+		return m.sendPending(ctx)
 	}
 	if m.claim.State == StateWorking {
 		m.log.Warn("supervise: the agent's turn has not ended; suspending it mid-turn", "by", m.held.By, "deadline", m.held.Deadline)
@@ -575,6 +612,42 @@ func (m *Machine) suspendHeldAtEnd(ctx context.Context, back ClaimState) error {
 func (m *Machine) dropHeld() {
 	m.held, m.heldLaunch = nil, false
 	m.disarm(TimerSuspend)
+}
+
+// giveWayToRoleWork drops a held suspension a re-role asked (RequestSuspend.Rerole) where the
+// claim holds the task untakenRoleWorkStands names, and leaves every other hold as it stands. It is
+// a statement of its own, run first at every place a held suspension lands, and each of them then
+// lands what is still held: at the agent's ready (ready, reready), at the end of the turn or the
+// compaction it was held for (turnEnded, compactEnded), at its timer (suspendAtTimeout), at a
+// prompt retirement (chargePrompt), and over a process that ended or is replaced (died,
+// replaceNow, wakeNow, relaunchAgain). The holds a registration's deadline lands (an operator's or
+// the controller's, registrationDeadline) and a prompt's result lands (a project pause's,
+// pauseHoldAtResult) are never a re-role's (reroleMark).
+//
+// Such a task reached the claim after the start's own wait let the suspension be asked
+// (Machine.ReroleWaits): the retro's task its start queues on a claim whose launch a look's start
+// asked to suspend once its agent is ready, or one a death took back from its turn. Landed, the
+// suspension would stop the claim before the task is sent, the claim would hold it running
+// nothing, and the re-role would retire it unsent (Rerole). Dropped, the caller goes on as over no
+// hold: the ready sends the task, the turn's end sends it at once, and a process that ended is
+// relaunched to send it. The start that asked waits on its row, and asks the suspension again once
+// its own wait lets it (ReroleWaits). A read of the task's work that fails drops the hold too: the
+// start asks again, where a landed suspension could lose the task.
+func (m *Machine) giveWayToRoleWork(ctx context.Context) {
+	if m.held == nil || !m.held.Rerole {
+		return
+	}
+	stands, err := m.untakenRoleWorkStands(ctx)
+	if err == nil && !stands {
+		return
+	}
+	p := m.claim.Pending
+	if err != nil {
+		m.log.Warn("supervise: the read of whether the task the claim holds is still its work failed; the held suspension a re-role asked gives way to it", "delivery", p.ID, "error", err)
+	}
+	m.log.Info("supervise: the held suspension a re-role asked gives way to the task of the role the claim holds, which no turn has taken; the task goes first",
+		"delivery", p.ID, "issue", m.claim.Issue, "role", m.claim.Role, "reason", m.held.Reason, "state", m.claim.State)
+	m.dropHeld()
 }
 
 // endHeld is the claim's process found dead, or alive holding an address a process launched now is

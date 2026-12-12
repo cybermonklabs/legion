@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+    The texts the daemon writes for an agent and an operator say what a second agent of a role
+    does. The `Legion addressing` line of every launch says that the agent of another step on the
+    issue is reached on its own claim token, which `dispatch steps` names, and never on a token
+    built from its role, in place of "your topic with the trailing `-<role>` replaced". The notes of
+    an agent the memory guard or the pod's kernel stopped say that the processes of that agent's
+    slot ended and those of every other agent, another agent of its role included, go on, and that
+    the exit counts as a failed launch of its own claim. `docs/kubernetes.md` says the same. The
+    late-round notice of an update round, the workspace-taken notice, the message on a pod that
+    went before its round was over, the held suspensions a `pod-wait-held` notice names, and the
+    log lines of an update round name each agent by the slot of its claim (`implementer`,
+    `implementer-2`) where they named its role, which named two agents of one role alike, and call
+    the claims they list agents.
+    A `pod-wait-held` notice names waiting starts by their claim slots as well, and explains that
+    a pod can lack the agent's slot or step's role, or use a shim that cannot adopt its task branch.
+    Only the reviewer agent of the current step is told of a merge forward.
+time: 2026-12-06T23:15:58Z
+custom:
+    Issue: INFRA-4377

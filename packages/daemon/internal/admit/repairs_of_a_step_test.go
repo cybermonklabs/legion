@@ -27,7 +27,7 @@ const twoStepsRoot, twoStepsKey = "LEGION-760", "LEGION-761"
 
 // twoReviewerSteps seeds a running tree's member, LEGION-761, in reviewing and holding a slot,
 // whose plan holds tasks a and b, `implementer reviewer` each, both at their reviewer's step, a's
-// agent the reviewer and b's reviewer-2 (record.PlaceAgents: b's step runs on reviewer-2's own
+// agent the reviewer and b's reviewer-2 (record.PlaceAgent: b's step runs on reviewer-2's own
 // numbered claim), and c, which needs both and merges, waiting. The plan of two running tasks is
 // stored directly, past the validator (plan.Supported), before the member's seed, which leaves it
 // as it stands and writes no runs for it (seedPut). b's reviewer step has an open run on

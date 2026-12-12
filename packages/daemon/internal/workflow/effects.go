@@ -899,15 +899,17 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 	return true, nil
 }
 
-// stepAgents reserves both the stored claim's name and the plan's logical agent.
+// stepAgents reserves both the claim's name and the plan's logical agent. Before a run both are
+// the one name PlaceAgent gives; waitForAgent sets claim to the agent of the step's run's stored
+// claim where a run exists, so the two can differ.
 type stepAgents struct{ claim, planned claim.Agent }
 
-// stepAgentsAt reads both names through PlaceAgents. No agent reserves an unstored walk,
-// a merge, or a step of the key owner.
+// stepAgentsAt sets both names to the one name record.PlaceAgent gives. No agent reserves an
+// unstored walk, a merge, or a step of the key owner.
 func stepAgentsAt(w Walk) (stepAgents, bool) {
 	step, ok := w.stepAt(w.Place)
-	planned, claimAgent := record.PlaceAgents(step, ok, w.endingRole(w.placePhase()))
-	agents := stepAgents{claim: claimAgent, planned: planned}
+	agent := record.PlaceAgent(step, ok, w.endingRole(w.placePhase()))
+	agents := stepAgents{claim: agent, planned: agent}
 	return agents, ok && agents.claim != ""
 }
 
@@ -1339,6 +1341,10 @@ type startMarks struct {
 	// whatever door it comes through (started, withReadmission). No other phase worker's start
 	// names one.
 	readmission *record.Readmission
+	// refusedPod is the uid of the issue pod whose refusal of the claim's launch queued the start
+	// (record.SuperviseRequest.RefusedPod), which the send of an owed entry queueRefusedStart makes
+	// sets. Every other door leaves it empty.
+	refusedPod string
 	// reasserts says the start sends work the record already owes the role rather than carrying
 	// a fact new to the record, so it marks no movement of the issue (reassertion, startOrOwe). It
 	// rides on no request: started reads it to tell startOrOwe which movement the start is, and
@@ -1494,8 +1500,8 @@ func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string,
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: worker, Task: task, PlanTask: s.pullRequestTask(),
 		Generation: issue.GenerationOf("start", role), Phase: s.workPhase(), Entry: entry, ResendEntry: marks.resend,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && role == claim.RoleReviewer, RuleResume: marks.ruleResume,
-		FreshSession: marks.freshSession, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger, Agent: stepAgent(s.walk, issue),
-		Readmission: marks.readmission}
+		FreshSession: marks.freshSession, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger, RefusedPod: marks.refusedPod,
+		Agent: stepAgent(s.walk, issue), Readmission: marks.readmission}
 }
 
 // movement says whether a start of a phase worker is news of its issue, which startOrOwe marks
@@ -1856,29 +1862,13 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	if err != nil {
 		return 0, "", err
 	}
+	works := s.workPhase()
 	held, _ := record.RoleEntryRun(entries, issue.Key, role)
 	entry := max(held.Entry.Entry, record.PhaseRowsEntry(rows, role)) + 1
-	row, err := e.stepRunRow(ctx, tx, *s, rows, entries, record.RoleRowNow(rows, entries, issue.Key, role), role)
-	if err != nil {
-		return 0, "", err
-	}
-	row.Issue, row.Role = issue.Key, role
-	if err := e.store.PutPhase(ctx, tx, row); err != nil {
-		return 0, "", err
-	}
-	works := s.workPhase()
-	sent, err := e.withBaseMergeRun(ctx, tx, issue, works, work)
-	if err != nil {
-		return 0, "", err
-	}
-	// The entry's sentence is named only while the run holds the task of that entry, as the run
-	// this start inserts does: its task is the text the worker is sent, given its sentences once.
-	var named int64
-	if sent != "" {
-		named = entry
-	}
-	sent = namingTheReviewRound(sent, role, works, row.ReviewedHead, named)
-	// A new run records its assigned claim once. Later readers use that stored claim.
+	// Select the claim before the run exists from the stored agent at this place (StepRunClaim).
+	// Numbered agents and keyed agents working another role each keep their own claim.
+	// The run then records that worker, so a completion from any other claim is no report of it.
+	// agent names the same worker's design-news record (agentOf).
 	var token claim.Token
 	agent := claim.RoleAgentName(role)
 	place, placed := w.placeIn(works)
@@ -1898,7 +1888,35 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	if before, err = issueRoleWorker(ctx, e.store, tx, issue, role); err != nil {
 		return 0, "", err
 	}
-	if err := e.baselineTold(ctx, tx, issue, w, agent, stepAgent(w, issue), token); err != nil {
+	// The issue's latest runs, read once and only where the row of the step (stepRunRow) or the
+	// agent's baseline (baselineTold) asks for them.
+	runs := e.onceLatestRuns(ctx, tx, issue.Key)
+	row, err := e.stepRunRow(ctx, tx, *s, rows, entries, runs, record.RoleRowNow(rows, entries, issue.Key, role), role, token)
+	if err != nil {
+		return 0, "", err
+	}
+	row.Issue, row.Role = issue.Key, role
+	if err := e.store.PutPhase(ctx, tx, row); err != nil {
+		return 0, "", err
+	}
+	sent, err := e.withBaseMergeRun(ctx, tx, issue, works, work)
+	if err != nil {
+		return 0, "", err
+	}
+	// The entry's sentence is named only while the run holds the task of that entry, as the run
+	// this start inserts does: its task is the text the worker is sent, given its sentences once.
+	var named int64
+	if sent != "" {
+		named = entry
+	}
+	if role == claim.RoleReviewer && works == phase.Reviewing {
+		priorRows := record.RowsOfTask(rows, w.storedTask())
+		prior := record.RoleRowNow(priorRows, entries, issue.Key, role)
+		priorRun := record.RowRun(entries, issue.Key, issue.Generation, prior)
+		sent = namingTheReviewBefore(sent, agent, token, row.ReviewedHead, prior, priorRun)
+	}
+	sent = namingTheReviewRound(sent, role, works, row.ReviewedHead, named)
+	if err := e.baselineTold(ctx, tx, issue, w, agent, stepAgent(w, issue), token, runs); err != nil {
 		return 0, "", err
 	}
 	// Every entry a phase worker is handed is the start of a run of its step: a transition's start
@@ -1915,25 +1933,36 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	return entry, sent, nil
 }
 
-// stepRunRow is the row an entry of role raises on issue, among rows, w being the walk of issue's
-// run and now the role's row now (record.RoleRowNow): the row every read of role where w's task
-// stands reads (roleRowIn), as it was found. The row the role's step there wrote in its earlier
-// runs (record.RowOfTheStep) takes the record the role named last from now, since a return to an
-// earlier step of the role comes after the role named a record at a later one, and the next
-// completion must name one written anew (HANDOFF_NOT_NEW). The role's row of no step
-// (record.RowOfNoStep), which stands for the step's row until the step's own row stands, is moved
-// to the step (record.Store.MovePhaseToStep), so the role keeps one row. For a step's first run
-// (record.NoRowOfTheStep) it is now with no handoff (phaseHandoff), stamped with the step, so the
-// new row carries the record the role named last and the counts of its rounds, and the row of the
-// role's other step keeps its report. A reviewer's previous head belongs to its task alone.
-func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, entries []record.Run,
-	now record.PhaseRow, role claim.Role,
+// stepRunRow raises the row of the entered step. Each agent carries ReviewedHead only from
+// the rows of its own runs (record.AgentRows, over the issue's latest runs), on this task. One
+// key at two review steps therefore carries its latest review across both; a second agent's
+// first round carries none. The reviewed commit written on the entered step's row before any run
+// of that step counts among this agent's: a write before the role's first step reaches that step's
+// row (roleRowIn), no other agent ran there, and the run this entry starts is its first. A row of
+// this agent (record.AgentRows) keeps its LastHandoff, including a stopped step's spent record. A
+// new row, a row of the step that no run has had and a row of another agent take this agent's
+// latest record instead. The role's row of no step that a task giving the role no place reads
+// (record.RowNow) is kept as it stands, and reads no runs.
+func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, entries []record.Run, runs latestRuns,
+	now record.PhaseRow, role claim.Role, worker claim.Token,
 ) (record.PhaseRow, error) {
 	issue, w := s.issue, s.walk
 	row, place, found := roleRowIn(rows, w, role)
+	if found == record.RowNow {
+		return row, nil
+	}
+	latestOfIssue, err := runs()
+	if err != nil {
+		return record.PhaseRow{}, err
+	}
+	of, err := record.AgentRows(rows, latestOfIssue, issue, role, worker)
+	if err != nil {
+		return record.PhaseRow{}, err
+	}
+	keeps := found != record.NoRowOfTheStep && slices.ContainsFunc(of, func(own record.PhaseRow) bool {
+		return own.StepTask == row.StepTask && own.StepPlace == row.StepPlace
+	})
 	switch found {
-	case record.RowOfTheStep:
-		row.LastHandoff = now.LastHandoff
 	case record.RowOfNoStep:
 		row.StepTask, row.StepPlace = w.Task, place
 		if err := e.store.MovePhaseToStep(ctx, tx, issue.Key, role, w.Task, place); err != nil {
@@ -1942,25 +1971,26 @@ func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, s TaskScope, rows []
 	case record.NoRowOfTheStep:
 		row = phaseHandoff{}.onto(now)
 		row.StepTask, row.StepPlace = w.Task, place
-	case record.RowNow:
-		return row, nil
 	}
-	if role == claim.RoleReviewer {
-		var latest record.Run
-		reviewed := false
-		for _, run := range entries {
-			if run.Ref.Issue() == issue.Key && run.Ref.Task().String() == w.Task && run.Role == role &&
-				(!reviewed || run.Entry.Entry > latest.Entry.Entry) {
-				latest, reviewed = run, true
+	latest := func(candidates []record.PhaseRow) record.PhaseRow {
+		carried := record.RoleRowNow(candidates, nil, issue.Key, role)
+		highest := record.PhaseRowsEntry(candidates, role)
+		for _, candidate := range candidates {
+			if entry := record.RowRun(entries, issue.Key, issue.Generation, candidate).Entry.Entry; entry > highest {
+				carried, highest = candidate, entry
 			}
 		}
-		if reviewed {
-			previous, _ := record.StepRowOf(rows, role, w.Task, latest.Ref.Position())
-			row.ReviewedHead = previous.ReviewedHead
-		} else if found == record.NoRowOfTheStep {
-			row.ReviewedHead = ""
-		}
+		return carried
 	}
+	carried := latest(of)
+	if !keeps {
+		row.LastHandoff = carried.LastHandoff
+	}
+	reviewed := record.RowsOfTask(of, w.storedTask())
+	if _, ran := record.RunAtPlace(latestOfIssue, issue.Key, row.Place()); found == record.RowOfTheStep && !ran {
+		reviewed = append(reviewed, row)
+	}
+	row.ReviewedHead = latest(reviewed).ReviewedHead
 	return row, nil
 }
 
