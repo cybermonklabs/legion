@@ -47,7 +47,7 @@ import { contextId } from "./envoy-native-context";
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import {
   daemonReadSubject,
-  ENVOY_SESSION_ID_MAX_BYTES,
+  ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   sessionServiceSubject,
 } from "./envoy-native-subjects";
 
@@ -324,7 +324,7 @@ test("the largest legal context values encode within v51's sizes, and one past a
     CATCHUP_CONTEXT_SYNC_MAX_BYTES
   );
   const request = encodeCatchup("CatchupOwnerRetirementRequest", {
-    sid: "s".repeat(ENVOY_SESSION_ID_MAX_BYTES),
+    sid: "s".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES),
     ctx: "f".repeat(64),
     term: JSON_SEQUENCE_MAX,
     revision: JSON_SEQUENCE_MAX,

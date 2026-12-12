@@ -273,7 +273,7 @@ func TestTheExportListIsTheSessionVerbsAlone(t *testing.T) {
 	if export.ResponseThresholdSetting != listenerwire.CatchupResponseThresholdSetting {
 		t.Errorf("the export's response threshold is %q, want the setting %s", export.ResponseThresholdSetting, listenerwire.CatchupResponseThresholdSetting)
 	}
-	for _, sid := range []string{"ses_a", strings.Repeat("s", native.SessionIDMaxBytes)} {
+	for _, sid := range []string{"ses_a", strings.Repeat("s", native.NativeSessionIDMaxBytes)} {
 		for _, ctx := range []string{strings.Repeat("0", 64), strings.Repeat("f", 64)} {
 			for _, verb := range listenerwire.AllCatchupVerbs {
 				subject, err := native.SessionServiceSubject(string(verb), sid, ctx)
@@ -419,9 +419,9 @@ var (
 	maximalRequestID = "0123456789abcdef0123456789abcdef"
 	maximalStreamID  = strings.Repeat("s", native.StreamIDMaxBytes)
 	maximalContextID = strings.Repeat("c", 64)
-	// maximalSessionID is the widest session id: native.SessionIDMaxBytes bytes of its alphabet,
-	// none of which JSON escapes.
-	maximalSessionID = strings.Repeat("s", native.SessionIDMaxBytes)
+	// maximalSessionID is the widest session id: native.NativeSessionIDMaxBytes bytes of its
+	// alphabet, none of which JSON escapes.
+	maximalSessionID = strings.Repeat("s", native.NativeSessionIDMaxBytes)
 	maximalSeq       = uint64(native.JSONSequenceMax)
 	maximalTime      = time.Date(2999, 12, 31, 23, 59, 59, 123456789, time.UTC)
 )
