@@ -111,7 +111,10 @@ var ErrUnrecognizedRawTx = errors.New("platform/pg: raw transaction was not open
 // request of INFRA-8411 deletes it, with the old openers.
 func FromRaw(tx pgx.Tx, class Class) Tx {
 	own, ok := tx.(*storeTx)
-	if !ok || own == nil {
+	if !ok {
+		return &typedTx{raw: tx, class: class}
+	}
+	if own == nil {
 		return &typedTx{class: class, unrecognized: true}
 	}
 	return &typedTx{raw: tx, class: class, readOnly: own.readOnly}
