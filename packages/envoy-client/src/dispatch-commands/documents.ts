@@ -562,7 +562,7 @@ export async function planApproveCommand(context: CommandContext): Promise<Dispa
   const review = await client.planApprove(resolved.artifact.id, { actor, version });
   return withWriteRecipients(
     {
-      text: `The plan review approved ${resolved.artifact.name} (document id ${resolved.artifact.id}) at version ${review.version}; no human is asked to approve a plan. A later plan version makes this approval stale: run the review again and record it the same way.`,
+      text: `The plan review approved ${resolved.artifact.name} (document id ${resolved.artifact.id}) at version ${review.version}; no human is asked to approve a plan. The approval covers the version named. A later version keeps it only when Dispatch carries the approval to it.`,
       details: {
         issue: resolved.issue?.key,
         artifact: resolved.artifact.id,

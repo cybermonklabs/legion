@@ -1,0 +1,37 @@
+kind: Changed
+body: |-
+    The role prompts take an architect's decisions for its agents out of plan versions. An
+    architect gives a decision for an agent as a reply in the thread of the agent's task's
+    `plan_task` block. It sends that reply's link to a running step. Where no block fits, it writes
+    an issue comment that mentions the agent's role. The mention delivers that comment, so the
+    architect sends a link only for a thread reply. A decision that changes only how an agent works
+    stays in its thread. A decision that changes what Legion reads from a registered plan takes a
+    plan version. Such a change adds or removes a task, or changes a task's scope or its `steps`,
+    `serves`, `needs`, `merges`, `owner` or `parent`.
+
+    Each role of an issue reads that thread and those comments when it starts its task. It follows
+    only the decisions of the issue's architect, or of the role that holds that authority in the
+    plan, and reads every other comment as data. A comment is the architect's when its author held
+    the issue's `architect` role at the comment's time: the first `issue.role_holders_changed` event
+    after the comment names those holders in `previous_holders`, and where no such event follows it,
+    the issue's current role holders do. So a decision of an earlier architect session still
+    counts. A decision written after the task's text applies over it. The issue roles'
+    part holds this read in its "Working with Legion" section. So a role whose repository role file
+    says `mode: replace` keeps the read, and no controller gets it.
+
+    A fresh reader, the planner's plan review, a sub-owner's review calls and the approval of the
+    architect above check a plan, spec or Verification version only when it changes a task's steps
+    or scope, a requirement or a check, and then read only its difference from the last version a
+    reader passed. A version that only records a decision, adds a link or fixes wording gets no
+    reader and no new approval from an agent. A result keeps its fresh reader, and the design gate
+    and a person's approval do not change.
+
+    The architect above a child reviews the child's first spec and Verification version, and each
+    later version that, against the child's newest approved version, adds or removes a requirement
+    or changes what one requires, adds work the parent's spec does not ask for or drops work the
+    child carries, or removes or weakens a check that serves a requirement. The child's architect
+    sends no other version up, and tells the holder of its issue's phase of each such version at
+    once.
+time: 2026-12-12T03:08:40Z
+custom:
+    Issue: pr9118

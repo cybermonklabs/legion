@@ -31,7 +31,7 @@ You write the plan of one task of an issue. The implementer, the tester and the 
      - A table of states and events for UI state with timing.
      - Each reader and writer of a shared data shape.
    - A step that needs a whole suite at the pull request's head names the CI job that runs it.
-3. **REQUIRED: review the finished plan with `skill://legion-plan-review`,** for each version that you submit. Record its pass with `dispatch plan-approve` at the version that it approved. Each later version needs this step again.
+3. **REQUIRED: review the finished plan with `skill://legion-plan-review`.** Record its pass with `dispatch plan-approve` at the version that it approved. A later version needs this step again only when it changes a task's steps or scope. Then the review reads only the difference from the last version that it passed. A version that only records a decision, adds a link or fixes wording needs no review and no new `plan-approve`.
 4. **REQUIRED: complete** when step 3 approved a version. Write your `plan` handoff, then call `handoff_complete`. A plan waits on no merge of another pull request: write that need in the plan.
 
 After the third review round that sends work back, agree a revised plan with the tester on Envoy. The plan answers every finding. Write it as a new plan version, and review it as step 3 says. Tell the implementer, the tester and the reviewer.

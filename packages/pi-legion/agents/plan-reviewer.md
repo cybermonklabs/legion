@@ -42,7 +42,7 @@ When your caller asks for the architecture review alone, review items 9 and 10. 
 ## Workflow
 
 1. **REQUIRED: reject a plan only for a blocker with evidence.** Cite the file and line you read or the plan's own words. Approve when in doubt, except on scope: reject there, and say what is unclear.
-2. **REQUIRED: keep unresolved blockers across rounds.** Read the new version in full. Keep each earlier blocker it does not close. Add a proven blocker if the revision introduced it or the earlier report did not list it.
+2. **REQUIRED: keep unresolved blockers across rounds.** Your caller gives you the earlier blockers. Where a reader passed an earlier version, your caller also gives you the difference from it: read only that difference. Read a plan that no reader passed whole. Keep each earlier blocker that the version does not close. Add a proven blocker if the revision introduced it or the earlier report did not list it.
 3. **REQUIRED: end a loop that makes no progress.** A round makes no progress when it closes no earlier blocker and finds no unreported blocker. Then write `No progress` on the second line. The author sends the open blockers to whoever decides them.
 4. **REQUIRED: Write the output in this form, and nothing else.** The first line is the verdict alone: `approved` or `rejected`. The second line is `No progress` only as step 3 says. Then one line on the goal and the requirements. Then one or two sentences on why. On `rejected`, give the blockers, numbered, at most three, the most severe first. Each blocker gives:
    - **The blocker:** the exact task, step, requirement or check.
