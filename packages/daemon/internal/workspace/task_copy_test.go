@@ -666,13 +666,15 @@ func TestTwoProvisionsOfOneCloneTakeTurns(t *testing.T) {
 
 // While a first provision of a task's working copy runs its checkout, a second provision of the
 // same working copy waits on the working copy's own lock (lockTaskCopy), running no git and no jj,
-// and a provision of another task's working copy of the same clone runs to its end. The first's
-// checkout holds jj's lock of the working copy as a long checkout does: its jj wrapper, at `jj
-// sparse reset`, takes that lock as jj 0.46 takes it (TestHelperProvision's "hold-working-copy"),
-// keeps it until the test's release, and only then runs jj. The row proves that premise: while the
-// first holds, the test's `jj status` in the working copy, which takes that lock to snapshot it,
-// has not ended within its bound (requireJJWaits). Each provision runs git and jj through wrappers
-// that log each run, and the row reads the turns from that log, as
+// and neither a provision of another task's working copy of the same clone nor a jj command of the
+// issue's own working copy waits for it: the other provision runs to its end, and then the test's
+// `jj status` in the issue's working copy ends, with exit 0, within its bound (requireIssuesJJEnds).
+// The first's checkout holds jj's lock of the working copy as a long checkout does: its jj
+// wrapper, at `jj sparse reset`, takes that lock as jj 0.46 takes it (TestHelperProvision's
+// "hold-working-copy"), keeps it until the test's release, and only then runs jj. The row proves
+// that premise: while the first holds, the test's `jj status` in the working copy, which takes that
+// lock to snapshot it, has not ended within its bound (requireJJWaits). Each provision runs git and
+// jj through wrappers that log each run, and the row reads the turns from that log, as
 // TestTwoProvisionsOfOneCloneTakeTurns reads them.
 //
 // A second that runs git or jj before the first lets go fails the row, both one that runs
@@ -682,7 +684,8 @@ func TestTwoProvisionsOfOneCloneTakeTurns(t *testing.T) {
 // copy's lock with the clone's lock held fails it too, since the other provision then waits for the
 // clone's lock and has not ended a minute after it began; so does a second whose update-stale waits
 // for jj's lock of the working copy, holding jj's git import and export lock of the clone, which
-// the other provision's workspace add then waits for.
+// the other provision's workspace add then waits for, and the issue's `jj status` too, which is
+// then still running at its bound and logs that it waits in place of issueJJStatusEnded.
 func TestASecondProvisionOfATasksWorkingCopyWaitsOutTheFirstsCheckoutAndHoldsUpNoOther(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -718,6 +721,7 @@ func TestASecondProvisionOfATasksWorkingCopyWaitsOutTheFirstsCheckoutAndHoldsUpN
 	if !testwait.Holds(time.Minute, testwait.Poll, func() bool { return ended(h.lines(t), "other") }) {
 		t.Errorf("the provision of %s had not ended a minute after it began, while the first's checkout held the working copy of %s: %q", otherBranch, branch, h.lines(t))
 	}
+	requireIssuesJJEnds(t, h)
 	h.letGo(t)
 	for _, process := range []struct {
 		name    string
@@ -731,7 +735,7 @@ func TestASecondProvisionOfATasksWorkingCopyWaitsOutTheFirstsCheckoutAndHoldsUpN
 	// The first writes its end once it has let go of the working copy's lock, so that line can come
 	// after the second's first run; it is held only to come after the first let go.
 	got := slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return isToolRun(line) || line == "first added" })
-	want := []string{"first asks", "first holds", jjStatusWaits, "second asks", "second waits for the working copy", "other asks", "other added", "first lets go", "second added"}
+	want := []string{"first asks", "first holds", jjStatusWaits, "second asks", "second waits for the working copy", "other asks", "other added", issueJJStatusEnded, "first lets go", "second added"}
 	if !slices.Equal(got, want) {
 		t.Errorf("the three provisions and the test logged %q, want %q: the other ends while the first's checkout holds, and the second after it", got, want)
 	}
@@ -1154,6 +1158,44 @@ func requireJJWaits(t *testing.T, h helperRun, dir string) {
 		return
 	}
 	appendLine(t, h.log, jjStatusWaits)
+}
+
+// issueJJStatusBound is how long requireIssuesJJEnds gives `jj status` in the issue's working copy,
+// whose lock no process of the row holds: such a status of the row's small working copy ends in
+// well under a second (jjStatusBound), so the bound is wide for a loaded runner and only a failing
+// row spends it.
+const issueJJStatusBound = 10 * time.Second
+
+// issueJJStatusEnded is the line requireIssuesJJEnds logs once its `jj status` ended with exit 0.
+const issueJJStatusEnded = "the issue's jj status ended"
+
+// requireIssuesJJEnds runs `jj status` in the issue's own working copy, h.issue, whose lock no
+// process of the row holds, and fails the row unless the status ends with exit 0 within
+// issueJJStatusBound: one still running then waits for a lock of the clone, such as jj's git import
+// and export lock, that a provision waiting for the lock of another working copy of the clone holds.
+// A status still running at the bound is killed. It logs issueJJStatusEnded, or that the status
+// still waits or failed.
+func requireIssuesJJEnds(t *testing.T, h helperRun) {
+	t.Helper()
+	jj, err := exec.LookPath("jj")
+	if err != nil {
+		t.Fatalf("the row drives a real jj: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), issueJJStatusBound)
+	defer cancel()
+	status := exec.CommandContext(ctx, jj, "status", "--color=never")
+	status.Dir, status.Env, status.WaitDelay = h.issue, setupEnvironment(), time.Second
+	output, err := status.CombinedOutput()
+	switch {
+	case err == nil:
+		appendLine(t, h.log, issueJJStatusEnded)
+	case ctx.Err() != nil:
+		appendLine(t, h.log, "the issue's jj status waits")
+		t.Errorf("jj status in the issue's working copy %s was still running %s after it began, while a process held the lock of a task's working copy and a provision waited for it, want it ended: a jj command of the issue's working copy waits for no provision of another working copy of the clone. It printed:\n%s", h.issue, issueJJStatusBound, output)
+	default:
+		appendLine(t, h.log, "the issue's jj status failed")
+		t.Errorf("jj status in the issue's working copy %s: %v, want exit 0. It printed:\n%s", h.issue, err, output)
+	}
 }
 
 // appendLine appends line to the log a row and its processes share; each write is one append, so
