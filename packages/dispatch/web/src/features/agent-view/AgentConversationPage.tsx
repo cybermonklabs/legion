@@ -634,7 +634,7 @@ export function AgentConversationPage({
           placeholder={
             switchPending
               ? "Waiting for the session to answer the switch…"
-              : `Message ${label} — delivered as ${MODE_LABELS[mode]}…`
+              : `Delivered as ${MODE_LABELS[mode]} — Message ${label}…`
           }
           replayCount={replays}
           replayedIds={replayedIds}

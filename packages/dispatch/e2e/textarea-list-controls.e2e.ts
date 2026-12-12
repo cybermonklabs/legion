@@ -10,9 +10,9 @@ import { caret, expectCaret, openBox, strings } from "./textarea-lists";
 import { SESSION, seedWritingBoxes } from "./writing-boxes";
 
 // A box carries no key instruction and no help control of its own: the app's Keyboard shortcuts
-// and the docs explain the keys. Each row names the instruction its box's placeholder carried at
-// rest, and the help button the live view drew under its box. The live view's placeholder still
-// names its recipient.
+// and the docs explain the keys. Each row names the instruction its box's hint carried at rest,
+// and the help button the live view drew under its box. The live view's accessible name still
+// names its delivery mode and recipient.
 for (const { box, controls, instruction, recipients } of [
   {
     box: "agent live composer",
@@ -22,7 +22,7 @@ for (const { box, controls, instruction, recipients } of [
   },
   { box: "issue page composer", controls: [], instruction: "(Enter sends)", recipients: [] },
 ] as const) {
-  // SLOW(>=2s): Opens a real box at rest at 1280 px and reads its placeholder and the page's buttons.
+  // SLOW(>=2s): Opens a real box at rest at 1280 px and reads its accessible name, placeholder, title and the page's buttons.
   test(`${box}: the box carries no key instruction and no help control of its own`, async ({
     page,
   }) => {
@@ -30,9 +30,13 @@ for (const { box, controls, instruction, recipients } of [
     const world = await seedWritingBoxes();
     const { field } = await openBox(page, world, box);
     for (const recipient of recipients) {
-      await expect(field).toHaveAttribute("placeholder", new RegExp(recipient));
+      await expect(field).toHaveAccessibleName(
+        new RegExp(`^Delivered as Send — Message ${recipient}`)
+      );
     }
-    expect(await field.getAttribute("placeholder")).not.toContain(instruction);
+    for (const attribute of ["placeholder", "aria-label", "title"]) {
+      expect((await field.getAttribute(attribute)) ?? "").not.toContain(instruction);
+    }
     for (const name of controls) {
       await expect(page.getByRole("button", { name })).toHaveCount(0);
     }

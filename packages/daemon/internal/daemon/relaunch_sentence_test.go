@@ -419,6 +419,7 @@ func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) 
 	rig.report("subagent")
 
 	rig.observe(runtime.Gone, false)
+	rig.noCompletedPhase()
 	rig.boot()
 
 	relaunch := rig.claim().Pending
@@ -469,6 +470,7 @@ func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T
 	rig.report("subagent")
 
 	rig.observe(runtime.Gone, false)
+	rig.noCompletedPhase()
 	rig.conn.FailPrompt(keptBusy)
 	rig.boot()
 	rig.conn.FailPrompt(nil)
@@ -544,13 +546,6 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 		recorder := httptest.NewRecorder()
 		operatorAPI.ServeHTTP(recorder, r)
 		return recorder
-	}
-
-	// The issue is at work, so it holds the admission slot its work holds: the task half of the
-	// retry's start, which relaunches the stopped claim, is claimable only while its issue holds
-	// one (workflow.StartOrOwe, record.NeedsSlot), as newFreshSessionRig seeds it.
-	if _, err := rig.pool.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, rig.issue.Key); err != nil {
-		t.Fatalf("seed the issue's admission slot: %v", err)
 	}
 
 	// The tester is in the turn of its phase's task, and its session reports a subagent running.

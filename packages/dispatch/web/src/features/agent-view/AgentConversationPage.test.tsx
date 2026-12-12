@@ -587,7 +587,7 @@ describe("Stop", () => {
       "true"
     );
     await sendFromLiveView(user, "A message during Stop");
-    expect(screen.getByPlaceholderText(/delivered as Send/)).toHaveValue("");
+    expect(composerInput()).toHaveValue("");
     await act(async () => first.resolve(message("first", "A message before Stop")));
     await waitFor(() =>
       expect(send).toHaveBeenLastCalledWith(
@@ -2267,7 +2267,7 @@ test("the live view sends as Send by default where the session takes it, and as 
       .getAllByRole("option")
       .map((option) => option.textContent)
   ).toEqual(["Send", "Aside", "BTW"]);
-  await user.click(screen.getByPlaceholderText(/delivered as Send/));
+  await user.click(composerInput());
   await user.paste("try the other branch");
   await user.click(
     within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
@@ -2307,7 +2307,7 @@ const dropped = () =>
 /** Types `body` into the live view's composer and presses its Send. */
 async function sendFromLiveView(user: UserEvent, body: string): Promise<void> {
   // The box is empty at every call - a press clears it - so the paste is the whole message.
-  await user.click(screen.getByPlaceholderText(/delivered as Send/));
+  await user.click(composerInput());
   await user.paste(body);
   await user.click(
     within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
@@ -2433,7 +2433,7 @@ test("Send stays open with text while an earlier send is out or late, and each p
     expect(within(held as HTMLElement).getByRole("status").textContent).toBe("Sending…");
 
     // The field cleared on the press, and the next message goes out as its own press.
-    const input = screen.getByPlaceholderText(/delivered as Send/) as HTMLTextAreaElement;
+    const input = composerInput();
     expect(input.value).toBe("");
     await user.click(input);
     await user.paste("and this");
@@ -3904,7 +3904,7 @@ test("no command completion is offered without a command list or in BTW", async 
   const input = await renderWithCommands(COMMANDS);
 
   await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "btw");
-  await waitFor(() => expect(input.placeholder).toContain("delivered as BTW"));
+  await waitFor(() => expect(input).toHaveAccessibleName(/^Delivered as BTW/));
   await type(user, input, "/");
   await waitFor(() => expect(commandOptions()).toEqual(MODE_OPTIONS));
   await onFakeClock(async () => {
@@ -4657,7 +4657,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
   expect(screen.getByTestId("agent-switch-status").textContent).toBe(
     "Switching model to anthropic/model-b…"
   );
-  expect(input.placeholder).toBe("Waiting for the session to answer the switch…");
+  expect(input).toHaveAccessibleName("Waiting for the session to answer the switch…");
   expect(input.value).toBe("and then run the tests");
   // Nothing the session has not reported shows.
   expect(picker("Model").value).toBe("anthropic/model-a");
@@ -5264,7 +5264,7 @@ test("a draft outlives the view it was written in and comes back when it wakes",
 });
 
 // A model or thinking switch pending on a session holds that session's Send (it keeps reading
-// "Send", and the line under the box says what its placeholder says) and holds no other's; a
+// "Send", and the line under the box repeats its waiting hint) and holds no other's; a
 // message out on another session holds nothing there either, and neither a press of Send nor
 // Enter sends anything while a switch holds. What the switch's own answer then does is the row
 // above's (`while a switch waits the pickers and Send hold`), on the one session.
