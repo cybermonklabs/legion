@@ -18,13 +18,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// loadgen engine-limits (README.md, "The Markdown engine's costs and limits") times, one request
-// at a time on a running stack's Dispatch, each document request that reads or writes Markdown
-// on documents of the sizes it is given, and sends the inputs past the engine's limits.
-// One at a time, so Dispatch's CPU ticks across a request are that request's alone.
+// loadgen engine-limits (README.md, "The Markdown engine's costs and limits") sends one request at
+// a time, so Dispatch's CPU ticks across a request belong to that request.
 
 // elDocumentLimit is the most bytes of Markdown one document holds.
 const elDocumentLimit = pmdoc.MaxDocumentBytes
@@ -40,8 +40,10 @@ const (
 	elPoll       = 100 * time.Millisecond
 )
 
-// elSettleMax is how long a settlement probe waits for its marker in the document's text.
-const elSettleMax = 2 * time.Minute
+const (
+	elSettleMax  = 2 * time.Minute
+	elSettlePoll = 50 * time.Millisecond
+)
 
 // elInput is a document of one shape repeated to the document limit: head, unit as many times as
 // fit, then tail.
@@ -146,6 +148,7 @@ type elOverLimit struct {
 type elRun struct {
 	base, token string
 	client      *http.Client
+	pg          *pgx.Conn
 	pid         int
 	ws          string
 	lg          *log.Logger
@@ -218,6 +221,12 @@ func runEngineLimits(args []string) error {
 		r.file.Build = build
 	}
 	ctx := context.Background()
+	pg, err := connectAs(ctx, fmt.Sprintf("postgres://postgres@127.0.0.1:%d/dispatch?sslmode=disable", st.Ports.Postgres), "loadgen-settlement-probe")
+	if err != nil {
+		return fmt.Errorf("open the stack's settlement probe: %w", err)
+	}
+	defer pg.Close(context.Background())
+	r.pg = pg
 	err = r.drive(ctx, docSizes, *samples, *overLimit)
 	if err != nil {
 		r.file.Unfinished = err.Error()
@@ -381,10 +390,8 @@ func (r *elRun) text(ctx context.Context, id string) (string, string, error) {
 	return read.Markdown, read.Token, nil
 }
 
-// settlement opens the document's room as a browser editor does, times its open (the dial to the
-// room's sync step 2), types one marker into a paragraph, and times the marker's arrival in the
-// document's text: the room's settlement, which runs Settle (docs.DefaultSettle, 2 s) after the
-// last update, with the engine's write of the room's tree.
+// Reading the latest stored version avoids forcing a render of live text: GET /text can show an
+// un-settled edit already and would measure its own rendering work rather than settlement.
 func (r *elRun) settlement(ctx context.Context, doc elDocument, sample int) {
 	schema := strconv.Itoa(pmdoc.SchemaVersion())
 	url := r.ws + "/ws/doc/" + doc.ID + "?schema_version=" + schema
@@ -417,19 +424,29 @@ func (r *elRun) settlement(ctx context.Context, doc elDocument, sample int) {
 	defer conn.close()
 	r.marker++
 	marker := fmt.Sprintf("lgx%012dx", r.marker)
+	var floor int64
+	if err := r.pg.QueryRow(ctx, `select coalesce(max(number), 0) from artifact_versions where artifact_id = $1`, doc.ID).Scan(&floor); err != nil {
+		r.lg.Printf("%s sample %d: read the newest version: %v", doc.Name, sample, err)
+		return
+	}
 	r.measure(ctx, "browser update settlement", doc, sample, func(ctx context.Context) elAnswer {
 		var sent time.Time
 		if err := conn.send(rand.New(rand.NewPCG(uint64(r.marker), 13)), " "+marker, true, func(at time.Time) { sent = at }); err != nil {
 			return elAnswer{err: err}
 		}
 		for time.Since(sent) < elSettleMax {
-			time.Sleep(200 * time.Millisecond)
-			answer := r.request(ctx, http.MethodGet, "/api/v1/artifacts/"+doc.ID+"/text", "", nil, nil)
-			if answer.status == http.StatusOK && bytes.Contains(answer.body, []byte(marker)) {
+			time.Sleep(elSettlePoll)
+			var settled bool
+			err := r.pg.QueryRow(ctx, `select exists (select 1 from artifact_versions where artifact_id = $1 and number > $2 and position($3 in markdown) > 0)`,
+				doc.ID, floor, marker).Scan(&settled)
+			if err != nil {
+				return elAnswer{err: fmt.Errorf("read the versions after the update: %w", err), elapsed: time.Since(sent)}
+			}
+			if settled {
 				return elAnswer{status: http.StatusOK, elapsed: time.Since(sent)}
 			}
 		}
-		return elAnswer{err: fmt.Errorf("the marker was not in the text %s after its send", elSettleMax), elapsed: time.Since(sent)}
+		return elAnswer{err: fmt.Errorf("no version held the marker %s after its send", elSettleMax), elapsed: time.Since(sent)}
 	})
 }
 
