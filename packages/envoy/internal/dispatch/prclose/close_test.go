@@ -402,6 +402,38 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.assertPull(older, key, true)
 	})
 
+	t.Run("more pull requests whose commit list GitHub refuses than the read bound do not stop an older close", func(t *testing.T) {
+		t.Parallel()
+		r := newRulesRig(t)
+		const newer = freshReadsPerPass + 1
+		keys := make([]string, newer+1)
+		for n := 1; n <= newer; n++ {
+			keys[n] = r.seedClose(n, "done", r.now.Add(-time.Duration(n)*time.Minute))
+			// The title alone credits the pull request to its issue, so its attribution reads the
+			// commits, and a 404 there is GitHub's lasting answer, which the next read meets again.
+			r.github.amendPull(n, func(p *rulesPull) { p.commitStatus = http.StatusNotFound })
+		}
+		older := newer + 1
+		key := r.seedClose(older, "done", r.now.Add(-time.Hour))
+		r.pass()
+		r.assertPullMethods(older)
+
+		r.pass()
+		r.assertGitHubState(older, "closed")
+		r.assertCloseCounts(older, key, 1, 1, 1)
+		for n := 1; n <= newer; n++ {
+			r.assertPull(n, keys[n], false)
+			r.assertCloseCounts(n, keys[n], 1, 0, 0)
+		}
+		var deferred int
+		must(t, r.pool.QueryRow(r.ctx, `
+			select count(*) from pull_request_closes
+			where number <> $1 and refused_at is not null and dropped_at is null`, older).Scan(&deferred))
+		if deferred != newer {
+			t.Errorf("%d attempts are deferred behind new work, want one for each of the %d pull requests whose commit list GitHub refuses", deferred, newer)
+		}
+	})
+
 	t.Run("a fork head is read once", func(t *testing.T) {
 		t.Parallel()
 		r, key := done(t)
@@ -716,9 +748,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 		// The title alone credits the pull request to key, so its attribution reads the commits,
 		// and a 503 there leaves the fresh head incomplete, with no issue.
-		r.github.mu.Lock()
-		r.github.commitRefusal = http.StatusServiceUnavailable
-		r.github.mu.Unlock()
+		r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = http.StatusServiceUnavailable })
 		r.pass()
 		r.assertGitHubState(1, "open")
 		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet)
@@ -729,9 +759,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 			t.Error("the attempt was dropped after a commit read GitHub failed to answer")
 		}
 
-		r.github.mu.Lock()
-		r.github.commitRefusal = 0
-		r.github.mu.Unlock()
+		r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = 0 })
 		r.pass()
 		r.assertGitHubState(1, "closed")
 		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet, http.MethodGet, http.MethodPatch)

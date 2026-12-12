@@ -34,7 +34,9 @@ type IssuePullRequestClosedEventPayload struct {
 The attempt state selects the next step. New posts the comment (201 counts as success).
 Comment unknown searches for the marker, then posts if no comment matches.
 Commented sends the close. Refused retries the step that was refused.
-The fresh read can instead show a person's close, a merge, or a lock or archive.
+The fresh read can instead show a person's close, a merge, or a lock or archive, or an attribution
+whose commit list GitHub did not return: a failure to answer waits for the next pass, and a lasting
+refusal is deferred behind new work as a lock is.
 
 State           | GitHub's answer    | Test row
 New             | 200                | the comment is posted before the close
@@ -45,6 +47,7 @@ New             | Closed by a person | GitHub reads it closed: nothing is writte
 New             | Merged             | GitHub reads it merged: nothing is written
 New             | Locked or archived | a pull request of an archived repository waits
 New             | Grant missing      | grant without pull_requests write: no mint, no write, the pass does not fail
+New             | Commits refused    | more pull requests whose commit list GitHub refuses than the read bound do not stop an older close
 Comment unknown | 200                | another author's comment with the marker is not taken as Dispatch's own
 Comment unknown | 4xx                | TestCloseAttemptAnswers: comment unknown / 4xx
 Comment unknown | 5xx applied        | TestCloseAttemptAnswers: comment unknown / 5xx applied
@@ -62,6 +65,8 @@ Commented       | Merged             | TestCloseAttemptAnswers: commented / merg
 Commented       | Locked or archived | TestCloseAttemptAnswers: commented / locked or archived
 Commented       | Grant missing      | TestCloseAttemptAnswers: commented / grant missing
 Commented       | App close, then reopen | TestCloseAttemptAnswers: commented / App close, then reopen
+Commented       | Commits unanswered | a commit read GitHub fails to answer after the comment: the attempt waits, and a later pass closes
+Commented       | Commits refused    | TestCloseAttemptAnswers: commented / commits refused
 Refused         | 200                | close refused after the comment: the next pass posts no second comment and closes
 Refused         | 4xx                | TestCloseAttemptAnswers: refused / 4xx
 Refused         | 5xx applied        | TestCloseAttemptAnswers: refused / 5xx applied
@@ -71,6 +76,7 @@ Refused         | Merged             | TestCloseAttemptAnswers: refused / merged
 Refused         | Locked or archived | TestCloseAttemptAnswers: refused / locked or archived
 Refused         | Grant missing      | a sent close is repaired without the installation grant
 Refused         | App close, then reopen | the App closes and a person reopens
+Refused         | Commits refused    | more pull requests whose commit list GitHub refuses than the read bound do not stop an older close
 Dropped         | All answers above  | A dropped entry is never a candidate, so Dispatch does not ask GitHub again for it.
 Closed          | All answers above  | A recorded close is never a candidate, so Dispatch does not ask GitHub again for it.
 */

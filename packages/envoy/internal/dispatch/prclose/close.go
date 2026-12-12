@@ -59,7 +59,7 @@ type pass struct {
 	appBot                                                                                                  string
 	appIdentityErr                                                                                          error
 	reads, eventReads, closes, rateLimits, missing, unreadable, githubRefusals, forks, unwritable, rejudged int
-	incomplete                                                                                              int
+	incomplete, commitReadRefused                                                                           int
 }
 
 // ClosePass limits GitHub reads and writes during both the first sweep and later passes.
@@ -71,7 +71,8 @@ func (c *Closer) ClosePass(ctx context.Context, now time.Time) error {
 		slog.InfoContext(ctx, "dispatch pull request close: pass",
 			"candidates", len(rows), "fresh_reads", p.reads, "event_reads", p.eventReads, "closes", p.closes,
 			"rate_limit", p.rateLimits, "missing_grant", p.missing, "unreadable", p.unreadable, "github_refusal", p.githubRefusals,
-			"fork", p.forks, "unwritable", p.unwritable, "rejudge", p.rejudged, "incomplete", p.incomplete)
+			"fork", p.forks, "unwritable", p.unwritable, "rejudge", p.rejudged, "incomplete", p.incomplete,
+			"commit_read_refused", p.commitReadRefused)
 	}()
 	if err != nil {
 		return err
@@ -181,13 +182,22 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 	}
 	// A head whose attribution did not read every source, as when GitHub failed or refused the
 	// read of its commits, does not say which issue the pull request belongs to: the read cleared
-	// its issue for want of the commit trailers, not for another issue. The step waits for a
-	// later pass to read the head again rather than abandon the attempt: a dropped attempt is never
-	// made again for its entry (candidates), so the pull request would stay open under a posted
-	// close comment.
+	// its issue for want of the commit trailers, not for another issue. The step never abandons the
+	// attempt on such a head, since a dropped attempt is never made again for its entry
+	// (candidates) and the pull request would stay open under a posted close comment.
+	// A commit list GitHub failed to return now (an outage status, a timeout, a broken connection)
+	// waits for a later pass to read the head again. One GitHub refuses for good meets the same
+	// answer at every read, so waiting on it would spend one of the pass's fresh reads on it at
+	// every pass, ahead of the other candidates; it is deferred behind new work instead, as a
+	// locked head is (deferAttempt). Either way, a later read that completes the attribution lets
+	// the attempt proceed.
 	if !head.AttributionComplete {
-		p.incomplete++
-		return nil
+		if head.CommitReadUnanswered {
+			p.incomplete++
+			return nil
+		}
+		p.commitReadRefused++
+		return p.deferAttempt(ctx, row, head)
 	}
 	if head.IssueKey == nil || *head.IssueKey != row.issue {
 		p.rejudged++
@@ -195,16 +205,7 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 	}
 	if head.Locked || head.BaseArchived {
 		p.unwritable++
-		if row.attempt.id != 0 {
-			return p.markRefused(ctx, row.attempt.id, false)
-		}
-		if head.State != "open" {
-			return nil
-		}
-		if row.rule == ruleIdle && row.acceptFreshTime(head.EventAt, p.now) {
-			row.idleSince, row.enteredAt = head.EventAt, *head.EventAt
-		}
-		return p.recordUnwritable(ctx, &row, startRefused)
+		return p.deferAttempt(ctx, row, head)
 	}
 	if head.State != "open" || !row.acceptFreshTime(head.EventAt, p.now) {
 		p.rejudged++
@@ -261,6 +262,24 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 		return p.githubWriteRefusal(ctx, row, "close the pull request", err, true)
 	}
 	return p.finish(ctx, row, commentURL)
+}
+
+// deferAttempt puts an entry whose fresh head the step cannot act on now behind new work, where
+// later passes read it again with the reads left, oldest refusal first (candidates). It marks an
+// attempt refused, keeping any posted comment and its sent marker, and records a new entry of an
+// open pull request as a refused attempt. A new idle entry whose GitHub update time still
+// qualifies is recorded under that time (acceptFreshTime).
+func (p *pass) deferAttempt(ctx context.Context, row candidate, head delivery.FreshHead) error {
+	if row.attempt.id != 0 {
+		return p.markRefused(ctx, row.attempt.id, false)
+	}
+	if head.State != "open" {
+		return nil
+	}
+	if row.rule == ruleIdle && row.acceptFreshTime(head.EventAt, p.now) {
+		row.idleSince, row.enteredAt = head.EventAt, *head.EventAt
+	}
+	return p.recordUnwritable(ctx, &row, startRefused)
 }
 
 // acceptFreshTime uses GitHub's timestamp, not the old cached time, for a new idle attempt (R2, R3).

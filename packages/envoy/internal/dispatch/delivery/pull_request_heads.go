@@ -2255,6 +2255,11 @@ type FreshHead struct {
 	Locked bool
 	// BaseArchived reports whether the base repository is archived.
 	BaseArchived bool
+	// CommitReadUnanswered reports that the attribution is incomplete because GitHub failed to
+	// return the pull request's commit list now (an outage status, a timeout, a broken
+	// connection), so a later read can complete it. It is false for a commit list GitHub refuses
+	// for good (commitReadRefusedForGood), which the same read meets again.
+	CommitReadUnanswered bool
 }
 
 // FromFork reports whether the head is outside the pull request's own repository, including a deleted fork.
@@ -2320,7 +2325,11 @@ func (a *Attributor) freshPullRequestHead(
 		return FreshHead{}, false, err
 	}
 	return FreshHead{
-		PullRequestHead: *head, HeadRepository: read.headRepo, Locked: read.locked, BaseArchived: read.baseArchived,
+		PullRequestHead:      *head,
+		HeadRepository:       read.headRepo,
+		Locked:               read.locked,
+		BaseArchived:         read.baseArchived,
+		CommitReadUnanswered: read.commitReadUnanswered,
 	}, true, nil
 }
 
@@ -2331,6 +2340,8 @@ type headRead struct {
 	facts             attributionFacts
 	headRepo          string
 	commitReadRefused bool
+	// commitReadUnanswered is attributeHead's: GitHub failed to return the commit list now.
+	commitReadUnanswered bool
 	// locked is the conversation lock from the fresh GitHub answer.
 	locked bool
 	// baseArchived is the base repository's archive flag from the fresh GitHub answer.
@@ -2377,7 +2388,9 @@ func (a *Attributor) readPullRequestHead(
 	// recheck applies the same refusal (leaveUnreadIfOvertaken), so it agrees with the write unless
 	// a source above the commit trailers overtook the read. attributeHead noted the failure on the
 	// pass's attempt (githubreads), so the read returns no error. A commit list GitHub refused for
-	// good (commitReadRefusedForGood) is stamped at now.
+	// good (commitReadRefusedForGood) is stamped at now. The read hands the same classification to
+	// the close step (FreshHead.CommitReadUnanswered), which waits on an unanswered read and defers
+	// a lasting refusal.
 	checkedAt := &now
 	if attributed.commitReadUnanswered {
 		checkedAt = nil
@@ -2385,12 +2398,13 @@ func (a *Attributor) readPullRequestHead(
 	facts := payloadFacts(canonical, payload)
 	facts.CommitMessages = attributed.messages
 	return headRead{
-		head:              headRow(canonical, payload, attributed, checkedAt),
-		facts:             facts,
-		headRepo:          headRepositoryOf(payload),
-		locked:            payload.Locked,
-		baseArchived:      payload.Base.Repo.Archived,
-		commitReadRefused: attributed.commitReadRefused,
+		head:                 headRow(canonical, payload, attributed, checkedAt),
+		facts:                facts,
+		headRepo:             headRepositoryOf(payload),
+		locked:               payload.Locked,
+		baseArchived:         payload.Base.Repo.Archived,
+		commitReadRefused:    attributed.commitReadRefused,
+		commitReadUnanswered: attributed.commitReadUnanswered,
 	}, false, nil
 }
 

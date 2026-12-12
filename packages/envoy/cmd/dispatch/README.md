@@ -510,8 +510,10 @@ An active Legion phase or an admission entry of the issue or its nearest ancesto
 Without an Envoy client the step skips idle priority closes; if the listener cannot answer a session lookup, it skips the remaining idle priority closes in that pass.
 
 The step tries unfinished attempts with no refusal, then new `done` and `backlog` entries before new idle priority entries, newest entry first within each group.
-Refused writes and locked or archived pull requests use the remaining reads, oldest refusal first.
+Refused writes, locked or archived pull requests and pull requests whose commit list GitHub refuses for good use the remaining reads, oldest refusal first.
 An unlock or unarchive lets the attempt proceed again.
+A pull request whose commit list GitHub fails to return now, as on an outage status, a timeout or a broken connection, keeps its attempt and is read again on the next pass.
+One whose commit list GitHub refuses for good, as on a status that is no outage, a list past the size limit or a page that does not decode, is deferred behind new work as a locked pull request is, and proceeds once a read completes its attribution.
 The step drops a new fork entry so it is not read again for that entry.
 Each pass reads at most 20 pull requests afresh and records at most five closes.
 Before writing to GitHub it reads the pull request and issue again to confirm that the pull request is still open, attributed to the same issue and eligible for the same entry.
