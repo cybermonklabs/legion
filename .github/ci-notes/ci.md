@@ -2067,10 +2067,15 @@ ci-job-envoy-go-checks.yaml (a file of envoy-go-build's own, as main's #5175 fir
 spend a call under that limit), envoy-e2e-local and envoy-refill, which build the same listener
 and natsd, call ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call
 ci-job-plugin-pack.yaml.
-Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
-`if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
-ci-ok-report step under its own id. A call runs the one job named for its caller, and the other
-reads `skipped` under it.
+Such a file holds at least one job per caller and takes a `job` input, and each caller passes
+`job: <its own id>`. Each of its jobs runs only under the caller it serves: the `if:` of the job
+named for a caller begins with `inputs.job == '<that id>'`, and a job that follows it, as
+ci-job-envoy-go-checks.yaml's readme-guard and unit-openapi follow envoy-go-build and
+ci-job-envoy-infra-go.yaml's unit-component-inputs follows envoy-infra-build, tests the same id
+beside terms of its own. envoy-go-build's `if:` also holds the caller-qualified pull-request term
+that `.github/scripts/ci_ok_classes.py` reads for a shared file. A caller's jobs report ci-ok under
+the caller's id from their last step. A call runs only the jobs that serve its caller, and the
+other caller's jobs read `skipped` under it.
 
 `.github/scripts/ci-bazel-jobs.test.sh` and rule 16 of `.github/scripts/check-workflow-files.sh`
 hold part of that shape: `.github/ci/configurations.json` maps every configured group to its
