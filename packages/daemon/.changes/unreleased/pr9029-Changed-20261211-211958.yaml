@@ -1,32 +1,13 @@
 kind: Changed
 body: |-
-  Four instructions join the role prompts. The step workers and the merger
-  (`mechanics/headless.md`) and the owners (`go/architect-common.md`) are told that a wait ends
-  on the first outcome that settles it, failure included: a wait for a Kubernetes Job, a run or a
-  check waits for it to finish whichever way it ends, never for its success alone, which sits out
-  its whole timeout after a failure. Before a turn ends with a `WAITING` line that an earlier turn
-  also ended with, the agent reads again what no event brings it (the replies to its request, the
-  state of a Job it started, and for an architect a pull request outside its tree) and acts in
-  that turn on what has already arrived. A worker reads the checks of its own issue's pull request
-  again only when their settlement wakes it, since the daemon delivers that settlement, and reads
-  a run the daemon does not deliver, such as another issue's, like anything else no event brings;
-  an architect reads the checks of a pull request of its tree again only when CI's settlement
-  message or a wake's task says it settled. The phase workers' common core (`core/common.md`) says
-  that before a command expected to run longer than half an hour, the agent makes sure the head,
-  the base and the data it reads have settled and first runs the cheapest check that could make
-  the result useless, and writes the command's whole output to a file rather than cutting it with
-  `tail` or `head`. The same core tells a planner, implementer, tester or reviewer to tell its
-  architect when none of its issue's remaining work can go ahead until another issue's change
-  merges, and the owners' part tells the architect to add that issue to the `blocked_by` of the
-  worker's issue then and only then (`dispatch issue-update --blocked-by`, which replaces the whole
-  list, or `--clear-blocked-by` for the last link). In planning, implementing, testing or reviewing
-  the issue then gives its admission slot back and its idle backstop wakes its worker at most once
-  in 24 hours, and the link also holds the issue's next step until that issue is done, so it is
-  never for a wait of one check or one task. A link frees no slot and changes no backstop in
-  accepting, retro or merging, so the merger is not told to ask for one. A wait on a deploy, a
-  person or a CI run is not such a wait. The planner's part (`planner.md`) says that a check that
-  needs another change to land first gets a wait on that check alone, never on the whole branch:
-  the other checks, the tests and the review of the issue's own diff go ahead.
+  Two principles join the role prompts that every role of an issue reads. The pod part
+  (`roles/pod.md`) says that either outcome ends a wait: a Kubernetes Job, a run or a check is
+  waited for until it ends either way, since a wait for success alone sits out its timeout after a
+  failure, and before a role repeats a `WAITING` line it reads again what no event brings it (a
+  reply, the state of its Job) and acts on it. The common part (`roles/core/common.md`) says that
+  before a run of over 30 minutes the role settles the run's inputs and first runs the cheapest
+  check that could make the run useless, and keeps the run's whole output in a file, since output
+  cut by `tail` is lost and recovering it costs a second run.
 time: 2026-12-11T21:19:58Z
 custom:
     Issue: pr9029
