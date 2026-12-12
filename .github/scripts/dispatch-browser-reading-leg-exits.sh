@@ -1,53 +1,61 @@
 #!/usr/bin/env bash
-# Reading three of the merge job: the legs of this workflow that concluded anything but success,
-# each named with what its own blob report holds, so that a leg which died outside the suite
-# reads apart from a leg whose rows failed.
+# Reading three of .github/actions/dispatch-browser-report/action.yml.
+# In lane scope, name unsuccessful jobs beside what their own blobs hold, distinguishing a
+# failed row from a job that failed outside its suite. In references scope, report caller job
+# ids, names and conclusions without attributing them to the non-blocking reference selection.
 #
-# Who runs it: the step "Reading three, the leg exits with no failed row" of
-# .github/workflows/dispatch-browser.yaml's merge job;
-# .github/ci-notes/dispatch-browser.md#why-a-leg-that-exits-red-with-no-failed-row-is-named-apart
-# says why that difference is worth a reading of its own. It takes no argument: it reads
-# $RUNNER_TEMP/jobs.json, which
-# reading one wrote, and the legs' blob reports in $RUNNER_TEMP/selected-blobs/blob-report, and
-# it writes $RUNNER_TEMP/unhappy-jobs.tsv, a merged report per unhappy leg under
-# $RUNNER_TEMP/leg-<leg>, and the list it adds to $GITHUB_STEP_SUMMARY. A run with no jobs list
-# is a warning and exit 0 here, reading one having already said why there is none.
+# Takes one argument, lane or references. Reads $RUNNER_TEMP/jobs.json, which the report action
+# pre-reads for readings one and three, and, in lane scope, the legs' blobs under
+# $RUNNER_TEMP/selected-blobs/blob-report. Writes $RUNNER_TEMP/unhappy-jobs.tsv, a merged report
+# per unhappy leg under $RUNNER_TEMP/leg-<leg>, and a list in $GITHUB_STEP_SUMMARY.
+# A missing jobs snapshot warns and exits 0; the report action's jobs read names its failure.
 #
 # It needs no working directory of its own: the one command that does, the per-leg
 # `merge-reports`, runs in a subshell that enters $GITHUB_WORKSPACE/packages/dispatch itself.
 # The runner sets $RUNNER_TEMP, $GITHUB_STEP_SUMMARY and $GITHUB_WORKSPACE for every step.
 #
 # Run from anywhere, with $RUNNER_TEMP, $GITHUB_STEP_SUMMARY and $GITHUB_WORKSPACE set:
-#   .github/scripts/dispatch-browser-reading-leg-exits.sh
-# CI runs it in dispatch-browser.yaml's merge job, at the step "Reading three, the leg exits with
-# no failed row".
+#   .github/scripts/dispatch-browser-reading-leg-exits.sh lane|references
 set -euo pipefail
+
+if [ "$#" -ne 1 ] || { [ "$1" != lane ] && [ "$1" != references ]; }; then
+  echo "::error::dispatch-browser-reading-leg-exits.sh takes lane or references"
+  exit 1
+fi
+scope=$1
 
 blobs="$RUNNER_TEMP/selected-blobs/blob-report"
 jobs="$RUNNER_TEMP/jobs.json"
 unhappy="$RUNNER_TEMP/unhappy-jobs.tsv"
-# The jobs reading one read: this attempt's snapshot of each job of this workflow,
-# with its id, its name, its conclusion and its leg. A job id in it is this attempt's
-# id for that leg, because the attempt endpoint gives a leg carried forward from an
-# earlier attempt an id of its own - job 128737742824 for `shard (1)` at attempt 6 of
-# run 42468236584. That step says why the route is this attempt's. It is read here
-# rather than read again so the two readings cannot disagree about which attempt ran.
+# This attempt's jobs snapshot is shared with reading one, so their attempt and leg identities
+# agree even when a job was carried from an earlier attempt.
 if [ ! -f "$jobs" ]; then
-  echo "::warning::no jobs list, so no leg exits; reading one above says why"
+  echo "::warning::no jobs list, so no job conclusions; the report action's jobs read says why"
   exit 0
 fi
-# Every one of those jobs that has concluded and did not succeed. This job's own
-# conclusion is still null while this step runs, so it selects itself out.
+if [ "$scope" = references ]; then
+  jq -r '.[] | [.id, (.conclusion // "pending"), .name] | @tsv' "$jobs" > "$unhappy"
+  {
+    echo "### Caller job conclusions (not reference-selection results)"
+    echo
+  } >> "$GITHUB_STEP_SUMMARY"
+  while IFS=$'\t' read -r id conclusion name; do
+    text="caller job $id ($name): $conclusion; this conclusion does not describe the non-blocking reference selection"
+    echo "- $text" >> "$GITHUB_STEP_SUMMARY"
+    echo "::notice title=dispatch-browser caller job conclusions::$text"
+  done < "$unhappy"
+  exit 0
+fi
+# Every job that has concluded and did not succeed.
 #
 # `skipped` is left out too, and not because a skip is uninteresting: on the
 # pull-request lane the alone and multiprocess jobs are skipped by their own `if:`,
 # which admits only the full lane, so naming them here would report the lane working as
 # designed as a leg that did not succeed. A skip that is not by design is caught where
-# it matters instead: reading one fails this job when a leg the lane owed a blob report
-# did not upload one, and the verdict step fails on an upstream result that is neither
-# success nor skipped.
-# `.leg` is the name derived once above, not parsed again here. It is written as `-`
-# when the job is no leg, never as an empty field: a tab is IFS whitespace, so an empty
+# it matters instead: a leg's own check fails for its missing output, and its native result
+# decides the caller.
+# `.leg` is the name derived in the shared jobs read, not parsed again here. It is written as
+# `-` when the job is no leg, never as an empty field: a tab is IFS whitespace, so an empty
 # field would be swallowed and `read` would take the next one in its place. `name` stays
 # last, where `read -r` lets it hold the spaces a job name carries.
 jq -r '.[]

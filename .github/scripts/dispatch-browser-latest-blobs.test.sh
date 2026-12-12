@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-browser-latest-blobs.sh`: the merge job of dispatch-browser.yaml must judge
-# a re-run on the attempt that ran, so each case builds a download directory of real directories
+# Tests for dispatch-browser-latest-blobs.sh: the report action must publish the attempt that
+# ran, so each case builds a download directory of real directories
 # and files - the two shapes `actions/download-artifact` leaves without `merge-multiple`, a
 # directory named for each artifact when several match and the one artifact's own files when
 # one does - and reads what the script wrote.
@@ -153,7 +153,7 @@ echo "case: one artifact, which the download extracts into the download director
 # How many artifacts the download's pattern matches, over every attempt of the run, is the
 # run's: one leg that uploaded a blob on one attempt makes one, and with one match
 # actions/download-artifact leaves no directory named for it. Read as an entry's name,
-# blob-report/ is no leg's artifact, and the step failed a merge job that had a blob to merge.
+# blob-report/ is no leg's artifact, though it holds a blob the report action can merge.
 root=$(fixture one-artifact)
 lone_leg "$root" shard-1 lone
 run_select "$root"
@@ -207,8 +207,8 @@ check "a blob-report that is a file and not a directory fails too" "$(is "$statu
 check "naming it" "$(contains "$out" 'down/blob-report is not part of a leg.s blob report')"
 
 echo "case: an empty download directory writes empty output and does not fail"
-# The merge step after this one fails when there is nothing to merge, and the merge job's first
-# reading names the legs that owed a blob, which is what says why.
+# The merge step after this one fails when there is nothing to merge, and the report's first
+# reading names the legs that owed a blob.
 root=$(fixture download-empty)
 run_select "$root"
 check "exits 0" "$(is "$status" 0)"
@@ -284,8 +284,7 @@ check "and the output holds one file per leg per directory" \
   "$(is "$(find "$root/out" -type f | wc -l)" 4)"
 
 echo "case: the pull-request caller's artifacts read under its own id"
-# ci.yaml calls dispatch-browser.yaml from two jobs of a pull request's run, one at a time, and
-# every artifact name starts with the caller's id: the pull-request lane's merge job reads
+# Each artifact name starts with its caller's id: the pull-request lane's report reads
 # dispatch-browser-pr-blob-<leg>-<attempt>.
 caller=dispatch-browser-pr
 root=$(fixture pr-caller)
@@ -318,7 +317,7 @@ check "naming it" "$(contains "$out" 'down/dispatch-browser-blob-shard-1-1 is no
 caller=dispatch-browser
 
 echo "case: a leg name holding a space is one leg"
-# This script never sees the merge job's capture: a leg reaches it as the tail of an artifact
+# This script never sees the jobs read's capture: a leg reaches it as the tail of an artifact
 # directory name, which dispatch-browser.yaml builds from the project alone
 # (`dispatch-browser-blob-alone-<project>-<attempt>`). So a project named with a space arrives
 # here as one leg holding a space. Read with word splitting, as this loop was, that name becomes
@@ -335,12 +334,12 @@ check "its blob lands under its own name" \
 check "and its rows travel with it" \
   "$(is "$(held "$root" 'rows/alone-chromium hidpi.txt')" spaced)"
 
-echo "case: the reference rows' merge job reads its own blobs and refuses the pull-request lane's"
+echo "case: the reference rows' report reads its own blobs and refuses the pull-request lane's"
 # The pull-request job's shard legs run the reference rows after their own, and an artifact name is
 # unique within a run, so the reference rows' blobs are named under the caller's id and
-# `references`, and their merge job passes that as <job>. A blob of the pull-request lane's own in
+# `references`, and their report passes that as <job>. A blob of the pull-request lane's own in
 # its download directory is a download pattern that took another selection's rows, which fails
-# rather than merging them into this report, and the pull-request lane's merge job refuses these
+# rather than merging them into this report, and the pull-request lane's report refuses these
 # blobs the same way.
 caller=dispatch-browser-pr-references
 root=$(fixture references-caller)
@@ -366,7 +365,7 @@ root=$(fixture pull-request-caller-references-blob)
 caller=dispatch-browser-pr-references leg "$root" shard-1 1 references-blob
 caller=dispatch-browser-pr
 run_select "$root"
-check "the pull-request lane's merge job refuses a reference rows' blob" "$(is "$status" 1)"
+check "the pull-request lane's report refuses a reference rows' blob" "$(is "$status" 1)"
 check "naming it" "$(contains "$out" 'down/dispatch-browser-pr-references-blob-shard-1-1 is not a leg')"
 check "and merges nothing" "$(is "$(find "$root/out" -type f | wc -l)" 0)"
 caller=dispatch-browser

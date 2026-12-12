@@ -683,6 +683,10 @@ class RetainedStepGates(unittest.TestCase):
 
 
 class BrowserProducerAdmission(unittest.TestCase):
+    REPORTS = ("dispatch-browser-report", "dispatch-browser-pr-report", "dispatch-references-report")
+    LEG_CHECKS = ("Upload this shard's row lists", "Check this leg's own blob report and row lists",
+                  "Compare the shard legs' row ids")
+
     @classmethod
     def setUpClass(cls):
         cls.path = REPO / ".github/workflows/dispatch-browser.yaml"
@@ -693,7 +697,7 @@ class BrowserProducerAdmission(unittest.TestCase):
         units = {caller: {unit: [1]}} if unit else {}
         return {
             "github": {"event_name": "pull_request" if lane == "pull-request" else "merge_group"},
-            "inputs": {"job": caller, "lane": lane,
+            "inputs": {"job": caller, "lane": lane, "build-job": "",
                        "ci-ok-changes": "" if direct else json.dumps({"result": "success", "outputs": {"bazel_units": json.dumps(units)}})},
             "needs": {name: {"result": "success", "outputs": {}} for name in self.document["jobs"]},
             "steps": Succeeded(),
@@ -703,27 +707,39 @@ class BrowserProducerAdmission(unittest.TestCase):
         return {name for name, job in document["jobs"].items()
                 if runs(job, Evaluator(context), f"browser job {name}")}
 
-    def test_each_consumer_keeps_only_its_producers_and_merge(self):
-        for lane, unit, expected in (
-            ("pull-request", None, set()),
-            ("pull-request", "ask-card", {"dashboard", "ask-card"}),
-            ("pull-request", "embedder", {"dashboard", "embedder"}),
-            ("pull-request", "shard", {"binaries", "dashboard", "shard", "merge"}),
-            ("pull-request", "references", {"binaries", "dashboard", "shard", "merge-references"}),
-            ("full", "visual", {"dashboard", "visual"}),
-            ("full", "multiprocess", {"dashboard", "multiprocess"}),
-            ("full", "alone", {"binaries", "dashboard", "alone", "merge"}),
-            ("full", "shard", {"binaries", "dashboard", "shard", "merge"}),
-            ("full", "embedder", {"dashboard", "embedder"}),
-            ("full", "references", set()),
-            ("full", "ask-card", set()),
-            ("pull-request", "alone", set()),
+    def reports(self, document, lane, unit=None):
+        """ci.yaml's exempt report jobs on a run whose changes job selected the row's caller alone."""
+        caller = "dispatch-browser-pr" if lane == "pull-request" else "dispatch-browser"
+        ctx = make_context(document, "pull_request" if lane == "pull-request" else "merge_group")
+        ctx["needs"] = {
+            "changes": {"result": "success", "outputs": {"bazel_units": json.dumps({caller: {unit: [1]}} if unit else {})}},
+            "dispatch-browser": {"result": "success" if caller == "dispatch-browser" else "skipped"},
+            "dispatch-browser-pr": {"result": "success" if caller == "dispatch-browser-pr" else "skipped"},
+        }
+        return {name for name in self.REPORTS if runs(document["jobs"][name], Evaluator(ctx), f"ci.yaml job {name}")}
+
+    def test_each_consumer_keeps_both_producers_and_its_report(self):
+        for lane, unit, expected, reports in (
+            ("pull-request", None, set(), set()),
+            ("pull-request", "ask-card", {"binaries", "dashboard", "ask-card"}, set()),
+            ("pull-request", "embedder", {"binaries", "dashboard", "embedder"}, set()),
+            ("pull-request", "shard", {"binaries", "dashboard", "shard"}, {"dispatch-browser-pr-report"}),
+            ("pull-request", "references", {"binaries", "dashboard", "shard"}, {"dispatch-references-report"}),
+            ("full", "visual", {"binaries", "dashboard", "visual"}, set()),
+            ("full", "multiprocess", {"binaries", "dashboard", "multiprocess"}, set()),
+            ("full", "alone", {"binaries", "dashboard", "alone"}, {"dispatch-browser-report"}),
+            ("full", "shard", {"binaries", "dashboard", "shard"}, {"dispatch-browser-report"}),
+            ("full", "embedder", {"binaries", "dashboard", "embedder"}, set()),
+            ("full", "references", set(), set()),
+            ("full", "ask-card", set(), set()),
+            ("pull-request", "alone", set(), set()),
         ):
             with self.subTest(lane=lane, unit=unit):
                 self.assertEqual(self.admitted(self.document, self.context(lane, unit)), expected)
+                self.assertEqual(self.reports(CI_DOC, lane, unit), reports)
         for lane, expected in (
-            ("pull-request", {"binaries", "dashboard", "shard", "embedder", "ask-card", "merge"}),
-            ("full", {"binaries", "dashboard", "shard", "alone", "multiprocess", "embedder", "visual", "merge"}),
+            ("pull-request", {"binaries", "dashboard", "shard", "embedder", "ask-card"}),
+            ("full", {"binaries", "dashboard", "shard", "alone", "multiprocess", "embedder", "visual"}),
         ):
             self.assertEqual(self.admitted(self.document, self.context(lane, direct=True)), expected)
 
@@ -734,35 +750,71 @@ class BrowserProducerAdmission(unittest.TestCase):
                    and "references-" not in str((step.get("with") or {}).get("name", ""))]
         record = next(step for step in steps if step.get("name") == "What the run left behind")
         reference = next(step for step in steps if step.get("id") == "references")
+        leg_checks = [step for step in steps if step.get("name") in self.LEG_CHECKS]
         self.assertEqual(len(normal), 2)
-        self.assertEqual(len(uploads), 3)
+        self.assertEqual(len(uploads), 4)
+        self.assertEqual([step["name"] for step in leg_checks], list(self.LEG_CHECKS))
         refs = self.context("pull-request", "references")
         self.assertTrue(runs(reference, Evaluator(refs), "reference browser step"))
         self.assertFalse(any(runs(step, Evaluator(refs), "normal shard step") for step in normal))
         self.assertFalse(any(runs(step, Evaluator(refs), "normal upload") for step in uploads))
         self.assertFalse(runs(record, Evaluator(refs), "normal record"))
+        for step in leg_checks:
+            self.assertFalse(runs(step, Evaluator(refs), step["name"]), step["name"])
         shards = self.context("pull-request", "shard")
         self.assertEqual(sum(runs(step, Evaluator(shards), "normal shard step") for step in normal), 1)
         self.assertTrue(all(runs(step, Evaluator(shards), "normal upload") for step in uploads))
+        for step in leg_checks:
+            self.assertTrue(runs(step, Evaluator(shards), step["name"]), step["name"])
 
-    def test_missing_producer_and_widened_merge_controls(self):
+    def test_missing_producer_and_widened_report_controls(self):
         units = "fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]"
-        no_dashboard = yaml.safe_load(self.path.read_text())
-        gate = no_dashboard["jobs"]["dashboard"]["if"]
         old = f"{units}['references'] != null || {units}['ask-card'] != null"
-        self.assertEqual(gate.count(old), 1)
-        no_dashboard["jobs"]["dashboard"]["if"] = gate.replace(old, f"{units}['references'] != null")
-        admitted = self.admitted(no_dashboard, self.context("pull-request", "ask-card"))
-        self.assertNotIn("dashboard", admitted)
-        self.assertIn("ask-card", admitted)
-        no_selection = yaml.safe_load(self.path.read_text())
-        gate = no_selection["jobs"]["merge"]["if"]
-        old = f"(needs.shard.result != 'skipped' && (inputs.ci-ok-changes == '' || {units}['shard'] != null))"
-        self.assertEqual(gate.count(old), 1)
-        no_selection["jobs"]["merge"]["if"] = gate.replace(old, "needs.shard.result != 'skipped'")
-        refs = self.context("pull-request", "references")
-        self.assertNotIn("merge", self.admitted(self.document, refs))
-        self.assertIn("merge", self.admitted(no_selection, refs))
+        for producer, other in (("dashboard", "binaries"), ("binaries", "dashboard")):
+            with self.subTest(producer=producer):
+                broken = yaml.safe_load(self.path.read_text())
+                gate = broken["jobs"][producer]["if"]
+                self.assertEqual(gate.count(old), 1)
+                broken["jobs"][producer]["if"] = gate.replace(old, f"{units}['references'] != null")
+                admitted = self.admitted(broken, self.context("pull-request", "ask-card"))
+                self.assertNotIn(producer, admitted)
+                self.assertIn(other, admitted)
+                self.assertIn("ask-card", admitted)
+        no_selection = mutate_ci(
+            ("needs.dispatch-browser-pr.result != 'skipped' && fromJSON(needs.changes.outputs.bazel_units || '{}')['dispatch-browser-pr']['shard'] != null && ",
+             "needs.dispatch-browser-pr.result != 'skipped' && "))
+        self.assertNotIn("dispatch-browser-pr-report", self.reports(CI_DOC, "pull-request", "references"))
+        self.assertIn("dispatch-browser-pr-report", self.reports(no_selection, "pull-request", "references"))
+
+    def test_pull_request_caller_borrows_only_builds_the_full_caller_makes(self):
+        borrow_term = " && fromJSON(needs.changes.outputs.bazel_units || '{}')['dispatch-browser'] != null"
+        unguarded = mutate_ci((borrow_term + " && 'dispatch-browser'", " && 'dispatch-browser'"))
+
+        def build_job(document, dispatch_browser, units):
+            ctx = make_context(document, "pull_request")
+            ctx["needs"] = {"changes": {"result": "success", "outputs": {
+                "dispatch_browser": dispatch_browser, "bazel_units": json.dumps(units)}}}
+            return interpolate(document["jobs"]["dispatch-browser-pr"]["with"]["build-job"], Evaluator(ctx))
+
+        def full_producers(units):
+            ctx = self.context("full")
+            ctx["inputs"]["ci-ok-changes"] = json.dumps({"result": "success", "outputs": {"bazel_units": json.dumps(units)}})
+            return self.admitted(self.document, ctx) & {"binaries", "dashboard"}
+
+        pr_units = {"dispatch-browser-pr": {"shard": [1]}}
+        # The held full shard: dispatch_browser stays true, but no full unit is admitted, so the
+        # full call builds nothing and the pull-request call builds its own.
+        self.assertEqual(build_job(CI_DOC, "true", pr_units), "")
+        self.assertEqual(full_producers(pr_units), set())
+        self.assertEqual(build_job(CI_DOC, "false", pr_units), "")
+        for unit in ("shard", "alone", "multiprocess", "embedder", "visual"):
+            with self.subTest(unit=unit):
+                units = {**pr_units, "dispatch-browser": {unit: [1]}}
+                self.assertEqual(build_job(CI_DOC, "true", units), "dispatch-browser")
+                self.assertEqual(full_producers(units), {"binaries", "dashboard"})
+        # Broken copy: borrowing on dispatch_browser alone sends the pull-request call to wait on
+        # the held-shard run's skipped full producers.
+        self.assertEqual(build_job(unguarded, "true", pr_units), "dispatch-browser")
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

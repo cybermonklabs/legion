@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Reading four of the merge job: what a row of each of the two layers costs, as a row count, a
+# Reading four of the report action: what a row of each of the two layers costs, as a row count, a
 # median and a 95th percentile, read from the merged report's passing results alone.
 #
 # Who runs it: the step "Reading four, the row durations" of
-# .github/workflows/dispatch-browser.yaml's merge job;
+# .github/actions/dispatch-browser-report/action.yml;
 # .github/ci-notes/dispatch-browser.md#what-reading-four-measures-and-which-rows-it-reads says
 # which results the reading takes and why a failed or a skipped row is none of them. It takes no
 # argument: it reads
@@ -14,7 +14,7 @@
 #
 # Run from anywhere, with $RUNNER_TEMP and $GITHUB_STEP_SUMMARY set:
 #   .github/scripts/dispatch-browser-reading-row-durations.sh
-# CI runs it in dispatch-browser.yaml's merge job, at the step "Reading four, the row durations".
+# CI runs it in the report action's step "Reading four, the row durations".
 set -euo pipefail
 
 report="$RUNNER_TEMP/report.json"

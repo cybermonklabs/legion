@@ -75,6 +75,9 @@ env:
       "cancel-started",
       "changelog-fragments",
       "ci-ok",
+      "dispatch-browser-report",
+      "dispatch-browser-pr-report",
+      "dispatch-references-report",
       "pr-title",
       "private-names"
     ]
@@ -577,6 +580,54 @@ jobs:
       lane: pull-request
       job: dispatch-browser-pr
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+      build-job: ${{ needs.changes.outputs.dispatch_browser == 'true' && fromJSON(needs.changes.outputs.bazel_units || '{}')['dispatch-browser'] != null && 'dispatch-browser' || '' }}
+
+  dispatch-browser-report:
+    needs: [changes, dispatch-browser]
+    if: ${{ !cancelled() && needs.dispatch-browser.result != 'skipped' && (fromJSON(needs.changes.outputs.bazel_units || '{}')['dispatch-browser']['shard'] != null || fromJSON(needs.changes.outputs.bazel_units || '{}')['dispatch-browser']['alone'] != null) && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
+    env:
+      JOB_TIMEOUT_MINUTES: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/dispatch-browser-report
+        with:
+          job: dispatch-browser
+
+  dispatch-browser-pr-report:
+    needs: [changes, dispatch-browser-pr]
+    if: ${{ !cancelled() && needs.dispatch-browser-pr.result != 'skipped' && fromJSON(needs.changes.outputs.bazel_units || '{}')['dispatch-browser-pr']['shard'] != null && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
+    env:
+      JOB_TIMEOUT_MINUTES: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/dispatch-browser-report
+        with:
+          job: dispatch-browser-pr
+
+  dispatch-references-report:
+    needs: [changes, dispatch-browser-pr]
+    if: ${{ !cancelled() && needs.dispatch-browser-pr.result != 'skipped' && fromJSON(needs.changes.outputs.bazel_units || '{}')['dispatch-browser-pr']['references'] != null && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
+    continue-on-error: true
+    env:
+      JOB_TIMEOUT_MINUTES: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/dispatch-browser-report
+        with:
+          job: dispatch-browser-pr
+          prefix: dispatch-browser-pr-references
 
   claude-envoy:
     needs: changes

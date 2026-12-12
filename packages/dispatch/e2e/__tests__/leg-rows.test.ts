@@ -29,6 +29,12 @@ test("a row two legs ran is named with both legs", () => {
   ]);
 });
 
+test("a row repeated on one leg is named even when every selected row ran", () => {
+  expect(legRowFaults([leg("shard-1", ["a", "a", "b"]), leg("shard-2", ["c", "d"])])).toEqual([
+    "1 rows ran more than once on one leg: a (on shard-1)",
+  ]);
+});
+
 test("legs that read different selections, and a row outside the selection, are faults", () => {
   expect(
     legRowFaults([leg("shard-1", ["a", "b"]), leg("shard-2", ["c", "d", "e"], [...selection, "e"])])
