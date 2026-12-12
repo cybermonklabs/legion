@@ -46,6 +46,7 @@ go_library(
         "dispatch_tool_dispatch_find_related_generated.go",
         "dispatch_tool_dispatch_finding_generated.go",
         "dispatch_tool_dispatch_follow_generated.go",
+        "dispatch_tool_dispatch_followers_generated.go",
         "dispatch_tool_dispatch_hand_ask_generated.go",
         "dispatch_tool_dispatch_handoff_read_generated.go",
         "dispatch_tool_dispatch_handoff_write_generated.go",
