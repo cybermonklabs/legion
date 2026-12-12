@@ -62,14 +62,12 @@ func seedWindowSubject(t *testing.T, ctx context.Context, pool *store.Pool, numb
 }
 
 // seedRankedWindowPair seeds the window of two ready pull requests whose changes conflict: high,
-// of LINK-1 at priority 1, and low, of LINK-2 at priority 2, which the window holds behind it.
+// of LINK-1, and low, of LINK-2, below it on the board, which the window holds behind it.
 // Both are read at head-<number>, high on base and low on main, as their last event left them.
 func seedRankedWindowPair(t *testing.T, ctx context.Context, pool *store.Pool, high, low int, base string) {
 	t.Helper()
 	seedWindowRepository(t, ctx, pool)
 	seedLinkIssues(t, ctx, pool, 2)
-	setIssuePriority(t, ctx, pool, "LINK-1", 1)
-	setIssuePriority(t, ctx, pool, "LINK-2", 2)
 	seedWindowSubject(t, ctx, pool, high, "LINK-1", base, fmt.Sprintf("head-%d", high))
 	seedWindowSubject(t, ctx, pool, low, "LINK-2", "main", fmt.Sprintf("head-%d", low))
 }
@@ -117,8 +115,6 @@ func TestAnIncompleteHeadRepairDoesNotFreeTheWindow(t *testing.T) {
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 2)
-	setIssuePriority(t, ctx, r.pool, "LINK-1", 1)
-	setIssuePriority(t, ctx, r.pool, "LINK-2", 2)
 	seedWindowSubject(t, ctx, r.pool, 41, "LINK-2", "main", "head-41")
 	fake.mu.Lock()
 	fake.pulls = []map[string]any{windowTestPull(40, "main"), windowTestPull(41, "main")}

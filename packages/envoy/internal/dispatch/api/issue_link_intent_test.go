@@ -21,10 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// linkWindow is the merge window of S (#401, crediting high, P1, by its title) and T (#402,
-// crediting other, P2), whose changes conflict, both approved and settled, judged once (S free, T
-// held by S), with a third issue low (P3) of the same project, and the server whose PATCH links
-// them, which runs its merge window for the harness's repository.
+// linkWindow is the merge window of S (#401, crediting high, the highest of three issues on the
+// board, by its title) and T (#402, crediting other, the middle one), whose changes conflict, both
+// approved and settled, judged once (S free, T held by S), with a third issue low, the lowest, of
+// the same project, and the server whose PATCH links them, which runs its merge window for the
+// harness's repository.
 type linkWindow struct {
 	h                *mergewindowtest.Harness
 	handler          http.Handler
@@ -44,17 +45,19 @@ func newLinkWindow(t *testing.T, tracer pgx.QueryTracer) *linkWindow {
 		t.Fatalf("create project WIN: status=%d body=%s", response.Code, response.Body.String())
 	}
 	setDefaultRepository(t, handler, "WIN", mergewindowtest.Repo)
-	issue := func(title string, priority int) string {
+	// A new issue takes the last place of its project's board, so the board order is the order
+	// of these creates.
+	issue := func(title string) string {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": "WIN", "title": title, "priority": priority, "force": true}, "alice")
+			map[string]any{"project": "WIN", "title": title, "force": true}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
 		}
 		return decodeBody[model.Issue](t, response).Key
 	}
 	x := &linkWindow{h: h, handler: handler, w: &windowWrites{h: h}}
-	x.low, x.high, x.other = issue("S's first issue", 3), issue("S's second issue", 1), issue("T's work", 2)
+	x.high, x.other, x.low = issue("S's second issue"), issue("T's work"), issue("S's first issue")
 	base := h.Origin.SHA("main")
 	x.s = h.Commit(base, "s edits s", map[string]string{"s.txt": "s\n"})
 	x.tt = h.Commit(base, "t edits s", map[string]string{"s.txt": "t\n"})
@@ -164,8 +167,8 @@ const postCommitHeadMark = "update pull_request_heads h set checked_at = null"
 // applies the link, and the verdicts follow it: S held by T, T free.
 //
 // Negative control: a write that owes the read only from its post-commit statement leaves the
-// window owing nothing once that statement is lost, so the window keeps S's P1 issue as read and
-// the step that wants the two Not judged heads fails.
+// window owing nothing once that statement is lost, so the window keeps S's highest issue as read
+// and the step that wants the two Not judged heads fails.
 func TestAnIssueLinkWhosePostCommitStepNeverRanIsStillReadByTheWindow(t *testing.T) {
 	t.Parallel()
 	lost := &failingStatement{marker: postCommitHeadMark}

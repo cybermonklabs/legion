@@ -416,7 +416,7 @@ Check, in order:
    ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
 
    Each waiting issue's `waitingLine` says where it stands and why.
-   `priority` gives the decision's band under priority first, not the issue's own priority.
+   `priority` gives the decision's band, not the issue's own priority, and only in a decision of a Dispatch release before the one board order.
    `partPlace` and `partLength` count within the same band and part.
    `holdsSlot` is true when the issue already holds a slot.
    The entry carries `since` for returned work, or `ownRank` and `rootKey` for a new start.
@@ -425,9 +425,12 @@ Check, in order:
    the `admission:` counts, each line reading `<KEY> <place> of <N>, <part>: <reason>`, and then
    `and <N> more`. It prints `waiting line: none` while nothing waits, and `waiting line: the
    daemon sent no reasons at this caller's contract` where the daemon served this caller no
-   sentence. Dispatch's delivery rank decides the order.
+   sentence.
+   Dispatch's delivery rank decides the order: one board order across projects, where no
+   priority and no project orders an issue.
    Within each band, returned work stands before new starts, oldest first.
-   Under board rank alone, there is only one band and `waitingLine.priority` is absent.
+   Dispatch decides one band, `board_rank_alone`, and `waitingLine.priority` is then absent; only
+   a Dispatch release before the one board order decides priority bands.
    Check `admission.rank.unread` or the `rank:` line if the daemon starts nothing from the line.
    The daemon waits for a current decision from Dispatch before it starts an issue from the line.
    It does not wait where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`.
@@ -492,7 +495,7 @@ opened. While the root stands in the line, `waitingLine` on the
 issue gives its place in the line and the line's length, its `part` `returned`,
 its `kind` `answered`, its `holdsSlot` true and a `reason` saying a person answered it and that it holds
 its slot already, and its `why.state` is `waiting`.
-`waitingLine.priority` gives the decision's band only under priority first.
+`waitingLine.priority` gives the decision's band only in a decision of a Dispatch release before the one board order.
 If the decision is not current, the daemon lists the waiting issues but starts none of them from the line, this resume included,
 and the root's `reason` says that the daemon starts no issue from the line until it reads Dispatch's delivery rank decision.
 Where Dispatch serves no delivery-rank route, the daemon resumes the root in the order it used before the reader release,

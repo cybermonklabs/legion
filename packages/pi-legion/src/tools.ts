@@ -366,7 +366,7 @@ const SUMMARY_LEGEND =
   "admission cap; slots: the daemon's slots line, what each slot in use is spent on (working, " +
   "stopped, person, issue, idle, each with its oldest time), the started work that waits without " +
   "a slot, and how many holders rank below the first issue that waits for one in the line's own " +
-  "order, which puts priority first; " +
+  "order, Dispatch's delivery rank: one board order across projects; " +
   "p0 holders <count> [bound <n|none> [set <n|none> by <who> at <time>: <reason>]], " +
   "the P0 issues holding a slot outside the cap and the P0 bound in force, with the value set " +
   "while the daemon runs that stands; active/waiting/trees/blocked/held, trees <root>... naming the root of every " +
@@ -1330,7 +1330,7 @@ export function createLegionTool(deps: {
         "legion.yaml's admission_p0_bound says, and clear_p0_bound (reason) returns to legion.yaml's; neither takes an " +
         "issue. Change the bound only on a person's word, and cite it in reason. " +
         "Each is in force from the change's own admission pass on, with no restart: a lower bound stops nothing that " +
-        "runs, and at the bound a P0 issue waits first in the line. The answer is the bound in force, legion.yaml's and the " +
+        "runs, and at the bound a P0 issue waits in delivery-rank order. The answer is the bound in force, legion.yaml's and the " +
         "value set that stands; read_state's summary gives the same on its p0 holders line. The daemon refuses a set that " +
         "names neither bound nor unbounded, both, or a bound below 1 or above 2147483647 (INVALID_P0_BOUND), and a change with no reason " +
         "(P0_BOUND_REASON_REQUIRED). " +

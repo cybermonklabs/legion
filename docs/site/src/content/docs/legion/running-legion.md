@@ -2027,7 +2027,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   The `rank:` line reports the setting and when the daemon last read the decision from Dispatch.
   If the daemon cannot use the decision, that line gives the reason instead.
   The `waiting line` block lists `admission.waiting`.
-  Dispatch decides its bands: priority bands under priority first, or one band under board rank alone.
+  Dispatch decides its bands: one band, `rank: board rank alone`, in one board order across projects, where no priority and no project orders an issue.
+  A Dispatch release before that order decides priority bands instead, as the sample above shows with `rank: priority first` and reasons that name a band.
   Within each band, returned work stands before new starts, oldest first.
   Dispatch orders new starts within the band.
   The daemon passes over an issue that still waits on another issue.
@@ -2042,7 +2043,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   `waiting line: the daemon sent no reasons at this caller's contract` where the daemon served
   this caller no sentence at all, which is what a daemon older than the sentence serves.
 
-  Before deploying a release that changes the delivery rank setting, run `legion rank-readers --since <deploy-time>`.
+  Before deploying a release that changes how Dispatch ranks the waiting line, as the Dispatch release that ranks every project by one board order does, run `legion rank-readers --since <deploy-time>`.
   Give the deploy time of the reader release in RFC 3339 format.
   Use a Dispatch bearer that can list all configured projects.
   The command reads `dispatch_url` and `dispatch_token_file` from `--config` unless you supply `--dispatch-url` and `--dispatch-token-file`.
@@ -2255,8 +2256,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   started; `kind`, `returning`, `answered`, `queued_root`, `first_phase` or `waiting_on_issue` (a started
   issue that gave its slot back to wait on another issue,
   [Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
-  `priority` gives the band under priority first: 0 for P0 through 3 for P3, or null for none.
-  Under board rank alone there is one band, and `priority` is absent.
+  `priority` gives the band of a decision of a Dispatch release before the one board order: 0 for P0 through 3 for P3, or null for none.
+  A decision of one band, `board_rank_alone`, as Dispatch decides now, gives no `priority`.
   `partPlace` and `partLength` count within the same band and part.
   `holdsSlot` is true when the issue already holds an admission slot.
   Returned work carries `since`, when it came back.

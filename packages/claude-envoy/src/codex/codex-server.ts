@@ -334,6 +334,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
       "replaces the machine's shared device sign-in at the secrets broker for every session on this host",
   },
   message: SESSION_COMMAND,
+  "next-issue": SESSION_COMMAND,
   "open-asks": SESSION_COMMAND,
   "plan-approve": SESSION_COMMAND,
   plans: SESSION_COMMAND,

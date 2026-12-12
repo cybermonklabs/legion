@@ -210,6 +210,10 @@ It sends no `Idempotency-Key` because Dispatch neither stores nor replays this r
 Transport failures, interrupted answers and Dispatch 5xx or 408 refusals are read failures, never possible writes.
 Its JSON body requires `returned` and `starting`, each an array of strings.
 `holding` and `waiting` are optional arrays of strings.
+Without `--project`, `dispatch delivery-rank --body-json '{"issues":["CORE-1","OPS-2"]}'`
+reads the rank of issue keys from any projects through `POST /api/v1/delivery-rank`.
+This form requires `issues`, an array of strings, and forbids `returned`, `starting`, `holding` and `waiting`.
+The project form forbids `issues`.
 Dispatch checks key validity, duplicates, waiting membership and bounds.
 The command prints the complete JSON answer, including `unread` and fields a later server adds.
 It works with block-mode AskGate without a review or marker.
@@ -224,7 +228,14 @@ bun packages/envoy-client/bin/dispatch.ts delivery-rank --project CORE \
   --body-json '{"returned":["CORE-1"],"starting":["CORE-2"],"holding":[],"waiting":["CORE-2"]}'
 ```
 
-Save the JSON object in `delivery-rank.json` to read it from a file:
+To rank keys across projects, omit `--project`:
+
+```sh
+bun packages/envoy-client/bin/dispatch.ts delivery-rank \
+  --body-json '{"issues":["CORE-1","OPS-2"]}'
+```
+
+Save either JSON object in `delivery-rank.json` to read it from a file (omit `--project` for `issues`):
 
 ```sh
 bun packages/envoy-client/bin/dispatch.ts delivery-rank --project CORE \
@@ -551,7 +562,7 @@ On `/api/v2` every list answers `{items, total, limit, offset}`. A query key the
 route does not declare is refused
 `400 QUERY_KEY_UNKNOWN`, naming the key and every key the route declares, so a misspelt filter is
 never read as no filter,
-and every write takes an `Idempotency-Key`.
+and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an optional `Idempotency-Key`, unless declared with `NoRequestKey`.
 `GET /api/v2/delivery/measures`, `GET /api/v2/delivery/pipeline`,
 `GET /api/v2/delivery/timeline`, `GET` and `PUT /api/v2/settings/delivery`,
 `GET /api/v2/projects/{key}/legion/board`, and `GET`, `PUT` and
@@ -570,7 +581,7 @@ at that release, and names itself and its release in its `User-Agent`
 (`dispatch/<version> (<plugin>)`), which Dispatch's access log records.
 
 Named `dispatch` commands send `POST` and `PATCH` calls under a key, except the requests below.
-The `dispatch delivery-rank` POST is an unkeyed read, not a write that can remain unsettled.
+The `dispatch delivery-rank` and `dispatch next-issue` POSTs are unkeyed reads, not writes that can remain unsettled.
 Raw `dispatch api` requests also carry no key.
 Each keyed call other than `dispatch proxy` carries an `Idempotency-Key` header of its own.
 The command asks again under that key when an attempt fails on the way, gets no answer for 20
@@ -634,8 +645,7 @@ and can send after the write committed), says the write may or may not have take
 back before you run the command again, since a new command is a new key.
 A refusal Dispatch decided that settles the write, such as a 4xx with its code where no attempt may have landed yet,
 prints that refusal and none of those words: the write did not take effect.
-Reads, including `dispatch delivery-rank`'s POST, the `PUT` of
-`dispatch follow`, the `PUT` and `DELETE` of `dispatch project-update`, the `DELETE` of
+Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, the `PUT` of `dispatch follow`, the `PUT` and `DELETE` of `dispatch project-update`, the `DELETE` of
 `dispatch unfollow` and `dispatch claim --release`, and the `DELETE` of
 `dispatch delete-comment` and `dispatch delete-message`, carry no key.
 Each is sent again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
@@ -647,7 +657,7 @@ Such a `PUT` or `DELETE` may or may not have taken effect too when it failed in 
 broke off after the status came, the command's deadline ended it in flight or it got Dispatch's
 own 5xx other than `503 BROKER_UNAVAILABLE`, and the command says so and to check whether it did
 before retrying it.
-The read-only delivery-rank POST returns 5xx and 408 refusals without possible-write advice or GET's extra 503 retries.
+The read-only delivery-rank POSTs return 5xx and 408 refusals without possible-write advice or GET's extra 503 retries.
 `dispatch api`'s request, a write too, carries no key either: it is sent again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
@@ -666,7 +676,7 @@ A script that calls the API directly can send its own key on any `POST`, `PATCH`
 or `DELETE` of `/api/v2` but the `PUT` and `DELETE` of the exceptions above, and on any `POST` or
 `PATCH` of `/api/v1`: 1 to 128 letters, digits, `.`, `_`, `:` and `-`, the same on every retry of
 one write and new for every new write.
-The delivery-rank POST at either version stores and replays no answer, even if the caller sends a key.
+The two delivery-rank POSTs (`/delivery-rank` and `/projects/{key}/delivery-rank`) at either version store and replay no answer, even if the caller sends a key.
 For keyed routes, Dispatch keeps each key's answer for 24 hours; the same key with a different request is refused `422 KEY_REUSED`,
 and so is one key sent to a `/api/v1` route and then to its `/api/v2` route, which are two routes
 and so two requests.

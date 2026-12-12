@@ -1605,7 +1605,7 @@ The report reuses this compatible binary through its default cache (`tools/quali
 
 Next, the step runs `../../.github/scripts/dispatch-modules-mode.sh`, which prints the check it chooses and why, and then three commands from `packages/envoy`: `go run ./cmd/dispatch-modules check` or `check --exact`, `go run ./cmd/dispatch-modules prove --golangci-lint "$golangci"`, and the installed `golangci-lint` with `-c .golangci-boundaries.yml` over the patterns that `go run ./cmd/dispatch-modules patterns` prints.
 It records each of those commands' statuses and fails at its end when any failed, so one run shows every failure; where `patterns` fails or prints nothing, the step prints an `::error` and does not run the lint.
-A failure of the version read, the install or the mode script fails the step before those commands run.
+A failure of either version read, the install or the mode script fails the step before those commands run.
 
 Each Dispatch Go package belongs to one module note, `.dispatch/architecture/dispatch-<module>.md`: the most specific claim of the note's `paths`, or of a note under it, holds the package, and the note's `depends_on` names the modules that its packages may import, directly or through their own `depends_on`.
 `go run ./cmd/dispatch-modules write` writes the module-order rules and an exclusion for each line of `cmd/dispatch-modules/baseline.txt` between the markers of `.golangci-boundaries.yml`, writes `internal/dispatch/tables/lint-packages.txt` whole, and rewrites the baseline with its lines sorted.
@@ -1657,6 +1657,12 @@ The target's `data` is the one list of what the step reads: each input of the st
 The target holds no move map: a map changes no refusal, the mode script reads one only to choose `check` over `check --exact` for a change to an output, which the target holds, and a move's Go files are in the target.
 A change to any file the target holds selects the step, a change to a test file under Dispatch's server too, though `run.tests` false keeps the step from reading tests; the Go test jobs, whose targets hold the test files, check that a package with a changed test file still loads.
 The cost of the shared output: such a change also runs the notices step and the release-path check, as a change to their targets runs the boundary step.
+
+### Dispatch boundary lint prerequisites
+
+The blocking `Dispatch reaches Envoy through public packages` step in `.github/workflows/ci-job-lint.yaml` reads both the pinned `GolangciVersion` and `go env GOVERSION` before installing the linter.
+A missing version, a failed installation, or a failure of `dispatch-modules-mode.sh` stops the step immediately.
+Failures from the module checks, their refusal proof, package-pattern selection, and boundary lint are collected and fail the step at its end.
 
 ## Why every Biome step prints every warning and error
 

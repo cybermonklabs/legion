@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `dispatch delivery-rank --body-json '{"issues":["CORE-1","OPS-2"]}'` ranks issue keys
+  across projects without `--project`, an AskGate marker or an idempotency key, and prints
+  the complete JSON answer. The project form keeps its returned and starting arrays.
+time: 2026-12-09T06:13:20Z
+custom:
+    Issue: pr7693

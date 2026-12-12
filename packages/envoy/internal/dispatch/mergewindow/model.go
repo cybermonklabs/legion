@@ -5,7 +5,11 @@
 // readiness rule.
 package mergewindow
 
-import "time"
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+)
 
 // CheckRunName is the name of the check run the window posts, and its one home: delivery never
 // names it.
@@ -20,7 +24,12 @@ const GitHubCaller = "merge_window"
 
 // MergeWindowChannel wakes the evaluator when a repository's facts or publications change.
 // An issue write that owes a link read and the end of that read also notify it, since they
-// change whether the evaluator takes the pull request's rank as read.
+// change whether the evaluator takes the pull request's rank as read. Run's other wake is the
+// commit of any event (api.EventsChannel, which migration 0107's trigger notifies; cmd/dispatch
+// passes both): every write that can move an issue's delivery rank, a move of its board rank, a
+// status change to or from done, or a blocked_by link added or removed, appends its event in its
+// own transaction, and each pass reads every rank anew, a moved one changing the snapshot's
+// fingerprint (fingerprintOf).
 const MergeWindowChannel = "dispatch_merge_window"
 
 // The facts a pull request's Unread can name: each one whose last read failed, until a read or
@@ -36,17 +45,24 @@ const (
 	UnreadApprovalCheck = "approval_check" // the approval check at the head
 )
 
-// DeliveryRank is a pull request's place in the delivery order: its issue's resolved priority,
-// then the issue's board rank. Known is false while the issue could not be read, and Unread then
-// says what was not read; HasIssue is false for a pull request with no Dispatch issue, which
-// ranks lowest.
+// DeliveryRank is a pull request's place in the delivery order: its issue's rank in the one order
+// across every project (Ranked, deliveryrank's), its own board place and the effective rank it
+// inherits from each unfinished issue that waits on it. Known is false while the issue or its rank
+// could not be read, and Unread then says what was not read; HasIssue is false for a pull request
+// with no Dispatch issue, which ranks lowest.
 type DeliveryRank struct {
 	Known             bool
 	Unread            string
 	HasIssue          bool
 	IssueKey, Project string
-	Priority          *int
-	BoardRank         string
+	Ranked            deliveryrank.Ranked
+	// Priority is the priority the issue resolves to (its own, else its nearest ancestor's; nil
+	// for none) and BoardRank its own board rank, as the snapshot read them for a known rank. No
+	// rule of the window reads either: CompareRank, the verdicts, the cap's order and the check
+	// run's text read Ranked alone. They are carried for readers that show or compare the issue's
+	// facts.
+	Priority  *int
+	BoardRank string
 }
 
 // Approval is one reviewer's standing approval, at the commit it was given on, and when it was

@@ -390,11 +390,11 @@
       "script": "delivery-rank.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": ["tmux"],
-      "bun": false,
+      "bun": true,
       "omp": false,
       "evidence_variable": "DELIVERY_RANK_EVIDENCE_DIR",
-      "timeout_minutes": 30,
-      "why_hosted": "Runs with CI's loopback pgvector service and a local nats-server. It fetches main for the base in a shallow checkout and builds both releases locally. No agents or deployed services.",
+      "timeout_minutes": 60,
+      "why_hosted": "Runs with CI's loopback pgvector service and a local nats-server. It fetches main, its history and the oldest release tag build-dispatch-build.sh builds from in a shallow checkout, and builds every release it runs locally: the pre-reader base, the reader release's daemon and the earlier Dispatch (build-dispatch-build.sh, which runs bun install in its archive). No agents or deployed services.",
       "jj": true
     },
     {
