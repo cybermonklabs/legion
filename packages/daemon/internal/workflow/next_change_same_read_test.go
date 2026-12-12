@@ -316,7 +316,18 @@ func sameReadOtherUnknown(t *testing.T) {
 	}
 }
 
+// sameReadUnreadOutcome asserts J09's outcome with Unread shown.
 func sameReadUnreadOutcome(t *testing.T, rig *waitRig, before record.Issue, original defectSeen) {
+	t.Helper()
+	sameReadUnreadHeld(t, rig, before, original)
+	if rig.stored(waitRoot).Unread == nil {
+		t.Error("the unread view has no unread term")
+	}
+}
+
+// sameReadUnreadHeld asserts what every J09 read keeps: the open change stands at its generation
+// with only its original reason, and no new check reason or resolution is inferred.
+func sameReadUnreadHeld(t *testing.T, rig *waitRig, before record.Issue, original defectSeen) {
 	t.Helper()
 	sameReadOpen(t, rig, before)
 	sameReadStoredReasons(t, rig, original.id)
@@ -328,10 +339,6 @@ func sameReadUnreadOutcome(t *testing.T, rig *waitRig, before record.Issue, orig
 	}
 	if !reflect.DeepEqual(checks, []defectSeen{original}) {
 		t.Errorf("the unread view's check reasons = %+v, want only the original %+v", checks, original)
-	}
-	stored := rig.stored(waitRoot)
-	if stored.Unread == nil {
-		t.Error("the unread view has no unread term")
 	}
 }
 
@@ -364,14 +371,31 @@ func sameReadUnread(t *testing.T) {
 				sameReadUnreadOutcome(t, rig, before, original)
 				return
 			case "failed", "nil_answer":
+				// workflow/close_wait.go's failedRead: the first failed read in a row after a counted
+				// read keeps that read's terms in place of Unread, and a later failed read shows Unread.
 				before := rig.issue(waitRoot)
-				rig.now = rig.now.Add(time.Minute)
-				fact := intake.CloseChecksRead{Issue: waitRoot, Generation: changeGeneration, ReadAt: rig.now}
-				if name == "failed" {
-					fact.Failure = "Dispatch did not answer the read"
+				counted := rig.stored(waitRoot)
+				if counted.Unread != nil || len(counted.Checks) == 0 {
+					t.Fatalf("the counted read's stored wait = unread %+v, checks %+v; want checks and no Unread", counted.Unread, counted.Checks)
 				}
-				rig.fact(fact)
-				sameReadUnreadOutcome(t, rig, before, original)
+				for _, read := range []string{"first", "second"} {
+					rig.now = rig.now.Add(time.Minute)
+					fact := intake.CloseChecksRead{Issue: waitRoot, Generation: changeGeneration, ReadAt: rig.now}
+					if name == "failed" {
+						fact.Failure = "Dispatch did not answer the read"
+					}
+					rig.fact(fact)
+					if read == "second" {
+						sameReadUnreadOutcome(t, rig, before, original)
+						continue
+					}
+					sameReadUnreadHeld(t, rig, before, original)
+					stored := rig.stored(waitRoot)
+					if stored.Unread != nil || stored.Failed == nil || !stored.Failed.Counted || !reflect.DeepEqual(stored.Checks, counted.Checks) {
+						t.Errorf("the first failed read's stored wait = unread %+v, failed %+v, checks %+v; want the counted read's checks %+v kept, with no Unread",
+							stored.Unread, stored.Failed, stored.Checks, counted.Checks)
+					}
+				}
 				return
 			case "before_entry", "at_entry":
 				// A read in flight crosses a newer entry; the row still goes through intake.
