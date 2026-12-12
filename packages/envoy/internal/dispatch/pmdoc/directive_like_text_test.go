@@ -73,8 +73,8 @@ func TestDirectiveLikeTextReadsBackFromEitherWriter(t *testing.T) {
 			if placed := placeDirectiveLikeText(doc, row.Text); placed != 1 {
 				t.Fatalf("context %q holds %d texts holding %q, want 1", context, placed, directiveLikeTextPlace)
 			}
-			if written := mustRender(t, doc); written != row.Go {
-				t.Errorf("Render wrote %q, want %q", written, row.Go)
+			if written := mustRender(t, doc); written != row.Browser {
+				t.Errorf("Render wrote %q, want %q", written, row.Browser)
 			}
 			for _, writer := range []struct{ name, markdown string }{{"Go", row.Go}, {"browser", row.Browser}} {
 				back, err := Parse(writer.markdown)

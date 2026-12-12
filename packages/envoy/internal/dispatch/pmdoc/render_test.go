@@ -107,7 +107,7 @@ func TestRenderTableCellEscapesPipes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "| head\\|er |\n| --- |\n| cel\\|l |\n" {
+	if got != "| head\\|er |\n| -------- |\n| cel\\|l   |\n" {
 		t.Fatalf("Render(table) = %q", got)
 	}
 }
@@ -125,7 +125,7 @@ func TestRenderTableCellParagraph(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if markdown != "| header |\n| --- |\n| cell |\n" {
+	if markdown != "| header |\n| ------ |\n| cell   |\n" {
 		t.Fatalf("Render(table) = %q", markdown)
 	}
 }
@@ -242,8 +242,8 @@ func TestRenderLeavesOrdinaryProseUnescaped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(markdown, "\\") {
-		t.Fatalf("Render() over-escaped ordinary prose: %q", markdown)
+	if markdown != "It's ordinary: prose - with \\[brackets], | pipes, and < 2.\n" {
+		t.Fatalf("Render() = %q", markdown)
 	}
 	back, err := Parse(markdown)
 	if err != nil {
@@ -265,7 +265,7 @@ func TestRenderBareURLLinkAsAutolinkLiteral(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if markdown != "see https://example.com/docs\n" {
+	if markdown != "see <https://example.com/docs>\n" {
 		t.Fatalf("Render() = %q", markdown)
 	}
 	back, err := Parse(markdown)
@@ -389,7 +389,7 @@ func TestRenderEscapesLinkDelimiters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `[label](<https://example.com/a(b)> "say \"hi\"")` + "\n"
+	want := `[label](https://example.com/a\(b\) "say \"hi\"")` + "\n"
 	if markdown != want {
 		t.Fatalf("Render() = %q, want %q", markdown, want)
 	}
@@ -478,9 +478,12 @@ func TestRenderPrefixesNestedCodeBlockLines(t *testing.T) {
 
 func TestRenderParseRoundTripPreservesTableCellPipes(t *testing.T) {
 	t.Parallel()
+	// rendered is the writer's spelling of markdown where it writes another one; the test reads
+	// both back as the same tree.
 	cases := []struct {
 		name          string
 		markdown      string
+		rendered      string
 		htmlValue     string
 		footnoteLabel string
 		linkHref      string
@@ -488,54 +491,66 @@ func TestRenderParseRoundTripPreservesTableCellPipes(t *testing.T) {
 		{
 			name:     "text",
 			markdown: "| header |\n| :--- |\n| one\\|two |\n",
+			rendered: "| header   |\n| :------- |\n| one\\|two |\n",
 		},
 		{
 			name:     "inline code",
 			markdown: "| header |\n| :--- |\n| `one\\|two` |\n",
+			rendered: "| header     |\n| :--------- |\n| `one\\|two` |\n",
 		},
 		{
 			name:     "emphasis",
 			markdown: "| header |\n| :--- |\n| **one\\|two** |\n",
+			rendered: "| header       |\n| :----------- |\n| **one\\|two** |\n",
 		},
 		{
 			name:     "link text",
 			markdown: "| header |\n| :--- |\n| [one\\|two](https://example.test) |\n",
+			rendered: "| header                           |\n| :------------------------------- |\n| [one\\|two](https://example.test) |\n",
 		},
 		{
 			name:     "link destination",
 			markdown: "| header |\n| :--- |\n| [label](https://example.test/one\\|two) |\n",
+			rendered: "| header                                 |\n| :------------------------------------- |\n| [label](https://example.test/one\\|two) |\n",
 			linkHref: "https://example.test/one|two",
 		},
 		{
 			name:     "link title",
 			markdown: "| header |\n| :--- |\n| [label](https://example.test \"one\\|two\") |\n",
+			rendered: "| header                                   |\n| :--------------------------------------- |\n| [label](https://example.test \"one\\|two\") |\n",
 		},
 		{
 			name:     "autolink-shaped link",
 			markdown: "| header |\n| :--- |\n| [https://example.test/one\\|two](https://example.test/one\\|two) |\n",
+			rendered: "| header                                                         |\n| :------------------------------------------------------------- |\n| [https://example.test/one\\|two](https://example.test/one\\|two) |\n",
 			linkHref: "https://example.test/one|two",
 		},
 		{
 			name:     "image alt",
 			markdown: "| header |\n| :--- |\n| ![one\\|two](https://example.test/image.png) |\n",
+			rendered: "| header                                      |\n| :------------------------------------------ |\n| ![one\\|two](https://example.test/image.png) |\n",
 		},
 		{
 			name:     "image destination",
 			markdown: "| header |\n| :--- |\n| ![image](https://example.test/one\\|two.png) |\n",
+			rendered: "| header                                      |\n| :------------------------------------------ |\n| ![image](https://example.test/one\\|two.png) |\n",
 		},
 		{
 			name:     "image title",
 			markdown: "| header |\n| :--- |\n| ![image](https://example.test/image.png \"one\\|two\") |\n",
+			rendered: "| header                                              |\n| :-------------------------------------------------- |\n| ![image](https://example.test/image.png \"one\\|two\") |\n",
 		},
 		{
 			name:      "raw HTML attribute",
 			markdown:  "| header |\n| :--- |\n| <span data-label=\"one&#124;two\">text</span> |\n",
+			rendered:  "| header                                      |\n| :------------------------------------------ |\n| <span data-label=\"one&#124;two\">text</span> |\n",
 			htmlValue: "<span data-label=\"one&#124;two\">",
 		},
 		{
 			// The browser editor's parser decodes the label's escaped pipe, in the cell and out.
 			name:          "footnote label",
 			markdown:      "| header |\n| :--- |\n| [^one\\|two] |\n\n[^one\\|two]: note\n",
+			rendered:      "| header          |\n| :-------------- |\n| [^one&#124;two] |\n\n[^one&#124;two]: note\n",
 			footnoteLabel: "one|two",
 		},
 	}
@@ -565,8 +580,12 @@ func TestRenderParseRoundTripPreservesTableCellPipes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("render table: %v", err)
 			}
-			if rendered != tc.markdown {
-				t.Fatalf("rendered table = %q, want %q", rendered, tc.markdown)
+			want := tc.markdown
+			if tc.rendered != "" {
+				want = tc.rendered
+			}
+			if rendered != want {
+				t.Fatalf("rendered table = %q, want %q", rendered, want)
 			}
 			reparsed, err := Parse(rendered)
 			if err != nil {
@@ -602,13 +621,17 @@ func footnoteLabelsInDocument(doc *Node) []string {
 
 func TestRenderParseRoundTripPreservesNonTableEntities(t *testing.T) {
 	t.Parallel()
+	// rendered is the writer's spelling of markdown where it writes another one; the test reads
+	// both back as the same tree.
 	cases := []struct {
 		name     string
 		markdown string
+		rendered string
 	}{
 		{
 			name:     "entity-bearing link destination",
 			markdown: "[x](https://example.test/one&amp;amp;two)\n",
+			rendered: "[x](https://example.test/one\\&amp;two)\n",
 		},
 		{
 			name:     "raw HTML attribute",
@@ -625,8 +648,12 @@ func TestRenderParseRoundTripPreservesNonTableEntities(t *testing.T) {
 			if err != nil {
 				t.Fatalf("render: %v", err)
 			}
-			if rendered != tc.markdown {
-				t.Fatalf("rendered = %q, want %q", rendered, tc.markdown)
+			want := tc.markdown
+			if tc.rendered != "" {
+				want = tc.rendered
+			}
+			if rendered != want {
+				t.Fatalf("rendered = %q, want %q", rendered, want)
 			}
 			reparsed, err := Parse(rendered)
 			if err != nil {
@@ -655,8 +682,9 @@ func TestRenderTableLinkDestinationPreservesLiteralBackslashBeforePipe(t *testin
 	if err != nil {
 		t.Fatalf("render table: %v", err)
 	}
-	if rendered != markdown {
-		t.Fatalf("rendered table = %q, want %q", rendered, markdown)
+	want := "| header                                   |\n| :--------------------------------------- |\n| [label](https://example.test/one" + strings.Repeat("\\", 3) + "|two) |\n"
+	if rendered != want {
+		t.Fatalf("rendered table = %q, want %q", rendered, want)
 	}
 	reparsed, err := Parse(rendered)
 	if err != nil {
@@ -680,7 +708,7 @@ func TestRenderTableHTMLPipeCanonicalizesToEntity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render table: %v", err)
 	}
-	const want = "| header |\n| --- |\n| <span data-label=\"one&#124;two\"> |\n"
+	const want = "| header                           |\n| -------------------------------- |\n| <span data-label=\"one&#124;two\"> |\n"
 	if rendered != want {
 		t.Fatalf("rendered table = %q, want %q", rendered, want)
 	}
@@ -710,7 +738,7 @@ func TestRenderTableAutolinkPreservesHref(t *testing.T) {
 	if got := tableCellLinkHref(doc); got != "https://example.test/one\\|two" {
 		t.Fatalf("autolink href = %q, want a literal backslash before the pipe", got)
 	}
-	want := "| header |\n| :--- |\n| [https://example.test/one" + strings.Repeat("\\", 3) + "|two](https://example.test/one" + strings.Repeat("\\", 3) + "|two) |\n"
+	want := "| header                                                             |\n| :----------------------------------------------------------------- |\n| [https://example.test/one" + strings.Repeat("\\", 3) + "|two](https://example.test/one" + strings.Repeat("\\", 3) + "|two) |\n"
 	rendered, err := Render(doc)
 	if err != nil {
 		t.Fatalf("render table: %v", err)
@@ -777,7 +805,7 @@ func TestRenderIsTheSameWhereverAnAnchorMarkSplitsText(t *testing.T) {
 		{
 			name: "a comment on the end of a word",
 			runs: []*Node{{Type: "text", Text: "Use snake_"}, {Type: "text", Text: "case", Marks: comment}, {Type: "text", Text: " here."}},
-			want: "Use snake_case here.\n",
+			want: "Use snake\\_case here.\n",
 		},
 		{
 			name: "a comment ending between a link's brackets and its target",
@@ -787,7 +815,7 @@ func TestRenderIsTheSameWhereverAnAnchorMarkSplitsText(t *testing.T) {
 		{
 			name: "an ask on the start of a word",
 			runs: []*Node{{Type: "text", Text: "Rename the "}, {Type: "text", Text: "user", Marks: ask}, {Type: "text", Text: "_id column."}},
-			want: "Rename the user_id column.\n",
+			want: "Rename the user\\_id column.\n",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -849,12 +877,12 @@ func TestRenderKeepsTheBlocksOfATightListItem(t *testing.T) {
 
 // A loose list is written with one blank line between two of its items, as Markdown writes it,
 // wherever the list stands, and each blank line carries its containers' prefix without the space
-// after it. In a quote the browser editor's parser reads a list an item ends in, or an item ending
-// in a footnote definition, spread only after two blank lines, so two are written where they
-// spread it and none where nothing needs them; none are written after an empty item either, where
-// goldmark would end the item around the list at a blank line. Each rendering reads back in Go and
-// in the browser editor's engine as the tree it was rendered from, every list and item with the
-// spread it had, and a write of it is not refused.
+// after it. In a footnote definition the reader gives a blank line after an item to that item, and
+// in a quote it reads a list an item ends in, or an item ending in a footnote definition, spread
+// only after two blank lines, so the writer writes as many as spread what it spreads and none
+// where nothing needs them (quoted-list-spacing.ts in packages/proof-editor). Each rendering reads
+// back as the tree it was rendered from, every list and item with the spread it had, and a write
+// of it is not refused.
 func TestRenderWritesOneBlankLineBetweenTheItemsOfALooseList(t *testing.T) {
 	const callout = `:::callout{#c1 kind="note" title="T"}`
 	rows := []struct {
@@ -863,47 +891,47 @@ func TestRenderWritesOneBlankLineBetweenTheItemsOfALooseList(t *testing.T) {
 		// the rendering reads back (readCodeAndSpread).
 		lists, items []bool
 	}{
-		{name: "a bullet list", markdown: "- a\n\n- b\n\n- c\n", want: "- a\n\n- b\n\n- c\n",
+		{name: "a bullet list", markdown: "- a\n\n- b\n\n- c\n", want: "* a\n\n* b\n\n* c\n",
 			lists: []bool{true}, items: []bool{false, false, false}},
-		{name: "a bullet list spread by one blank line", markdown: "- a\n- b\n\n- c\n", want: "- a\n\n- b\n\n- c\n",
+		{name: "a bullet list spread by one blank line", markdown: "- a\n- b\n\n- c\n", want: "* a\n\n* b\n\n* c\n",
 			lists: []bool{true}, items: []bool{false, false, false}},
 		{name: "an ordered list", markdown: "1. a\n\n2. b\n", want: "1. a\n\n2. b\n",
 			lists: []bool{true}, items: []bool{false, false}},
-		{name: "a list nested in an item", markdown: "- x\n  - a\n\n  - b\n", want: "- x\n  - a\n\n  - b\n",
+		{name: "a list nested in an item", markdown: "- x\n  - a\n\n  - b\n", want: "* x\n  * a\n\n  * b\n",
 			lists: []bool{false, true}, items: []bool{false, false, false}},
-		{name: "a list in a typed block", markdown: callout + "\n- a\n\n- b\n:::\n", want: callout + "\n- a\n\n- b\n:::\n",
+		{name: "a list in a typed block", markdown: callout + "\n- a\n\n- b\n:::\n", want: callout + "\n* a\n\n* b\n:::\n",
 			lists: []bool{true}, items: []bool{false, false}},
-		{name: "a list in a quote", markdown: "> - a\n>\n> - b\n", want: "> - a\n>\n> - b\n",
+		{name: "a list in a quote", markdown: "> - a\n>\n> - b\n", want: "> * a\n>\n> * b\n",
 			lists: []bool{true}, items: []bool{false, false}},
-		{name: "a list in a typed block in a quote", markdown: "> " + callout + "\n> - a\n>\n> - b\n> :::\n", want: "> " + callout + "\n> - a\n>\n> - b\n> :::\n",
+		{name: "a list in a typed block in a quote", markdown: "> " + callout + "\n> - a\n>\n> - b\n> :::\n", want: "> " + callout + "\n> * a\n>\n> * b\n> :::\n",
 			lists: []bool{true}, items: []bool{false, false}},
 		// In a footnote definition the blank line spreads the item before it, and the list stays
 		// tight, as the browser editor reads it.
-		{name: "a list in a footnote definition", markdown: "Text[^f].\n\n[^f]: - a\n\n    - b\n", want: "Text[^f].\n\n[^f]: - a\n\n    - b\n",
+		{name: "a list in a footnote definition", markdown: "Text[^f].\n\n[^f]: - a\n\n    - b\n", want: "Text[^f].\n\n[^f]: * a\n\n    * b\n",
 			lists: []bool{false}, items: []bool{true, false}},
-		{name: "a list in a footnote definition in a quote", markdown: "> Text[^f].\n>\n> [^f]: - a\n>\n>     - b\n", want: "> Text[^f].\n>\n> [^f]: - a\n>\n>     - b\n",
+		{name: "a list in a footnote definition in a quote", markdown: "> Text[^f].\n>\n> [^f]: - a\n>\n>     - b\n", want: "> Text[^f].\n>\n> [^f]: * a\n>\n>     * b\n",
 			lists: []bool{false}, items: []bool{true, false}},
 		// In a quote the blank lines after an item ending in a list are that list's, and the
 		// browser editor's parser reads it spread only after two.
-		{name: "in a quote, after an item ending in a list two blank lines spread", markdown: "> - a\n>   - n\n>\n>\n> - b\n", want: "> - a\n>   - n\n>\n>\n> - b\n",
+		{name: "in a quote, after an item ending in a list two blank lines spread", markdown: "> - a\n>   - n\n>\n>\n> - b\n", want: "> * a\n>   * n\n>\n>\n> * b\n",
 			lists: []bool{false, true}, items: []bool{false, false, false}},
-		{name: "in a quote and a footnote definition, after an item ending in a list two blank lines spread", markdown: "> Text[^f].\n>\n> [^f]: - a\n>       - n\n>\n>\n>     - b\n", want: "> Text[^f].\n>\n> [^f]: - a\n>       - n\n>\n>\n>     - b\n",
+		{name: "in a quote and a footnote definition, after an item ending in a list two blank lines spread", markdown: "> Text[^f].\n>\n> [^f]: - a\n>       - n\n>\n>\n>     - b\n", want: "> Text[^f].\n>\n> [^f]: * a\n>       * n\n>\n>\n>     * b\n",
 			lists: []bool{false, true}, items: []bool{false, false, false}},
 		// A list its own blank line spreads needs none after the item it ends.
-		{name: "in a quote, after an item ending in a list its own lines spread", markdown: "> - a\n>   - b\n>\n>   - c\n> - z\n", want: "> - a\n>   - b\n>\n>   - c\n> - z\n",
+		{name: "in a quote, after an item ending in a list its own lines spread", markdown: "> - a\n>   - b\n>\n>   - c\n> - z\n", want: "> * a\n>   * b\n>\n>   * c\n> * z\n",
 			lists: []bool{false, true}, items: []bool{false, false, false, false}},
 		// In a quote the blank lines after an item ending in a footnote definition are the
 		// definition's: two spread an item none of its own lines spreads, and one spreads nothing
 		// and is not written.
-		{name: "in a quote, after an item holding only a footnote definition that two blank lines spread", markdown: "> - [^d]: d\n>\n>\n> - b\n", want: "> - [^d]: d\n>\n>\n> - b\n",
+		{name: "in a quote, after an item holding only a footnote definition that two blank lines spread", markdown: "> - [^d]: d\n>\n>\n> - b\n", want: "> * [^d]: d\n>\n>\n> * b\n",
 			lists: []bool{false}, items: []bool{true, false}},
-		{name: "in a quote, after an item ending in a footnote definition that one blank line does not spread", markdown: "> - a\n>   [^d]: d\n>\n> - b\n", want: "> - a\n>   [^d]: d\n> - b\n",
+		{name: "in a quote, after an item ending in a footnote definition that one blank line does not spread", markdown: "> - a\n>   [^d]: d\n>\n> - b\n", want: "> * a\n>   [^d]: d\n> * b\n",
 			lists: []bool{false}, items: []bool{false, false}},
-		// Goldmark ends the item around the list at a blank line after an empty item, so none is
-		// written there, and one after another item spreads the list.
-		{name: "after an empty item in a nested list", markdown: "- x\n  - a\n\n  - \n  - b\n\n  - c\n", want: "- x\n  - a\n\n  - \n  - b\n\n  - c\n",
+		// An empty item in a loose list is written as its marker alone on its line, with a blank
+		// line after it as after each other item.
+		{name: "after an empty item in a nested list", markdown: "- x\n  - a\n\n  - \n  - b\n\n  - c\n", want: "* x\n  * a\n\n  *\n\n  * b\n\n  * c\n",
 			lists: []bool{false, true}, items: []bool{false, false, false, false, false}},
-		{name: "after an empty item in a nested list in a quote", markdown: "> - x\n>   - a\n>\n>   - \n>   - b\n>\n>   - c\n", want: "> - x\n>   - a\n>\n>   - \n>   - b\n>\n>   - c\n",
+		{name: "after an empty item in a nested list in a quote", markdown: "> - x\n>   - a\n>\n>   - \n>   - b\n>\n>   - c\n", want: "> * x\n>   * a\n>\n>   *\n>\n>   * b\n>\n>   * c\n",
 			lists: []bool{false, true}, items: []bool{false, false, false, false, false}},
 	}
 	// An empty item is written as its marker alone, whose space ends the line.
@@ -997,8 +1025,8 @@ func TestRenderKeepsTextAroundFootnoteReferences(t *testing.T) {
 		})
 	}
 	undefined := &Node{Type: "doc", Children: []*Node{paragraph(text("[^2] stays"), reference("1")), definition("1")}}
-	if got := mustRender(t, undefined); !strings.HasPrefix(got, "[^2] stays") {
-		t.Fatalf("Render() = %q, want text naming an undefined label written as the writer before sjawhar/legion#1429 writes it", got)
+	if got := mustRender(t, undefined); !strings.HasPrefix(got, "\\[^2] stays") {
+		t.Fatalf("Render() = %q, want the undefined label escaped", got)
 	}
 }
 
@@ -1033,8 +1061,8 @@ func TestRenderKeepsBlankCodeLinesInFootnoteDefinitions(t *testing.T) {
 		})
 	}
 	quoted := &Node{Type: "doc", Children: []*Node{{Type: "blockquote", Children: []*Node{code("a\n\nb")}}}}
-	if got, want := mustRender(t, quoted), "> ```\n> a\n> \n> b\n> ```\n"; got != want {
-		t.Fatalf("Render() = %q, want the bytes the writer before sjawhar/legion#1429 writes, %q", got, want)
+	if got, want := mustRender(t, quoted), "> ```\n> a\n>\n> b\n> ```\n"; got != want {
+		t.Fatalf("Render() = %q, want %q", got, want)
 	}
 }
 
@@ -1050,8 +1078,8 @@ func TestRenderWritesAnEmptyTaskItemAsAnEmptyItem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if markdown != "- \n- [x] b\n" {
-		t.Fatalf("Render() = %q, want %q", markdown, "- \n- [x] b\n")
+	if markdown != "*\n* [x] b\n" {
+		t.Fatalf("Render() = %q, want %q", markdown, "*\n* [x] b\n")
 	}
 	back, err := Parse(markdown)
 	if err != nil {
@@ -1091,11 +1119,11 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 		blocks func() []*Node
 		want   string
 	}{
-		{"a sublist", func() []*Node { return []*Node{sublist()} }, "- - [x] C\n  - [ ] D\n- [ ] S\n"},
-		{"a code block", func() []*Node { return []*Node{code()} }, "- ```\n  x = 1\n  ```\n- [ ] S\n"},
-		{"a quote", func() []*Node { return []*Node{quote()} }, "- > Q\n- [ ] S\n"},
-		{"a paragraph", func() []*Node { return []*Node{paragraph("more")} }, "- more\n- [ ] S\n"},
-		{"two blocks", func() []*Node { return []*Node{paragraph("more"), sublist()} }, "- more\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
+		{"a sublist", func() []*Node { return []*Node{sublist()} }, "* * [x] C\n  * [ ] D\n* [ ] S\n"},
+		{"a code block", func() []*Node { return []*Node{code()} }, "* ```\n  x = 1\n  ```\n* [ ] S\n"},
+		{"a quote", func() []*Node { return []*Node{quote()} }, "* > Q\n* [ ] S\n"},
+		{"a paragraph", func() []*Node { return []*Node{paragraph("more")} }, "* more\n* [ ] S\n"},
+		{"two blocks", func() []*Node { return []*Node{paragraph("more"), sublist()} }, "* more\n  * [x] C\n  * [ ] D\n* [ ] S\n"},
 	} {
 		for _, checked := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, checked %v", test.name, checked), func(t *testing.T) {
@@ -1126,20 +1154,20 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 		doc  *Node
 		want string
 	}{
-		{"a task with words over a sublist", list(false, "P", []*Node{sublist()}, false), "- [ ] P\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
-		{"a checked task with words over a sublist", list(true, "P", []*Node{sublist()}, false), "- [x] P\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
-		{"a task with words over a code block", list(false, "P", []*Node{code()}, false), "- [ ] P\n  ```\n  x = 1\n  ```\n- [ ] S\n"},
-		{"a checked task with words over a quote", list(true, "P", []*Node{quote()}, false), "- [x] P\n  > Q\n- [ ] S\n"},
-		{"a task with words over a paragraph", list(false, "P", []*Node{paragraph("more")}, false), "- [ ] P\n\n  more\n- [ ] S\n"},
-		{"a checked task with words over two blocks", list(true, "P", []*Node{paragraph("more"), sublist()}, false), "- [x] P\n\n  more\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
-		{"an empty task with no block after it", list(false, "", nil, false), "- \n- [ ] S\n"},
-		{"an empty checked task with no block after it", list(true, "", nil, false), "- \n- [ ] S\n"},
-		{"a plain list over a sublist", list(nil, "", []*Node{sublist()}, nil), "- - [x] C\n  - [ ] D\n- S\n"},
-		{"a plain list over a code block", list(nil, "", []*Node{code()}, nil), "- ```\n  x = 1\n  ```\n- S\n"},
-		{"a plain list over a quote", list(nil, "", []*Node{quote()}, nil), "- > Q\n- S\n"},
-		{"a plain list over two blocks", list(nil, "", []*Node{paragraph("more"), sublist()}, nil), "- more\n  - [x] C\n  - [ ] D\n- S\n"},
-		{"a mixed list over a sublist", list(nil, "", []*Node{sublist()}, false), "- - [x] C\n  - [ ] D\n- [ ] S\n"},
-		{"a mixed list over a paragraph", list(nil, "", []*Node{paragraph("more")}, false), "- more\n- [ ] S\n"},
+		{"a task with words over a sublist", list(false, "P", []*Node{sublist()}, false), "* [ ] P\n  * [x] C\n  * [ ] D\n* [ ] S\n"},
+		{"a checked task with words over a sublist", list(true, "P", []*Node{sublist()}, false), "* [x] P\n  * [x] C\n  * [ ] D\n* [ ] S\n"},
+		{"a task with words over a code block", list(false, "P", []*Node{code()}, false), "* [ ] P\n  ```\n  x = 1\n  ```\n* [ ] S\n"},
+		{"a checked task with words over a quote", list(true, "P", []*Node{quote()}, false), "* [x] P\n  > Q\n* [ ] S\n"},
+		{"a task with words over a paragraph", list(false, "P", []*Node{paragraph("more")}, false), "* [ ] P\n\n  more\n* [ ] S\n"},
+		{"a checked task with words over two blocks", list(true, "P", []*Node{paragraph("more"), sublist()}, false), "* [x] P\n\n  more\n  * [x] C\n  * [ ] D\n* [ ] S\n"},
+		{"an empty task with no block after it", list(false, "", nil, false), "*\n* [ ] S\n"},
+		{"an empty checked task with no block after it", list(true, "", nil, false), "*\n* [ ] S\n"},
+		{"a plain list over a sublist", list(nil, "", []*Node{sublist()}, nil), "* * [x] C\n  * [ ] D\n* S\n"},
+		{"a plain list over a code block", list(nil, "", []*Node{code()}, nil), "* ```\n  x = 1\n  ```\n* S\n"},
+		{"a plain list over a quote", list(nil, "", []*Node{quote()}, nil), "* > Q\n* S\n"},
+		{"a plain list over two blocks", list(nil, "", []*Node{paragraph("more"), sublist()}, nil), "* more\n  * [x] C\n  * [ ] D\n* S\n"},
+		{"a mixed list over a sublist", list(nil, "", []*Node{sublist()}, false), "* * [x] C\n  * [ ] D\n* [ ] S\n"},
+		{"a mixed list over a paragraph", list(nil, "", []*Node{paragraph("more")}, false), "* more\n* [ ] S\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -1150,31 +1178,26 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 	}
 }
 
-// A code span's later line is written without its containers' prefix wherever those containers
-// would eat the line's own indentation (takesCodeLineIndent), which keeps the code's text as it
-// is. A line holding one complete HTML tag and nothing else cannot be written so: without the
-// prefix it is a lazy continuation line, and a CommonMark reader opens a block of HTML of kind 7
-// on it, ending the paragraph, the quote, item or definition around it and the code with them.
-// Written behind the prefix the line continues the paragraph, which that kind of block
-// interrupts nowhere, and the containers take the prefix off the code's text again
-// (codeLineOpensHTML).
+// A code span's later line is written behind its containers' prefix. A line holding one complete
+// HTML tag, alone or before more text, continues the paragraph, so its line ending stays one in
+// the code; a reader takes the prefix off each line again.
 func TestRenderPrefixesACodeSpanLineHoldingOneHTMLTag(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, want string }{
 		{
 			name:     "a quote",
 			markdown: "> A quote with `code\n> <b>\n> across` lines.\n",
-			want:     "> A quote with `code\n> <b>\nacross` lines.\n",
+			want:     "> A quote with `code\n> <b>\n> across` lines.\n",
 		},
 		{
 			name:     "a list item",
 			markdown: "- An item with `code\n  </b>\n  across` lines.\n",
-			want:     "- An item with `code\n  </b>\nacross` lines.\n",
+			want:     "* An item with `code\n  </b>\n  across` lines.\n",
 		},
 		{
 			name:     "text beside the tag needs no prefix",
 			markdown: "> A quote with `code\n> <b> and more\n> across` lines.\n",
-			want:     "> A quote with `code\n<b> and more\nacross` lines.\n",
+			want:     "> A quote with `code\n> <b> and more\n> across` lines.\n",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1196,32 +1219,5 @@ func TestRenderPrefixesACodeSpanLineHoldingOneHTMLTag(t *testing.T) {
 				t.Fatalf("%q reads back otherwise\n got: %s\nwant: %s", markdown, got, want)
 			}
 		})
-	}
-}
-
-// An email link is one the writer can write as its address (isBareEmailLink) only where the
-// transform's email matcher (findEmails) links its text whole, so the two cannot disagree: an
-// address with no local part (`@b.test`), whose `@` the matcher never starts at, is not one, nor is
-// one ending in a digit or one whose href or title differs.
-func TestABareEmailLinkIsWhatTheTransformLinksWhole(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		text, href, title string
-		bare              bool
-	}{
-		{text: "a@b.test", href: emailHref("a@b.test"), bare: true},
-		{text: "a.b+c@d-e.f_g.test", href: emailHref("a.b+c@d-e.f_g.test"), bare: true},
-		{text: "@b.test", href: emailHref("@b.test")},
-		{text: "a@b.test1", href: emailHref("a@b.test1")},
-		{text: "a@b", href: emailHref("a@b")},
-		{text: "a@b.test x", href: emailHref("a@b.test x")},
-		{text: "a@b.test", href: "mailto:c@b.test"},
-		{text: "a@b.test", href: emailHref("a@b.test"), title: "t"},
-	} {
-		node := &Node{Type: "text", Text: test.text}
-		marks := []Mark{{Type: "link", Attrs: decodeMarkAttrs("link", map[string]any{"href": test.href, "title": test.title}, false)}}
-		if got := isBareEmailLink(node, marks); got != test.bare {
-			t.Errorf("isBareEmailLink(%q, href %q, title %q) = %v, want %v", test.text, test.href, test.title, got, test.bare)
-		}
 	}
 }

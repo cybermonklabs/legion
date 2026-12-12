@@ -298,23 +298,17 @@ func TestFindDecisionCardReadsAnOpenerAByteOrderMarkStandsBefore(t *testing.T) {
 	}
 }
 
-// A body heavy enough to stop goldmark where it reads it (nodeGuard) is read on from the line it
-// stopped at, so an ask block standing past that line is found too, at its own place in the
-// body: a mebibyte of markdown, which is what one write may send, carries far more lines than the
-// guard reads at once.
+// A body past the document's element cap is still searched for a card: an ask block standing past
+// the cap's worth of blocks is found at its own place in the body. A mebibyte of markdown, which is
+// what one write may send, carries far more blocks than the cap allows.
 func TestFindDecisionCardReadsOnPastTheElementGuard(t *testing.T) {
 	t.Parallel()
-	// Each paragraph of one line counts about two of the nodes the guard counts, so twice the
-	// limit's worth of them passes nodeGuard*MaxDocumentElements, where one read stops.
+	// Each paragraph of one line counts about two elements, so twice the limit's worth of them
+	// passes MaxDocumentElements.
 	const paragraphs = 2 * MaxDocumentElements
 	body := strings.Repeat("x\n\n", paragraphs) + decisionBlock + "\n"
 	if _, err := Parse(body); !errors.Is(err, ErrTooManyElements) {
 		t.Fatalf("Parse() = %v, want the body to pass the element cap", err)
-	}
-	pc, count := blockReader.readContext(false, NewWriteBudget(), 0)
-	readSource(blockReader.md.Parser(), []byte(body), pc)
-	if count == nil || !count.stopped {
-		t.Fatalf("one read of the body reads it whole (stopped=%v), so it no longer drives the guard", count != nil && count.stopped)
 	}
 	card, found := FindDecisionCard(body)
 	if !found || card.Position != paragraphs+1 || card.Type != "ask" {

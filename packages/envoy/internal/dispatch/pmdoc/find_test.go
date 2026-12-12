@@ -628,7 +628,7 @@ func TestSpliceAcrossBlocksReplacesBlocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if markdown != "# Title\n\n- a\n- b\n\nThree.\n" {
+	if markdown != "# Title\n\n* a\n* b\n\nThree.\n" {
 		t.Fatalf("md = %q", markdown)
 	}
 }
@@ -645,13 +645,13 @@ func TestSpliceNestedTextblocks(t *testing.T) {
 			name:     "list item",
 			markdown: "- one\n- two\n",
 			quote:    "one",
-			want:     "- uno\n- two\n",
+			want:     "* uno\n* two\n",
 		},
 		{
 			name:     "nested list item",
 			markdown: "- outer\n  - one\n  - two\n",
 			quote:    "one",
-			want:     "- outer\n  - uno\n  - two\n",
+			want:     "* outer\n  * uno\n  * two\n",
 		},
 		{
 			name:     "blockquote paragraph",
@@ -663,7 +663,7 @@ func TestSpliceNestedTextblocks(t *testing.T) {
 			name:     "table cell",
 			markdown: "| one |\n| :--- |\n| two |\n",
 			quote:    "one",
-			want:     "| uno |\n| :--- |\n| two |\n",
+			want:     "| uno |\n| :-- |\n| two |\n",
 		},
 	}
 	for _, test := range tests {
@@ -721,7 +721,7 @@ func TestSpliceCrossListItemsReplacesOnlySelectedItems(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if markdown != "- uno\n- dos\n- three\n" {
+	if markdown != "* uno\n* dos\n* three\n" {
 		t.Fatalf("Splice() = %q", markdown)
 	}
 }

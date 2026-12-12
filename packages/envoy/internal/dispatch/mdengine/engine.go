@@ -131,9 +131,16 @@ type ElementBudget struct {
 // BlockSpan is where the block at Path, the child indices from the document down to it, stands
 // in the Markdown, in byte offsets.
 type BlockSpan struct {
-	Path []int `json:"path"`
-	From int   `json:"from"`
-	To   int   `json:"to"`
+	Path       []int              `json:"path"`
+	From       int                `json:"from"`
+	To         int                `json:"to"`
+	Attributes []WrittenAttribute `json:"attributes,omitempty"`
+}
+
+// WrittenAttribute is an attribute a typed block's opening line wrote, before quoting and escaping.
+type WrittenAttribute struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
 // ReadResult is what a read answers.
@@ -163,10 +170,13 @@ type AskBlock struct {
 // WriteResult is what a write answers.
 type WriteResult struct {
 	Markdown string `json:"markdown"`
-	// Blocks holds every block of the document, in document order, at the place its own output
-	// stands in Markdown: after the container markers and indentation before its first line, to
-	// the end of its last line. A block that wrote nothing of its own stands empty where its next
-	// sibling begins, else where its previous sibling ends, else where its parent begins.
+	// Blocks holds every block of the document except unidentified descendants of a table,
+	// in document order, at the place its own output stands in Markdown: after the container
+	// markers and indentation before its first line, to the end of its last line. Table padding
+	// can produce many unidentified cells and paragraphs whose spans no caller needs. A table
+	// descendant with a nonempty string blockId is always included, even under an unidentified
+	// row or cell. A block that wrote nothing of its own stands empty where its next sibling
+	// begins, else where its previous sibling ends, else where its parent begins.
 	Blocks []BlockSpan `json:"blocks"`
 }
 

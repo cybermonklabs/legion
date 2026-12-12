@@ -54,7 +54,7 @@ func TestBlockInsertAtTableCellAnchorFollowsEnclosingTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertRenderedMarkdown(t, out, "| Key | Value |\n| --- | --- |\n| A10 | old |\n\n## Added\n\nNext.\n")
+	assertRenderedMarkdown(t, out, "| Key | Value |\n| --- | ----- |\n| A10 | old   |\n\n## Added\n\nNext.\n")
 }
 
 func TestTableRowInsertAfterCellAnchorExtendsContainingTable(t *testing.T) {
@@ -78,7 +78,7 @@ func TestTableRowInsertAfterCellAnchorExtendsContainingTable(t *testing.T) {
 	if strings.Contains(markdown, "||") || strings.Contains(markdown, "\\| A11") {
 		t.Fatalf("table row rendered as inline text: %q", markdown)
 	}
-	assertRenderedMarkdown(t, out, "| Key | Value |\n| --- | --- |\n| A10 | old |\n| A11 | new |\n")
+	assertRenderedMarkdown(t, out, "| Key | Value |\n| --- | ----- |\n| A10 | old   |\n| A11 | new   |\n")
 }
 
 func TestTableRowInsertBeforeCellAnchorExtendsContainingTable(t *testing.T) {
@@ -98,7 +98,7 @@ func TestTableRowInsertBeforeCellAnchorExtendsContainingTable(t *testing.T) {
 	if !inserted {
 		t.Fatal("row fragment was not inserted into the table")
 	}
-	assertRenderedMarkdown(t, out, "| Key | Value |\n| --- | --- |\n| A10 | old |\n| A11 | new |\n| A12 | later |\n")
+	assertRenderedMarkdown(t, out, "| Key | Value |\n| --- | ----- |\n| A10 | old   |\n| A11 | new   |\n| A12 | later |\n")
 }
 
 func TestTableRowInsertRejectsRowsWiderThanContainingTable(t *testing.T) {
@@ -126,6 +126,8 @@ func TestTableRowInsertRejectsRowsWiderThanContainingTable(t *testing.T) {
 func TestTableRowInsertAnswersAsTheDocumentWrite(t *testing.T) {
 	t.Parallel()
 	const table = "| Key | Value |\n| --- | --- |\n| A10 | old |\n"
+	// stored is the row as the table holds it; the writer pads every cell to its column's width,
+	// so each path must store the table's own writing with that row after its others.
 	for _, test := range []struct {
 		row string
 		// stored is the row as both paths store it, where both accept it as rows.
@@ -215,8 +217,12 @@ func TestTableRowInsertAnswersAsTheDocumentWrite(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if want := table + test.stored + "\n"; got != want {
-					t.Errorf("%q: the %s stored %q, want %q", test.row, path.name, got, want)
+				whole, err := Parse(table + test.stored + "\n")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := mustRender(t, whole); got != want {
+					t.Errorf("%q: the %s stored %q, want %q, the table written with the row", test.row, path.name, got, want)
 				}
 			}
 		}
@@ -240,7 +246,7 @@ func TestTableRowInsertPadsRowsToContainingTableWidth(t *testing.T) {
 	if !inserted {
 		t.Fatal("short row fragment was not inserted into the table")
 	}
-	assertRenderedMarkdown(t, out, "| Key | Value |\n| --- | --- |\n| A10 | old |\n| A11 |  |\n")
+	assertRenderedMarkdown(t, out, "| Key | Value |\n| --- | ----- |\n| A10 | old   |\n| A11 |       |\n")
 }
 
 // List content anchored on a block inside a list is spliced into that list, beside the item
@@ -264,8 +270,8 @@ func TestListBoundaryPlacesContentBesideTheAnchoredItem(t *testing.T) {
 		after bool
 		want  string
 	}{
-		{after: true, want: "- a\n  - x\n  - z\n  - y\n- b\n"},
-		{after: false, want: "- a\n  - z\n  - x\n  - y\n- b\n"},
+		{after: true, want: "* a\n  * x\n  * z\n  * y\n* b\n"},
+		{after: false, want: "* a\n  * z\n  * x\n  * y\n* b\n"},
 	} {
 		position, err := listBoundary(doc, anchor, test.after)
 		if err != nil {
@@ -297,8 +303,8 @@ func TestListBoundaryOnTheListsOwnBlockTakesTheContentAsAnItem(t *testing.T) {
 		after bool
 		want  string
 	}{
-		{after: true, want: "- a\n- b\n- c\n"},
-		{after: false, want: "- c\n- a\n- b\n"},
+		{after: true, want: "* a\n* b\n* c\n"},
+		{after: false, want: "* c\n* a\n* b\n"},
 	} {
 		position, err := listBoundary(doc, target, test.after)
 		if err != nil {
@@ -409,7 +415,7 @@ func TestMoveBlockLandsWhereAnInsertAnchoredThereLands(t *testing.T) {
 		},
 		{
 			name: "after a list item's text", target: whole("one"), after: true,
-			old: "- one\n- two\n", new: "- one\n\n  Moved.\n- two\n",
+			old: "* one\n* two\n", new: "* one\n\n  Moved.\n* two\n",
 		},
 		{
 			name: "after a quote's paragraph", target: whole("Quoted."), after: true,

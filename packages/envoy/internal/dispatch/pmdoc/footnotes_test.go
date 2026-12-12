@@ -28,10 +28,10 @@ func TestABlockCallsTheLabelsItsOwnDefinitionsDoNotDefine(t *testing.T) {
 		bulletList(false, listItem(false, &Node{Type: "paragraph", Children: []*Node{text("In a list "), reference("c")}})),
 		footnoteDefinition("c", paragraph("Defined in the block.")),
 	}}
-	if got, want := CalledFootnoteLabels(block), []string{"b", "a", "d"}; !slices.Equal(got, want) {
+	if got, want := labelNames(CalledFootnoteLabels(block, nil)), []string{"b", "a", "d"}; !slices.Equal(got, want) {
 		t.Errorf("CalledFootnoteLabels = %q, want %q", got, want)
 	}
-	if got := CalledFootnoteLabels(paragraph("No call.")); len(got) != 0 {
+	if got := CalledFootnoteLabels(paragraph("No call."), nil); len(got) != 0 {
 		t.Errorf("CalledFootnoteLabels of a block with no reference = %q, want none", got)
 	}
 }
@@ -57,7 +57,7 @@ func TestABlockCallingEachLabelTwiceNamesEachOnceInTheOrderOfItsFirstCall(t *tes
 		}},
 		footnoteDefinition("C", paragraph("Defined in the block.")),
 	}}
-	if got, want := CalledFootnoteLabels(block), []string{"b", "a", "A", "d"}; !slices.Equal(got, want) {
+	if got, want := labelNames(CalledFootnoteLabels(block, nil)), []string{"b", "a", "A", "d"}; !slices.Equal(got, want) {
 		t.Errorf("CalledFootnoteLabels = %q, want %q", got, want)
 	}
 }
@@ -83,92 +83,177 @@ func BenchmarkATypedBlockCallingEightThousandLabels(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		if got := CalledFootnoteLabels(block); len(got) != labels-1 {
+		if got := CalledFootnoteLabels(block, nil); len(got) != labels-1 {
 			b.Fatalf("CalledFootnoteLabels answers %d labels, want %d", len(got), labels-1)
 		}
 	}
 }
 
+// labelNames is the Label of each of labels, in order.
+func labelNames(labels []FootnoteLabel) []string {
+	names := make([]string, len(labels))
+	for index, label := range labels {
+		names[index] = label.Label
+	}
+	return names
+}
+
+// spelledAsWritten is each of labels as a label whose markdown spells it as it reads.
+func spelledAsWritten(labels ...string) []FootnoteLabel {
+	spelled := make([]FootnoteLabel, len(labels))
+	for index, label := range labels {
+		spelled[index] = FootnoteLabel{Label: label, Spelling: label}
+	}
+	return spelled
+}
+
 // Markdown with a stand-in definition of each label it calls reads each call as a reference to
-// that label, a label the renderer escapes included, and its last blocks are the stand-ins, one
-// footnote definition per label in the order given. With no label the markdown is as it stands.
+// that label, and its last blocks are the stand-ins, one footnote definition per label in the
+// order given. Each stand-in's label is spelled as the label's spelling: the backslash a text the
+// Go renderer stored escapes `]` with, a character reference, and, for a label read from no
+// markdown, the serializer's own spelling, which writes its calls. With no label the markdown is
+// as it stands.
 func TestStandInDefinitionsReadBackAsTheLabelsTheyStandFor(t *testing.T) {
 	t.Parallel()
-	const markdown = "See [^a\\]b] and [^k1]."
-	if got := WithStandInDefinitions(markdown, nil); got != markdown {
-		t.Errorf("WithStandInDefinitions with no labels = %q, want %q", got, markdown)
+	if got := WithStandInDefinitions("See [^a\\]b] and [^k1].", nil); got != "See [^a\\]b] and [^k1]." {
+		t.Errorf("WithStandInDefinitions with no labels = %q, want the markdown as it stands", got)
 	}
-	labels := []string{"a]b", "k1"}
-	withStandIns := WithStandInDefinitions(markdown, labels)
-	if want := markdown + "\n\n[^a\\]b]: x\n\n[^k1]: x"; withStandIns != want {
-		t.Fatalf("WithStandInDefinitions = %q, want %q", withStandIns, want)
-	}
-	doc := ReadForDisplay(withStandIns, DisplayLatest)
-	var called, defined []string
-	for _, node := range collect(doc, func(n *Node) bool { return n.Type == "footnote_reference" }) {
-		label := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
-		called = append(called, label)
-	}
-	for _, node := range doc.Children[1:] {
-		label := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
-		defined = append(defined, node.Type+" "+label)
-	}
-	if !slices.Equal(called, labels) {
-		t.Errorf("%q reads the references %q, want %q", withStandIns, called, labels)
-	}
-	if want := []string{"footnote_definition a]b", "footnote_definition k1"}; !slices.Equal(defined, want) {
-		t.Errorf("%q reads %q after its paragraph, want %q", withStandIns, defined, want)
+	for _, row := range []struct {
+		name, markdown string
+		labels         []FootnoteLabel
+		want           string
+	}{
+		{
+			name:     "an escaped bracket",
+			markdown: "See [^a\\]b] and [^k1].",
+			labels:   []FootnoteLabel{{Label: "a]b", Spelling: "a\\]b"}, {Label: "k1", Spelling: "k1"}},
+			want:     "See [^a\\]b] and [^k1].\n\n[^a\\]b]: x\n\n[^k1]: x",
+		},
+		{
+			name:     "a character reference",
+			markdown: "See [^a&#93;b] and [^k1].",
+			labels:   []FootnoteLabel{{Label: "a]b", Spelling: "a&#93;b"}, {Label: "k1", Spelling: "k1"}},
+			want:     "See [^a&#93;b] and [^k1].\n\n[^a&#93;b]: x\n\n[^k1]: x",
+		},
+		{
+			name:     "no spelling",
+			markdown: "See [^a&#93;b] and [^k1].",
+			labels:   []FootnoteLabel{{Label: "a]b"}, {Label: "k1"}},
+			want:     "See [^a&#93;b] and [^k1].\n\n[^a&#93;b]: x\n\n[^k1]: x",
+		},
+	} {
+		withStandIns := WithStandInDefinitions(row.markdown, row.labels)
+		if withStandIns != row.want {
+			t.Errorf("%s: WithStandInDefinitions = %q, want %q", row.name, withStandIns, row.want)
+			continue
+		}
+		doc := ReadForDisplay(withStandIns, DisplayLatest)
+		var called, defined []string
+		for _, node := range collect(doc, func(n *Node) bool { return n.Type == "footnote_reference" }) {
+			label := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
+			called = append(called, label)
+		}
+		for _, node := range doc.Children[1:] {
+			label := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
+			defined = append(defined, node.Type+" "+label)
+		}
+		if want := labelNames(row.labels); !slices.Equal(called, want) {
+			t.Errorf("%s: %q reads the references %q, want %q", row.name, withStandIns, called, want)
+		}
+		if want := []string{"footnote_definition a]b", "footnote_definition k1"}; !slices.Equal(defined, want) {
+			t.Errorf("%s: %q reads %q after its paragraph, want %q", row.name, withStandIns, defined, want)
+		}
 	}
 }
 
 // A document defines each label of its footnote definitions once, in document order, a definition
-// in a quote included. A text writes a defined label where it holds `[^label]` with the label
-// escaped as the renderer writes it, compared up to case, and an escaped call as well, since the
-// characters are what is read; a label that is only the start of a written one is not written.
+// in a quote included, each with the spelling the document writes it in. A text writes a defined
+// label where it holds `[^label]` with the label in that spelling, compared up to case, and an
+// escaped call as well, since the characters are what is read; a label that is only the start of a
+// written one is not written, and nor is a call spelling the label otherwise, which the parser
+// resolves to no definition of it.
 func TestATextWritesTheDefinedLabelsItsCallsHoldUpToCase(t *testing.T) {
 	t.Parallel()
-	doc := &Node{Type: "doc", Children: []*Node{
-		paragraph("Calls."),
-		footnoteDefinition("b", paragraph("B.")),
-		footnoteDefinition("a]b", paragraph("A.")),
-		{Type: "blockquote", Children: []*Node{footnoteDefinition("esc", paragraph("In a quote."))}},
-		footnoteDefinition("b", paragraph("B again.")),
-		footnoteDefinition("k1", paragraph("K.")),
-		footnoteDefinition("k10", paragraph("Longer.")),
-	}}
-	defined := FootnoteDefinitionLabels(doc)
-	if want := []string{"b", "a]b", "esc", "k1", "k10"}; !slices.Equal(defined, want) {
+	const markdown = "Calls.\n\n[^b]: B.\n\n[^a\\]b]: A.\n\n> [^esc]: In a quote.\n\n[^b]: B again.\n\n[^k1]: K.\n\n[^k10]: Longer.\n"
+	doc, spellings, err := ParseRenderingWithFootnoteSpellings(markdown)
+	if err != nil {
+		t.Fatalf("ParseRenderingWithFootnoteSpellings(%q) = %v", markdown, err)
+	}
+	defined := FootnoteDefinitionLabels(doc, spellings)
+	want := []FootnoteLabel{{"b", "b"}, {"a]b", "a\\]b"}, {"esc", "esc"}, {"k1", "k1"}, {"k10", "k10"}}
+	if !slices.Equal(defined, want) {
 		t.Fatalf("FootnoteDefinitionLabels = %q, want %q", defined, want)
 	}
 	const written = "See [^K1], [^a\\]b], \\[^esc] and [^k10x]."
-	if got, want := KeyFootnoteLabels(defined).Written(written), []string{"a]b", "esc", "k1"}; !slices.Equal(got, want) {
+	if got, want := labelNames(KeyFootnoteLabels(defined).Written(written)), []string{"a]b", "esc", "k1"}; !slices.Equal(got, want) {
 		t.Errorf("KeyFootnoteLabels(defined).Written(%q) = %q, want %q", written, got, want)
 	}
 	if got := KeyFootnoteLabels(defined).Written("No call."); len(got) != 0 {
 		t.Errorf("KeyFootnoteLabels(defined).Written of a text with no call = %q, want none", got)
 	}
+	const referenced = "Calls.\n\n[^a&#93;b]: A.\n"
+	doc, spellings, err = ParseRenderingWithFootnoteSpellings(referenced)
+	if err != nil {
+		t.Fatalf("ParseRenderingWithFootnoteSpellings(%q) = %v", referenced, err)
+	}
+	keys := KeyFootnoteLabels(FootnoteDefinitionLabels(doc, spellings))
+	for text, want := range map[string][]FootnoteLabel{
+		"See [^A&#93;B].": {{"a]b", "a&#93;b"}},
+		"See [^a\\]b].":   nil,
+	} {
+		if got := keys.Written(text); !slices.Equal(got, want) {
+			t.Errorf("Written(%q) against %q = %q, want %q", text, referenced, got, want)
+		}
+	}
+}
+
+// A typed block cut from its document reads its calls as the references the document holds,
+// whichever spelling the document writes a label in: the labels it calls come with the spellings
+// of its calls, and the stand-ins after its content are spelled so.
+func TestATypedBlocksCallsReadAsReferencesInTheirDocumentsSpelling(t *testing.T) {
+	t.Parallel()
+	for _, spelling := range []string{"a\\]b", "a&#93;b"} {
+		markdown := ":::callout{#c1 kind=\"note\" title=\"T\"}\nCalls [^" + spelling + "].\n:::\n\n[^" + spelling + "]: note\n"
+		doc, spellings, err := ParseRenderingWithFootnoteSpellings(markdown)
+		if err != nil {
+			t.Fatalf("ParseRenderingWithFootnoteSpellings(%q) = %v", markdown, err)
+		}
+		labels := CalledFootnoteLabels(doc.Children[0], spellings)
+		if want := []FootnoteLabel{{"a]b", spelling}}; !slices.Equal(labels, want) {
+			t.Errorf("CalledFootnoteLabels of %q = %q, want %q", markdown, labels, want)
+			continue
+		}
+		content := "Calls [^" + spelling + "]."
+		read := ReadForDisplay(WithStandInDefinitions(content, labels), DisplayLatest)
+		called := collect(read, func(n *Node) bool { return n.Type == "footnote_reference" })
+		if len(called) != 1 || attrsOf[FootnoteAttrs](called[0].Attrs.Core).Label.Value() != "a]b" {
+			t.Errorf("%q with its stand-ins reads the references %d, want one of a]b", content, len(called))
+		}
+	}
 }
 
 // longBlockCalls is the markdown of one block, a paragraph of about 2,700 bytes of prose whose
 // calls name nine labels its document defines, some of them more than once, `k3` written `[^K3]`
-// as well as `[^k3]`, `ref` written `[^Ref]` and `a]b` written as the renderer escapes it,
+// as well as `[^k3]`, `ref` written `[^Ref]` and `a]b` written as the Go renderer escaped it,
 // `[^a\]b]`, beside a call of `zz`, which nothing defines; nine, those nine labels in definition
-// order; and nineThousand, 9,000 distinct labels a document defines that hold the nine in the same
-// order, one in each thousand, among labels the block never calls.
-func longBlockCalls() (block string, nine, nineThousand []string) {
-	nine = []string{"k1", "a]b", "k3", "src", "k5", "fig", "k7", "ref", "k9"}
+// order, each with the spelling its document writes; and nineThousand, 9,000 distinct labels a
+// document defines that hold the nine in the same order, one in each thousand, among labels the
+// block never calls.
+func longBlockCalls() (block string, nine, nineThousand []FootnoteLabel) {
+	nine = spelledAsWritten("k1", "a]b", "k3", "src", "k5", "fig", "k7", "ref", "k9")
+	nine[1].Spelling = "a\\]b"
 	calls := []string{"k1", "src", "K3", "a\\]b", "zz", "k5", "fig", "k1", "k7", "Ref", "k9", "a\\]b", "k3"}
 	var written strings.Builder
 	for sentence := 1; written.Len() < 2_700; sentence++ {
 		fmt.Fprintf(&written, "Step %d reads what the step before it wrote and writes what the next one reads[^%s]. ", sentence, calls[(sentence-1)%len(calls)])
 	}
-	nineThousand = make([]string, 0, 9_000)
+	nineThousand = make([]FootnoteLabel, 0, 9_000)
 	for index, filler := 0, 0; index < 9_000; index++ {
 		if index%1_000 == 500 {
 			nineThousand = append(nineThousand, nine[index/1_000])
 			continue
 		}
-		nineThousand = append(nineThousand, "n"+strconv.Itoa(filler))
+		nineThousand = append(nineThousand, spelledAsWritten("n"+strconv.Itoa(filler))...)
 		filler++
 	}
 	return strings.TrimSpace(written.String()), nine, nineThousand
@@ -181,7 +266,7 @@ const blockCallsAllocsChildEnv = "ENVOY_TEST_BLOCK_CALLS_ALLOCS_CHILD"
 // The reading of one block's calls (FootnoteLabelKeys.Written) against the keys of the 9,000
 // labels a document defines makes no more allocations than against the keys of 9, and answers the
 // same labels: the nine the block calls, in definition order, those it calls in another case than
-// their definitions and the one the renderer escapes among them, and not the one nothing defines
+// their definitions and the one the Go renderer escaped among them, and not the one nothing defines
 // (longBlockCalls). The server makes the keys of the labels a document defines once and reads each
 // block of the document against them (footnotesCalledIn), so a reading that cost something for
 // each of those labels would cost a request the document's blocks times its labels.
@@ -234,10 +319,10 @@ func BenchmarkALongBlocksCallsAgainstNineThousandLabels(b *testing.B) {
 // escaped, `\[^` written 16,665 times and then `\[^k1]`, 16,666 calls, each opened by a `[^` after
 // a backslash; and labels, the labels a document defines, `k1` and one label of 50,000 bytes, `x`
 // written 50,000 times, which no call of either block names.
-func longLabelOpenCalls() (open, escaped string, labels []string) {
+func longLabelOpenCalls() (open, escaped string, labels []FootnoteLabel) {
 	open = strings.Repeat("[^", 24_999) + "[^k1]"
 	escaped = strings.Repeat(`\[^`, 16_665) + `\[^k1]`
-	return open, escaped, []string{"k1", strings.Repeat("x", 50_000)}
+	return open, escaped, spelledAsWritten("k1", strings.Repeat("x", 50_000))
 }
 
 // A block of about 50,000 bytes whose one `]` closes the 25,000 calls it opens writes `k1` alone
@@ -251,7 +336,7 @@ func longLabelOpenCalls() (open, escaped string, labels []string) {
 func TestALongBlocksOpenCallsAgainstALongLabelWriteTheSameLabels(t *testing.T) {
 	t.Parallel()
 	open, escaped, labels := longLabelOpenCalls()
-	want := []string{"k1"}
+	want := spelledAsWritten("k1")
 	for _, block := range []struct{ name, markdown string }{{"open", open}, {"escaped", escaped}} {
 		if got := KeyFootnoteLabels(labels).Written(block.markdown); !slices.Equal(got, want) {
 			t.Errorf("the reading of the %s block of %d bytes = %q, want %q", block.name, len(block.markdown), got, want)
@@ -267,7 +352,7 @@ func TestALongBlocksOpenCallsAgainstALongLabelWriteTheSameLabels(t *testing.T) {
 func BenchmarkALongBlocksOpenCallsAgainstALongLabel(b *testing.B) {
 	open, escaped, labels := longLabelOpenCalls()
 	keys := KeyFootnoteLabels(labels)
-	want := []string{"k1"}
+	want := spelledAsWritten("k1")
 	read := func(markdown string) func(*testing.B) {
 		return func(b *testing.B) {
 			b.ReportAllocs()
@@ -372,7 +457,7 @@ func TestFootnoteReferencesResolveToAnEqualLabelFirstAndThenToOneEqualUpToCase(t
 			name:     "a reference no definition matches",
 			markdown: "None [^zz], one [^ab].\n\n[^ab]: lower\n",
 			labels:   []string{"ab"},
-			rendered: "None [^zz], one [^ab].\n\n[^ab]: lower\n",
+			rendered: "None \\[^zz], one [^ab].\n\n[^ab]: lower\n",
 		},
 		{
 			name:     "a bang whose next byte opens no label, beside the definition its rest would name",

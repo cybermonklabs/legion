@@ -147,10 +147,10 @@ func blockChangesOf(t *testing.T, doc *Node, mint func() string) []blockChange {
 }
 
 // spliceGuardOf names the guard of Layout.Splice that covers change, a change to old whose whole
-// rendering layout records, or "" where none does. It reads the documents themselves, not what
-// Splice reads of them: which blocks hold a footnote definition, the list markers of each whole
-// document (otherListMarkers over it as written), and the whole render of the new document, with
-// the blocks whose tables that render records as charging span cells.
+// writing layout records, or "" where none does. It reads the documents and their whole writings,
+// not what Splice reads of them: the old blocks that charged span cells, whether the new
+// document's whole writing is one Splice continues (at least two blocks, a span budget not spent
+// and no U+0085), and each kept block's bytes in the old writing and in the new one.
 func spliceGuardOf(old *Node, layout *Layout, change blockChange) string {
 	next := change.next
 	switch {
@@ -158,54 +158,37 @@ func spliceGuardOf(old *Node, layout *Layout, change blockChange) string {
 		return "G0: the old render is not one Splice continues"
 	case len(next.Children) < 2:
 		return "G2: fewer than two blocks"
-	case next.Children[0].Type == "hr":
-		return "G3: a rule first"
-	}
-	holdsDefinition := func(block *Node) bool {
-		return len(collect(block, func(n *Node) bool { return n.Type == "footnote_definition" })) > 0
 	}
 	gone := slices.Clone(change.deleted)
 	for index, from := range change.from {
-		if change.changed[index] {
-			if holdsDefinition(next.Children[index]) {
-				return "G4: a footnote definition rendered"
-			}
-			if from >= 0 {
-				gone = append(gone, from)
-			}
+		if change.changed[index] && from >= 0 {
+			gone = append(gone, from)
 		}
 	}
 	for _, index := range gone {
-		if holdsDefinition(old.Children[index]) {
-			return "G4: a footnote definition changed or deleted"
-		}
 		if layout.flags[index]&blockChargesSpanCells != 0 {
 			return "G6: a block that charged span cells changed or deleted"
 		}
 	}
-	oldWritten, nextWritten := asWritten(old).Children, asWritten(next).Children
-	oldOther, nextOther := otherListMarkers(oldWritten), otherListMarkers(nextWritten)
+	oldMarkdown, _, _, err := RenderWithLayout(old)
+	if err != nil {
+		return "G7: the old document's whole render fails"
+	}
+	nextMarkdown, _, nextLayout, err := RenderWithLayout(next)
+	if err != nil {
+		return "G7: the new document's whole render fails"
+	}
+	if !nextLayout.incremental {
+		return "G2, G6 or G9: the new document's whole writing is not one Splice continues"
+	}
 	for index, from := range change.from {
-		if from < 0 {
+		if from < 0 || change.changed[index] {
 			continue
 		}
-		if change.changed[index] && markerClass(nextWritten[index]) != markerClass(oldWritten[from]) {
-			return "G5: a changed block's marker class"
+		was := oldMarkdown[layout.start(from):layout.ends[from]]
+		if is := nextMarkdown[nextLayout.start(index):nextLayout.ends[index]]; is != was {
+			return "G5: a kept block writes other bytes in the new document"
 		}
-		if nextOther[index] != oldOther[from] {
-			return "G5: a block's other-list-marker flag"
-		}
-	}
-	_, _, nextLayout, err := RenderWithLayout(next)
-	if err == nil {
-		for index, from := range change.from {
-			if from < 0 && nextLayout.flags[index]&blockChargesSpanCells != 0 {
-				return "G6: an inserted block that charges span cells"
-			}
-		}
-	}
-	if err != nil || !nextLayout.incremental {
-		return "G2, G3, G6, G7 or G8: the new document's whole render is not one Splice continues"
 	}
 	return ""
 }
@@ -260,13 +243,12 @@ func TestSpliceOfInsertedAndDeletedBlocksEqualsTheWholeRender(t *testing.T) {
 	}
 }
 
-// TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal deletes a block whose deletion
-// changes what a whole render of the new document writes or records outside that block: the
-// definition of a footnote label, beside a kept paragraph whose text is shaped like a reference to
-// it, which the whole render then writes unescaped; and a table that charged span cells, whose
-// charge the whole render then no longer records. The corpus holds neither shape, so
-// TestSpliceOfInsertedAndDeletedBlocksEqualsTheWholeRender passes with the deleted-block half of G4
-// or of G6 taken away. Splice declines each, and spliceGuardOf names the guard.
+// TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal deletes a block whose deletion changes what
+// a whole render of the new document records outside that block: a table that charged span cells,
+// whose charge the whole render then no longer records. Splice declines it, and spliceGuardOf names
+// the guard. A footnote definition deleted beside a kept paragraph whose text is shaped like a
+// reference to it is no such change: the serializer writes that text the same with the definition
+// and without it, so Splice answers the whole render.
 func TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal(t *testing.T) {
 	t.Parallel()
 	defined, err := Parse("Text shaped like \\[^a] here.\n\n[^a]: Note.\n\nAnother paragraph.\n")
@@ -291,7 +273,7 @@ func TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal(t *testing.T
 		name, guard string
 		doc         *Node
 	}{
-		{name: "a footnote definition deleted beside text shaped like its reference", guard: "G4: a footnote definition changed or deleted", doc: defined},
+		{name: "a footnote definition deleted beside text shaped like its reference", doc: defined},
 		{name: "a table that charged span cells deleted", guard: "G6: a block that charged span cells changed or deleted", doc: spanned},
 	} {
 		markdown, offsets, layout, err := RenderWithLayout(row.doc)
@@ -302,8 +284,9 @@ func TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal(t *testing.T
 			t.Fatalf("%s: the old render is not one Splice continues", row.name)
 		}
 		change := newBlockChanger(row.doc, "deleted", "block 1 deleted").keep(1).remove().done()
-		if assertSpliceIsWhole(t, row.name, markdown, offsets, layout, change.next, change.runs) {
-			t.Errorf("%s: Splice of %v answered a rendering, want it to decline (%s)", row.name, change.runs, row.guard)
+		spliced := assertSpliceIsWhole(t, row.name, markdown, offsets, layout, change.next, change.runs)
+		if spliced != (row.guard == "") {
+			t.Errorf("%s: Splice of %v answered a rendering: %t, want %t", row.name, change.runs, spliced, row.guard == "")
 		}
 		if guard := spliceGuardOf(row.doc, layout, change); guard != row.guard {
 			t.Errorf("%s: the guard that names the case is %q, want %q", row.name, guard, row.guard)
