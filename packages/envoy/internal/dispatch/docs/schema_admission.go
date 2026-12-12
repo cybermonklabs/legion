@@ -88,20 +88,25 @@ type schemaAdmissionKey struct {
 }
 
 // schemaAdmission is one document socket's admission: what its page presented, the documentSince
-// it was admitted against, whether it was admitted writable, and the cancel of the request context
-// ygo serves that socket on. revoked is set once a re-check has closed the socket (revokeUnless).
-// It travels on the socket's own request context (connectionState), which is how the answer to
-// that socket's token finds it and no other's.
+// it was admitted against, whether it was admitted writable, and the cancel of the socket's own
+// context, which ygo serves it on. revoked is set once a re-check has closed the socket
+// (revokeUnless). It travels on the socket's own context (connectionState), which is how the
+// answer to that socket's token finds it and no other's.
 type schemaAdmission struct {
 	key           schemaAdmissionKey
 	page          schemaPage
 	documentSince int
 	writable      bool
 	revoked       bool
-	// cancel ends the socket's request context. Cancelling it with errSchemaRevoked makes ygo send
+	// cancel ends the socket's own context. Cancelling it with errSchemaRevoked makes ygo send
 	// the peer that cause's close frame and close the connection (sjawhar/ygo
 	// provider/websocket/server.go, ServeHTTP's context watcher).
 	cancel context.CancelCauseFunc
+	// end is the connection's end decision state. ServeHTTP passes it to the connection's
+	// writer/reader filter; tests read framesWrittenBeforeEnd after the revoke.
+	// revokeUnless does not read it: cancelling the socket's own context ends the connection,
+	// and socketEnd observes it at each decision.
+	end *socketEnd
 }
 
 // schemaAdmissions is the admission of every document socket this process serves, from authorize
@@ -138,10 +143,15 @@ func (a *schemaAdmissions) writable(admission *schemaAdmission, room, token stri
 }
 
 // revokeUnless closes every writable socket that fleet no longer admits: it cancels the socket's
-// request context with errSchemaRevoked, on which ygo sends the peer that close frame and closes
-// the connection. The admission stays here, marked revoked, until its own ServeHTTP removes it, so
-// its token is answered read-only from then on and a later pass leaves it as it is: its connection
-// is closing. It returns the sockets it closed.
+// own context with errSchemaRevoked, on which ygo sends the peer that close frame and closes
+// the connection. The cancel ends the socket's connection to every frame but the remaining
+// payload of a frame already admitted and the close, and to every message the page completes,
+// before it returns (socketEnd), so no room update ygo writes once this has returned reaches a
+// revoked socket, and no edit its page completes after it reaches the room, however late ygo's
+// context watcher runs.
+// The admission stays here, marked revoked, until its own ServeHTTP removes it, so its token is
+// answered read-only from then on and a later pass leaves it as it is: its connection is closing.
+// It returns the sockets it closed.
 func (a *schemaAdmissions) revokeUnless(fleet schemaFleet) []*schemaAdmission {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -196,7 +206,7 @@ func (s *Service) recheckSchemaAdmissions(ctx context.Context) error {
 	return nil
 }
 
-// errSchemaRevoked is the cause a re-check cancels a revoked socket's request context with. ygo
+// errSchemaRevoked is the cause a re-check cancels a revoked socket's own context with. ygo
 // reads CloseCode off the cause and sends the peer that close frame before it closes the
 // connection; what that send waits for and what a peer too slow to take it reads instead are in
 // cmd/dispatch/README.md, "Two builds at once".

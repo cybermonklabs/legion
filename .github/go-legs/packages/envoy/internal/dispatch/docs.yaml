@@ -117,6 +117,7 @@
   - TestARetractedAsksBlockThatReturnsWhileClosedIsRestoredAtTheReopen  # 1.1 s
   - TestAReviewOfAVersionWithNoTextIsRecordedWithANullHash  # 0.8 s
   - TestAReviewsHashNeverChanges  # 0.5 s
+  - TestARevokedPagesAwarenessNeverReachesTheRoomAfterItsEnd
   - TestARevokedPagesReconnectIsAdmittedBesideItsLateToken  # 0.0 s
   - TestARollTickStatesGoneTheNodeOfADocumentThePreviousReleaseRemoved  # 0.2 s
   - TestARoomALateSettlementLoadedStaysForAWriterThatTookItUpWhileItLoaded  # 1.7 s
@@ -189,6 +190,9 @@
   - TestAnEarlierRoomsUnloadLeavesTheMarkOfASettlementRoomStillLoading  # 0.8 s
   - TestAnEditThatSurvivesAConcurrentChangeStillReportsSuccess  # 2.1 s
   - TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne
+  - TestAnEndedSocketsConnectionLetsOutOnlyTheFrameGoingOutAndTheClose
+  - TestAnEndedSocketsFilterCompletesNoMessageAfterTheEnd
+  - TestAnEndedSocketsFilterRefusesEveryMessageThePageBeginsAfterTheEnd
   - TestAnEvictedRoomsLoadRecordGoesWithIt  # 0.2 s
   - TestAnEvictionHandsOverFailureOnlyAfterTheRoomCloses  # 0.0 s
   - TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne
