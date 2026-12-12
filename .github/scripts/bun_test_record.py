@@ -55,11 +55,6 @@ accepts. The reader prints each reason as an `unknown` line beside the rows, and
 wrapper exits 1 when bun exited 0 and its run breaks a clause (bun_test_run.py says which step
 that fails).
 
-read_report reads a report alone (clause 2, and the failed entries of clause 4), with each entry's
-`file` joined to the directory bun ran in. The reader reads a Bazel bun_test target's test.xml
-with it too, which bazel/bun/runner.sh has bun write; that run keeps no `.exit`, so clauses 1, 3
-and 5 are not its.
-
 Everything under REPORTS_DIR is written by the run's own tests too, if they choose: an artifact is
 untrusted input. So a `.t` is matched as a literal substring, never compiled, and the reader
 bounds an artifact's size and member count before it unpacks it.
@@ -200,10 +195,7 @@ def cases(suite):
             yield [*describes, child.get("name", "")], child
 
 
-def read_report(path: Path, directory: str):
-    """The report's tests as rows, its failed entries of clause 4, and the reason clause 2 refuses
-    it. `directory` is the one bun ran in, from the repository's root ("" at the root): bun names
-    each entry's `file` from there."""
+def read_report(path: Path, report: str):
     try:
         # An unsupported XML encoding can raise LookupError or ValueError, including UnicodeError.
         root = ElementTree.parse(path).getroot()
@@ -214,6 +206,7 @@ def read_report(path: Path, directory: str):
     pattern, why = read_pattern(beside(path, PATTERN))
     if why:
         return None, [], why
+    directory = os.path.dirname(report)
     rooted = lambda file: f"{directory}/{file}" if directory else file
     rows, failed, entries = [], [], 0
     try:
@@ -281,7 +274,7 @@ def read_run(path: Path, report: str):
             f": bun exited {ended['status']} and wrote none (an outfile it could not write, a test that called "
             "process.exit, a signal or a crash)" if started else ""))
         return [], reasons
-    rows, failed, why = read_report(path, os.path.dirname(report))
+    rows, failed, why = read_report(path, report)
     if why:
         reasons.append(f"clause 2: {why}")
         return [], reasons
