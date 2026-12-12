@@ -861,7 +861,7 @@ func seedPR(t *testing.T, pool *pgxpool.Pool, pr record.PullRequest) {
 
 func seedRecord(t *testing.T, pool *pgxpool.Pool, put func(pgx.Tx) error) {
 	t.Helper()
-	tx, err := testpg.Counted(pool).BeginTx(pg.InClass(t.Context(), pg.ClassFacts), pgx.TxOptions{})
+	tx, err := testpg.ForProject(pool, testpg.Project).BeginTx(pg.InClass(t.Context(), pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin seed transaction: %v", err)
 	}

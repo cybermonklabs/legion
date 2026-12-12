@@ -44,7 +44,34 @@ var (
 	ErrNeedsExclusive   = errors.New("tree lock: the transaction needs the exclusive barrier")
 	ErrNotReadCommitted = errors.New("tree lock: transaction is not read committed")
 	ErrNoHeld           = errors.New("tree lock: transaction has no held record with a project")
+	// ErrNotFacts refuses a take on a transaction whose connection does not count in the facts
+	// connection class, so every transaction that holds the barrier counts there.
+	ErrNotFacts = errors.New("tree lock: transaction's connection does not count in facts")
 )
+
+// factsCounted is a transaction that says which connection class its connection counts in
+// (pg's transaction layer).
+type factsCounted interface{ CountsInFacts() bool }
+
+// countsInFacts is whether tx's connection counts in facts: tx says so itself, or wraps, on the
+// same connection, a transaction that does. Any other transaction does not.
+func countsInFacts(tx pgx.Tx) bool {
+	for tx != nil {
+		if counted, ok := tx.(factsCounted); ok {
+			return counted.CountsInFacts()
+		}
+		wrapped, ok := tx.(interface{ Unwrap() pgx.Tx })
+		if !ok {
+			return false
+		}
+		inner := wrapped.Unwrap()
+		if inner == nil || inner.Conn() != tx.Conn() {
+			return false
+		}
+		tx = inner
+	}
+	return false
+}
 
 type heldKey struct{}
 type allowReadKey struct{}
@@ -113,6 +140,9 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	}
 	if h.iso != "" && h.iso != pgx.ReadCommitted {
 		return ErrNotReadCommitted
+	}
+	if !countsInFacts(tx) {
+		return ErrNotFacts
 	}
 	if len(h.holds) != 0 {
 		current := h.holds[len(h.holds)-1]
