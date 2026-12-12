@@ -58,10 +58,11 @@
 // # Presence and positions
 //
 // The router reads envoy_presence and envoy_session_positions once, through one tail reader of each
-// (store.Owner.ReadTail), and publishes each write to the owner of its key's partition, whose fed
-// readers take it (StepPresence, StepPosition); an owner that takes its partition over asks the
-// router for the newest value of each of its keys (TailSubject). Nothing is acknowledged for them:
-// they are the newest values of two buckets, which a new router reads again.
+// (store.Owner.ReadTail), and publishes each write to the owner of its session's partition
+// (store.TailSession), whose fed readers take it (StepPresence, StepPosition); an owner that takes
+// its partition over asks the router for the newest value of each of its keys (TailSubject).
+// Nothing is acknowledged for them: they are the newest values of two buckets, which a new router
+// reads again.
 //
 // # Context records
 //

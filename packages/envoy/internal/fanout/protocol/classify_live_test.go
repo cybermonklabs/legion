@@ -7,6 +7,7 @@ package protocol_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -107,6 +108,35 @@ func TestEachClassificationRowDecidesItsSubjects(t *testing.T) {
 			got.Family, got.Reason = "", reasonOnly(got, c.want)
 			if got != c.want {
 				t.Errorf("Classify(%s) = %+v, want %+v", c.subject, got, c.want)
+			}
+		}
+	})
+}
+
+// The session a context record, direct mail under a project or under none, and a sender notice
+// name is a session of the native path, whose contexts take what fan-out copies: an id of
+// native.NativeSessionIDMaxBytes bytes, past the legacy path's bound, is read as the subject's
+// session, and an id a byte longer leaves the subject unroutable.
+func TestTheSessionASubjectNamesIsASessionOfTheNativePath(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		subjects := func(sid string) []string {
+			return []string{
+				native.ContextPrefix + sid + "." + ctxID(1),
+				contracts.AgentSubject("INFRA", sid),
+				contracts.AgentSubject(contracts.NoProject, sid),
+				"notifications.envoy.kept.session.INFRA." + sid,
+			}
+		}
+		widest := strings.Repeat("s", native.NativeSessionIDMaxBytes)
+		for _, subject := range subjects(widest) {
+			if got := protocol.Classify(subject); got.Class == protocol.ClassUnroutable || got.Session != widest {
+				t.Errorf("a subject of %s naming a session of %d bytes is classed %s naming a session of %d bytes, want that session", got.Family, len(widest), got.Class, len(got.Session))
+			}
+		}
+		past := widest + "s"
+		for _, subject := range subjects(past) {
+			if got := protocol.Classify(subject); got.Class != protocol.ClassUnroutable {
+				t.Errorf("a subject of %s naming a session of %d bytes is classed %s, want %s", got.Family, len(past), got.Class, protocol.ClassUnroutable)
 			}
 		}
 	})

@@ -20,8 +20,9 @@ func FanoutPartition(sid string, partitions uint32) uint32 {
 	if partitions == 0 {
 		panic(fmt.Sprintf("native: fan-out runs at least one partition, not %d", partitions))
 	}
-	// Sized for a session id at its bound, so hashing one allocates nothing.
-	framed := make([]byte, 0, 8+len(FanoutPartitionTag)+8+SessionIDMaxBytes)
+	// Sized for a session id at the native path's bound, the larger of the two paths', so hashing
+	// one allocates nothing.
+	framed := make([]byte, 0, 8+len(FanoutPartitionTag)+8+NativeSessionIDMaxBytes)
 	framed = binary.BigEndian.AppendUint64(framed, uint64(len(FanoutPartitionTag)))
 	framed = append(framed, FanoutPartitionTag...)
 	framed = binary.BigEndian.AppendUint64(framed, uint64(len(sid)))

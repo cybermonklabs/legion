@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/nats-io/nats.go"
@@ -15,24 +14,31 @@ import (
 )
 
 // tailRouter is the router's reader of one of envoy_presence and envoy_session_positions: it
-// publishes each value of a key to the owner of the key's session's partition (step), keeps the
-// newest value of each key, and once it has read the bucket to its tail, publishes that mark to
+// publishes each value to the owner of its session's partition (step; store.TailSession), keeps
+// the newest value of each key, and once it has read the bucket to its tail, publishes that mark to
 // every partition. It answers a partition's new owner, which asks for its tail, with the newest
 // value of each of the partition's keys and the mark. One goroutine runs it, so what each owner is
 // handed keeps the bucket's order.
 type tailRouter struct {
-	r    *Router
-	step Step
+	r      *Router
+	bucket string
+	step   Step
 	// values are the values the tail reader read, in stream order, and asks the tail requests of
 	// new owners.
 	values chan store.TailValue
 	asks   chan tailAsk
 	stop   func()
-	// latest is the newest value of each key; tailed is whether the reader has read the bucket to
-	// its tail, and queued the asks that came before it had.
-	latest map[string]store.TailValue
+	// latest is the newest value of each key with its session's partition; tailed is whether the
+	// reader has read the bucket to its tail, and queued the asks that came before it had.
+	latest map[string]keptValue
 	tailed bool
 	queued []tailAsk
+}
+
+// keptValue is the newest value of a key and the partition of its session.
+type keptValue struct {
+	value     store.TailValue
+	partition uint32
 }
 
 // tailAsk is a new owner's request for its partition's tail; done is closed once it is published.
@@ -45,9 +51,9 @@ type tailAsk struct {
 // routes what it reads as step, under the router's running context.
 func (r *Router) startTail(ctx context.Context, runs *sync.WaitGroup, bucket string, step Step) (*tailRouter, error) {
 	t := &tailRouter{
-		r: r, step: step,
+		r: r, bucket: bucket, step: step,
 		values: make(chan store.TailValue, 256), asks: make(chan tailAsk),
-		latest: map[string]store.TailValue{},
+		latest: map[string]keptValue{},
 	}
 	stop, empty, err := r.owner.ReadTail(ctx, bucket, func(v store.TailValue) {
 		select {
@@ -89,22 +95,36 @@ func (t *tailRouter) run(empty bool) {
 	}
 }
 
-// take publishes v to the owner of its key's session's partition and keeps it as its key's newest
-// value; a value that reaches the tail has the tail's mark published to every partition after it.
+// take publishes v to the owner of its session's partition and keeps it as its key's newest value;
+// a value that reaches the tail has the tail's mark published to every partition after it.
 func (t *tailRouter) take(v store.TailValue) {
-	if sid, _, ok := strings.Cut(v.Key, "."); ok && sid != "" {
+	if partition, ok := t.partitionOf(v); ok {
 		if v.Removes {
 			delete(t.latest, v.Key)
 		} else {
-			t.latest[v.Key] = v
+			t.latest[v.Key] = keptValue{value: v, partition: partition}
 		}
 		routed := v
 		routed.ReachesTail = false
-		t.publish(native.FanoutPartition(sid, t.r.cfg.Partitions), routed)
+		t.publish(partition, routed)
 	}
 	if v.ReachesTail && !t.tailed {
 		t.reachTail()
 	}
+}
+
+// partitionOf is the partition of v's session (store.TailSession), and false for a value that
+// names no session. A removal's is that of the value it removes where the router kept it, since a
+// position's removal carries no mailbox subject to read its session from.
+func (t *tailRouter) partitionOf(v store.TailValue) (uint32, bool) {
+	if kept, ok := t.latest[v.Key]; ok && v.Removes {
+		return kept.partition, true
+	}
+	sid, ok := store.TailSession(t.bucket, v)
+	if !ok {
+		return 0, false
+	}
+	return native.FanoutPartition(sid, t.r.cfg.Partitions), true
 }
 
 // reachTail publishes the tail's mark to every partition and answers each ask that waited for it.
@@ -123,8 +143,9 @@ func (t *tailRouter) reachTail() {
 // stream order, then the tail's mark.
 func (t *tailRouter) serve(ask tailAsk) {
 	var values []store.TailValue
-	for key, v := range t.latest {
-		if sid, _, _ := strings.Cut(key, "."); native.FanoutPartition(sid, t.r.cfg.Partitions) == ask.partition {
+	for _, kept := range t.latest {
+		if kept.partition == ask.partition {
+			v := kept.value
 			v.InTail, v.ReachesTail = true, false
 			values = append(values, v)
 		}

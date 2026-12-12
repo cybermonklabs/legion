@@ -112,7 +112,7 @@ var classRows = []classRow{
 	{native.RoleMailboxPrefix + ">", classOnly(ClassServiceRecord)},
 	{native.MailboxFencePrefix + ">", classOnly(ClassOwnRecord)},
 	{native.ContextPrefix + ">", func(_ string, rest []string) Classification {
-		if len(rest) != 2 || !native.ValidSessionID(rest[0]) || !native.ValidContextID(rest[1]) {
+		if len(rest) != 2 || !native.ValidNativeSessionID(rest[0]) || !native.ValidContextID(rest[1]) {
 			return unroutable("a context subject is <sid>.<ctx>")
 		}
 		return Classification{Class: ClassContextRecord, Session: rest[0], Context: rest[1]}
@@ -138,7 +138,7 @@ var classRows = []classRow{
 		if rest[0] != "session" {
 			return Classification{Class: ClassServiceRecord}
 		}
-		if len(rest) != 3 || !projectKey.MatchString(rest[1]) || !native.ValidSessionID(rest[2]) {
+		if len(rest) != 3 || !projectKey.MatchString(rest[1]) || !native.ValidNativeSessionID(rest[2]) {
 			return unroutable("a sender notice is notifications.envoy.kept.session.<project>.<sid>")
 		}
 		return Classification{Class: ClassSenderNotice, Project: rest[1], Session: rest[2]}
@@ -149,7 +149,7 @@ var classRows = []classRow{
 	{"notifications.ci.>", classOnly(ClassCILane)},
 	// One session's direct mail, under a project or under none.
 	{contracts.AgentTopicPrefix + ">", func(_ string, rest []string) Classification {
-		if len(rest) != 2 || !native.ValidSessionID(rest[1]) {
+		if len(rest) != 2 || !native.ValidNativeSessionID(rest[1]) {
 			return unroutable("direct mail is notifications.agent.<project>.<sid>")
 		}
 		switch {

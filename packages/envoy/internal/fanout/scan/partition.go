@@ -185,7 +185,7 @@ func activate(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32
 		stream   string
 		settings softlimit.Settings
 	}{{&p.mailboxes, native.MailboxStream, cfg.Mailboxes}, {&p.notifications, bus.Stream, cfg.Notifications}} {
-		writer, err := softlimit.New(w.stream, w.settings, softlimit.LeaderBytes(js, w.stream))
+		writer, err := softlimit.New(w.stream, w.settings, store.LeaderBytes(js, w.stream))
 		if err != nil {
 			return nil, err
 		}

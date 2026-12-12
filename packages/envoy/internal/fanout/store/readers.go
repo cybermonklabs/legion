@@ -18,11 +18,12 @@ import (
 // The tail readers. Each owner reads envoy_presence and envoy_session_positions, which the
 // sessions' libraries write, through one ordered consumer of each bucket's stream from the newest
 // value of each key (jetstream.DeliverLastPerSubjectPolicy) and then each later write, and drops
-// the keys of other partitions' sessions (native.FanoutPartition). A bucket's tail is what it held
-// once the consumer existed: the values a reader reads at or below the stream's last sequence then,
-// read from the stream's leader with its information. In the read-once arm the router alone reads
-// each bucket so (ReadTail), and hands each owner the values of its partition's keys, which the
-// owner's fed readers take (FeedPresence, FeedPositions).
+// the values of other partitions' sessions (native.FanoutPartition): a presence's session is its
+// key's, and a native position's its mailbox subject's, since its key names none (TailSession). A
+// bucket's tail is what it held once the consumer existed: the values a reader reads at or below
+// the stream's last sequence then, read from the stream's leader with its information. In the
+// read-once arm the router alone reads each bucket so (ReadTail), and hands each owner the values
+// of its partition's sessions, which the owner's fed readers take (FeedPresence, FeedPositions).
 
 // tailConsumer is an owner's ordered consumer of one bucket's stream, which ends when the owner
 // stops or its reader stops it.
@@ -48,8 +49,9 @@ type tailMessage struct {
 // TailValue is one value of a bucket's stream a tail reader read (ReadTail): its key, its body,
 // whether it deletes or purges its key, its stream sequence and stored time, whether it is a value
 // of the bucket's tail (InTail), and whether the reader has read the bucket to its tail with it
-// (ReachesTail). The read-once arm's router hands each to the owner of its key's partition, whose
-// fed readers take it (FeedPresence, FeedPositions); a value with no key only marks the tail read.
+// (ReachesTail). The read-once arm's router hands each to the owner of its session's partition
+// (TailSession), whose fed readers take it (FeedPresence, FeedPositions); a value with no key only
+// marks the tail read.
 type TailValue struct {
 	Key         string
 	Data        []byte
@@ -143,6 +145,24 @@ func (o *Owner) ReadTail(ctx context.Context, bucket string, take func(TailValue
 		return nil, false, err
 	}
 	return consumer.end, empty, nil
+}
+
+// TailSession is the session whose partition's owner reads v, a value of bucket's stream
+// (ReadTail), and false for a value that names no session: of envoy_presence, the session its key,
+// <sid>.<instance>, names; of envoy_session_positions, a native position's session, read from its
+// mailbox subject (positionOf), since its key, n.<pkey>, is a digest that names none. A position's
+// removal carries no value, so it names no session here: its session is that of the value it
+// removes.
+func TailSession(bucket string, v TailValue) (string, bool) {
+	if bucket == native.PositionsBucket {
+		if v.Removes {
+			return "", false
+		}
+		_, sid, err := positionOf(v.Key, v.Data)
+		return sid, err == nil
+	}
+	sid, _, ok := strings.Cut(v.Key, ".")
+	return sid, ok && sid != ""
 }
 
 // Presence is one presence record a presence reader read: its session and the time the bucket
@@ -291,7 +311,8 @@ func (r *PresenceReader) CheckAbsence(ctx context.Context, core *protocol.Partit
 //   - and the rise of repeats, whatever the outcome, counts that many deliveries again
 //     (DeliveredAgain).
 //
-// A legacy position (<sid>.legacy) and a value that is no native position count nothing.
+// A legacy position (<sid>.legacy), a predecessor's progress (p.<pred>) and a value that is no
+// native position of its key count nothing.
 type PositionReader struct {
 	owner      *Owner
 	partitions uint32
@@ -333,28 +354,32 @@ func (o *Owner) FeedPositions(partitions uint32) (*PositionReader, error) {
 // delivers.
 func (r *PositionReader) Take(v TailValue) { r.take(v.message()) }
 
-// errLegacyPosition is a position key of the legacy path, which no receipt series reads.
-var errLegacyPosition = errors.New("a legacy position")
+// errNoNativeKey is a key of envoy_session_positions that holds no native position: a legacy
+// position's, <sid>.legacy, or a predecessor's progress, p.<pred>. No receipt series reads either.
+var errNoNativeKey = errors.New("a key that holds no native position")
 
-// take weighs m against its key's position before it, and keeps it as the key's position.
+// take weighs m against its key's position before it, and keeps it as the key's position, where m
+// is a native position of a session of the reader's partition; a removal forgets its key's
+// position.
 func (r *PositionReader) take(m tailMessage) {
-	sid, ctx, ok := strings.Cut(m.key, ".")
-	if !ok || native.FanoutPartition(sid, r.partitions) != r.owner.cfg.Partition {
+	if m.removes {
+		r.mu.Lock()
+		delete(r.position, m.key)
+		r.mu.Unlock()
+		return
+	}
+	next, sid, err := positionOf(m.key, m.data)
+	if err != nil {
+		if !errors.Is(err, errNoNativeKey) {
+			r.owner.log.Warn("the position reader passed over a value that is no native position of its key", "key", m.key, "seq", m.seq, "error", err)
+		}
+		return
+	}
+	if native.FanoutPartition(sid, r.partitions) != r.owner.cfg.Partition {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if m.removes {
-		delete(r.position, m.key)
-		return
-	}
-	next, err := nativePosition(ctx, m.data)
-	if err != nil {
-		if !errors.Is(err, errLegacyPosition) {
-			r.owner.log.Warn("the position reader passed over a value that is no native position", "key", m.key, "seq", m.seq, "error", err)
-		}
-		return
-	}
 	before := r.position[m.key]
 	r.position[m.key] = next
 	if m.inTail {
@@ -373,13 +398,35 @@ func (r *PositionReader) take(m tailMessage) {
 	}
 }
 
-// nativePosition decodes data, the position of a key whose context part is ctx, refusing a legacy
-// position with errLegacyPosition.
-func nativePosition(ctx string, data []byte) (native.NativePosition, error) {
-	if ctx == native.LegacyPositionToken {
-		return native.NativePosition{}, errLegacyPosition
+// positionOf decodes data, the value of key in envoy_session_positions, as a native position, and
+// reads its session from its mailbox subject: a native position's key, n.<pkey>, is a digest of
+// its session and context (native.NativePositionKey), which names neither. It refuses a key that
+// holds no native position with errNoNativeKey, read first since a session id may itself be n or
+// p, and any other key, a value that is no native position, and a position whose session and
+// context make another key than key.
+func positionOf(key string, data []byte) (native.NativePosition, string, error) {
+	head, rest, _ := strings.Cut(key, ".")
+	switch {
+	case rest == native.LegacyPositionToken, head == native.PredecessorProgressKeyToken:
+		return native.NativePosition{}, "", errNoNativeKey
+	case head != native.NativePositionKeyToken:
+		return native.NativePosition{}, "", fmt.Errorf("%q is no key of a native position, %s.<pkey>", key, native.NativePositionKeyToken)
 	}
-	return native.DecodeNativePosition(data)
+	p, err := native.DecodeNativePosition(data)
+	if err != nil {
+		return native.NativePosition{}, "", err
+	}
+	own, err := p.Key()
+	if err != nil {
+		return native.NativePosition{}, "", err
+	}
+	if own != key {
+		return native.NativePosition{}, "", fmt.Errorf("the position of %s is stored under %s, not under its key %s", p.MailboxSubject, key, own)
+	}
+	// DecodeNativePosition takes only a session context's mailbox subject, <prefix><sid>.<ctx>, and
+	// a session id holds no dot.
+	sid, _, _ := strings.Cut(strings.TrimPrefix(p.MailboxSubject, native.SessionMailboxPrefix), ".")
+	return p, sid, nil
 }
 
 // Receipts is how many receipts the reader counted.

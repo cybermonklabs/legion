@@ -473,11 +473,11 @@ func (w *world) streamLastSeq(t *testing.T, stream string) uint64 {
 // streamBytes is stream's stored bytes, as its leader answers.
 func (w *world) streamBytes(t *testing.T, stream string) uint64 {
 	t.Helper()
-	bytes, err := softlimit.LeaderBytes(w.operator, stream)(testnats.Context(t))
+	s, err := w.operator.Stream(testnats.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read %s's bytes: %v", stream, err)
 	}
-	return bytes
+	return s.CachedInfo().State.Bytes
 }
 
 // fillTo stores filler in ENVOY_MAILBOXES as the test writer until the stream, whose byte limit is

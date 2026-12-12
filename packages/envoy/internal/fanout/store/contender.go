@@ -78,6 +78,27 @@ func (cfg Config) admission(stream string) *softlimit.Writer {
 	return cfg.Notifications
 }
 
+// LeaderBytes is the softlimit.Reader of stream through js, from which a caller makes each writer
+// of Config.Mailboxes and Config.Notifications: the stream's information request, which the
+// stream's leader answers, read for the stream's stored bytes. ctx bounds it; one with no deadline
+// is bounded by js's DefaultTimeout, as nats.go bounds every request of js. It stands until
+// bus.Client.StreamStatus carries the stream's stored bytes, when a writer's reader reads them
+// there.
+func LeaderBytes(js jetstream.JetStream, stream string) softlimit.Reader {
+	return func(ctx context.Context) (uint64, error) {
+		if _, ok := ctx.Deadline(); !ok {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, js.Options().DefaultTimeout)
+			defer cancel()
+		}
+		s, err := js.Stream(ctx, stream)
+		if err != nil {
+			return 0, err
+		}
+		return s.CachedInfo().State.Bytes, nil
+	}
+}
+
 // maxAttempts is how often a contender writes a key or a fence version again after the stream
 // refused it because the key or subject moved since the contender's read, each time reading
 // again first.

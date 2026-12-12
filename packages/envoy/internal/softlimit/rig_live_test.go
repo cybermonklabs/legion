@@ -127,7 +127,7 @@ func (w *world) replica(t *testing.T, member int, settings softlimit.Settings) *
 		writer **softlimit.Writer
 		stream string
 	}{{&r.mailboxes, native.MailboxStream}, {&r.notifications, bus.Stream}} {
-		writer, err := softlimit.New(admission.stream, settings, softlimit.LeaderBytes(js, admission.stream))
+		writer, err := softlimit.New(admission.stream, settings, store.LeaderBytes(js, admission.stream))
 		if err != nil {
 			t.Fatalf("a writer of %s: %v", admission.stream, err)
 		}

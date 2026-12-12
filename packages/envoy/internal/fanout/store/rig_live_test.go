@@ -105,7 +105,7 @@ func admitted(t *testing.T, js jetstream.JetStream, cfg store.Config) store.Conf
 		if *admission.writer != nil {
 			continue
 		}
-		w, err := softlimit.New(admission.stream, unboundedAdmission, softlimit.LeaderBytes(js, admission.stream))
+		w, err := softlimit.New(admission.stream, unboundedAdmission, store.LeaderBytes(js, admission.stream))
 		if err != nil {
 			t.Fatalf("a writer of %s: %v", admission.stream, err)
 		}

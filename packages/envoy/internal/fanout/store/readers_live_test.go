@@ -6,14 +6,19 @@
 package store_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -130,7 +135,8 @@ func TestTheOwnerReadsThePresenceTailBeforeCheckingAbsence(t *testing.T) {
 }
 
 // positionWriter stores a native context's positions in envoy_session_positions as a session's
-// library does, each write from the one before it.
+// library does, each write from the one before it, under the key n.<pkey> of its session and
+// context.
 type positionWriter struct {
 	w        *world
 	kv       jetstream.KeyValue
@@ -138,17 +144,21 @@ type positionWriter struct {
 	position native.NativePosition
 }
 
+// positionWriter is a writer of sid's context ctx's positions, registered at sequence 1 of
+// ENVOY_NOTIFICATIONS as the rig identifies it now.
 func (w *world) positionWriter(t *testing.T, sid, ctx string) *positionWriter {
 	t.Helper()
 	key, err := native.NativePositionKey(sid, ctx)
 	if err != nil {
 		t.Fatalf("the position key of %s/%s: %v", sid, ctx, err)
 	}
+	registrationStream := sha256.Sum256([]byte(w.streamID(t, bus.Stream)))
 	return &positionWriter{w: w, kv: w.bucket(t, native.PositionsBucket), key: key, position: native.NativePosition{
-		MailboxStreamID: w.streamID(t, native.MailboxStream),
-		MailboxSubject:  mailboxOf(t, sid, ctx),
-		RegistrationSeq: 1,
-		Outcome:         native.OutcomeRegistered,
+		MailboxStreamID:    w.streamID(t, native.MailboxStream),
+		MailboxSubject:     mailboxOf(t, sid, ctx),
+		RegistrationSeq:    1,
+		RegistrationStream: hex.EncodeToString(registrationStream[:]),
+		Outcome:            native.OutcomeRegistered,
 	}}
 }
 
@@ -171,8 +181,9 @@ func (p *positionWriter) write(t *testing.T, change func(*native.NativePosition)
 // whose rise of repeats counts as delivered again; a refused receipt for a refused write; and
 // nothing of either for an accounted write, which handles nothing, whether it advances read_seq past
 // copies the merged view excludes or moves only the watermark, nor for a registered write, which
-// sets read_seq to 0, nor for a write of another partition's session. A position the bucket held
-// before the reader started counts nothing. Each row's write is followed by a repeat-only write of
+// sets read_seq to 0, nor for a write of another partition's session, whose mailbox subject names
+// it, nor for a position stored under another context's key. A position the bucket held before the
+// reader started counts nothing. Each row's write is followed by a repeat-only write of
 // a fence context of the partition, one more delivery again, so the row reads the counts once the
 // reader has read past its write.
 func TestTheReceiptSeriesCountsEachHandledWriteThatRaisesAPosition(t *testing.T) {
@@ -193,6 +204,9 @@ func TestTheReceiptSeriesCountsEachHandledWriteThatRaisesAPosition(t *testing.T)
 	t.Cleanup(reader.Stop)
 
 	fence := w.positionWriter(t, sidA, ctxN(9))
+	// misfiled stores context 4's position under context 3's key.
+	misfiled := w.positionWriter(t, sidA, ctxN(3))
+	misfiled.position.MailboxSubject = mailboxOf(t, sidA, ctxN(4))
 	var receipts, refused, again uint64
 	for _, row := range []struct {
 		name             string
@@ -253,6 +267,12 @@ func TestTheReceiptSeriesCountsEachHandledWriteThatRaisesAPosition(t *testing.T)
 				p.Outcome, p.ReadSeq, p.MailboxSeq, p.SourceStreamID, p.SourceSeq, p.Repeats = native.OutcomeHandled, 3, 3, notifications, 3, 4
 			},
 		},
+		{
+			name: "a position stored under another context's key counts nothing", writer: misfiled,
+			change: func(p *native.NativePosition) {
+				p.Outcome, p.ReadSeq, p.MailboxSeq, p.SourceStreamID, p.SourceSeq, p.Repeats = native.OutcomeHandled, 3, 3, notifications, 3, 4
+			},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			row.writer.write(t, row.change)
@@ -281,4 +301,59 @@ func TestTheReceiptSeriesCountsEachHandledWriteThatRaisesAPosition(t *testing.T)
 			receipts, refused, again = reader.Receipts(), reader.RefusedReceipts(), reader.DeliveredAgain()
 		})
 	}
+}
+
+// The session whose partition's owner reads a value of a tail reader's bucket: a presence's is the
+// session its key names, and a native position's the session its mailbox subject names, since its
+// key, n.<pkey>, is a digest that names none. A legacy position, a predecessor's progress, a value
+// that is no native position, a position stored under another context's key and a position's
+// removal name no session.
+func TestTailSessionIsTheSessionWhosePartitionReadsAValue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const sid = "ses_tail"
+		keyOf := func(ctx string) string {
+			key, err := native.NativePositionKey(sid, ctx)
+			if err != nil {
+				t.Fatalf("the position key of %s/%s: %v", sid, ctx, err)
+			}
+			return key
+		}
+		position, err := native.EncodeNativePosition(native.NativePosition{
+			MailboxStreamID: "mailboxes-1", MailboxSubject: mailboxOf(t, sid, ctxN(1)),
+			RegistrationSeq: 1, RegistrationStream: strings.Repeat("a", 64), Outcome: native.OutcomeRegistered,
+		})
+		if err != nil {
+			t.Fatalf("encode a native position: %v", err)
+		}
+		legacyKey, err := native.LegacyPositionKey(sid)
+		if err != nil {
+			t.Fatalf("the legacy position key of %s: %v", sid, err)
+		}
+		legacy, err := native.EncodeLegacyPosition(native.LegacyPosition{SourceStreamID: "notifications-1", SourceSeq: 3})
+		if err != nil {
+			t.Fatalf("encode a legacy position: %v", err)
+		}
+		progressKey, err := native.PredecessorProgressKey(sid, ctxN(1), "ses_predecessor")
+		if err != nil {
+			t.Fatalf("the predecessor-progress key of %s: %v", sid, err)
+		}
+		for _, row := range []struct {
+			name   string
+			bucket string
+			value  store.TailValue
+			want   string
+		}{
+			{"a presence", native.PresenceBucket, store.TailValue{Key: sid + "._"}, sid},
+			{"a native position", native.PositionsBucket, store.TailValue{Key: keyOf(ctxN(1)), Data: position}, sid},
+			{"a legacy position", native.PositionsBucket, store.TailValue{Key: legacyKey, Data: legacy}, ""},
+			{"a predecessor's progress", native.PositionsBucket, store.TailValue{Key: progressKey, Data: position}, ""},
+			{"a value that is no native position", native.PositionsBucket, store.TailValue{Key: keyOf(ctxN(1)), Data: legacy}, ""},
+			{"a position stored under another context's key", native.PositionsBucket, store.TailValue{Key: keyOf(ctxN(2)), Data: position}, ""},
+			{"a position's removal", native.PositionsBucket, store.TailValue{Key: keyOf(ctxN(1)), Removes: true}, ""},
+		} {
+			if got, ok := store.TailSession(row.bucket, row.value); got != row.want || ok != (row.want != "") {
+				t.Errorf("TailSession of %s = %q, %t; want %q", row.name, got, ok, row.want)
+			}
+		}
+	})
 }
