@@ -18,8 +18,8 @@ const refreshesBeforeExpiry = 3
 
 // sessionTiming is one set of the numbers the session-timing rule weighs: how often a pane
 // refreshes its listener registration (interval), how long the registration the listener accepted
-// keeps that session live (liveWindow), and what one whole listener call costs (attempts of
-// timeout, with retryDelay between them).
+// keeps that session live (liveWindow), and the most one whole listener call costs (attempts of
+// timeout, with the longest retry wait, retryDelay, between them).
 type sessionTiming struct {
 	interval   time.Duration
 	liveWindow time.Duration
@@ -28,8 +28,8 @@ type sessionTiming struct {
 	retryDelay time.Duration
 }
 
-// callBudget is one whole listener call's round trip: every attempt's timeout, plus the retry
-// delays between them.
+// callBudget is one whole listener call's round trip at its worst: every attempt's timeout, plus
+// the longest retry wait (retryDelay) between each two.
 func (s sessionTiming) callBudget() time.Duration {
 	return time.Duration(s.attempts)*s.timeout + time.Duration(s.attempts-1)*s.retryDelay
 }
@@ -88,8 +88,8 @@ func millis(d time.Duration) string {
 // third refresh is only posted three intervals after that acceptance and still owes its round
 // trip, and setInterval only ever fires late; at equality the third refresh's budgeted completion
 // reaches the very instant the window closes, leaving no scheduling margin at all. The call is
-// budgeted as every attempt's timeout plus the retry delays between them (resolveCallTiming,
-// packages/envoy-client/src/transport.ts).
+// budgeted at its worst: every attempt's timeout plus the longest retry wait between each two
+// (resolveCallTiming, packages/envoy-client/src/transport.ts).
 //
 // The pass deadline is not in that sum, and that is not an oversight. A pass that stalls does not
 // hold the refresh back until its deadline: the heartbeat's own backstop posts the refresh at the
@@ -129,7 +129,7 @@ func TestDAEMONTESTTheSessionTimingRuleHoldsAtTheValuesTheBuildUses(t *testing.T
 	t.Logf("refresh interval %s (sessiontiming.Heartbeat)", millis(build.interval))
 	t.Logf("live window %s (sessiontiming.LiveWindow)", millis(build.liveWindow))
 	t.Logf("claim stale window %s (sessiontiming.ClaimStale)", millis(sessiontiming.ClaimStale))
-	t.Logf("one listener call: %d attempts (sessiontiming.CallAttempts) of %s (sessiontiming.CallTimeout), %s between them (sessiontiming.CallRetryDelay)",
+	t.Logf("one listener call: %d attempts (sessiontiming.CallAttempts) of %s (sessiontiming.CallTimeout), at most %s between them (sessiontiming.CallRetryDelay)",
 		build.attempts, millis(build.timeout), millis(build.retryDelay))
 	t.Logf("call budget %s = %d * %s + %d * %s",
 		millis(build.callBudget()), build.attempts, millis(build.timeout), build.attempts-1, millis(build.retryDelay))
