@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/forcedorder"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -155,9 +156,16 @@ func (r *forcedRig) awaitNewerWrites(t *testing.T, mark int, stores []forcedorde
 	r.AwaitNewerWrites(t, mark, Stream, stores)
 }
 
+// restart restarts the rig's servers (forcedorder's Restart) and waits until the build's two
+// clients, the stream's owner and the session consumers, are connected again: the restart drops
+// their connections, and a row's next call on either would otherwise race their reconnect.
 func (r *forcedRig) restart(t *testing.T) {
 	t.Helper()
 	r.conn = r.Restart(t, Stream)
+	testwait.Until(t, "the stream's owner and the session consumers to be connected again after the restart", func() (string, bool) {
+		owner, consumers := r.owner.Connected(), r.consumers.client.Connected()
+		return fmt.Sprintf("the owner connected %t, the session consumers connected %t", owner, consumers), owner && consumers
+	})
 }
 
 // publish stores n messages on subject and answers their stream sequences. A publish no server
