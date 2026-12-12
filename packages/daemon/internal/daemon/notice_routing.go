@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -135,6 +136,54 @@ type noticeRoute struct {
 type treeSnapshot struct {
 	noticeRoute
 	earlier []record.OutboxRow
+	// phaseRead is a close-wait notice's issue as this read found it, and when; nil for a notice
+	// of every other kind (closeWaitHolds).
+	phaseRead *closeWaitRead
+}
+
+// closeWaitHolds is whether a notice of kind is still true of issue (holds), and whether the
+// delivery judges a notice of kind on its issue at all (judged, readNoticeTree); where a judged
+// notice does not hold, the delivery finishes the row with nothing published (deliverNotice). Only
+// the two close-wait notices are judged, each queued on the issue it is about to tell the owning
+// architect of a wait in that issue's close (workflow's close_wait.go). close-wait-standing, which
+// the workflow queues from tellEachStanding, tells what the issue still waits for in verifying, so
+// it holds only while the issue is in verifying. close-wait-no-result tells that checks of the
+// issue have no result, which holds while the issue is in the workflow (record.InWorkflow), an
+// open next change included: the workflow queues it in verifying (closeNoResultAtRead,
+// tellAtOnce) and, where no role runs the checks after the merge, on an open next change too
+// (tellAtOnce, through judgeOpenChange). The delivery cannot tell those forms apart: not by the
+// project's production check setting, since a check opened under a role keeps that role after the
+// setting goes off, and not by record.OnNextChange, which stays true after a person closes the
+// issue during a next change (workflow's endTaskWithLeave writes phase done and keeps the change).
+// So that kind is judged by record.InWorkflow alone, and its verifying form is still published on
+// an open next change. close-waits is not judged: its set-back form is queued on the issue of the
+// architect whose done was set back (workflow's architectsDoneSetBack), so its row's issue says
+// nothing of whether it still holds. For a notice that is not judged, holds is false and nothing
+// reads it.
+func closeWaitHolds(kind record.NoticeKind, issue record.Issue) (holds, judged bool) {
+	switch kind {
+	case record.CloseWaitStandingNotice:
+		return issue.Phase == phase.Verifying, true
+	case record.CloseWaitNoResultNotice:
+		return record.InWorkflow(issue), true
+	}
+	return false, false
+}
+
+// closeWaitRead is a close-wait notice's issue as the delivery's read of its tree found it
+// (readNoticeTree): whether the notice holds of it (closeWaitHolds), its phase, its lifecycle
+// status in the daemon's record, and the moment of that read by the runner's clock. The delivery
+// drops the notice where it does not hold (deliverNotice), and the line that ends the row names
+// its phase, its status and that moment (fields).
+type closeWaitRead struct {
+	holds  bool
+	phase  phase.Phase
+	status string
+	at     time.Time
+}
+
+func (c closeWaitRead) fields() []any {
+	return []any{"phase", c.phase, "status", c.status, "phase_read_at", c.at}
 }
 
 // recomposedCatchUp is what the delivery's own read states of a catch-up in place of what the row
@@ -155,6 +204,9 @@ type recomposedCatchUp struct {
 // still the person's word), row's issue and the tree's route (readNoticeRoute), then the fence. A
 // row deleted under its lease is errNoticeRowGone, a changes request the person's approval
 // followed is changesSuperseded, and a notice it cannot route is errNoticeUnroutable.
+// For a close-wait notice (closeWaitHolds) it keeps whether the notice holds of row's issue as
+// this read holds it, with that issue's phase and status and the runner's clock just after that
+// read (treeSnapshot.phaseRead), which the delivery judges the notice on.
 // For a catch-up (payload.CatchUp) the same transaction composes again what the architect of
 // row's issue owns (workflow.TreeCatchUp, a pure read, for the issue the row is queued on, as
 // workflow.QueueCatchUp composed it: a root's whole tree, a child's own issue and every issue
@@ -188,6 +240,11 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		var err error
 		if issue, tree.noticeRoute, err = r.readNoticeRoute(ctx, tx, row.Issue, map[string]noticeRoute{}); err != nil {
 			return err
+		}
+		// The snapshot was taken at the transaction's first statement (stillOwed's), so every write
+		// it holds committed before this moment of the runner's clock.
+		if holds, judged := closeWaitHolds(payload.Kind, issue); judged {
+			tree.phaseRead = &closeWaitRead{holds: holds, phase: issue.Phase, status: issue.Status, at: r.now().UTC()}
 		}
 		if tree.earlier, err = r.records.EarlierNotices(ctx, tx, tree.root.Key, row.ID); err != nil {
 			return err

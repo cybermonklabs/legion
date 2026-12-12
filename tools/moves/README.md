@@ -33,18 +33,26 @@ Build in a clone of cybermonklabs/legion of its own, outside the carried checkou
 
 ```bash
 src=$(mktemp -d) && git clone --quiet --depth 1 --filter=blob:none --sparse https://github.com/cybermonklabs/legion.git "$src"
-git -C "$src" sparse-checkout set tools
+git -C "$src" sparse-checkout set --no-cone /tools/ /packages/envoy/go.mod
 GOWORK=off GOTOOLCHAIN=local go -C "$src/tools" mod download
 bin="$HOME/.local/bin/legion-carry"
 GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
 rm -rf -- "$src"
 ```
 
-`GOWORK=off` builds the tools module alone: under the root `go.work`, `go mod download` would fetch the modules of every module the workspace uses.
-`go mod download` fetches the modules `tools/go.sum` pins, checked against it; the `GOPROXY=off` build then reads the module cache alone, so a dependency update never changes a reviewed move.
+`GOWORK=off` excludes the root workspace from the build.
+Without it, `go mod download` fetches the modules of every workspace member.
+`tools/go.mod` replaces Envoy with `../packages/envoy`.
+Go needs `packages/envoy/go.mod` to load that module graph.
+The sparse checkout and archive include that file beside `tools/`.
+Building `legion-carry` needs no Envoy package source.
+
+`go mod download` checks external modules against `tools/go.sum`.
+The `GOPROXY=off` build then uses the module cache, so a dependency update cannot change a reviewed move.
+Go neither downloads the local Envoy replacement nor records it in `tools/go.sum`.
 
 In a jj workspace of cybermonklabs/legion, set `src` to a temporary directory outside the workspace so jj does not snapshot build files into `@`.
-After `jj git fetch --remote origin --branch main`, extract `main`'s `tools/` into `src` with `git --git-dir="$(jj git root)" archive origin/main tools | tar -x -C "$src"`.
+After `jj git fetch --remote origin --branch main`, extract `main`'s `tools/` and `packages/envoy/go.mod` into `src` with `git --git-dir="$(jj git root)" archive origin/main tools packages/envoy/go.mod | tar -x -C "$src"`.
 Set `bin="$src/legion-carry"` and run the two Go commands above on that copy, without resetting `bin`.
 Call the built binary by its path, `"$bin"`.
 Remove the temporary directory when the merge attempt finishes or you stop.
