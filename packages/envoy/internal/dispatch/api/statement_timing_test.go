@@ -159,7 +159,7 @@ func TestStatementTimings(t *testing.T) {
 	relatedArguments := []any{lexemeQuery, subjects.Project, suggestionSearchDepth,
 		subjects.RareWord, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK}
 
-	// Both meaning queries run in the transaction beginMeaningScan opens, which sets
+	// Both meaning queries run under searchMeaningScan, which sets
 	// hnsw.ef_search, hnsw.iterative_scan and client_connection_check_interval
 	// (searchMeaningScan), so a measurement without them would be of a statement production never
 	// runs. The server's own bound on the statement (searchStatementBound), which beginSearchScan
@@ -245,10 +245,9 @@ func TestStatementTimings(t *testing.T) {
 	// the bm25 read, over pgx's simple protocol with its values written into its text (readBM25),
 	// and then its statement, which takes the read's answer as arguments. So its side of each pair
 	// is that series (PairSeries), the read first and the statement after it, the statement bound
-	// to the read's answer on this database, read once here (bm25ReadAnswered). Each runs under
-	// the settings readBM25 sends it: the read under searchBM25ReadPlanSettings, which hold it to
-	// its bm25 index's ordered scan and to the english configuration its title scans parse with,
-	// and the statement after searchBM25ReadPlanReset, which undoes them.
+	// to the read's answer on this database, read once here (bm25ReadAnswered). The read runs under
+	// searchBM25ReadPlanSettings, which beginSearchRead applies before a present search, and the
+	// page after searchBM25ReadPlanReset, which readBM25 sends after the read.
 	database := benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv))
 	present := searchKinds(0).statements()
 	engine, err := readSearchEngine(context.Background(), database.Pool, afterParameters.text)
@@ -272,9 +271,8 @@ func TestStatementTimings(t *testing.T) {
 	//
 	// Both sides are the scoped shape: afterSearchMeaningArguments binds the subject's project,
 	// and that is the statement search sends for one (runMeaningSearch, meaningProjectScope). Both
-	// run in the transaction beginMeaningScan opens, under meaningSetup, as every meaning statement
-	// does, so the after side's read takes meaningSetup and then its own plan settings, as
-	// readBM25 sends them inside that transaction.
+	// run under meaningSetup, as every meaning statement does; the after side also applies the BM25
+	// plan settings before the read, as beginSearchRead does for a present search.
 	meaningRead := read
 	meaningRead.Setup = slices.Concat(meaningSetup, read.Setup)
 	runner.PairSeries(t, "searchQueryMeaning, main's at 497581c7",
