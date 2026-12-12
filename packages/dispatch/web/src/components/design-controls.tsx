@@ -28,8 +28,7 @@ export const dsControlBox =
 /** A text action of the card: words in link colour that do one thing, with no box drawn around
  *  them - the jump to the answer, "Write a reply", and on Threads a reply's own Reply and Edit -
  *  at the same one height as the card's other controls. */
-export const dsTextAction =
-  `ds-control inline-flex h-7 items-center text-sm font-medium max-md:h-9 ${linkText} ${linkHoverText}`;
+export const dsTextAction = `ds-control inline-flex h-7 items-center text-sm font-medium max-md:h-9 ${linkText} ${linkHoverText}`;
 
 /** The trigger of the shared list (`components/MultiSelect.tsx`) where a ghost control stands:
  *  the same look as `dsGhostControl`, narrowing with the row it is in. The trigger is the button
