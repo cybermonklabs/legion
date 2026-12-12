@@ -125,8 +125,9 @@ func (r *routingStreams) reads() []streamInfoRead {
 // before it thaws the routes and releases the hold, and requires the put still to be sent again,
 // stored and read back, which the meta leader's STREAM.NAMES listing of the recreated stream
 // allows.
+//
+//nolint:paralleltest // armPreferredMemberHold can arm a process-wide preferred-member hold gate.
 func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreated(t *testing.T) {
-	// Not parallel: armPreferredMemberHold can arm a process-wide preferred-member hold gate.
 	c := testnats.StartCluster(t, 3)
 
 	const bucket = "envoy_lagging_member_test"
