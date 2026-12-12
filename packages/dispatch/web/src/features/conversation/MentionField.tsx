@@ -31,11 +31,8 @@ import {
   pageMutedText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import {
-  useLoadedMarkdownEngine,
-  useWarmMarkdownEngineAfterPaint,
-  warmMarkdownRenderer,
-} from "../refs/markdown-engine";
+import { useLoadedMarkdownEngine } from "../refs/engine-state";
+import { useWarmMarkdownEngineAfterPaint, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
 import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";

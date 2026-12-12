@@ -1,6 +1,8 @@
 import type { DecisionEntry, DisplayTree } from "../../api/types";
 import { storedReading } from "../decision-card/stored-reading";
-import { loadedEngine, type MarkdownEngine, syntaxRoot } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import type { MarkdownEngine } from "../refs/markdown-engine";
+import { syntaxRoot } from "../refs/syntax-tree";
 import { readTextReferences } from "../refs/text-references";
 
 /** The words a node holds, its children's included: what `pmdoc.FindQuote` matches a quote

@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 
-import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { blockQuestionMarkdown } from "./block-question";
 
 // The question is read by the one parser, which loads lazily; the rows run in random order, so

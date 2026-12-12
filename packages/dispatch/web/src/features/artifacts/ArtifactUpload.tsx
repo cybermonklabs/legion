@@ -39,7 +39,8 @@ import {
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
-import { loadedEngine, type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import { type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import { selectionMarkdown } from "../threads/selection-markdown";
 import { retriesUnderItsKey, stoppedWriteNote } from "../writes/keyed-write";

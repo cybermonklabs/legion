@@ -1,4 +1,6 @@
-import { loadedEngine, type MarkdownEngine, syntaxRoot, walkSyntax } from "./markdown-engine";
+import { loadedEngine } from "./engine-state";
+import type { MarkdownEngine } from "./markdown-engine";
+import { syntaxRoot, walkSyntax } from "./syntax-tree";
 
 /**
  * Where a text writes code, read from the one parser's syntax tree (`MarkdownEngine.syntax`),

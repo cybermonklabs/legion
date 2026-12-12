@@ -1,6 +1,8 @@
 import { beforeAll, expect, test } from "bun:test";
 
-import { loadedEngine, syntaxRoot, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { syntaxRoot } from "../refs/syntax-tree";
 import { listTabEdit } from "./textarea-list-tab";
 
 // The edit takes its positions from the engine's syntax tree, and so does this reading of it.

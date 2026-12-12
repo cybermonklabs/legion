@@ -24,7 +24,8 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { withdrawnFromSession } from "../agents/attempts";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
-import { type MarkdownEngine, useLoadedMarkdownEngine } from "../refs/markdown-engine";
+import { useLoadedMarkdownEngine } from "../refs/engine-state";
+import type { MarkdownEngine } from "../refs/markdown-engine";
 import { postDeletion } from "../refs/post-marks";
 import { AgentThread, type SendAgainControl, type StopPresentation } from "./AgentThread";
 import {

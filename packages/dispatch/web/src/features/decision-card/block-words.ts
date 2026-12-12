@@ -1,4 +1,6 @@
-import { loadedEngine, type MarkdownEngine, syntaxRoot } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import type { MarkdownEngine } from "../refs/markdown-engine";
+import { syntaxRoot } from "../refs/syntax-tree";
 
 /**
  * The words of the name the batched reference read gives a target (`ReferenceTarget.name`).

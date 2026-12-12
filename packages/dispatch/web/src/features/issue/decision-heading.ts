@@ -1,7 +1,7 @@
 import { type ReactNode, useMemo } from "react";
 
 import type { DecisionEntry, DisplayTree } from "../../api/types";
-import { useLoadedMarkdownEngine } from "../refs/markdown-engine";
+import { useLoadedMarkdownEngine } from "../refs/engine-state";
 import { usePlainHeadline } from "../refs/plain-text";
 import type { TextSource } from "../refs/text-references";
 import { firstWordedBlock } from "../refs/tree-fragment";

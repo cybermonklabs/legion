@@ -26,7 +26,8 @@ import type {
   IssueDecisions,
   ReferenceTarget,
 } from "../../api/types";
-import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference } from "../refs/routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { DecisionsPanel } from "./DecisionsPanel";

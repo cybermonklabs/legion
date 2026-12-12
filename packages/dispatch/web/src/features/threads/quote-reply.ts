@@ -16,12 +16,9 @@ import {
 } from "react";
 
 import { placeInView } from "../doc/readers-place";
-import {
-  loadedEngine,
-  type MarkdownEngine,
-  syntaxRoot,
-  warmMarkdownRenderer,
-} from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import { type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { syntaxRoot } from "../refs/syntax-tree";
 import { type KeyBinding, type KeymapScope, takesText, useKeymap } from "../shell/keymap";
 import { selectionMarkdown, selectionTree } from "./selection-markdown";
 

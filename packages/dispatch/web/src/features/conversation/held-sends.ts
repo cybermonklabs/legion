@@ -30,7 +30,8 @@ import { pastDeadlineKey } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
 import { readInboxAfterSend } from "../inbox/inbox-read-back";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
-import { loadedEngine, type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import { type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { partyMention } from "../refs/party-mention";
 import {
   endedWithoutVerdict,

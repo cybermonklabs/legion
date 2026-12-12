@@ -15,7 +15,8 @@ import {
 } from "@legion/proof-editor/testing";
 
 import type { BlockTypeSchema } from "../../api/types";
-import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { compiledBlockSchema } from "./schema";
 import {
   askBlockFacts,

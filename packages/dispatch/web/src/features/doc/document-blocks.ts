@@ -1,4 +1,5 @@
-import { type MarkdownEngine, type SyntaxNode, syntaxRoot } from "../refs/markdown-engine";
+import type { MarkdownEngine } from "../refs/markdown-engine";
+import { type SyntaxNode, syntaxRoot } from "../refs/syntax-tree";
 
 /**
  * The blocks of a document as the one parser reads them (`MarkdownEngine.syntax`), with the

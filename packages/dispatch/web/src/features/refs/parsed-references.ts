@@ -5,11 +5,11 @@ import {
 } from "@legion/contracts/dispatch-mentions";
 import { useEffect, useState } from "react";
 
+import { useLoadedMarkdownEngine } from "./engine-state";
 import {
   linkMarkOf,
   linkWordsAt,
   type MarkdownEngine,
-  useLoadedMarkdownEngine,
   warmMarkdownRenderer,
 } from "./markdown-engine";
 import { isPartyRoute, linkOf } from "./party-references";

@@ -30,7 +30,8 @@ import type {
   CreateCommentInput,
   TextAsk,
 } from "../../api/types";
-import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { DocumentOwner } from "../refs/routes";
 import { AskBlockCard } from "./AskBlockCard";
 import {

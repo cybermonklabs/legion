@@ -11,7 +11,8 @@ import { dangerText, pageQuietText, textMutedOnSurface } from "../../theme/shell
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { ChangeView } from "../doc/ChangeView";
 import { cutDecisionBlocks } from "../doc/decision-blocks";
-import { useLoadedMarkdownEngine, useWarmMarkdownEngineAfterPaint } from "../refs/markdown-engine";
+import { useLoadedMarkdownEngine } from "../refs/engine-state";
+import { useWarmMarkdownEngineAfterPaint } from "../refs/markdown-engine";
 import { AskAgent } from "./ask-agent";
 import { ASK_APPROVAL_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, ownPart, type TextMarks } from "./ask-text";

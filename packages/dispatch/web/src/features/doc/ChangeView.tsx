@@ -3,7 +3,8 @@ import { type ReactNode, useMemo, useState } from "react";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { diffAddedBg, diffAddedText, diffRemovedBg, diffRemovedText } from "../../theme/classes";
 import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
-import { useLoadedMarkdownEngine, useWarmMarkdownEngineAfterPaint } from "../refs/markdown-engine";
+import { useLoadedMarkdownEngine } from "../refs/engine-state";
+import { useWarmMarkdownEngineAfterPaint } from "../refs/markdown-engine";
 import {
   type ChangeKind,
   type ChangePair,

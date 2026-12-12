@@ -17,11 +17,8 @@ import { textareaListKey } from "../../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
 import { useAgents } from "../../conversation/useAgents";
 import { registeredAgent } from "../../refs/agent-registry";
-import {
-  useLoadedMarkdownEngine,
-  useWarmMarkdownEngineAfterPaint,
-  warmMarkdownRenderer,
-} from "../../refs/markdown-engine";
+import { useLoadedMarkdownEngine } from "../../refs/engine-state";
+import { useWarmMarkdownEngineAfterPaint, warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { partyOfAddress } from "../../refs/party-mention";
 import { roleHolders } from "../../refs/role-holders";
 import { ownWords, useQuoteIntake, useQuotePlacement, withQuote } from "../../threads/quote-reply";

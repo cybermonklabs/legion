@@ -3,7 +3,8 @@ import { referenceReading } from "@legion/contracts";
 
 import { replyPrefill, seededDraft } from "../conversation/composer-draft";
 
-import { loadedEngine, warmMarkdownRenderer } from "./markdown-engine";
+import { loadedEngine } from "./engine-state";
+import { warmMarkdownRenderer } from "./markdown-engine";
 import { draftReading, parsedLinkWords } from "./parsed-references";
 import { partyMention, partyOfAddress } from "./party-mention";
 import {

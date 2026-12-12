@@ -5,7 +5,7 @@ import { referenceTargetsQuery } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
 import { addAskedReference, citedReferences } from "../issue-page/row-references";
 import { chipNaming, NO_TARGET_NAMING, treeContext } from "../issue-page/target-naming";
-import { useLoadedMarkdownEngine } from "../refs/markdown-engine";
+import { useLoadedMarkdownEngine } from "../refs/engine-state";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
 

@@ -1,6 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
 
-import { loadedEngine, warmMarkdownRenderer } from "./markdown-engine";
+import { loadedEngine } from "./engine-state";
+import { warmMarkdownRenderer } from "./markdown-engine";
 import { draftReading, parsedLinkWords } from "./parsed-references";
 import { partyLink, partyMention } from "./party-mention";
 import {

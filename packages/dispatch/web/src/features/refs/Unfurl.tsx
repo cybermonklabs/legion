@@ -15,8 +15,8 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { useLoadedMarkdownEngine } from "./engine-state";
 import { MarkdownPreview } from "./MarkdownPreview";
-import { useLoadedMarkdownEngine } from "./markdown-engine";
 import { DeletedBody, EditedMark } from "./PostMarks";
 import { ReferenceHostIs } from "./reference-host";
 import { useReferenceHref, useReferenceTarget } from "./reference-target";

@@ -76,11 +76,8 @@ import {
 } from "../conversation/send-request";
 import { useAgents } from "../conversation/useAgents";
 import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
-import {
-  loadedEngine,
-  useLoadedMarkdownEngine,
-  warmMarkdownRenderer,
-} from "../refs/markdown-engine";
+import { loadedEngine, useLoadedMarkdownEngine } from "../refs/engine-state";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";

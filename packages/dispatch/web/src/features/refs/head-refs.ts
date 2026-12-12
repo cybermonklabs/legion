@@ -2,9 +2,11 @@ import { referenceSpans } from "@legion/contracts/reference-spans";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 
 import { dispatchOrigins } from "../../api/origins";
-import { loadedEngine, type MarkdownEngine, syntaxRoot, walkSyntax } from "./markdown-engine";
+import { loadedEngine } from "./engine-state";
+import type { MarkdownEngine } from "./markdown-engine";
 import { type InlineLink, inlineLinks } from "./party-references";
 import { buildDispatchReference, referenceRouteFromHref } from "./routes";
+import { syntaxRoot, walkSyntax } from "./syntax-tree";
 import { readTextReferences } from "./text-references";
 
 /** One reference a text writes, as a cut reads it (the server's `cutReference`): where a reader

@@ -26,10 +26,10 @@ import {
 import { drawCodeHighlights } from "./code-highlighting";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
+import { loadedEngine } from "./engine-state";
 import { useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
 import {
-  loadedEngine,
   type MarkdownDisplay,
   type MarkdownRendering,
   type RawHtml,

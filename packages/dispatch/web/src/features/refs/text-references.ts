@@ -5,7 +5,7 @@ import { stepCharacters } from "@legion/contracts/text-cut";
 import { dispatchOrigins } from "../../api/origins";
 import { routeItem } from "./block-reference";
 import { type CodeRange, codeRanges, isInCode } from "./code-ranges";
-import { loadedEngine, syntaxRoot, walkSyntax } from "./markdown-engine";
+import { loadedEngine } from "./engine-state";
 import { countReferenceRead } from "./reference-reads";
 import {
   buildDispatchReference,
@@ -13,6 +13,7 @@ import {
   referenceRouteFromHref,
 } from "./routes";
 import { storeAddressReference } from "./store-address";
+import { syntaxRoot, walkSyntax } from "./syntax-tree";
 import { type ReferenceTargetKind, referenceTargetKind, routeInBound } from "./target-id";
 
 /**

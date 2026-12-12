@@ -11,7 +11,7 @@ import {
 
 import type { ArtifactOwner } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
-import { loadedEngine } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
 import {
   type AskOptionDraft,
   type Draft,

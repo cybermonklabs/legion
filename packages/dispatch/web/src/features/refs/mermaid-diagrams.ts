@@ -72,8 +72,8 @@ import {
 
 import { dangerText } from "../../theme/shell-classes";
 import { drawnSources } from "./drawn-sources";
-import type { SyntaxNode } from "./markdown-engine";
 import type { DrawnSource, MermaidRequest } from "./mermaid-render.worker";
+import type { SyntaxNode } from "./syntax-tree";
 import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 
 /** Draws one body block, or one editor block, once its source's answer arrives, under the key

@@ -64,6 +64,7 @@ import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentText } from "../refs/AgentName";
+import * as engineState from "../refs/engine-state";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import * as markdownEngine from "../refs/markdown-engine";
 import { type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -895,7 +896,7 @@ test("a draft naming one party twice names it once and sends one mode", async ()
 /** The one mention `text` writes, as the one parser reads it - its words and its address - with
  *  the text before and after it. */
 function mentionRead(text: string) {
-  const engine = markdownEngine.loadedEngine();
+  const engine = engineState.loadedEngine();
   const [link] = inlineLinks(text);
   if (engine === undefined || link === undefined) return undefined;
   return {
@@ -1256,7 +1257,7 @@ test("a draft an older build kept for an address with its mentions comes back na
  *  `load` hands them the one the file's `beforeAll` loaded and draws again every component that
  *  reads it (`useLoadedMarkdownEngine`). A press that waits for the load finds it started. */
 function coldEngine() {
-  const real = markdownEngine.loadedEngine();
+  const real = engineState.loadedEngine();
   if (real === undefined) throw new Error("the Markdown engine did not load");
   let shown: MarkdownEngine | undefined;
   const listeners = new Set<() => void>();
@@ -1268,8 +1269,8 @@ function coldEngine() {
   };
   const read = () => shown;
   const spies = [
-    spyOn(markdownEngine, "loadedEngine").mockImplementation(read),
-    spyOn(markdownEngine, "useLoadedMarkdownEngine").mockImplementation(() =>
+    spyOn(engineState, "loadedEngine").mockImplementation(read),
+    spyOn(engineState, "useLoadedMarkdownEngine").mockImplementation(() =>
       useSyncExternalStore(subscribe, read, read)
     ),
     spyOn(markdownEngine, "warmMarkdownRenderer").mockResolvedValue(undefined),

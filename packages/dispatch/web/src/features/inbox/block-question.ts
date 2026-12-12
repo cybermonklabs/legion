@@ -2,12 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import { api } from "../../api/client";
-import {
-  type MarkdownEngine,
-  syntaxRoot,
-  useLoadedMarkdownEngine,
-  warmMarkdownRenderer,
-} from "../refs/markdown-engine";
+import { useLoadedMarkdownEngine } from "../refs/engine-state";
+import { type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { syntaxRoot } from "../refs/syntax-tree";
 import type { CitedBlock } from "./citation-label";
 
 /** The question of the decision block `blockId` of `markdown` as the document holds it: the

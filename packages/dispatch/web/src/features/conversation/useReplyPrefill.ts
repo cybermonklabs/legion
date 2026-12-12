@@ -1,6 +1,6 @@
 import { type RefObject, useEffect } from "react";
 
-import { loadedEngine } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
 import { quoteWaiting } from "../threads/quote-reply";
 import { type Draft, prefillMentions, replyPrefill, type SeededMention } from "./composer-draft";
 import type { ReplyTarget } from "./composer-model";

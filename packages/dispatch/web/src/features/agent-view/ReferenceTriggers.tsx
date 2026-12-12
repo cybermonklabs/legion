@@ -21,8 +21,8 @@ import {
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
+import { loadedEngine } from "../refs/engine-state";
 import { RefKindIcon } from "../refs/kind-icons";
-import { loadedEngine } from "../refs/markdown-engine";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
   insertionText,

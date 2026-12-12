@@ -1,8 +1,10 @@
 import { trimReference } from "@legion/contracts/reference-spans";
 
-import { loadedEngine, type MarkdownEngine, syntaxRoot, walkSyntax } from "./markdown-engine";
+import { loadedEngine } from "./engine-state";
+import type { MarkdownEngine } from "./markdown-engine";
 import { deliveryAddressOf } from "./party-mention";
 import type { DispatchReferenceRoute, PartyRoute } from "./routes";
+import { syntaxRoot, walkSyntax } from "./syntax-tree";
 import { readTextReferences, type TextReference } from "./text-references";
 
 /**

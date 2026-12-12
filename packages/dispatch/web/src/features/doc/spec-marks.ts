@@ -14,12 +14,8 @@ import type {
 } from "../../api/types";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import { isDecisionEntry, withEntries } from "../issue/decision-entries";
-import {
-  loadedEngine,
-  type MarkdownEngine,
-  useLoadedMarkdownEngine,
-  warmMarkdownRenderer,
-} from "../refs/markdown-engine";
+import { loadedEngine, useLoadedMarkdownEngine } from "../refs/engine-state";
+import { type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { wordsOf } from "../refs/tree-fragment";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 

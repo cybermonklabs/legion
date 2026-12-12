@@ -2,7 +2,8 @@ import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { cutDecisionBlocks as cutWith } from "./decision-blocks";
 
 // Where the blocks stand is the one parser's to say, which loads lazily; the rows run in random

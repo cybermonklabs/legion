@@ -2,7 +2,7 @@ import { useQueries } from "@tanstack/react-query";
 import { useContext, useMemo } from "react";
 
 import { dispatchOrigins } from "../../api/origins";
-import { useLoadedMarkdownEngine } from "./markdown-engine";
+import { useLoadedMarkdownEngine } from "./engine-state";
 import { keyMayNameIssue, useProjectKeys } from "./project-keys";
 import type { ReferenceLinking } from "./RefLink";
 import { ReferenceReadsHeld } from "./reference-reads-held";
@@ -80,7 +80,6 @@ export function useTextReferences(
   // origins whoami names change (`dispatchOrigins` keeps one list while they do not), and once the
   // engine loads, which reads where a link's address ends (`markdownReferenceSpans`).
   const engine = useLoadedMarkdownEngine();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the engine's load is a trigger; `readTextReferences` reads the loaded engine itself
   const written = useMemo(() => readText(text, { origins }), [engine, origins, text]);
   const { keys: writtenKeys, prefixes, questions } = written.needs;
 

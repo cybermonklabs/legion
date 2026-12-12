@@ -9,6 +9,7 @@ import { useDraftPills } from "../conversation/draft-pills";
 import { textareaListKey } from "../conversation/textarea-list-tab";
 import { useNodeLine } from "../issue-page/node-line";
 import { RowText } from "../issue-page/RowText";
+import * as engineState from "./engine-state";
 import * as markdownEngine from "./markdown-engine";
 import { ReferenceNamesProvider } from "./reference-names";
 
@@ -34,7 +35,7 @@ function providers() {
 /** Keep the parser cold even if another row loaded it. These rows observe load requests, not
  * parse answers; the engine and display tests exercise the real assembly. */
 function coldParser() {
-  const snapshot = spyOn(markdownEngine, "useLoadedMarkdownEngine").mockReturnValue(undefined);
+  const snapshot = spyOn(engineState, "useLoadedMarkdownEngine").mockReturnValue(undefined);
   const warm = spyOn(markdownEngine, "warmMarkdownRenderer").mockResolvedValue(undefined);
   return {
     warm,
@@ -106,7 +107,7 @@ test("useDraftPills starts no parser load for an empty draft and starts one for 
 });
 
 test("a textarea host starts the parser load after its first paint", async () => {
-  const loaded = spyOn(markdownEngine, "loadedEngine").mockReturnValue(undefined);
+  const loaded = spyOn(engineState, "loadedEngine").mockReturnValue(undefined);
   const warm = spyOn(markdownEngine, "warmMarkdownRenderer").mockResolvedValue(undefined);
   const view = renderHook(() => markdownEngine.useWarmMarkdownEngineAfterPaint());
   try {
@@ -120,7 +121,7 @@ test("a textarea host starts the parser load after its first paint", async () =>
 });
 
 test("Tab before the parser is ready keeps native Tab and leaves the text unchanged", () => {
-  const loaded = spyOn(markdownEngine, "loadedEngine").mockReturnValue(undefined);
+  const loaded = spyOn(engineState, "loadedEngine").mockReturnValue(undefined);
   const field = document.createElement("textarea");
   field.value = "- one\n- two";
   document.body.append(field);

@@ -1,7 +1,7 @@
 import type { BlockWidget, ProseMirrorNode, TextDecoration } from "@legion/proof-editor/display";
 
 import type { DisplayTree } from "../../api/types";
-import { loadedEngine } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
 import { changedWords, pairBlocks } from "./change-set";
 
 /** The whole block a change touched. It marks the block without hiding any of its text. */

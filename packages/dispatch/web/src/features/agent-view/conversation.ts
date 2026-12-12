@@ -28,7 +28,9 @@ import {
   trimmedLines,
 } from "@legion/contracts/dispatch-text-rules";
 
-import { loadedEngine, type MarkdownEngine, syntaxRoot, walkSyntax } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import type { MarkdownEngine } from "../refs/markdown-engine";
+import { syntaxRoot, walkSyntax } from "../refs/syntax-tree";
 import { dispatchMetadata, type KeyedMessage } from "./dispatch-marks";
 
 /** The `context` frame as the contract carries it: the two figures, with the share they make

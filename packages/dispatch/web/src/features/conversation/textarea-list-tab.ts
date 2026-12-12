@@ -4,7 +4,8 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { moveTheBox } from "../doc/readers-place";
-import { loadedEngine, type SyntaxNode, syntaxRoot } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import { type SyntaxNode, syntaxRoot } from "../refs/syntax-tree";
 
 type Block = SyntaxNode;
 type Item = SyntaxNode;

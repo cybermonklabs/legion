@@ -32,9 +32,11 @@ import type { SentRequest } from "../conversation/send-request";
 import { decision, KEY } from "../decision-card/decision-fixture";
 import { actorLabelText, useAgentText } from "../refs/AgentName";
 import { agentsQuery } from "../refs/agent-registry";
+import * as engineState from "../refs/engine-state";
+import { loadedEngine } from "../refs/engine-state";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import * as markdownEngine from "../refs/markdown-engine";
-import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   NOTHING_PUBLISHED,
   PublishedReferenceNames,
@@ -1870,7 +1872,7 @@ test("a node whose read sends no reading of its text draws a worded link as its 
 // loads the engine, so the row stands a load that is pending, and then fails, in its place.
 test("a node whose read sends no reading of its text draws nothing while the engine loads, and its characters once the load fails", async () => {
   const load = Promise.withResolvers<void>();
-  const loaded = spyOn(markdownEngine, "loadedEngine").mockReturnValue(undefined);
+  const loaded = spyOn(engineState, "loadedEngine").mockReturnValue(undefined);
   const warm = spyOn(markdownEngine, "warmMarkdownRenderer").mockReturnValue(load.promise);
   try {
     const text = "Ship the **bold** words.";

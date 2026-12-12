@@ -1,7 +1,7 @@
 import { type Dispatch, type RefObject, type SetStateAction, useCallback, useState } from "react";
 
 import { appendToDraft } from "../artifacts/ArtifactUpload";
-import { loadedEngine } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import {
   type AskOptionDraft,

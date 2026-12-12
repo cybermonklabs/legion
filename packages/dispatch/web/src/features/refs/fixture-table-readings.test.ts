@@ -11,7 +11,8 @@ import {
   listsSpacedByIndentedCodeReading,
   row,
 } from "../../__tests__/pmdoc-leaf-readings";
-import { loadedEngine, type MarkdownEngine, warmMarkdownRenderer } from "./markdown-engine";
+import { loadedEngine } from "./engine-state";
+import { type MarkdownEngine, warmMarkdownRenderer } from "./markdown-engine";
 
 /**
  * What the one fixture table (`__tests__/pmdoc-fixtures.ts`) says each corpus document reads as,

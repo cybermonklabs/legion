@@ -2,9 +2,11 @@ import { mentionName } from "@legion/contracts/dispatch-mention-sign";
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { DisplayTree, SearchResultKind } from "../../api/types";
-import { loadedEngine, type MarkdownEngine, syntaxRoot, walkSyntax } from "./markdown-engine";
+import { loadedEngine } from "./engine-state";
+import type { MarkdownEngine } from "./markdown-engine";
 import { partyLink } from "./party-mention";
 import type { AgentStateWords } from "./SessionName";
+import { syntaxRoot, walkSyntax } from "./syntax-tree";
 import type { TextSource } from "./text-references";
 
 /**

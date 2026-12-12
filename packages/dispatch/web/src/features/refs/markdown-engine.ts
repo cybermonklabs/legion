@@ -15,12 +15,13 @@ import type {
   Schema,
 } from "@legion/proof-editor/display";
 import { documentFromJSON } from "@legion/proof-editor/document-json";
-import type { RawHtml, SoftBreaks, SyntaxFacts, SyntaxTree } from "@legion/proof-editor/headless";
-import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import type { RawHtml, SoftBreaks, SyntaxTree } from "@legion/proof-editor/headless";
+import { useEffect, useLayoutEffect, useState } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { compiledBlockSchema } from "../doc/schema";
 import { renderAskBlockShell, renderTypedBlock } from "../doc/typed-block-drawing";
+import { engineLoaded, loadedEngine, readyEngine } from "./engine-state";
 import type { ParsedBody, ParseRequest } from "./markdown-parse.worker";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
 import { isPartyRoute } from "./party-references";
@@ -139,44 +140,6 @@ export interface MarkdownEngine extends MarkdownDisplay {
   serialize(doc: ProseMirrorNode): string;
 }
 
-/** A place in a text a syntax tree names: its line and column, from 1, and its UTF-16 offset. */
-export interface SyntaxPoint {
-  readonly line: number;
-  readonly column: number;
-  readonly offset?: number;
-}
-
-/** One node of a syntax tree the engine read (`MarkdownEngine.syntax`), as far as a reader of a
- *  fact of the syntax walks it: its mdast type, where it stands in the text, the facts the parse
- *  recorded beside it (`SyntaxFacts`), what it holds, and the fields of mdast's own that a
- *  reader asks: a code block's language, a list's order and an item's task box. A node the
- *  parse's plugins made carries no position. */
-export interface SyntaxNode {
-  readonly type: string;
-  readonly position?: { readonly start: SyntaxPoint; readonly end: SyntaxPoint };
-  readonly data?: SyntaxFacts;
-  readonly children?: readonly SyntaxNode[];
-  readonly lang?: string | null;
-  readonly ordered?: boolean | null;
-  readonly checked?: boolean | null;
-}
-
-/** The root of `tree` as `SyntaxNode` reads it. */
-export function syntaxRoot(tree: SyntaxTree): SyntaxNode {
-  return tree as unknown as SyntaxNode;
-}
-
-/** Calls `visit` on every node under `node`, in document order, each before what it holds;
- *  `visit` answering false skips what the node holds. */
-export function walkSyntax(
-  node: SyntaxNode,
-  visit: (node: SyntaxNode) => boolean | undefined
-): void {
-  for (const child of node.children ?? []) {
-    if (visit(child) !== false) walkSyntax(child, visit);
-  }
-}
-
 type HeadlessModule = typeof import("@legion/proof-editor/headless");
 
 let headlessModule: Promise<HeadlessModule> | undefined;
@@ -184,10 +147,6 @@ let headlessModule: Promise<HeadlessModule> | undefined;
  *  (`compiledBlockSchema`) and cannot change under a page: main kept these by schema version,
  *  when the page fetched a schema from whichever server answered and two versions could meet. */
 let loadingEngine: Promise<MarkdownEngine> | undefined;
-/** The engine the newest resolved load produced: what a body renders with synchronously. The
- *  engine serves every pair of parse policies (each is a parse argument), and a parse that
- *  throws no longer evicts it - the headless editor drops only its own refused parser. */
-let readyEngine: MarkdownEngine | undefined;
 
 let loadingDisplay: Promise<MarkdownDisplay> | undefined;
 let readyDisplay: MarkdownDisplay | undefined;
@@ -221,22 +180,11 @@ function loadEngine(): Promise<MarkdownEngine> {
       )
     )
     .then((engine) => {
-      readyEngine = engine;
-      for (const listener of engineListeners) listener();
+      engineLoaded(engine);
       return engine;
     });
   loadingEngine = created;
   return created;
-}
-
-/** The components that draw again once the engine loads (`useLoadedMarkdownEngine`). */
-const engineListeners = new Set<() => void>();
-
-function subscribeToEngine(listener: () => void): () => void {
-  engineListeners.add(listener);
-  return () => {
-    engineListeners.delete(listener);
-  };
 }
 
 /** Loads the headless Proof chunk before Markdown-bearing UI needs to render; it reads no schema
@@ -283,17 +231,6 @@ export function useWarmMarkdownEngineAfterPaint(): void {
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, []);
-}
-
-/**
- * The shared engine once it has loaded, and `undefined` before: a component that reads a fact of
- * the syntax while it draws (a draft's parties, the reader's own words, a stored text with no
- * server tree) draws again when the load lands. It starts no load: a surface warms the engine
- * when the reader turns to it (`warmMarkdownRenderer` at a box's focus), so a page whose text
- * arrives with a server tree fetches none of it before its first screen.
- */
-export function useLoadedMarkdownEngine(): MarkdownEngine | undefined {
-  return useSyncExternalStore(subscribeToEngine, loadedEngine, loadedEngine);
 }
 
 /** How long the worker may hold one body before the page parses it itself. It runs from the
@@ -542,16 +479,6 @@ function renderLoaded(
     },
     { keepIfPosted: keepAPostedParse }
   );
-}
-
-/**
- * The shared engine when a load has already resolved, and `undefined` until then: what a caller
- * that must answer in this task draws or parses with. It starts no load of its own - a caller
- * that wants one awaits `warmMarkdownRenderer` first, as the change marks' caller does - and so
- * is the synchronous half of `renderWithEngine` without its callback or its background load.
- */
-export function loadedEngine(): MarkdownEngine | undefined {
-  return readyEngine;
 }
 
 /**

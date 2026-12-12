@@ -1,5 +1,6 @@
 import type { DisplayTree } from "../../api/types";
-import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 
 /** One remembered reading, and the registrations of living holders that asked for it. */
 interface HeldReading {

@@ -1,7 +1,8 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 
-import { loadedEngine, type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import { type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { selectionMarkdown, selectionTree } from "./selection-markdown";
 
 // The one serializer writes the selection's tree, and the one parser reads the writing back, so
@@ -92,10 +93,14 @@ function readBack(markdown: string): string[] {
     } else if (node.isLeaf) {
       lines.push(at.join(" > "));
     } else {
-      node.forEach((child) => visit(child, at));
+      node.forEach((child) => {
+        visit(child, at);
+      });
     }
   };
-  doc.forEach((child) => visit(child, []));
+  doc.forEach((child) => {
+    visit(child, []);
+  });
   return lines;
 }
 

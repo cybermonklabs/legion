@@ -11,7 +11,8 @@
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 
 import type { DisplayTree } from "../api/types";
-import { loadedEngine, type MarkdownEngine } from "../features/refs/markdown-engine";
+import { loadedEngine } from "../features/refs/engine-state";
+import type { MarkdownEngine } from "../features/refs/markdown-engine";
 
 /** The reading of `markdown` the server would send. `warmMarkdownRenderer` must have resolved
  *  before this is called; `undefined` for a text the engine refuses, as the server's own

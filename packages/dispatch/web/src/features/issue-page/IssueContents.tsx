@@ -22,7 +22,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
-import { useLoadedMarkdownEngine } from "../refs/markdown-engine";
+import { useLoadedMarkdownEngine } from "../refs/engine-state";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { isContentsEntry } from "./contents-entries";
 import { drawnLine, firstLineOf } from "./first-line";

@@ -1,4 +1,5 @@
-import { type MarkdownEngine, syntaxRoot, walkSyntax } from "../refs/markdown-engine";
+import type { MarkdownEngine } from "../refs/markdown-engine";
+import { syntaxRoot, walkSyntax } from "../refs/syntax-tree";
 import { closedDirective, isDecisionBlock, textLines } from "./document-blocks";
 
 /**

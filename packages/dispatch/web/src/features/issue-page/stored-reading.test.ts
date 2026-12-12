@@ -3,7 +3,8 @@ import { beforeAll, expect, test } from "bun:test";
 import type { DisplayTree } from "../../api/types";
 import { parsedReading, storedReading, storedTextParses } from "../decision-card/stored-reading";
 import fixtures from "../refs/__fixtures__/display-trees.json";
-import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { firstWordedBlock, wordsOf } from "../refs/tree-fragment";
 import { projectedNames } from "./projection-fixture";
 

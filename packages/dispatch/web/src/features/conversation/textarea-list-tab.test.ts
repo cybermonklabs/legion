@@ -1,7 +1,8 @@
 import { beforeAll, expect, test } from "bun:test";
 
 import { itemWords, type MarkdownNode } from "../../__tests__/markdown-list-items";
-import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { listTabEdit, textareaListKey } from "./textarea-list-tab";
 
 // The edit and the reading of its result both take the engine's syntax tree.

@@ -24,7 +24,8 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
-import { useLoadedMarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { useLoadedMarkdownEngine } from "../refs/engine-state";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   buildReferencePath,
   type DispatchReferenceRoute,

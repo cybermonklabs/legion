@@ -2,7 +2,8 @@ import { beforeAll, expect, test } from "bun:test";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { hashKey } from "@tanstack/react-query";
 
-import { loadedEngine, type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import { type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   ownWords,
   quoteInto,

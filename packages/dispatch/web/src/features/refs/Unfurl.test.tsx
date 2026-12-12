@@ -27,7 +27,7 @@ import type {
   IssueReferenceSummary,
   ReferenceQuestions,
 } from "../../api/types";
-import * as markdownEngine from "./markdown-engine";
+import * as engineState from "./engine-state";
 import { type MarkdownEngine, warmMarkdownRenderer } from "./markdown-engine";
 import * as textReferences from "./text-references";
 import { Unfurl } from "./Unfurl";
@@ -1101,7 +1101,7 @@ for (const [code, status, asksAgain] of [
  *  hands them the one the file's `beforeAll` loaded and draws again every component that reads it
  *  (`useLoadedMarkdownEngine`), as `MentionComposer.test.tsx` holds it. */
 function coldEngine() {
-  const real = markdownEngine.loadedEngine();
+  const real = engineState.loadedEngine();
   if (real === undefined) throw new Error("the Markdown engine did not load");
   let shown: MarkdownEngine | undefined;
   const listeners = new Set<() => void>();
@@ -1113,8 +1113,8 @@ function coldEngine() {
   };
   const read = () => shown;
   const spies = [
-    spyOn(markdownEngine, "loadedEngine").mockImplementation(read),
-    spyOn(markdownEngine, "useLoadedMarkdownEngine").mockImplementation(() =>
+    spyOn(engineState, "loadedEngine").mockImplementation(read),
+    spyOn(engineState, "useLoadedMarkdownEngine").mockImplementation(() =>
       useSyncExternalStore(subscribe, read, read)
     ),
   ];

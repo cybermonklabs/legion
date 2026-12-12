@@ -1,6 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
 
-import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { splitBlocks as splitWith } from "./document-blocks";
 
 // The blocks are the one parser's, which loads lazily; the rows run in random order, so the file

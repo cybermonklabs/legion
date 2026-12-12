@@ -2,7 +2,8 @@ import { beforeAll, expect, test } from "bun:test";
 import { type ProseMirrorNode, Y } from "@legion/proof-editor/testing";
 
 import type { DisplayTree } from "../../api/types";
-import { loadedEngine, type RawHtml, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import { type RawHtml, warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   ADDED_WORDS_CLASS,
   CHANGED_BLOCK_CLASS,

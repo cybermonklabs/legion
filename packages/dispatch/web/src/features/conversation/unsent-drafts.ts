@@ -12,7 +12,7 @@ import {
   replyDraftsSignedIn,
   replyDraftsSignedOut,
 } from "../inbox/reply-drafts";
-import { useLoadedMarkdownEngine } from "../refs/markdown-engine";
+import { useLoadedMarkdownEngine } from "../refs/engine-state";
 import { type Shape, shape } from "../writes/tab-storage";
 import type { ComposerAnchor, ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
 import {

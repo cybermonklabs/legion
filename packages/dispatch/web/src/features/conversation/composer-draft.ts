@@ -1,5 +1,5 @@
 import type { AskOption } from "../../api/types";
-import { loadedEngine } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
 import { partyMention } from "../refs/party-mention";
 import { draftParties, partyMentionSpan } from "../refs/party-references";
 import type { ComposerOwner, ReplyTarget } from "./composer-model";

@@ -7,10 +7,10 @@ import { snippetSource } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
 import type { DisplayTree } from "../../api/types";
 import fixtures from "./__fixtures__/display-trees.json";
+import { loadedEngine } from "./engine-state";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import {
-  loadedEngine,
   type MarkdownEngine,
   setParseWorkerFactory,
   useMarkdownHeadline,

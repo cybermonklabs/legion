@@ -1,10 +1,7 @@
 import { closedDirective } from "../doc/document-blocks";
-import {
-  loadedEngine,
-  type MarkdownEngine,
-  type SyntaxNode,
-  syntaxRoot,
-} from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import type { MarkdownEngine } from "../refs/markdown-engine";
+import { type SyntaxNode, syntaxRoot } from "../refs/syntax-tree";
 
 /** A syntax node a directive is, with the name mdast gives it. */
 interface DirectiveNode extends SyntaxNode {

@@ -19,7 +19,8 @@ import type {
   DeliveryCapability,
 } from "../../api/types";
 import { newSendKey } from "../../lib/send-key";
-import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine } from "../refs/engine-state";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
 import { ownWords } from "../threads/quote-reply";
 import {

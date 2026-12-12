@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 
-import { useLoadedMarkdownEngine } from "../refs/markdown-engine";
+import { useLoadedMarkdownEngine } from "../refs/engine-state";
 import { textBelowHeading } from "./adapters";
 import type { DecisionText } from "./DecisionCard";
 
