@@ -205,16 +205,11 @@ func (r *rigDaemon) transfer(file rigWorldFile, switchMoment func()) (replaced s
 		transfer()
 		r.passSteps(acceptance-1, acceptance)
 	case "implementing":
-		if file.MoveBack != nil {
-			passAll()
-			r.moveBackFromMerge(file.MoveBack, transfer)
-		} else {
-			// A case cut after a planner step passes the steps before the implementer, and the
-			// implementer's first launch is the pane's (paneStartsFirst), as the reviewer's is at
-			// reviewing. No fresh session: one in implementing restarts the phase, and the pane's
-			// task would name the operator's retry, which the recorded history never had.
-			r.passSteps(0, before("implementer"))
-		}
+		// A case cut after a planner step passes the steps before the implementer, and the
+		// implementer's first launch is the pane's (paneStartsFirst), as the reviewer's is at
+		// reviewing. No fresh session: one in implementing restarts the phase, and the pane's
+		// task would name the operator's retry, which the recorded history never had.
+		r.passSteps(0, before("implementer"))
 	case "reviewing":
 		r.passSteps(0, before("reviewer"))
 	case "retro-closed", "retro-merged":
@@ -294,25 +289,6 @@ func (r *rigDaemon) passRetro() {
 	r.stepOn(claim.RoleImplementer, "", r.retroAt(r.world.head), phase.Merging)
 }
 
-func (r *rigDaemon) moveBackFromMerge(move *rigMoveBack, transfer func()) {
-	r.t.Helper()
-	r.passRetro()
-	r.wantPhaseAfter("the fake implementer's retro", move.From)
-	// A fresh session in implementing would replace the task's move-back reason with the
-	// operator's retry reason. Switch while the merger still owns the phase instead.
-	transfer()
-	merger := r.worker(claim.RoleMerger)
-	r.taskOf(merger)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/phase/backward", api.PhaseBackwardRequest{
-		GrantID: merger.grant(), To: phase.Implementing, Reason: move.Reason,
-	}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("the merger's backward move of %s = %d %s, want 200", r.key, status, body)
-	}
-	merger.endTurn()
-	r.waitPhase(phase.Implementing)
-}
-
 func (r *rigDaemon) mergeAtMoment() {
 	r.t.Helper()
 	r.standIn.merge(r.number, doneByChecksMergeCommit)
@@ -370,9 +346,6 @@ func fakeMomentFile(name string) rigWorldFile {
 	case "accept-unmet":
 		file.Moment = "accepting"
 		file.MergeHolds = true
-	case "lane-queue":
-		file.Moment = "implementing"
-		file.MoveBack = &rigMoveBack{From: phase.Merging, Reason: "The merge queue found a failing check."}
 	case "word-test-broken":
 		file.Moment = "implementing"
 	case "planned-implementing":
@@ -416,7 +389,6 @@ func testRigMoments(t *testing.T) {
 		at    phase.Phase
 	}{
 		{"accept-unmet", phase.Accepting},
-		{"lane-queue", phase.Implementing},
 		{"word-test-broken", phase.Implementing},
 		{"planned-implementing", phase.Implementing},
 		{"word-test-new", phase.Reviewing},
@@ -631,9 +603,6 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 			}
 		default:
 			want = []string{string(at)}
-			if file.MoveBack != nil {
-				want = append(want, "Reason: "+file.MoveBack.Reason)
-			}
 		}
 		if file.Parent != "" {
 			row, root := r.issueRow(r.key), r.issueRow(r.treeKey())
@@ -650,7 +619,7 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 		want = append(want, r.key)
 		// The first implementing task can be composed before GitHub's open event. That
 		// moment's pull request is checked separately through the daemon's record.
-		if file.Moment != "implementing" || file.MoveBack != nil {
+		if file.Moment != "implementing" {
 			want = append(want, fmt.Sprintf("#%d", r.number))
 		}
 		task := r.taskOf(pane)

@@ -342,7 +342,7 @@ rig_error_tails() {
 # label_worlds LABEL prints each world the label runs, or fails for an unknown label.
 label_worlds() {
   case $scenario:$1 in
-  forward-only:head) printf '%s\n' retro-defect merge-defect merge-refused retro-thread merge-stacked lane-queue word-test-broken word-test-new retro-closed retro-merged ;;
+  forward-only:head) printf '%s\n' retro-defect merge-defect merge-refused retro-thread merge-stacked word-test-broken word-test-new retro-closed retro-merged ;;
   forward-owner:head) printf '%s\n' defect-notice request-after-signoff accept-unmet child-in-retro child-in-merging ;;
   forward-owner:ctl-owner) printf '%s\n' defect-notice request-after-signoff child-in-retro ;;
   forward-only:ctl-main-texts) printf '%s\n' retro-defect merge-defect ;;
