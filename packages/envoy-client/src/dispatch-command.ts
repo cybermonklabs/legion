@@ -76,7 +76,7 @@ export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
 type ScalarArray = "string" | "number" | "number-or-null";
 type Kind = "string" | "number" | "boolean" | "options" | "json" | { readonly array: ScalarArray };
 
-interface FieldInfo {
+export interface FieldInfo {
   readonly kind: Kind;
   readonly nullable: boolean;
   readonly required: boolean;
@@ -131,7 +131,7 @@ const PREFIXED_FLAGS = [
   },
 ] as const;
 
-interface CommandSurface {
+export interface CommandSurface {
   readonly spec: DispatchToolSpec;
   readonly command: string;
   readonly fields: ReadonlyMap<string, FieldInfo>;

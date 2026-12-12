@@ -1,4 +1,5 @@
 import { dispatchToolSpecs } from "@legion/contracts";
+import type { CommandSurface, FieldInfo } from "./dispatch-command";
 
 export interface CommandFlagRow {
   /** The flag as written, with its value placeholder: `--issue <text>`. */
@@ -6,25 +7,11 @@ export interface CommandFlagRow {
   readonly text: string;
 }
 
-interface HelpSurface<Field> {
-  readonly spec: { readonly description: string };
-  readonly command: string;
-  readonly fields: ReadonlyMap<string, Field>;
-  readonly flags: ReadonlyMap<string, { readonly value?: string; readonly text: string }>;
-  readonly positional?: {
-    readonly fields: readonly string[];
-    readonly usage: readonly string[];
-    readonly introduction: string;
-  };
-}
-
-type HelpField = { readonly description?: string; readonly required: boolean };
-
 /** The command's flags with their value placeholders and what each sends, for help and docs. */
-export function renderFlagTable<Field extends HelpField>(
+export function renderFlagTable(
   tool: string,
-  surface: HelpSurface<Field>,
-  placeholder: (info: Field) => string
+  surface: CommandSurface,
+  placeholder: (info: FieldInfo) => string
 ): readonly CommandFlagRow[] {
   const flags = [...surface.flags].map(([flag, entry]) => ({
     flag: entry.value === undefined ? flag : `${flag} ${entry.value}`,
@@ -44,10 +31,10 @@ export function renderFlagTable<Field extends HelpField>(
 }
 
 /** One command's help: its description, each flag, and an example. */
-export function renderCommandHelp<Field extends HelpField>(
+export function renderCommandHelp(
   tool: string,
-  surface: HelpSurface<Field>,
-  placeholder: (info: Field) => string,
+  surface: CommandSurface,
+  placeholder: (info: FieldInfo) => string,
   example: string
 ): string {
   const usage = surface.positional?.usage ?? [`Usage: dispatch ${surface.command} [flags]`];
