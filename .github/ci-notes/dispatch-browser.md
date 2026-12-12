@@ -1699,6 +1699,8 @@ The `dispatch-browser-multiprocess-witness` configuration in `.github/ci/configu
 The job identifies it with `CONFIGURED_GROUP: dispatch-browser/multiprocess-witness`; the Bazel action reads its digest-bound selection from the configured plan, as the multiprocess sibling does.
 The configuration keeps this job's 37-minute ceiling and the workflow keeps its 21-minute browser-step bound.
 The pull-request held-back policy names `multiprocess-witness` beside `shard`, keeping this slow producer out of ordinary pull-request runs as it was before the configured-plan cutover.
+The job first applies `(inputs.job != 'dispatch-browser' || github.event_name != 'pull_request')`, then its full-lane and configured-unit conditions.
+This caller-qualified guard enforces the policy even when planning fails, without holding another caller's work.
 The witness collection runs `DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1` with `--project=chromium`, the one project two-process mode declares, and so takes the file with no second variable.
 
 What it reads, and the steps it leaves out.

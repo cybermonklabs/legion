@@ -601,7 +601,7 @@ jobs:
   # why: .github/ci-notes/dispatch-browser.md#two-process-witness-job
   multiprocess-witness:
     needs: dashboard
-    if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['multiprocess-witness'] != null)
+    if: (inputs.job != 'dispatch-browser' || github.event_name != 'pull_request') && inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['multiprocess-witness'] != null)
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
     timeout-minutes: 37 # 2 + 2 + 4 + 2 + 21 min plus 136 + 120 + 2 + 43 s = 2,161 s, 36 min 1 s.
