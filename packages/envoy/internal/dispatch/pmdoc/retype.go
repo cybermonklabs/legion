@@ -180,12 +180,3 @@ func validateTransformed(out, doc *Node) error {
 	}
 	return refuseUncreatable(out.Children, func() *Node { return doc })
 }
-
-// validateFragment is validateTransformed of with, a fragment a transform puts into doc
-// (refuseUncreatableFragment).
-func validateFragment(with, doc *Node) error {
-	if err := with.Validate(); err != nil {
-		return err
-	}
-	return refuseUncreatableFragment(with.Children, func() *Node { return doc })
-}

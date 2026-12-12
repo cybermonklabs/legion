@@ -1426,8 +1426,10 @@ func TestAStoredPlanTaskSizeIsKeptButNeverSetBeforeTheRaise(t *testing.T) {
 // written into it, as an accepted suggestion's text is parsed (ParseFragmentHolding), has no
 // place among the blocks of that id: its block keeps a size either holder holds, in either
 // spelling, and a size neither holds is refused saying this build reads size but cannot write it
-// yet. The whole document written over it pairs its blocks by place: kept in their order, their
-// sizes are taken, and swapped, the first is refused naming the count its own block holds.
+// yet. Splicing such a fragment over the copy's text, as the accept then writes it (SpliceCut),
+// keeps the copy's own size. The whole document written over it pairs its blocks by place: kept in
+// their order, their sizes are taken, and swapped, the first is refused naming the count its own
+// block holds.
 func TestAFragmentBesideARepeatedSizedIDKeepsASizeEitherHolderHolds(t *testing.T) {
 	t.Parallel()
 	live, err := Parse(":::plan_task{#a size=\"90m\"}\nFirst.\n:::\n\n:::plan_task{#b size=\"45m\"}\nCopy.\n:::\n")
@@ -1447,6 +1449,26 @@ func TestAFragmentBesideARepeatedSizedIDKeepsASizeEitherHolderHolds(t *testing.T
 	uncreatable := "this Dispatch build reads " + Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}.String() + " but cannot write it yet"
 	if _, err := ParseFragmentHolding(task("30m", "Copy, edited."), false, NewWriteBudget(), live); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), uncreatable) {
 		t.Errorf("a fragment giving the repeated id size=\"30m\" = %v, want ErrSchema saying %q", err, uncreatable)
+	}
+
+	valid, err := ValidateDocument(live, "SpliceCut")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An accept splices its replacement over its suggestion's quote: here the copy's whole text.
+	quote, err := FindQuote(live, "Copy.", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	with, err := ParseFragmentHolding(task("45m", "Copy, accepted."), false, NewWriteBudget(), live)
+	if err != nil {
+		t.Fatalf("parse the copy's accepted text: %v", err)
+	}
+	out, _, err := valid.SpliceCut(quote, with)
+	if err != nil {
+		t.Errorf("the splice of a fragment keeping the copy's size 45 over the copy = %v, want it taken", err)
+	} else if len(out.Children) != 2 || out.Children[1].Attrs.Block["size"] != float64(45) {
+		t.Errorf("the splice of a fragment keeping the copy's size 45 over the copy left %d blocks, want 2, the second holding float64(45)", len(out.Children))
 	}
 
 	if _, err := ParseForWrite(task("90m", "First.")+"\n"+task("45m", "Copy."), live); err != nil {
