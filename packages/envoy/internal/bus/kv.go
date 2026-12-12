@@ -1279,18 +1279,18 @@ type Sent interface {
 // CountingSends is kv with every write and delete it sends counted on sent, one Inc for each send
 // the moment it goes out (writtenOn, writtenWithin): the first send of each call and each send
 // again of one no stream took, whether or not its answer comes and whether or not the bucket takes
-// it. The sends again nats.go makes inside one send are that one send. So is a create over a
-// delete or purge marker (Create, CreateWithin), which makes two writes inside one send, the
-// create the stream refuses and the update over the marker, and counts once. A send whose context
-// has already ended counts nothing, since nats.go returns that end before it publishes
-// (writtenWithin); a context that ends between the handle's check of it and nats.go's own is the
-// one send of an ended context counted that does not go out. So is a send nats.go refuses before
-// it publishes because the connection is closed, draining or reconnecting (the client keeps no
-// reconnect buffer): it is counted, and its error is the call's. A call whose key the handle refuses
-// before sending anything sends nothing and counts nothing: the handle's own check, which each
-// call makes before it sends, and nats.go's key alphabet (countSend). A nil sent counts nothing.
-// Reads through the handle count nothing, the leader reads of DeleteAtRead and DeleteAt among
-// them.
+// it. The sends again nats.go makes inside one send are that one send, and so are the two writes
+// a create over a delete or purge marker makes inside one send (CreateWithin, Create): the create
+// at revision 0 the stream refuses and the update at the marker's revision, counted once. A send
+// whose context has already ended counts nothing, since nats.go returns that end before it
+// publishes (writtenWithin); a context that ends between the handle's check of it and nats.go's
+// own is the one send of an ended context counted that does not go out. A send nats.go refuses
+// before it publishes because the connection is closed, draining or reconnecting (the client
+// keeps no reconnect buffer) is counted, and its error is the call's. A call whose key the handle
+// refuses before sending anything sends nothing and counts nothing: the handle's own check, which
+// each call makes before it sends, and nats.go's key alphabet (countSend). A nil sent counts
+// nothing. Reads through the handle count nothing, the leader reads of DeleteAtRead and DeleteAt
+// among them.
 func (kv KeyValue) CountingSends(sent Sent) KeyValue {
 	kv.sends = sent
 	return kv

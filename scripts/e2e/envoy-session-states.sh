@@ -2110,20 +2110,22 @@ unchanged_heartbeats_window() {
   # Each session's own unchanged registrations, which the counter cannot tell apart, are read off
   # the puts of its entry inside the window, as entry_writes_tally counts them. A registration is
   # counted on sent once, just before the first send of its entry write that goes out
-  # (SessionRegistry.PutAt, whose updateEntry writes through kv.CountingSends(sent).UpdateWithin):
-  # a send whose context has already ended counts nothing, and a send the bus makes again of a
-  # write no stream took is not counted again. The watcher subscribes to the entry's raw subject,
+  # (SessionRegistry.PutAt, whose updateEntry writes through kv.CountingSends(sent).UpdateWithin),
+  # and a send whose context has already ended counts nothing, since the bus counts a send only
+  # while its context is live. The watcher subscribes to the entry's raw subject,
   # $KV.envoy_sessions.<session id>, so it sees each published write, whether the stream stores it
-  # or refuses it, and a write sent again is one put more than the rise holds: the excess absorbs it,
-  # and the total check below names it beside a write other than an unchanged registration. A
-  # healthy stream in a quiet window draws none. A read samples the counter before
+  # or refuses it. That subscription also keeps the bus from sending an entry write again inside
+  # the window, a write sent twice and counted once that the total check below would read as
+  # another writer: it gives every publish there a subscriber, so the server never answers one "no
+  # responders", nats.go never answers "no response from stream" (nats.go v1.55.0
+  # jetstream/publish.go:281-291), and the bus sends a write again only on that answer
+  # (isNoStreamResponse, internal/bus/no_stream.go). A read samples the counter before
   # it stamps the window's bound (observe_heartbeats), so at each read one heartbeat of each
   # session can fall either way: in the rise and not in the puts, or in the puts and not in the
   # rise. A session's puts less its counted unchanged registrations are then at most the total less
   # the rise, plus the other session's heartbeats that the rise holds and the puts do not, at most
   # one at each read. A write counted and never sent is one more such heartbeat: the client keeps
-  # no reconnect buffer, so a connection lost after BoundedOn's wait makes one, and so does a
-  # context that ends between the bus's check of it and nats.go's own, but either failure
+  # no reconnect buffer, so a connection lost after BoundedOn's wait makes one, but its failure
   # sends that session's next heartbeat to the full path, which fails the full count, so only the
   # last heartbeat before the end read can be one, in place of that read's. The excess, the total
   # less the rise plus those two (other_unseen), is never below 0, and each session's puts less it
@@ -2152,7 +2154,7 @@ unchanged_heartbeats_window() {
     done
     if counted "$total" && counted "$delta" && counted "$full_start" && counted "$full_end" &&
       [ "$full_end" -eq "$full_start" ] && [ "$total" -gt "$((delta + straddle))" ]; then
-      failed+=("the two sessions' entries in envoy_sessions were written $total times over the ${quiet_window}s window, more often than the $delta unchanged registrations listener A counted and the $straddle heartbeats that may straddle its two reads: a write other than an unchanged registration, or a write the bus sent again, reached them")
+      failed+=("the two sessions' entries in envoy_sessions were written $total times over the ${quiet_window}s window, more often than the $delta unchanged registrations listener A counted and the $straddle heartbeats that may straddle its two reads: a write other than an unchanged registration reached them")
     fi
   fi
   joined=$(printf '%s; ' "${failed[@]}")
