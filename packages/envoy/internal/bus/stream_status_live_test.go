@@ -1,0 +1,144 @@
+//go:build natslive
+
+// What a client reads of a stream or a durable it names from the stream's leader (stream_status.go),
+// against the in-process nats-server v2.15.1 packages/envoy/go.mod links. The catch-up service
+// checks its stores at its start and reads a stream's identity and tail on each read this way, and
+// Verification checks of that service rely on it, so the file sits behind the natslive tag, and the
+// envoy-go CI job runs the tests that tag adds to this package, their names read off the source by
+// .github/scripts/go-tagged-tests.sh (.github/workflows/ci-job-envoy-go.yaml, "Test the
+// container-backed NATS matrix (natslive)").
+
+package bus
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// StreamStatus answers a stream's identity metadata, its creation, its first and last sequences,
+// its largest message and whether it allows a per-message TTL, as the leader's STREAM.INFO says
+// them, with no subjects for an empty filter and the message count of each subject under a filter
+// (wildcards allowed), the subjects outside it left out; a stream that does not exist is
+// ErrNoStream, and a filter a read cannot filter on is refused before anything is sent.
+func TestStreamStatusAnswersTheStreamsStateAndItsSubjectsUnderAFilter(t *testing.T) {
+	t.Parallel()
+	const stream = "STATUS_MAILBOXES"
+	client, js := streamOn(t, testnats.URL(t), jetstream.StreamConfig{
+		Name: stream, Subjects: []string{"mailbox.>"}, Storage: jetstream.MemoryStorage,
+		MaxMsgSize: 4096, AllowMsgTTL: true, Metadata: map[string]string{StreamIDMetadataKey: "stream-id-1"},
+	})
+	ctx := testwait.Context(t)
+	first := storeMessage(t, js, "mailbox.ses_a.ctx_1", nil, "a1")
+	storeMessage(t, js, "mailbox.ses_a.ctx_1", nil, "a2")
+	storeMessage(t, js, "mailbox.ses_a.ctx_2", nil, "a3")
+	last := storeMessage(t, js, "mailbox.ses_b.ctx_1", nil, "b1")
+	handle, err := js.Stream(ctx, stream)
+	if err != nil {
+		t.Fatalf("open stream %s: %v", stream, err)
+	}
+	created := handle.CachedInfo().Created
+
+	status, err := client.StreamStatus(ctx, stream, "")
+	if err != nil {
+		t.Fatalf("StreamStatus(%s): %v", stream, err)
+	}
+	want := StreamStatus{ID: "stream-id-1", FirstSequence: first, LastSequence: last, MaxMessageSize: 4096, AllowsMessageTTL: true}
+	if status.ID != want.ID || status.FirstSequence != want.FirstSequence || status.LastSequence != want.LastSequence ||
+		status.MaxMessageSize != want.MaxMessageSize || status.AllowsMessageTTL != want.AllowsMessageTTL || status.Subjects != nil ||
+		!status.Created.Equal(created) {
+		t.Errorf("StreamStatus(%s) = %+v, want %+v created %s with no subjects", stream, status, want, created)
+	}
+
+	status, err = client.StreamStatus(ctx, stream, "mailbox.ses_a.*")
+	if err != nil {
+		t.Fatalf("StreamStatus(%s, mailbox.ses_a.*): %v", stream, err)
+	}
+	if subjects := map[string]uint64{"mailbox.ses_a.ctx_1": 2, "mailbox.ses_a.ctx_2": 1}; !maps.Equal(status.Subjects, subjects) {
+		t.Errorf("StreamStatus(%s, mailbox.ses_a.*) lists %v, want %v", stream, status.Subjects, subjects)
+	}
+	if status.ID != want.ID || status.LastSequence != last {
+		t.Errorf("StreamStatus(%s, mailbox.ses_a.*) = %+v, want the stream's identity and last sequence as well", stream, status)
+	}
+	if status, err := client.StreamStatus(ctx, stream, "mailbox.ses_c.*"); err != nil || status.Subjects == nil || len(status.Subjects) != 0 {
+		t.Errorf("StreamStatus under a filter that matches nothing = %+v, %v; want no subject, listed", status, err)
+	}
+
+	plain, _ := streamOn(t, testnats.URL(t), jetstream.StreamConfig{Name: "STATUS_PLAIN", Subjects: []string{"plain.>"}, Storage: jetstream.MemoryStorage})
+	if status, err := plain.StreamStatus(ctx, "STATUS_PLAIN", ""); err != nil || status.ID != "" || status.AllowsMessageTTL || status.MaxMessageSize > 0 || status.LastSequence != 0 {
+		t.Errorf("StreamStatus of a stream with no identity, no TTLs, no message size and no message = %+v, %v", status, err)
+	}
+	if status, err := client.StreamStatus(ctx, "STATUS_NONE", ""); !errors.Is(err, ErrNoStream) {
+		t.Errorf("StreamStatus of a stream that does not exist = %+v, %v; want ErrNoStream", status, err)
+	}
+	if status, err := client.StreamStatus(ctx, "STATUS_NONE", "mailbox.>.x"); !errors.Is(err, ErrInvalidSubject) {
+		t.Errorf("StreamStatus under a filter with > before its last token = %+v, %v; want ErrInvalidSubject", status, err)
+	}
+}
+
+// ConsumerState answers a durable's acknowledgement wait, the count it has yet to deliver, and the
+// stream sequences of its last delivery and of its ack floor; a durable the stream does not hold is
+// ErrNoConsumer, and a stream that does not exist ErrNoStream.
+func TestConsumerStateAnswersTheDurablesWaitAndPositions(t *testing.T) {
+	t.Parallel()
+	const stream = "STATE_QUEUE"
+	client, js := subjectStream(t, stream, "queue.>")
+	ctx := testwait.Context(t)
+	consumer, err := js.CreateOrUpdateConsumer(ctx, stream, jetstream.ConsumerConfig{Durable: "worker", AckPolicy: jetstream.AckExplicitPolicy, AckWait: 7 * time.Second})
+	if err != nil {
+		t.Fatalf("create the durable: %v", err)
+	}
+	first := storeMessage(t, js, "queue.a", nil, "1")
+	second := storeMessage(t, js, "queue.b", nil, "2")
+	storeMessage(t, js, "queue.c", nil, "3")
+	batch, err := consumer.Fetch(2, jetstream.FetchMaxWait(time.Until(testwaitDeadline(t))))
+	if err != nil {
+		t.Fatalf("pull two messages: %v", err)
+	}
+	var pulled []jetstream.Msg
+	for msg := range batch.Messages() {
+		pulled = append(pulled, msg)
+	}
+	if len(pulled) != 2 {
+		t.Fatalf("pulled %d messages, want 2", len(pulled))
+	}
+	if err := pulled[0].DoubleAck(ctx); err != nil {
+		t.Fatalf("acknowledge the message at %d: %v", first, err)
+	}
+
+	// The server counts a stored message as pending once its signal reaches the durable, which can
+	// come after the publish's acknowledgement, so the read is asked until it counts the third.
+	want := ConsumerState{AckWait: 7 * time.Second, Pending: 1, Delivered: second, AckFloor: first}
+	testwait.Until(t, "ConsumerState to answer the durable's wait and positions", func() (string, bool) {
+		state, err := client.ConsumerState(ctx, stream, "worker")
+		if err != nil {
+			t.Fatalf("ConsumerState: %v", err)
+		}
+		return fmt.Sprintf("%+v, want %+v", state, want), state == want
+	})
+	if state, err := client.ConsumerState(ctx, stream, "nobody"); !errors.Is(err, ErrNoConsumer) {
+		t.Errorf("ConsumerState of a durable the stream does not hold = %+v, %v; want ErrNoConsumer", state, err)
+	}
+	if state, err := client.ConsumerState(ctx, "STATE_NONE", "worker"); !errors.Is(err, ErrNoStream) {
+		t.Errorf("ConsumerState of a stream that does not exist = %+v, %v; want ErrNoStream", state, err)
+	}
+	if state, err := client.ConsumerState(ctx, stream, "a.b"); !errors.Is(err, ErrInvalidSubject) {
+		t.Errorf("ConsumerState of a durable named a.b = %+v, %v; want ErrInvalidSubject", state, err)
+	}
+}
+
+// testwaitDeadline is the test's own give-up (testwait.GiveUpAt), or an hour from now under
+// -timeout 0, for a nats.go wait that takes a span rather than a context.
+func testwaitDeadline(t *testing.T) time.Time {
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		return end
+	}
+	return time.Now().Add(time.Hour)
+}

@@ -2,7 +2,10 @@ package listenerwire
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,10 +27,13 @@ import (
 // the vectors under testdata/catchup/. A decoder reads JSON as native's decoders do (UTF-8, no
 // escaped lone surrogate, digits alone for a number, each name matched exactly), refuses a missing
 // or malformed field and a value past its bound, and keeps its shape's compatibility rule: a body
-// ignores a field it does not know, a record refuses one and any other protocol. The encoder writes
-// each field in table order as ECMAScript's JSON.stringify writes it, and refuses what the decoder
-// refuses. Where a field is one of native's shapes (the catch-up gap, the transfer registration,
-// the stored-read page), native's type and codec read and write it.
+// ignores a field it does not know, a record refuses one and any other protocol, and a context
+// value and a budget record one and any other v. The encoder writes each field in table order as
+// ECMAScript's JSON.stringify writes it, and refuses what the decoder refuses. Where a field is one
+// of native's shapes (the catch-up gap, the transfer registration, the stored-read page), native's
+// type and codec read and write it. Two values of a context's records are bytes rather than JSON,
+// and have codecs of their own here: a topic text (DecodeCatchupTopicText) and the authority parts
+// (DecodeCatchupAuthorityParts).
 
 // catchupKind is the JSON type and rule of one field (CatchupFieldType in the TypeScript).
 type catchupKind int
@@ -56,22 +62,26 @@ const (
 )
 
 // catchupShapeKind is a shape's compatibility rule: a body ignores a field it does not know; a
-// record carries protocol and refuses an unknown field; a record part refuses one, as its record.
+// record carries protocol and refuses an unknown field; a context value and a budget record carry
+// v and refuse one; a record part refuses one, as the value that holds it.
 type catchupShapeKind int
 
 const (
 	catchupBody catchupShapeKind = iota
 	catchupRecord
+	catchupContextValue
+	catchupBudgetRecord
 	catchupRecordPart
 )
 
 // catchupField is one field of a shape, or a list's item, which has no name. A maxBytes or
 // maxItems of 0 is no bound of the field's own: the token answer's scope and projects, and lists
-// the encoding of their record bounds.
+// the encoding of their record bounds. A nullable field is always present, null for none, which
+// its Go value holds as a nil pointer or an empty string.
 type catchupField struct {
 	json, goName       string
 	kind               catchupKind
-	optional           bool
+	optional, nullable bool
 	min, max           uint64
 	maxBytes           int
 	list, shape        string
@@ -168,6 +178,28 @@ func CatchupDeadLetterDedupeKey(sid, ctx, digest string) (string, error) {
 		return "", fmt.Errorf("listenerwire: %q is not a publication digest", digest)
 	}
 	return CatchupDeadLetterDedupePrefix + sid + "." + ctx + "." + digest, nil
+}
+
+// CatchupBudgetKeyDigest is the digest a budget record's entry holds for its reservation key, the
+// sending session sid and the logical publication's id, so a long publication id cannot make the
+// record larger: SHA-256, in lowercase hexadecimal, over CatchupBudgetKeyDigestTag, sid and
+// publicationID, each as its byte length (an unsigned 64-bit big-endian integer) followed by its
+// bytes, as native's digests are written. It refuses a session id that is not one of the native
+// path and a publication id that is empty or not UTF-8: the twin of catchupBudgetKeyDigest in
+// src/envoy-catchup.ts.
+func CatchupBudgetKeyDigest(sid, publicationID string) (string, error) {
+	switch {
+	case !native.ValidSessionID(sid):
+		return "", fmt.Errorf("listenerwire: %q is not a session id of the native path", sid)
+	case publicationID == "" || !utf8.ValidString(publicationID):
+		return "", fmt.Errorf("listenerwire: %q is not a publication id", publicationID)
+	}
+	input := make([]byte, 0, 3*8+len(CatchupBudgetKeyDigestTag)+len(sid)+len(publicationID))
+	for _, part := range []string{CatchupBudgetKeyDigestTag, sid, publicationID} {
+		input = append(binary.BigEndian.AppendUint64(input, uint64(len(part))), part...)
+	}
+	sum := sha256.Sum256(input)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // checkCatchupJSON refuses JSON text that the TypeScript twin reads as other text than
@@ -295,6 +327,20 @@ func readCatchupObject(what string, raw json.RawMessage) (map[string]json.RawMes
 	return fields, nil
 }
 
+// catchupVersion is the field a stored value of kind carries first and the one value a decoder
+// takes of it, and false for a kind that carries none: a record's protocol and a context value's v.
+func catchupVersion(kind catchupShapeKind) (string, uint64, bool) {
+	switch kind {
+	case catchupRecord:
+		return "protocol", CatchupRecordProtocol, true
+	case catchupContextValue:
+		return "v", CatchupContextValueVersion, true
+	case catchupBudgetRecord:
+		return "v", CatchupBudgetRecordVersion, true
+	}
+	return "", 0, false
+}
+
 // decodeCatchupShape reads raw, an object of shape name, into v, a struct of that type, then
 // holds it to its shape's rule.
 func decodeCatchupShape(what, name string, raw json.RawMessage, v reflect.Value) error {
@@ -306,14 +352,15 @@ func decodeCatchupShape(what, name string, raw json.RawMessage, v reflect.Value)
 	if err != nil {
 		return err
 	}
-	if shape.kind == catchupRecord {
-		if protocol, ok := catchupNumber(fields["protocol"], 0, native.JSONSequenceMax); !ok || protocol != CatchupRecordProtocol {
-			return catchupFail(what, "unknown protocol version %s", fields["protocol"])
+	versionName, version, versioned := catchupVersion(shape.kind)
+	if versioned {
+		if got, ok := catchupNumber(fields[versionName], 0, native.JSONSequenceMax); !ok || got != version {
+			return catchupFail(what, "unknown %s version %s", versionName, fields[versionName])
 		}
 	}
 	if shape.kind != catchupBody {
 		for key := range fields {
-			known := shape.kind == catchupRecord && key == "protocol" ||
+			known := versioned && key == versionName ||
 				slices.ContainsFunc(shape.fields, func(f catchupField) bool { return f.json == key })
 			if !known {
 				return catchupFail(what, "unknown field %s", key)
@@ -327,6 +374,9 @@ func decodeCatchupShape(what, name string, raw json.RawMessage, v reflect.Value)
 				continue
 			}
 			return catchupFail(what, "missing field %s", field.json)
+		}
+		if field.nullable && isJSONNull(value) {
+			continue
 		}
 		if err := decodeCatchupValue(what+" "+field.json, field, value, v.FieldByName(field.goName)); err != nil {
 			return err
@@ -627,9 +677,14 @@ func catchupRule(what string, v any) error {
 		retry := slices.Contains(catchupRetryRefusals, string(v.Code))
 		return errors.Join(
 			onlyWhen(what, "retry_after_ms", v.RetryAfterMs != nil, retry, retry),
+			onlyWhen(what, "reason", v.Reason != "", v.Code == CatchupRefusalUnavailable, false),
 			onlyWhen(what, "retirement_seq", v.RetirementSeq != nil, v.Code == CatchupRefusalRetired, v.Code == CatchupRefusalRetired),
 			onlyWhen(what, "subject", v.Subject != "", slices.Contains(catchupTopicRefusals, string(v.Code)), false),
 		)
+	case *CatchupReserveResult:
+		return onlyWhen(what, "instance", v.Instance != "", v.Counted, v.Counted)
+	case *CatchupBudgetEntry:
+		return exactlyOne(what, "o, and c", []bool{v.OpenMadeMicros != nil}, []bool{v.ChargedMadeMicros != nil})
 	case *CatchupCatchupRequest:
 		return exactlyOne(what, "mailbox_seq, and mailbox_stream_id and read_seq",
 			[]bool{v.MailboxSeq != nil}, []bool{v.MailboxStreamID != "", v.ReadSeq != nil})
@@ -666,6 +721,19 @@ func catchupRule(what string, v any) error {
 		return sessionMailboxOf(what, v.MailboxSubject, v.RecipientSessionID)
 	case *CatchupDeadLetterNotice:
 		return sessionMailboxOf(what, v.MailboxSubject, v.RecipientSessionID)
+	case *CatchupContextHead:
+		if v.Status == CatchupStatusUnknown {
+			return catchupFail(what, "status is unknown, which only status_before is")
+		}
+		return onlyWhen(what, "retirement", v.Retirement != nil, v.Change.Kind == CatchupChangeRetirement, false)
+	case *CatchupHeadRegistration:
+		if (v.Seq == nil) != (v.Stream == "") {
+			return catchupFail(what, "seq and stream are null together")
+		}
+	case *CatchupContextCreation:
+		if !v.Create {
+			return catchupFail(what, "create is not true")
+		}
 	}
 	return nil
 }
@@ -720,8 +788,8 @@ func appendCatchupShape(dst []byte, name string, v reflect.Value) ([]byte, error
 	shape := catchupShapes[name]
 	dst = append(dst, '{')
 	first := true
-	if shape.kind == catchupRecord {
-		dst = strconv.AppendInt(append(dst, `"protocol":`...), CatchupRecordProtocol, 10)
+	if name, version, versioned := catchupVersion(shape.kind); versioned {
+		dst = strconv.AppendUint(append(append(append(dst, '"'), name...), '"', ':'), version, 10)
 		first = false
 	}
 	for _, field := range shape.fields {
@@ -737,7 +805,12 @@ func appendCatchupShape(dst []byte, name string, v reflect.Value) ([]byte, error
 		if dst, err = appendCatchupJSONString(dst, field.json); err != nil {
 			return nil, err
 		}
-		if dst, err = appendCatchupValue(append(dst, ':'), field, value); err != nil {
+		dst = append(dst, ':')
+		if field.nullable && catchupAbsent(value) {
+			dst = append(dst, "null"...)
+			continue
+		}
+		if dst, err = appendCatchupValue(dst, field, value); err != nil {
 			return nil, fmt.Errorf("%s: %w", field.json, err)
 		}
 	}
@@ -793,4 +866,137 @@ func appendCatchupValue(dst []byte, field catchupField, v reflect.Value) ([]byte
 		return append(dst, encoded...), err
 	}
 	return appendCatchupJSONString(dst, v.String())
+}
+
+// EncodeCatchupTopicText is the value of a topic text's key, <ckey>.topic.<topic> of
+// envoy_context_records: the topic's UTF-8 bytes and nothing else, so the digest its key names
+// proves it. It refuses a topic that is not a followed subject of at most CatchupTopicMaxBytes.
+func EncodeCatchupTopicText(topic string) ([]byte, error) {
+	if !utf8.ValidString(topic) || !validCatchupTopic(topic) {
+		return nil, catchupFail("CatchupTopicText", "not a followed subject under notifications.")
+	}
+	return []byte(topic), nil
+}
+
+// DecodeCatchupTopicText is the topic a topic text's value holds. It refuses bytes that are not
+// UTF-8, or not a followed subject of at most CatchupTopicMaxBytes.
+func DecodeCatchupTopicText(value []byte) (string, error) {
+	if !utf8.Valid(value) {
+		return "", catchupFail("CatchupTopicText", "bytes that are not UTF-8")
+	}
+	if topic := string(value); validCatchupTopic(topic) {
+		return topic, nil
+	}
+	return "", catchupFail("CatchupTopicText", "not a followed subject under notifications.")
+}
+
+// catchupAuthorityText is the UTF-8 JSON text a context id hashes, as native.ContextID writes it,
+// for an authority whose projects are each once and in order.
+func catchupAuthorityText(sid, scope string, readOnly bool, projects []string) ([]byte, error) {
+	text := []byte{'['}
+	var err error
+	for _, member := range []string{native.ContextDomain, sid, scope} {
+		if text, err = appendCatchupJSONString(text, member); err != nil {
+			return nil, err
+		}
+		text = append(text, ',')
+	}
+	text = append(strconv.AppendBool(text, readOnly), ',', '[')
+	for i, project := range projects {
+		if i > 0 {
+			text = append(text, ',')
+		}
+		if text, err = appendCatchupJSONString(text, project); err != nil {
+			return nil, err
+		}
+	}
+	return append(text, ']', ']'), nil
+}
+
+// DecodeCatchupAuthorityParts is the authority of context ctx of session sid that its parts hold,
+// the values of <ckey>.authority.<n> in order (or of a change's staged parts,
+// <ckey>.staged.<change>.<n>, which hold the same bytes): bytes n × CatchupAuthorityPartMaxBytes up
+// to (n + 1) × CatchupAuthorityPartMaxBytes of the UTF-8 JSON text native.ContextID hashes,
+// ["envoy-context-v1", sid, scope, read_only, projects]. It refuses no part, an empty part, a part
+// past CatchupAuthorityPartMaxBytes or one before the last short of it, parts whose SHA-256 is not
+// ctx, and any text but that array's one encoding with another session or domain, or a scope,
+// read_only or projects a registration refuses: the twin of decodeCatchupAuthorityParts in
+// src/envoy-catchup-codec.ts.
+func DecodeCatchupAuthorityParts(sid, ctx string, parts [][]byte) (scope string, readOnly bool, projects []string, err error) {
+	const what = "CatchupAuthorityParts"
+	switch {
+	case !native.ValidSessionID(sid):
+		return "", false, nil, catchupFail(what, "not a session id of the native path")
+	case !native.ValidContextID(ctx):
+		return "", false, nil, catchupFail(what, "not a context id")
+	case len(parts) == 0:
+		return "", false, nil, catchupFail(what, "no part")
+	}
+	total := 0
+	for i, part := range parts {
+		if len(part) == 0 || len(part) > CatchupAuthorityPartMaxBytes {
+			return "", false, nil, catchupFail(fmt.Sprintf("%s part %d", what, i), "not 1 to %d bytes", CatchupAuthorityPartMaxBytes)
+		}
+		if i < len(parts)-1 && len(part) != CatchupAuthorityPartMaxBytes {
+			return "", false, nil, catchupFail(fmt.Sprintf("%s part %d", what, i), "before the last part, not %d bytes", CatchupAuthorityPartMaxBytes)
+		}
+		total += len(part)
+	}
+	text := make([]byte, 0, total)
+	for _, part := range parts {
+		text = append(text, part...)
+	}
+	if sum := sha256.Sum256(text); hex.EncodeToString(sum[:]) != ctx {
+		return "", false, nil, catchupFail(what, "the parts do not hash to the context id")
+	}
+	if err := checkCatchupJSON(text); err != nil {
+		return "", false, nil, catchupFail(what, "%v", err)
+	}
+	var members []json.RawMessage
+	if json.Unmarshal(text, &members) != nil || len(members) != 5 {
+		return "", false, nil, catchupFail(what, "not the array [domain, sid, scope, read_only, projects]")
+	}
+	if domain, _ := catchupString(members[0]); domain != native.ContextDomain {
+		return "", false, nil, catchupFail(what, "not under %s", native.ContextDomain)
+	}
+	if named, _ := catchupString(members[1]); named != sid {
+		return "", false, nil, catchupFail(what, "the authority of another session")
+	}
+	// The authority's scope, read_only and projects keep a registration's rules for its fields of
+	// those names, read into a registration's own.
+	var registration CatchupRegisterRequest
+	into := reflect.ValueOf(&registration).Elem()
+	fields := catchupShapes["CatchupRegisterRequest"].fields
+	for i, name := range []string{"scope", "read_only", "projects"} {
+		field := fields[slices.IndexFunc(fields, func(f catchupField) bool { return f.json == name })]
+		if err := decodeCatchupValue(what+" "+name, field, members[2+i], into.FieldByName(field.goName)); err != nil {
+			return "", false, nil, err
+		}
+	}
+	canonical, err := catchupAuthorityText(sid, registration.Scope, registration.ReadOnly, registration.Projects)
+	if err != nil || !bytes.Equal(canonical, text) {
+		return "", false, nil, catchupFail(what, "not the one encoding of its authority")
+	}
+	return registration.Scope, registration.ReadOnly, registration.Projects, nil
+}
+
+// EncodeCatchupAuthorityParts is the authority parts of session sid's context of scope, readOnly
+// and projects, as DecodeCatchupAuthorityParts reads them: every part but the last of
+// CatchupAuthorityPartMaxBytes, their bytes' SHA-256 the context id. It refuses what that decoder
+// refuses. Each part is a slice of its own capacity, so appending to one never writes another.
+func EncodeCatchupAuthorityParts(sid, scope string, readOnly bool, projects []string) ([][]byte, error) {
+	text, err := catchupAuthorityText(sid, scope, readOnly, projects)
+	if err != nil {
+		return nil, catchupFail("CatchupAuthorityParts", "%v", err)
+	}
+	parts := make([][]byte, 0, (len(text)+CatchupAuthorityPartMaxBytes-1)/CatchupAuthorityPartMaxBytes)
+	for at := 0; at < len(text); at += CatchupAuthorityPartMaxBytes {
+		end := min(at+CatchupAuthorityPartMaxBytes, len(text))
+		parts = append(parts, text[at:end:end])
+	}
+	sum := sha256.Sum256(text)
+	if _, _, _, err := DecodeCatchupAuthorityParts(sid, hex.EncodeToString(sum[:]), parts); err != nil {
+		return nil, err
+	}
+	return parts, nil
 }

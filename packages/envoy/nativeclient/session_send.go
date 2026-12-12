@@ -31,8 +31,13 @@ import (
 // publishes, the session reserves it with the catch-up service under its publication id, so a
 // retry reuses a reservation still open. A reservation with no answer within StoreAnswer, or
 // answered unavailable, publishes nothing and answers *Unavailable, after which the same send may
-// go again; any other refusal is the caller's as the service answered it (*ReservationRefused).
-// Once the publish has its answer, a counted reservation is settled by it (settleOutcome). A send
+// go again under the same publication id. The sender's empty budget is one such answer: catch-up
+// answers it unavailable with the reason sender_rate_limited and the wait until the budget holds
+// one message again, which *Unavailable carries (Reason, RetryAfter), so the send after that wait
+// is decided again as the same logical send. Any other refusal is the caller's as the service
+// answered it (*ReservationRefused). Once the publish has its answer, a counted reservation is
+// settled by it (settleOutcome) under the instance the reservation answered, so the settle reaches
+// the one charge this attempt took and never a later reservation of the same publication. A send
 // of another source is not counted, and reserves nothing.
 //
 // A send that cannot carry a body goes nowhere: an envelope that does not validate or names
@@ -62,7 +67,11 @@ type Sent struct {
 // send, under the same publication id, may go again after RetryAfter.
 type Unavailable struct {
 	RetryAfter time.Duration
-	Err        error
+	// Reason is the cause the catch-up service named with its unavailable answer to the
+	// reservation, and empty where it named none or none came: sender_rate_limited for a sender
+	// whose budget is empty, whose RetryAfter is the wait until the budget holds one message again.
+	Reason listenerwire.CatchupRefusalReason
+	Err    error
 }
 
 func (e *Unavailable) Error() string {
@@ -71,8 +80,8 @@ func (e *Unavailable) Error() string {
 
 func (e *Unavailable) Unwrap() error { return e.Err }
 
-// ReservationRefused is a send whose reservation the catch-up service refused, Refusal as it
-// answered it, rate_limited with its retry_after_ms among them: nothing was published.
+// ReservationRefused is a send whose reservation the catch-up service refused with a code other
+// than unavailable, Refusal as it answered it: nothing was published.
 type ReservationRefused struct {
 	Refusal listenerwire.CatchupRefusal
 }
@@ -134,14 +143,16 @@ func (s *Session) Send(ctx context.Context, subject string, id native.Publicatio
 			Err: fmt.Errorf("the body is %d bytes, past the source admission limit of %d", len(body), limit)}
 	}
 	var sent Sent
+	var reservation listenerwire.CatchupReserveResult
 	if env.Source == agentSource {
-		if sent.Counted, err = s.reserve(ctx, on, id.Text, env.Source); err != nil {
+		if reservation, err = s.reserve(ctx, on, id.Text, env.Source); err != nil {
 			return Sent{}, err
 		}
+		sent.Counted = reservation.Counted
 	}
 	sent.Stored, err = on.link.Store(ctx, subject, id.Text, body)
 	if sent.Counted {
-		sent.Settled, sent.Refunded = s.settle(on, id.Text, settleOutcome(sent.Stored, err))
+		sent.Settled, sent.Refunded = s.settle(on, id.Text, reservation.Instance, settleOutcome(sent.Stored, err))
 	}
 	return sent, err
 }
@@ -179,34 +190,42 @@ func (s *Session) sendLink(ctx context.Context) (sendOn, error) {
 }
 
 // reserve reserves the send of publicationID, whose envelope source is source, with the catch-up
-// service on on's connection, and reports whether the reservation charged the sender's budget.
-func (s *Session) reserve(ctx context.Context, on sendOn, publicationID, source string) (bool, error) {
+// service on on's connection, and answers the reservation: whether it charged the sender's budget
+// and, for one that did, the instance its settle names, which the catch-up decoder requires of a
+// counted answer.
+func (s *Session) reserve(ctx context.Context, on sendOn, publicationID, source string) (listenerwire.CatchupReserveResult, error) {
+	var none listenerwire.CatchupReserveResult
 	requestID := id.New()
 	answer, err := serviceRequest(s, ctx, on, listenerwire.CatchupVerbReserve,
 		listenerwire.CatchupReserveRequest{RequestID: requestID, PublicationID: publicationID, Source: source},
 		requestID, func(a listenerwire.CatchupReserveAnswer) string { return a.RequestID })
 	if err != nil {
-		return false, &Unavailable{RetryAfter: DefaultRetry, Err: err}
+		return none, &Unavailable{RetryAfter: DefaultRetry, Err: err}
 	}
 	switch ref := answer.Refusal; {
 	case ref != nil && ref.Code == listenerwire.CatchupRefusalUnavailable:
 		// The catch-up decoder takes an unavailable refusal only with its retry_after_ms.
-		return false, &Unavailable{RetryAfter: retryWait(*ref.RetryAfterMs), Err: errors.New("the catch-up service answered the reservation unavailable")}
+		cause := errors.New("the catch-up service answered the reservation unavailable")
+		if ref.Reason != "" {
+			cause = fmt.Errorf("the catch-up service answered the reservation unavailable: %s", ref.Reason)
+		}
+		return none, &Unavailable{RetryAfter: retryWait(*ref.RetryAfterMs), Reason: ref.Reason, Err: cause}
 	case ref != nil:
-		return false, &ReservationRefused{Refusal: *ref}
+		return none, &ReservationRefused{Refusal: *ref}
 	case answer.Result == nil:
-		return false, &Unavailable{RetryAfter: DefaultRetry, Err: errors.New("the reservation's answer holds no result")}
+		return none, &Unavailable{RetryAfter: DefaultRetry, Err: errors.New("the reservation's answer holds no result")}
 	}
-	return answer.Result.Counted, nil
+	return *answer.Result, nil
 }
 
-// settle settles the reservation of publicationID by outcome on on's connection, and reports
-// whether the catch-up service answered it and whether it gave the charge back. A settle that
-// fails is counted, and the charge stays spent.
-func (s *Session) settle(on sendOn, publicationID string, outcome listenerwire.CatchupSettleOutcome) (settled, refunded bool) {
+// settle settles the reservation of publicationID under instance, the one its counted
+// reservation answered, by outcome on on's connection, and reports whether the catch-up service
+// answered it and whether it gave the charge back. A settle that fails is counted, and the charge
+// stays spent.
+func (s *Session) settle(on sendOn, publicationID, instance string, outcome listenerwire.CatchupSettleOutcome) (settled, refunded bool) {
 	requestID := id.New()
 	answer, err := serviceRequest(s, s.ctx, on, listenerwire.CatchupVerbSettle,
-		listenerwire.CatchupSettleRequest{RequestID: requestID, PublicationID: publicationID, Outcome: outcome},
+		listenerwire.CatchupSettleRequest{RequestID: requestID, PublicationID: publicationID, Instance: instance, Outcome: outcome},
 		requestID, func(a listenerwire.CatchupSettleAnswer) string { return a.RequestID })
 	switch {
 	case err != nil:

@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `envoy-infra:gcp:ClusteredNatsHub` takes a `catchup` input and runs Envoy's catch-up service,
+  `envoy-catchup`, as the Deployment `<name>-catchup`: at least two replicas of a release's Envoy
+  image pinned by digest, spread one per node and one per zone, its answering and storage
+  identities' seeds mounted from two Secrets by reference (`answerIdentity` and `storeIdentity`,
+  each a `seedSecretName` and `seedSecretKey`, so no input holds a seed), its settings table as
+  the container's environment, `/healthz` and `/readyz` probes, a PodMonitoring of its metrics port,
+  a budget of one unavailable replica, and a grace of its 30-second drain limit and a 10-second
+  margin. The hub pods' NetworkPolicy admits the catch-up pods to NATS. Fewer than two replicas, a
+  context cap below two, a seed in any of its strings and an effective sender burst above 2000 (the
+  rate where `senderMessageBurst` is unset), which `envoy-catchup` refuses to start on, are refused,
+  naming the input.
+time: 2026-12-12T12:39:32Z
+custom:
+  Issue: INFRA-8632

@@ -7,8 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nats-io/nats.go/jetstream"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -107,7 +105,7 @@ type owedReading struct {
 // context's own mailbox after mailbox_seq. A registration, rebuild or gap marker, of the context's
 // own mailbox or another's, is never that item. A position under another identity than the
 // captured one names no cursor of this stream, so the stream counts from its first item. Each item
-// is found by leader-routed reads of ENVOY_MAILBOXES (bus.NextBySubject), one for each item passed
+// is found by leader-routed reads of ENVOY_MAILBOXES (bus.Client.NextBySubject), one for each item passed
 // over and none past the captured tail, never by a reader, so a tail check still makes none.
 func (s *Service) oldestOwed(ctx context.Context, sid, cid, requestID string, state contextState, taken capture) (time.Duration, error) {
 	position, held, err := s.position(ctx, sid, cid)
@@ -134,7 +132,7 @@ func (s *Service) oldestOwed(ctx context.Context, sid, cid, requestID string, st
 	if err != nil {
 		return 0, err
 	}
-	var first *jetstream.RawStreamMsg
+	var first *bus.SubjectMessage
 	if activated {
 		first, err = s.firstOwed(ctx, r, mailbox, position.MailboxSeq, nil)
 	} else {
@@ -168,8 +166,8 @@ func (s *Service) activated(ctx context.Context, r owedReading, mailbox string, 
 	}
 	notifications := ""
 	for next <= position.ReadSeq {
-		msg, err := bus.NextBySubject(ctx, s.js, native.MailboxStream, mailbox, next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		msg, err := s.store.NextBySubject(ctx, native.MailboxStream, mailbox, next)
+		if errors.Is(err, bus.ErrNoMessage) {
 			return false, nil
 		}
 		if err != nil {
@@ -200,10 +198,10 @@ func (s *Service) activated(ctx context.Context, r owedReading, mailbox string, 
 // tail that view admits (admits), every data copy where view is nil, read forward at the leader of
 // ENVOY_MAILBOXES one item at a time, and nil when there is none. An item the frame builder refuses
 // is no data copy any frame carries, and is passed over with every marker and gap.
-func (s *Service) firstOwed(ctx context.Context, r owedReading, filter string, after uint64, view *mergedView) (*jetstream.RawStreamMsg, error) {
+func (s *Service) firstOwed(ctx context.Context, r owedReading, filter string, after uint64, view *mergedView) (*bus.SubjectMessage, error) {
 	for next := after + 1; next <= r.tail; {
-		msg, err := bus.NextBySubject(ctx, s.js, native.MailboxStream, filter, next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		msg, err := s.store.NextBySubject(ctx, native.MailboxStream, filter, next)
+		if errors.Is(err, bus.ErrNoMessage) {
 			return nil, nil
 		}
 		if err != nil {
@@ -226,7 +224,7 @@ func (s *Service) firstOwed(ctx context.Context, r owedReading, filter string, a
 				continue
 			}
 		}
-		return msg, nil
+		return &msg, nil
 	}
 	return nil, nil
 }

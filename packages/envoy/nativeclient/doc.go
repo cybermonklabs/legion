@@ -30,9 +30,10 @@
 // A session's own sends (Send) go into ENVOY_NOTIFICATIONS on the current context's connection
 // under a publication id of 128 random bits that every retry of the send keeps (NewPublicationID),
 // with package publish's answers for each acknowledgement. An agent's send is reserved with the
-// catch-up service's sender budget first and settled by its answer; one whose reservation goes
-// unanswered publishes nothing, and a send with no body or one past the source admission limit is
-// refused before anything is sent.
+// catch-up service's sender budget first and settled by its answer under the reservation's
+// instance; one whose reservation goes unanswered, or is answered unavailable as a sender's empty
+// budget is, publishes nothing and may go again under the same id after the wait it names, and a
+// send with no body or one past the source admission limit is refused before anything is sent.
 //
 // The package reads and writes every wire type through listenerwire and listenerwire/native and
 // defines no second copy of them. Like natsdial and publish, it is a public package, so the daemon's

@@ -4,8 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/nats-io/nats.go/micro"
-
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -22,7 +21,7 @@ import (
 // last frame, and bound_ended when the read reached the read bound D first. A subject that names no
 // operator identity is refused bad_request; a replica with no free reader, and a read that fails,
 // answer unavailable. A request with no reply subject has no one to answer, and is not taken.
-func (s *Service) serveReplay(ctx context.Context, req micro.Request, request listenerwire.CatchupReplayRequest) (listenerwire.CatchupReplayAnswer, bool) {
+func (s *Service) serveReplay(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupReplayRequest) (listenerwire.CatchupReplayAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupReplayAnswer, bool) {
 		return listenerwire.CatchupReplayAnswer{RequestID: request.RequestID, Refusal: refusal}, true
 	}
@@ -51,7 +50,7 @@ func (s *Service) serveReplay(ctx context.Context, req micro.Request, request li
 	}
 	flushCtx, cancel := context.WithTimeout(ctx, requestWait)
 	defer cancel()
-	if err := s.store.FlushWithContext(flushCtx); err != nil {
+	if err := s.store.Flush(flushCtx); err != nil {
 		s.logger.Warn("catch-up could not confirm a replay's frames before its answer", "operator", operator, "session", request.SessionID, "context", request.ContextID, "request_id", request.RequestID, "error", err)
 	}
 	s.logger.Info("catch-up replayed a context's mailbox to the operator", "operator", operator, "session", request.SessionID, "context", request.ContextID, "request_id", request.RequestID, "after_seq", request.AfterSeq, "last_frame_seq", result.LastFrameSeq)

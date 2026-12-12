@@ -8,6 +8,7 @@
 package listenerwire_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -57,6 +58,9 @@ var catchupBuilders = map[string]func(args []string) (string, error){
 	"CatchupReplaySubject": func(args []string) (string, error) { return listenerwire.CatchupReplaySubject(args[0]) },
 	"CatchupDeadLetterDedupeKey": func(args []string) (string, error) {
 		return listenerwire.CatchupDeadLetterDedupeKey(args[0], args[1], args[2])
+	},
+	"CatchupBudgetKeyDigest": func(args []string) (string, error) {
+		return listenerwire.CatchupBudgetKeyDigest(args[0], args[1])
 	},
 }
 
@@ -128,6 +132,10 @@ var catchupCodecs = map[string]func([]byte) ([]byte, error){
 	"CatchupDeadLetterRecord":          catchupRoundTrip[listenerwire.CatchupDeadLetterRecord],
 	"CatchupDeadLetterNotice":          catchupRoundTrip[listenerwire.CatchupDeadLetterNotice],
 	"CatchupBudgetRecord":              catchupRoundTrip[listenerwire.CatchupBudgetRecord],
+	"CatchupContextHead":               catchupRoundTrip[listenerwire.CatchupContextHead],
+	"CatchupContextCreation":           catchupRoundTrip[listenerwire.CatchupContextCreation],
+	"CatchupContextSync":               catchupRoundTrip[listenerwire.CatchupContextSync],
+	"CatchupOwnerRetirementRequest":    catchupRoundTrip[listenerwire.CatchupOwnerRetirementRequest],
 }
 
 // Each wire type has its committed vector file, every valid value of it decodes, encodes to its
@@ -303,11 +311,13 @@ func TestTheExportListIsTheSessionVerbsAlone(t *testing.T) {
 	}
 }
 
-// Every refusal code an answer vector carries is in the closed list, every code of the list is
-// carried by one, and a refusal of a code outside the list is refused.
+// Every refusal code and reason an answer vector carries is in its closed list, every code and
+// reason of the lists is carried by one, and a refusal of a code or a reason outside its list is
+// refused.
 func TestEveryCatchupRefusalCodeIsInTheClosedList(t *testing.T) {
 	t.Parallel()
 	carried := map[listenerwire.CatchupRefusalCode]bool{}
+	reasons := map[listenerwire.CatchupRefusalReason]bool{}
 	for _, name := range listenerwire.AllCatchupWireTypes {
 		if !strings.HasSuffix(name, "Answer") {
 			continue
@@ -319,7 +329,8 @@ func TestEveryCatchupRefusalCodeIsInTheClosedList(t *testing.T) {
 		for _, row := range vectors.Valid {
 			var answer struct {
 				Refusal *struct {
-					Code listenerwire.CatchupRefusalCode `json:"code"`
+					Code   listenerwire.CatchupRefusalCode   `json:"code"`
+					Reason listenerwire.CatchupRefusalReason `json:"reason"`
 				} `json:"refusal"`
 			}
 			if err := json.Unmarshal([]byte(row.Value), &answer); err != nil {
@@ -332,6 +343,12 @@ func TestEveryCatchupRefusalCodeIsInTheClosedList(t *testing.T) {
 				t.Errorf("%s %q carries %q, which is not in the closed list", name, row.Name, answer.Refusal.Code)
 			}
 			carried[answer.Refusal.Code] = true
+			if reason := answer.Refusal.Reason; reason != "" {
+				if !slices.Contains(listenerwire.AllCatchupRefusalReasons, reason) {
+					t.Errorf("%s %q carries the reason %q, which is not in the closed list", name, row.Name, reason)
+				}
+				reasons[reason] = true
+			}
 		}
 	}
 	for _, code := range listenerwire.AllCatchupRefusalCodes {
@@ -339,12 +356,21 @@ func TestEveryCatchupRefusalCodeIsInTheClosedList(t *testing.T) {
 			t.Errorf("no answer vector carries the refusal %s", code)
 		}
 	}
+	for _, reason := range listenerwire.AllCatchupRefusalReasons {
+		if !reasons[reason] {
+			t.Errorf("no answer vector carries the refusal reason %s", reason)
+		}
+	}
 	if len(slices.Compact(slices.Sorted(slices.Values(listenerwire.AllCatchupRefusalCodes)))) != len(listenerwire.AllCatchupRefusalCodes) {
 		t.Errorf("AllCatchupRefusalCodes names a code twice: %v", listenerwire.AllCatchupRefusalCodes)
 	}
-	unlisted := `{"request_id":"0123456789abcdef0123456789abcdef","refusal":{"code":"not_a_code"}}`
-	if answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer]([]byte(unlisted)); err == nil {
-		t.Errorf("a refusal of an unlisted code decodes as %+v", answer)
+	for _, unlisted := range []string{
+		`{"request_id":"0123456789abcdef0123456789abcdef","refusal":{"code":"not_a_code"}}`,
+		`{"request_id":"0123456789abcdef0123456789abcdef","refusal":{"code":"unavailable","retry_after_ms":1000,"reason":"not_a_reason"}}`,
+	} {
+		if answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer]([]byte(unlisted)); err == nil {
+			t.Errorf("the refusal %s decodes as %+v", unlisted, answer)
+		}
 	}
 }
 
@@ -444,7 +470,7 @@ func TestTheLargestCatchupRequestEncodesWithinItsStatedBytes(t *testing.T) {
 		"retire":     encodedSize(t, listenerwire.CatchupRetireRequest{RequestID: maximalRequestID}),
 		"deadletter": encodedSize(t, listenerwire.CatchupDeadLetterRequest{RequestID: maximalRequestID, MailboxSeq: maximalSeq, Reason: "r" + strings.Repeat("e", listenerwire.CatchupReasonMaxBytes-1), Detail: wideText(listenerwire.CatchupDetailMaxBytes)}),
 		"reserve":    encodedSize(t, listenerwire.CatchupReserveRequest{RequestID: maximalRequestID, PublicationID: maximalRequestID, Source: "a" + strings.Repeat("g", listenerwire.CatchupSourceMaxBytes-1)}),
-		"settle":     encodedSize(t, listenerwire.CatchupSettleRequest{RequestID: maximalRequestID, PublicationID: maximalRequestID, Outcome: listenerwire.CatchupSettleNotCaptured}),
+		"settle":     encodedSize(t, listenerwire.CatchupSettleRequest{RequestID: maximalRequestID, PublicationID: maximalRequestID, Instance: maximalRequestID, Outcome: listenerwire.CatchupSettleNotCaptured}),
 		"read":       encodedSize(t, listenerwire.CatchupStoredReadRequest{RequestID: maximalRequestID, Subject: wideText(native.SubjectMaxBytes), StreamID: maximalStreamID, AfterSeq: &maximalSeq, WaitMs: native.StoredReadMaxWaitMs, Max: native.StoredReadPageMaxItems}),
 		"daemon":     encodedSize(t, listenerwire.CatchupDaemonReadRequest{RequestID: maximalRequestID, Project: "P000000000", Role: roleToken, StreamID: maximalStreamID, AfterSeq: &maximalSeq, WaitMs: native.StoredReadMaxWaitMs, Max: native.StoredReadPageMaxItems}),
 		"replay":     encodedSize(t, listenerwire.CatchupReplayRequest{RequestID: maximalRequestID, SessionID: maximalSessionID, ContextID: maximalContextID, AfterSeq: maximalSeq}),
@@ -479,54 +505,300 @@ func TestTheLargestCatchupRequestEncodesWithinItsStatedBytes(t *testing.T) {
 	}
 }
 
-// The budget record is bounded by its encoding rather than by a count of reservations: a record
-// whose reservations bring it to exactly CatchupBudgetRecordMaxBytes is written and read back, and
-// one byte more is refused by the encoder and by the decoder.
+// Spec v51 states the sender budget's sizes: an entry encodes in at most CatchupBudgetEntryMaxBytes
+// and a separating comma, and the record's own fields in at most CatchupBudgetRecordFieldsMaxBytes,
+// so the largest record, CatchupBudgetEntriesMax entries at the largest burst of 2,000 and the
+// rate's largest of 60,000 a minute, in CatchupBudgetRecordMaxBytes, 966,050 bytes. The largest
+// legal record, its balance the largest burst, every time the largest number, the burst's entries
+// open and the rest charged, encodes within those sizes and is read back; one entry more is
+// refused by the encoder, and an encoding one byte past CatchupBudgetRecordMaxBytes by the
+// decoder, while one of exactly that many bytes decodes.
 func TestTheLargestBudgetRecordEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
-	// The session id starts at one byte and takes the room left after the last whole reservation,
-	// since each of its bytes JSON writes as one.
-	record := listenerwire.CatchupBudgetRecord{
-		SessionID:  "a",
-		Balance:    maximalSeq,
-		RefilledAt: maximalTime,
+	if stated := listenerwire.CatchupBudgetEntriesMax*(listenerwire.CatchupBudgetEntryMaxBytes+1) + listenerwire.CatchupBudgetRecordFieldsMaxBytes; listenerwire.CatchupBudgetRecordMaxBytes != stated {
+		t.Errorf("CatchupBudgetRecordMaxBytes is %d, but %d entries of %d bytes and a comma with %d bytes of fields are %d",
+			listenerwire.CatchupBudgetRecordMaxBytes, listenerwire.CatchupBudgetEntriesMax, listenerwire.CatchupBudgetEntryMaxBytes, listenerwire.CatchupBudgetRecordFieldsMaxBytes, stated)
 	}
-	entry := func(i int) listenerwire.CatchupBudgetReservation {
-		return listenerwire.CatchupBudgetReservation{PublicationID: fmt.Sprintf("%032x", i), Charge: maximalSeq, ReservedAt: maximalTime}
+	if listenerwire.CatchupBudgetRecordMaxBytes != 966050 {
+		t.Errorf("CatchupBudgetRecordMaxBytes is %d, want v51's 966,050", listenerwire.CatchupBudgetRecordMaxBytes)
 	}
-	base := encodedSize(t, record)
-	record.Reservations = []listenerwire.CatchupBudgetReservation{entry(0)}
-	one := encodedSize(t, record) - base
-	// Each reservation after the first adds its encoding and a comma; the room left after the
-	// last whole one is filled by that many more bytes of the session id.
-	count := 1 + (listenerwire.CatchupBudgetRecordMaxBytes-base-one)/(one+1)
-	room := listenerwire.CatchupBudgetRecordMaxBytes - base - one - (count-1)*(one+1)
-	if 1+room > native.SessionIDMaxBytes {
-		t.Fatalf("UNKNOWN: %d bytes of room are more than a session id can fill", room)
+	entry := func(i int) listenerwire.CatchupBudgetEntry {
+		e := listenerwire.CatchupBudgetEntry{KeyDigest: fmt.Sprintf("%064x", i), Instance: strings.Repeat("f", 32)}
+		if i < listenerwire.CatchupSenderBurstMax {
+			e.OpenMadeMicros = &maximalSeq
+		} else {
+			e.ChargedMadeMicros = &maximalSeq
+		}
+		return e
 	}
-	record.Reservations = make([]listenerwire.CatchupBudgetReservation, count)
-	for i := range count {
-		record.Reservations[i] = entry(i)
+	record := listenerwire.CatchupBudgetRecord{Balance: listenerwire.CatchupSenderBurstMax, RefilledMicros: maximalSeq}
+	fields := encodedSize(t, record)
+	if fields > listenerwire.CatchupBudgetRecordFieldsMaxBytes {
+		t.Errorf("the largest budget record's own fields encode to %d bytes, past %d", fields, listenerwire.CatchupBudgetRecordFieldsMaxBytes)
 	}
-	record.SessionID = strings.Repeat("a", 1+room)
+	for _, i := range []int{0, listenerwire.CatchupSenderBurstMax} {
+		one := record
+		one.Entries = []listenerwire.CatchupBudgetEntry{entry(i)}
+		if size := encodedSize(t, one) - fields; size > listenerwire.CatchupBudgetEntryMaxBytes {
+			t.Errorf("the largest entry %+v encodes to %d bytes, past %d", one.Entries[0], size, listenerwire.CatchupBudgetEntryMaxBytes)
+		}
+	}
+	record.Entries = make([]listenerwire.CatchupBudgetEntry, listenerwire.CatchupBudgetEntriesMax)
+	for i := range record.Entries {
+		record.Entries[i] = entry(i)
+	}
 	raw, err := listenerwire.EncodeCatchup(record)
 	if err != nil {
 		t.Fatalf("EncodeCatchup(the largest budget record): %v", err)
 	}
-	t.Logf("the largest budget record holds %d reservations and encodes to %d bytes", count, len(raw))
-	if len(raw) != listenerwire.CatchupBudgetRecordMaxBytes {
-		t.Fatalf("the largest budget record encodes to %d bytes, want CatchupBudgetRecordMaxBytes = %d", len(raw), listenerwire.CatchupBudgetRecordMaxBytes)
+	t.Logf("the largest budget record holds %d entries and encodes to %d bytes, its own fields to %d", len(record.Entries), len(raw), fields)
+	if len(raw) > listenerwire.CatchupBudgetRecordMaxBytes {
+		t.Fatalf("the largest budget record encodes to %d bytes, past CatchupBudgetRecordMaxBytes = %d", len(raw), listenerwire.CatchupBudgetRecordMaxBytes)
 	}
-	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupBudgetRecord](raw); err != nil {
+	decoded, err := listenerwire.DecodeCatchup[listenerwire.CatchupBudgetRecord](raw)
+	if err != nil {
 		t.Errorf("DecodeCatchup(the largest budget record): %v", err)
 	}
 	over := record
-	over.Reservations = append(slices.Clone(record.Reservations), entry(count))
+	over.Entries = append(slices.Clone(record.Entries), entry(listenerwire.CatchupBudgetEntriesMax))
 	if raw, err := listenerwire.EncodeCatchup(over); err == nil {
-		t.Errorf("a budget record past its bound encodes to %d bytes, want a refusal", len(raw))
+		t.Errorf("a budget record of %d entries encodes to %d bytes, want a refusal", len(over.Entries), len(raw))
 	}
-	longer := strings.Replace(string(raw), `,"refilled_at"`, ` ,"refilled_at"`, 1)
-	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupBudgetRecord]([]byte(longer)); err == nil {
+	padded := func(spaces int) []byte {
+		return []byte(strings.Replace(string(raw), `,"e"`, ","+strings.Repeat(" ", spaces)+`"e"`, 1))
+	}
+	room := listenerwire.CatchupBudgetRecordMaxBytes - len(raw)
+	if got, err := listenerwire.DecodeCatchup[listenerwire.CatchupBudgetRecord](padded(room)); err != nil || !reflect.DeepEqual(got, decoded) {
+		t.Errorf("the largest budget record padded to CatchupBudgetRecordMaxBytes decodes to a record equal to its own %t (%v), want it read back", reflect.DeepEqual(got, decoded), err)
+	}
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupBudgetRecord](padded(room + 1)); err == nil {
 		t.Errorf("a budget record one byte past CatchupBudgetRecordMaxBytes decodes")
+	}
+}
+
+// readCatchupRows reads the committed vector file of a context value that is bytes rather than
+// JSON, a topic text or the authority parts, whose rows name each value in standard base64, which
+// encoding/json reads into a []byte.
+func readCatchupRows[Row any](t *testing.T, name string) (valid, refused []Row) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "catchup", name+".json"))
+	if err != nil {
+		t.Fatalf("%s has no committed vector: %v", name, err)
+	}
+	var file struct {
+		Type    string `json:"type"`
+		Valid   []Row  `json:"valid"`
+		Refused []Row  `json:"refused"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatalf("decode testdata/catchup/%s.json: %v", name, err)
+	}
+	if file.Type != name || len(file.Valid) == 0 || len(file.Refused) == 0 {
+		t.Fatalf("testdata/catchup/%s.json names type %q with %d valid and %d refused values; want %s with at least one of each",
+			name, file.Type, len(file.Valid), len(file.Refused), name)
+	}
+	return file.Valid, file.Refused
+}
+
+// Each committed topic text decodes to its topic and its topic encodes to it, and each refused
+// value is refused. src/envoy-catchup.test.ts runs the same file.
+func TestEveryCatchupTopicTextVectorDecodesAndEncodes(t *testing.T) {
+	t.Parallel()
+	type row struct {
+		Name  string `json:"name"`
+		Bytes []byte `json:"bytes"`
+		Topic string `json:"topic"`
+	}
+	valid, refused := readCatchupRows[row](t, "CatchupTopicText")
+	for _, r := range valid {
+		if topic, err := listenerwire.DecodeCatchupTopicText(r.Bytes); err != nil || topic != r.Topic {
+			t.Errorf("valid %q decodes to %.40q, %v; want %.40q", r.Name, topic, err, r.Topic)
+		}
+		if encoded, err := listenerwire.EncodeCatchupTopicText(r.Topic); err != nil || !bytes.Equal(encoded, r.Bytes) {
+			t.Errorf("valid %q encodes to %.40q, %v; want %.40q", r.Name, encoded, err, r.Bytes)
+		}
+	}
+	for _, r := range refused {
+		if topic, err := listenerwire.DecodeCatchupTopicText(r.Bytes); err == nil {
+			t.Errorf("refused %q decodes to %.40q", r.Name, topic)
+		}
+	}
+}
+
+// Each committed authority's parts decode to it, it encodes to them and its context id is the
+// one native.ContextID gives, and each refused set of parts is refused. src/envoy-catchup.test.ts
+// runs the same file.
+func TestEveryCatchupAuthorityPartsVectorDecodesAndEncodes(t *testing.T) {
+	t.Parallel()
+	type row struct {
+		Name     string   `json:"name"`
+		SID      string   `json:"sid"`
+		Ctx      string   `json:"ctx"`
+		Parts    [][]byte `json:"parts"`
+		Scope    string   `json:"scope"`
+		ReadOnly bool     `json:"read_only"`
+		Projects []string `json:"projects"`
+	}
+	valid, refused := readCatchupRows[row](t, "CatchupAuthorityParts")
+	for _, r := range valid {
+		if ctx, err := native.ContextID(r.SID, r.Scope, r.ReadOnly, r.Projects); err != nil || ctx != r.Ctx {
+			t.Errorf("valid %q names context %s, but its authority's id is %s, %v", r.Name, r.Ctx, ctx, err)
+		}
+		scope, readOnly, projects, err := listenerwire.DecodeCatchupAuthorityParts(r.SID, r.Ctx, r.Parts)
+		if err != nil || scope != r.Scope || readOnly != r.ReadOnly || !slices.Equal(projects, r.Projects) {
+			t.Errorf("valid %q decodes to %q, %t, %q, %v; want %q, %t, %q", r.Name, scope, readOnly, projects, err, r.Scope, r.ReadOnly, r.Projects)
+		}
+		parts, err := listenerwire.EncodeCatchupAuthorityParts(r.SID, r.Scope, r.ReadOnly, r.Projects)
+		if err != nil || !reflect.DeepEqual(parts, r.Parts) {
+			t.Errorf("valid %q encodes to %q, %v; want %q", r.Name, parts, err, r.Parts)
+		}
+	}
+	for _, r := range refused {
+		if scope, readOnly, projects, err := listenerwire.DecodeCatchupAuthorityParts(r.SID, r.Ctx, r.Parts); err == nil {
+			t.Errorf("refused %q decodes to %.40q, %t, %q", r.Name, scope, readOnly, projects)
+		}
+	}
+}
+
+// The largest legal value of each of a context's records encodes within its stated bytes, each
+// the encoding with every field at its longest and numbers of 20 digits: a head, the collection
+// record of an abandoned creation and an owner's retirement request below theirs, since the
+// codecs write numbers of at most native.JSONSequenceMax, 16 digits, and a creation record and a
+// sync record, whose every field is fixed, to exactly 21 bytes and CatchupContextSyncMaxBytes. A
+// head one list item past its bound is refused, one padded to exactly CatchupContextHeadMaxBytes
+// decodes and one byte more does not. A topic text is at most CatchupTopicMaxBytes, and an
+// authority past one part spans parts of CatchupAuthorityPartMaxBytes, the last one shorter, and
+// one part one byte past that is refused.
+func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T) {
+	t.Parallel()
+	digests := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("%064x", i)
+		}
+		return out
+	}
+	// Each touched topic follows false and followed false, the longer word of a JSON boolean.
+	touched := make([]listenerwire.CatchupHeadTouch, 2*listenerwire.CatchupTopicsMax)
+	for i, digest := range digests(len(touched)) {
+		touched[i] = listenerwire.CatchupHeadTouch{T: digest}
+	}
+	head := listenerwire.CatchupContextHead{
+		Status:       listenerwire.CatchupStatusRegistered,
+		StatusBefore: listenerwire.CatchupStatusRegistered,
+		Registration: listenerwire.CatchupHeadRegistration{
+			Seq:       &maximalSeq,
+			Stream:    strings.Repeat("f", 64),
+			ID:        maximalRequestID,
+			Accepted:  digests(listenerwire.CatchupTopicsMax),
+			Watermark: listenerwire.CatchupHeadWatermark{Seq: maximalSeq, At: maximalTime},
+			Transfer:  &listenerwire.CatchupHeadTransfer{ID: maximalRequestID, Start: maximalSeq},
+		},
+		Follows: digests(listenerwire.CatchupTopicsMax),
+		// An owner's retirement member comes only with a retirement change.
+		Change:     listenerwire.CatchupHeadChange{ID: maximalRequestID, Kind: listenerwire.CatchupChangeRetirement, Topics: touched},
+		Parts:      maximalSeq,
+		Retirement: &listenerwire.CatchupHeadRetirement{Term: maximalSeq, Revision: maximalSeq},
+		Collect:    &listenerwire.CatchupHeadCollect{Keys: maximalSeq},
+		Lost:       listenerwire.CatchupLostStale,
+	}
+	raw, err := listenerwire.EncodeCatchup(head)
+	if err != nil {
+		t.Fatalf("EncodeCatchup(the largest head): %v", err)
+	}
+	t.Logf("the largest head encodes to %d bytes", len(raw))
+	if len(raw) > listenerwire.CatchupContextHeadMaxBytes {
+		t.Errorf("the largest head encodes to %d bytes, past CatchupContextHeadMaxBytes = %d", len(raw), listenerwire.CatchupContextHeadMaxBytes)
+	}
+	padded := func(spaces int) []byte {
+		return []byte(strings.Replace(string(raw), `,"follows"`, ","+strings.Repeat(" ", spaces)+`"follows"`, 1))
+	}
+	room := listenerwire.CatchupContextHeadMaxBytes - len(raw)
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](padded(room)); err != nil {
+		t.Errorf("a head of exactly CatchupContextHeadMaxBytes is refused: %v", err)
+	}
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](padded(room + 1)); err == nil {
+		t.Errorf("a head one byte past CatchupContextHeadMaxBytes decodes")
+	}
+	pastAccepted, pastFollows, pastTouched := head, head, head
+	pastAccepted.Registration.Accepted = digests(listenerwire.CatchupTopicsMax + 1)
+	pastFollows.Follows = digests(listenerwire.CatchupTopicsMax + 1)
+	pastTouched.Change.Topics = append(slices.Clone(touched), listenerwire.CatchupHeadTouch{T: strings.Repeat("e", 64)})
+	for name, over := range map[string]listenerwire.CatchupContextHead{
+		"accepted digests": pastAccepted, "followed digests": pastFollows, "touched topics": pastTouched,
+	} {
+		if raw, err := listenerwire.EncodeCatchup(over); err == nil {
+			t.Errorf("a head with its %s one past their bound encodes to %d bytes, want a refusal", name, len(raw))
+		}
+	}
+
+	creation, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextCreation{Create: true})
+	if err != nil || string(creation) != `{"v":1,"create":true}` {
+		t.Errorf("a creation record encodes to %s, %v; want the 21 bytes {\"v\":1,\"create\":true}", creation, err)
+	}
+	abandoned := encodedSize(t, listenerwire.CatchupContextCreation{Create: true, Collect: &listenerwire.CatchupHeadCollect{Keys: maximalSeq}})
+	sync := encodedSize(t, listenerwire.CatchupContextSync{Nonce: maximalRequestID})
+	request := encodedSize(t, listenerwire.CatchupOwnerRetirementRequest{SessionID: maximalSessionID, ContextID: maximalContextID, Term: maximalSeq, Revision: maximalSeq})
+	t.Logf("the largest abandoned creation, sync record and owner's retirement request encode to %d, %d and %d bytes", abandoned, sync, request)
+	if abandoned > listenerwire.CatchupContextCreationMaxBytes {
+		t.Errorf("the largest collection record of an abandoned creation encodes to %d bytes, past CatchupContextCreationMaxBytes = %d", abandoned, listenerwire.CatchupContextCreationMaxBytes)
+	}
+	if sync != listenerwire.CatchupContextSyncMaxBytes {
+		t.Errorf("a sync record encodes to %d bytes, want CatchupContextSyncMaxBytes = %d", sync, listenerwire.CatchupContextSyncMaxBytes)
+	}
+	if request > listenerwire.CatchupOwnerRetirementRequestMaxBytes {
+		t.Errorf("the largest owner's retirement request encodes to %d bytes, past CatchupOwnerRetirementRequestMaxBytes = %d", request, listenerwire.CatchupOwnerRetirementRequestMaxBytes)
+	}
+
+	longest := "notifications." + strings.Repeat("t", listenerwire.CatchupTopicMaxBytes-len("notifications."))
+	if text, err := listenerwire.EncodeCatchupTopicText(longest); err != nil || len(text) != listenerwire.CatchupTopicMaxBytes {
+		t.Errorf("the longest topic text encodes to %d bytes, %v; want CatchupTopicMaxBytes = %d", len(text), err, listenerwire.CatchupTopicMaxBytes)
+	}
+	if _, err := listenerwire.EncodeCatchupTopicText(longest + "t"); err == nil {
+		t.Errorf("a topic text one byte past CatchupTopicMaxBytes encodes")
+	}
+	if _, err := listenerwire.DecodeCatchupTopicText([]byte(longest + "t")); err == nil {
+		t.Errorf("a topic text one byte past CatchupTopicMaxBytes decodes")
+	}
+
+	const sid = "ses_a"
+	scope, projects := strings.Repeat("s", 2*listenerwire.CatchupAuthorityPartMaxBytes+1000), []string{"INFRA", "LEGION"}
+	ctx, err := native.ContextID(sid, scope, false, projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(sid, scope, false, projects)
+	if err != nil {
+		t.Fatalf("EncodeCatchupAuthorityParts(an authority past two parts): %v", err)
+	}
+	sizes := make([]int, len(parts))
+	for i, part := range parts {
+		sizes[i] = len(part)
+	}
+	last := 1000 + len(`["envoy-context-v1","ses_a","",false,["INFRA","LEGION"]]`)
+	if want := []int{listenerwire.CatchupAuthorityPartMaxBytes, listenerwire.CatchupAuthorityPartMaxBytes, last}; !slices.Equal(sizes, want) {
+		t.Errorf("an authority past two parts spans parts of %v bytes, want %v", sizes, want)
+	}
+	if gotScope, readOnly, gotProjects, err := listenerwire.DecodeCatchupAuthorityParts(sid, ctx, parts); err != nil || gotScope != scope || readOnly || !slices.Equal(gotProjects, projects) {
+		t.Errorf("an authority past two parts decodes to a scope of %d bytes, %t, %q, %v", len(gotScope), readOnly, gotProjects, err)
+	}
+	reversed := slices.Clone(parts)
+	slices.Reverse(reversed)
+	if _, _, _, err := listenerwire.DecodeCatchupAuthorityParts(sid, ctx, reversed); err == nil {
+		t.Errorf("an authority's parts in reverse order decode")
+	}
+	// One part one byte past the bound is refused, though its bytes are the authority's.
+	wide := strings.Repeat("s", listenerwire.CatchupAuthorityPartMaxBytes+1-len(`["envoy-context-v1","ses_a","",false,[]]`))
+	wideCtx, err := native.ContextID(sid, wide, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wideParts, err := listenerwire.EncodeCatchupAuthorityParts(sid, wide, false, nil)
+	if err != nil || len(wideParts) != 2 || len(wideParts[0]) != listenerwire.CatchupAuthorityPartMaxBytes || len(wideParts[1]) != 1 {
+		t.Fatalf("an authority one byte past one part encodes to %d parts, %v; want one of CatchupAuthorityPartMaxBytes and one of 1 byte", len(wideParts), err)
+	}
+	whole := append(slices.Clone(wideParts[0]), wideParts[1]...)
+	if _, _, _, err := listenerwire.DecodeCatchupAuthorityParts(sid, wideCtx, [][]byte{whole}); err == nil {
+		t.Errorf("one authority part of CatchupAuthorityPartMaxBytes + 1 bytes decodes")
 	}
 }

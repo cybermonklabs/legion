@@ -122,11 +122,17 @@ func answerCall[T listenerwire.CatchupWireType](t *testing.T, call *serviceCall,
 	call.answer <- data
 }
 
-// reserved answers reserve request call with counted.
-func reserved(t *testing.T, call *serviceCall, counted bool) {
+// reserved answers reserve request call with counted, under a fresh instance where counted, and
+// returns that instance, which the reservation's settle names.
+func reserved(t *testing.T, call *serviceCall, counted bool) string {
 	t.Helper()
 	req := decodeCall[listenerwire.CatchupReserveRequest](t, call)
-	answerCall(t, call, listenerwire.CatchupReserveAnswer{RequestID: req.RequestID, Result: &listenerwire.CatchupReserveResult{Counted: counted}})
+	var instance string
+	if counted {
+		instance = id.New()
+	}
+	answerCall(t, call, listenerwire.CatchupReserveAnswer{RequestID: req.RequestID, Result: &listenerwire.CatchupReserveResult{Counted: counted, Instance: instance}})
+	return instance
 }
 
 // settled answers settle request call with refunded, and returns the request.
@@ -234,11 +240,12 @@ func TestASendThatCannotCarryABodyIsRefusedBeforeAnythingGoesOut(t *testing.T) {
 
 // An agent's send is reserved first, under its publication id and source, with no store while the
 // reservation waits; then stored under the same id as its Nats-Msg-Id, its body the envelope's
-// JSON; then settled by the store's answer under the same id, each request under a request id of
-// its own. A send of another source reserves and settles nothing, and an uncounted reservation is
-// not settled. Catches: a publish before or without its reservation, a store under another id
-// than the reservation's, a settle that names another publication, and a request id reused across
-// requests.
+// JSON; then settled by the store's answer under the same id and the instance the reservation
+// answered, each request under a request id of its own. A send of another source reserves and
+// settles nothing, and an uncounted reservation is not settled. Catches: a publish before or
+// without its reservation, a store under another id than the reservation's, a settle that names
+// another publication or not the reservation's instance, which settles no charge this send took,
+// and a request id reused across requests.
 func TestAnAgentSendIsReservedThenStoredThenSettledUnderOneID(t *testing.T) {
 	t.Parallel()
 	r := startSessionRig(t, nil, nil)
@@ -253,7 +260,7 @@ func TestAnAgentSendIsReservedThenStoredThenSettledUnderOneID(t *testing.T) {
 	_, stored := r.stores.read()
 	testwait.Quiet(t, "a store before the reservation's answer", stored, 50*time.Millisecond,
 		"the send waits on its reservation's reply and shows no state of its own until it comes")
-	reserved(t, call, true)
+	instance := reserved(t, call, true)
 	store := awaitRecorded(t, "the store", r.stores, func(all []storeCall) (storeCall, bool) {
 		if len(all) == 0 {
 			return storeCall{}, false
@@ -268,8 +275,8 @@ func TestAnAgentSendIsReservedThenStoredThenSettledUnderOneID(t *testing.T) {
 		t.Fatalf("the send stored %s under %q, want %s under %q with the envelope's JSON", store.subject, store.msgID, sendSubject, id.Text)
 	}
 	settle := settled(t, r.sendCall(listenerwire.CatchupVerbSettle, 1), false)
-	if settle.PublicationID != id.Text || settle.Outcome != listenerwire.CatchupSettleStored || settle.RequestID == reserve.RequestID {
-		t.Fatalf("the settle asked %+v after reservation %s, want the publication's stored outcome under a request id of its own", settle, reserve.RequestID)
+	if settle.PublicationID != id.Text || settle.Instance != instance || settle.Outcome != listenerwire.CatchupSettleStored || settle.RequestID == reserve.RequestID {
+		t.Fatalf("the settle asked %+v after reservation %s answered instance %s, want the publication's stored outcome under that instance and a request id of its own", settle, reserve.RequestID, instance)
 	}
 	result := testwait.Receive(t, "the send", results)
 	if result.err != nil || result.sent != (nativeclient.Sent{Stored: publish.Stored{Result: publish.ResultStored, Sequence: 1}, Counted: true, Settled: true}) {
@@ -294,51 +301,61 @@ func TestAnAgentSendIsReservedThenStoredThenSettledUnderOneID(t *testing.T) {
 }
 
 // A reservation that gets no answer within StoreAnswer, on the session's clock, an unavailable
-// answer and an answer naming another request each publish nothing and answer *Unavailable: after
-// the service's one second where the session got no answer it takes, and after the wait the
-// unavailable answer names. Any other refusal is the caller's exactly as the service answered it. Catches:
-// a send that publishes when its reservation is unanswered, one that waits on the wall clock, one
-// that takes an answer of another request, and one that turns rate_limited into a retry of its own.
+// answer, the sender's empty budget and an answer naming another request each publish nothing,
+// settle nothing and answer *Unavailable: after the service's one second where the session got no
+// answer it takes, and after the wait an unavailable answer names. The empty budget's answer,
+// unavailable with the reason sender_rate_limited, gives the caller that reason beside its wait.
+// A refusal of any other code is the caller's exactly as the service answered it. Catches: a send
+// that publishes when its reservation is unanswered or its sender's budget is empty, one that
+// waits on the wall clock, one that takes an answer of another request, one that reports the
+// empty budget as a refusal or drops its reason or its wait, and one that turns another refusal
+// into a retry.
 func TestAReservationWithNoAnswerOrARefusalPublishesNothing(t *testing.T) {
 	t.Parallel()
 	r := startSessionRig(t, nil, nil)
-	unavailable := func(results <-chan sendResult, want time.Duration) {
+	unavailable := func(results <-chan sendResult, want time.Duration, reason listenerwire.CatchupRefusalReason) {
 		t.Helper()
 		got := testwait.Receive(t, "the send", results)
 		var u *nativeclient.Unavailable
-		if !errors.As(got.err, &u) || u.RetryAfter != want {
-			t.Fatalf("the send answered %+v, %v, want *Unavailable after %s", got.sent, got.err, want)
+		if !errors.As(got.err, &u) || u.RetryAfter != want || u.Reason != reason {
+			t.Fatalf("the send answered %+v, %v, want *Unavailable after %s with reason %q", got.sent, got.err, want, reason)
 		}
 	}
 
 	results := sendAsync(t, r.s, newSendID(t, r.s), sendEnvelope("agent", 1))
 	r.sendCall(listenerwire.CatchupVerbReserve, 1)
 	r.clock.Advance(nativeclient.DefaultStoreAnswer)
-	unavailable(results, time.Second)
+	unavailable(results, time.Second, "")
 
 	retry := uint64(2500)
 	results = sendAsync(t, r.s, newSendID(t, r.s), sendEnvelope("agent", 2))
 	call := r.sendCall(listenerwire.CatchupVerbReserve, 2)
 	answerCall(t, call, listenerwire.CatchupReserveAnswer{RequestID: decodeCall[listenerwire.CatchupReserveRequest](t, call).RequestID,
 		Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &retry}})
-	unavailable(results, 2500*time.Millisecond)
+	unavailable(results, 2500*time.Millisecond, "")
 
 	results = sendAsync(t, r.s, newSendID(t, r.s), sendEnvelope("agent", 4))
-	answerCall(t, r.sendCall(listenerwire.CatchupVerbReserve, 3), listenerwire.CatchupReserveAnswer{RequestID: id.New(), Result: &listenerwire.CatchupReserveResult{Counted: true}})
-	unavailable(results, time.Second)
+	answerCall(t, r.sendCall(listenerwire.CatchupVerbReserve, 3), listenerwire.CatchupReserveAnswer{RequestID: id.New(), Result: &listenerwire.CatchupReserveResult{Counted: true, Instance: id.New()}})
+	unavailable(results, time.Second, "")
 	if c := r.countOf(nativeclient.CountReplyRefused, 1); !strings.HasPrefix(c.Detail, "reserve:") {
 		t.Fatalf("the answer of another request was counted as %+v", c)
 	}
 
 	limited := uint64(1234)
-	refusal := listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRateLimited, RetryAfterMs: &limited}
 	results = sendAsync(t, r.s, newSendID(t, r.s), sendEnvelope("agent", 5))
 	call = r.sendCall(listenerwire.CatchupVerbReserve, 4)
+	answerCall(t, call, listenerwire.CatchupReserveAnswer{RequestID: decodeCall[listenerwire.CatchupReserveRequest](t, call).RequestID,
+		Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &limited, Reason: listenerwire.CatchupReasonSenderRateLimited}})
+	unavailable(results, 1234*time.Millisecond, listenerwire.CatchupReasonSenderRateLimited)
+
+	refusal := listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalBadRequest}
+	results = sendAsync(t, r.s, newSendID(t, r.s), sendEnvelope("agent", 6))
+	call = r.sendCall(listenerwire.CatchupVerbReserve, 5)
 	answerCall(t, call, listenerwire.CatchupReserveAnswer{RequestID: decodeCall[listenerwire.CatchupReserveRequest](t, call).RequestID, Refusal: &refusal})
-	got := testwait.Receive(t, "the rate-limited send", results)
+	got := testwait.Receive(t, "the refused send", results)
 	var refused *nativeclient.ReservationRefused
-	if !errors.As(got.err, &refused) || refused.Refusal.Code != refusal.Code || refused.Refusal.RetryAfterMs == nil || *refused.Refusal.RetryAfterMs != limited {
-		t.Fatalf("the rate-limited send answered %v, want the service's refusal %+v unchanged", got.err, refusal)
+	if !errors.As(got.err, &refused) || refused.Refusal != refusal {
+		t.Fatalf("the refused send answered %v, want the service's refusal %+v unchanged", got.err, refusal)
 	}
 	if n := len(r.stores.all()); n != 0 {
 		t.Fatalf("sends whose reservations were not granted stored %d messages", n)

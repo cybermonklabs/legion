@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nats-io/nats.go/jetstream"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -211,17 +209,16 @@ func (s *Service) transferKey(ctx context.Context, sid string) (native.Transfer,
 }
 
 // notificationsIdentity is ENVOY_NOTIFICATIONS' identity now, from its stream metadata, which its
-// leader answers: the source stream a transfer's source_stream_id names.
+// leader answers (bus.Client.StreamStatus): the source stream a transfer's source_stream_id names.
 func (s *Service) notificationsIdentity(ctx context.Context) (string, error) {
-	info, err := s.notifications.Info(ctx)
+	status, err := s.store.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
 		return "", fmt.Errorf("read the stream information of %s: %w", bus.Stream, err)
 	}
-	identity := info.Config.Metadata[bus.StreamIDMetadataKey]
-	if identity == "" {
+	if status.ID == "" {
 		return "", fmt.Errorf("%s names no stream identity under its metadata key %s", bus.Stream, bus.StreamIDMetadataKey)
 	}
-	return identity, nil
+	return status.ID, nil
 }
 
 // activationRecorded reports whether a registration record of session sid holds the activation of
@@ -230,8 +227,8 @@ func (s *Service) notificationsIdentity(ctx context.Context) (string, error) {
 func (s *Service) activationRecorded(ctx context.Context, sid, transferID string) (bool, error) {
 	filter := contextFilter(sid)
 	for next := uint64(1); ; {
-		msg, err := bus.NextBySubject(ctx, s.js, bus.Stream, filter, next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		msg, err := s.store.NextBySubject(ctx, bus.Stream, filter, next)
+		if errors.Is(err, bus.ErrNoMessage) {
 			return false, nil
 		}
 		if err != nil {

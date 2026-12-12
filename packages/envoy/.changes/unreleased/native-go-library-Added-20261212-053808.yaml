@@ -38,8 +38,11 @@ body: |-
   acknowledgement's retry is answered duplicate and the stream keeps one copy;
   it reserves an agent's send with the catch-up service's sender budget before
   it publishes, publishes nothing when the reservation goes unanswered or is
-  answered unavailable, returns any other refusal as the service answered it,
-  settles the reservation by the publish's answer, and refuses a send with no
+  answered unavailable, returns the sender's empty budget as a retryable
+  `nativeclient.Unavailable` that names the reason `sender_rate_limited` and
+  the wait, after which the same publication id goes again, returns any other
+  refusal as the service answered it, settles the reservation by the publish's
+  answer under the instance the reservation named, and refuses a send with no
   body or one past the source admission limit before anything is sent.
 time: 2026-12-12T05:38:08Z
 custom:

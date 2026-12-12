@@ -274,8 +274,8 @@ func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans listene
 	m.disarm(c, TimerRegistration)
 	ref, r := ans.Refusal, ans.Result
 	if ref != nil || r == nil {
-		// transfer_pending, unavailable and rate_limited ask for the same registration again after
-		// their interval, with no gap and no delivery.
+		// transfer_pending and unavailable ask for the same registration again after their
+		// interval, with no gap and no delivery.
 		m.arm(c, TimerRegistration, now.Add(m.refusalWait(c, ref)))
 		return
 	}
@@ -394,7 +394,7 @@ func (m *Machine) requestFailed(c *contextState, now time.Time, verb listenerwir
 // retryable says a refusal asks for the same request again after its interval.
 func retryable(code listenerwire.CatchupRefusalCode) bool {
 	switch code {
-	case listenerwire.CatchupRefusalUnavailable, listenerwire.CatchupRefusalTransferPending, listenerwire.CatchupRefusalRateLimited:
+	case listenerwire.CatchupRefusalUnavailable, listenerwire.CatchupRefusalTransferPending:
 		return true
 	}
 	return false

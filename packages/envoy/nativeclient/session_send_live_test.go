@@ -6,13 +6,17 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -71,6 +75,17 @@ func (r *liveRig) budget() listenerwire.CatchupBudgetRecord {
 	return record
 }
 
+// openReservations is how many of b's entries are reservations not yet settled.
+func openReservations(b listenerwire.CatchupBudgetRecord) int {
+	n := 0
+	for _, e := range b.Entries {
+		if e.OpenMadeMicros != nil {
+			n++
+		}
+	}
+	return n
+}
+
 // sentOn is how many messages ENVOY_NOTIFICATIONS holds on subject.
 func (r *liveRig) sentOn(subject string) uint64 {
 	r.t.Helper()
@@ -95,14 +110,50 @@ func (r *liveRig) nextSequence() uint64 {
 	return stream.CachedInfo().State.LastSeq + 1
 }
 
+// reservationsSent is each reservation the session sent on its context's reserve subject, as the
+// tap read it on the session's wire, decoded, in the order it sent them.
+func (r *liveRig) reservationsSent(tap *wireTap) []listenerwire.CatchupReserveRequest {
+	r.t.Helper()
+	subject := serviceSubject(r.t, listenerwire.CatchupVerbReserve, r.ctx)
+	var sent []listenerwire.CatchupReserveRequest
+	for _, m := range sentOn(tap.carried.all(), subject) {
+		request, err := listenerwire.DecodeCatchup[listenerwire.CatchupReserveRequest](m.body)
+		if err != nil {
+			r.t.Fatalf("the session sent %q on %s, which is no reservation: %v", m.body, subject, err)
+		}
+		sent = append(sent, request)
+	}
+	return sent
+}
+
+// reservationAnswer is the service's answer to reservation request id, as the tap read it reach
+// the session. A Send returns only after its connection has read that answer, so the tap holds it
+// by then.
+func (r *liveRig) reservationAnswer(tap *wireTap, id string) listenerwire.CatchupReserveAnswer {
+	r.t.Helper()
+	for _, m := range messagesOf(tap.carried.all(), false) {
+		if !bytes.Contains(m.body, []byte(id)) {
+			continue
+		}
+		if answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupReserveAnswer](m.body); err == nil && answer.RequestID == id {
+			return answer
+		}
+	}
+	r.t.Fatalf("no answer of reservation %s reached the session", id)
+	return listenerwire.CatchupReserveAnswer{}
+}
+
 // libs-v-send-dial, stable publication ids through a lost acknowledgement: the stream stores an
 // agent's send whose acknowledgement the proxy holds back; the send ends at its acknowledgement
-// wait, on the session's clock, as an outage it settles uncertain, which keeps the charge. The
-// caller's retry under the same publication id reserves again, is answered duplicate with the
-// first copy's sequence, and settles duplicate, which gives the retry's charge back: the stream
-// holds one copy, and the budget is charged once. Catches: a retry under a new id, which stores a
-// second copy, a lost acknowledgement read as a refusal, which refunds a stored message, and a
-// duplicate settled as stored, which charges one message twice.
+// wait, on the session's clock, as an outage it settles uncertain under its reservation's
+// instance, which keeps the charge and closes the reservation. The caller's retry under the same
+// publication id is answered by that reservation, under its instance, with no new charge; the
+// stream answers it duplicate with the first copy's sequence, and its duplicate settle gives
+// nothing back, since that reservation is settled already: the stream holds one copy, and the
+// budget is charged once, with no reservation left open. Catches: a retry under a new id, which
+// stores a second copy and charges it again, a lost acknowledgement read as a refusal, which
+// refunds a stored message, and a settle under an instance the reservation did not answer, which
+// leaves the reservation open.
 func TestLibsVSendDialASendKeepsItsPublicationIDThroughALostAcknowledgement(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true, sendRate...)
@@ -130,14 +181,14 @@ func TestLibsVSendDialASendKeepsItsPublicationIDThroughALostAcknowledgement(t *t
 	if err != nil || again.Result != publish.ResultDuplicate || again.Sequence != next {
 		t.Fatalf("the retry answered %+v, %v, want a duplicate of the copy at %d", again, err, next)
 	}
-	if !again.Counted || !again.Settled || !again.Refunded {
-		t.Fatalf("the retry settled %+v, want its charge given back", again)
+	if !again.Counted || !again.Settled || again.Refunded {
+		t.Fatalf("the retry settled %+v, want the first reservation's charge kept and nothing given back", again)
 	}
 	if n := r.sentOn(liveSendSubject); n != 1 {
 		t.Fatalf("the stream holds %d copies of the send, want 1", n)
 	}
-	if b := r.budget(); b.Balance != 1 || len(b.Reservations) != 0 {
-		t.Fatalf("the budget holds %+v, want one message of two spent and no reservation open", b)
+	if b := r.budget(); b.Balance != 1 || len(b.Entries) != 1 || openReservations(b) != 0 {
+		t.Fatalf("the budget holds %+v, want one message of two spent, held by one charged entry, and no reservation open", b)
 	}
 }
 
@@ -222,7 +273,7 @@ func TestLibsVSendDialAReservedSendIsStoredThenSettled(t *testing.T) {
 	if msg.Sequence != sent.Sequence || msg.Header.Get(jetstream.MsgIDHeader) != id.Text || !bytes.Equal(msg.Data, body) {
 		t.Fatalf("the stream holds %q at %d under id %q, want the envelope at %d under %q", msg.Data, msg.Sequence, msg.Header.Get(jetstream.MsgIDHeader), sent.Sequence, id.Text)
 	}
-	if b := r.budget(); b.Balance != 1 || len(b.Reservations) != 0 {
+	if b := r.budget(); b.Balance != 1 || openReservations(b) != 0 {
 		t.Fatalf("the budget holds %+v, want one message of two spent and no reservation open", b)
 	}
 
@@ -235,25 +286,71 @@ func TestLibsVSendDialAReservedSendIsStoredThenSettled(t *testing.T) {
 	}
 }
 
-// libs-v-send-dial, a refusal of the reservation: with a burst of one, a second agent's send is
-// refused rate_limited by the real service, and the send returns that refusal as the service
-// answered it, its retry_after_ms included, with nothing published. Catches: a send that publishes
-// past its sender's budget, and one that hides the service's refusal or its wait.
-func TestLibsVSendDialARateLimitedReservationIsTheCallersAndPublishesNothing(t *testing.T) {
+// libs-v-send-dial, the empty-budget case: with a rate of one message a minute and a burst of one,
+// a second agent's send finds its sender's budget empty, and the real service answers its
+// reservation unavailable with the reason sender_rate_limited and the wait until the budget holds
+// one message again. The send returns that retryable outcome, *Unavailable with that reason and
+// exactly the wait the service answered, as the session's wire carried it, and publishes nothing:
+// the stream's last sequence does not move. The service reads the session's held clock; once the
+// test moves that clock by the wait, the caller's send again under the same publication id is
+// reserved under that id, stored under it as its Nats-Msg-Id at the stream's next sequence and
+// settled stored, and the budget holds that id's charge. Catches: a send that publishes anyway,
+// one that draws a new publication id for the send after the wait, and one that reports the empty
+// budget as a refusal, which a caller would not send again.
+func TestLibsVSendDialAnEmptyBudgetPublishesNothingAndTheSameIDIsReservedAfterTheWait(t *testing.T) {
 	t.Parallel()
-	r := newLiveRig(t, true, bus.SenderMessagesPerMinuteEnvVar+"=1", bus.SenderMessageBurstEnvVar+"=1")
+	r := newLiveRig(t, false)
+	catchuptest.StartWith(t, r.cluster, func(cfg *catchup.Config) { cfg.Now = r.clock.Now },
+		bus.SenderMessagesPerMinuteEnvVar+"=1", bus.SenderMessageBurstEnvVar+"=1")
 	r.position()
-	s := r.start(r.cluster.URLs(), "nativeclient-"+t.Name())
+	tap := newWireTap()
+	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), tap.on)
 	if _, err := s.Send(testwait.Context(t), liveSendSubject, newSendID(t, s), liveSendEnvelope(liveSendSubject, "agent", 1)); err != nil {
 		t.Fatalf("the first send: %v", err)
 	}
-	_, err := s.Send(testwait.Context(t), liveSendSubject, newSendID(t, s), liveSendEnvelope(liveSendSubject, "agent", 2))
-	var refused *nativeclient.ReservationRefused
-	if !errors.As(err, &refused) || refused.Refusal.Code != listenerwire.CatchupRefusalRateLimited || refused.Refusal.RetryAfterMs == nil || *refused.Refusal.RetryAfterMs == 0 {
-		t.Fatalf("the send past the budget answered %v, want the service's rate_limited refusal with its wait", err)
+	next := r.nextSequence()
+	id := newSendID(t, s)
+	env := liveSendEnvelope(liveSendSubject, "agent", 2)
+	_, err := s.Send(testwait.Context(t), liveSendSubject, id, env)
+	var u *nativeclient.Unavailable
+	if !errors.As(err, &u) || u.Reason != listenerwire.CatchupReasonSenderRateLimited {
+		t.Fatalf("the send past the budget answered %v, want *Unavailable with the reason sender_rate_limited", err)
 	}
-	if n := r.sentOn(liveSendSubject); n != 1 {
-		t.Fatalf("the stream holds %d sends, want only the first", n)
+	sent := r.reservationsSent(tap)
+	if len(sent) != 2 || sent[1].PublicationID != id.Text {
+		t.Fatalf("the session sent the reservations %+v, want the first send's and then one under %s", sent, id.Text)
+	}
+	answer := r.reservationAnswer(tap, sent[1].RequestID)
+	if ref := answer.Refusal; ref == nil || ref.Code != listenerwire.CatchupRefusalUnavailable || ref.Reason != listenerwire.CatchupReasonSenderRateLimited ||
+		ref.RetryAfterMs == nil || u.RetryAfter != time.Duration(*ref.RetryAfterMs)*time.Millisecond {
+		t.Fatalf("the service answered the reservation %+v and the send answered a wait of %s, want unavailable, sender_rate_limited and that wait", answer, u.RetryAfter)
+	}
+	if got := r.nextSequence(); got != next {
+		t.Fatalf("the stream's next sequence moved from %d to %d over the send past the budget, want nothing published", next, got)
+	}
+
+	r.clock.Advance(u.RetryAfter)
+	again, err := s.Send(testwait.Context(t), liveSendSubject, id, env)
+	if err != nil || again.Result != publish.ResultStored || again.Sequence != next || !again.Counted || !again.Settled || again.Refunded {
+		t.Fatalf("the send after the wait answered %+v, %v, want stored at %d, counted and settled with its charge kept", again, err, next)
+	}
+	if sent := r.reservationsSent(tap); len(sent) != 3 || sent[2].PublicationID != id.Text {
+		t.Fatalf("the session sent the reservations %+v, want a third under %s after the wait", sent, id.Text)
+	}
+	stored, err := (&bus.Client{Conn: r.operator.Conn()}).MessageAt(testwait.Context(t), bus.Stream, again.Sequence)
+	if err != nil {
+		t.Fatalf("read the send after the wait: %v", err)
+	}
+	if got := nats.Header(stored.Header).Get(jetstream.MsgIDHeader); stored.Subject != liveSendSubject || got != id.Text {
+		t.Fatalf("the stream holds %s under id %q at %d, want %s under %q", stored.Subject, got, again.Sequence, liveSendSubject, id.Text)
+	}
+	digest, err := listenerwire.CatchupBudgetKeyDigest(liveSession, id.Text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := r.budget()
+	if !slices.ContainsFunc(b.Entries, func(e listenerwire.CatchupBudgetEntry) bool { return e.KeyDigest == digest }) || openReservations(b) != 0 {
+		t.Fatalf("the budget holds %+v, want the charge of %s and no reservation open", b, id.Text)
 	}
 }
 
@@ -291,7 +388,7 @@ func TestLibsVSendDialAnEmptyOrOversizedSendIsRefusedBeforeAnyPublish(t *testing
 	if n, m := publishedOf(subjects, serviceSubject(t, listenerwire.CatchupVerbReserve, r.ctx)), publishedOf(subjects, liveSendSubject); n != 0 || m != 0 {
 		t.Fatalf("the refused sends made %d reservations and %d publishes", n, m)
 	}
-	if b := r.budget(); b.SessionID != "" {
+	if b := r.budget(); b.RefilledMicros != 0 {
 		t.Fatalf("the refused sends left a budget record %+v", b)
 	}
 }
@@ -314,8 +411,8 @@ func TestLibsVSendDialAnUngrantedSubjectIsRefusedNeverAnOutage(t *testing.T) {
 	if !got.sent.Counted || !got.sent.Settled || !got.sent.Refunded {
 		t.Fatalf("the ungranted send settled %+v, want its charge given back", got.sent)
 	}
-	if b := r.budget(); b.Balance != 2 || len(b.Reservations) != 0 {
-		t.Fatalf("the budget holds %+v, want both messages and no reservation open", b)
+	if b := r.budget(); b.Balance != 2 || len(b.Entries) != 0 {
+		t.Fatalf("the budget holds %+v, want both messages and no reservation", b)
 	}
 	if c := r.countOf(nativeclient.CountNATSError, 1); !strings.Contains(c.Detail, "Permissions Violation") {
 		t.Fatalf("the connection's error was counted as %+v", c)

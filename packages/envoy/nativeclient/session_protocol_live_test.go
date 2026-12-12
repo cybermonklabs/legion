@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
@@ -154,9 +153,10 @@ func (r *liveRig) deadLetters() []listenerwire.CatchupDeadLetterRecord {
 		r.t.Fatal(err)
 	}
 	var records []listenerwire.CatchupDeadLetterRecord
+	leader := &bus.Client{Conn: r.operator.Conn()}
 	for next := uint64(1); ; {
-		msg, err := bus.NextBySubject(testwait.Context(r.t), r.operator, bus.Stream, subject, next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		msg, err := leader.NextBySubject(testwait.Context(r.t), bus.Stream, subject, next)
+		if errors.Is(err, bus.ErrNoMessage) {
 			return records
 		}
 		if err != nil {
