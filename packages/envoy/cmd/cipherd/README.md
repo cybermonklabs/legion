@@ -330,8 +330,18 @@ Each scale is built once as a pre-change database and cloned for its disposable 
 The initial one-times run records seed, backfill and reconciliation throughput.
 A tenfold reconciliation projection outside the 1,800-second whole-command allowance stops
 the matrix and retains that measurement.
-Each timed invocation starts its one 1,800-second timer before the actual `broker migrate`
-process; no phase resets it.
+Each timed invocation records its start before the actual `broker migrate` process starts.
+Its timer targets that start plus 1,800 seconds, so process-start overhead spends the same budget; no phase resets it.
+Each positive scale permits at most two actual migrate invocations, including the first.
+Only exit 1 at the first invocation's original deadline, with recorded timer firing, delivered SIGTERM, valid cancellation/readback and increased committed progress, permits the second.
+The driver compares committed cursor, flags, counts and physical anchor/computed-row counts with its pre-invocation snapshot, rejecting generation changes or regressions.
+An absent pre-change schema is recorded as absent; once created, the same generation must continue across both invocations.
+Early failures, failed signals, malformed reports and no progress get no second invocation.
+Each attempt and its before/after progress are retained separately before another invocation starts.
+The final invocation must itself exit 0, reconcile and report ready within its own original end; the driver's later index and list checks must pass, and their time is recorded, not bounded.
+Durations are never added into a passing duration, and a second failure never permits a third invocation.
+An exhausted cap remains failed or incomplete evidence, not a proposal to retry until success.
+These source bounds grant no larger proof envelope: the complete inventory still requires separate finite admission before a native run.
 The four unfinished-phase cases each spend that full allowance, and each requires its own
 `failing_stage`: `seed`, `cutover`, `backfill` or `reconciliation`.
 Deadline gates override only `idle_in_transaction_session_timeout=0`, so an idle
@@ -366,7 +376,7 @@ Each run appends payload-free observations and a terminal summary to `evidence.j
 Missing rows, setup failures, unrelated errors and failed teardown classify the run as
 `UNKNOWN`, not a passing assertion or a caught causal control.
 
-For the fourteen legacy controls, exact equality with the registered failed-row set is
+For the original fourteen controls and the two active-maintenance controls, exact equality with the registered failed-row set is
 necessary but does not establish the cause.
 Each failed row must also pass its call site's intended-cause gate.
 A generic failed row, an observation/query failure, missing data, an invalid native report
@@ -391,6 +401,8 @@ The fresh-boot and historical gates keep their separate contracts.
 | `silent-fallback` | The successful fallback equals the complete authoritative list and increments only the expected generation metric, with its normal trace and EXPLAIN, but the WARN alone is absent. |
 | `false-success` | At the original 1,800-second seed deadline, exit zero contradicts the native seed error and structurally valid incomplete/unready seven-field report; head recovery completes. |
 | `phase-local-deadline-reset` | The retained preparatory hold precedes phase entry; after the original end and signal, attributed native work continues and commits progress through the unchanged grace, or finishes late, before a successful head recovery. |
+| `early-active-trigger` | `compatibility/active-maintenance-after-grants` observes actual restricted TCP INSERT and event UPDATE failures with `42501`, no active-entry rights and complete source/anchor rollback before the later grant commits; after the grant both writes and the native migrate complete. |
+| `first-cutover-only` | `compatibility/already-tracking-active-maintenance` observes inherited tracking, intact computed anchors and the native active-entry reconciliation refusal without an active trigger; separate already-ready missing/disabled-trigger runs skip restoration, preserve all data/progress and succeed natively, while head repairs restore the trigger without changing those snapshots. |
 
 The trust boundary is the retained native process identity, wire history and independent
 database observations, not a failed boolean or the control label.
@@ -473,8 +485,8 @@ Build mode also retains separate `early-checkpoint`, `early-ready`, `stale-backf
 `missing-old-trigger`, `second-pool-acquisition`, `boot-backfill`, `ignored-cancellation`,
 `early-seed-trigger`, `long-source-lock`, `waiting-backfill`, `explicit-unready-page`,
 `silent-fallback`, `false-success`, `phase-local-deadline-reset`,
-`historical-0026-omission`, `fresh-boot-delayed-marker`, `fresh-boot-extra-probe` and
-`fresh-boot-cached-fallback` control inputs.
+`historical-0026-omission`, `fresh-boot-delayed-marker`, `fresh-boot-extra-probe`,
+`fresh-boot-cached-fallback`, `early-active-trigger` and `first-cutover-only` control inputs.
 The three fresh-boot controls target separate required rows:
 
 - `fresh-boot-delayed-marker` must fail `fresh-boot/schema-before-concurrent` because the current marker is absent while both relations, the version function and the exact boot prefix remain present.
@@ -490,8 +502,19 @@ The three fresh-boot controls target separate required rows:
   A failed migrate, request, query, process identity or another cause is `UNKNOWN`, not this control's intended failure.
 
 Fresh-boot row judgments require the exact independent cause before `finish` may classify a control as `CAUGHT`.
-The original fifteen registered mutants remain required alongside these three.
-These eighteen inputs do not complete the full twenty-input proof inventory.
+The original fourteen inputs, historical-0026 omission, three fresh-boot inputs and two independent active-maintenance inputs make twenty retained mutant inputs.
+Registration, successful builds and focused regression tests are not native control coverage.
+
+The active-maintenance history uses a small database of its own, booted through this label's retained serving binary.
+It installs the same source-tracking split as the package test: generation 1 is ready, while the current incomplete generation inherits seed-install and tracking flags.
+Its authenticated restricted writer holds anchor rights but no active-entry rights.
+Actual source INSERT and terminal-event UPDATE execute before the pending files, while the final later-grant transaction is uncommitted, and after that transaction commits.
+Head must leave active maintenance absent until those grants commit, then install it despite tracking already being active.
+An early active trigger must instead produce `42501` and roll back the entire source/anchor snapshot in both pre-grant intervals.
+The first-cutover-only mutation removes the phase active-maintenance install and runs it only inside the first tracking cutover.
+The same history then requires that label's native reconciliation refusal for missing active entries, not an incidental setup error.
+A separate head-initialized ready database tests missing and disabled active triggers; every rerun must preserve generations, anchors and active data while restoring the trigger.
+Both controls require their exact causes through the shared causal judge; generic failed rows, readback errors, query failures and unrelated native errors remain `UNKNOWN`/`UNJUDGED`.
 
 `historical-0026-omission` changes only `initializePendingMembership`'s seed SELECT, which
 then skips every record linked to a cancelled request, and must fail `history/migration_0026`.
@@ -513,7 +536,7 @@ For the fast local privilege and evidence-verdict checks and driver smoke, on a 
 ```sh
 BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   go test -tags=hotreadsprocess -vet=off ./cmd/cipherd \
-  -run '^TestMembership(AnchorRightsExact|DriverSmoke|ObserverJudgesTheActualRunner|ObserverLabelsTransactions|ReadbackPreservesReadyOnActiveMaintenanceFailure|HistoryRequiresTheOmissionCause|HistoryRejectsIncompleteReports|HistoryNullablePredicatesRemainAssertions|HistoryNullableIdentitiesRemainAssertions|FreshBootTraceJudgment|FreshBootRequiresItsCause|FreshBootWitnessReadsServingPrefix)$' -count=1 -timeout=60s -v
+  -run '^TestMembership(AnchorRightsExact|DriverSmoke|ObserverJudgesTheActualRunner|ObserverLabelsTransactions|ReadbackPreservesReadyOnActiveMaintenanceFailure|HistoryRequiresTheOmissionCause|HistoryRejectsIncompleteReports|HistoryNullablePredicatesRemainAssertions|HistoryNullableIdentitiesRemainAssertions|FreshBootTraceJudgment|FreshBootRequiresItsCause|FreshBootWitnessReadsServingPrefix|LegacyUpgradeRequiresNativeCause|ScaleFiniteResumption|CommandDeadlineAttribution)$' -count=1 -timeout=60s -v
 ```
 
 These local tests start no brokers and load no historical corpus.
@@ -550,6 +573,9 @@ These deterministic regressions start no broker and need no historical corpus.
 It also checks bounded ready and empty-terminal traces against the cached-fallback shape.
 `TestMembershipFreshBootRequiresItsCause` checks the new control rows, exact causes, unrelated and query failures, an invalid migrate readback beside an intended failure, incomplete runs, surviving controls and component-only summary isolation.
 `TestMembershipFreshBootWitnessReadsServingPrefix` reads the real serving prefix from disposable PostgreSQL and rejects an absent marker, installed membership trigger, secondary index and membership rows.
+`TestMembershipLegacyUpgradeRequiresNativeCause` checks the separate active-maintenance causes and rejects unrelated source errors, partial rollback, wrong actors, missing rights and malformed native reports.
+`TestMembershipScaleFiniteResumption` drives the actual two-invocation decision and final judgment with parsed product reports, committed progress and failed second attempts.
+`TestMembershipCommandDeadlineAttribution` uses virtual time to spend startup overhead, attribute timer firing and failed SIGTERM, and stop a completed invocation's timer without signaling later work.
 These focused regressions are not native fresh-boot or whole-M4 proof.
 
 

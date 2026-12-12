@@ -55,6 +55,9 @@ func (s *membershipSuite) run(t *testing.T) {
 	if s.e.label == "head" || s.e.label == "early-seed-trigger" {
 		t.Run("compatibility_insert_history", func(t *testing.T) { s.compatibilityHistory(t) })
 	}
+	if s.selected(membershipAfterGrantsRow) || s.selected(membershipAlreadyTrackingRow) {
+		t.Run("already_tracking_later_grants", func(t *testing.T) { s.trackingUpgrade(t) })
+	}
 	if s.selected("history/migration_0026") {
 		t.Run("history_migration_0026", func(t *testing.T) { s.migrationTwentySixHistory(t) })
 	}
@@ -74,17 +77,32 @@ func (s *membershipSuite) completeScale(t *testing.T, scale int) {
 	dsn := s.clone(t, scale)
 	db := membershipConnect(t, dsn)
 	proxy := membershipDatabaseProxy(t, dsn)
-	r := membershipStartMigrate(t, s.inputs, dsn, "membership-scale", proxy)
-	a := r.finish(t, db)
+	snapshots := 0
+	attempts := membershipRunScale(func() membershipScaleSnapshot {
+		snapshots++
+		before := membershipScaleRead(t, db)
+		s.e.write(t, map[string]any{"kind": "scale-before-invocation", "scale": scale, "invocation": snapshots, "committed": before})
+		return before
+	}, func(invocation int, before membershipScaleSnapshot) membershipScaleAttempt {
+		started := time.Now()
+		r := membershipStartMigrate(t, s.inputs, dsn, "membership-scale", proxy)
+		a := r.finish(t, db)
+		after := membershipScaleRead(t, db)
+		indexes, lists := membershipIndexValidity(t, db), membershipLists(t, db)
+		attempt := membershipScaleAttempt{Attempt: a, Before: before, After: after, Indexes: indexes, Lists: lists, ChecksSeconds: time.Since(started).Seconds()}
+		s.e.write(t, map[string]any{"kind": "scale-attempt", "scale": scale, "invocation": invocation, "observed": attempt})
+		return attempt
+	})
+	a := attempts[len(attempts)-1]
 	name := "one_times"
 	if scale == 10 {
 		name = "tenfold"
 	}
-	valid := a.Exit == 0 && a.ReadbackValid && a.DurationSeconds <= 1800 && a.Progress.complete() && membershipIndexValidity(t, db) && membershipLists(t, db)
-	s.e.judge(t, "scale/"+name+"/complete", valid, a)
+	valid := membershipScaleComplete(attempts)
+	s.e.judge(t, "scale/"+name+"/complete", valid, map[string]any{"attempts": attempts, "invocation_cap": 2, "complete": valid})
 	var bytes int64
 	err := db.QueryRow(t.Context(), `select pg_total_relation_size('pending_memberships')+pg_total_relation_size('pending_membership_entries')+pg_total_relation_size('pending_membership_generations')`).Scan(&bytes)
-	s.e.judge(t, "initialization_duration_and_derived_bytes_per_scale/"+name, err == nil && bytes > 0, map[string]any{"initialization_seconds": a.DurationSeconds, "derived_bytes": bytes, "progress": a.Progress})
+	s.e.judge(t, "initialization_duration_and_derived_bytes_per_scale/"+name, err == nil && bytes > 0, map[string]any{"initialization_seconds": a.Attempt.DurationSeconds, "derived_bytes": bytes, "progress": a.After, "attempts": attempts})
 }
 func (s *membershipSuite) checkpoint(t *testing.T, stage string) {
 	dsn := s.clone(t, 1)

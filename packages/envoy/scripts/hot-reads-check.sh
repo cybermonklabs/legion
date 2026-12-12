@@ -56,6 +56,7 @@ CONTROLS = {
                            "early-seed-trigger", "long-source-lock", "waiting-backfill",
                            "explicit-unready-page", "silent-fallback", "false-success", "phase-local-deadline-reset",
                            "historical-0026-omission", "fresh-boot-delayed-marker",
+                           "early-active-trigger", "first-cutover-only",
                            "fresh-boot-extra-probe", "fresh-boot-cached-fallback"],
 }
 DRIVERS = {

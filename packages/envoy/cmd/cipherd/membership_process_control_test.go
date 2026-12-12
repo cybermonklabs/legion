@@ -30,7 +30,8 @@ import (
 // written by the generic judge never supplies that evidence.
 func membershipLegacyControl(label string) bool {
 	switch label {
-	case "early-checkpoint", "early-ready", "stale-backfill", "missing-old-trigger", "second-pool-acquisition", "boot-backfill", "ignored-cancellation", "early-seed-trigger", "long-source-lock", "waiting-backfill", "explicit-unready-page", "silent-fallback", "false-success", "phase-local-deadline-reset":
+	case "early-checkpoint", "early-ready", "stale-backfill", "missing-old-trigger", "second-pool-acquisition", "boot-backfill", "ignored-cancellation", "early-seed-trigger", "long-source-lock", "waiting-backfill", "explicit-unready-page", "silent-fallback", "false-success", "phase-local-deadline-reset",
+		"early-active-trigger", "first-cutover-only":
 		return true
 	}
 	return false
