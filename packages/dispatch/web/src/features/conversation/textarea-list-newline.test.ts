@@ -40,6 +40,116 @@ function applyNewline(text: string, caret = text.length): string | undefined {
   return pressNewline(text, caret)?.text;
 }
 
+for (const hardBreak of ["", "\\", "  "]) {
+  test(`an end-split link refusal keeps its preparatory join unapplied: ${JSON.stringify(hardBreak)}`, () => {
+    const before = `-  [a${hardBreak}\n  ](https://x.y)\n  - kid`;
+    const caret = before.indexOf("\n");
+    expect(pressNewline(before, caret)).toEqual({ caret, text: before });
+  });
+}
+
+for (const [id, before, caret, after, placed, items] of [
+  [
+    "V-bullet",
+    "-  a\n  - kid",
+    4,
+    "-  a\n  - kid",
+    4,
+    [
+      ["a", null, 1, null],
+      ["kid", null, 1, null],
+    ],
+  ],
+  [
+    "V-bullet-after-child",
+    "-  a\n   - inner\n  - kid",
+    4,
+    "-  a\n   - inner\n  - kid",
+    4,
+    [
+      ["a", null, 1, null],
+      ["inner", "a", 2, null],
+      ["kid", null, 1, null],
+    ],
+  ],
+  [
+    "V-ord3",
+    "1.  a\n   - kid",
+    5,
+    "1.  a\n   - kid",
+    5,
+    [
+      ["a", null, 1, null],
+      ["kid", null, 1, null],
+    ],
+  ],
+  [
+    "V-ord3-sibling",
+    "1.  a\n   2. kid",
+    5,
+    "1.  a\n   2. kid",
+    5,
+    [
+      ["a", null, 1, null],
+      ["kid", null, 1, null],
+    ],
+  ],
+  [
+    "V-ord2-moves",
+    "1.  a\n  - kid",
+    5,
+    "1.  a\n2. \n  - kid",
+    9,
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["kid", null, 1, null],
+    ],
+  ],
+  [
+    "V-child-moves",
+    "- a\n  - kid",
+    3,
+    "- a\n- \n  - kid",
+    6,
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["kid", "", 2, null],
+    ],
+  ],
+  [
+    "V-inside-child-moves",
+    "-  a\n   - inner",
+    4,
+    "-  a\n- \n  - inner",
+    7,
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["inner", "", 2, null],
+    ],
+  ],
+  [
+    "V-no-later",
+    "-  a",
+    4,
+    "-  a\n- ",
+    7,
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`${id}: an empty new item preserves originally outside blocks only`, () => {
+    const made = pressNewline(before, caret);
+    expect(made).toEqual({ caret: placed, text: after });
+    if (made === undefined) throw new Error("The newline key was not taken");
+    expect(gfmItems(made.text)).toEqual(items);
+  });
+}
+
 for (const [id, before, caret, after, placed, items] of [
   [
     "P-code",

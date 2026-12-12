@@ -114,6 +114,9 @@ Before another first block, such as a fence or a quote, `Tab` writes the plain m
 The box still reads the moved marker as an empty item holding that block, even where Markdown reads the words above as a heading.
 An existing blank line stays and keeps the paragraph separate.
 In a textarea, the newline key on an empty item follows the same rule when it moves the item out of a sublist, removes its marker or ends the list.
+At the end of an item's words, the newline key also changes nothing if its empty new item would take a later block that stood outside the split item, or change that outside block's kind or words.
+For example, Enter at the end of `-  a` changes nothing when the next line is `  - kid`.
+Blocks already inside the split item still go into the new item.
 On the empty last item of a sublist whose parent item has blocks after that sublist, the newline key changes nothing.
 Dispatch nests an item at the parent item's content column, which the parent's marker and the whitespace after it set; under an empty parent with no task box, that is one column past its marker, however many spaces or tabs follow it.
 A standard `- ` marker adds two spaces.

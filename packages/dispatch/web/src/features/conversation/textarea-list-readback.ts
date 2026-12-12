@@ -10,9 +10,9 @@ import {
  * The read-back each plan of a list key passes before the key writes it (`readsBack`): Tab and
  * Shift+Tab over a caret (`itemTabEdit` in `textarea-list-move.ts`) or a selection
  * (`selectionTabEdit` in `textarea-list-tab.ts`), and the newline key on an empty item
- * (`emptyItemEdit` in `textarea-list-newline.ts`). It reads the text before the key and the text
- * the plan writes as the box reads them (`boxBlocks` in `textarea-list-source.ts`), and passes the
- * plan only where every block reads as the plan means it to.
+ * (`emptyItemEdit` in `textarea-list-newline.ts`). The empty new item of an end-of-words split
+ * checks only later blocks originally outside the split item (`keepsLaterBlocks`); its inside
+ * blocks can move into the new item. Both guards read the box's text through `boxBlocks`.
  */
 
 /** Where a block a key moves stands once the key is made: in the item whose marker stands at
@@ -132,6 +132,39 @@ function placeAfter(edits: readonly SourceEdit[]): (offset: number) => number {
   };
 }
 
+/** Both guards need the same block identities: marker offsets for items, source lines for leaves
+ *  and enclosing quote spans for quotes, including a quote whose first line the key changed. */
+function readPlan(text: string, edits: readonly SourceEdit[], before = outline(text)) {
+  if (before === undefined) return undefined;
+  const pieces: string[] = [];
+  let copied = 0;
+  for (const edit of edits) {
+    pieces.push(text.slice(copied, edit.start), edit.text);
+    copied = edit.end;
+  }
+  pieces.push(text.slice(copied));
+  const written = pieces.join("");
+  const after = outline(written);
+  if (after === undefined) return undefined;
+  const place = placeAfter(edits);
+  const holders = new Map<number, ReadBlock>();
+  const leaves = new Map<number, ReadBlock>();
+  const quotes: ReadBlock[] = [];
+  for (const block of after) {
+    if (block.holds) holders.set(block.at, block);
+    else leaves.set(lineStart(written, block.at), block);
+    if (block.reading === "blockquote") quotes.push(block);
+  }
+  const startsAt = (block: ReadBlock) =>
+    block.holds ? holders.get(place(block.at)) : leaves.get(lineStart(written, place(block.at)));
+  const image = (block: ReadBlock, holder: ReadBlock | undefined) => {
+    if (block.reading !== "blockquote") return startsAt(block);
+    const at = place(block.at);
+    return quotes.find((quote) => quote.holder === holder && quote.at <= at && at < quote.end);
+  };
+  return { after, before, image, startsAt };
+}
+
 /** Whether `text`, once `edits`, in order of `start` and apart, are made to it, reads as the key's
  *  plan means it to, as the box reads both texts (`outline`). A block keeps its identity by the
  *  source lines it stood on before the key: an item by its marker, which must start an item where
@@ -159,39 +192,9 @@ export function readsBack(
   edits: readonly SourceEdit[],
   moved: readonly MovedBlock[]
 ): boolean {
-  const pieces: string[] = [];
-  let copied = 0;
-  for (const edit of edits) {
-    pieces.push(text.slice(copied, edit.start), edit.text);
-    copied = edit.end;
-  }
-  pieces.push(text.slice(copied));
-  const written = pieces.join("");
-  const before = outline(text);
-  const after = outline(written);
-  if (before === undefined || after === undefined) return false;
-  const place = placeAfter(edits);
-  const holders = new Map<number, ReadBlock>();
-  const leaves = new Map<number, ReadBlock>();
-  const quotes: ReadBlock[] = [];
-  for (const block of after) {
-    if (block.holds) holders.set(block.at, block);
-    else leaves.set(lineStart(written, block.at), block);
-    if (block.reading === "blockquote") quotes.push(block);
-  }
-  /** The block of `after` that starts where `block`, of `before`, starts once the edits are made:
-   *  an item or a quote at its marker or its first `>`, and any other block on that line. */
-  const startsAt = (block: ReadBlock) =>
-    block.holds ? holders.get(place(block.at)) : leaves.get(lineStart(written, place(block.at)));
-  /** The block of `after` that `block`, of `before`, stands as once the edits are made, where it
-   *  stands right in `holder`, a block of `after`, or at the top level where that is undefined:
-   *  the one that starts where it starts (`startsAt`), and for a quote the quote right in `holder`
-   *  that holds the place its first `>` goes to, which starts there or on a line put before it. */
-  const image = (block: ReadBlock, holder: ReadBlock | undefined) => {
-    if (block.reading !== "blockquote") return startsAt(block);
-    const at = place(block.at);
-    return quotes.find((quote) => quote.holder === holder && quote.at <= at && at < quote.end);
-  };
+  const plan = readPlan(text, edits);
+  if (plan === undefined) return false;
+  const { after, before, image, startsAt } = plan;
   const destinations = new Map<ReadBlock, Destination>();
   for (const { at, to } of moved) {
     const block = before.find((other) => other.at === at);
@@ -236,4 +239,38 @@ export function readsBack(
     taken.add(found);
   }
   return taken.size === after.length;
+}
+
+/** An empty new item may take the split item's inside blocks, but no later block from outside
+ *  it. Only those outside blocks are compared; their ancestors anchor ownership without adding
+ *  a whole-document count or reading check to a normal newline split. */
+export function keepsLaterBlocks(
+  text: string,
+  edits: readonly SourceEdit[],
+  splitItemAt: number
+): boolean {
+  const before = outline(text);
+  if (before === undefined) return false;
+  const split = before.find((block) => block.holds && block.at === splitItemAt);
+  if (split === undefined) return false;
+  if (!before.some((block) => block.at >= split.end)) return true;
+  const plan = readPlan(text, edits, before);
+  if (plan === undefined) return false;
+  const images = new Map<ReadBlock, ReadBlock>();
+  const imageOf = (block: ReadBlock): ReadBlock | undefined => {
+    const kept = images.get(block);
+    if (kept !== undefined) return kept;
+    const holder = block.holder === undefined ? undefined : imageOf(block.holder);
+    if (block.holder !== undefined && holder === undefined) return undefined;
+    const found = plan.image(block, holder);
+    if (found === undefined || found.holder !== holder || found.reading !== block.reading) {
+      return undefined;
+    }
+    images.set(block, found);
+    return found;
+  };
+  for (const block of before) {
+    if (block.at >= split.end && imageOf(block) === undefined) return false;
+  }
+  return true;
 }

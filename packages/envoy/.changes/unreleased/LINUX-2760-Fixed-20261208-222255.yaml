@@ -117,6 +117,10 @@ body: |-
   outer list written two spaces in or indented code after the list, or would not read the moved
   items at their new place, the key changes nothing, where it took such a block into the moved
   item or moved later lines to keep them out.
+  At the end of an item's words, the newline key changes nothing if its empty new item would
+  take a later block that stood outside the split item, or change that block's kind or words.
+  Blocks already inside the split item still go into the new item; splits inside words keep
+  their column-preserving behavior.
   A line of only list markers right under an item's words, such as `+` or `- -` under the words
   of `- Alpha`, holds empty items of that item in a writing box, as Tab leaves them there, where
   Markdown, reading that line alone at the start of a block, reads a chain of items that ends in

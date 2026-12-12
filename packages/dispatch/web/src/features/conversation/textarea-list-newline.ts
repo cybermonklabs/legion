@@ -12,7 +12,7 @@ import {
   shiftLines,
   writeLine,
 } from "./textarea-list-move";
-import { type MovedBlock, readsBack } from "./textarea-list-readback";
+import { keepsLaterBlocks, type MovedBlock, readsBack } from "./textarea-list-readback";
 import {
   type Block,
   blockEnd,
@@ -232,6 +232,7 @@ function closingPlace(
  *  where the split after the link is the browser's own. */
 function endWordsAt(
   text: string,
+  caret: number,
   from: number,
   backslash: string,
   closer: number
@@ -240,6 +241,10 @@ function endWordsAt(
   const cut = from + backslash.length;
   const edit = listNewlineEdit(joined, cut);
   if (edit === undefined) return undefined;
+  // The join only prepares the split; a refused split must leave the original text untouched.
+  if (edit.start === edit.end && edit.text === "") {
+    return { caret, end: caret, start: caret, text: "" };
+  }
   // The split's edit of the joined text, widened to take in `from` to `cut`, which stands where
   // the blanks were.
   const start = Math.min(edit.start, from);
@@ -893,6 +898,12 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   // the next line, the line where the mark ends, so the mark stays whole in the item.
   const lineEnd = lineEndAt(text, place);
   const atEnd = /^[ \t]*$/.test(text.slice(place, lineEnd));
+  // Only end splits can introduce an empty item with a narrower content column. Its inside
+  // blocks belong in the new item; later outside blocks must keep their original readings.
+  const finish = (edit: NewlineEdit | undefined): NewlineEdit | undefined => {
+    if (edit === undefined || !atEnd || keepsLaterBlocks(text, [edit], head.at)) return edit;
+    return { caret, end: caret, start: caret, text: "" };
+  };
   // Whether the words the key splits, a paragraph's or a heading's, go on past the split's line:
   // a backslash right before the line's end is a hard break only there, as in a heading underlined
   // on a later line, and a word at the end of their last line (`closingPlace`).
@@ -987,7 +998,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
         // the words typed go in the link. A hard break there, a backslash or two spaces before the
         // line break, is no space: the editor's new item starts with the break (`endWordsAt`).
         if (hardBreak || /^ {2,}$/.test(text.slice(cut, lineEnd))) {
-          return endWordsAt(text, start, backslash, next);
+          return finish(endWordsAt(text, caret, start, backslash, next));
         }
         const close = `${text.slice(next, inner.end)}${closers.slice(inner.close.length)}`;
         const line = `${backslash}${close}${newMarker}${emptyBox}${openers} `;
@@ -995,8 +1006,13 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
         const shift = newWidth - oldWidth;
         shiftLaterLines(text, head, end, shift, found.quotes, edits, false, next);
         const joined = joinEdits(text, start, edits[edits.length - 1].end, edits);
-        const caret = start + line.length - 1;
-        return { caret, end: joined.end, start: joined.start, text: joined.replacement };
+        const linkCaret = start + line.length - 1;
+        return finish({
+          caret: linkCaret,
+          end: joined.end,
+          start: joined.start,
+          text: joined.replacement,
+        });
       }
       reopen = next;
       edits.push({ end: cut, start, text: `${backslash}${closers}` });
@@ -1344,5 +1360,10 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     edits.sort((a, b) => a.start - b.start);
     joined = joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits);
   }
-  return { caret: lineCaret, end: joined.end, start: joined.start, text: joined.replacement };
+  return finish({
+    caret: lineCaret,
+    end: joined.end,
+    start: joined.start,
+    text: joined.replacement,
+  });
 }

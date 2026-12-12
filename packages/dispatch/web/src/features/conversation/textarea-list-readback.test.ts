@@ -4,7 +4,12 @@ import { gfmAutolinkLiteral } from "micromark-extension-gfm-autolink-literal";
 import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import { gfmTable } from "micromark-extension-gfm-table";
 
-import { type Destination, type MovedBlock, readsBack } from "./textarea-list-readback";
+import {
+  type Destination,
+  keepsLaterBlocks,
+  type MovedBlock,
+  readsBack,
+} from "./textarea-list-readback";
 import { readEvents, type SourceEdit } from "./textarea-list-source";
 
 type Events = ReturnType<typeof readEvents>["events"];
@@ -50,6 +55,57 @@ for (const text of [
 /** The edit that puts `spaces` in at `at`, as an indent before a marker. */
 function indent(at: number, spaces: string): readonly SourceEdit[] {
   return [{ end: at, start: at, text: spaces }];
+}
+
+for (const [name, text, item, edits, keeps] of [
+  ["outside sibling", "-  a\n  - b", 0, [{ end: 4, start: 4, text: "\n- " }], false],
+  ["inside child", "- a\n  - b", 0, [{ end: 3, start: 3, text: "\n- " }], true],
+  ["new empty item", "- a\n- b", 0, [{ end: 3, start: 3, text: "\n- " }], true],
+  [
+    "outside words",
+    "- a\n- b",
+    0,
+    [
+      { end: 3, start: 3, text: "\n- " },
+      { end: 7, start: 6, text: "c" },
+    ],
+    false,
+  ],
+  [
+    "outside kind",
+    "- a\n- b",
+    0,
+    [
+      { end: 3, start: 3, text: "\n- " },
+      { end: 7, start: 6, text: "# b" },
+    ],
+    false,
+  ],
+  ["quoted holder chain", "> - a\n> - b", 2, [{ end: 5, start: 5, text: "\n> - " }], true],
+  [
+    "captured quoted sibling",
+    "> - a\n> - b",
+    2,
+    [
+      { end: 5, start: 5, text: "\n> - " },
+      { end: 8, start: 8, text: "  " },
+    ],
+    false,
+  ],
+  [
+    "earlier words outside the guard",
+    "- old\n- a\n- b",
+    6,
+    [
+      { end: 5, start: 2, text: "older" },
+      { end: 9, start: 9, text: "\n- " },
+    ],
+    true,
+  ],
+] satisfies readonly (readonly [string, string, number, readonly SourceEdit[], boolean])[]) {
+  test(`the end-split read-back checks only later outside blocks: ${name}`, () => {
+    expect(keepsLaterBlocks(text, edits, item)).toBe(keeps);
+  });
 }
 
 // The read-back passes a plan only where every block of the text it writes reads as the plan
