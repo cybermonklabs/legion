@@ -72,8 +72,19 @@ A different effective value fails capture.
 
 ## Typed synchronization and generation boundaries
 
-Each launch waits for that generation's registration answered 200 and ready request answered 204, then for the operator's claim view to be idle.
-The driver delivers a unique task marker through the operator API.
+Each launch first waits for that generation's registration answered 200 and ready request answered 204.
+Before delivering its unique task marker, the driver also waits for the generation's Ready fact to have a committed `Store.Processed` mark, followed by a drained startup-work snapshot.
+The mark uses `terminalSource` and `terminalEventID` for the claim's launch generation, not the issue's generation.
+A 204 alone is not the commit barrier: terminal handling reports workflow-application errors separately from the ready response.
+The driver reads the current issue and constructs `record.RunKey`, then uses `record.RoleRuns` to read applicable queued supervise rows before the stored claim.
+The positive Ready mark prevents an empty queue read from preceding Ready's phase-work decision and outbox commit.
+The rows-first order prevents a deleted queued start from being paired with the older claim state from before that start ran.
+Only a snapshot with no queued rows and an idle, pending-free claim can pass.
+After the store snapshot, the driver reads the live operator claim and requires the same generation to be idle and pending-free too.
+Missing readiness or a missing committed mark, a non-idle claim, pending work or queued work keeps the typed wait open.
+A store/API read failure, a failed or retired claim, or an unexpected launch generation fails capture and retains its evidence.
+The driver then records `DeliveredAt` and posts the marker once; a refused delivery fails capture without a retry.
+There is no sleep or stability window, no written activity or cleared state, and no driver override of the production missing-report grace timer.
 Capture waits for a model request containing that marker and the same generation's idle claim with no pending task and fresh `LastTurnStart` and `LastTurnEnd` timestamps.
 It never waits for activity or a hook line, so an older-image launch without the plugin can complete capture too.
 The driver reads `Store.ClaimActivity` once the turn ends and saves that generation's report before another generation can clear the activity columns.
@@ -81,14 +92,18 @@ An absent report is recorded as `found: false`; a failed store read fails captur
 
 The setup command runs after the generation's pinned Claude Code install.
 It keeps the installed executable as `claude.real` and puts a wrapper at that generation's installed `claude` path.
-The wrapper records its incoming argv as NUL-delimited words, records only an explicit allowlist of effective environment values, and ends with `exec <real claude> --debug "$@"`.
+The wrapper records its incoming argv as NUL-delimited words, records only an explicit allowlist of effective environment values, and ends with `exec <real claude> --debug --debug-file <generation file> "$@"`.
 No Claude Code, bridge or MCP stand-in replaces the real image's programs.
 
-Claude Code names debug logs by session rather than generation.
-Only the first exec of a generation writes its argv, metadata and debug boundary; any later exec writes `extra-<pid>.argv.nul`, which the saved capture-directory listing shows.
-Immediately before that first real exec, the wrapper moves an existing session debug log to that generation's `previous-session-debug.txt` and records whether it moved one.
-The debug log subsequently read for that generation therefore starts at that exec, even when A resumes the same session.
-The first generation's captured debug log is retained separately.
+The generation file is `/legion/scratch/claude-plugin-layout/implementer/g<generation>/debug.log`.
+The wrapper leaves `CLAUDE_CONFIG_DIR`, session files and plugin directories unchanged; it neither predicts nor rotates a session-named debug log.
+Its metadata records the actual `addedArgv` words, the exact `debugLog` path and `debugBoundary: "generation-local-explicit-file"`.
+Only the first exec of a generation writes its captured argv, metadata and debug log.
+Any later exec writes `extra-<pid>.argv.nul` and passes its own `extra-<pid>.debug.log` to `--debug-file`, so it cannot overwrite or append to the first exec's captured log.
+The saved capture-directory listing records those extra files.
+Both actual image captures must demonstrate that their pinned Claude Code accepts `--debug-file`, including the older image's 2.1.310 CLI.
+Current upstream documentation does not prove support in either image.
+A launch that refuses the flag and runs no marker turn fails capture; it is not a negative control.
 The driver also saves a full pod log after A is suspended and before it resumes, with its byte length and SHA-256 in the resumed capture record.
 The resumed capture's full pod log is cumulative; its recorded prefix boundary and turn timestamps distinguish the two generations without parsing log text during capture.
 
@@ -107,7 +122,7 @@ The existing workflow uploads it as `e2e-claude-plugin-layout-kind-<run id>-<att
 | `api-status.jsonl` | Sanitized API observations, persisted as requests complete |
 | `operator-status.json` | Operator action, claim, generation, response status and time, without request or response bodies |
 | `launches/<name>/capture.json` | Claim, generation, session, configured image, pod identity and imageID, marker and completed-turn facts, API observations, stored activity snapshot, log boundary, capture time and completeness |
-| `launches/<name>/metadata.json` | Wrapper generation/session, real executable path/size/mode, added `--debug`, debug path/boundary, start time and allowed effective environment |
+| `launches/<name>/metadata.json` | Wrapper generation/session, real executable path/size/mode, actual added `--debug --debug-file <generation file>` argv, exact debug path/boundary, start time and allowed effective environment |
 | `launches/<name>/argv.nul` | Raw incoming Claude argv words; no plugin-directory verdict is made |
 | `launches/<name>/debug.log`, `pod.log` | Raw generation-specific debug log and full bounded roles-container log |
 | `launches/<name>/pod-capture-dir.txt` | `ls -la` of the generation's wrapper directory in the pod |
@@ -129,7 +144,8 @@ Each log/file stream has a 32 MiB bound and a one-minute read deadline.
 Pod logs use neither `--tail` nor a server-side byte limit.
 An over-bound stream, failed pod read, failed store or cluster read, undecodable capture file, copy failure or close failure fails capture and writes a sibling `.error.txt` when possible.
 A partial file is retained, never treated as an empty successful observation.
-On failure the driver also saves available full bounded roles logs and pod metadata/status.
+On failure the driver saves metadata/status for all project pods, including cache-only pods, and full bounded roles logs only for pods whose container list includes `runtime.IssuePodContainer`.
+A failed read of a roles container remains a capture failure.
 The script's failure dump saves metadata/status and events only, not PodSpec, Sandbox spec or `describe` output.
 It calls shared kind teardown without that helper's credential-bearing failure dump.
 

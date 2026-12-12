@@ -446,6 +446,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		r.t.Fatal("A's operator resume changed its actual older imageID")
 	}
 	capture.TaskMarker = "claude-layout-" + name + "-" + randomSuffix(r.t)
+	r.awaitStartupDrained(name, held)
 	capture.DeliveredAt = time.Now().UTC()
 	r.requireAccepted(token, "deliver", api.DeliverRequest{Task: capture.TaskMarker + ": end your turn with WAITING on the capture driver."})
 	held = testwait.Until(r.t, name+": model task marker and a fresh completed turn", func() (api.OperatorClaim, bool) {
@@ -503,6 +504,61 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		name, token, capture.Generation, capture.Session, capture.Pod.Name, capture.Pod.UID, capture.Pod.ImageID, capture.MarkerRequests,
 		capture.LastTurnStart.Format(time.RFC3339Nano), capture.LastTurnEnd.Format(time.RFC3339Nano), found, dir)
 	return capture
+}
+
+// Ready's processed mark fences its phase-work decision, not just the agent handshake. RoleRuns
+// must follow that commit and read rows before claims, so an empty queue cannot hide startup work
+// whose claim state has not yet been observed. The live claim is read last to catch a later turn.
+func (r *layoutCaptureRun) awaitStartupDrained(name string, ready api.OperatorClaim) {
+	r.t.Helper()
+	records := record.NewStore()
+	eventID := terminalEventID(supervise.Claim{Token: ready.Token, Generation: ready.Generation}, supervise.StateReady)
+	testwait.Until(r.t, name+": committed Ready and no queued or pending startup work", func() (api.OperatorClaim, bool) {
+		var committed bool
+		var run record.RoleRun
+		err := store.TransactWith(r.ctx, r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			committed, err = records.Processed(ctx, tx, terminalSource, eventID)
+			if err != nil || !committed {
+				return err
+			}
+			issue, err := records.Issue(ctx, tx, ready.Issue)
+			if err != nil {
+				return err
+			}
+			if issue == nil {
+				return fmt.Errorf("issue %s is not recorded", ready.Issue)
+			}
+			runs, err := records.RoleRuns(ctx, tx, []record.RoleRunKey{record.RunKey(ready.Token, *issue, ready.Role)})
+			if err != nil {
+				return err
+			}
+			run = runs[ready.Token]
+			if run.Claim == nil {
+				return fmt.Errorf("claim %s is not recorded", ready.Token)
+			}
+			return nil
+		})
+		if err != nil {
+			r.t.Fatalf("%s startup-drain store read: %v", name, err)
+		}
+		held := r.d.claim(ready.Token)
+		r.requireNotFailed(held)
+		if held.Generation != ready.Generation {
+			r.t.Fatalf("%s moved from generation %d to %d before marker delivery", name, ready.Generation, held.Generation)
+		}
+		if !committed {
+			return held, false
+		}
+		if run.Claim.Launch != ready.Generation {
+			r.t.Fatalf("%s stored launch moved from generation %d to %d before marker delivery", name, ready.Generation, run.Claim.Launch)
+		}
+		if run.Claim.State == supervise.StateFailed || run.Claim.State == supervise.StateRetired {
+			r.t.Fatalf("%s stored claim %s is %s before marker delivery", name, ready.Token, run.Claim.State)
+		}
+		return held, len(run.Queued) == 0 && run.Claim.State == supervise.StateIdle && run.Claim.Pending == nil &&
+			held.State == string(supervise.StateIdle) && held.Pending == nil
+	})
 }
 
 // requirePod reads the claim's actual pod and holds its requested image, actual imageID, runtime
@@ -664,8 +720,8 @@ func (r *layoutCaptureRun) readJSON(path string, into any) {
 	}
 }
 
-// finish keeps the run's report. A failed typed wait also keeps the full bounded roles logs of
-// every pod this project made, with metadata and status only: PodSpec can carry launch credentials.
+// PodSpec can carry launch credentials, so failure evidence keeps metadata/status of every
+// project pod but reads roles logs only from pods that actually run that container.
 func (r *layoutCaptureRun) finish() {
 	if r.t.Failed() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -677,8 +733,14 @@ func (r *layoutCaptureRun) finish() {
 			var metadata []map[string]any
 			for _, pod := range pods.Items {
 				metadata = append(metadata, map[string]any{"name": pod.Name, "uid": pod.UID, "status": pod.Status})
-				if err := r.keepPodLog(ctx, filepath.Join(r.dir, "failure-"+pod.Name+".log"), pod.Name); err != nil {
-					r.t.Errorf("save failure-time pod log: %v", err)
+				for _, container := range pod.Spec.Containers {
+					if container.Name != runtime.IssuePodContainer {
+						continue
+					}
+					if err := r.keepPodLog(ctx, filepath.Join(r.dir, "failure-"+pod.Name+".log"), pod.Name); err != nil {
+						r.t.Errorf("save failure-time pod log: %v", err)
+					}
+					break
 				}
 			}
 			r.writeJSON(filepath.Join(r.dir, "failure-pods.json"), metadata)
