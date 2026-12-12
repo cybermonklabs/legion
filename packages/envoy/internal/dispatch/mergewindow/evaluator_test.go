@@ -1766,7 +1766,7 @@ func TestAKnownBaseConflictNeedsNoApprovalProof(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {
 		p := pull(1, issueAt("ACME", 30), atHead("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
-		p.Conflicting = true
+		p.Mergeable = mergewindow.MergeableConflicting
 		return window(p), nil
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

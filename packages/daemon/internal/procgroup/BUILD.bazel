@@ -12,5 +12,6 @@ go_test(
     name = "procgroup_test",
     srcs = ["procgroup_test.go"],
     embed = [":procgroup"],
+    tags = ["x86_64"],
     deps = ["//packages/daemon/internal/testwait"],
 )

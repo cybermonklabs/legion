@@ -22,7 +22,7 @@ import (
 func TestReadyPullRequest(t *testing.T) {
 	t.Parallel()
 	const head, older = "abcdef0123456789", "fedcba9876543210"
-	required := []string{"ci-ok", CheckRunName, "pr-title", "CodeQL"}
+	required := []string{"ci-ok", CheckRunName, BotCheckRunName, "pr-title", "CodeQL"}
 	// passedBut is every required check but the window's own and name, passed at the head.
 	passedBut := func(name string) []string {
 		return slices.DeleteFunc([]string{"CodeQL", "ci-ok", "pr-title"}, func(n string) bool { return n == name })
@@ -41,6 +41,11 @@ func TestReadyPullRequest(t *testing.T) {
 		{"old checks", func(p *PullRequest) { p.ChecksHead = "old" }, false, "the checks of #7 at abcdef0"},
 		{"code scanning failed", func(p *PullRequest) { p.PassedChecks, p.FailedChecks = passedBut("CodeQL"), []string{"CodeQL"} }, false, ""},
 		{"window does not hold readiness", func(p *PullRequest) { p.FailedChecks = []string{"merge-window"} }, true, ""},
+		// The merge bot's check passes on
+		// a head only after that head's group passed, so no readiness read before a group counts
+		// it. A failed merge-bot at the head leaves the pull request ready, as a failed
+		// merge-window does.
+		{"the merge bot's check does not hold readiness", func(p *PullRequest) { p.FailedChecks = []string{BotCheckRunName} }, true, ""},
 		{"optional failed", func(p *PullRequest) { p.FailedChecks = []string{"Large PR label"} }, true, ""},
 		{"required running", func(p *PullRequest) { p.PassedChecks, p.RunningChecks = passedBut("ci-ok"), []string{"ci-ok"} }, false, ""},
 		{"required has no run", func(p *PullRequest) { p.PassedChecks = passedBut("ci-ok") }, false, ""},
@@ -86,17 +91,22 @@ func TestReadyPullRequest(t *testing.T) {
 			p.Approvals[0].Proof = Readiness{Unread: "the approval carry of #7"}
 			p.Approvals = append(p.Approvals, Approval{Reviewer: "bob", Commit: "old", Proof: Readiness{Ready: true}})
 		}, true, ""},
-		// GitHub's CONFLICTING answer at the head and base (Conflicting) makes an unqueued pull
+		// GitHub's CONFLICTING answer at the head and base (Mergeable) makes an unqueued pull
 		// request not ready, after the head's state and before its reviews; a MERGEABLE answer at
 		// the same head clears it. A queue place that was read keeps the queued basis, and one that
 		// was not read is unread whatever GitHub answers.
-		{"conflicting, not queued", func(p *PullRequest) { p.Conflicting = true }, false, ""},
-		{"conflicting, reviews unread", func(p *PullRequest) { p.Conflicting = true; p.Unread = []string{"reviews"} }, false, ""},
-		{"conflicting, facts at old head", func(p *PullRequest) { p.Conflicting = true; p.FactsHead = "old" }, false, "the state of #7 at abcdef0"},
-		{"queued, conflicting", func(p *PullRequest) { p.Queued = true; p.Conflicting = true }, true, ""},
+		{"conflicting, not queued", func(p *PullRequest) { p.Mergeable = MergeableConflicting }, false, ""},
+		{"conflicting, reviews unread", func(p *PullRequest) {
+			p.Mergeable, p.Unread = MergeableConflicting, []string{"reviews"}
+		}, false, ""},
+		{"conflicting, facts at old head", func(p *PullRequest) {
+			p.Mergeable, p.FactsHead = MergeableConflicting, "old"
+		}, false, "the state of #7 at abcdef0"},
+		{"queued, conflicting", func(p *PullRequest) { p.Queued = true; p.Mergeable = MergeableConflicting }, true, ""},
+		{"mergeable", func(p *PullRequest) { p.Mergeable = MergeableYes }, true, ""},
 		{"queued, its queue place unread, conflicting", func(p *PullRequest) {
 			p.Queued = true
-			p.Conflicting = true
+			p.Mergeable = MergeableConflicting
 			p.Unread = []string{"queue"}
 		}, false, "the queue of #7"},
 	}
@@ -144,13 +154,38 @@ func TestReadyPullRequest(t *testing.T) {
 			if got.Reason != "" && basisText(got) != "not ready: "+got.Reason {
 				t.Fatalf("basisText = %q, want the refusal reason", basisText(got))
 			}
-			if p.Conflicting && !got.Ready && got.Unread == "" && !strings.Contains(got.Reason, "conflicts with main") {
+			if p.Mergeable == MergeableConflicting && !got.Ready && got.Unread == "" && !strings.Contains(got.Reason, "conflicts with main") {
 				t.Fatalf("Ready = %+v: the refusal does not name GitHub's conflict with main", got)
 			}
 			// A queue place that was not read is never the "queued" basis: a queued pull request
 			// whose queue fact is unread is ready by its approval or not at all.
-			if p.Queued && queuePlaceUnread(p) && got.Basis == "queued" {
+			if p.Queued && QueuePlaceUnread(p) && got.Basis == "queued" {
 				t.Fatalf("Ready = %+v: ready on the queued basis with its queue place unread", got)
+			}
+			// Each refusal on a fact not read names that fact by the name its words give, and
+			// each refusal on a required check that did not pass names that check, so a reader
+			// that records a code reads no words.
+			facts := map[string]string{"the state of": UnreadState, "the reviews of": UnreadReviews,
+				"the approval carry of": UnreadCarry, "the checks of": UnreadChecks, "the queue of": UnreadQueue}
+			want := ""
+			for words, fact := range facts {
+				if strings.HasPrefix(got.Unread, words) {
+					want = fact
+				}
+			}
+			if got.Fact != want || got.Unread != "" && want == "" {
+				t.Fatalf("Ready = %+v: names the fact %q, want %q for its words", got, got.Fact, want)
+			}
+			failed := map[string]string{
+				"required failed":                              "ci-ok",
+				"code scanning failed":                         "CodeQL",
+				"required running":                             "ci-ok",
+				"required has no run":                          "ci-ok",
+				"carried approval with running required check": "ci-ok",
+				"carried approval with missing required check": "ci-ok",
+			}[row.name]
+			if got.Failed != failed {
+				t.Fatalf("Ready = %+v: names the failed check %q, want %q", got, got.Failed, failed)
 			}
 		})
 	}
@@ -173,7 +208,7 @@ func TestReadyPullRequest(t *testing.T) {
 			}
 			return p
 		}
-		conflicting := func(p *PullRequest) { p.Conflicting = true }
+		conflicting := func(p *PullRequest) { p.Mergeable = MergeableConflicting }
 		queued := func(p *PullRequest) { p.Queued, p.QueueHead = true, p.Head }
 		verdicts := func(prs ...PullRequest) map[string]string {
 			s := Snapshot{Repo: "acme/widgets", DefaultBranch: "main", BaseSHA: "base", RequiredChecks: []string{"ci-ok"}, PullRequests: prs}

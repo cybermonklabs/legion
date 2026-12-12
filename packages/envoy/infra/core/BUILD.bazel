@@ -70,6 +70,7 @@ go_test(
     deps = [
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
@@ -85,6 +86,7 @@ go_test(
         "//packages/envoy/legiontasks",
         "//packages/envoy/natsgrant",
         "//packages/envoy/testexec",
+        "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_jwt_v2//:jwt",
