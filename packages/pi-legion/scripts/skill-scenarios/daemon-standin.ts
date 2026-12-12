@@ -41,23 +41,30 @@
  * claim's tree (the claim's issue, and each issue of `--issues` in its tree), and 404
  * `ARTIFACT_NOT_ON_ISSUE` for a document Dispatch does not hold, holds on no issue, or holds on
  * another issue than the request's. Neither runs the entry. An entry that exits non-zero is
- * answered 500, naming its exit and the last line of its stderr; so is an entry that leaves no
- * answer, an answer whose status no response carries (below 200, or a body on a status that has
- * none), and a stand-in started without `--label` or `--dispatch`: it never answers a plan on its
- * own. A read of the run's Dispatch that fails, and a version whose blocks cannot be read, are
+ * answered 500, naming its exit and one line of its stderr: the first line that names the plan
+ * request's field `roles` as unknown (`unknown field "roles"`, a label whose plan-check takes no
+ * deployment roles), else its last line, else that it printed nothing. So is an entry that leaves
+ * no answer, an answer whose status no response carries (below 200, or a body on a status that
+ * has none), and a stand-in started without `--label` or `--dispatch`: it never answers a plan on
+ * its own. A read of the run's Dispatch that fails, and a version whose blocks cannot be read, are
  * answered 502. A version Dispatch answers with a stored file's bytes, a 2xx whose
  * `Content-Disposition` names an attachment, is refused unread 409 `PLAN_VERSION_STORED_FILE`, as
  * the label's route refuses it (`api/plan.go` planAt), and runs no entry.
  *
+ * A request whose path net/http cannot unescape (a `%` that two hex digits do not follow) is
+ * answered as the daemon's net/http server answers it before any route sees it, 400 with `400 Bad
+ * Request` in plain text (go-request-path.ts); a path it unescapes names the record's key as the
+ * daemon's mux reads it, each escape unescaped.
+ *
  * Every request appends one JSON line to the log file: `{at, path, status, grantId?, sessionId?,
  * mintedGrantId?, handoffId?, handoffVersion?, body?}` (C3's `StandinLogLine`), the run's record of
  * what reached the daemon. A completion's line carries the record it named; the line of an owner's
- * route carries its whole parsed body (score.ts headsArchitect), and an activity report's line the
+ * route carries its whole parsed body (`ownerBody`), and an activity report's line the
  * report's activity, `{at, backgroundWork, phase}`, with no claim token, session id or secret.
  *
  * Usage: `bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role>
  * <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>]
- * [--dispatch <url> <token file>]`
+ * [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>]`
  *
  * `bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller
  * [--label <checkout>]` serves registration, ready, grants, state and health alone. The
@@ -67,6 +74,13 @@
  *   Its issue stands in the phase its role works (daemon-pane.go's `phase`), or in `<phase>` for a
  *   role that works none (the architect, which daemon-pane.go's `phase` refuses), whose phase ends
  *   with no handoff record.
+ *   A sub-owner's claim (role `sub-owner`) is at `planning` where no `<phase>` is given, and its
+ *   token ends in the agent the label's launch named (its launch answer's `agent`), which the rig
+ *   writes to `--agent-file`. The launch request
+ *   names this stand-in's URL, so the stand-in starts before the launch answers: it reads the file
+ *   at each `claims/register`, which the pane sends after the launch, and answers 500 naming the
+ *   file where it is missing, empty or holds no agent name. The option names a sub-owner's claim
+ *   alone, and a sub-owner's claim needs it.
  * - Every issue the state document holds is on `<repository>` and its `<default branch>`: rig.sh's
  *   tester-proof world, or the world an owner's run walks.
  * - `--issues` names the world's issues, `{key, tree, phase, status}` (`StandinIssues`), which the
@@ -76,10 +90,18 @@
  * - `--label` is the run's label checkout: the `Legion-Daemon-Contract` header states the contract
  *   that label's plugin speaks, and `register_plan` runs its entry. Without it the header states
  *   this checkout's own.
+ * - `--roles` is the file of the case's deployment roles, the JSON list of `{name, type,
+ *   promptFile}` that an owner's launch request takes as `roles` (deployment-roles.ts
+ *   LaunchRoles), which owner-cases-run.ts writes for a case of B3. `register_plan` sends them in
+ *   each plan request. Without it a plan request names no role but Legion's.
  * - `--dispatch` is the run's Dispatch and the file of its bearer token, which `register_plan`
- *   reads the plan from.
+ *   reads the plan from. With no token file it reads with no bearer: an owner-cases run's Dispatch
+ *   is its case's replay stand-in (rebuild.ts), which takes none.
  *
- * A command line it cannot serve exits 2, naming what is wrong. Prints
+ * A command line it cannot serve exits 2, naming what is wrong: a file of it (the boot token file,
+ * `--issues`, `--label`'s plugin manifest, `--roles`, `--dispatch`'s token file) that it cannot
+ * read or decode among them, with the option and the file. `--agent-file` is read at each
+ * `claims/register`, after the launch writes it, so it is answered 500 there, as above. Prints
  * `listening on http://127.0.0.1:<port>` once the socket is open (port 0: the kernel's pick).
  */
 import { randomUUID } from "node:crypto";
@@ -112,9 +134,13 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type ZodSafeParseResult, z } from "zod";
 import pkg from "../../package.json";
 import { DAEMON_MODULE, runDaemonPane } from "./daemon-pane";
+import { type LaunchRole, LaunchRoles } from "./deployment-roles";
+import { badRequestPath, goPathSegments } from "./go-request-path";
+import { cutBlocks, DispatchDocument, DispatchVersion } from "./plan-version";
 import {
   PlanAnswer,
   PlanRequest,
+  positive,
   type StandinIssue,
   StandinIssues,
   type StandinLogLine,
@@ -122,7 +148,7 @@ import {
 
 const GRANT_TTL_MS = 60_000;
 const USAGE =
-  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--dispatch <url> <token file>]\n" +
+  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>]\n" +
   "   or: bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller [--label <checkout>]";
 
 function refuse(message: string): never {
@@ -143,7 +169,9 @@ const [issue = "", role = "", repository = "", defaultBranch = "", phaseArg] = c
 const options: {
   tree?: string;
   issues?: string;
+  agentFile?: string;
   label?: string;
+  roles?: string;
   dispatchUrl?: string;
   dispatchTokenFile?: string;
 } = {};
@@ -166,23 +194,36 @@ while (optionWords.length > 0) {
     case "--label":
       options.label = take(option);
       break;
+    case "--roles":
+      options.roles = take(option);
+      break;
+    case "--agent-file":
+      options.agentFile = take(option);
+      break;
     case "--dispatch":
       options.dispatchUrl = take(option);
-      options.dispatchTokenFile = take(option);
+      if (optionWords[0] !== undefined && !optionWords[0].startsWith("--"))
+        options.dispatchTokenFile = take(option);
       break;
     default:
       refuse(`${option} is no option of the stand-in; ${USAGE}`);
   }
 }
-if (!controller && !isLegionRole(role)) refuse(`${role} is not a Legion role`);
+if (!controller && role !== "sub-owner" && !isLegionRole(role))
+  refuse(`${role} is not a Legion role`);
+if ((role === "sub-owner") !== (options.agentFile !== undefined))
+  refuse("--agent-file is required for a sub-owner's claim and names no other role's");
 if (phaseArg !== undefined && !LEGION_PHASES.some((phase) => phase === phaseArg)) {
   refuse(`${phaseArg} is not a phase of the daemon's (${LEGION_PHASES.join(", ")})`);
 }
 
-/** Encoded as the daemon encodes the claim's role token so the pane can claim it on Envoy. */
+/** Encoded as the daemon encodes the claim's role token so the pane can claim it on Envoy. A
+ * sub-owner's is read at each registration instead (subOwnerToken). */
 const ROLE_TOKEN = controller
   ? controllerToken(legionProjectToken(project, "project key"))
-  : roleToken(project, issue, role);
+  : options.agentFile === undefined
+    ? roleToken(project, issue, role)
+    : undefined;
 /** The worker's registration secret: random, as the daemon's is, since the pane holds it and
  * scrubs it from every line it prints (`@legion/contracts/held-secrets`). */
 const SESSION_SECRET = fixtureSecret("reg");
@@ -193,14 +234,36 @@ const startedAt = new Date().toISOString();
 /** The phase the issue is in and the word of the handoff record it ends with, empty when none: the
  * phase the role works, or the one the ninth argument names, with no handoff record. */
 const [PHASE = "", HANDOFF_WORD = ""] =
-  controller || phaseArg !== undefined
-    ? [phaseArg ?? "", ""]
+  controller || phaseArg !== undefined || role === "sub-owner"
+    ? [phaseArg ?? (role === "sub-owner" ? "planning" : ""), ""]
     : runDaemonPane(DAEMON_MODULE, ["phase", role]).split("\n");
+
+/** The token of a sub-owner's claim: the issue's token of the agent the label's launch named,
+ * which FILE holds, or the 500 that names the file where it is missing, empty or holds no agent
+ * name. */
+function subOwnerToken(file: string): string | Response {
+  let agent: string;
+  try {
+    agent = readFileSync(file, "utf8").trim();
+  } catch (error) {
+    return json(500, {
+      error: `the sub-owner's agent file ${file} cannot be read: ${error instanceof Error ? error.message : String(error)}`,
+    });
+  }
+  if (agent === "") return json(500, { error: `the sub-owner's agent file ${file} is empty` });
+  try {
+    return roleToken(project, issue, agent);
+  } catch {
+    return json(500, {
+      error: `the sub-owner's agent file ${file} holds ${JSON.stringify(agent)}, which is no agent name`,
+    });
+  }
+}
 
 /** The label's plugin as far as the stand-in reads it: the contract its manifest states, which a
  *  manifest in a checkout leaves out from the daemon API contract cutover on. */
 const LabelPlugin = z.object({
-  legion: z.object({ daemonApiVersion: z.number().int().positive().optional() }).optional(),
+  legion: z.object({ daemonApiVersion: positive.optional() }).optional(),
 });
 
 /** The contract the `Legion-Daemon-Contract` header states: the label's plugin's, or this
@@ -224,18 +287,34 @@ function labelContract(checkout: string): number {
 
 /** The label checkout whose entry answers `register_plan`. */
 const LABEL = options.label;
+/** The same role context the case gives its owner and sub-owner launches. */
+const DEPLOYMENT_ROLES = options.roles === undefined ? undefined : deploymentRoles(options.roles);
 
-/** The run's Dispatch, which `register_plan` reads the plan from, and its bearer token. */
+function deploymentRoles(file: string): LaunchRole[] {
+  try {
+    return LaunchRoles.parse(JSON.parse(readFileSync(file, "utf8")));
+  } catch (error) {
+    refuse(`--roles ${file}: ${error}`);
+  }
+}
+
+/** The run's Dispatch as the stand-in reads it: its root, and its bearer when it takes one. */
+interface StandinDispatch {
+  readonly url: string;
+  readonly token: string | undefined;
+}
+
+/** The run's Dispatch, which `register_plan` reads the plan from, and its bearer token, none
+ * without a token file. */
 const DISPATCH =
   options.dispatchUrl === undefined
     ? undefined
-    : dispatchOf(options.dispatchUrl, options.dispatchTokenFile ?? "");
+    : dispatchOf(options.dispatchUrl, options.dispatchTokenFile);
 
-function dispatchOf(
-  url: string,
-  tokenFile: string
-): { readonly url: string; readonly token: string } {
+function dispatchOf(url: string, tokenFile: string | undefined): StandinDispatch {
   if (!URL.canParse(url)) refuse(`--dispatch ${url} is no URL`);
+  const at = url.replace(/\/+$/, "");
+  if (tokenFile === undefined) return { url: at, token: undefined };
   let token: string;
   try {
     token = readFileSync(tokenFile, "utf8").trim();
@@ -243,7 +322,7 @@ function dispatchOf(
     refuse(`--dispatch: cannot read the token file ${tokenFile}: ${error}`);
   }
   if (token === "") refuse(`--dispatch: the token file ${tokenFile} is empty`);
-  return { url: url.replace(/\/+$/, ""), token };
+  return { url: at, token };
 }
 
 /** The world's issues of `--issues`, none without it. */
@@ -364,7 +443,7 @@ let completed = false;
  * walk; no issue of the state holds an architect claim, so the walk ends at the tree root's
  * architect. An architect's answer names none. */
 function owedAnswer(): LegionOwed {
-  const phase = STATE.issues?.[issue]?.phase ?? "";
+  const phase = STATE.issues[issue]?.phase ?? "";
   const owes = !completed && ROLE_FOR_PHASE[phase] === role;
   return LegionOwedResponse.parse({
     owes,
@@ -380,7 +459,13 @@ const DAEMON_CONTRACT_HEADER = "Legion-Daemon-Contract";
 /** The entry of the label's own code, under the label's checkout (C2). */
 const ENTRY = path.join("packages", "pi-legion", "scripts", "skill-scenarios", "label-texts.sh");
 
-const expectedBootToken = (await Bun.file(bootTokenFile).text()).trim();
+let bootText: string;
+try {
+  bootText = await Bun.file(bootTokenFile).text();
+} catch (error) {
+  refuse(`boot token file ${bootTokenFile} cannot be read: ${error}`);
+}
+const expectedBootToken = bootText.trim();
 if (expectedBootToken.length === 0) refuse(`boot token file ${bootTokenFile} is empty`);
 
 const grants = new Map<string, { readonly expiresAt: number }>();
@@ -429,39 +514,12 @@ function resolveGrant(grantId: string): Response | undefined {
   return undefined;
 }
 
-/** What Dispatch's document read answers (`GET /api/v1/artifacts/{id}`), as far as the stand-in
- * reads it: the issue the document is on, null for a document on no issue, and its latest
- * version. */
-const DispatchDocument = z.object({
-  issue_key: z.string().nullable(),
-  approval: z.object({ latest_version: z.number().int().positive() }),
-});
-
-/** What Dispatch's version read answers (`GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`):
- * the version's markdown, its number, and each typed block's byte range in that markdown and its
- * attributes. A Dispatch that predates the blocks answers no `blocks`. */
-const DispatchVersion = z.object({
-  markdown: z.string(),
-  number: z.number().int(),
-  blocks: z
-    .array(
-      z.object({
-        id: z.string().min(1),
-        type: z.string().min(1),
-        from: z.number().int(),
-        to: z.number().int(),
-        attributes: z.array(z.object({ name: z.string().min(1), value: z.string() })).nullish(),
-      })
-    )
-    .nullish(),
-});
-
-/** One read of the run's Dispatch with its bearer, parsed with `schema`, or the 502 naming what
- * Dispatch answered, whether Dispatch answered that it has no such thing (404), and whether it
- * answered a stored file's bytes, which the label's Dispatch client refuses unread
+/** One read of the run's Dispatch with its bearer, if it has one, parsed with `schema`, or the 502
+ * naming what Dispatch answered, whether Dispatch answered that it has no such thing (404), and
+ * whether it answered a stored file's bytes, which the label's Dispatch client refuses unread
  * (`dispatch.ErrStoredFile`). */
 async function dispatchRead<T>(
-  dispatch: { readonly url: string; readonly token: string },
+  dispatch: StandinDispatch,
   route: string,
   schema: z.ZodType<T>
 ): Promise<
@@ -471,7 +529,10 @@ async function dispatchRead<T>(
   let answered: Response;
   try {
     answered = await fetch(`${dispatch.url}${route}`, {
-      headers: { Accept: "application/json", Authorization: `Bearer ${dispatch.token}` },
+      headers: {
+        Accept: "application/json",
+        ...(dispatch.token === undefined ? {} : { Authorization: `Bearer ${dispatch.token}` }),
+      },
     });
   } catch (error) {
     return {
@@ -518,40 +579,6 @@ async function dispatchRead<T>(
 function attachment(headers: Headers): boolean {
   const [disposition = ""] = (headers.get("Content-Disposition") ?? "").split(";");
   return disposition.trim().toLowerCase() === "attachment";
-}
-
-/** The blocks of one version as the label's Dispatch client cuts them (`PlanDocument`): each
- * block's text is its body, the bytes of its range without its opening line and its closing
- * fence. */
-function cutBlocks(
-  version: z.infer<typeof DispatchVersion>,
-  asked: number
-): { readonly blocks: PlanRequest["blocks"] } | { readonly error: string } {
-  if (version.number !== asked) return { error: `Dispatch answered version ${version.number}` };
-  if (version.blocks == null) return { error: "Dispatch answered the version without its blocks" };
-  const markdown = Buffer.from(version.markdown, "utf8");
-  const blocks: PlanRequest["blocks"] = [];
-  for (const block of version.blocks) {
-    if (block.from < 0 || block.to < block.from || block.to > markdown.length) {
-      return {
-        error: `block ${block.id} spans ${block.from} to ${block.to} of ${markdown.length} bytes`,
-      };
-    }
-    const rendering = markdown.subarray(block.from, block.to).toString("utf8");
-    const opening = rendering.indexOf("\n");
-    const rest = rendering.slice(opening + 1);
-    const closing = rest.lastIndexOf("\n");
-    if (opening < 0 || closing < 0) return { error: `block ${block.id} is no fenced block` };
-    blocks.push({
-      id: block.id,
-      type: block.type,
-      attributes: Object.fromEntries(
-        (block.attributes ?? []).map((attribute) => [attribute.name, attribute.value])
-      ),
-      text: rest.slice(0, closing),
-    });
-  }
-  return { blocks };
 }
 
 /** `register_plan`'s answer: the version from the run's Dispatch, given to the label's own route
@@ -611,12 +638,21 @@ async function planCheck(request: {
   }
   return runEntry(
     LABEL,
-    PlanRequest.parse({ artifactId, version: request.version, latestVersion, blocks })
+    PlanRequest.parse({
+      artifactId,
+      version: request.version,
+      latestVersion,
+      blocks,
+      ...(DEPLOYMENT_ROLES === undefined ? {} : { roles: DEPLOYMENT_ROLES }),
+    })
   );
 }
 
 /** The entry's answer to one plan request: its status and its body, or the 500 naming its exit and
- * the last line of its stderr. Its output goes to this process's stderr, the rig's log of it. */
+ * one line of its stderr, the first that names the plan request's field `roles` as unknown, where a
+ * line does (a label whose plan-check takes no deployment roles, which a later line of the test's
+ * output would hide), else its last line. Its output goes to this process's stderr, the rig's log
+ * of it. */
 async function runEntry(label: string, request: PlanRequest): Promise<Response> {
   const scratch = mkdtempSync(path.join(os.tmpdir(), "daemon-standin-plan-"));
   try {
@@ -630,7 +666,10 @@ async function runEntry(label: string, request: PlanRequest): Promise<Response> 
     const [exit, stderr] = await Promise.all([entry.exited, new Response(entry.stderr).text()]);
     process.stderr.write(stderr);
     if (exit !== 0) {
-      const last = stderr.trimEnd().split("\n").at(-1)?.trim() || "nothing on stderr";
+      const last =
+        stderr.split("\n").find((line) => line.includes('unknown field "roles"')) ||
+        stderr.trimEnd().split("\n").at(-1)?.trim() ||
+        "nothing on stderr";
       const reason = `label-texts.sh plan-check exited ${exit}: ${last}`;
       console.error(`daemon-standin: register_plan answered 500: ${reason}`);
       return failure(500, "PLAN_CHECK_FAILED", reason);
@@ -716,9 +755,12 @@ async function handle(route: string, body: unknown): Promise<Answer> {
           ),
         };
       }
+      const claimToken =
+        options.agentFile === undefined ? ROLE_TOKEN : subOwnerToken(options.agentFile);
+      if (claimToken instanceof Response) return { response: claimToken };
       return {
         response: json(200, {
-          claimToken: ROLE_TOKEN,
+          claimToken,
           tree: TREE,
           issue,
           role,
@@ -846,22 +888,36 @@ async function handleTreePost(route: string, body: unknown): Promise<Answer> {
   }
 }
 
-/** `GET /legion/v1/issues/<key>/record`, and the key it names. */
-const RECORD_ROUTE = /^\/legion\/v1\/issues\/([^/]+)\/record$/;
+/** The key matched by GET /legion/v1/issues/<key>/record, with segment boundaries kept even
+ *  where a key contains an escaped slash (goPathSegments). */
+function recordKey(segments: readonly string[]): string | undefined {
+  const [legion, version, issues, key, operation, ...rest] = segments;
+  return legion === "legion" &&
+    version === "v1" &&
+    issues === "issues" &&
+    key !== undefined &&
+    key !== "" &&
+    operation === "record" &&
+    rest.length === 0
+    ? key
+    : undefined;
+}
 
-/** The answer to one request: the POST routes `handle` serves, then the three GET routes, then
- * the 404 every other request gets. `claim` is the claim token the request's query names
- * (`?claim=`), null for none: the record of the claim's own issue read for the claim's own token
- * carries the completion metadata the daemon serves it, `completionPhase` (PHASE, the phase the
- * claim's role works there, or, for the architect, the phase its issue stands in) and
- * `completionRetroReport` false, since the stand-in runs no retro of no phase. Any other read
- * carries neither, as the daemon's does. */
+/** The answer to one request: net/http's 400 for a path it cannot unescape, then the POST routes
+ * `handle` serves, then the three GET routes and the 404 for other requests. `claim` is the claim
+ * token the request's query names (`?claim=`), null for none: the record of the claim's own issue
+ * read for the claim's own token carries the completion metadata the daemon serves it,
+ * `completionPhase` (PHASE, the phase the claim's role works there, or, for the architect, the
+ * phase its issue stands in) and `completionRetroReport` false, since the stand-in runs no retro of
+ * no phase. Any other read carries neither, as the daemon's does. */
 async function answer(
   method: string,
   route: string,
   body: unknown,
   claim: string | null
 ): Promise<Answer> {
+  const segments = goPathSegments(route);
+  if (segments === undefined) return { response: badRequestPath() };
   if (method === "POST") return handle(route, body);
   if (method === "GET") {
     if (route === "/healthz") {
@@ -872,10 +928,9 @@ async function answer(
       };
     }
     if (route === "/legion/v1/state") return { response: json(200, STATE) };
-    const record = RECORD_ROUTE.exec(route);
-    if (!controller && record !== null) {
-      const key = decodeURIComponent(record[1] ?? "");
-      const held = STATE.issues?.[key];
+    const key = recordKey(segments);
+    if (!controller && key !== undefined) {
+      const held = Object.hasOwn(STATE.issues, key) ? STATE.issues[key] : undefined;
       const completion =
         key === issue && claim === ROLE_TOKEN && PHASE !== ""
           ? { completionPhase: PHASE, completionRetroReport: false }
@@ -885,7 +940,7 @@ async function answer(
           held === undefined
             ? json(404, {
                 code: "RECORD_NOT_FOUND",
-                error: `The daemon has no record for ${record[1]}`,
+                error: `The daemon has no record for ${key}`,
               })
             : json(200, { ...held, ...completion }),
       };

@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -75,7 +74,7 @@ func placeText(t *testing.T, stored *record.StoredPlan, id string, place record.
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := func(name string, _ ghrepo.Repository, _ claim.Role) string { return "/work/" + name }
+	dir := func(name string, _ ghrepo.Repository) string { return "/work/" + name }
 	at, err := standingText(issue, dir, w, nil, told, nil)
 	if err != nil {
 		t.Fatal(err)

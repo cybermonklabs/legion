@@ -5,26 +5,27 @@ import "slices"
 // DriftKind is one facet of a pod's configuration that PodDrift reads, and so one kind of reason a
 // running pod no longer matches what a pod made now would be built from. Each kind is declared
 // once (DriftDeclarations) as one the pod's roles keep working under, which drains, or one they
-// cannot, which breaks. The daemon opens an update round over a pod at once for a kind that breaks,
-// and for each kind a start waits on (DriftKind.StartWaits): a slot or role the pod was built
-// without, task-branch adoption it lacks, and a slot whose launcher DriftCredentialWait names
-// where a start gives that slot's claim another role. It never opens one for any other kind
-// that drains: such a pod keeps working on its old configuration until a release of it (the idle
-// release, a close) replaces it, and the next pod is built from the configuration then. A kind no
-// declaration names breaks, since nothing shows its roles can keep working under it.
+// cannot, which breaks. Breaking drift can open an update round, and so can a kind a start waits on
+// (DriftKind.StartWaits) although it drains: a slot or role the pod was built without, whose start
+// or claim waits until the pod is replaced; the task-branch adoption it was built without, which a
+// start on a task's own branch waits on the same way; and a slot whose launcher DriftCredentialWait
+// names, where a start gives that slot's claim another role. Each normally uses the opening limits.
+// Any other kind that drains leaves the pod on its old configuration until the usual release or
+// close replaces it, and the next pod is built from the configuration then. A kind no declaration
+// names breaks, since nothing shows its roles can keep working under it.
 type DriftKind string
 
 // The kinds of drift, one per facet PodDrift reads (the Sandbox runtime's podShapeDrift,
 // leakCheckDrift, accountDrift, driftedInPod and rolesDrift), one for a recorded shape that cannot
 // be read, one for the floor of the daemon contracts whose pods this daemon can still run roles
-// in, and three the daemon decides itself: the repository a pod was built from where the issue's
-// record has left it (internal/daemon's repositoryDrift), a pod made below the first contract
-// whose shim and launcher leave a workspace read's merged heads out where the issue's record names
-// a merged head (internal/daemon's mergedHeadsDrift), and a slot whose launcher
-// DriftCredentialWait names where a start of that slot's claim waits on it (internal/daemon's
-// waitingStartDrift, which reads IssuePodRoles.SlotWaitsForCredential). The exchange identity is
-// two kinds: the drift under which a launch into the pod is refused until a round replaces it, and
-// every other drift of it.
+// in, and three for reasons the daemon decides itself: one for the repository a pod was built from
+// where the issue's record has left it (internal/daemon's repositoryDrift), one for a pod made below
+// the first contract whose shim and launcher leave a workspace read's merged heads out where the
+// issue's record names a merged head (internal/daemon's mergedHeadsDrift), and one for a slot whose
+// launcher DriftCredentialWait names where a start of that slot's claim waits on it
+// (internal/daemon's waitingStartDrift, which reads IssuePodRoles.SlotWaitsForCredential). The
+// exchange identity is two kinds: the drift under which a launch into the pod is refused until a
+// round replaces it, and every other drift of it.
 const (
 	DriftImage                  DriftKind = "image"
 	DriftResources              DriftKind = "resources"
@@ -63,9 +64,10 @@ const (
 
 // DriftDeclaration is one kind's answer, whether a pod's roles keep working under it, with the
 // reason that answers it. StartWaits is whether a start waits on drift of the kind: the pod cannot
-// run the start's role in the slot it needs, or lacks task-branch adoption. The daemon opens an
-// update round over it at once although its roles keep working (Drains), and the round's read of
-// the workspace keeps a pod that holds work.
+// run the start's role in the slot it needs, or lacks task-branch adoption for a start on a task's
+// own branch. Such drift can open an update round although the pod's roles keep working (Drains);
+// the sweep still applies the opening limits, and the round's read of the workspace keeps a pod
+// that holds work.
 type DriftDeclaration struct {
 	Kind       DriftKind
 	Drains     bool
@@ -213,7 +215,8 @@ func (rs DriftReasons) Breaks() bool {
 // OpensRound is whether the reasons open an update round over the pod at once: a reason is of a
 // kind that breaks (Breaks), or of a kind a start waits on (DriftKind.StartWaits). A round that
 // only the second opens records no reason with the mark BreakingDrift, so its read of the
-// workspace keeps a pod that holds work.
+// workspace keeps a pod that holds work; a workspace check's decision to keep the pod may still
+// hold back such a round over nothing that breaks (internal/daemon's podKeepStands).
 func (rs DriftReasons) OpensRound() bool {
 	for _, r := range rs {
 		if !r.Kind.Drains() || r.Kind.StartWaits() {

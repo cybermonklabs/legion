@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -1197,9 +1198,10 @@ func checksSummary(checks []issueCheck) string {
 }
 
 // issueMergeWait is one review round's wait on GitHub (api.MergeWaitView) with the issue it
-// belongs to, the pull request the wait is on, which is where the number the line names comes
-// from, and the issue's own pull request (api.Issue.PullRequest), whose repository says whether
-// the line names the repository beside that number.
+// belongs to and the pull request the wait is on: the merging task's when its wait matches, else
+// the issue's set matched by head, then the issue's own pull request (mergeWaits). That pull
+// request supplies the number the line names; the issue's own pull request (api.Issue.PullRequest)
+// supplies the repository used to decide whether to name the repository beside that number.
 type issueMergeWait struct {
 	issue string
 	wait  api.MergeWaitView
@@ -1213,18 +1215,39 @@ type issueMergeWait struct {
 // that has stood longest, the smallest `headUpdatedAt`, because the wait an operator must act on
 // is the one a head has sat through, not the one the daemon last read.
 //
-// Each wait is paired with the pull request of the issue's set (api.Issue.PullRequests) whose
-// head is the one the wait is on: the wait is the round of the newest open pull request of the
-// set, which may be in any repository, while `pullRequest` is the task's own. Where the set is
-// absent, as a daemon below the contract entry that added it serves it, or holds no pull request
-// at that head, the wait is paired with the issue's `pullRequest`.
+// For an issue with tasks, each wait is paired with its merging task's pull request when that
+// task's MergeWait equals the issue's and its PullRequest is present. The merging task is the one
+// task no task needs (record.StoredPlan.MergingTask, plan.Sinks), chosen by its identity rather
+// than by head: two pull requests can share a head. Otherwise, for an issue with no plan rows or
+// one whose issue-level wait came from an earlier daemon, the wait is paired with the first pull
+// request of the issue's set (api.Issue.PullRequests) at its head, then the issue's `pullRequest`
+// where no member matches.
 func mergeWaits(issues map[string]api.Issue) []issueMergeWait {
 	var waits []issueMergeWait
 	for key, issue := range issues {
 		if issue.MergeWait != nil {
-			pull := issue.PullRequest
-			if i := slices.IndexFunc(issue.PullRequests, func(p api.SetPullRequestView) bool { return p.Head == issue.MergeWait.WaitsOn }); i >= 0 {
-				pull = &issue.PullRequests[i].PullRequestView
+			var pull *api.PullRequestView
+			if len(issue.Tasks) > 0 {
+				tasks := make([]plan.Task, len(issue.Tasks))
+				for i := range issue.Tasks {
+					task := &issue.Tasks[i]
+					tasks[i] = plan.Task{ID: task.ID, Needs: task.Needs}
+				}
+				if sinks := plan.Sinks(tasks); len(sinks) == 1 {
+					for i := range issue.Tasks {
+						task := &issue.Tasks[i]
+						if task.ID == sinks[0] && task.PullRequest != nil && reflect.DeepEqual(task.MergeWait, issue.MergeWait) {
+							pull = task.PullRequest
+							break
+						}
+					}
+				}
+			}
+			if pull == nil {
+				pull = issue.PullRequest
+				if i := slices.IndexFunc(issue.PullRequests, func(p api.SetPullRequestView) bool { return p.Head == issue.MergeWait.WaitsOn }); i >= 0 {
+					pull = &issue.PullRequests[i].PullRequestView
+				}
 			}
 			waits = append(waits, issueMergeWait{issue: key, wait: *issue.MergeWait, pull: pull, own: issue.PullRequest})
 		}

@@ -40,6 +40,7 @@ go_library(
         "contract_20261130013039_reviewer-own-clone.go",
         "contract_20261130093045_owner-acts-task.go",
         "contract_20261130235917_verifying.go",
+        "contract_20261201103851_review-shared-workspace.go",
         "contract_20261201105125_retro-beside-merge.go",
         "contract_20261201150105_start-waits-for-pod.go",
         "contract_20261202015637_task-branch-adoption.go",
@@ -65,6 +66,7 @@ go_library(
         "contract_20261205113131_operator-claims-page.go",
         "contract_20261205161145_production-checks.go",
         "contract_20261206024004_workspace-merged-heads.go",
+        "contract_20261206033633_working-holder-times.go",
         "contract_20261206051627_launch-due-and-failure-hour.go",
         "contract_20261206215122_task-attestations.go",
         "contract_20261206223543_second-agent.go",
@@ -77,6 +79,7 @@ go_library(
         "contract_20261209015059_step-run-waits.go",
         "contract_20261209150614_retired-merger-retries.go",
         "contract_20261211010704_deployment-role-completion.go",
+        "contract_20261211120656_retired-activity.go",
         "contracts.go",
         "controller.go",
         "credentials.go",
@@ -343,6 +346,7 @@ go_test(
         "storable_text_test.go",
         "tree_runs_test.go",
         "tree_test.go",
+        "turn_outcome_retired_test.go",
         "turn_outcome_test.go",
         "unrecorded_refusal_test.go",
         "update_test.go",
@@ -490,17 +494,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "waiting_line_contract_extract.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
 

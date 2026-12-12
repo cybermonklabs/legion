@@ -362,7 +362,7 @@ type tasksPod struct {
 	// creates is each pod the runtime created, `<sandbox> <pod>`, in order.
 	creates []string
 	// launches is each launch, its claim, method and pod, in order.
-	launches []podLaunch
+	launches []tasksPodLaunch
 	// copies is each task's working copy an adoption made, by its branch.
 	copies map[string]podCopy
 	// adoptions is each adoption, `<claim> <branch> -> <dir>` or its error, in order.
@@ -372,8 +372,8 @@ type tasksPod struct {
 	refusedResumes []string
 }
 
-// podLaunch is one launch into a pod.
-type podLaunch struct {
+// tasksPodLaunch is one launch into the tasks rig's pod.
+type tasksPodLaunch struct {
 	claim  claim.Token
 	method string
 	pod    string
@@ -429,7 +429,7 @@ func (p *tasksPod) launch(method string, spec runtime.SpawnSpec) (runtime.Locato
 		p.creates = append(p.creates, name+" "+pod)
 		p.ScriptIssuePod(spec.Issue, pod)
 	}
-	p.launches = append(p.launches, podLaunch{claim: spec.Claim, method: method, pod: pod})
+	p.launches = append(p.launches, tasksPodLaunch{claim: spec.Claim, method: method, pod: pod})
 	return runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: spec.Claim, Incarnation: runtime.SandboxIncarnation(pod, spec.Generation),
 		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: name, PodUID: pod, Container: runtime.IssuePodContainer, Generation: spec.Generation}}, nil
 }
@@ -476,10 +476,10 @@ func (p *tasksPod) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id
 }
 
 // adoptionDir is the working copy the adoption of branch by claim's process runs in, as the
-// shim's adoption names it (shim.adoptionDir): the process's own workspace for no branch and for
-// the issue's own, the reviewer's own clone for the reviewer, and otherwise the task's working
-// copy beside the issue's, made here from the branch as GitHub holds it where it is not there
-// yet. The caller holds mu.
+// shim's adoption names it (shim.adoptionDir): the process's own workspace, the issue's for every
+// role, the reviewer included, for no branch and for the issue's own, and otherwise the task's
+// working copy beside the issue's, made here from the branch as GitHub holds it where it is not
+// there yet. The caller holds mu.
 func (p *tasksPod) adoptionDir(token claim.Token, branch string) (string, error) {
 	var spec runtime.SpawnSpec
 	for _, call := range p.Calls() {
@@ -494,15 +494,12 @@ func (p *tasksPod) adoptionDir(token claim.Token, branch string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	if branch == "" || branch == claim.IssueBranch(spec.Issue) {
-		if spec.Role == claim.RoleReviewer {
-			return workspace.ReviewLocation(sandbox.TreeRoot, spec.Repository, spec.Issue)
-		}
-		return issueDir, nil
-	}
 	dir, err := workspace.TaskDir(issueDir, branch)
 	if err != nil {
 		return "", err
+	}
+	if dir == issueDir {
+		return issueDir, nil
 	}
 	if _, made := p.copies[branch]; made {
 		return dir, nil
@@ -558,7 +555,7 @@ func (r *tasksRig) copyOf(branch string) (podCopy, bool) {
 }
 
 // podLaunches is every launch so far, and every pod the runtime created.
-func (r *tasksRig) podLaunches() ([]podLaunch, []string) {
+func (r *tasksRig) podLaunches() ([]tasksPodLaunch, []string) {
 	r.pod.mu.Lock()
 	defer r.pod.mu.Unlock()
 	return slices.Clone(r.pod.launches), slices.Clone(r.pod.creates)
@@ -845,28 +842,16 @@ func taskStepOf(prompt shimwire.Prompt) (taskStep, bool) {
 	return step, true
 }
 
-// role is the role a step of a task runs, read off its phase (record.TodaysRole).
-func (s taskStep) role() string {
-	return string(record.TodaysRole(phase.Phase(s.phase)))
+// copy is the working copy the step's line names.
+func (s taskStep) copy() toldCopy {
+	return toldCopy{branch: s.branch, dir: s.dir}
 }
 
-// copyFor is the working copy a step of role on branch is told: for the issue's own branch,
-// legion/<KEY>, the reviewer's own clone of the issue for the reviewer (workspace.ReviewLocation)
-// and the issue's working copy for every other role; for a task's own branch, that task's working
-// copy beside the issue's, for the reviewer too (workspace.TaskDir).
-func (r *tasksRig) copyFor(branch string, role claim.Role) toldCopy {
+// copyFor is the working copy a step on branch is told, for every role: workspace.TaskDir
+// derives it from the issue's own working copy and the branch.
+func (r *tasksRig) copyFor(branch string) toldCopy {
 	r.t.Helper()
-	if branch != claim.IssueBranch(r.key) {
-		return toldCopy{branch: branch, dir: r.taskDir(branch)}
-	}
-	if role != claim.RoleReviewer {
-		return toldCopy{branch: branch, dir: r.issueDir()}
-	}
-	dir, err := workspace.ReviewLocation(sandbox.TreeRoot, r.issueRepo(), r.key)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return toldCopy{branch: branch, dir: dir}
+	return toldCopy{branch: branch, dir: r.taskDir(branch)}
 }
 
 // attach makes an agent of each claim the daemon launched that the rig plays none of yet
@@ -918,8 +903,8 @@ func (r *tasksRig) attach() {
 // the one from, that claim's launch before it, gave. The daemon keeps a reviewer's process at the
 // head it was launched to review, and starts it again on its session at the head the record holds
 // before it hands it a task at another (supervise's reviewHeadHolds; specs.workerSpawnSpec reads
-// the head, reviewHead). It is the one launch again of a claim that the rigs take as the agent
-// they play going on in its session (attach, liveTasksRun.attachOn, liveTasksRun.onePodOf).
+// the head through reviewCommits). It is the one launch again of a claim that the rigs take as the
+// agent they play going on in its session (attach, liveTasksRun.attachOn, liveTasksRun.onePodOf).
 func reviewerRestart(session string, from, spec runtime.SpawnSpec) bool {
 	return spec.Role == claim.RoleReviewer && resumedSession(spec) == session && spec.ReviewHead != from.ReviewHead
 }
@@ -1128,7 +1113,7 @@ func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) 
 	r.walked = append(r.walked, walkedStep{taskStep: step, token: c.token, session: c.session, tasks: r.taskRows()})
 	if step.place == 1 && step.phase != string(phase.Retro) && step.phase != string(phase.Merging) {
 		if _, ok := r.told[step.task]; !ok {
-			r.told[step.task] = toldCopy{branch: step.branch, dir: step.dir}
+			r.told[step.task] = step.copy()
 			r.conflictsAtStart[step.task] = r.joinConflicts(step.task)
 		}
 	}

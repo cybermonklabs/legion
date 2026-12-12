@@ -340,8 +340,7 @@ export function stepCopy(
   };
 }
 
-/** The shim's adoptionDir: map a review clone through workspace.IssueWorkspace before TaskDir,
- * but keep the pane's own copy for the issue's branch. */
+/** Mirror workspace.TaskDir: derive a task's copy only from the issue's own working copy. */
 function taskDir(
   workspace: string,
   own: { readonly issue: string; readonly bookmark: string },
@@ -360,8 +359,7 @@ function taskDir(
     repository === "." ||
     repository === ".." ||
     repository.endsWith(".git") ||
-    (issueWorkspace !== workspace &&
-      path.join(stateDir, "reviews", owner, repository, name) !== workspace)
+    issueWorkspace !== workspace
   ) {
     throw new Error(
       `LEGION_WORKSPACE ${JSON.stringify(workspace)} is not the issue's working copy`
@@ -380,7 +378,7 @@ function taskDir(
       `the daemon serves the step on ${JSON.stringify(bookmark)}, which is not a branch of ${own.bookmark}`
     );
   }
-  return `${issueWorkspace}.${part}`;
+  return `${workspace}.${part}`;
 }
 
 function stepWorkspace(
@@ -400,9 +398,14 @@ function pushedBranch(bookmark: string): string {
 }
 
 /** The head of `<bookmark>@origin` as the pane's jj reads it in `workspace`, and `""` when the
- * branch is not on the remote at all. */
+ * branch is not on the remote at all. It takes no snapshot of the working copy
+ * (`--ignore-working-copy`): a remote bookmark does not depend on it, and every role reads the
+ * issue's workspace, so a read by one role must not snapshot another role's unsaved work. */
 function readPushedBranch(jj: JjRunner, bookmark: string, workspace: string): Promise<string> {
-  return jj(["log", "-r", pushedBranch(bookmark), "--no-graph", "-T", "commit_id"], workspace);
+  return jj(
+    ["log", "--ignore-working-copy", "-r", pushedBranch(bookmark), "--no-graph", "-T", "commit_id"],
+    workspace
+  );
 }
 
 /** The jj command that answers the commit the workspace stands on, `@-`. */

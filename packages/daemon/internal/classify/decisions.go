@@ -1272,7 +1272,7 @@ func withoutDeletions(pushes []record.ClassifiedPush) []record.ClassifiedPush {
 // a read of the head again (the opened handler, then Apply's askMergeState). Projection's
 // mergeWaitView makes no state test of its own and relies on this one. at is the phase the step of
 // the round stands at: the engine's the task's (workflow's TaskScope.at), the state build's the
-// issue's copy.
+// phase of the task where the issue has plan rows, else the issue's copy.
 func RoundWaitsOnMergeState(at phase.Phase, reviewer record.PhaseRow, pr *record.PullRequest) bool {
 	if at != phase.Reviewing || pr == nil || reviewer.Decision == nil {
 		return false

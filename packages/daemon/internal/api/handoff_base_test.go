@@ -273,7 +273,7 @@ func TestARefusalAtAnotherHeadNamesTheCompletingTasksWorkingCopy(t *testing.T) {
 			t.Parallel()
 			github, served := newBaseGitHub(t)
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-				WorkspaceDir: func(key string, _ ghrepo.Repository, _ claim.Role) string { return "/workspaces/" + key }},
+				WorkspaceDir: func(key string, _ ghrepo.Repository) string { return "/workspaces/" + key }},
 				slog.New(slog.NewTextHandler(io.Discard, nil)))
 			h, facts := newHandoffHarnessWith(t, served, nil, nil, func(opts *Options) { opts.WorkingCopyArg = engine.WorkingCopyArg })
 			seedTasksOfBases(t, h, tc.key, tc.task)

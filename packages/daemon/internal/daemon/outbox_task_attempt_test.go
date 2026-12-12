@@ -48,7 +48,7 @@ func TestAnObsoleteJoinRowActsOnNothing(t *testing.T) {
 			}
 
 			if after := rig.refs(t); after != before {
-				t.Fatalf("the refs after the row of attempt 1 ran after %s:\n%s\nwant them as they were:\n%s", tc.name, after, before)
+				t.Errorf("the refs after the row of attempt 1 ran after %s:\n%s\nwant them as they were:\n%s", tc.name, after, before)
 			}
 			if facts := handler.facts(); len(facts) != 0 {
 				t.Fatalf("the row of attempt 1 applied %#v after %s, want no fact", facts, tc.name)

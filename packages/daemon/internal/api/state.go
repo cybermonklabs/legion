@@ -993,9 +993,11 @@ type Issue struct {
 	Check *CheckView `json:"check,omitempty"`
 	// ProductionChecks lists all open checks, oldest first.
 	ProductionChecks []CheckView `json:"productionChecks,omitempty"`
-	// MergeWait is what the review round of the newest open pull request of the issue's set, else
-	// of its merge, waits on from GitHub, present only while it waits on GitHub's merge state for
-	// that pull request's head and absent for every other round (MergeWaitView).
+	// MergeWait is what the issue's review round waits on from GitHub, present only while it waits
+	// on GitHub's merge state for the head of a pull request and absent for every other round
+	// (MergeWaitView): for an issue with plan rows, the wait of its merging task on that task's own
+	// pull request (TaskView.MergeWait); for an issue with none, that of the newest open pull
+	// request of its set, else of its merge.
 	MergeWait *MergeWaitView `json:"mergeWait,omitempty"`
 	// MemoryGroup is the memory group of the issue's tree, read off the assignment of the
 	// experiment named `memory`, whichever spelling declared it (config.Project.ExperimentsDeclared),
@@ -1100,9 +1102,10 @@ type Issue struct {
 	Assignments []AssignmentView `json:"assignments,omitempty"`
 	// PodHold is the standing hold of the issue's pod: why the idle rule keeps that pod running
 	// past the idle period, from when, until which pass, and what holds it (PodHoldView). It is
-	// the streak of store's pod_holds that no pass has ended, read in this state's own snapshot
-	// (store.StandingPodHoldsTx). Absent for an issue whose pod no hold stands on: a pod the rule
-	// has not held, one it released, and one whose streak a later pass ended. Absent from every
+	// the streak of store's pod_holds that no pass has ended, read in the response's snapshot
+	// (store.StandingPodHoldsTx for state, store.StandingPodHoldTx for a record). Absent for an
+	// issue whose pod no hold stands on: a pod the rule has not held, one it released, and one
+	// whose streak a later pass ended. Absent from every
 	// issue of the body the route serves a caller below podHoldContract (shapeIssue,
 	// withoutPodHold).
 	PodHold *PodHoldView `json:"podHold,omitempty"`

@@ -299,9 +299,9 @@ func publishDaemonGrantFixture(t *testing.T, js jetstream.JetStream, path string
 }
 
 // publishDaemonGrantEnvelope publishes an Envoy envelope from source on subject, eventID its id
-// and payload its payload: the listener's wake report, which no captured fixture carries. Each
-// subject's decoder refuses an envelope from another source, so the caller names the one its
-// subject takes.
+// and payload its payload, for an event whose payload the test builds because no captured fixture
+// carries it. Each subject's decoder refuses an envelope from another source, so the caller names
+// the one its subject takes.
 func publishDaemonGrantEnvelope(t *testing.T, js jetstream.JetStream, subject, source, eventID, payload string) {
 	t.Helper()
 	data, err := json.Marshal(map[string]any{

@@ -1062,8 +1062,9 @@ export function createLegionTool(deps: {
         "gate and its line, as any task does before its first step); retry_or_escalate does not start it again (TASK_STOPPED). The tasks " +
         "that need it wait for it, and each other task goes on: the issue is held, `holdReason` task-stopped, only where no other task " +
         "of it runs. On an " +
-        "issue whose first step has not run, the stop first settles the plan that step would walk, the newest plan you gave or the " +
-        "project's default steps (task default), and then stops its task. The daemon refuses a task the plan does not hold " +
+        "issue whose first step has not run, the stop first settles the plan that step would walk, then stops its task: its " +
+        "current-generation plan or, without one, the project's default steps (task default) for a next change and the newest plan " +
+        "you gave or the default steps for any other run. The daemon refuses a task the plan does not hold " +
         "(TASK_NOT_FOUND, naming the plan's tasks), one that is done (TASK_DONE), a stop in a tree that lingers after it left the " +
         "workflow (TREE_LINGERING), every task of an issue whose experiment's group runs the project's default steps, since its owner " +
         "stops none of its tasks (PLAN_NOT_TAKEN), a stop of a root that waits on a person before its first step " +

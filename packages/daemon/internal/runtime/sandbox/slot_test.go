@@ -262,46 +262,11 @@ func TestATestersCanonicalSlotKeepsItsAppWhenAnotherRoleNameIsRetained(t *testin
 	st := keptPodStore(t)
 	records := record.NewStore()
 	ctx := t.Context()
-	architect, err := claim.NewToken(testProject, testTree, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
+	version, next := keyRetainedPlan(t, st, record.PlanStep{Role: "checker", Type: "testing"}, "test", "tester")
+	if next[0].Agent != "checker" || next[1].Agent != "implementer-2" {
+		t.Fatalf("retained/fresh names = %s/%s, want checker/implementer-2", next[0].Agent, next[1].Agent)
 	}
-	version := record.PlanVersion{Issue: testTree, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
-		Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: rigNow}
-	var workName claim.Agent
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		original := record.PlanTask{Issue: testTree, Generation: 1, Task: "original", PlanVersion: 1,
-			BlockText: "Original work.", State: record.TaskWaiting}
-		earlier := record.NameAgents(nil, nil, nil, []record.PlanStep{
-			{Issue: testTree, Generation: 1, Task: original.Task, Position: 1, Role: "checker", Type: "testing", AgentKey: "k"},
-			{Issue: testTree, Generation: 1, Task: original.Task, Position: 2, Role: "implementer", Type: "implementation", AgentKey: "retired"},
-		})
-		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{original}, earlier); err != nil {
-			return err
-		}
-		held, err := records.KeyNames(ctx, tx, testTree)
-		if err != nil {
-			return err
-		}
-		if err := records.DeleteTasks(ctx, tx, testTree, 1, []string{original.Task}); err != nil {
-			return err
-		}
-		next := record.NameAgents(nil, held, nil, []record.PlanStep{
-			{Issue: testTree, Generation: 1, Task: "test", Position: 1, Role: "tester", Type: "testing", AgentKey: "k"},
-			{Issue: testTree, Generation: 1, Task: "work", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "work"},
-		})
-		if next[0].Agent != "checker" || next[1].Agent != "implementer-2" {
-			t.Fatalf("retained/fresh names = %s/%s, want checker/implementer-2", next[0].Agent, next[1].Agent)
-		}
-		workName = next[1].Agent
-		version.Version = 2
-		return records.PutPlan(ctx, tx, version, []record.PlanTask{
-			{Issue: testTree, Generation: 1, Task: "test", PlanVersion: 2, BlockText: "Test it.", State: record.TaskWaiting},
-			{Issue: testTree, Generation: 1, Task: "work", PlanVersion: 2, BlockText: "Implement it.", State: record.TaskWaiting},
-		}, next)
-	}); err != nil {
-		t.Fatalf("replace the keyed plan: %v", err)
-	}
+	workName := next[1].Agent
 	var checkerRows, claims int
 	if err := st.Pool().QueryRow(ctx, `select
 		(select count(*) from plan_steps where issue = $1 and role = 'checker'),
@@ -372,6 +337,56 @@ func TestATestersCanonicalSlotKeepsItsAppWhenAnotherRoleNameIsRetained(t *testin
 	if drift := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.PodUID); !slices.Equal(drift, []string{wantDrift}) {
 		t.Fatalf("the stored plan's new agent gives slot drift %v, want %q", drift, wantDrift)
 	}
+}
+
+// keyRetainedPlan stores in st two versions of a plan of testTree, and answers the second version
+// and its steps as NameAgents named them. The first version runs key k at a step of first's role
+// and type, and then a retiring key, which takes the name implementer. The second removes that
+// task, which deletes its steps, and runs k at a testing step of laterRole in task laterTask beside
+// a fresh implementation key in task work. So k keeps the name of first's role, which the first
+// version gave it (Store.KeyNames), and the fresh key takes implementer-2, since the retiring key
+// holds implementer. The callers check those names.
+func keyRetainedPlan(t *testing.T, st *store.Store, first record.PlanStep, laterTask, laterRole string) (record.PlanVersion, []record.PlanStep) {
+	t.Helper()
+	records := record.NewStore()
+	ctx := t.Context()
+	architect, err := claim.NewToken(testProject, testTree, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := record.PlanVersion{Issue: testTree, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+		Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: rigNow}
+	var next []record.PlanStep
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		original := record.PlanTask{Issue: testTree, Generation: 1, Task: "original", PlanVersion: 1,
+			BlockText: "Original work.", State: record.TaskWaiting}
+		earlier := record.NameAgents(nil, nil, nil, []record.PlanStep{
+			{Issue: testTree, Generation: 1, Task: original.Task, Position: 1, Role: first.Role, Type: first.Type, AgentKey: "k"},
+			{Issue: testTree, Generation: 1, Task: original.Task, Position: 2, Role: "implementer", Type: "implementation", AgentKey: "retired"},
+		})
+		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{original}, earlier); err != nil {
+			return err
+		}
+		held, err := records.KeyNames(ctx, tx, testTree)
+		if err != nil {
+			return err
+		}
+		if err := records.DeleteTasks(ctx, tx, testTree, 1, []string{original.Task}); err != nil {
+			return err
+		}
+		next = record.NameAgents(nil, held, nil, []record.PlanStep{
+			{Issue: testTree, Generation: 1, Task: laterTask, Position: 1, Role: laterRole, Type: "testing", AgentKey: "k"},
+			{Issue: testTree, Generation: 1, Task: "work", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "work"},
+		})
+		version.Version = 2
+		return records.PutPlan(ctx, tx, version, []record.PlanTask{
+			{Issue: testTree, Generation: 1, Task: laterTask, PlanVersion: 2, BlockText: "Take k's later step.", State: record.TaskWaiting},
+			{Issue: testTree, Generation: 1, Task: "work", PlanVersion: 2, BlockText: "Implement it.", State: record.TaskWaiting},
+		}, next)
+	}); err != nil {
+		t.Fatalf("store the keyed plan: %v", err)
+	}
+	return version, next
 }
 
 // storedPlanSlots keeps the rig's runtime store except for its real stored-plan selector.

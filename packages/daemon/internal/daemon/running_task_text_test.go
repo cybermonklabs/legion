@@ -175,124 +175,186 @@ func (r *ownerStepsRig) processEnds(c *stepClaimant, method string) {
 // default steps, and while its planner works the owner gives a plan.md whose one block, default,
 // names no steps and holds "Text three": register_plan answers 200, and B's implementer's task holds
 // "Text three" and the default steps.
+//
+// The two-task register_plan case changes a's text while a's implementer runs and b waits for a.
+// The answer still names a's step and no running step of b; both tasks keep their state, place and
+// counts, and b keeps its text, needs and steps. The running implementer receives nothing, no step
+// starts or ends for the version, and a's next reviewer receives the new text.
 func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.T) {
 	t.Parallel()
-	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
-	const one, two, three = "Text one", "Text two", "Text three"
-	plan := r.document("plan.md", textPlan("a", "implementer reviewer", one))
-	if status, body := r.registerPlan(plan, 1); status != http.StatusOK {
-		t.Fatalf("register_plan of %s's version 1 = %d %s, want 200", r.key, status, body)
-	}
-	r.openGate(phase.Implementing)
-	implementer := r.worker(claim.RoleImplementer)
-	holdsText(t, "implementer", takeText(implementer), one, two)
-	before := r.taskRow("a")
-
-	r.editPlan(plan, map[string]any{"op": "replace", "find": one, "with": two}, 2)
-	running := r.registeredRunning(plan, 2)
-	if got, want := running["a"], []runningAct{{Kind: "step", Place: 1, Role: string(claim.RoleImplementer)}}; !slices.Equal(got, want) {
-		t.Fatalf("register_plan of version 2 names task a running at %+v, want %+v: step 1, the implementer", got, want)
-	}
-	if after := r.taskRow("a"); after != before {
-		t.Fatalf("task a after version 2 is %s, want it as it was: %s", after, before)
-	}
-	select {
-	case prompt := <-implementer.prompts:
-		t.Fatalf("the implementer at work was sent %q for version 2, want nothing", prompt.Message)
-	case <-time.After(liveSettle):
-	}
-	// Nothing is written for version 2: the stored start task of the implementer's entry is the one
-	// its start wrote, with "Text one", and every send of it carries "Text two", by the daemon's
-	// send-time read of a held task (Deps.TaskText, taskText), which the send of an owed entry passes
-	// through as every start does. This is where the check's second control fails: with the send's
-	// rewrite taken out, the send of the stored task, and the fresh session's start below, carry
-	// "Text one".
-	stored := r.entryTask(claim.RoleImplementer)
-	holdsText(t, "stored implementer", stored, one, two)
-	sender := &workflowRuntime{pool: r.st.Pool(), records: r.records}
-	sent, _, err := sender.taskText(context.Background(), supervise.Claim{Token: implementer.token, Issue: r.key},
-		supervise.Delivery{Task: stored, Phase: phase.Implementing, Generation: 1})
-	if err != nil {
-		t.Fatalf("the send-time read of the implementer's stored start task: %v", err)
-	}
-	holdsText(t, "sent stored implementer", sent, two, one)
-
-	// The implementer's session is lost: no store holds it, so the relaunch spawns a fresh agent.
-	r.rt.ScriptResume(fake.SpawnResult{Err: fmt.Errorf("resume %s: %w: the session table holds no such session",
-		implementer.token, runtime.ErrSessionFileMissing)})
-	r.processEnds(implementer, "Spawn")
-	if spawn := lastLaunch(t, r.rt, implementer.token); spawn.ResumeSessionFile != "" {
-		t.Fatalf("the implementer's relaunch resumed %s, want a fresh session", spawn.ResumeSessionFile)
-	}
-	delete(r.claims, implementer.token)
-	fresh := r.worker(claim.RoleImplementer)
-	holdsText(t, "fresh implementer", takeText(fresh), two, one)
-
-	// Its process ends again and resumes its own session: the task is sent to it again.
-	r.processEnds(fresh, "Resume")
-	r.reattach(fresh)
-	holdsText(t, "resumed implementer", takeText(fresh), two, one)
-	if !r.github.opened(r.number) {
-		r.github.open("legion/"+r.key, r.number)
-	}
-	r.finish(fresh, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Reviewing)
-
-	reviewer := r.worker(claim.RoleReviewer)
-	holdsText(t, "first reviewer", takeText(reviewer), two, one)
-	reviewer.endTurn()
-	r.publishReview(r.number, "CHANGES_REQUESTED")
-	r.waitPhase(phase.Implementing)
-
-	holdsText(t, "returned implementer", takeText(fresh), two, one)
-	r.finish(fresh, "implement", api.HandoffCompleteRequest{Summary: "implemented again", Commit: stepRecordsHead}, phase.Reviewing)
-	holdsText(t, "second reviewer", takeText(reviewer), two, one)
-
-	r.editPlan(plan, map[string]any{"op": "retype", "block": "a", "type": "plan_task",
-		"attributes": map[string]any{"steps": "implementer tester reviewer"}}, 3)
-	status, body := r.registerPlan(plan, 3)
-	var refusal api.PlanRefusal
-	if err := json.Unmarshal([]byte(body), &refusal); err != nil || status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" ||
-		len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "a" || !strings.Contains(refusal.Reasons[0].Reason, "task a is running") {
-		t.Fatalf("register_plan of version 3, which changes a's steps while it runs, = %d %s, want 409 PLAN_REFUSED naming task a as running", status, body)
-	}
-	reviewer.endTurn()
-	r.approve(reviewer, r.number)
-	r.waitPhase(phase.Merging)
-	holdsText(t, "retro", takeText(fresh), two, one)
-
-	// The step records in Dispatch count the starts and attempts of a run with no version 2: each
-	// step of a twice, its first attempt and the one after the review's return, and the merge and
-	// the retro once, which the approval starts together. The lost session and the resume start no
-	// attempt.
-	r.waitSteps("task a's step records", func(read stepRecordsRead) error {
-		want := []struct {
-			kind          string
-			step, attempt int
-			role          string
-		}{{"step", 1, 1, "implementer"}, {"step", 2, 1, "reviewer"}, {"step", 1, 2, "implementer"}, {"step", 2, 2, "reviewer"}, {"merge", 0, 1, "merger"}, {"retro", 0, 1, "implementer"}}
-		for _, w := range want {
-			if got := read.find(w.kind, w.step, w.attempt); got.ID == "" || got.Task != "a" || got.Role != w.role {
-				return fmt.Errorf("the read holds %+v for %s %d attempt %d, want task a's record of the %s", got, w.kind, w.step, w.attempt, w.role)
+	t.Run("two tasks through register_plan", func(t *testing.T) {
+		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
+		const one, two = "Text one", "Text two"
+		// b needs a so this two-task plan has one sink and a's text can change while b waits.
+		markdown := textPlan("a", "implementer reviewer", one) +
+			":::plan_task{#b needs=\"dispatch://" + r.key + "/artifact/plan-md#b-a\" steps=\"tester\"}\nText of b.\n:::\n"
+		plan := r.document("plan.md", markdown)
+		r.registeredRunning(plan, 1)
+		r.openGate(phase.Implementing)
+		implementer := r.worker(claim.RoleImplementer)
+		holdsText(t, "two-task implementer", takeText(implementer), one, two)
+		beforeA, beforeB, beforeStarts := r.taskRow("a"), r.taskRow("b"), r.stepStarts()
+		definitionOfB := func() string {
+			t.Helper()
+			var definition string
+			if err := r.st.Pool().QueryRow(context.Background(), `select jsonb_build_object(
+				'text', t.block_text, 'needs', t.needs, 'merges', t.merges, 'steps_by_default', t.steps_by_default,
+				'steps', (select jsonb_agg(to_jsonb(s) order by s.position) from plan_steps s
+					where s.issue = t.issue and s.generation = t.generation and s.task = t.task))::text
+				from plan_tasks t where t.issue = $1 and t.task = 'b'`, r.key).Scan(&definition); err != nil {
+				t.Fatalf("read task b's definition: %v", err)
 			}
+			return definition
 		}
-		if got := len(read.records()); got != len(want) {
-			return fmt.Errorf("the read holds %d records, want %d", got, len(want))
-		}
-		return nil
-	})
+		beforeDefinition := definitionOfB()
 
-	r.on(r.issues[1].key)
-	r.openGate(phase.Planning)
-	planner := r.worker(claim.RolePlanner)
-	takeText(planner)
-	defaults := r.document("plan.md", textPlan("default", "", three))
-	if got, want := r.registeredRunning(defaults, 1)["default"], []runningAct{{Kind: "step", Place: 1, Role: string(claim.RolePlanner)}}; !slices.Equal(got, want) {
-		t.Fatalf("register_plan of %s's default block names it running at %+v, want %+v: step 1, the planner", r.key, got, want)
-	}
-	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
-	task := takeText(r.worker(claim.RoleImplementer))
-	holdsText(t, r.key+"'s implementer", task, three, "The project's default steps.")
-	if !strings.Contains(task, "Task: default. Step 2 of ") || !strings.Contains(task, "1 planner, 2 implementer") {
-		t.Fatalf("%s's implementer's task %q does not run the project's default steps", r.key, task)
-	}
+		r.editPlan(plan, map[string]any{"op": "replace", "find": one, "with": two}, 2)
+		running := r.registeredRunning(plan, 2)
+		if got, want := running["a"], []runningAct{{Kind: "step", Place: 1, Role: string(claim.RoleImplementer)}}; len(running) != 2 || !slices.Equal(got, want) || len(running["b"]) != 0 {
+			t.Fatalf("register_plan of the two-task version 2 names running steps %+v, want a at %+v and b waiting", running, want)
+		}
+		if after := r.taskRow("a"); after != beforeA {
+			t.Fatalf("task a after the two-task version 2 is %s, want it as it was: %s", after, beforeA)
+		}
+		if after := r.taskRow("b"); after != beforeB {
+			t.Fatalf("task b after the two-task version 2 is %s, want it as it was: %s", after, beforeB)
+		}
+		if after := definitionOfB(); after != beforeDefinition {
+			t.Fatalf("task b's definition after version 2 is %s, want its unchanged text, needs and steps: %s", after, beforeDefinition)
+		}
+		select {
+		case prompt := <-implementer.prompts:
+			t.Fatalf("the two-task implementer at work was sent %q for version 2, want nothing", prompt.Message)
+		case <-time.After(liveSettle):
+		}
+		if after := r.stepStarts(); !slices.Equal(after, beforeStarts) {
+			t.Fatalf("the two-task version 2 changed step runs to %v, want no starts or ends: %v", after, beforeStarts)
+		}
+
+		if !r.github.opened(r.number) {
+			r.github.open("legion/"+r.key, r.number)
+		}
+		r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Reviewing)
+		holdsText(t, "two-task next reviewer", takeText(r.worker(claim.RoleReviewer)), two, one)
+	})
+	t.Run("every later start and default steps", func(t *testing.T) {
+		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
+		const one, two, three = "Text one", "Text two", "Text three"
+		plan := r.document("plan.md", textPlan("a", "implementer reviewer", one))
+		if status, body := r.registerPlan(plan, 1); status != http.StatusOK {
+			t.Fatalf("register_plan of %s's version 1 = %d %s, want 200", r.key, status, body)
+		}
+		r.openGate(phase.Implementing)
+		implementer := r.worker(claim.RoleImplementer)
+		holdsText(t, "implementer", takeText(implementer), one, two)
+		before := r.taskRow("a")
+
+		r.editPlan(plan, map[string]any{"op": "replace", "find": one, "with": two}, 2)
+		running := r.registeredRunning(plan, 2)
+		if got, want := running["a"], []runningAct{{Kind: "step", Place: 1, Role: string(claim.RoleImplementer)}}; !slices.Equal(got, want) {
+			t.Fatalf("register_plan of version 2 names task a running at %+v, want %+v: step 1, the implementer", got, want)
+		}
+		if after := r.taskRow("a"); after != before {
+			t.Fatalf("task a after version 2 is %s, want it as it was: %s", after, before)
+		}
+		select {
+		case prompt := <-implementer.prompts:
+			t.Fatalf("the implementer at work was sent %q for version 2, want nothing", prompt.Message)
+		case <-time.After(liveSettle):
+		}
+		// Nothing is written for version 2: the stored start task of the implementer's entry is the one
+		// its start wrote, with "Text one", and every send of it carries "Text two", by the daemon's
+		// send-time read of a held task (Deps.TaskText, taskText), which the send of an owed entry passes
+		// through as every start does. This is where the check's second control fails: with the send's
+		// rewrite taken out, the send of the stored task, and the fresh session's start below, carry
+		// "Text one".
+		stored := r.entryTask(claim.RoleImplementer)
+		holdsText(t, "stored implementer", stored, one, two)
+		sender := &workflowRuntime{pool: r.st.Pool(), records: r.records}
+		sent, _, err := sender.taskText(context.Background(), supervise.Claim{Token: implementer.token, Issue: r.key},
+			supervise.Delivery{Task: stored, Phase: phase.Implementing, Generation: 1})
+		if err != nil {
+			t.Fatalf("the send-time read of the implementer's stored start task: %v", err)
+		}
+		holdsText(t, "sent stored implementer", sent, two, one)
+
+		// The implementer's session is lost: no store holds it, so the relaunch spawns a fresh agent.
+		r.rt.ScriptResume(fake.SpawnResult{Err: fmt.Errorf("resume %s: %w: the session table holds no such session",
+			implementer.token, runtime.ErrSessionFileMissing)})
+		r.processEnds(implementer, "Spawn")
+		if spawn := lastLaunch(t, r.rt, implementer.token); spawn.ResumeSessionFile != "" {
+			t.Fatalf("the implementer's relaunch resumed %s, want a fresh session", spawn.ResumeSessionFile)
+		}
+		delete(r.claims, implementer.token)
+		fresh := r.worker(claim.RoleImplementer)
+		holdsText(t, "fresh implementer", takeText(fresh), two, one)
+
+		// Its process ends again and resumes its own session: the task is sent to it again.
+		r.processEnds(fresh, "Resume")
+		r.reattach(fresh)
+		holdsText(t, "resumed implementer", takeText(fresh), two, one)
+		if !r.github.opened(r.number) {
+			r.github.open("legion/"+r.key, r.number)
+		}
+		r.finish(fresh, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Reviewing)
+
+		reviewer := r.worker(claim.RoleReviewer)
+		holdsText(t, "first reviewer", takeText(reviewer), two, one)
+		reviewer.endTurn()
+		r.publishReview(r.number, "CHANGES_REQUESTED")
+		r.waitPhase(phase.Implementing)
+
+		holdsText(t, "returned implementer", takeText(fresh), two, one)
+		r.finish(fresh, "implement", api.HandoffCompleteRequest{Summary: "implemented again", Commit: stepRecordsHead}, phase.Reviewing)
+		holdsText(t, "second reviewer", takeText(reviewer), two, one)
+
+		r.editPlan(plan, map[string]any{"op": "retype", "block": "a", "type": "plan_task",
+			"attributes": map[string]any{"steps": "implementer tester reviewer"}}, 3)
+		status, body := r.registerPlan(plan, 3)
+		var refusal api.PlanRefusal
+		if err := json.Unmarshal([]byte(body), &refusal); err != nil || status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" ||
+			len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "a" || !strings.Contains(refusal.Reasons[0].Reason, "task a is running") {
+			t.Fatalf("register_plan of version 3, which changes a's steps while it runs, = %d %s, want 409 PLAN_REFUSED naming task a as running", status, body)
+		}
+		reviewer.endTurn()
+		r.approve(reviewer, r.number)
+		r.waitPhase(phase.Merging)
+		holdsText(t, "retro", takeText(fresh), two, one)
+
+		// The step records in Dispatch count the starts and attempts of a run with no version 2: each
+		// step of a twice, its first attempt and the one after the review's return, and the merge and
+		// the retro once, which the approval starts together. The lost session and the resume start no
+		// attempt.
+		r.waitSteps("task a's step records", func(read stepRecordsRead) error {
+			want := []struct {
+				kind          string
+				step, attempt int
+				role          string
+			}{{"step", 1, 1, "implementer"}, {"step", 2, 1, "reviewer"}, {"step", 1, 2, "implementer"}, {"step", 2, 2, "reviewer"}, {"merge", 0, 1, "merger"}, {"retro", 0, 1, "implementer"}}
+			for _, w := range want {
+				if got := read.find(w.kind, w.step, w.attempt); got.ID == "" || got.Task != "a" || got.Role != w.role {
+					return fmt.Errorf("the read holds %+v for %s %d attempt %d, want task a's record of the %s", got, w.kind, w.step, w.attempt, w.role)
+				}
+			}
+			if got := len(read.records()); got != len(want) {
+				return fmt.Errorf("the read holds %d records, want %d", got, len(want))
+			}
+			return nil
+		})
+
+		r.on(r.issues[1].key)
+		r.openGate(phase.Planning)
+		planner := r.worker(claim.RolePlanner)
+		takeText(planner)
+		defaults := r.document("plan.md", textPlan("default", "", three))
+		if got, want := r.registeredRunning(defaults, 1)["default"], []runningAct{{Kind: "step", Place: 1, Role: string(claim.RolePlanner)}}; !slices.Equal(got, want) {
+			t.Fatalf("register_plan of %s's default block names it running at %+v, want %+v: step 1, the planner", r.key, got, want)
+		}
+		r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
+		task := takeText(r.worker(claim.RoleImplementer))
+		holdsText(t, r.key+"'s implementer", task, three, "The project's default steps.")
+		if !strings.Contains(task, "Task: default. Step 2 of ") || !strings.Contains(task, "1 planner, 2 implementer") {
+			t.Fatalf("%s's implementer's task %q does not run the project's default steps", r.key, task)
+		}
+	})
 }

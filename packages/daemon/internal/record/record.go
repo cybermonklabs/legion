@@ -4134,14 +4134,16 @@ type Store interface {
 	ProjectClaims(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]TreeClaim, error)
 	// HolderClaims is every role of the project's issues holding a slot, as a slot holder's
 	// state reads one (HolderClaim), in no order and never nil: each claim of the project on
-	// such an issue, with the oldest start of it the outbox holds and the wake of a released
-	// pod coming back for its role, and each claim a start of such an issue stands for that the
-	// project holds no row of. A start is read for the claim its row names, else for its role's
-	// own claim (SuperviseRequest.ClaimOf). It is what the admission pass reads for the slots
-	// reading of the tick notice, and what the daemon's state source reads for its projection,
-	// so the two read a holder's roles through one statement. The slots are the ones the
-	// caller's transaction holds. project is the claim project token (claim.ProjectToken), as
-	// ProjectClaims takes it.
+	// such an issue, with the queued time of the task it holds that no turn has confirmed, the
+	// moment its start under way began where it has not reached its agent's ready, when a report
+	// first found gone the process it records and when the launch it is owed was raised, the
+	// oldest start that names the claim the outbox holds and the wake of a released pod coming
+	// back for it, both keyed by the claim, and each claim a start the outbox holds names on such
+	// an issue that the project holds no claims row of.
+	// It is what the admission pass reads for the slots reading of the tick notice, and what the
+	// daemon's state source reads for its projection, so the two read a holder's roles through
+	// one statement. The slots are the ones the caller's transaction holds. project is the claim
+	// project token (claim.ProjectToken), as ProjectClaims takes it.
 	HolderClaims(ctx context.Context, tx pgx.Tx, project string) ([]HolderClaim, error)
 	// HolderClaimsOfIssue is HolderClaims for one issue: its claims and its start-only claims where
 	// it holds a slot, and nothing where it holds none. One issue's record reads it (the record
@@ -5183,6 +5185,10 @@ type Store interface {
 	// lock and finds the acceptance recorded, so it writes nothing back (the outbox's
 	// overAcceptance).
 	DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error
+	// DropOutboxRow deletes row by id, kind and issue, returning whether it removed the row.
+	// It takes the row so a caller can wake its lane after deletion. The executor restrictions
+	// of DropOutboxRows apply here too.
+	DropOutboxRow(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error)
 	// DropOutboxRows deletes each outbox row of rows by id, a row a runner has leased included. Pass
 	// only rows whose executor reads its lease (OutboxLeased) before it acts, a notice or a status
 	// row: such a runner mid-attempt finishes the row with nothing done, and its finish then finds

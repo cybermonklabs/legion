@@ -56,8 +56,7 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 			t.Fatalf("saved work and other row data = %q, want unchanged %q", got, before)
 		}
 	}
-	wantFirst := false
-	assertSnapshots := func(want record.PullRequestSnapshot) {
+	assertSnapshots := func(want record.PullRequestSnapshot, first bool) {
 		t.Helper()
 		if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
@@ -75,8 +74,8 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 			if planned == nil || len(planned.Tasks) != 1 || planned.Tasks[0].StartPull != want {
 				t.Fatalf("the stored waited start = %+v, want snapshot %+v", planned, want)
 			}
-			if planned.Tasks[0].StartFirst != wantFirst {
-				t.Fatalf("the stored first-start marker = %t, want %t", planned.Tasks[0].StartFirst, wantFirst)
+			if planned.Tasks[0].StartFirst != first {
+				t.Fatalf("the stored first-start marker = %t, want %t", planned.Tasks[0].StartFirst, first)
 			}
 			run, found, err := records.LatestRun(ctx, tx, "LEGION-804", record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1})
 			if err != nil {
@@ -96,9 +95,8 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 	if got := rowsAsText(t, st, savedStartColumns); !reflect.DeepEqual(got, []string{"10"}) {
 		t.Fatalf("saved-start columns after the upgrade = %v, want ten", got)
 	}
-	assertSnapshots(record.PullRequestSnapshot{})
+	assertSnapshots(record.PullRequestSnapshot{}, false)
 	assertRows()
-	wantFirst = true
 	for _, want := range []record.PullRequestSnapshot{{Known: true, Repo: "acme/widgets", Number: 42}, {Known: true}} {
 		if _, err := st.Pool().Exec(t.Context(), `update issues set children_wait_pull_known = $1, children_wait_pull_repo = $2,
 			children_wait_pull_number = $3`, want.Known, want.Repo, want.Number); err != nil {
@@ -112,7 +110,7 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 			given_pull_number = $3`, want.Known, want.Repo, want.Number); err != nil {
 			t.Fatal(err)
 		}
-		assertSnapshots(want)
+		assertSnapshots(want, true)
 		assertRows()
 	}
 	back := wayBackOf(t, savedStartPullVersion, savedStartPullRelease)
@@ -131,7 +129,6 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 	if got := migrateThrough(t, st, savedStartPullVersion); got != 1 {
 		t.Fatalf("the roll forward applied %d migrations, want this one again", got)
 	}
-	wantFirst = false
-	assertSnapshots(record.PullRequestSnapshot{})
+	assertSnapshots(record.PullRequestSnapshot{}, false)
 	assertRows()
 }

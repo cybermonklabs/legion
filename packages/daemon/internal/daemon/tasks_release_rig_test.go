@@ -434,12 +434,13 @@ func (r *leftIssueRig) resumedInItsSession(role claim.Role) {
 }
 
 // onTheIssuesCopy fails the test unless every step the walk took told its agent the working copy
-// of the issue (issuesCopyOf), no adoption named a branch of a task, and the pod made no working
+// of the issue (issuesCopy), no adoption named a branch of a task, and the pod made no working
 // copy of a task.
 func (r *leftIssueRig) onTheIssuesCopy() {
 	r.t.Helper()
+	want := r.issuesCopy()
 	for _, step := range r.walked {
-		if want := r.issuesCopyOf(claim.Role(step.role())); (toldCopy{branch: step.branch, dir: step.dir}) != want {
+		if step.copy() != want {
 			r.t.Fatalf("the %s step %d of task %s (%s) was told the working copy %s in %s, want the issue's %+v",
 				step.phase, step.place, step.task, step.token, step.branch, step.dir, want)
 		}
@@ -457,8 +458,9 @@ func (r *leftIssueRig) onTheIssuesCopy() {
 	}
 }
 
-// issuesCopyOf is the working copy of the issue a step of role is told (copyFor of legion/<KEY>).
-func (r *leftIssueRig) issuesCopyOf(role claim.Role) toldCopy {
+// issuesCopy is the working copy of the issue a step of every role is told (copyFor of
+// legion/<KEY>).
+func (r *leftIssueRig) issuesCopy() toldCopy {
 	r.t.Helper()
-	return r.copyFor(claim.IssueBranch(r.key), role)
+	return r.copyFor(claim.IssueBranch(r.key))
 }

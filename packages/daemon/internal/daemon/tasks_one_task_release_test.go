@@ -29,12 +29,11 @@ var defaultStepsAtTesting = leftIssue{source: record.PlanSourceDefault, task: st
 // Check p9-one-task-release, its first test. An issue of one task that the release before task
 // copies left at testing keeps the working copy of the issue: its tester, resumed, tests there, and
 // the task of its reviewer, as this release composes it (composedTask) and as the walk is given it,
-// names legion/<KEY> and the directory of the issue its reviewer is given (issuesCopyOf: the
-// reviewer's own clone of the issue). No name is given in plan_branches: it holds the one row the
-// upgrade wrote, the issue's branch given as to a plan of one task, and no other. No task_branch
-// row is queued after the upgrade (queued), and no adoption names a branch (onTheIssuesCopy, which
-// also holds each step's task to the issue's working copy and finds no working copy of a task in
-// the pod). The issue then goes on to done.
+// names legion/<KEY> and the issue's own working copy, which every role is given (issuesCopy). No
+// name is given in plan_branches: it holds the one row the upgrade wrote, the issue's branch given
+// as to a plan of one task, and no other. No task_branch row is queued after the upgrade (queued),
+// and no adoption names a branch (onTheIssuesCopy, which also holds each step's task to the issue's
+// working copy and finds no working copy of a task in the pod). The issue then goes on to done.
 //
 // Its control (the check's first): record.PlanTask.BranchOf answers legion/<KEY>.default for a task
 // row that holds no branch, its `return claim.IssueBranch(issueKey)` read as
@@ -51,13 +50,13 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 	r.workStep(tester, test)
 
 	composed := r.composedTask(claim.RoleReviewer, 3)
-	want := r.issuesCopyOf(claim.RoleReviewer)
-	if told, ok := taskStepOf(shimwire.Prompt{Message: composed}); !ok || (toldCopy{branch: told.branch, dir: told.dir}) != want {
+	want := r.issuesCopy()
+	if told, ok := taskStepOf(shimwire.Prompt{Message: composed}); !ok || told.copy() != want {
 		t.Fatalf("the task this release composed for the reviewer of %s names the working copy %s in %s, want the issue's own, %s in %s. Its task: %q",
 			r.key, told.branch, told.dir, want.branch, want.dir, composed)
 	}
 	reviewer, review := r.nextStep("the reviewer's step of " + r.key)
-	if review.phase != string(phase.Reviewing) || (toldCopy{branch: review.branch, dir: review.dir}) != want {
+	if review.phase != string(phase.Reviewing) || review.copy() != want {
 		t.Fatalf("the reviewer %s of %s was given %s step %d on %s in %s, want its review on the issue's own %s in %s",
 			reviewer.token, r.key, review.phase, review.place, review.branch, review.dir, want.branch, want.dir)
 	}

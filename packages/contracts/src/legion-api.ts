@@ -1307,8 +1307,11 @@ const legionIssue = z.object({
   workers: z.partialRecord(z.string(), legionPhaseView).optional(),
   /** The task's own pull request (the issue's merge), open or merged, with the decision of its own
    * round, and where the issue has none, the newest open pull request of its set, the one GitHub
-   * changed last, then the higher number (entry 20261204221307 (pull-requests)). `mergeWait`
-   * describes the round of the newest open pull request of the set, else of the merge. */
+   * changed last, then the higher number (entry 20261204221307 (pull-requests)). For an issue with
+   * plan rows, `mergeWait` is the wait of its merging task, the one task no task needs, chosen by
+   * that task's identity and read on that task's own pull request (`tasks[].mergeWait`); it is absent
+   * where that task's view holds no wait (entry 20261204155717 (tasks)). For an issue with no plan
+   * rows, it describes the round of the newest open pull request of the set, else of the merge. */
   pullRequest: legionPullRequestView.optional(),
   /** Each pull request of the issue's set, each pull request on its task's branch and each pull
    * request the issue links, in any repository, in the order of their repositories and numbers
@@ -3696,8 +3699,10 @@ export const LegionPlanRegisterRequest = z.strictObject({
 /** `api.TaskStopRequest`, stop_task (contract 219): the owner of a recorded issue stops one task of
  * the plan Legion runs for it, so that a later version of the plan may change that task; the issue
  * is then held with `holdReason` `task-stopped`. On an issue whose first step has not run, the
- * stop first settles the plan that step would walk, the newest plan its owner gave or the
- * project's default steps. A task the plan does not hold is refused (`TASK_NOT_FOUND`), and so is
+ * stop first settles the plan that step would walk, then stops its task: its current-generation
+ * plan or, without one, the project's default steps (task `default`) for a next change and the
+ * newest plan its owner gave or the default steps for any other run. A task the plan does not
+ * hold is refused (`TASK_NOT_FOUND`), and so is
  * one that is done (`TASK_DONE`), a stop in a tree that lingers after it left the workflow
  * (`TREE_LINGERING`), a stop of an issue outside the architect's tree or one that left it
  * (`ISSUE_OUTSIDE_TREE`), a stop of a run of the issue that ended before the daemon applied it

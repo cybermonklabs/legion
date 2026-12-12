@@ -498,21 +498,6 @@ func TestARestartNamesThePullRequestItsNewRunRecords(t *testing.T) {
 		Base: "release/a", HeadSHA: headX, Failing: []string{}})
 	root = stopsAtTesting(t, pool, engine, root)
 
-	stepOne := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}
-	// latestOfStepOne is the latest run of task a's step 1 as the store holds it.
-	latestOfStepOne := func(t *testing.T) record.Run {
-		t.Helper()
-		var run record.Run
-		var found bool
-		seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-			run, found, err = record.NewStore().LatestRun(t.Context(), tx, root.Key, stepOne)
-			return err
-		})
-		if !found {
-			t.Fatalf("%s holds no run of task a's step 1", root.Key)
-		}
-		return run
-	}
 	// numberOf is the number of the pull request the run ref records, as the store reads it
 	// (record.Store.PullRequestOfRun): 0 for none, or for one of another repository than repo.
 	numberOf := func(t *testing.T, ref record.StepRef) int {
@@ -528,7 +513,7 @@ func TestARestartNamesThePullRequestItsNewRunRecords(t *testing.T) {
 		return pr.Number
 	}
 
-	ended := latestOfStepOne(t)
+	ended := latestStepOneRun(t, pool, root.Key, "a")
 	if ended.Mark != record.RunEnded || ended.Ref.Starts() != 1 || ended.Branch != branch {
 		t.Fatalf("task a's step 1 after the stop holds run %d on %q, %s; want its first run, on %s, ended", ended.Ref.Starts(), ended.Branch, ended.Mark, branch)
 	}
@@ -544,7 +529,7 @@ func TestARestartNamesThePullRequestItsNewRunRecords(t *testing.T) {
 
 	restartsAtStepOne(t, pool, engine, root.Key)
 
-	run := latestOfStepOne(t)
+	run := latestStepOneRun(t, pool, root.Key, "a")
 	if run.Mark != record.RunOpen || run.Ref.Starts() != ended.Ref.Starts()+1 {
 		t.Fatalf("task a's step 1 after the todo holds run %d, %s; want run %d, the restart's, open", run.Ref.Starts(), run.Mark, ended.Ref.Starts()+1)
 	}
@@ -614,21 +599,7 @@ func TestAReturnFromChildrenKeepsThePullRequestOfItsSavedStart(t *testing.T) {
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x,
 		Branch: branch, Base: "release/a", HeadSHA: headX, Failing: []string{}})
 	root = stopsAtTesting(t, pool, engine, root)
-	place := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}
-	latest := func(t *testing.T) record.Run {
-		t.Helper()
-		var run record.Run
-		var found bool
-		seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-			run, found, err = record.NewStore().LatestRun(t.Context(), tx, root.Key, place)
-			return err
-		})
-		if !found {
-			t.Fatal("task a's first step has no stored run")
-		}
-		return run
-	}
-	ended := latest(t)
+	ended := latestStepOneRun(t, pool, root.Key, "a")
 	if ended.Mark != record.RunEnded || !ended.PullRequest.Names(repo, x) {
 		t.Fatalf("the earlier run = %+v, want an ended run naming %s#%d", ended, repo, x)
 	}
@@ -654,7 +625,7 @@ func TestAReturnFromChildrenKeepsThePullRequestOfItsSavedStart(t *testing.T) {
 
 	returnsFromChildren(t, pool, engine, root.Key)
 
-	run := latest(t)
+	run := latestStepOneRun(t, pool, root.Key, "a")
 	if run.Mark != record.RunOpen || run.Ref.Starts() != ended.Ref.Starts()+1 {
 		t.Fatalf("the return's run = %+v, want the next run open", run)
 	}
@@ -673,15 +644,7 @@ func TestAReturnFromChildrenKeepsThePullRequestOfItsSavedStart(t *testing.T) {
 		}
 	})
 	t.Run("the step start records X's head", func(t *testing.T) {
-		for _, write := range stepWrites(t, pool, root.Key)[writes:] {
-			if isStart(write) && write.ID == StepID(root.Key, root.Generation, run.Ref.Place(), run.Ref.Starts()) {
-				if write.StartCommit == nil || *write.StartCommit != headX {
-					t.Fatalf("the return's step record = %+v, want start commit %s", write, headX)
-				}
-				return
-			}
-		}
-		t.Fatal("the return wrote no start record for its run")
+		startRecordsHead(t, pool, root, run, writes, headX)
 	})
 	t.Run("the new run records X and the ended run keeps its identity", func(t *testing.T) {
 		seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -699,8 +662,9 @@ func TestAReturnFromChildrenKeepsThePullRequestOfItsSavedStart(t *testing.T) {
 	})
 }
 
-// latestSavedStartRun reads the persisted run whose given work or waiting start a case follows.
-func latestSavedStartRun(t *testing.T, pool *pgxpool.Pool, key, task string) record.Run {
+// latestStepOneRun is the latest stored run of task's first step on key; it fails where none is
+// stored.
+func latestStepOneRun(t *testing.T, pool *pgxpool.Pool, key, task string) record.Run {
 	t.Helper()
 	var run record.Run
 	var found bool
@@ -712,6 +676,21 @@ func latestSavedStartRun(t *testing.T, pool *pgxpool.Pool, key, task string) rec
 		t.Fatalf("task %s of %s has no stored run of its first step", task, key)
 	}
 	return run
+}
+
+// startRecordsHead fails unless one of the step records root's issue wrote after its first writes
+// records is the start of run and names head as its start commit.
+func startRecordsHead(t *testing.T, pool *pgxpool.Pool, root record.Issue, run record.Run, writes int, head string) {
+	t.Helper()
+	for _, write := range stepWrites(t, pool, root.Key)[writes:] {
+		if isStart(write) && write.ID == StepID(root.Key, root.Generation, run.Ref.Place(), run.Ref.Starts()) {
+			if write.StartCommit == nil || *write.StartCommit != head {
+				t.Fatalf("the return's step record = %+v, want start commit %s", write, head)
+			}
+			return
+		}
+	}
+	t.Fatal("the return wrote no start record for its run")
 }
 
 // A task's first start (startReady, firstStartPull) names no own pull request in its text, but it
@@ -739,7 +718,7 @@ func TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren(t *test
 		return engine.startReady(ctx, tx, s.issue, s.plan, "", "the owner gave version 3 of the plan")
 	})
 
-	first := latestSavedStartRun(t, pool, root.Key, "a")
+	first := latestStepOneRun(t, pool, root.Key, "a")
 	want := record.PullRequestSnapshot{Known: true, Repo: repo, Number: x}
 	if first.Mark != record.RunOpen || first.StartCommit != headX || !first.PullRequest.Names(repo, x) {
 		t.Fatalf("the first run = %+v, want an open run of %s#%d at %s", first, repo, x, headX)
@@ -781,7 +760,7 @@ func TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren(t *test
 
 	returnsFromChildren(t, pool, engine, root.Key)
 
-	run := latestSavedStartRun(t, pool, root.Key, "a")
+	run := latestStepOneRun(t, pool, root.Key, "a")
 	if run.Mark != record.RunOpen || run.Ref.Starts() != first.Ref.Starts()+1 ||
 		run.StartCommit != headX || !run.PullRequest.Names(repo, x) || run.Entry.GivenPull != want {
 		t.Fatalf("the return's run = %+v, want the next open run naming X at %s with selection %+v", run, headX, want)
@@ -799,15 +778,7 @@ func TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren(t *test
 		}
 		return err
 	})
-	for _, write := range stepWrites(t, pool, root.Key)[writes:] {
-		if isStart(write) && write.ID == StepID(root.Key, root.Generation, run.Ref.Place(), run.Ref.Starts()) {
-			if write.StartCommit == nil || *write.StartCommit != headX {
-				t.Fatalf("the return's step record = %+v, want X's head %s", write, headX)
-			}
-			return
-		}
-	}
-	t.Fatal("the return wrote no start record for its run")
+	startRecordsHead(t, pool, root, run, writes, headX)
 }
 
 // A first start keeps its explicit provenance through a persisted join or agent wait and
@@ -879,7 +850,7 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 						joinEnds(t, pool, engine, root.Key, "y")
 					}
 
-					run := latestSavedStartRun(t, pool, root.Key, "y")
+					run := latestStepOneRun(t, pool, root.Key, "y")
 					if run.Mark != record.RunOpen || run.Ref.Starts() != 1 || run.StartCommit != headY || !run.PullRequest.Names(repo, y) {
 						t.Fatalf("the released run = %+v, want its first run open at today's selection %s#%d, head %s", run, repo, y, headY)
 					}
@@ -1029,7 +1000,7 @@ func TestAFirstStepHeldOnChildrenKeepsThePullRequestItResolved(t *testing.T) {
 
 	returnsFromChildren(t, pool, engine, root.Key)
 
-	run := latestSavedStartRun(t, pool, root.Key, "a")
+	run := latestStepOneRun(t, pool, root.Key, "a")
 	if run.Mark != record.RunOpen || run.Ref.Starts() != 1 || run.StartCommit != headX || !run.PullRequest.Names(repo, x) ||
 		run.Entry.GivenPull != wait.TaskPull {
 		t.Fatalf("the return's run = %+v, want task a's first run open, naming X at %s with selection %+v", run, headX, wait.TaskPull)
@@ -1040,13 +1011,5 @@ func TestAFirstStepHeldOnChildrenKeepsThePullRequestItResolved(t *testing.T) {
 	if start := newestStart(t, pool, root.Key, claim.RoleImplementer); start.Entry != run.Entry.Entry || start.Task != wait.Task {
 		t.Fatalf("the return's queued start = %+v, want its entry %d with the kept bytes %q", start, run.Entry.Entry, wait.Task)
 	}
-	for _, write := range stepWrites(t, pool, root.Key)[writes:] {
-		if isStart(write) && write.ID == StepID(root.Key, root.Generation, run.Ref.Place(), run.Ref.Starts()) {
-			if write.StartCommit == nil || *write.StartCommit != headX {
-				t.Fatalf("the return's step record = %+v, want X's head %s", write, headX)
-			}
-			return
-		}
-	}
-	t.Fatal("the return wrote no start record for its run")
+	startRecordsHead(t, pool, root, run, writes, headX)
 }

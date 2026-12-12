@@ -56,6 +56,7 @@ go_library(
         "probe_image.go",
         "project.go",
         "rank_readers.go",
+        "review_read.go",
         "sessions.go",
         "signal_status.go",
         "status.go",
@@ -103,6 +104,7 @@ go_library(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/registry",
         "//packages/daemon/internal/repocache",
+        "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/sandbox",
         "//packages/daemon/internal/runtime/shellprefix",
@@ -232,6 +234,7 @@ go_test(
         "release_list_test.go",
         "rename_both_installed_test.go",
         "rename_pair_routing_test.go",
+        "review_read_test.go",
         "roleconfig_test.go",
         "sessions_test.go",
         "signal_while_held_test.go",
@@ -388,19 +391,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/leakguard:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "awaiting_summary_extract.txt",
-        "troubleshooting_refusals_extract.txt",
-        "waiting_line_block_extract.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
 

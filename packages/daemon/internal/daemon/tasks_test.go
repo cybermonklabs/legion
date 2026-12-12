@@ -87,10 +87,10 @@ func TestEachTaskOfTheExamplePlanWorksInItsOwnCopyFromItsJoin(t *testing.T) {
 	if r.together["a"] != record.TaskRunning || r.together["b"] != record.TaskRunning {
 		t.Fatalf("once the first steps of a and b were both taken, the tasks stood %v: want a and b running at one time", r.together)
 	}
-	if a, want := r.told["a"], (toldCopy{branch: claim.IssueBranch(r.key), dir: r.issueDir()}); a != want {
+	if a, want := r.told["a"], r.copyFor(claim.IssueBranch(r.key)); a != want {
 		t.Fatalf("task a was told the working copy %+v, want the issue's own, %+v", a, want)
 	}
-	if b, want := r.told["b"], (toldCopy{branch: claim.TaskBranch(r.key, "b"), dir: r.taskDir(claim.TaskBranch(r.key, "b"))}); b != want {
+	if b, want := r.told["b"], r.copyFor(claim.TaskBranch(r.key, "b")); b != want {
 		t.Fatalf("task b was told the working copy %+v, want its own, %+v", b, want)
 	}
 	r.startsFrom("d", "a", "c")
@@ -235,11 +235,11 @@ func (r *tasksRig) startsFrom(task string, from ...string) {
 // implementer pushed is that directory's head.
 func (r *tasksRig) committedInItsCopy(task string) {
 	r.t.Helper()
-	want := toldCopy{branch: claim.IssueBranch(r.key), dir: r.issueDir()}
+	branch := claim.IssueBranch(r.key)
 	if task != "a" {
-		branch := claim.TaskBranch(r.key, task)
-		want = toldCopy{branch: branch, dir: r.taskDir(branch)}
+		branch = claim.TaskBranch(r.key, task)
 	}
+	want := r.copyFor(branch)
 	if told := r.told[task]; told != want {
 		r.t.Fatalf("task %s was told the working copy %+v, want %+v", task, told, want)
 	}

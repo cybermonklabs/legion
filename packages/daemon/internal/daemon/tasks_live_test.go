@@ -1254,7 +1254,7 @@ func (l *liveTasksRun) issuePart(issue string) string {
 // Legion asked the runtime to replace no pod. Any other launch again of such a claim fails it, as
 // the process of an implementer the runtime reported gone launched again does. A read of no
 // launch or no adoption of the issue is no observation: the check ends UNKNOWN.
-func (l *liveTasksRun) onePodOf(issue string, launches []podLaunch, creates []string, calls []fake.Call) {
+func (l *liveTasksRun) onePodOf(issue string, launches []tasksPodLaunch, creates []string, calls []fake.Call) {
 	l.t.Helper()
 	part := l.issuePart(issue)
 	ofIssue := func(token claim.Token) bool {
@@ -1269,7 +1269,7 @@ func (l *liveTasksRun) onePodOf(issue string, launches []podLaunch, creates []st
 		}
 	}
 	launched := map[claim.Token]int{}
-	var mine []podLaunch
+	var mine []tasksPodLaunch
 	for _, launch := range launches {
 		if ofIssue(launch.claim) {
 			mine = append(mine, launch)

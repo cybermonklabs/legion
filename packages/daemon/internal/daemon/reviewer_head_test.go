@@ -22,8 +22,9 @@ import (
 )
 
 // pullRequestHead is the head of an issue's pull request as a test's record holds it: the daemon
-// reads it at each reviewer launch (specs.reviewHead) and at each send to a reviewer
-// (supervise.Deps.ReviewHead), as workflowRuntime.reviewHead serves both in production.
+// reads it at each reviewer launch (specs.reviewCommits) and at each send to a reviewer
+// (supervise.Deps.ReviewHead), as workflowRuntime.reviewCommits and workflowRuntime.reviewHead
+// serve them in production from one record (recordedReviewPR).
 type pullRequestHead struct {
 	mu   sync.Mutex
 	head string
@@ -41,13 +42,10 @@ func (p *pullRequestHead) read(context.Context, string, claim.Token) (string, er
 	return p.head, nil
 }
 
-// On tmux a reviewer outlives its round: its next round reaches the process its first launch
-// started, whose clone the daemon's host made at that launch's head (specs.ensureReviewClone).
-// Once the pull request's head has moved, the next round is not sent to that process: the reviewer
-// is started again on its session, the launch's spec is built again, and that build brings the
-// reviewer's own clone to the new head before the process that reads the round starts. The round
-// goes to that process once it is ready, and nothing of it reaches the process at the old head.
-func TestALiveTmuxReviewersNextRoundIsReadInACloneAtTheNewHead(t *testing.T) {
+// A reviewer process can outlive its round. If the pull request head moves,
+// the supervisor starts a process at the new head before it sends the next
+// round. The first process never receives that round.
+func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
@@ -73,13 +71,17 @@ func TestALiveTmuxReviewersNextRoundIsReadInACloneAtTheNewHead(t *testing.T) {
 		},
 		hostWorkspaces:  true,
 		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
-		reviewHead:      recorded.read,
-		ensureReviewClone: func(_ context.Context, _ string, _ ghrepo.Repository, _, at string) error {
+		reviewCommits: func(ctx context.Context, issue string, token claim.Token) (string, string, error) {
+			head, err := recorded.read(ctx, issue, token)
+			return head, "", err
+		},
+		prepareReview: func(_ context.Context, _ string, _ ghrepo.Repository, _, _, at string) error {
 			mu.Lock()
 			defer mu.Unlock()
 			clones = append(clones, at)
 			return nil
 		},
+		reviewGit: "/usr/bin/git",
 	}
 
 	ctx := context.Background()
@@ -127,7 +129,7 @@ func TestALiveTmuxReviewersNextRoundIsReadInACloneAtTheNewHead(t *testing.T) {
 	handle(supervise.RequestDeliver{Claim: token, Task: "review round one", Phase: phase.Reviewing, Generation: 1})
 	handle(supervise.StreamTurnStart{Claim: token}, supervise.StreamTurnEnd{Claim: token})
 	if got := cloned(); !slices.Equal(got, []string{first}) {
-		t.Fatalf("the reviewer's clone was made at %q, want once at the first head", got)
+		t.Fatalf("the reviewer prepared %q, want once at the first head", got)
 	}
 	if prompts := conn.Prompts(); len(prompts) != 1 || !strings.Contains(prompts[0].Message, "review round one") {
 		t.Fatalf("the reviewer was sent %+v, want round one", prompts)
@@ -137,10 +139,10 @@ func TestALiveTmuxReviewersNextRoundIsReadInACloneAtTheNewHead(t *testing.T) {
 	recorded.set(second)
 	handle(supervise.RequestDeliver{Claim: token, Task: "review round two", Phase: phase.Reviewing, Generation: 1})
 	if prompts := conn.Prompts(); len(prompts) != 1 {
-		t.Fatalf("round two reached the process whose clone stands at the first head: %+v", prompts)
+		t.Fatalf("round two reached the process launched at the first head: %+v", prompts)
 	}
 	if got := cloned(); !slices.Equal(got, []string{first, second}) {
-		t.Fatalf("the reviewer's clone was brought to %q, want the first head and then the second", got)
+		t.Fatalf("the reviewer prepared %q, want the first head and then the second", got)
 	}
 	resumes := rt.CallsOf("Resume")
 	if len(resumes) != 1 || resumes[0].Spec.ReviewHead != second || resumes[0].Spec.ResumeSessionFile != "/sessions/reviewer.jsonl" {
@@ -155,7 +157,7 @@ func TestALiveTmuxReviewersNextRoundIsReadInACloneAtTheNewHead(t *testing.T) {
 }
 
 // headSpecs builds every launch as outboxSpecs does, giving a reviewer the head its record holds
-// at that build, as the daemon's own spec builder does (specs.reviewHead).
+// at that build, as the daemon's own spec builder does (specs.reviewCommits).
 type headSpecs struct{ recorded *pullRequestHead }
 
 func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {

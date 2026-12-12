@@ -3,24 +3,29 @@ package store
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// designNewsAgentsVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
+// designNewsAgentsVersion is the migration that keys holder records by agent.
 const designNewsAgentsVersion = 20261201070351
+
+// designNewsAgentsReleaseBeforeVersion is the newest migration in legion-v26.80.1 (84720ebc),
+// the release before legion-v26.80.2 added 20261201070351_design_news_agents.
+const designNewsAgentsReleaseBeforeVersion = 20261202072700
 
 // designNewsAgentsRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
 const designNewsAgentsRelease = "the release that keys each holder record of the design news by its agent"
 
-// 20261201070351 keys each holder record of design_news_told by its agent, on a database that
-// every migration before it built, holding rows as the release before writes them. LEGION-1
+// 20261201070351 keys each holder record of design_news_told by its agent, on a database of
+// legion-v26.80.1, holding rows as that release writes them. LEGION-1
 // stands in reviewing, its holder row at version 4 of the spec, and its tester, whose phase is
 // over, holds a delivery confirmed with the spec from 4 to 5 whose turn has not ended: a standing
 // credit. LEGION-2 waits in awaiting_children with its holder row at version 4, and LEGION-1's
@@ -52,7 +57,36 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)
-	migrateThrough(t, st, designNewsAgentsVersion-1)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	embedded := make(map[int]bool, len(all))
+	for _, migration := range all {
+		embedded[migration.Version] = true
+	}
+	if !embedded[designNewsAgentsReleaseBeforeVersion] {
+		t.Fatalf("the embedded migrations hold no legion-v26.80.1 newest migration %d", designNewsAgentsReleaseBeforeVersion)
+	}
+	// legion-v26.80.1 carries every embedded version through its newest except these.
+	// The list is closed: a migration written later takes a later stamp.
+	notInRelease := map[int]bool{
+		20261121103000: true, 20261128145835: true, 20261128145838: true,
+		designNewsAgentsVersion: true,
+		20261201072042:          true, 20261201090000: true, 20261201135504: true,
+		20261201154351: true, 20261201160224: true,
+	}
+	for version := range notInRelease {
+		if !embedded[version] {
+			t.Fatalf("the legion-v26.80.1 exclusion list names %d, which is not an embedded migration", version)
+		}
+	}
+	release := slices.DeleteFunc(slices.Clone(all), func(m migrations.Migration) bool {
+		return m.Version > designNewsAgentsReleaseBeforeVersion || notInRelease[m.Version]
+	})
+	if _, err := st.migrate(ctx, release); err != nil {
+		t.Fatalf("migrate through legion-v26.80.1: %v", err)
+	}
 	exec := func(what, sql string, args ...any) {
 		t.Helper()
 		if _, err := st.Pool().Exec(ctx, sql, args...); err != nil {

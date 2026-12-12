@@ -1274,8 +1274,10 @@ func TestProjectShowsEachWorkerItsIssuesBackwardMoveCounts(t *testing.T) {
 
 // An issue with plan rows counts its returns on its task (record.ReturnCounts), so the implementer's
 // view of it shows the task's counts, read for every issue in one statement
-// (record.Store.PlanTasksOf); its implementer's phases row counts nothing. An issue with no plan
-// rows shows the counts its implementer's phases row holds, as before plans.
+// (record.Store.PlanTasksOf); its implementer's phases row counts nothing. That row runs no step,
+// and the task it stands for is the task of the implementer's run of task a, whose entry chose it
+// (record.RoleRowNowRun), a run of the issue's generation. An issue with no plan rows shows the
+// counts its implementer's phases row holds, as before plans.
 func TestProjectShowsATasksCountsAndAnIssueWithNoPlanRowsItsImplementersRow(t *testing.T) {
 	planned, unplanned := realToken("LEGION-208", claim.RoleImplementer), realToken("LEGION-209", claim.RoleImplementer)
 	taskMoves := map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}
@@ -1293,6 +1295,8 @@ func TestProjectShowsATasksCountsAndAnIssueWithNoPlanRowsItsImplementersRow(t *t
 		planTasks: []record.PlanTask{{Issue: "LEGION-208", Generation: 1, Task: "a", State: record.TaskRunning,
 			Place:  record.TaskPlace{Kind: record.PlaceStep, Position: 1},
 			Counts: record.ReturnCounts{Pass: 5, Rounds: 3, BackwardMoves: taskMoves, CapTold: 3}}},
+		runs: storedRuns(t, startedRun{key: "LEGION-208", generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer},
+			place: 1, token: planned, entry: 1}),
 	}
 
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{
@@ -1576,6 +1580,39 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 		if wait := got.Issues[tc.key].MergeWait; wait != nil {
 			t.Fatalf("%s's mergeWait = %+v, want none: %s", tc.key, wait, tc.why)
 		}
+	}
+}
+
+// An issue with no plan rows has no task whose wait it could serve, so it serves the wait of the
+// phase it stands in, on the newest open pull request of its set else its merge (issuePullRequest),
+// with its reviewer's row now (record.RoleRowNow), as before plans. The record holds such an issue in
+// reviewing only as a release before plans left it: every run of this release writes its plan rows
+// at its first step, as recordtest.SeedAt does, so the fixture is that release's record. LEGION-230
+// stands in reviewing, its reviewer's row approved the head of #42, its one pull request, and GitHub
+// answers that head blocked: its round waits on GitHub.
+//
+// The fault it catches is the wait of the phase deleted for every issue, rather than kept for an
+// issue with no plan rows alone: LEGION-230 would serve no wait.
+func TestAnIssueWithNoPlanRowsServesTheWaitOfThePhaseItStandsIn(t *testing.T) {
+	store := projectionStore{
+		issues: []record.Issue{{Key: "LEGION-230", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main",
+			GitHubRepo: "acme/widgets", Tree: "LEGION-230", Status: "needs_review", Phase: phase.Reviewing}},
+		phases: map[string][]record.PhaseRow{"LEGION-230": {{Issue: "LEGION-230", Role: claim.RoleReviewer, Claim: "gone-reviewer",
+			Decision: &record.ReviewDecision{State: "approved", Body: "ship it", Head: "h2"}}}},
+		pullRequests: map[string]*record.PullRequest{"LEGION-230": {Issue: "LEGION-230", Repo: "acme/widgets", Number: 42, HeadSHA: "h2",
+			State: record.PullRequestOpen, MergeState: record.MergeStateBlocked}},
+	}
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{}, Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	view := got.Issues["LEGION-230"]
+	if len(view.Tasks) != 0 {
+		t.Fatalf("LEGION-230 serves tasks %+v, want none: it has no plan rows, the premise of the case", view.Tasks)
+	}
+	if want := (&api.MergeWaitView{WaitsOn: "h2", MergeState: "blocked"}); !reflect.DeepEqual(view.MergeWait, want) {
+		t.Errorf("LEGION-230's mergeWait = %+v, want %+v: the round of the phase it stands in waits on the blocked head its reviewer approved",
+			view.MergeWait, want)
 	}
 }
 

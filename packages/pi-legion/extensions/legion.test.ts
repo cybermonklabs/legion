@@ -2859,7 +2859,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // The host starts a run before that run's messages (`agent_start`,
     // `packages/agent/src/agent-loop.ts:720-722, 787-798`). The start clears the end it saved for
-    // the run it continues (`AgentSession`, `agent-session.ts:7096-7102`), so the hidden
+    // the run it continues (`AgentSession`, `agent-session.ts:7086-7092`), so the hidden
     // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
     // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
     // report.
@@ -3517,6 +3517,22 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       },
       ACTIVITY_REPORT_BOUND_MS + 10_000
     );
+
+    test("a phase worker's turn-end report of a retired claim writes no warning", async () => {
+      const worker = await bootStalling({
+        activity: () =>
+          Response.json({ code: "CLAIM_RETIRED", error: "the claim is retired" }, { status: 409 }),
+      });
+      await worker.arrives(assignment);
+      const { warnings } = await loggedWarnings(async () => worker.settles("Pushed."));
+      expect(activityReports(worker)).toHaveLength(1);
+      expect(
+        warnings.filter(
+          (warning) =>
+            warning.message === "legion: this session's activity report did not reach the daemon"
+        )
+      ).toEqual([]);
+    });
 
     // A failed activity report is sent again at the next reading, so a daemon that refuses every
     // report fails one every 5 s. The pane writes the warn line of a failed report once per claim

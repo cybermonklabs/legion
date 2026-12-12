@@ -723,6 +723,12 @@ func openPodHold(ctx context.Context, tx pgx.Tx, project, issue string) (bool, e
 	return holding, nil
 }
 
+const podHoldColumns = `id, project, issue, reason, detail, first_at, at, passes`
+
+func scanPodHold(row pgx.Row, hold *PodHold) error {
+	return row.Scan(&hold.ID, &hold.Project, &hold.Issue, &hold.Reason, &hold.Detail, &hold.FirstAt, &hold.At, &hold.Passes)
+}
+
 // StandingPodHoldsTx is the standing hold of each pod of project, keyed by its issue, read
 // through the caller's transaction: the hold streak of that pod that no pass, release or other
 // reason has ended. The state route reads it in its own snapshot, so the holds it shows and every
@@ -736,7 +742,7 @@ func openPodHold(ctx context.Context, tx pgx.Tx, project, issue string) (bool, e
 // the newest pass, which is the reason the rule read last. A row's detail is answered whole:
 // what of it a reader is shown is that reader's to cut.
 func (s *Store) StandingPodHoldsTx(ctx context.Context, tx pgx.Tx, project string) (map[string]PodHold, error) {
-	rows, err := tx.Query(ctx, `select distinct on (issue) id, project, issue, reason, detail, first_at, at, passes
+	rows, err := tx.Query(ctx, `select distinct on (issue) `+podHoldColumns+`
 		from pod_holds where project = $1 and not ended order by issue, at desc, id desc`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read the standing pod holds of %s: %w", project, err)
@@ -745,7 +751,7 @@ func (s *Store) StandingPodHoldsTx(ctx context.Context, tx pgx.Tx, project strin
 	holds := map[string]PodHold{}
 	for rows.Next() {
 		var h PodHold
-		if err := rows.Scan(&h.ID, &h.Project, &h.Issue, &h.Reason, &h.Detail, &h.FirstAt, &h.At, &h.Passes); err != nil {
+		if err := scanPodHold(rows, &h); err != nil {
 			return nil, fmt.Errorf("read the standing pod holds of %s: %w", project, err)
 		}
 		holds[h.Issue] = h
@@ -754,6 +760,21 @@ func (s *Store) StandingPodHoldsTx(ctx context.Context, tx pgx.Tx, project strin
 		return nil, fmt.Errorf("read the standing pod holds of %s: %w", project, err)
 	}
 	return holds, nil
+}
+
+// StandingPodHoldTx reads one issue's hold using the same newest-pass rule as StandingPodHoldsTx.
+func (s *Store) StandingPodHoldTx(ctx context.Context, tx pgx.Tx, project, issue string) (PodHold, bool, error) {
+	var hold PodHold
+	err := scanPodHold(tx.QueryRow(ctx, `select `+podHoldColumns+`
+		from pod_holds where project = $1 and issue = $2 and not ended order by at desc, id desc limit 1`,
+		project, issue), &hold)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PodHold{}, false, nil
+	}
+	if err != nil {
+		return PodHold{}, false, fmt.Errorf("read the standing pod hold of %s: %w", issue, err)
+	}
+	return hold, true, nil
 }
 
 // endPodHoldStreaks marks the running streaks of the pod ended through the caller's transaction.
@@ -831,7 +852,7 @@ func podReleaseRecords(ctx context.Context, tx pgx.Tx, project string, since tim
 		return out, fmt.Errorf("read the resume records of %s: %w", project, err)
 	}
 
-	holds, err := tx.Query(ctx, `select id, project, issue, reason, detail, first_at, at, passes from pod_holds
+	holds, err := tx.Query(ctx, `select `+podHoldColumns+` from pod_holds
 		where project = $1 and at >= $2 order by id`, project, since)
 	if err != nil {
 		return out, fmt.Errorf("read the hold records of %s: %w", project, err)
@@ -839,7 +860,7 @@ func podReleaseRecords(ctx context.Context, tx pgx.Tx, project string, since tim
 	defer holds.Close()
 	for holds.Next() {
 		var h PodHold
-		if err := holds.Scan(&h.ID, &h.Project, &h.Issue, &h.Reason, &h.Detail, &h.FirstAt, &h.At, &h.Passes); err != nil {
+		if err := scanPodHold(holds, &h); err != nil {
 			return out, fmt.Errorf("read the hold records of %s: %w", project, err)
 		}
 		out.Holds = append(out.Holds, h)

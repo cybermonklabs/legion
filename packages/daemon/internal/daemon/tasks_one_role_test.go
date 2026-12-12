@@ -33,7 +33,7 @@ var threeOfOneRole = tasksPlan{order: []string{"a", "b", "c", "d"},
 //
 // Its control (the check's own): the same test where the three steps name one key k, the plan's
 // steps of a, b and c each "implementer:k". One step then runs and the other two wait for k, and
-// the test fails at noStepWaitsForItsAgent, naming the task whose first step waits for its agent.
+// the test fails at noStepWaitsForItsAgent, naming both tasks whose first steps wait for the agent.
 func TestThreeTasksOfOneRoleRunAtOneTime(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
@@ -72,9 +72,6 @@ func TestThreeTasksOfOneRoleRunAtOneTime(t *testing.T) {
 			t.Fatalf("the directory %s task %s was told holds a working copy on %s, want its branch %s", told.dir, task, on, told.branch)
 		}
 		want := r.taskDir(told.branch)
-		if told.branch == claim.IssueBranch(r.key) {
-			want = r.issueDir()
-		}
 		if told.dir != want {
 			t.Fatalf("task %s was told the directory %s for %s, want that branch's working copy %s", task, told.dir, told.branch, want)
 		}
@@ -93,32 +90,34 @@ func TestThreeTasksOfOneRoleRunAtOneTime(t *testing.T) {
 	r.inOnePod()
 }
 
-// noStepWaitsForItsAgent waits until each of tasks stands running, and fails the test at once
-// where the step of one of them waits for its agent (record.StepWaitAgent), as a step of a key
-// another task's step holds does, naming that task and every task as the store holds it.
+// noStepWaitsForItsAgent waits for each task's open step, or for one open step and all the other
+// steps waiting for its agent. It reports every waiter together so the first waiter does not hide
+// a second task's wait for the same key.
 func (r *tasksRig) noStepWaitsForItsAgent(tasks ...string) {
 	r.t.Helper()
 	var rows map[string]taskRow
-	waiting := ""
+	var waiting []string
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		rows = r.taskRows()
+		waiting = waiting[:0]
+		open := 0
 		for _, task := range tasks {
-			if rows[task].wait == record.StepWaitAgent {
-				waiting = task
-				return true
-			}
-		}
-		for _, task := range tasks {
-			if rows[task].state != record.TaskRunning {
+			row := rows[task]
+			if row.state != record.TaskRunning {
 				return false
 			}
+			if row.wait == record.StepWaitAgent {
+				waiting = append(waiting, task)
+			} else if row.wait == record.StepWaitNone && row.open {
+				open++
+			}
 		}
-		return true
+		return open == len(tasks) || open == 1 && len(waiting) == len(tasks)-1
 	}) {
 		r.t.Fatalf("within %s the tasks of %s stood %v: want %v running", stepRecordsWait, r.key, rows, tasks)
 	}
-	if waiting != "" {
-		r.t.Fatalf("the first step of task %s waits for its agent while another task's step holds it: want each of %v its own agent at one time. The tasks: %v",
-			waiting, tasks, rows)
+	if len(waiting) != 0 {
+		r.t.Fatalf("the first steps of tasks %v wait for their agent while another task's step holds it: want each of %v its own agent at one time. The steps: %v. The tasks: %v",
+			waiting, tasks, threeOfOneRole.steps, rows)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -165,21 +166,46 @@ func TestAFailedClaimHoldsItsTaskAndTheOtherGoesOn(t *testing.T) {
 // the task, which leaves the held task held).
 func TestAnIssueHeldAtTheReleaseIsRetriedAsBefore(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Testing)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-	holdFrom(t, pool, root.Key, phase.Testing)
+	t.Run("held before retry", func(t *testing.T) {
+		pool := migratedPool(t)
+		root := stepRoot(t, pool, phase.Testing)
+		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
+		root.Hold = &record.Hold{From: phase.Testing}
+		// Seed the record facts without asking the phase derivation to admit its own fixture.
+		seeded := recordtest.Seed(t, pool, root, phase.Held)
+		var stored *record.StoredPlan
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			var err error
+			stored, err = record.NewStore().Plan(t.Context(), tx, root.Key, root.Generation)
+			return err
+		})
+		if stored == nil {
+			t.Fatal("the held issue has no stored plan")
+		}
+		assertHeld(t, tasksIn(stored), "a", stepPlace(2), "")
 
-	mustTake(t, "the retry", applyFacts(t, pool, engine)("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision}))
+		at, hold := derivedStanding(seeded, walksOf(root.Key, stored))
+		if at != phase.Held || hold == nil || hold.From != phase.Testing || hold.Reason != "" {
+			t.Fatalf("%s before retry derives to %s (hold %+v), want held from testing for the migrated failed claim's empty reason", root.Key, at, hold)
+		}
+	})
+	t.Run("retry restarts the held step", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Testing)
+		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
+		holdFrom(t, pool, root.Key, phase.Testing)
 
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Testing || issue.Hold != nil {
-		t.Fatalf("%s after the retry stands in %s (hold %+v), want testing with no hold", root.Key, issue.Phase, issue.Hold)
-	}
-	assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2))
-	if starts := startsIn(t, pool, root.Key, claim.RoleTester, phase.Testing); len(starts) != 1 || !starts[0].ResendEntry {
-		t.Fatalf("the tester's starts of %s in testing = %+v, want the retry's one", root.Key, starts)
-	}
+		mustTake(t, "the retry", applyFacts(t, pool, engine)("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision}))
+
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Testing || issue.Hold != nil {
+			t.Fatalf("%s after the retry stands in %s (hold %+v), want testing with no hold", root.Key, issue.Phase, issue.Hold)
+		}
+		assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2))
+		if starts := startsIn(t, pool, root.Key, claim.RoleTester, phase.Testing); len(starts) != 1 || !starts[0].ResendEntry {
+			t.Fatalf("the tester's starts of %s in testing = %+v, want the retry's one", root.Key, starts)
+		}
+	})
 }
 
 // A failed claim of the one task of a plan of one holds that task, as it holds one task of

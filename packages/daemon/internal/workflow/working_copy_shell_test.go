@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -38,7 +37,7 @@ func TestARemedysWorkingCopyIsOneLiteralShellArgument(t *testing.T) {
 	t.Parallel()
 	const where = `/work/a space/'single'/"double"/$HOME/$(printf expanded)`
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", Phase: phase.Implementing}
-	engine := &Engine{cfg: Config{WorkspaceDir: func(string, ghrepo.Repository, claim.Role) string { return where }}}
+	engine := &Engine{cfg: Config{WorkspaceDir: func(string, ghrepo.Repository) string { return where }}}
 	for _, tc := range []struct {
 		name    string
 		branch  string

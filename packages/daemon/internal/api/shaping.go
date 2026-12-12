@@ -711,6 +711,12 @@ type stateNarrowing struct {
 // runs first, so each reports its move and writes its line, and a caller below both is served no
 // `startWaitsForPod` (MarshalJSON reads the flag).
 //
+// workingHolderTimesContract's band is of the assignments pair's kind: it takes `working.oldest`
+// from inside `admission.slots`, which slotsReadingContract's band drops whole. A caller below both
+// is served no `admission.slots` whichever runs first. Run after it, as this table runs them, the
+// second finds no reading and writes no line, so a caller below slotsReadingContract is told of the
+// reading and not of its working holders' oldest time (narrowingsExpected holds that line back).
+//
 // The value strips are no rows of this table: they follow restore rather than strip, and take a
 // value rather than a key a contract added, which are questions this table's one number cannot
 // ask (valueStrip). They are the rows of valueStrips, applied, recorded and described from there
@@ -1367,6 +1373,20 @@ func withoutSlotsReading(state State) (State, bool) {
 	moved := state.Admission.Slots != nil
 	state.Admission.Slots = nil
 	return state, moved
+}
+
+// withoutWorkingOldest is state whose slots reading has no `working.oldest`, the one key
+// workingHolderTimesContract added. The reading is the source's, behind a pointer, so it is copied
+// before the time is cleared, and only where it carries one.
+func withoutWorkingOldest(state State) (State, bool) {
+	reading := state.Admission.Slots
+	if reading == nil || reading.Working.Oldest == nil {
+		return state, false
+	}
+	cleared := *reading
+	cleared.Working.Oldest = nil
+	state.Admission.Slots = &cleared
+	return state, true
 }
 
 // withoutRanksAndSlotStates is the issue with no `rank`, no `rootRank`, and a slot with no

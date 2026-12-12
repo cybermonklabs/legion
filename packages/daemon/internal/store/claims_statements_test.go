@@ -526,7 +526,7 @@ func fixtureRows(t *testing.T) []planRow {
 			return err
 		}),
 		one("internal/store Store.PausePodHoldsSince 1", scans(byIssueScan(5), byTokenScan()), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.PausePodHoldsSince(ctx, "legion", at.Add(-24*time.Hour), time.Now(), nil, []string{planIssue})
+			_, err := f.st.PausePodHoldsSince(ctx, "legion", at.Add(-24*time.Hour), time.Now(), []string{planIssue})
 			return err
 		}),
 		one("internal/store Store.RecordClaimsTx 1",

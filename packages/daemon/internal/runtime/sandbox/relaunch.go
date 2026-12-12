@@ -33,7 +33,11 @@ import (
 // resolve one (ResumeByAgent), is refused before anything is touched: continuing a recorded agent
 // is Resume's, and a fresh agent continues nothing. spec.Plugins travels with a claim that has
 // registered a session (specs.SpawnSpec), which a Spawn's claim never has yet, and is cleared here
-// anyway, so Spawn always installs nothing and a fresh pod always loads the image's copies.
+// anyway, so a Spawn installs nothing and a fresh pod always loads the image's copies. The one
+// Spawn that keeps it is a fresh agent in place of a Resume this runtime refused with
+// runtime.ErrResumeDirectoryUnknown (spec.InPlaceOfResume): that Resume's pod is kept, and its
+// image's plugin is older than this daemon's, so the pair is installed there as a stale-plugin
+// Resume installs it, and relaunch drops it where the launch replaces the pod.
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	switch {
 	case spec.ResumeSessionFile != "":
@@ -43,7 +47,9 @@ func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 	case spec.ResumeByAgent:
 		return runtime.Locator{}, fmt.Errorf("spawn %s: ResumeByAgent is Resume's to set, with a ResumeSession", spec.Claim)
 	}
-	spec.Plugins = nil
+	if !spec.InPlaceOfResume {
+		spec.Plugins = nil
+	}
 	return r.relaunch(ctx, nil, spec)
 }
 
@@ -464,15 +470,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			l.kept = &kept
 		}
 	}
-	// A reviewer starts only in a pod at or above the contract floor: a pod a daemon below the
-	// floor made makes no reviewer's own clone, so a reviewer kept in it would review in the
-	// issue's shared workspace. Such a launch is refused, before anything of the pod is touched,
-	// until the pod's update round replaces it (reviewerAwaitsFloor).
-	if !replace {
-		if err := r.reviewerAwaitsFloor(l, s, pod); err != nil {
-			return runtime.Locator{}, err
-		}
-	}
 	if !replace && covered {
 		if _, moved := r.movedSessionStore(pod); moved {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
@@ -504,6 +501,16 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	if err := l.ompResumeRefusal(); err != nil {
 		return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, err)
+	}
+	// An Oh My Pi resume carries --resume-in-cwd (agentArgv). A pod this launch keeps that cannot
+	// show its Oh My Pi takes the flag is refused the resume here, before anything of the pod is
+	// touched: neither the flag nor a resume without it is sent (resumeDirectoryUnknown), and the
+	// claim starts a fresh agent in the pod instead. A pod this launch makes runs the configured
+	// image, which the boot probe held to the flag.
+	if !replace {
+		if err := r.resumeDirectoryUnknown(l, s, pod); err != nil {
+			return runtime.Locator{}, err
+		}
 	}
 	if installing && replace {
 		// Replaced, a controller pod built on another image included: the fresh pod comes up on
@@ -1062,29 +1069,39 @@ func (r *Runtime) listenerAwaitsPodRound(trades bool) bool {
 	return r.listenerBroker && !trades
 }
 
-// reviewerAwaitsFloor refuses l, a reviewer's launch that keeps pod, the live pod of s, where s's
-// template records a daemon below the contract floor as the pod's maker (floorDrift): such a pod
-// runs a role-init and a launcher that make no reviewer's own clone (workspace.ProvisionReviewClone),
-// so the reviewer starts only in the pod that replaces it. The refusal is runtime.AwaitingPodRound
-// naming the pod by the locator this launch's process in it would have had (locatorFor), as
-// dispatchCredential's is: the supervisor waits for the pod's update round, charging nothing, and
-// the round, which the floor's drift opens over the pod and which the daemon opens at once for a
-// reviewer that waits on it (internal/daemon's reviewer_pod.go), replaces the pod through that
-// locator where no claim records a process there. Every other role keeps the pod until its round,
-// and nil answers every launch of another role and every pod at or above the floor.
-func (r *Runtime) reviewerAwaitsFloor(l launch, s *sandbox, pod *corev1.Pod) error {
-	if l.spec.Role != claim.RoleReviewer {
+// resumeDirectoryUnknown refuses an Oh My Pi resume, by file or by id, into the live pod s holds,
+// which the launch keeps, when nothing shows that pod's Oh My Pi takes --resume-in-cwd, which every
+// Oh My Pi resume carries (agentArgv). Two things show it. A pod that runs the configured image
+// throughout runs the Oh My Pi this daemon's boot probe held to the flag
+// (ImageProbe.RequireResumeInCWD). A pod whose template records a maker at or above the task-branch
+// adoption entry also takes the flag (Contracts.BelowResumeInCWD): that entry's image already pins
+// an Oh My Pi with the option, and the image probe requires its plugin to declare the maker's
+// contract. Later pins take it too, so a pod alive at rollout at or above that entry resumes with
+// the flag even on another image. Any other pod, on another image and recorded below that entry,
+// recording none, or recording what is no number,
+// may run an Oh My Pi without the flag, which would stop at it. A resume without the flag could
+// run the session in the directory it was saved in, so neither is sent: the error wraps
+// runtime.ErrResumeDirectoryUnknown, naming the pod, its image and its record, and the claim's
+// machine starts a fresh agent in place of the resume (supervise's start). Nothing of the pod is
+// touched and nothing is deleted. A Claude Code launch and a fresh launch are never refused here.
+func (r *Runtime) resumeDirectoryUnknown(l launch, s *sandbox, pod *corev1.Pod) error {
+	if l.runsClaude() || (l.spec.ResumeSessionFile == "" && l.spec.ResumeSession == "") {
 		return nil
 	}
-	reason, below := r.floorDrift(s.Spec.PodTemplate.Metadata.Annotations)
-	if !below {
+	image, other := imageDrift(pod, r.image)
+	if !other {
 		return nil
 	}
-	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
-		Pod: r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
-		Reason: fmt.Sprintf("a reviewer starts only in a pod at or above the contract floor, and pod %s was made at %s; its update round replaces it",
-			l.name, reason.Text),
-	})
+	raw, recorded := s.Spec.PodTemplate.Metadata.Annotations[contractAnnotation]
+	if !r.contracts.BelowResumeInCWD(PodContract{Pod: string(pod.UID), Recorded: raw, Present: recorded}) {
+		return nil
+	}
+	record := "records no maker's contract"
+	if recorded {
+		record = fmt.Sprintf("records its maker's contract as %q", raw)
+	}
+	return fmt.Errorf("launch %s: pod %s runs image %s, not the configured %s, and %s, below %d, the first contract whose pods' Oh My Pi is known to take --resume-in-cwd, so the launch resumes no session there: %w",
+		l.spec.Claim, pod.UID, image, r.image, record, r.contracts.ResumeInCWD, runtime.ErrResumeDirectoryUnknown)
 }
 
 // listenerCredential refuses a launch whose role would have no credential for the Envoy listener.

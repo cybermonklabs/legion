@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -43,7 +44,7 @@ func (r *branchPodRuntime) PodLacksTaskBranch(issue string) (string, bool) {
 // A start of a step of a task on its own branch waits on its row, with no claim, no spawn and no
 // adoption, while the issue's live pod records a maker below the task-branch adoption entry or
 // none, and starts once that pod is replaced; where the pod records the entry, the same row starts
-// the step at once.
+// the step at once. After replacement, the test checks that the task adopts its own branch once.
 func TestAStepOfASecondTaskWaitsForAPodOfAnEarlierImage(t *testing.T) {
 	t.Parallel()
 	entry := api.DaemonAPITaskBranchAdoption()
@@ -60,6 +61,9 @@ func TestAStepOfASecondTaskWaitsForAPodOfAnEarlierImage(t *testing.T) {
 	}
 }
 
+// startTaskBranchInPodMadeAt starts a task on its own branch in a pod made at made, replacing the
+// pod first when waits is true. It checks that the started task adopts its own branch exactly once
+// after replacement, or at once when the pod already supports adoption.
 func startTaskBranchInPodMadeAt(t *testing.T, made sandbox.PodContract, waits bool) {
 	t.Helper()
 	ctx := t.Context()
@@ -68,6 +72,9 @@ func startTaskBranchInPodMadeAt(t *testing.T, made sandbox.PodContract, waits bo
 	issue := taskBranchIssue
 	putOutboxIssue(t, pool, records, issue)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.deps.Identity = func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {
+		return runtime.GitIdentity{Name: "legion-" + string(role) + "[bot]", Email: string(role) + "@example.invalid"}, nil
+	}
 	sup.store = outboxTreeStore(t, pool, issue.Key)
 	rt.ScriptIssuePod(issue.Key, "pod-1")
 	sup.deps.Runtime = &branchPodRuntime{Runtime: rt, recorded: map[string]sandbox.PodContract{"pod-1": made}}
@@ -115,4 +122,18 @@ func startTaskBranchInPodMadeAt(t *testing.T, made sandbox.PodContract, waits bo
 		pending := machine.Claim().Pending
 		return pending != nil && pending.Branch == branch
 	})
+	machine.Wait()
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	launch := machine.Claim().Generation
+	handleAll(t, machine,
+		supervise.StreamHello{Claim: token, Generation: launch},
+		supervise.RequestRegister{Claim: token, Generation: launch, Session: "ses-implementer",
+			SessionFile: "/sessions/implementer.jsonl", PluginContract: sup.deps.PluginContract},
+		supervise.RequestReady{Claim: token, Generation: launch, Session: "ses-implementer"})
+	testwait.Eventually(t, "the task's working-copy adoption", func() bool {
+		return len(rt.CallsOf("AdoptWorkingCopy")) != 0
+	})
+	if adoptions := rt.CallsOf("AdoptWorkingCopy"); len(adoptions) != 1 || adoptions[0].Branch != branch {
+		t.Fatalf("the started task's adoptions = %+v, want one adoption of %s", adoptions, branch)
+	}
 }

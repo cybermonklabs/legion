@@ -94,9 +94,10 @@ func keptAllBut(t *testing.T, what, queued string, payload []byte, keys ...strin
 // The way back runs again with no error, as each project's session of a rollback runs it: where
 // the columns are gone, and where plan_tasks is gone, which the way back of 20261117034837 drops.
 // Each migrate stops before 20261207052831_step_runs, which drops the columns of a task's held
-// start: there they stand. The store's read of a claim names pending_task_deliveries.wait_id and
-// claims.role_change too, which later migrations add without depending on the columns this test
-// keeps. The test applies only those two expansions after its first migrate, before reading a claim.
+// start: there they stand. The store's read of a claim names the claims columns of
+// 20261207224058_claim_process_lifetime, pending_task_deliveries.wait_id and claims.role_change
+// too, which later migrations add without depending on the columns this test keeps. The test
+// applies only those three expansions after its first migrate, before reading a claim.
 //
 // The fault it catches is an upgrade that leaves the running task of a held issue running (its
 // control: the migration without its update, where the task of each held issue reads running), a
@@ -217,8 +218,10 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
+	// The store's read of a claim names the columns of three later migrations, so they run here too,
+	// in their order, before the reads below.
 	for _, migration := range all {
-		if migration.Version != stepRunWaitsVersion && migration.Version != roleChangeVersion {
+		if migration.Version != claimProcessLifetimeVersion && migration.Version != stepRunWaitsVersion && migration.Version != roleChangeVersion {
 			continue
 		}
 		if _, err := st.apply(ctx, migration); err != nil {

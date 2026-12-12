@@ -318,10 +318,8 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 	if pull, err = e.resolvedFirst(ctx, tx, *s, pull); err != nil {
 		return err
 	}
-	if !pull.legacy {
-		if pull, err = e.startPull(ctx, tx, *s, pull); err != nil {
-			return err
-		}
+	if pull, err = e.startPull(ctx, tx, *s, pull); err != nil {
+		return err
 	}
 	head := headOf(pull.row)
 	if pull.legacy {

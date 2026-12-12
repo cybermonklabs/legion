@@ -32,10 +32,10 @@ var leftInReviewing = leftIssue{source: record.PlanSourceOwner, task: "a", steps
 // session, at the boot and at the walk's end (resumedInItsSession). The one task works on the
 // branch of the issue: the task's row holds no branch of its own and reads legion/<KEY>
 // (branchOfTheTaskIsTheIssues), in the working copy of the issue: each step's task names
-// legion/<KEY> and the issue's working copy for its role, no adoption names a branch and the pod
-// makes no working copy of a task (onTheIssuesCopy), with the same pull request: the reviewer
-// reviews it, it is the one pull request GitHub holds, and the walk merges it. The approval of the
-// reviewer moves the issue on, to the retro of task a, and the merge ends its walk at done.
+// legion/<KEY> and the issue's working copy, no adoption names a branch and the pod makes no
+// working copy of a task (onTheIssuesCopy), with the same pull request: the reviewer reviews it, it
+// is the one pull request GitHub holds, and the walk merges it. The approval of the reviewer moves
+// the issue on, to the retro of task a, and the merge ends its walk at done.
 //
 // Its control (the check's own): a task with no branch row gets a branch of its own,
 // legion/<KEY>.<slug>, record.PlanTask.BranchOf's `return claim.IssueBranch(issueKey)` read as
