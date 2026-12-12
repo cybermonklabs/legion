@@ -3401,9 +3401,12 @@ module workflow {
       w.left.defects,
       sumTasks(w, t => w.left.ciFails.get(t)),
       // A failed CI result at a task's head, or a fix of it, that Legion or the owner has still to act on: only a
-      // failed CI result raises it, and each return that a fix brings or the owner's acts (`rerunCi`,
-      // `returnByOwner`) lower it.
+      // failed CI result raises it, and each return that a fix brings, or the owner's acts on a task's last failing
+      // check (`rerunCi`, `returnByOwner`), lower it.
       sumTasks(w, t => countIf(w.fix.get(t).st != "none" or currentCi(w, t, "fail"))),
+      // The checks that are failing: only a failed CI result raises it, and that result first lowers the CI failures
+      // left. The owner's acts on a told failure lower it, also while another check of the task still fails.
+      sumChecks(w, c => countIf(ciFailing(w.ci.get(c)))),
       sumSteps(w, s => w.info.bounds.k - w.nfail.get(s)),
       sumSteps(w, s => pendingFailure(w, s)) + sumTasks(w, t => countIf(w.fix.get(t).failed)),
       w.repairing.size(),

@@ -147,6 +147,7 @@ module v44_cases {
   action failReport(s, targets, ret) = w::doReportFailure(s, targets, ret)
   action failFix(t, push, ret) = w::doFailFix(t, push, ret)
   action ciNotice(t) = w::ciNotice(t)
+  action returnByOwner(t) = w::doReturnByOwner(t)
   action refuseMerge(t) = w::doRefuseMerge(t)
   action reportDefect(t) = w::doReportDefect(t)
   action endRetro(t, finding) = w::endRetro(t, finding)

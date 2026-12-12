@@ -441,6 +441,16 @@ module v44_test {
     .then(checks::ciNotice(0))
     .expect(checks::state.ci.get(0) == "pass" and checks::state.ci.get(100) == "fail-noticed" and checks::safe)
 
+  // R7, R7a: check 0 fails and Legion tells the owner; check 100 then fails and is not told yet. The owner returns
+  // task 0 for the told failure. Check 100 still fails, so the task still has a failure to act on, and the return
+  // lowers the measure all the same (`measureDecreases`).
+  run ownerReturnBesideUntoldFailureTest = checks::init.then(checks::start(0)).then(checks::start(1))
+    .then(checks::ciResult(0, "fail")).then(checks::ciNotice(0)).then(checks::ciResult(100, "fail"))
+    .expect(checks::state.ci.get(0) == "fail-noticed" and checks::state.ci.get(100) == "fail" and checks::safe)
+    .then(checks::returnByOwner(0))
+    .expect(checks::state.ci.get(0) == "fail-returned" and checks::state.ci.get(100) == "fail" and
+      checks::state.repairing.contains(0) and checks::state.returns.get(0) == 1 and checks::safe)
+
   // R7, R7a, v-fix: the fix at task 0's last step fails and names step 0's group. The task returns there, one counted
   // return, runs again and closes.
   import v44_cases(CASE = named("fix-failure"), FAULT = "") as fixFail from "./v44_cases"

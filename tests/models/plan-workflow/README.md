@@ -628,7 +628,7 @@ Of the first table below, the rows `new-work-request`, `defect-returned`, `defec
 | Setup | Positive test in `v44_test.qnt` or `v44_continuation_test.qnt` | Monitor / fault |
 | --- | --- | --- |
 | `session-resubstitute` | `lostSessionReviewGetsIndependentAgentTest` | completion / resubstitute-current |
-| `ci-two-checks` | `twoChecksFixedByOneCommitTest`, `noCommitRerunKeepsChecksApartTest` | oneFixPerHead / fix-delivers |
+| `ci-two-checks` | `twoChecksFixedByOneCommitTest`, `noCommitRerunKeepsChecksApartTest`, `ownerReturnBesideUntoldFailureTest` | oneFixPerHead, measureDecreases / fix-delivers |
 | `fix-failure` | `failedFixReturnsToNamedStepTest` | returnAccounting / fix-failure |
 | `returns-counted` | `joinedReturnCountsOnceTest` | returnAccounting / return-counts, returns-never-stop |
 | `evidence-lifecycle` | `failedCheckAfterMergeRunsNextChangeTest`, `nextChangeEndsWhenItsCauseIsGoneTest`, `invalidatedPassHoldsCloseTest`, `failedProductionLookStartsNextChangeTest`, `failedResultAfterCloseTellsControllerTest` | verificationLifecycle / check-failure-next, evidence-invalidates, production-look, post-close-notifies, next-change-work, next-change-done |
@@ -3311,8 +3311,8 @@ The guard-off retained-domain test and its removed-step monitor control retain t
 
 `measureDecreases` checks `measure` in `workflow.qnt`, a list of naturals compared lexicographically.
 It counts remaining versions, stops, refused merges, defects, CI failures and failed reports before the work they can create.
-It also counts unhandled failed checks and fixes, repairs, rechecks, missing commits, stale passes, task steps and notices.
-Owner actions `rerunCi` and `returnByOwner` lower the unhandled-failure count.
+It also counts the tasks with an unhandled failed check or a fix, the failing checks, repairs, rechecks, missing commits, stale passes, task steps and notices.
+The owner's `returnByOwner` and a passing `rerunCi` lower the failing checks, and the tasks with an unhandled failure where no other check of the task still fails; a failing `rerunCi` spends a CI failure.
 An action that moves work back must be paid by an earlier entry.
 A step that its task will still run counts among the passes that will be stale, on its task's head.
 A task's start or a group's advance therefore raises no stale-work entry.
