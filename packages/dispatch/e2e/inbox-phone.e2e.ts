@@ -31,6 +31,7 @@ import {
   backToList,
   headControls,
   inboxRow,
+  openPageControl,
   paneScroller,
   readingView,
   selectRow,
@@ -906,9 +907,11 @@ const SHORT_PHONE_SCREEN = { height: 180, width: 320 };
 // holding controls or not. On a phone an opened item's head controls stand in its card's frame
 // head, inside the reading view's one scroller, which scrolls once the card runs past it on a
 // short screen. The view draws no More, whose panel would hold nothing (the design's Part 2,
-// 9.4), so that scroller is the box the item's controls scroll in.
-// SLOW(>=2s): two questions and a thread seeded, one item opened at a short phone's window and
-// every Tab stop of the page walked.
+// 9.4): the head's "⋯" menu holds Open page and the copy controls instead. The row walks every
+// Tab stop with that menu open, so the walk reads both boxes the item's controls can scroll in:
+// the scroller and the menu's panel.
+// SLOW(>=2s): two questions and a thread seeded, one item opened at a short phone's window, its
+// head's "⋯" menu opened and every Tab stop of the page walked.
 test("an opened phone Inbox item taller than a short screen makes no unnamed Tab stop @firefox", async ({
   browser,
 }) => {
@@ -927,16 +930,21 @@ test("an opened phone Inbox item taller than a short screen makes no unnamed Tab
       paneScroller(page).locator("[data-ask-card-head]").first(),
       "the reading view's scroller does not hold the card's head"
     ).toBeVisible();
-    // Open page stands in the head's closed "⋯" menu, drawn `hidden` (`openPageLink`).
-    await expect(
-      controls.getByRole("link", { exact: true, includeHidden: true, name: "Open page" }),
-      "the card's head does not hold the question's controls"
-    ).toHaveCount(1);
     await expectRunsPast(paneScroller(page), "the reading view's scroller at 320 by 180", {
       axis: "y",
     });
 
+    // The menu is opened before the walk and read open after it, so the walk crosses its panel.
+    await openPageControl(page);
+    const more = controls.locator("[data-ask-more]").first();
+    const menu = controls.locator("[data-ask-more-menu]").first();
+    await expect(more, "the head's ⋯ menu did not open").toHaveAttribute("aria-expanded", "true");
+    await expect(
+      menu.getByRole("link", { exact: true, name: "Open page" }),
+      "the open menu does not show Open page"
+    ).toBeVisible();
     const stops = await walkTabStops(page, { bound: 300 });
+    await expect(more, "the menu shut in the Tab walk").toHaveAttribute("aria-expanded", "true");
     expectNoUnnamedScrollStop({ "phone Inbox item at 320 by 180": stops });
   } finally {
     await alice.close();
