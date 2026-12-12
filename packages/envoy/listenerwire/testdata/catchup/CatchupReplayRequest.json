@@ -1,0 +1,98 @@
+{
+  "description": "The operator's replay request: a context's own mailbox after an explicit sequence.",
+  "type": "CatchupReplayRequest",
+  "valid": [
+    {
+      "name": "a replay after a sequence",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"after_seq\":1000}"
+    },
+    {
+      "name": "a replay from the first copy",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"after_seq\":0}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"after_seq\":1} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"after_seq\":1}"
+    },
+    {
+      "name": "a request id of 31 characters",
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"after_seq\":1}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"after_seq\":1}"
+    },
+    {
+      "name": "a request id that is a number",
+      "value": "{\"request_id\":1,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"after_seq\":1}"
+    },
+    {
+      "name": "a request id of null",
+      "value": "{\"request_id\":null,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"after_seq\":1}"
+    },
+    {
+      "name": "a request id with an escaped lone surrogate",
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"after_seq\":1}"
+    },
+    {
+      "name": "no sequence",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\"}"
+    },
+    {
+      "name": "a context id in upper case",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses_a\",\"context_id\":\"1661DB37852B3BB0837E5B3ABEC5F483BC87AA19EA6BFD259F3A66D12A432B73\",\"after_seq\":1000}"
+    },
+    {
+      "name": "a session id holding a dot",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"ses.a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"after_seq\":1000}"
+    }
+  ],
+  "builders": [
+    {
+      "fn": "CatchupReplaySubject",
+      "args": [
+        "operator-1"
+      ],
+      "want": "envoy.catchup.v1.replay.operator.operator-1"
+    },
+    {
+      "fn": "CatchupReplaySubject",
+      "args": [
+        "op.1"
+      ],
+      "want": null
+    },
+    {
+      "fn": "CatchupReplaySubject",
+      "args": [
+        ""
+      ],
+      "want": null
+    },
+    {
+      "fn": "CatchupReplaySubject",
+      "args": [
+        "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo"
+      ],
+      "want": null
+    }
+  ]
+}

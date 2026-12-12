@@ -30,10 +30,14 @@ Change the source and regenerate; never edit these by hand.
   inventory of the issue tree's members at a stored version, from
   `src/dispatch-api-history-absent.ts`, which only the api package's tests compile),
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
-  `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`) and
+  `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`),
   `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
   `roles_generated.go` and `token_generated.go` (the words and bounds of `src/envoy-native-*.ts`,
-  whose vectors are in `fixtures/envoy-native/`), and here `src/block-schema.generated.ts`.
+  whose vectors are in `fixtures/envoy-native/`),
+  `listenerwire/catchup_generated.go` (the catch-up wire's closed lists, bounds, export list,
+  struct types and field tables, from `src/envoy-catchup.ts` and `src/envoy-catchup-shapes.ts`,
+  whose vectors are in `packages/envoy/listenerwire/testdata/catchup/`), and here
+  `src/block-schema.generated.ts`.
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
 - `schemas/dispatch-openapi/` (`/api/v1`) and `schemas/dispatch-openapi-v2/` (`/api/v2`)

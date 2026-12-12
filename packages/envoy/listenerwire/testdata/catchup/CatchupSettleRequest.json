@@ -1,0 +1,76 @@
+{
+  "description": "A settle's request: the reservation's publication id and what the publish's acknowledgement said.",
+  "type": "CatchupSettleRequest",
+  "valid": [
+    {
+      "name": "stored",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"stored\"}"
+    },
+    {
+      "name": "uncertain",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"uncertain\"}"
+    },
+    {
+      "name": "refused",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"refused\"}"
+    },
+    {
+      "name": "not_captured",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"not_captured\"}"
+    },
+    {
+      "name": "duplicate",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"duplicate\"}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"stored\"} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"stored\"}"
+    },
+    {
+      "name": "a request id of 31 characters",
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"stored\"}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"stored\"}"
+    },
+    {
+      "name": "a request id that is a number",
+      "value": "{\"request_id\":1,\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"stored\"}"
+    },
+    {
+      "name": "a request id of null",
+      "value": "{\"request_id\":null,\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"stored\"}"
+    },
+    {
+      "name": "a request id with an escaped lone surrogate",
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"stored\"}"
+    },
+    {
+      "name": "an unknown outcome",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"lost\"}"
+    },
+    {
+      "name": "no outcome",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\"}"
+    }
+  ]
+}

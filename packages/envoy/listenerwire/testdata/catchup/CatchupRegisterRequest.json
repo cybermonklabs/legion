@@ -1,0 +1,145 @@
+{
+  "description": "A registration's request: the scope, read_only and projects the context id hashes, the topics it accepts, and a start the client may ask, which the service never takes.",
+  "type": "CatchupRegisterRequest",
+  "valid": [
+    {
+      "name": "a registration of three topics",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"]}"
+    },
+    {
+      "name": "a read-only registration of no topic and no project",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":true,\"projects\":[],\"topics\":[]}"
+    },
+    {
+      "name": "a registration that asks a start",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"],\"start\":1000}"
+    },
+    {
+      "name": "a registration of 256 topics",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.team.t0\",\"notifications.team.t1\",\"notifications.team.t2\",\"notifications.team.t3\",\"notifications.team.t4\",\"notifications.team.t5\",\"notifications.team.t6\",\"notifications.team.t7\",\"notifications.team.t8\",\"notifications.team.t9\",\"notifications.team.t10\",\"notifications.team.t11\",\"notifications.team.t12\",\"notifications.team.t13\",\"notifications.team.t14\",\"notifications.team.t15\",\"notifications.team.t16\",\"notifications.team.t17\",\"notifications.team.t18\",\"notifications.team.t19\",\"notifications.team.t20\",\"notifications.team.t21\",\"notifications.team.t22\",\"notifications.team.t23\",\"notifications.team.t24\",\"notifications.team.t25\",\"notifications.team.t26\",\"notifications.team.t27\",\"notifications.team.t28\",\"notifications.team.t29\",\"notifications.team.t30\",\"notifications.team.t31\",\"notifications.team.t32\",\"notifications.team.t33\",\"notifications.team.t34\",\"notifications.team.t35\",\"notifications.team.t36\",\"notifications.team.t37\",\"notifications.team.t38\",\"notifications.team.t39\",\"notifications.team.t40\",\"notifications.team.t41\",\"notifications.team.t42\",\"notifications.team.t43\",\"notifications.team.t44\",\"notifications.team.t45\",\"notifications.team.t46\",\"notifications.team.t47\",\"notifications.team.t48\",\"notifications.team.t49\",\"notifications.team.t50\",\"notifications.team.t51\",\"notifications.team.t52\",\"notifications.team.t53\",\"notifications.team.t54\",\"notifications.team.t55\",\"notifications.team.t56\",\"notifications.team.t57\",\"notifications.team.t58\",\"notifications.team.t59\",\"notifications.team.t60\",\"notifications.team.t61\",\"notifications.team.t62\",\"notifications.team.t63\",\"notifications.team.t64\",\"notifications.team.t65\",\"notifications.team.t66\",\"notifications.team.t67\",\"notifications.team.t68\",\"notifications.team.t69\",\"notifications.team.t70\",\"notifications.team.t71\",\"notifications.team.t72\",\"notifications.team.t73\",\"notifications.team.t74\",\"notifications.team.t75\",\"notifications.team.t76\",\"notifications.team.t77\",\"notifications.team.t78\",\"notifications.team.t79\",\"notifications.team.t80\",\"notifications.team.t81\",\"notifications.team.t82\",\"notifications.team.t83\",\"notifications.team.t84\",\"notifications.team.t85\",\"notifications.team.t86\",\"notifications.team.t87\",\"notifications.team.t88\",\"notifications.team.t89\",\"notifications.team.t90\",\"notifications.team.t91\",\"notifications.team.t92\",\"notifications.team.t93\",\"notifications.team.t94\",\"notifications.team.t95\",\"notifications.team.t96\",\"notifications.team.t97\",\"notifications.team.t98\",\"notifications.team.t99\",\"notifications.team.t100\",\"notifications.team.t101\",\"notifications.team.t102\",\"notifications.team.t103\",\"notifications.team.t104\",\"notifications.team.t105\",\"notifications.team.t106\",\"notifications.team.t107\",\"notifications.team.t108\",\"notifications.team.t109\",\"notifications.team.t110\",\"notifications.team.t111\",\"notifications.team.t112\",\"notifications.team.t113\",\"notifications.team.t114\",\"notifications.team.t115\",\"notifications.team.t116\",\"notifications.team.t117\",\"notifications.team.t118\",\"notifications.team.t119\",\"notifications.team.t120\",\"notifications.team.t121\",\"notifications.team.t122\",\"notifications.team.t123\",\"notifications.team.t124\",\"notifications.team.t125\",\"notifications.team.t126\",\"notifications.team.t127\",\"notifications.team.t128\",\"notifications.team.t129\",\"notifications.team.t130\",\"notifications.team.t131\",\"notifications.team.t132\",\"notifications.team.t133\",\"notifications.team.t134\",\"notifications.team.t135\",\"notifications.team.t136\",\"notifications.team.t137\",\"notifications.team.t138\",\"notifications.team.t139\",\"notifications.team.t140\",\"notifications.team.t141\",\"notifications.team.t142\",\"notifications.team.t143\",\"notifications.team.t144\",\"notifications.team.t145\",\"notifications.team.t146\",\"notifications.team.t147\",\"notifications.team.t148\",\"notifications.team.t149\",\"notifications.team.t150\",\"notifications.team.t151\",\"notifications.team.t152\",\"notifications.team.t153\",\"notifications.team.t154\",\"notifications.team.t155\",\"notifications.team.t156\",\"notifications.team.t157\",\"notifications.team.t158\",\"notifications.team.t159\",\"notifications.team.t160\",\"notifications.team.t161\",\"notifications.team.t162\",\"notifications.team.t163\",\"notifications.team.t164\",\"notifications.team.t165\",\"notifications.team.t166\",\"notifications.team.t167\",\"notifications.team.t168\",\"notifications.team.t169\",\"notifications.team.t170\",\"notifications.team.t171\",\"notifications.team.t172\",\"notifications.team.t173\",\"notifications.team.t174\",\"notifications.team.t175\",\"notifications.team.t176\",\"notifications.team.t177\",\"notifications.team.t178\",\"notifications.team.t179\",\"notifications.team.t180\",\"notifications.team.t181\",\"notifications.team.t182\",\"notifications.team.t183\",\"notifications.team.t184\",\"notifications.team.t185\",\"notifications.team.t186\",\"notifications.team.t187\",\"notifications.team.t188\",\"notifications.team.t189\",\"notifications.team.t190\",\"notifications.team.t191\",\"notifications.team.t192\",\"notifications.team.t193\",\"notifications.team.t194\",\"notifications.team.t195\",\"notifications.team.t196\",\"notifications.team.t197\",\"notifications.team.t198\",\"notifications.team.t199\",\"notifications.team.t200\",\"notifications.team.t201\",\"notifications.team.t202\",\"notifications.team.t203\",\"notifications.team.t204\",\"notifications.team.t205\",\"notifications.team.t206\",\"notifications.team.t207\",\"notifications.team.t208\",\"notifications.team.t209\",\"notifications.team.t210\",\"notifications.team.t211\",\"notifications.team.t212\",\"notifications.team.t213\",\"notifications.team.t214\",\"notifications.team.t215\",\"notifications.team.t216\",\"notifications.team.t217\",\"notifications.team.t218\",\"notifications.team.t219\",\"notifications.team.t220\",\"notifications.team.t221\",\"notifications.team.t222\",\"notifications.team.t223\",\"notifications.team.t224\",\"notifications.team.t225\",\"notifications.team.t226\",\"notifications.team.t227\",\"notifications.team.t228\",\"notifications.team.t229\",\"notifications.team.t230\",\"notifications.team.t231\",\"notifications.team.t232\",\"notifications.team.t233\",\"notifications.team.t234\",\"notifications.team.t235\",\"notifications.team.t236\",\"notifications.team.t237\",\"notifications.team.t238\",\"notifications.team.t239\",\"notifications.team.t240\",\"notifications.team.t241\",\"notifications.team.t242\",\"notifications.team.t243\",\"notifications.team.t244\",\"notifications.team.t245\",\"notifications.team.t246\",\"notifications.team.t247\",\"notifications.team.t248\",\"notifications.team.t249\",\"notifications.team.t250\",\"notifications.team.t251\",\"notifications.team.t252\",\"notifications.team.t253\",\"notifications.team.t254\",\"notifications.team.t255\"]}"
+    },
+    {
+      "name": "a scope of multi-byte text",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projets é漢\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"]}"
+    },
+    {
+      "name": "a field the decoder does not know",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"],\"later\":{\"x\":1}}",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"]}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[],\"topics\":[]} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{\"scope\":\"projects\",\"read_only\":false,\"projects\":[],\"topics\":[]}"
+    },
+    {
+      "name": "a request id of 31 characters",
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[],\"topics\":[]}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[],\"topics\":[]}"
+    },
+    {
+      "name": "a request id that is a number",
+      "value": "{\"request_id\":1,\"scope\":\"projects\",\"read_only\":false,\"projects\":[],\"topics\":[]}"
+    },
+    {
+      "name": "a request id of null",
+      "value": "{\"request_id\":null,\"scope\":\"projects\",\"read_only\":false,\"projects\":[],\"topics\":[]}"
+    },
+    {
+      "name": "a request id with an escaped lone surrogate",
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[],\"topics\":[]}"
+    },
+    {
+      "name": "257 topics",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.team.t0\",\"notifications.team.t1\",\"notifications.team.t2\",\"notifications.team.t3\",\"notifications.team.t4\",\"notifications.team.t5\",\"notifications.team.t6\",\"notifications.team.t7\",\"notifications.team.t8\",\"notifications.team.t9\",\"notifications.team.t10\",\"notifications.team.t11\",\"notifications.team.t12\",\"notifications.team.t13\",\"notifications.team.t14\",\"notifications.team.t15\",\"notifications.team.t16\",\"notifications.team.t17\",\"notifications.team.t18\",\"notifications.team.t19\",\"notifications.team.t20\",\"notifications.team.t21\",\"notifications.team.t22\",\"notifications.team.t23\",\"notifications.team.t24\",\"notifications.team.t25\",\"notifications.team.t26\",\"notifications.team.t27\",\"notifications.team.t28\",\"notifications.team.t29\",\"notifications.team.t30\",\"notifications.team.t31\",\"notifications.team.t32\",\"notifications.team.t33\",\"notifications.team.t34\",\"notifications.team.t35\",\"notifications.team.t36\",\"notifications.team.t37\",\"notifications.team.t38\",\"notifications.team.t39\",\"notifications.team.t40\",\"notifications.team.t41\",\"notifications.team.t42\",\"notifications.team.t43\",\"notifications.team.t44\",\"notifications.team.t45\",\"notifications.team.t46\",\"notifications.team.t47\",\"notifications.team.t48\",\"notifications.team.t49\",\"notifications.team.t50\",\"notifications.team.t51\",\"notifications.team.t52\",\"notifications.team.t53\",\"notifications.team.t54\",\"notifications.team.t55\",\"notifications.team.t56\",\"notifications.team.t57\",\"notifications.team.t58\",\"notifications.team.t59\",\"notifications.team.t60\",\"notifications.team.t61\",\"notifications.team.t62\",\"notifications.team.t63\",\"notifications.team.t64\",\"notifications.team.t65\",\"notifications.team.t66\",\"notifications.team.t67\",\"notifications.team.t68\",\"notifications.team.t69\",\"notifications.team.t70\",\"notifications.team.t71\",\"notifications.team.t72\",\"notifications.team.t73\",\"notifications.team.t74\",\"notifications.team.t75\",\"notifications.team.t76\",\"notifications.team.t77\",\"notifications.team.t78\",\"notifications.team.t79\",\"notifications.team.t80\",\"notifications.team.t81\",\"notifications.team.t82\",\"notifications.team.t83\",\"notifications.team.t84\",\"notifications.team.t85\",\"notifications.team.t86\",\"notifications.team.t87\",\"notifications.team.t88\",\"notifications.team.t89\",\"notifications.team.t90\",\"notifications.team.t91\",\"notifications.team.t92\",\"notifications.team.t93\",\"notifications.team.t94\",\"notifications.team.t95\",\"notifications.team.t96\",\"notifications.team.t97\",\"notifications.team.t98\",\"notifications.team.t99\",\"notifications.team.t100\",\"notifications.team.t101\",\"notifications.team.t102\",\"notifications.team.t103\",\"notifications.team.t104\",\"notifications.team.t105\",\"notifications.team.t106\",\"notifications.team.t107\",\"notifications.team.t108\",\"notifications.team.t109\",\"notifications.team.t110\",\"notifications.team.t111\",\"notifications.team.t112\",\"notifications.team.t113\",\"notifications.team.t114\",\"notifications.team.t115\",\"notifications.team.t116\",\"notifications.team.t117\",\"notifications.team.t118\",\"notifications.team.t119\",\"notifications.team.t120\",\"notifications.team.t121\",\"notifications.team.t122\",\"notifications.team.t123\",\"notifications.team.t124\",\"notifications.team.t125\",\"notifications.team.t126\",\"notifications.team.t127\",\"notifications.team.t128\",\"notifications.team.t129\",\"notifications.team.t130\",\"notifications.team.t131\",\"notifications.team.t132\",\"notifications.team.t133\",\"notifications.team.t134\",\"notifications.team.t135\",\"notifications.team.t136\",\"notifications.team.t137\",\"notifications.team.t138\",\"notifications.team.t139\",\"notifications.team.t140\",\"notifications.team.t141\",\"notifications.team.t142\",\"notifications.team.t143\",\"notifications.team.t144\",\"notifications.team.t145\",\"notifications.team.t146\",\"notifications.team.t147\",\"notifications.team.t148\",\"notifications.team.t149\",\"notifications.team.t150\",\"notifications.team.t151\",\"notifications.team.t152\",\"notifications.team.t153\",\"notifications.team.t154\",\"notifications.team.t155\",\"notifications.team.t156\",\"notifications.team.t157\",\"notifications.team.t158\",\"notifications.team.t159\",\"notifications.team.t160\",\"notifications.team.t161\",\"notifications.team.t162\",\"notifications.team.t163\",\"notifications.team.t164\",\"notifications.team.t165\",\"notifications.team.t166\",\"notifications.team.t167\",\"notifications.team.t168\",\"notifications.team.t169\",\"notifications.team.t170\",\"notifications.team.t171\",\"notifications.team.t172\",\"notifications.team.t173\",\"notifications.team.t174\",\"notifications.team.t175\",\"notifications.team.t176\",\"notifications.team.t177\",\"notifications.team.t178\",\"notifications.team.t179\",\"notifications.team.t180\",\"notifications.team.t181\",\"notifications.team.t182\",\"notifications.team.t183\",\"notifications.team.t184\",\"notifications.team.t185\",\"notifications.team.t186\",\"notifications.team.t187\",\"notifications.team.t188\",\"notifications.team.t189\",\"notifications.team.t190\",\"notifications.team.t191\",\"notifications.team.t192\",\"notifications.team.t193\",\"notifications.team.t194\",\"notifications.team.t195\",\"notifications.team.t196\",\"notifications.team.t197\",\"notifications.team.t198\",\"notifications.team.t199\",\"notifications.team.t200\",\"notifications.team.t201\",\"notifications.team.t202\",\"notifications.team.t203\",\"notifications.team.t204\",\"notifications.team.t205\",\"notifications.team.t206\",\"notifications.team.t207\",\"notifications.team.t208\",\"notifications.team.t209\",\"notifications.team.t210\",\"notifications.team.t211\",\"notifications.team.t212\",\"notifications.team.t213\",\"notifications.team.t214\",\"notifications.team.t215\",\"notifications.team.t216\",\"notifications.team.t217\",\"notifications.team.t218\",\"notifications.team.t219\",\"notifications.team.t220\",\"notifications.team.t221\",\"notifications.team.t222\",\"notifications.team.t223\",\"notifications.team.t224\",\"notifications.team.t225\",\"notifications.team.t226\",\"notifications.team.t227\",\"notifications.team.t228\",\"notifications.team.t229\",\"notifications.team.t230\",\"notifications.team.t231\",\"notifications.team.t232\",\"notifications.team.t233\",\"notifications.team.t234\",\"notifications.team.t235\",\"notifications.team.t236\",\"notifications.team.t237\",\"notifications.team.t238\",\"notifications.team.t239\",\"notifications.team.t240\",\"notifications.team.t241\",\"notifications.team.t242\",\"notifications.team.t243\",\"notifications.team.t244\",\"notifications.team.t245\",\"notifications.team.t246\",\"notifications.team.t247\",\"notifications.team.t248\",\"notifications.team.t249\",\"notifications.team.t250\",\"notifications.team.t251\",\"notifications.team.t252\",\"notifications.team.t253\",\"notifications.team.t254\",\"notifications.team.t255\",\"notifications.team.t256\"]}"
+    },
+    {
+      "name": "a topic twice",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.agent.INFRA.ses_a\"]}"
+    },
+    {
+      "name": "a topic outside notifications.",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"envoy.live.session.x\"]}"
+    },
+    {
+      "name": "a topic holding a space",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.team.a b\"]}"
+    },
+    {
+      "name": "a topic with > before its last token",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.>.a\"]}"
+    },
+    {
+      "name": "a topic with * inside a token",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.a*.b\"]}"
+    },
+    {
+      "name": "a topic with an empty token",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications..a\"]}"
+    },
+    {
+      "name": "a topic past the longest subject",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}"
+    },
+    {
+      "name": "projects out of order",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"LEGION\",\"INFRA\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"]}"
+    },
+    {
+      "name": "a project twice",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"INFRA\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"]}"
+    },
+    {
+      "name": "a project that is no project key",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"infra\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"]}"
+    },
+    {
+      "name": "an empty scope",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"]}"
+    },
+    {
+      "name": "a scope holding a control character",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"proj\\u0001ects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"]}"
+    },
+    {
+      "name": "a scope past its bound",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"]}"
+    },
+    {
+      "name": "read_only a string",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":\"false\",\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"]}"
+    },
+    {
+      "name": "no topics",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[]}"
+    },
+    {
+      "name": "topics null",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":null}"
+    },
+    {
+      "name": "a start of -1",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"],\"start\":-1}"
+    }
+  ]
+}
