@@ -58,6 +58,7 @@ import {
   connectionLabel,
   loadDocumentTransport,
   pendingNotice,
+  type ShownPending,
   wsUrl,
 } from "./connection";
 import { createEditor } from "./editor";
@@ -1031,8 +1032,6 @@ test("the notice of an update refusal says the last edit was not saved, and how 
 });
 
 // The notices of edits still at risk come before the refusal's, which reports edits already lost.
-// The warning of a page that keeps no edit past a reload can stand as long as the page does, so
-// the refusal's notice follows that warning rather than waiting for it to clear.
 test("the notice of edits still at risk comes before the notice of an update refusal", () => {
   const state = { count: 2, readOnly: false, rebuiltAt: undefined, stored: true, refused: 1 };
   expect(pendingNotice("offline", state)).toBe(
@@ -1040,15 +1039,6 @@ test("the notice of edits still at risk comes before the notice of an update ref
   );
   expect(pendingNotice("connecting", state)).toBe(
     "2 edits saved in this browser, not confirmed by Dispatch yet."
-  );
-  expect(pendingNotice("connected", { ...state, readOnly: true })).toBe(
-    "2 edits saved in this browser can't be sent: this document is read-only."
-  );
-  expect(pendingNotice("offline", { ...state, count: 0, stored: false })).toBe(
-    "Edits typed now will not survive a reload. Your last edit was not saved: it holds content this document does not take."
-  );
-  expect(pendingNotice("connected", { ...state, rebuiltAt: 0 })).toBe(
-    `Edits saved in this browser at ${new Date(0).toLocaleString()} could not be applied: the document was rebuilt since.`
   );
   expect(pendingNotice("connected", state)).toBe(
     "Your last edit was not saved: it holds content this document does not take."
@@ -1059,22 +1049,33 @@ test("the notice of edits still at risk comes before the notice of an update ref
   );
 });
 
-test("a page that keeps no edit past a reload says an update refusal after its reload warning, and how many later edits built on it", () => {
-  const state = { count: 0, readOnly: false, rebuiltAt: undefined, stored: false };
+test("each notice that can outlast an update refusal is followed by the refusal's notice, and how many later edits built on it", () => {
+  const base = { count: 0, readOnly: false, rebuiltAt: undefined, stored: true };
+  const rebuilt = `Edits saved in this browser at ${new Date(0).toLocaleString()} could not be applied: the document was rebuilt since.`;
+  const readOnly = "2 edits saved in this browser can't be sent: this document is read-only.";
   const unkept = "Edits typed now will not survive a reload.";
-  const first = `${unkept} Your last edit was not saved: it holds content this document does not take.`;
-  for (const shown of ["connecting", "connected", "offline"] satisfies ConnectionState[]) {
-    expect(pendingNotice(shown, { ...state, refused: 1 })).toBe(first);
-    expect(pendingNotice(shown, { ...state, count: 2, refused: 1 })).toBe(first);
+  const standing: [ShownPending, string][] = [
+    [{ ...base, rebuiltAt: 0 }, rebuilt],
+    [{ ...base, count: 2, rebuiltAt: 0 }, rebuilt],
+    [{ ...base, count: 2, readOnly: true }, readOnly],
+    [{ ...base, count: 2, readOnly: true, stored: false }, readOnly],
+    [{ ...base, stored: false }, unkept],
+    [{ ...base, count: 2, stored: false }, unkept],
+  ];
+  const first = "Your last edit was not saved: it holds content this document does not take.";
+  for (const [state, notice] of standing) {
+    for (const shown of ["connecting", "connected", "offline"] satisfies ConnectionState[]) {
+      expect(pendingNotice(shown, state)).toBe(notice);
+      expect(pendingNotice(shown, { ...state, refused: 0 })).toBe(notice);
+      expect(pendingNotice(shown, { ...state, refused: 1 })).toBe(`${notice} ${first}`);
+      expect(pendingNotice(shown, { ...state, refused: 2 })).toBe(
+        `${notice} ${first} 1 later edit that builds on it was not saved.`
+      );
+      expect(pendingNotice(shown, { ...state, refused: 4 })).toBe(
+        `${notice} ${first} 3 later edits that build on it were not saved.`
+      );
+    }
   }
-  expect(pendingNotice("connected", { ...state, refused: 2 })).toBe(
-    `${first} 1 later edit that builds on it was not saved.`
-  );
-  expect(pendingNotice("connected", { ...state, refused: 4 })).toBe(
-    `${first} 3 later edits that build on it were not saved.`
-  );
-  expect(pendingNotice("connected", { ...state, refused: 0 })).toBe(unkept);
-  expect(pendingNotice("connected", state)).toBe(unkept);
 });
 
 /** The server's refusal of an update: its message naming `seed`, SyncStatus(0) for the frame, and

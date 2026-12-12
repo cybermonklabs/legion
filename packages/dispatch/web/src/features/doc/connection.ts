@@ -65,6 +65,22 @@ export function awaitsAcknowledgement(
   );
 }
 
+/** The notice that can outlast later refusals of this page's edits, when one applies: a rebuild's
+ *  stands until the document is opened again, a read-only admission's for as long as the
+ *  admission, and a browser that cannot open IndexedDB for one connection rarely can for the
+ *  next. */
+function standingNotice(pending: ShownPending): string | undefined {
+  if (pending.rebuiltAt !== undefined) {
+    return `Edits saved in this browser at ${new Date(pending.rebuiltAt).toLocaleString()} could not be applied: the document was rebuilt since.`;
+  }
+  if (pending.readOnly) {
+    return pending.count > 0
+      ? `${savedEdits(pending.count)} saved in this browser can't be sent: this document is read-only.`
+      : undefined;
+  }
+  return pending.stored ? undefined : "Edits typed now will not survive a reload.";
+}
+
 export function pendingNotice(
   connection: ConnectionState,
   pending: ShownPending | undefined,
@@ -73,21 +89,10 @@ export function pendingNotice(
   if (pending === undefined) {
     return undefined;
   }
-  if (pending.rebuiltAt !== undefined) {
-    return `Edits saved in this browser at ${new Date(pending.rebuiltAt).toLocaleString()} could not be applied: the document was rebuilt since.`;
-  }
-  if (pending.readOnly) {
-    return pending.count > 0
-      ? `${savedEdits(pending.count)} saved in this browser can't be sent: this document is read-only.`
-      : refusedNotice(pending);
-  }
-  if (!pending.stored) {
-    // A browser that cannot open IndexedDB for one connection rarely can for the next, so this
-    // warning can stand as long as the page does: a refusal's notice follows it rather than
-    // waiting for it to clear.
-    const unkept = "Edits typed now will not survive a reload.";
-    const refusal = refusedNotice(pending);
-    return refusal === undefined ? unkept : `${unkept} ${refusal}`;
+  const refusal = refusedNotice(pending);
+  const standing = standingNotice(pending);
+  if (standing !== undefined) {
+    return refusal === undefined ? standing : `${standing} ${refusal}`;
   }
   if (
     (pending.count > 0 && (connection === "offline" || connection === "connecting")) ||
@@ -95,7 +100,7 @@ export function pendingNotice(
   ) {
     return `${savedEdits(pending.count)} saved in this browser, not confirmed by Dispatch yet.`;
   }
-  return refusedNotice(pending);
+  return refusal;
 }
 
 /** The connection's name, followed by the pending-edit notice when there is one. */
