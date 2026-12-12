@@ -442,6 +442,21 @@ func TestDriverHooksRunOnceAtEachMomentInTheRunsOrder(t *testing.T) {
 		t.Errorf("once the producers stopped the record holds %d frames, %d registrations and %d live sessions, want frames, registrations and the 3 sessions",
 			len(atStopped.Frames), len(atStopped.Registrations), len(atStopped.LiveSessions))
 	}
+	// The arrivals run from the first step: those kept by the second phase's start lead the later
+	// record's, and each frame the last step recorded arrived no later than it was recorded.
+	if len(atSecondPhase.Arrivals) == 0 || len(atStopped.Arrivals) < len(atSecondPhase.Arrivals) ||
+		!slices.Equal(atStopped.Arrivals[:len(atSecondPhase.Arrivals)], atSecondPhase.Arrivals) {
+		t.Errorf("the record's arrivals are %d at the second phase's start and %d once the producers stopped, want the first step's leading the later record's",
+			len(atSecondPhase.Arrivals), len(atStopped.Arrivals))
+	}
+	for _, f := range atStopped.Frames {
+		if !slices.ContainsFunc(atStopped.Arrivals, func(a RelayFrameArrival) bool {
+			return a.SessionID == f.SessionID && a.StreamID == f.StreamID && a.StreamSeq == f.StreamSeq && a.Delivered == f.Delivered && !a.ArrivedAt.After(f.ReceivedAt)
+		}) {
+			t.Errorf("the last step recorded frame %+v, which no arrival holds", f)
+			break
+		}
+	}
 	var programs, processes []map[string]any
 	if err := errors.Join(json.Unmarshal(atStopped.Programs, &programs), json.Unmarshal(atStopped.Processes, &processes)); err != nil ||
 		len(programs) != 2 || len(processes) == 0 {

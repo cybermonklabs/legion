@@ -69,6 +69,7 @@ go_test(
         "role_claim_leader_lost_test.go",
         "role_claim_lost_write_test.go",
         "role_claim_no_process_test.go",
+        "role_claim_read_ended_test.go",
         "role_claim_release_test.go",
         "role_claim_renewal_test.go",
         "role_claim_repair_test.go",
