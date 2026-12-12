@@ -86,3 +86,8 @@ func DaemonPermissions() Permissions {
 func HostPermissions(machineID string) Permissions {
 	return rules(natsgrant.Host(machineID))
 }
+
+// IntakeReceiverPermissions wraps the receiver's one grant for a static NATS user.
+func IntakeReceiverPermissions() Permissions {
+	return rules(natsgrant.IntakeReceiver())
+}

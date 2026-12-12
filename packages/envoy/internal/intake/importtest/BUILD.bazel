@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "importtest",
+    srcs = ["doc.go"],
+    importpath = "github.com/sjawhar/envoy/internal/intake/importtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "importtest_test",
+    srcs = ["imports_test.go"],
+    # go list reads the real checkout: runfiles contain symlinks, not a Go workspace.
+    data = [
+        "//:go_work",  # keep
+        "//packages/envoy:go_tree",  # keep
+    ],
+    embed = [":importtest"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = ["//packages/envoy/testcheckout"],
+)
