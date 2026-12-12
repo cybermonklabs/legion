@@ -2,11 +2,9 @@
 -- oauth_refresh_tokens_redeemable serves the family check of the refresh sweep's delete
 -- (oauthstore's sweepRefreshDelete): for each candidate token, whether a row of its family (the
 -- rows sharing its request_id) is active, unexpired, and in its rotation's grace or never rotated.
--- 0016_oauth_machine_login.up.sql's oauth_refresh_tokens_request keys request_id alone, so the
--- check read every row of the family through it and filtered them, once for every candidate of
--- that family. RotateRefreshToken leaves a rotated row active with its grace set, so a live family
--- gains one active row each rotation, and an index on request_id partial on active would still
--- read all of them.
+-- RotateRefreshToken leaves a rotated row active with its grace set, so a live family gains one
+-- active row each rotation, and an index on request_id alone, even one partial on active, would
+-- read all of them for every candidate of the family.
 --
 -- After request_id, the keys are active and coalesce(grace_until, 'infinity'). A null grace, a row
 -- never rotated, sorts as infinity, after every time, so the one range of request_id equal, active
@@ -20,13 +18,8 @@
 -- active is a key because a retry inside the grace ends the earlier branch: RotateRefreshToken,
 -- redeeming a token again within its grace, sets every other row of the family inactive. That
 -- leaves the successor the first redemption wrote in the family inactive and never rotated, one
--- such row for each retry, for as long as the family lives. Its null grace sorts as infinity, so
--- keyed on request_id and the grace alone the range held every such row, and the check read each
--- one and filtered it out, for every candidate of the family. With active in the key those rows
--- fall outside the range, so a family's retries add nothing to the check. An update of active
--- (RevokeRefreshToken's, a retry's end of the earlier branch, EndCredential's) was already not
--- heap-only, since active is in oauth_refresh_tokens_credential's predicate, and now also writes
--- this index's entry anew.
+-- such row for each retry, for as long as the family lives. With active in the key those rows fall
+-- outside the range, so a family's retries add nothing to the check.
 --
 -- The index is not partial on active, because the planner reads the selectivity of an indexed
 -- expression only from the statistics of a non-partial index. Measured: partial on active, the
@@ -36,24 +29,14 @@
 -- chooses this index under the custom and the generic plan. The key keeps the inactive rows, a
 -- revoked family's and the ended branches, out of the range as the predicate would.
 --
--- Measured on PostgreSQL 18.7, with families seeded as rotation leaves them (every rotated row
--- active with its grace past, and one successor never rotated), 1,000 candidates for each family
--- size and one call of the delete: before, 313, 33,540 and 1,209,324 shared blocks for families
--- of 1, 100 and 10,000 rows, under the custom and the generic plan alike; with this index and the
--- statement's new grace test, 313, 3,324 and 3,324, three blocks for each candidate's family check
--- whatever the family's size.
---
 -- With families whose client retried a refresh at every tenth rotation, as RotateRefreshToken
 -- leaves them (9 ended branches in a 100-row family, 999 in the 10,000-row one), and the same
 -- 1,000 candidates and one call, the delete read 12,210 and 1,003,209 shared blocks for families
 -- of 100 and 10,000 rows with the index keyed on request_id and the grace alone, and 3,210 and
 -- 3,209 with active in the key, under the custom and the generic plan alike.
 --
--- grace_until is now part of a key, so RotateRefreshToken's update that starts a rotated row's
--- grace is no longer a heap-only update and writes an entry into each index of the table, once
--- per rotation. oauth_refresh_tokens_request stays: a migration that drops an index waits a
--- release, since the previous release can still be serving the same database
--- (packages/envoy/AGENTS.md).
+-- oauth_refresh_tokens_request stays: a migration that drops an index waits a release, since the
+-- previous release can still be serving the same database (packages/envoy/AGENTS.md).
 --
 -- Plain create index, which holds off writes to oauth_refresh_tokens (inserts, updates and
 -- deletes) while it builds: the runner applies every pending migration in one transaction, where
@@ -64,14 +47,13 @@
 -- the migration transaction commits. A failed or interrupted CREATE INDEX CONCURRENTLY leaves an
 -- INVALID index of the same name, which `if not exists` skips and the planner never uses, so the
 -- operator checks pg_index.indisvalid for the index and drops an invalid one before the deploy.
+-- squawk-ignore require-concurrent-index-creation
 create index if not exists oauth_refresh_tokens_redeemable on oauth_refresh_tokens (request_id, active, coalesce(grace_until, 'infinity'::timestamptz));
 --
 -- CREATE INDEX gathers no statistics of the indexed expression; only ANALYZE does, and until it
--- has, the planner prices the range at a third of a family's rows as it does for a partial index.
--- Measured on the seeded table above: right after the create index, the generic plan read each
--- family through oauth_refresh_tokens_request, and after an ANALYZE it read this index. So the
--- migration analyzes the table itself rather than leaving the sweep on the old index until an
--- autovacuum next analyzes it. ANALYZE takes no lock that holds off writes, but it runs in the
--- migration's transaction after the create index, whose SHARE lock does, so writes also wait out
--- the sampling of the table.
+-- has, the planner prices the range at a third of a family's rows as it does for a partial index,
+-- and keeps reading each family through oauth_refresh_tokens_request. So the migration analyzes the
+-- table itself rather than leaving the sweep on the old index until an autovacuum next analyzes it.
+-- ANALYZE takes no lock that holds off writes, but it runs in the migration's transaction after the
+-- create index, whose SHARE lock does, so writes also wait out the sampling of the table.
 analyze oauth_refresh_tokens;

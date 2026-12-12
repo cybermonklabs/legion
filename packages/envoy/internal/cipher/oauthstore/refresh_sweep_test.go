@@ -421,8 +421,8 @@ order by k, n`
 // refreshDeleteReadingEndedBranches is a refresh sweep delete whose family check tests active only
 // as text, which no index condition can carry, so whatever index it reads it reads every row of
 // the family that is never rotated or in its grace, the inactive heads of ended branches among
-// them, as the delete at 1e76250db1439fb76135776cdc5e019517225210 does. Its offset 0 keeps the
-// check a subplan run for each candidate, so the planner cannot read the families once into a hash.
+// them. Its offset 0 keeps the check a subplan run for each candidate, so the planner cannot read
+// the families once into a hash.
 const refreshDeleteReadingEndedBranches = `delete from oauth_refresh_tokens t where signature = any($1)
 	and (not t.active or t.expires_at <= now() or t.grace_until < now())
 	and not exists (select 1 from oauth_refresh_tokens r where r.request_id = t.request_id
