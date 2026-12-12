@@ -38,11 +38,9 @@
 -- keeps on `ask` the `waits_on_person: true` that 20261203111020_graph_supertags_ask_waits_on_person
 -- added. This migration moves the eight from 16 to 17, keeping the whole attributes that migration
 -- left, including `ask`'s waiting flag. Run before it, it would leave version 17 only for that
--- migration to write 16 over it. Its version is the moment it was written, after every migration
--- `main` held then (the newest, 20261211035406_agent_token_scopes_issue_create), so it sorts above
--- 20261210181500, and the runner, which applies pending migrations in ascending order, runs it
--- after that one on every store. No migration between 20261210181500 and this one writes a type
--- node.
+-- migration to write 16 over it. It sorts above 20261210181500, so the runner, which applies
+-- pending migrations in ascending order, runs it after that one on every store. No migration
+-- between 20261210181500 and this one writes a type node.
 --
 -- The rows are stated here rather than read from the file, since a migration states what the
 -- database held at one version and must not change when the file does;

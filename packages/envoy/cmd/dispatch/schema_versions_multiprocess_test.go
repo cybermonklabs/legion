@@ -31,6 +31,7 @@ import (
 )
 
 const taskMetadataWriter = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
+const checkBranchesWriter = `{"kind": "system", "id": "block-schema-check-branches"}`
 
 // requireTreeSchemaVersions checks the versions this tree's own declarations name: the decision
 // group (decision, reading, their attributes and choices, and ask's shaped), read from 12 and
@@ -101,9 +102,15 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 }
 
 // schemaBeforeTaskMetadata keeps the migration ledger at this build's version,
-// but restores just the schema nodes to 15 before either server starts. That
-// models processes that have not installed a committed type migration yet;
-// neither process's boot reruns a migration already recorded in the ledger.
+// but restores just the schema nodes to 15 before either server starts. It
+// deletes the nodes and tuples of both migrations above 15, the ones
+// 20261210181500 wrote (taskMetadataWriter) and the ones 20261211221433 wrote
+// (checkBranchesWriter), since an element either adds has a since above 15,
+// which a manifest of version 15 refuses. It then reruns
+// versionFifteenTypeMigration and askWaitsOnPersonMigration, which write back
+// the version 15 attributes of the nodes those two moved. That models
+// processes that have not installed a committed type migration yet; neither
+// process's boot reruns a migration already recorded in the ledger.
 func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -112,11 +119,13 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, taskMetadataWriter); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `delete from graph_nodes where made_by = $1::jsonb`, taskMetadataWriter); err != nil {
-		t.Fatal(err)
+	for _, writer := range []string{taskMetadataWriter, checkBranchesWriter} {
+		if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, writer); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `delete from graph_nodes where made_by = $1::jsonb`, writer); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, version := range []int{versionFifteenTypeMigration, askWaitsOnPersonMigration} {
 		text, err := store.MigrationText(version)

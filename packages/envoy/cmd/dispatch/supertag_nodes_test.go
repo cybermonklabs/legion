@@ -138,7 +138,7 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 	requireTheStoreBuildsTheFilesSchema(t, ctx, pool, file, drift)
 	drift.report(t)
 	requireTypeNodeValuesAreTheirTuples(t, ctx, pool)
-	requireEveryBlockTypeCarriesVersion(t, ctx, pool, file.Version)
+	requireEveryBlockTypeCarriesTheFilesVersion(t, ctx, pool, file)
 	requireNoRouteOrCommandWritesAType(t)
 	requireTheServedSchemaFollowsTheNodes(t, ctx, pool)
 	requireAPointerReadsItsTargetsTypeAtEachRead(t, ctx, pool)
@@ -180,7 +180,7 @@ func requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t *testing.T, ctx context.
 	requireTheStoreBuildsTheFilesSchema(t, ctx, pool, file, drift)
 	drift.report(t)
 	requireTypeNodeValuesAreTheirTuples(t, ctx, pool)
-	requireEveryBlockTypeCarriesVersion(t, ctx, pool, file.Version)
+	requireEveryBlockTypeCarriesTheFilesVersion(t, ctx, pool, file)
 	requireTheBackfilledRowsStand(t, backfilled, backfilledRows(t, ctx, pool))
 }
 
@@ -191,10 +191,6 @@ func requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t *testing.T, ctx context.
 // releaseBeforePlanRole is the newest migration of the release before planRoleTypeMigration, which
 // holds 20261129151022_graph_supertags_decision_reading, the type migration that moves every block
 // type to 12, and meets those three as its pending type migrations.
-// 20261211221433_graph_supertags_check_branches, which adds `check`'s `branches` and moves every
-// block type to 17 and the creatable_since of `plan_role` and of `ci_repo` to 18, sorts above
-// those three and above 20261210181500_graph_supertags_plan_task_size_skills_docs, so the runner
-// applies it afterward.
 const (
 	planRoleTypeMigration       = 20261201075933
 	ciRepoTypeMigration         = 20261201081635
@@ -539,14 +535,23 @@ func requireTypeNodeValuesAreTheirTuples(t *testing.T, ctx context.Context, pool
 	t.Logf("every type node's %d attribute value(s) are the newest value tuples out of it", compared)
 }
 
-// requireEveryBlockTypeCarriesVersion holds each live block type's supertag node to the version
-// it is given, the version every type migration moves all the block types to together, as
+// requireEveryBlockTypeCarriesTheFilesVersion holds each live block type's supertag node to the
+// file's version, the version every type migration moves all the block types to together, as
 // 20261123080000 and each later one state. The schema the nodes build takes the highest version any
 // of them carries (schemanodes.Read), so a migration that forgot one type, leaving its row and its
 // version tuple both at the version before, leaves the served version right and every other check
 // here true; this check names the type it forgot. A row and its newest value tuple agree already
 // (requireTypeNodeValuesAreTheirTuples), so the row is read. A store with no live block type
 // fails, since then nothing was compared.
+func requireEveryBlockTypeCarriesTheFilesVersion(t *testing.T, ctx context.Context, pool *store.Pool, file pmdoc.BlockSchema) {
+	t.Helper()
+	requireEveryBlockTypeCarriesVersion(t, ctx, pool, file.Version)
+}
+
+// requireEveryBlockTypeCarriesVersion is requireEveryBlockTypeCarriesTheFilesVersion at the
+// version it is given rather than the file's: a test that applies the type migrations a few at a
+// time holds every block type to the version the last one applied moves them to, and it fails
+// naming each type whose node carries another.
 func requireEveryBlockTypeCarriesVersion(t *testing.T, ctx context.Context, pool *store.Pool, version int) {
 	t.Helper()
 	nodes, err := graphstore.NodesOfKind[schemanodes.SupertagAttributes](ctx, pool, schemanodes.KindSupertag)

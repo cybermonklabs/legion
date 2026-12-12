@@ -2510,6 +2510,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, and manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16 (The type migrations of the block schema, below).
   Version 16 creates the three task values and moves `plan_role` and `ci_repo` from being creatable at 16 to 17, because this release writes neither.
   Version 17 adds `branches`, read from 17 and created from 18, and moves `plan_role` and `ci_repo` from being creatable at 17 to 18, because this release writes none of them, so version 17 makes nothing creatable.
+  The roll from 16 to 17 makes no page read-only: version 17 makes nothing creatable, so every process registers a creatable version of 16.
 
 - **Stored documents: what a build does not know.**
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
@@ -6019,7 +6020,7 @@ Migration `20261211221433` requires `20261210181500` to be applied first, for th
 It adds `check`'s `branches` attribute node, a string read from version 17 and created from version 18, after `ci_repo`.
 It moves `creatable_since` from 17 to 18 on `plan_role` and on `check`'s `ci_repo` attribute node, by the same rule: this release writes neither, so a build at version 17 creates none of them.
 It leaves the `creatable_since` of `decision`, `reading`, `decision`'s eight attributes and `ask`'s `shaped` at 15 and that of `plan_task`'s `size`, `skills` and `docs` at 16, so it writes none of their attribute nodes, and version 17 makes nothing creatable.
-Its version is the moment it was written, after every migration `main` held then, so the runner applies it after `20261210181500` on every store, including one that has already applied higher-numbered migrations.
+It sorts above `20261210181500`, so the runner applies it after that one on every store, including one that has already applied higher-numbered migrations.
 Like every migration, it uses the runner's lock and statement timeouts and CI's migration lint ("Migration guardrails" above).
 `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` applies it over a backfilled store with the rest of the pending migrations and checks the resulting schema, node values and tuples.
 
