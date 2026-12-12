@@ -6,10 +6,9 @@
 # each check reads the base with git, so fetch it before they run.
 # That file's readme-guard job runs it too (the step "Write the base the README guard compares
 # with"), for the guard, which reads the base's README and builds its server.
-# ci.yaml's changes job runs it too, on a pull request, on the approval-time run of a large pull
-# request (pull_request_review), on a merge group and on a dispatch of a branch that selects by
-# its diff, and hands the base it prints to bazel/bazel-select.sh plan as BASE, the commit
-# bazel/affected.sh compares the head with
+# ci.yaml's changes job runs it too, on a pull request, on a merge group and on a dispatch, and
+# hands the base it prints to bazel-shards plan as --base, the commit bazel-diff compares the head
+# with on pull requests and history checks read on every run
 # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The text-checks job runs it
 # too (.github/workflows/ci-job-text-checks.yaml, the step "Point origin/main at the commit this
 # run's tree lands onto"), for tools/moves/registry's TestRegistryMoves. On a merge group the
