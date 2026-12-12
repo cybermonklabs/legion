@@ -89,7 +89,10 @@ bun_script_test(
     script = "verify-build",
 )
 
-# Each command of the package's test script has its own target, so Bazel's JUnit flags reach both.
+# The package's `test` script is two `bun run`s, and each is a lane of this file, so Bazel's JUnit
+# flags reach both: `test:main` (bun_test) and `test:open-asks` (bun_test_open_asks). Each lane's
+# `before` holds the script to those two, so a command the script gains fails here rather than
+# running in no target.
 _SAME_TEST_SCRIPT = same_test_script(
     "packages/claude-envoy",
     "bun run test:main && bun run test:open-asks",
@@ -102,8 +105,9 @@ _SAME_TEST_SCRIPT = same_test_script(
 # (LEGION_TEST_CLAUDE, which --config=ci passes) and tests/send-arguments.test.ts a row under
 # zsh, each refusing on GitHub Actions without it. This command excludes open-asks-hook.test.ts;
 # bun_test_open_asks runs that file alone. The file stays in this copy because
-# tests/transpiler-cache.test.ts reads every test file's child processes. Both targets reserve all
-# four CPUs (cpu:4), so Bazel cannot run their tests beside each other on the job's four-CPU runner.
+# tests/transpiler-cache.test.ts scans every .ts file under tests/ for the Bun processes it starts
+# and expects open-asks-hook.test.ts among them. Both targets reserve all four CPUs (cpu:4), so
+# Bazel cannot run their tests beside each other on the job's four-CPU runner.
 # tests/build-inputs.test.ts holds the bundles' reads to paths inside the repository's root: the
 # store is inside the copy (store_in_copy), as in bun_test_build_inputs below. Its hard links and
 # the runner's Docker daemon are outside the sandbox's mounts, so the target runs outside it.
@@ -126,11 +130,12 @@ bun_test(
     ],
 )
 
-# The test script's second command: the open-asks hook's broker-route and large-summary rows have
-# a calibrated load ceiling because the production Dispatch read ends at 3 s, before a starved
-# credential trade may finish (the file's BROKER_ROUTES and large-summary comments). Run the file
-# alone, without changing any bound. Reserving all four CPUs keeps the parallel lane off the
-# runner while this target runs. It executes hooks from source and needs no _BUILT.
+# Job claude-envoy (unit claude-envoy/claude-envoy): the test script's second command
+# (`bun run test:open-asks`: tests/open-asks-hook.test.ts alone). The hook's Dispatch read ends at
+# 3 s (OPEN_ASKS_TIMEOUT_MS), a production bound; above the file's calibrated rung a starved host
+# may not finish the credential trade (the six broker-route rows) or the 2 MB read (the
+# large-summary row) inside it, so the file runs alone, with no bound changed, as the package's
+# `"//"` note sets out. It executes hooks from source and needs no _BUILT.
 bun_test(
     name = "bun_test_open_asks",
     timeout = "long",
