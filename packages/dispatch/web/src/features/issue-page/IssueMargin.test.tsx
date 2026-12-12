@@ -5168,21 +5168,28 @@ const parentAndAssigneeOnly: IssueDetails = {
  *  own. Its trigger is a single pick's, named through `aria-labelledby` by `assigneeControlName`
  *  and then the words it shows, and Add presses it rather than focuses it. The header is drawn
  *  and taken off inside `act`, so each read that Add's observers make of it is inside `act` too.
- *  Answers what takes it off the page again. */
+ *  Answers what takes it off the page again. A draw that throws takes the header off again
+ *  before it rethrows. */
 async function drawAssigneeHeader(): Promise<() => Promise<void>> {
   const header = document.createElement("div");
   header.setAttribute("data-issue-header", "");
   const root = createRoot(header);
-  await act(async () => {
-    document.body.append(header);
-    root.render(
-      <QueryClientProvider client={detailsQueryClient()}>
-        <NoTooltips>
-          <AssigneeControl assignee={null} issueKey="CORE-1" variant="header" />
-        </NoTooltips>
-      </QueryClientProvider>
-    );
-  });
+  try {
+    await act(async () => {
+      document.body.append(header);
+      root.render(
+        <QueryClientProvider client={detailsQueryClient()}>
+          <NoTooltips>
+            <AssigneeControl assignee={null} issueKey="CORE-1" variant="header" />
+          </NoTooltips>
+        </QueryClientProvider>
+      );
+    });
+  } catch (error) {
+    root.unmount();
+    header.remove();
+    throw error;
+  }
   return async () => {
     await act(async () => {
       root.unmount();
@@ -5288,11 +5295,13 @@ test("Add's Assignee closes an open Details, then opens the header's assignee li
     { login: "bob" },
   ]);
   getIssue.mockResolvedValue(parentAndAssigneeOnly);
-  const removeHeader = await drawAssigneeHeader();
   const held: { drawer?: MarginDrawer } = {};
-  const unmount = renderInShellDrawer(held);
   const assignee = assigneeControlName("CORE-1");
+  let removeHeader: (() => Promise<void>) | undefined;
+  let unmount: (() => void) | undefined;
   try {
+    removeHeader = await drawAssigneeHeader();
+    unmount = renderInShellDrawer(held);
     expect(held.drawer?.open, "the reader's open drew no Details").toBe(true);
     await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.add }));
     expect(
@@ -5331,8 +5340,8 @@ test("Add's Assignee closes an open Details, then opens the header's assignee li
       ).not.toBeNull()
     );
   } finally {
-    unmount();
-    await removeHeader();
+    unmount?.();
+    await removeHeader?.();
     listUsers.mockRestore();
     getReferences.mockRestore();
     priorities.mockRestore();
