@@ -73,7 +73,8 @@ func WaitsBehindTheBarrier(t testing.TB, pool store.TxPool, write func(context.C
 	cancel()
 	release()
 	select {
-	case <-done:
+	case err := <-done:
+		t.Logf("the writer answered, once its context ended and the barrier was let go: %v", err)
 	case <-time.After(30 * time.Second):
 		t.Fatal("the writer did not return once its context ended and the barrier was let go")
 	}
@@ -81,14 +82,15 @@ func WaitsBehindTheBarrier(t testing.TB, pool store.TxPool, write func(context.C
 }
 
 // ReturnsUnheld runs write with no barrier held and answers whether it returned within
-// BarrierWaitBound, whatever it answered: the control that the wait WaitsBehindTheBarrier saw was
-// the barrier's.
+// BarrierWaitBound, whatever it answered, which it logs: the control that the wait
+// WaitsBehindTheBarrier saw was the barrier's.
 func ReturnsUnheld(t testing.TB, write func(context.Context) error) bool {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	select {
-	case <-running(ctx, write):
+	case err := <-running(ctx, write):
+		t.Logf("the writer answered with no barrier held: %v", err)
 		return true
 	case <-time.After(BarrierWaitBound):
 		return false

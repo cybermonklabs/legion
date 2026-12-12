@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pause"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -120,32 +122,50 @@ func barrierConsumers(t *testing.T, pool *store.Pool) (jetstream.JetStream, *int
 	return js, consumers
 }
 
-// consumeUntil runs consumers with handlers until handled closes, the fact handled, or ctx ends.
+// consumeUntil runs consumers with handlers until handled closes, the fact handled, or ctx ends,
+// and answers the run's error, a run its own stop ended aside.
 func consumeUntil(ctx context.Context, consumers *intake.Consumers, handled <-chan struct{}, handlers ...intake.Handler) error {
 	run, stop := context.WithCancel(ctx)
 	defer stop()
 	ran := make(chan error, 1)
 	go func() { ran <- consumers.Run(run, handlers...) }()
+	ended := func() error {
+		stop()
+		if err := <-ran; err != nil && !errors.Is(err, context.Canceled) {
+			return err
+		}
+		return ctx.Err()
+	}
 	select {
 	case <-handled:
-		stop()
-		<-ran
-		return nil
+		return ended()
 	case err := <-ran:
 		return err
 	case <-ctx.Done():
-		stop()
-		<-ran
-		return ctx.Err()
+		return ended()
 	}
 }
 
 // checksThroughTheConsumer is the row of a GitHub checks settlement published to the stream, as
 // Envoy relays GitHub's check report (intake/testdata/github/checks.json), which the consumer
-// decodes and applies (intake.ApplyFact) before its handler sees it.
+// decodes and applies (intake.ApplyFact) before its handler sees it. The settlement names
+// CAPTURE-1's recorded pull request acme/widgets#7: one of a pull request the daemon does not
+// record is acknowledged with no transaction.
 func checksThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	pool := testpg.CloneStore(t, "legion_writer_barrier").Pool()
+	records := record.NewStore()
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-1", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "widgets",
+			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", Repo: "acme/widgets", DefaultBranch: "main",
+			GitHubRepo: "acme/widgets"}); err != nil {
+			return err
+		}
+		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 7, Branch: "legion/CAPTURE-1",
+			HeadSHA: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", State: record.PullRequestOpen, Generation: 1})
+	}); err != nil {
+		t.Fatalf("record CAPTURE-1's pull request acme/widgets#7: %v", err)
+	}
 	js, consumers := barrierConsumers(t, pool)
 	group := func(names ...string) map[string]any { return map[string]any{"count": len(names), "checks": names} }
 	payload, err := json.Marshal(map[string]any{
