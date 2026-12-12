@@ -39,9 +39,10 @@ body: |-
   id and the context id (`NativePositionKey`, `NativePosition.KeySubject`), and the
   predecessor-progress key `p.<pred>` (`PredecessorProgressKey`) hashes `envoy-pred-progress-v1`,
   the successor's session and context and the predecessor's session id, each 94 bytes as a subject
-  whatever the session ids' lengths. A native position carries `registration_stream`
-  (`RegistrationStream`), the SHA-256 of the ENVOY_NOTIFICATIONS identity its registration landed
-  under. A native position names no source (an empty `source_stream_id` with
+  whatever the session ids' lengths. A native position carries `registration_stream`, the SHA-256
+  of the ENVOY_NOTIFICATIONS identity its registration landed under, which `RegistrationStream`
+  computes from that identity's bytes with no domain tag and no length prefix, refusing one that
+  `ValidStreamID` refuses. A native position names no source (an empty `source_stream_id` with
   `source_seq` 0) before its context handles a copy, and the position a context's registration
   writes carries the outcome `registered`. A write that handles nothing carries the outcome
   `accounted` (`OutcomeAccounted`): it advances `read_seq`, and `mailbox_seq` with it after

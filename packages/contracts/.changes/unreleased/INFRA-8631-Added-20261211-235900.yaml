@@ -17,7 +17,9 @@ body: |-
   merged view excludes or past a marker that carries nothing for the host, or moves only the
   watermark, keeps the source, and counts as neither a receipt nor a refusal); a native position
   carries `registration_stream`, the SHA-256 of the ENVOY_NOTIFICATIONS identity its registration
-  landed under, after `registration_seq`, and its key is `n.<pkey>`, the length-prefixed SHA-256
+  landed under, after `registration_seq`, which `registrationStream` computes from that identity's
+  bytes with no domain tag and no length prefix, refusing one that is no stream identity
+  (`isStreamId`), and its key is `n.<pkey>`, the length-prefixed SHA-256
   of `envoy-position-key-v1`, the session id and the context id (`envoyNativePositionKey`), whose
   subject is 94 bytes and whose direct get (`nativePositionDirectGetSubject`) 140 whatever the
   session id's length; `envoyPredecessorProgressKey` and `predecessorProgressKeySubject` build the

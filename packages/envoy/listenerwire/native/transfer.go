@@ -1,8 +1,6 @@
 package native
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -105,8 +103,7 @@ func TransferDigest(value string) (string, error) {
 	if !utf8.ValidString(value) {
 		return "", fmt.Errorf("native: %q is not UTF-8", value)
 	}
-	sum := sha256.Sum256([]byte(value))
-	return hex.EncodeToString(sum[:]), nil
+	return plainDigest(value), nil
 }
 
 // TransferKey is the key of a session's transfer: the session id alone, never a project token.

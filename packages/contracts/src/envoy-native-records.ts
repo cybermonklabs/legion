@@ -664,6 +664,19 @@ export function predecessorProgressKeySubject(
   return `$KV.${ENVOY_POSITIONS_BUCKET}.${envoyPredecessorProgressKey(sid, ctx, predecessor)}`;
 }
 
+/**
+ * The `registration_stream` a native position names for `identity`, the identity of
+ * ENVOY_NOTIFICATIONS under which the registration's commit record landed: the SHA-256 of the
+ * identity's bytes as 64 lowercase hexadecimal characters, with no domain tag and no length prefix
+ * (`sha256Hex`, as `envoyTransferDigest` hashes), so catch-up and both native libraries name one
+ * stream by one digest. Throws for an identity that is no stream identity (`isStreamId`). The Go
+ * twin is `native.RegistrationStream`.
+ */
+export function registrationStream(identity: string): string {
+  if (!isStreamId(identity)) throw new Error(`not a stream identity: ${JSON.stringify(identity)}`);
+  return sha256Hex(textBytes(identity));
+}
+
 export function decodeEnvoyLegacyPosition(text: string): EnvoyLegacyPosition {
   const reader = RecordReader.parse("legacy position", text).keys([
     "protocol",
