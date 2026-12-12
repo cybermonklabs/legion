@@ -139,6 +139,10 @@ type ownerLastSeqPayload interface {
 	WithOwnerLastSeq(seq int) any
 }
 
+type ownerRankRevisionPayload interface {
+	WithRankRevision(revision *int64) any
+}
+
 // ownerClosedAtPayload is an issue.closed payload that carries its issue's row
 // (model.IssueEventPayload). A close stamps the row's closed_at again in its write phase, after it
 // read the row back and so after its payload was built (api/issue_patch.go). That stamp is the
@@ -238,6 +242,15 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	if _, carriesOwnerSeq := e.Payload.(ownerLastSeqPayload); carriesOwnerSeq {
 		storedPayload = `jsonb_set(` + storedPayload + `, '{last_seq}', to_jsonb(` + nextOwnerSeq + `))`
 	}
+	storedRankRevision := `null::bigint`
+	if _, carriesRankRevision := e.Payload.(ownerRankRevisionPayload); carriesRankRevision {
+		if e.IssueKey != nil {
+			storedRankRevision = `(select rank_revision from issues where key = $1)`
+		} else if e.ProjectKey != nil {
+			storedRankRevision = `coalesce((select revision from delivery_rank_project_revisions where project_key = $3), 0)`
+		}
+		storedPayload = `jsonb_set(` + storedPayload + `, '{rank_revision}', to_jsonb(` + storedRankRevision + `))`
+	}
 	_, takesClosedAt := e.Payload.(ownerClosedAtPayload)
 	takesClosedAt = takesClosedAt && e.Type == "issue.closed"
 	if takesClosedAt {
@@ -251,7 +264,8 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
 				case when $4 = 'message.withdrawn' then now() end)
-			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at
+			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
+				`+storedRankRevision+` as rank_revision
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
 				updated_at = greatest(issues.updated_at, appended.created_at)
@@ -261,11 +275,12 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		), project as (
 			update projects set last_seq = appended.seq from appended where projects.key = $3
 		)
-		select id, seq, created_at, thread_logins, closed_at from appended
+		select id, seq, created_at, thread_logins, closed_at, rank_revision from appended
 	`, args...).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
 		var closedAt *time.Time
-		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt); err != nil {
+		var rankRevision *int64
+		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision); err != nil {
 			return fmt.Errorf("insert event: %w", err)
 		}
 		if logins != nil {
@@ -281,6 +296,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		// the payload's type, so it is read here after it.
 		if carrier, ok := event.Payload.(ownerLastSeqPayload); ok {
 			event.Payload = carrier.WithOwnerLastSeq(event.Seq)
+		}
+		if carrier, ok := event.Payload.(ownerRankRevisionPayload); ok {
+			event.Payload = carrier.WithRankRevision(rankRevision)
 		}
 		// And an issue.closed carries the closed_at its stored payload records, read back from
 		// that payload (ownerClosedAtPayload), after the two swaps above, which keep its type.

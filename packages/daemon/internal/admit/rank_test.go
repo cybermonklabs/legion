@@ -3,6 +3,7 @@ package admit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -589,5 +590,66 @@ func TestRankNewWaitingIssueDoesNotReportAStallFromAnOldDecision(t *testing.T) {
 	}
 	if ask := rankAsk(t, a); !slices.Equal(ask.Starting, []string{rankFirst}) || len(ask.Returned) != 0 {
 		t.Fatalf("rank ask = %+v, want only %s starting", ask, rankFirst)
+	}
+}
+
+// An unrelated edit while Dispatch reads the decision must not stop a waiting issue.
+func TestRankReadSurvivesAnUnrelatedIssueEdit(t *testing.T) {
+	t.Parallel()
+	pool, a := migratedPool(t), quiet(t, 1)
+	seedWaiting(t, pool, rankFirst, "A")
+	rankBoot(t, pool, a)
+	ask := rankAsk(t, a)
+	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+	answer.Revisions = &record.RankReadSet{Issues: map[string]int64{rankFirst: 0}, Projects: map[string]int64{}}
+	for seq := int64(2); seq <= 4; seq++ {
+		applyUnsettled(t, pool, "rank-test", fmt.Sprintf("unrelated-%d", seq), intake.DispatchIssue{
+			Key: rankFirst, Seq: seq, RankRevision: new(int64), Type: "issue.updated", Status: "todo", Title: fmt.Sprintf("title %d", seq),
+			Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true,
+		}, a)
+	}
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+	if !holdsSlot(t, pool, rankFirst) {
+		t.Fatalf("%s did not start after unrelated edits, rank state = %+v", rankFirst, readTestRank(t, pool, a))
+	}
+}
+
+// A revision-aware answer must still fence an event from an older Dispatch by sequence.
+func TestRankReadFencesAnOlderEventWithoutARevision(t *testing.T) {
+	t.Parallel()
+	pool, a := migratedPool(t), quiet(t, 1)
+	seedWaiting(t, pool, rankFirst, "A")
+	rankBoot(t, pool, a)
+	ask := rankAsk(t, a)
+	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+	answer.Revisions = &record.RankReadSet{Issues: map[string]int64{rankFirst: 0}, Projects: map[string]int64{}}
+	applyUnsettled(t, pool, "rank-test", "older-server", intake.DispatchIssue{
+		Key: rankFirst, Seq: 2, Type: "issue.updated", Status: "todo", Title: rankFirst,
+		Rank: "B", ResolvedRepo: "acme/widgets", HandedOver: true,
+	}, a)
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+	if holdsSlot(t, pool, rankFirst) || readTestRank(t, pool, a).Unread == nil {
+		t.Fatalf("an event without a revision failed to fence the older decision")
+	}
+}
+
+// A priority change on an ancestor in the read set invalidates an in-flight decision.
+func TestRankReadFencesAnAncestorPriorityChange(t *testing.T) {
+	t.Parallel()
+	const ancestor = "OTHER-3"
+	pool, a := migratedPool(t), quiet(t, 1)
+	seedWaiting(t, pool, rankFirst, "A")
+	rankBoot(t, pool, a)
+	ask := rankAsk(t, a)
+	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+	answer.ReadSet.Issues[ancestor] = 5
+	answer.Revisions = &record.RankReadSet{Issues: map[string]int64{rankFirst: 0, ancestor: 0}, Projects: map[string]int64{}}
+	revision := int64(1)
+	applyUnsettled(t, pool, "rank-test", "ancestor-priority", intake.ForeignIssue{
+		Key: ancestor, Seq: 6, RankRevision: &revision, Status: "todo",
+	}, a)
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+	if holdsSlot(t, pool, rankFirst) || readTestRank(t, pool, a).Unread == nil {
+		t.Fatal("an ancestor's priority change did not invalidate the decision")
 	}
 }

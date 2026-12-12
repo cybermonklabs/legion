@@ -29,6 +29,7 @@ type RankDecision struct {
 	First        string       `json:"first"`
 	Holders      []RankHolder `json:"holders"`
 	ReadSet      RankReadSet  `json:"read_set"`
+	Revisions    *RankReadSet `json:"rank_revisions,omitempty"`
 	HiddenInputs bool         `json:"hidden_inputs"`
 	ReadAt       time.Time    `json:"read_at"`
 	RequestedAt  time.Time    `json:"requested_at"` // The daemon's clock at the start of the request.

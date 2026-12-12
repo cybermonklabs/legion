@@ -270,6 +270,8 @@ export const ProjectSchema = z
     proven_sessions: z.boolean(),
     /** The project's delivery-rank setting. Older events and servers omit it. */
     rank_order: z.enum(["priority_first", "board_rank_alone"]).optional(),
+    /** Revision of the project's delivery-rank setting at the event. */
+    rank_revision: z.number().int().nonnegative().optional(),
     created_at: z.string(),
   })
   .readonly();

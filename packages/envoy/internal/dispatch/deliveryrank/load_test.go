@@ -249,3 +249,50 @@ func snapshot(t *testing.T, db *store.Store) pgx.Tx {
 	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
 	return tx
 }
+
+// A revision advances for rank inputs, not for fields outside the decision.
+func TestRankRevisionsFollowInputChanges(t *testing.T) {
+	db := storetest.Open(t)
+	seed(t, db, `insert into projects (key, name, default_assignee) values ('REV', 'Revision', 'alice')`)
+	seed(t, db, `insert into issues (key, project_key, number, title, created_by, rank, priority, status)
+		values ('REV-1', 'REV', 1, 'one', '{"kind":"user","id":"alice"}', 'a', 2, 'todo'),
+		       ('REV-2', 'REV', 2, 'two', '{"kind":"user","id":"alice"}', 'b', 1, 'todo'),
+		       ('REV-3', 'REV', 3, 'three', '{"kind":"user","id":"alice"}', 'c', 0, 'todo')`)
+	read := func() ReadSet {
+		t.Helper()
+		loaded, err := Load(t.Context(), snapshot(t, db), "REV", nil, []string{"REV-1", "REV-2", "REV-3"}, nil, nil)
+		if err != nil || loaded.Unread != nil {
+			t.Fatalf("read revisions: %v, unread %+v", err, loaded.Unread)
+		}
+		return loaded.revisions
+	}
+	for _, tc := range []struct {
+		name, statement, issue, project string
+		advances bool
+	}{
+		{"board rank", `update issues set rank = 'z' where key = 'REV-1'`, "REV-1", "", true},
+		{"own priority", `update issues set priority = 3 where key = 'REV-1'`, "REV-1", "", true},
+		{"status", `update issues set status = 'in_progress' where key = 'REV-1'`, "REV-1", "", true},
+		{"parent", `update issues set parent_key = 'REV-2' where key = 'REV-1'`, "REV-1", "", true},
+		{"add blocked_by", `insert into issue_links (issue_key, kind, target_key) values ('REV-2', 'blocked_by', 'REV-1')`, "REV-2", "", true},
+		{"remove blocked_by", `delete from issue_links where issue_key = 'REV-2' and target_key = 'REV-1'`, "REV-2", "", true},
+		{"project setting", `insert into project_rank_orders (project_key, rank_order) values ('REV', 'board_rank_alone')`, "", "REV", true},
+		{"title", `update issues set title = 'another title' where key = 'REV-1'`, "REV-1", "", false},
+		{"claim", `update issues set claimed_by = '{"kind":"user","id":"bob"}', claimed_at = now() where key = 'REV-1'`, "REV-1", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := read()
+			seed(t, db, tc.statement)
+			after := read()
+			var old, next int64
+			if tc.issue != "" {
+				old, next = before.Issues[tc.issue], after.Issues[tc.issue]
+			} else {
+				old, next = before.Projects[tc.project], after.Projects[tc.project]
+			}
+			if (next > old) != tc.advances {
+				t.Fatalf("revision before = %d, after = %d, want advance %t", old, next, tc.advances)
+			}
+		})
+	}
+}
