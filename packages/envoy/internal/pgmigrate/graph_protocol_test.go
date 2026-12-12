@@ -449,12 +449,13 @@ do $outer$ begin do $inner$ begin perform h(); end $inner$; end $outer$;`, []str
 // field: the query of EXECUTE and FOR … IN EXECUTE, and the dynquery of OPEN … FOR EXECUTE and
 // RETURN QUERY EXECUTE. In both version modes a constant writer in that field is refused as the
 // EXECUTE of the same literal is, and a computed query there is refused as unreadable. A USING
-// parameter and a loop's body are ordinary SQL, so a benign statement with either is admitted.
+// parameter and a loop's body are ordinary SQL: benign statements are admitted, but writers there
+// receive the refusals of the same ordinary statement in the same kind of body.
 func TestTheGraphReaderDecodesEachStatementsDynamicQueryInBothVersionModes(t *testing.T) {
 	t.Parallel()
 	const foundation = 20261210183000
-	// The constant query of every writer case: a delete of graph_tuples that returns rows, as a
-	// cursor and RETURN QUERY require of their query.
+	// The constant query of every dynamic-query writer case: a delete of graph_tuples that returns
+	// rows, as a cursor and RETURN QUERY require of their query.
 	const writerLiteral = "'delete from graph_tuples where false returning seq'"
 	type byMode struct{ below, above []string }
 	// The refusals of a DO body, and of a function definition, whose body runs writerLiteral.
@@ -481,6 +482,21 @@ func TestTheGraphReaderDecodesEachStatementsDynamicQueryInBothVersionModes(t *te
 		below: []string{"statement 1: PL/pgSQL EXECUTE computes its SQL"},
 		above: []string{"statement 1: PL/pgSQL EXECUTE computes its SQL"},
 	}
+	// Ordinary DO statements supply the exact refusals for writers in non-query fields.
+	ordinaryInDO := func(statement string) byMode {
+		t.Helper()
+		m := Migration{Version: foundation - 1, Name: "dynamic_query.up.sql", SQL: "do $$ begin " + statement + "; end $$;"}
+		historical := map[string]string{m.Name: sha256Hex(m.SQL)}
+		want := byMode{below: GraphMigrationRefusals(m, foundation, false, historical)}
+		m.Version = foundation + 1
+		want.above = GraphMigrationRefusals(m, foundation, false, historical)
+		for _, refusals := range [][]string{want.below, want.above} {
+			if !slices.Contains(refusals, "statement 1: DO body hides a graph/protocol writer") {
+				t.Fatalf("ordinary DO statement %q: refusals=%q; want hidden writer refusal", statement, refusals)
+			}
+		}
+		return want
+	}
 	for _, tc := range []struct {
 		name, sql string
 		want      byMode
@@ -488,6 +504,8 @@ func TestTheGraphReaderDecodesEachStatementsDynamicQueryInBothVersionModes(t *te
 		// EXECUTE of writerLiteral gives the refusals that each other constant writer case equals.
 		{"EXECUTE of a constant writer in DO", `do $$ begin execute ` + writerLiteral + `; end $$;`, inDO},
 		{"EXECUTE of a constant writer in a function", `create function dynamic_writer() returns void language plpgsql as $$ begin execute ` + writerLiteral + `; end $$;`, inFunction},
+		{"FOR IN EXECUTE of a constant writer in DO", `do $$ declare r record; begin for r in execute ` + writerLiteral + ` loop perform 1; end loop; end $$;`, inDO},
+		{"FOR IN EXECUTE of a constant writer in a function", `create function dynamic_writer() returns void language plpgsql as $$ declare r record; begin for r in execute ` + writerLiteral + ` loop perform 1; end loop; end $$;`, inFunction},
 		// OPEN … FOR EXECUTE and RETURN QUERY EXECUTE decode their dynquery as EXECUTE decodes its query.
 		{"OPEN FOR EXECUTE of a constant writer in DO", `do $$ declare c refcursor; begin open c for execute ` + writerLiteral + `; end $$;`, inDO},
 		{"OPEN FOR EXECUTE of a constant writer in a function", `create function dynamic_writer() returns void language plpgsql as $$ declare c refcursor; begin open c for execute ` + writerLiteral + `; end $$;`, inFunction},
@@ -496,6 +514,10 @@ func TestTheGraphReaderDecodesEachStatementsDynamicQueryInBothVersionModes(t *te
 		{"OPEN FOR EXECUTE of a computed query in DO", `do $$ declare c refcursor; begin open c for execute 'delete from ' || 'graph_tuples'; end $$;`, computed},
 		{"OPEN FOR EXECUTE of a computed query in a function", `create function dynamic_writer() returns void language plpgsql as $$ declare c refcursor; begin open c for execute 'delete from ' || 'graph_tuples'; end $$;`, computed},
 		{"RETURN QUERY EXECUTE of a computed query", `create function dynamic_rows() returns setof bigint language plpgsql as $$ begin return query execute 'delete from ' || 'graph_tuples'; end $$;`, computed},
+		{"FOR IN EXECUTE of a computed query in DO", `do $$ declare r record; begin for r in execute 'delete from ' || 'graph_tuples' loop perform 1; end loop; end $$;`, computed},
+		{"FOR IN EXECUTE with a graph writer in its loop body", `do $$ declare r record; begin for r in execute 'select 1' loop delete from graph_tuples where false; end loop; end $$;`, ordinaryInDO("delete from graph_tuples where false")},
+		// graph_tx_seal is a protocol writer without any local helper definition to mask a lost call.
+		{"EXECUTE with a protocol writer in USING", `do $$ begin execute 'select $1' using graph_tx_seal(); end $$;`, ordinaryInDO("perform graph_tx_seal()")},
 		// A USING parameter and a loop body are ordinary SQL, not a query to decode, so each of
 		// these benign statements is admitted.
 		{"OPEN FOR EXECUTE with USING", `do $$ declare c refcursor; v integer := 1; begin open c for execute 'select 1' using v; end $$;`, byMode{}},
