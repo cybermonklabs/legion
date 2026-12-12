@@ -151,7 +151,7 @@ func reconcileAwaiting(t *testing.T, pool *pgxpool.Pool, engine *Engine) []strin
 }
 
 // admissionPass runs what admission's pass over a project's live records runs of the engine, in
-// its order (Admission.promoteHolds): the waiting line's first-phase starts. It holds no root
+// its order (admit.operation.promoteHolds): the waiting line's first-phase starts. It holds no root
 // back.
 func admissionPass(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
