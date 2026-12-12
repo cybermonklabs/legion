@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
@@ -75,6 +76,8 @@ func send(ctx context.Context, tx pg.Tx, to Key, kind MessageKind, payload []byt
 		return fmt.Errorf("engine: a message to %s names no kind", to)
 	case len(payload) > PayloadMax:
 		return fmt.Errorf("%w: %d bytes of %s to %s, the bound is %d", ErrPayloadTooLarge, len(payload), kind, to, PayloadMax)
+	case !utf8.Valid(payload):
+		return fmt.Errorf("engine: the payload of %s to %s is not valid UTF-8", kind, to)
 	case !json.Valid(payload):
 		return fmt.Errorf("engine: the payload of %s to %s is not JSON", kind, to)
 	}
