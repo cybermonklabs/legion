@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import { drawsFailure } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
+import type { AskWithTrees } from "../../api/types";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
 import type { MarginOwner } from "./useMarginItems";
 
@@ -17,7 +18,10 @@ export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: stri
     owner?.kind === "document"
       ? ["artifact", owner.artifactId, "asks"]
       : ["asks", owner?.kind === "issue" ? owner.key : undefined];
-  const query = useQuery({
+  // The issue's rows carry more fields than the artifact's, and AskWithTrees declares the
+  // optional write_recipients of a write's answer, so neither list type is the other's subtype
+  // and the query's data type is named here as the type both lists are assignable to.
+  const query = useQuery<AskWithTrees[]>({
     enabled: owner !== undefined,
     queryFn: (context) => {
       if (owner === undefined) {

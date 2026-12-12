@@ -3,6 +3,8 @@ import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 
 import { standsFailed } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
+import { ScrollingText } from "../../components/ScrollingText";
+import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,
@@ -82,7 +84,9 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
             ) : shape === "json" ? (
               // The session's data, as the JSON it is: the reading list's
               // `conversation-handoff-data`.
-              <pre className={handoffPre}>{text}</pre>
+              <ScrollingText className={handoffPre} name={HANDOFF_DATA_TEXT_LABEL}>
+                {text}
+              </ScrollingText>
             ) : (
               <span className="break-words whitespace-pre-wrap">
                 {/* A number, a boolean or null, as its JSON text: the reading list's

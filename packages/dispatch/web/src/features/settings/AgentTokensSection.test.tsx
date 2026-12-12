@@ -17,6 +17,8 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
+import { SCROLLER_LABELS } from "../../components/scroller-labels";
+import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AgentTokensSection } from "./AgentTokensSection";
@@ -645,6 +647,34 @@ test("the token table's box takes tabindex -1 while a token is live, and none wh
     expect(revoke.closest(TABLE_SHELL)?.getAttribute("tabindex")).toBe("-1");
   } finally {
     restore();
+  }
+});
+
+// A new token's settings are drawn as two code blocks, which scroll sideways once a line runs
+// past a narrow screen, and Firefox makes a box that scrolls a Tab stop of its own: each block is
+// then a region named as a code block. The test's DOM loads no stylesheet and lays nothing out,
+// so the case gives the blocks their scroll and their overflow.
+test("each block of a new token's settings is a region named as code while its lines run past it", async () => {
+  const user = userEvent.setup();
+  const sheet = document.createElement("style");
+  sheet.textContent = ".overflow-x-auto{overflow-x:auto}";
+  document.head.append(sheet);
+  const unstub = overflowing("pre");
+  const createAgentToken = answerMints();
+  const restore = renderMintForm();
+  try {
+    await pressNewToken(user, "reviewer");
+    await screen.findByText(MINTED);
+    // The blocks are named in the microtask after the commit that draws them.
+    await act(async () => {});
+    const blocks = screen.getAllByRole("region", { name: SCROLLER_LABELS.code });
+    expect(blocks).toHaveLength(2);
+    expect(blocks).toEqual([...document.querySelectorAll("pre")]);
+  } finally {
+    restore();
+    createAgentToken.mockRestore();
+    unstub();
+    sheet.remove();
   }
 });
 
