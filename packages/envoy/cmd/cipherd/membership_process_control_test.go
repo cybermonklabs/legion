@@ -67,6 +67,11 @@ func membershipPhaseFailure(a membershipAttempt, stage string) bool {
 		lines[6] == "migrate: pending membership failing_stage="+stage
 }
 
+func membershipCancellationHeadRow(a membershipAttempt, exited bool, signalErr error) bool {
+	return exited && a.Exit == 1 && !a.Progress.Ready && a.Progress.Backfilled >= 1000 &&
+		strings.Contains(strings.Join(a.Readback, "\n"), "failing_stage=backfill") && signalErr == nil
+}
+
 func membershipSucceeded(a membershipAttempt) bool {
 	return a.Exit == 0 && a.ReadbackValid && membershipReadbackValid(a) && a.DurationSeconds <= 1800 && a.Progress.complete()
 }
@@ -444,7 +449,7 @@ func (o membershipUnreadyObservation) silent() bool {
 }
 
 // These regressions use the producer's parser, row writer and terminal finish,
-// including its expected Errorf, rather than a separate verdict implementation.
+// including any expected Errorf, rather than a separate verdict implementation.
 func membershipAssertLegacyResult(t *testing.T, label string, emit func(*membershipEvidence), want string, rowVerdicts ...string) {
 	t.Helper()
 	var required []string
@@ -477,7 +482,7 @@ func membershipAssertLegacyResult(t *testing.T, label string, emit func(*members
 		t.Fatal(err)
 	}
 	lines := bytes.Split(bytes.TrimSpace(raw), []byte("\n"))
-	if len(lines) != len(required)+1 {
+	if len(lines) != len(e.required)+1 {
 		t.Fatalf("incomplete regression evidence: %s", raw)
 	}
 	for i, verdict := range rowVerdicts {
@@ -490,9 +495,15 @@ func membershipAssertLegacyResult(t *testing.T, label string, emit func(*members
 	if summary["control"] != want {
 		t.Fatalf("want control=%s: %s", want, raw)
 	}
-	if want == "CAUGHT" && summary["verdict"] != "FAIL" || want == "UNJUDGED" && summary["verdict"] != "UNKNOWN" ||
-		label == "head" && summary["verdict"] != "FAIL" || len(result.errors) != 1 {
-		t.Fatalf("terminal verdict did not retain failure/unknown: %s; %v", raw, result.errors)
+	wantVerdict, wantErrors := "FAIL", 1
+	if want == "UNJUDGED" {
+		wantVerdict = "UNKNOWN"
+	}
+	if label == "head" && len(rowVerdicts) == 1 && rowVerdicts[0] == "PASS" {
+		wantVerdict, wantErrors = "PASS", 0
+	}
+	if summary["verdict"] != wantVerdict || len(result.errors) != wantErrors {
+		t.Fatalf("terminal verdict want %s with %d errors: %s; %v", wantVerdict, wantErrors, raw, result.errors)
 	}
 }
 
@@ -541,6 +552,42 @@ func membershipControlReport(p membershipProgress, exit int, seconds float64, na
 	a.Readback, a.NativeErrors = membershipCollectReadback(text.String())
 	a.ReadbackValid = membershipReadbackValid(a)
 	return a
+}
+
+func TestMembershipLegacyCancellationRequiresSuccessfulSignal(t *testing.T) {
+	t.Parallel()
+	p := membershipProgress{Generation: 2, SeedInstalled: true, SeedComplete: true, Tracking: true, Seeded: 2000, Backfilled: 1000, Uncomputed: 1000, Stage: "backfill"}
+	interrupted := membershipControlReport(p, 1, 1, "migrate: pending membership backfill: context canceled\n", false)
+	complete := membershipProgress{Generation: 2, SeedInstalled: true, SeedComplete: true, Tracking: true, Seeded: 2000, Backfilled: 2000, Reconciled: true, Ready: true, Anchors: 2000, Records: 2000}
+	completed := membershipControlReport(complete, 0, 1, "", true)
+	released := time.Unix(1, 0)
+	for _, tc := range []struct {
+		name, label   string
+		signalErr     error
+		want, verdict string
+	}{
+		{name: "head_failed_signal", label: "head", signalErr: os.ErrProcessDone, want: "not-a-control", verdict: "FAIL"},
+		{name: "head_successful_signal", label: "head", want: "not-a-control", verdict: "PASS"},
+		{name: "control_failed_signal", label: "ignored-cancellation", signalErr: os.ErrProcessDone, want: "UNJUDGED", verdict: "UNKNOWN"},
+		{name: "control_successful_signal", label: "ignored-cancellation", want: "CAUGHT", verdict: "FAIL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := interrupted
+			if tc.label != "head" {
+				a = completed
+			}
+			continuation := membershipContinuation{Marker: membershipStatement{Class: "backfill_select", PID: 42},
+				Before: p, After: a.Progress, Attempt: a, ReleasedAt: released, SignalSent: tc.signalErr == nil, ExitedInWindow: true, WindowSeconds: 1,
+				Statements: []membershipStatement{{Class: "backfill_checkpoint", PID: 42, At: released.Add(time.Second)}}}
+			membershipAssertLegacyResult(t, tc.label, func(e *membershipEvidence) {
+				if tc.label == "head" {
+					e.required = []string{"cancellation/no-false-ready"}
+				}
+				e.judgeLegacy(t, e.required[0], membershipCancellationHeadRow(a, true, tc.signalErr), continuation.ignoredCancellation(), membershipQueryErrors(tc.signalErr),
+					map[string]any{"attempt": a, "continuation": continuation})
+			}, tc.want, tc.verdict)
+		})
+	}
 }
 
 func TestMembershipLegacyFalseSuccessRequiresSeedDeadline(t *testing.T) {

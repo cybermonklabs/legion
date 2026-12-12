@@ -423,7 +423,7 @@ func (s *membershipSuite) cancellation(t *testing.T) {
 	a := r.finish(t, db)
 	continuation := membershipContinuation{Marker: marker, Before: before, After: after, Attempt: a, Statements: proxy.snapshot(), ReleasedAt: released,
 		SignalSent: signalErr == nil, ExitedInWindow: exited, ForcedStop: !exited && killErr == nil, WindowSeconds: window}
-	s.e.judgeLegacy(t, "cancellation/no-false-ready", exited && a.Exit == 1 && !a.Progress.Ready && a.Progress.Backfilled >= 1000 && strings.Contains(strings.Join(a.Readback, "\n"), "failing_stage=backfill"), continuation.ignoredCancellation(), membershipQueryErrors(signalErr, killErr),
+	s.e.judgeLegacy(t, "cancellation/no-false-ready", membershipCancellationHeadRow(a, exited, signalErr), continuation.ignoredCancellation(), membershipQueryErrors(signalErr, killErr),
 		map[string]any{"attempt": a, "held_statement": marker, "before": before, "after_window": after, "continuation": continuation})
 }
 func (s *membershipSuite) deadline(t *testing.T, stage string) {
