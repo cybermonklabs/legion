@@ -4,8 +4,11 @@ body: |-
     `leak-check-v45`. `legion gh`'s read rule is proven against the new tag.
     Lean release archives with GNU long names now pass when their cut-off member names end in `/`.
     The check still scans those cut-off names.
-    It refuses ambiguous extension-header layouts and members beyond tar readers' common
-    32-header chain limit.
+    It now refuses a GNU long-name, long-link or local pax header before a `V` (GNU volume) or `A`
+    (Solaris ACL) header, since readers disagree on which member it applies to.
+    It also refuses a member, or a header with data, after 32 extension headers in one chain:
+    bsdtar with libarchive 3.6.2 to 3.7.4 parses no more than 32 headers of a chain, while GNU tar
+    and Python's tarfile read past them.
     The pin also includes `leak-check-v46`'s comparison of jj conflict copies with held versions
     at their original paths.
     The `gh` read classification, visibility and fork-parent lookups, launcher and install
