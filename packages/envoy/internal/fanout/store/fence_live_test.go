@@ -224,10 +224,12 @@ func TestAMissingMailboxFenceRefusesStaleWritesUntilReinstalled(t *testing.T) {
 // version older than the fence's current one, a former owner's leftover among them; then it
 // stores; then it deletes the version it replaced. A's refresh stores its new version and stops
 // before it deletes the one it replaced, so its leftover stays beside the new version. B takes the
-// partition over, and stops too after storing its version, before deleting the one it replaced:
-// it deleted A's leftover first, so the fence holds two versions then, never three. Once B's
-// delete goes on, the fence holds B's version alone. The writer's message stored just below each
-// stored version stays stored.
+// partition over: its first write is the delete of A's leftover, which the test holds back, and
+// the fence holds A's two versions then and none of B's, so an install that deletes the leftover
+// only after its store, or never, is seen with three versions stored. B then stops after storing
+// its version, before deleting the one it replaced: it deleted A's leftover first, so the fence
+// holds two versions then, never three. Once B's delete goes on, the fence holds B's version
+// alone. The writer's message stored just below each stored version stays stored.
 func TestARefreshStoppedAfterItsStoreThenATakeoverNeverHoldsThreeVersions(t *testing.T) {
 	w := startWorld(t)
 	for i, fence := range fenceKinds {
@@ -255,9 +257,28 @@ func TestARefreshStoppedAfterItsStoreThenATakeoverNeverHoldsThreeVersions(t *tes
 			b, _, bProxy := w.contender(t, 1, config(p, holderB))
 			takeKey(t, b)
 			fence.before(t, b)
+			heldLeftover := bProxy.Withhold(deleteSubject(fence.stream), deleteRequestOf(installed.seq))
 			heldB := bProxy.Withhold(deleteSubject(fence.stream), deleteRequestOf(leftover[1].seq))
 			installedB := make(chan error, 1)
 			go func() { installedB <- fence.install(b, testnats.Context(t)) }()
+			first := testwait.Until(t, "B's first delete, of A's leftover or of the version its install replaced", func() (string, bool) {
+				select {
+				case <-heldLeftover.Held():
+					return "A's leftover", true
+				default:
+				}
+				select {
+				case <-heldB.Held():
+					return "the version it replaced", true
+				default:
+				}
+				return "", false
+			})
+			before := w.requireVersions(t, fence.stream, fence.subject(p), 1, 1)
+			if first != "A's leftover" || before[0].seq != installed.seq || before[1].seq != leftover[1].seq {
+				t.Fatalf("B's install held at its delete of %s with %+v stored, want it held at its delete of A's leftover at %d, with A's two versions alone stored", first, before, installed.seq)
+			}
+			heldLeftover.Release()
 			testwait.Receive(t, "B's delete of the version its install replaced to leave B", heldB.Held())
 			during := w.requireVersions(t, fence.stream, fence.subject(p), 1, 2)
 			if during[0].seq != leftover[1].seq || during[1].seq != belowB+1 {
