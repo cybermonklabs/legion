@@ -240,9 +240,10 @@ type SessionEvent struct {
 // the keys and under a generic plan alike; and of events, no row. So it does not grow with how
 // many events any issue holds, or with the pairs of an issue outside issues.
 //
-// This package owns issue_sessions and holds both statements that read it (this one and
-// readSessionIssues' narrow shape); legion/metrics' readRoleEvents reads its rows here and keeps
-// the daemon-session skip, title resolution and earliest-time-per-role rule in Go.
+// This package holds both reads of issue_sessions by issue (this one and readSessionIssues'
+// narrow shape); legionfacts' sessionIssues reads the table by session. legion/metrics'
+// readRoleEvents reads its rows here and keeps the daemon-session skip, title resolution and
+// earliest-time-per-role rule in Go.
 func FirstSessionEvents(ctx context.Context, pool *store.Pool, issues []string) ([]SessionEvent, error) {
 	batch := &pgx.Batch{}
 	batch.Queue(customPlanSetting)

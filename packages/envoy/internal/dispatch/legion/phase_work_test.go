@@ -379,9 +379,10 @@ const inventoryControl = "package legion\n\n" +
 // (headSessionIssuesSQL, headFirstSessionEventsSQL), each a constant queued in a pgx.Batch right
 // after the one unexported constant of the custom-plan setting (headCustomPlanSetting) in the
 // function that sends that batch, so each read plans for its keys on every call. This package
-// owns issue_sessions and holds every statement that reads it, so a new reader of the table lands
-// in this list. The package's files are listed by go/build and parsed by go/parser, which keeps
-// no comment, so a comment that names the table is not a reader.
+// holds every read of issue_sessions by issue, so a new reader of the table here lands in this
+// list; legionfacts' sessionIssues reads it by session, outside this list. The package's files are
+// listed by go/build and parsed by go/parser, which keeps no comment, so a comment that names the
+// table is not a reader.
 //
 // Its control is a package of three readers (inventoryControl): the batched read passes, the read
 // sent on its own and the new reader that joins the table fail, and its doc comments are listed as
