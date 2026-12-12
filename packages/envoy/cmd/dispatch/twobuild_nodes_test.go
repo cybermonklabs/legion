@@ -357,7 +357,7 @@ func runCurrentCommand(t *testing.T, builds *twoBuilds, wants []int, args ...str
 func runCommand(t *testing.T, builds *twoBuilds, wants []int, shown string, command *exec.Cmd) string {
 	t.Helper()
 	command.Env = append(command.Environ(), "DATABASE_URL="+builds.databaseURL(t))
-	output, err := command.CombinedOutput()
+	output, err := runTwoBuildCommand(t, builds.executable, command)
 	code := 0
 	var exit *exec.ExitError
 	switch {

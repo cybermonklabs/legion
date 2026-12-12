@@ -467,8 +467,8 @@ func startBehind(t *testing.T, builds *twoBuilds, olderID, table, path string, d
 	holdBehind(t, builds, olderID, table)
 	options := builds.options(nil)
 	options.Binary = builds.binary
-	process := startDispatchProcessWith(t, builds.databaseURL(t), options)
-	process.waitHealthy(t)
+	process := builds.executable.start(t, builds.databaseURL(t), options)
+	waitTwoBuildHealthy(t, process)
 	// The fill's record reads not done behind the open transaction. No request reached the process
 	// before the read below, so that read is its first read of the record; the record still reads
 	// not done after it, so it answered not done.

@@ -327,6 +327,7 @@ go_test(
         "templates_test.go",
         "trusted_proxy_test.go",
         "twobuild_cli_test.go",
+        "twobuild_consumption_test.go",
         "twobuild_documents_test.go",
         "twobuild_excerpts_test.go",
         "twobuild_forward_repair_test.go",
@@ -364,7 +365,7 @@ go_test(
         # openapi_document_e2e_test.go compares the hooked server's document with the one the
         # committed /api/v2 entries assemble to (openapifiles.Read).
         "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
-        "//packages/envoy-client:bin/dispatch.ts",  # keep
+        "//packages/envoy-client:dispatch_cli",  # keep
         "//packages/envoy-client:tree",  # keep
         "//packages/envoy/githubrate:all_files",  # keep
         "//packages/envoy/infra/gcp:dispatch.go",  # keep

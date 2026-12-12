@@ -43,7 +43,7 @@ type editedFile struct {
 // check requires (pgmigrate.CheckEdits). It is built with go build -overlay, so the tree is not
 // changed. It answers the binary and, in the order of names, each file as N loads it with N+1's
 // text of it.
-func nextRelease(t *testing.T, names ...string) (string, []editedFile) {
+func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFile) {
 	t.Helper()
 	dir := t.TempDir()
 	replace := map[string]string{}
@@ -77,7 +77,12 @@ func nextRelease(t *testing.T, names ...string) (string, []editedFile) {
 	if err := os.WriteFile(overlayFile, overlay, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-next", Flags: []string{"-overlay", overlayFile}}), files
+	current := currentTwoBuildExecutable(t)
+	command := cmdtest.StampedCommand("envoy-dispatch-next", current.stamp)
+	command.Flags = append(command.Flags, "-overlay", overlayFile)
+	current.path = cmdtest.BuildCommand(t, command)
+	current.input.Control = "migration-overlay"
+	return current, files
 }
 
 // accepts says whether m accepts the applied text whose sha256 is checksum: its own text, or one a
@@ -144,12 +149,10 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 		}
 		return name, checksum, applied
 	}
-	boot := func(binary, which string) {
+	boot := func(binary twoBuildExecutable, which string) {
 		t.Helper()
-		options := b.options(nil)
-		options.Binary = binary
-		p := startDispatchProcessWith(t, b.databaseURL(t), options)
-		p.waitHealthy(t)
+		p := binary.start(t, b.databaseURL(t), b.options(nil))
+		waitTwoBuildHealthy(t, p)
 		stop(t, p)
 		t.Logf("%s booted and stopped", which)
 	}
@@ -162,11 +165,11 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 	if n, c, a := recorded(); n != name || c != checksum || a != applied {
 		t.Errorf("after N+1 booted, version 1 records %s sha256:%s, applied %q; want the row left as it was", n, c, a)
 	}
-	boot(b.binary, "release N, this tree,")
+	boot(b.executable, "release N, this tree,")
 	options := b.options(nil)
 	options.Binary, options.WebDist = b.build.path("envoy-dispatch"), b.build.path("web")
-	previous := startDispatchProcessWith(t, b.databaseURL(t), options)
-	previous.waitHealthy(t)
+	previous := b.build.executable().start(t, b.databaseURL(t), options)
+	waitTwoBuildHealthy(t, previous)
 	stop(t, previous)
 	t.Logf("the %s booted and stopped", b.previousName())
 
@@ -193,11 +196,11 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 	b := newTwoBuilds(t)
 	next, files := nextRelease(t, editedMigration, attributionRule)
 
-	lane := laneDatabase(t, "release N, then N+1 editing "+editedMigration+" and "+attributionRule, b.binary, next)
+	lane := laneDatabase(t, "release N, then N+1 editing "+editedMigration+" and "+attributionRule, b.executable, next)
 	options := b.options(nil)
 	options.Binary = b.binary
-	release := startDispatchProcessWith(t, databaseURLOf(t, lane), options)
-	release.waitHealthy(t)
+	release := b.executable.start(t, databaseURLOf(t, lane), options)
+	waitTwoBuildHealthy(t, release)
 	stop(t, release)
 	t.Logf("release N booted over the lane's database (laneDatabase), which N migrated from empty and N+1, editing %s and %s, migrated forward", editedMigration, attributionRule)
 
