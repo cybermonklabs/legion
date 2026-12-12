@@ -3681,6 +3681,12 @@ type Store interface {
 	// it records a new issue, and leaves a recorded issue's to PutNextChangeStart and
 	// FillNextChangeStartHead.
 	PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error
+	// PutIssueNotingGatewayClass writes issue as PutIssue does, and answers the outbox key
+	// (OutboxRow.Issue) of the gateway_class row the write queued, where it is a first write of an
+	// issue that starts now (Issue.StartsNow) or a write that moves the issue's gateway class, or ""
+	// where it queued none: the daemon's writer wakes that row's lane on commit, and no lane for a
+	// write that queued no row.
+	PutIssueNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue Issue) (string, error)
 	// BindSlot records an effective approval, or marks that approval as owing a slot again.
 	BindSlot(ctx context.Context, tx pgx.Tx, issue string, binding SlotBinding) error
 	// ClearSlotBinding ends the approval's claim to a slot.
@@ -4936,7 +4942,8 @@ type Store interface {
 	PutRankState(ctx context.Context, tx pgx.Tx, project string, state RankState) error
 	Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 	// EnqueueID enqueues row as Enqueue does and returns its id, for a row that claims what it names
-	// (ClaimKeptDecisions). It refuses a ready_merge row, whose insert may update another.
+	// (ClaimKeptDecisions). A gateway_class row that Enqueue folds into the unfinished row of the
+	// same issue and payload answers that row's id.
 	EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error)
 	// EnqueueStart writes a phase worker's start as a row of its own, taking out the issue's
 	// oldest pending start of a phase worker — the supervise start that names a phase and

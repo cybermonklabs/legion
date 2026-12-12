@@ -157,13 +157,13 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 	// reset fails the test unless the launch that answered loc reset the kept volume of before,
 	// the Sandbox as the launch found it, whose pod oldPod failed in container. Its writes are, in
 	// order: the Suspended patch where before is Running, the delete of the Sandbox, the create of
-	// one with a new uid that owns the kept template of before, the Secrets, and the Running patch.
-	// The new Sandbox carries no mark and owns the tester's Secret. Its new pod mounts the claim.
-	// The log holds one replacement line, which names the issue, the old uid, the claim and
-	// container.
+	// one with a new uid that owns the kept template of before, the Secrets, the pod template and
+	// the Running patch. The new Sandbox carries no mark and owns the tester's Secret. Its new pod
+	// mounts the claim. The log holds one replacement line, which names the issue, the old uid, the
+	// claim and container.
 	reset := func(t *testing.T, g *rig, log *logBuffer, loc runtime.Locator, before *sandbox, oldPod, container string) {
 		t.Helper()
-		want := []string{"delete sandbox", "create sandbox", "secrets", "run", "record addresses"}
+		want := []string{"delete sandbox", "create sandbox", "secrets", "write template", "run", "record addresses"}
 		if before.mode() == modeRunning {
 			want = append([]string{"suspend"}, want...)
 		}

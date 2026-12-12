@@ -71,6 +71,7 @@ internal/store Store.IssuesClaimsTx 1 changed issues
 internal/store Store.LeftPodTurned 1 same issue
 internal/store Store.LeftPods 1 same issue-probe
 internal/store Store.LiveClaimsTx 1 changed live
+internal/store Store.LongClaimIssues 1 changed project
 internal/store Store.MergedHeads 1 changed issue
 internal/store Store.OwedLaunchesWithNoIssueRecord 1 same token
 internal/store Store.PausePodHoldOf 1 same issue

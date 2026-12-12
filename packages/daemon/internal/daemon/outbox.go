@@ -313,6 +313,16 @@ type outbox struct {
 	// (endUndelivered), so the test can make something come in between. nil runs nothing, and no
 	// production path sets it.
 	beforeUndeliveredEnd func(record.OutboxRow)
+	// marks is the runtime's write of the gateway-class mark (runtime.GatewayClassWriter), which a
+	// gateway_class row's run calls (gatewayClass): the Sandbox runtime under `runtime: kubernetes`
+	// (gatewayClassWriter). nil under tmux, whose processes run in no pod, and in an outbox a test
+	// builds by hand that sets none: a gateway_class row then finishes with no act.
+	marks runtime.GatewayClassWriter
+	// runs, where set, is which lanes this outbox runs (runsLane): the boot's own runner of the
+	// gateway-class lane runs that lane alone, and the outbox attach builds leaves it to that
+	// runner (workflowRuntime.startGatewayClassLane), so each lane has one runner. nil runs every
+	// lane, as every outbox a test builds by hand does.
+	runs func(record.OutboxLane) bool
 	// The lane registry (outbox_lanes.go). mu guards running, laneCtx and lanes; running is true
 	// between Run's start and its stop, laneCtx is Run's context, which every lane runs under, and
 	// lanes is each live lane by its key. wg counts the lane goroutines, so Run returns only once
@@ -518,7 +528,8 @@ func (r *outbox) heldTopic(topic string) (claim.Token, bool) {
 // turn comes (runRow), so a row another runner has leased since the list is skipped; and the list
 // is made once, so a row that a listed row's finish makes claimable — an issue's second status
 // write, once its first is done — runs on the next drain, as it did when the drain claimed a batch.
-// As on a board lane, a runner without a broker publisher leaves controller publications queued.
+// As on a board lane, a runner without a broker publisher leaves controller publications queued,
+// and a runner that leaves a lane to another (runsLane) leaves that lane's rows to it.
 func (r *outbox) RunOnce(ctx context.Context) error {
 	if r.log == nil {
 		r.log = slog.Default()
@@ -531,7 +542,7 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 		return fmt.Errorf("list due outbox rows: %w", err)
 	}
 	for _, row := range rows {
-		if row.Kind == record.OutboxKindProjectControllerPublish && r.putProjectController == nil {
+		if (row.Kind == record.OutboxKindProjectControllerPublish && r.putProjectController == nil) || !r.runsLane(record.LaneOf(row.Kind)) {
 			continue
 		}
 		// A claim that fails is logged by runRow and its row left for the next drain, as a lane leaves
@@ -603,7 +614,11 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	}
 	// The state executor finished the row itself, together with the rows it published beside it,
 	// in one transaction fenced on this row's lease (stateEvents): a finish here would find nothing.
-	if record.LaneOf(row.Kind) == record.LaneState {
+	// So did a gateway_class row's run, together with the row its write's answer queues
+	// (gatewayClass): a finish here would find nothing, or, where that run's own finish did not
+	// commit, would end the row without the row its answer queues, which the row's next run after
+	// its lease lapses writes instead.
+	if record.LaneOf(row.Kind) == record.LaneState || row.Kind == record.OutboxKindGatewayClass {
 		return
 	}
 	if err := r.finish(ctx, row); err != nil {
@@ -1455,9 +1470,92 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.forwardMergeRead(ctx, row, value)
 	case record.StateChange, record.StateAdmission, record.StateBoot:
 		return r.stateEvents(ctx, row, payload)
+	case record.GatewayClass:
+		return r.gatewayClass(ctx, row, value)
 	default:
 		return fmt.Errorf("outbox row %d: no executor for %T", row.ID, payload)
 	}
+}
+
+// gatewayClassPace is how long after a write of the gateway-class mark that Kubernetes refused,
+// or whose answer was lost, the row that writes it again is due: a fixed pace, whatever the number
+// of tries before it, never the outbox's backoff (record.RetryBackoff), whose climb to 64 seconds
+// would hold a mark past the 30 seconds within which it follows its record once the refusal ends.
+const gatewayClassPace = 5 * time.Second
+
+// gatewayClass runs one write of its target's mark through the runtime (marks), which reads the
+// Sandbox and the class its target wants and logs the attempt itself. The run acts on the answer
+// in the transaction that finishes the row (finishGatewayClass): written, nothing to write and
+// gone finish it; a target naming no uid queues a follow-up pinned to the uid the write read,
+// due at once; and a refusal, or an answer lost, queues a follow-up naming that uid, due
+// gatewayClassPace later. Enqueue merges a follow-up into any unfinished row of the same payload
+// at the earlier due time, so repeated triggers do not start separate retry chains.
+// A runtime that writes no mark (marks nil: tmux) finishes the row with no act. A write whose read
+// failed is the row's error, which settle retries on the outbox's backoff.
+func (r *outbox) gatewayClass(ctx context.Context, row record.OutboxRow, payload record.GatewayClass) error {
+	if r.marks == nil {
+		r.finishGatewayClass(ctx, row, nil)
+		return nil
+	}
+	target := runtime.GatewayClassTarget(payload)
+	write, err := r.marks.WriteGatewayClass(ctx, target)
+	if err != nil {
+		return fmt.Errorf("outbox row %d: write the gateway-class mark of %+v: %w", row.ID, target, err)
+	}
+	due := r.now().UTC()
+	switch write.Outcome {
+	case runtime.GatewayClassWritten, runtime.GatewayClassNothingToWrite, runtime.GatewayClassGone:
+		r.finishGatewayClass(ctx, row, nil)
+		return nil
+	case runtime.GatewayClassUnpinned:
+	case runtime.GatewayClassRefused:
+		due = due.Add(gatewayClassPace)
+	default:
+		return fmt.Errorf("outbox row %d: the gateway-class write of %+v answered %s, which no run acts on", row.ID, target, write.Outcome)
+	}
+	target.SandboxUID = write.SandboxUID
+	following, err := gatewayClassRow(r.dispatchProject, target, due)
+	if err != nil {
+		return fmt.Errorf("outbox row %d: the next gateway-class row of %+v: %w", row.ID, target, err)
+	}
+	r.finishGatewayClass(ctx, row, &following)
+	return nil
+}
+
+// finishGatewayClass finishes row under its lease and queues following, where the write's answer
+// asks for one, in the same transaction. A row queued again during its run is freed rather than
+// deleted by FinishLeasedOutbox: Enqueue then merges following into that freed row at the earlier
+// due time. Otherwise the finish deletes row and following inserts or merges with another
+// unfinished row of its payload. The outbox's records (projectRecords) wake following's lane
+// when the transaction commits.
+// The write ran, so the finish uses its own context after the daemon's stop ends ctx
+// (settleContext). A finish that does not commit is logged and leaves the row leased: its lease
+// lapses and the sweep runs it again. A row another runner leases now is that runner's to finish.
+// It answers nothing: the outbox and log record the result, and settle finishes no gateway_class row.
+func (r *outbox) finishGatewayClass(ctx context.Context, row record.OutboxRow, following *record.OutboxRow) {
+	finishing, cancel := settleContext(ctx)
+	defer cancel()
+	if err := store.Transact(finishing, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+			return err
+		}
+		if following == nil {
+			return nil
+		}
+		return r.records.Enqueue(ctx, tx, *following)
+	}); err != nil && !errors.Is(err, record.ErrOutboxLeaseLost) {
+		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "error", err)
+	}
+}
+
+// gatewayClassRow is the gateway_class outbox row that writes target's mark, due at at, keyed by
+// record.GatewayClassKey under project, the daemon's Dispatch project key: the issue where target
+// is an issue of the project, and the bare project key for the controller, an issue of another
+// project and a Sandbox named by its name. So the project's own outbox runs every such row, and
+// projectRecords.Enqueue refuses none of them (ownsKey).
+func gatewayClassRow(project string, target runtime.GatewayClassTarget, at time.Time) (record.OutboxRow, error) {
+	payload := record.GatewayClass(target)
+	return record.NewOutboxRow(record.GatewayClassKey(project, payload), payload, at)
 }
 
 func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) error {

@@ -1,0 +1,1399 @@
+{
+  "code": 200,
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "body": {
+    "apiVersion": "agents.x-k8s.io/v1beta1",
+    "kind": "Sandbox",
+    "metadata": {
+      "creationTimestamp": "2026-12-04T09:41:36Z",
+      "generation": 1,
+      "labels": {
+        "legion.dev/issue": "LEGION-208",
+        "legion.dev/project": "legion",
+        "legion.dev/tree": "LEGION-208"
+      },
+      "managedFields": [
+        {
+          "apiVersion": "agents.x-k8s.io/v1beta1",
+          "fieldsType": "FieldsV1",
+          "fieldsV1": {
+            "f:metadata": {
+              "f:labels": {
+                ".": {},
+                "f:legion.dev/issue": {},
+                "f:legion.dev/project": {},
+                "f:legion.dev/tree": {}
+              }
+            },
+            "f:spec": {
+              ".": {},
+              "f:operatingMode": {},
+              "f:podTemplate": {
+                ".": {},
+                "f:metadata": {
+                  ".": {},
+                  "f:annotations": {
+                    ".": {},
+                    "f:cluster-autoscaler.kubernetes.io/safe-to-evict": {},
+                    "f:karpenter.sh/do-not-disrupt": {},
+                    "f:legion.dev/daemon-api-version": {},
+                    "f:legion.dev/gateway-class-seq": {},
+                    "f:legion.dev/leak-checker-manifest-sha256": {},
+                    "f:legion.dev/pod-shape": {},
+                    "f:legion.dev/settings-overlays": {}
+                  },
+                  "f:labels": {
+                    ".": {},
+                    "f:legion.dev/gateway-class": {},
+                    "f:legion.dev/issue": {},
+                    "f:legion.dev/project": {},
+                    "f:legion.dev/tree": {}
+                  }
+                },
+                "f:spec": {
+                  ".": {},
+                  "f:automountServiceAccountToken": {},
+                  "f:containers": {
+                    ".": {},
+                    "k:{\"name\":\"roles\"}": {
+                      ".": {},
+                      "f:command": {},
+                      "f:env": {
+                        ".": {},
+                        "k:{\"name\":\"POD_UID\"}": {
+                          ".": {},
+                          "f:name": {},
+                          "f:valueFrom": {
+                            ".": {},
+                            "f:fieldRef": {}
+                          }
+                        }
+                      },
+                      "f:image": {},
+                      "f:name": {},
+                      "f:resources": {
+                        ".": {},
+                        "f:limits": {
+                          ".": {},
+                          "f:cpu": {},
+                          "f:ephemeral-storage": {},
+                          "f:memory": {}
+                        },
+                        "f:requests": {
+                          ".": {},
+                          "f:cpu": {},
+                          "f:ephemeral-storage": {},
+                          "f:memory": {}
+                        }
+                      },
+                      "f:securityContext": {
+                        ".": {},
+                        "f:allowPrivilegeEscalation": {},
+                        "f:capabilities": {
+                          ".": {},
+                          "f:drop": {}
+                        },
+                        "f:seccompProfile": {
+                          ".": {},
+                          "f:type": {}
+                        }
+                      },
+                      "f:volumeMounts": {
+                        ".": {},
+                        "k:{\"mountPath\":\"/legion\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/home/.config\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/providers\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {},
+                          "f:readOnly": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/.homes\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/architect/gh\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {},
+                          "f:readOnly": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/architect/launcher\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {},
+                          "f:readOnly": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/architect/private\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/architect/state\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/implementer/gh\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {},
+                          "f:readOnly": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/implementer/launcher\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {},
+                          "f:readOnly": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/implementer/private\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/implementer/state\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/merger/gh\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {},
+                          "f:readOnly": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/merger/launcher\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {},
+                          "f:readOnly": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/merger/private\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/merger/state\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/planner/gh\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {},
+                          "f:readOnly": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/planner/launcher\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {},
+                          "f:readOnly": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/planner/private\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/planner/state\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/reviewer/gh\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {},
+                          "f:readOnly": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/reviewer/launcher\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {},
+                          "f:readOnly": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/reviewer/private\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/reviewer/state\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/tester/gh\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {},
+                          "f:readOnly": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/tester/launcher\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {},
+                          "f:readOnly": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/tester/private\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/roles/tester/state\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {}
+                        }
+                      },
+                      "f:workingDir": {}
+                    }
+                  },
+                  "f:enableServiceLinks": {},
+                  "f:initContainers": {
+                    ".": {},
+                    "k:{\"name\":\"workspace-init\"}": {
+                      ".": {},
+                      "f:command": {},
+                      "f:env": {
+                        ".": {},
+                        "k:{\"name\":\"LEGION_PROVISION_TOKEN_FILE\"}": {
+                          ".": {},
+                          "f:name": {},
+                          "f:value": {}
+                        },
+                        "k:{\"name\":\"LEGION_REPOSITORY_CACHE_TOKEN_FILE\"}": {
+                          ".": {},
+                          "f:name": {},
+                          "f:value": {}
+                        },
+                        "k:{\"name\":\"LEGION_REPOSITORY_CACHE_URL\"}": {
+                          ".": {},
+                          "f:name": {},
+                          "f:value": {}
+                        },
+                        "k:{\"name\":\"PATH\"}": {
+                          ".": {},
+                          "f:name": {},
+                          "f:value": {}
+                        },
+                        "k:{\"name\":\"TMPDIR\"}": {
+                          ".": {},
+                          "f:name": {},
+                          "f:value": {}
+                        },
+                        "k:{\"name\":\"XDG_CACHE_HOME\"}": {
+                          ".": {},
+                          "f:name": {},
+                          "f:value": {}
+                        },
+                        "k:{\"name\":\"XDG_CONFIG_HOME\"}": {
+                          ".": {},
+                          "f:name": {},
+                          "f:value": {}
+                        },
+                        "k:{\"name\":\"XDG_DATA_HOME\"}": {
+                          ".": {},
+                          "f:name": {},
+                          "f:value": {}
+                        },
+                        "k:{\"name\":\"XDG_STATE_HOME\"}": {
+                          ".": {},
+                          "f:name": {},
+                          "f:value": {}
+                        }
+                      },
+                      "f:image": {},
+                      "f:name": {},
+                      "f:resources": {
+                        ".": {},
+                        "f:limits": {
+                          ".": {},
+                          "f:cpu": {},
+                          "f:ephemeral-storage": {},
+                          "f:memory": {}
+                        },
+                        "f:requests": {
+                          ".": {},
+                          "f:cpu": {},
+                          "f:ephemeral-storage": {},
+                          "f:memory": {}
+                        }
+                      },
+                      "f:securityContext": {
+                        ".": {},
+                        "f:allowPrivilegeEscalation": {},
+                        "f:capabilities": {
+                          ".": {},
+                          "f:drop": {}
+                        },
+                        "f:seccompProfile": {
+                          ".": {},
+                          "f:type": {}
+                        }
+                      },
+                      "f:volumeMounts": {
+                        ".": {},
+                        "k:{\"mountPath\":\"/home/legion/.config\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {}
+                        },
+                        "k:{\"mountPath\":\"/legion\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {}
+                        },
+                        "k:{\"mountPath\":\"/tmp\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {}
+                        },
+                        "k:{\"mountPath\":\"/var/run/legion/provision\"}": {
+                          ".": {},
+                          "f:mountPath": {},
+                          "f:name": {},
+                          "f:readOnly": {}
+                        }
+                      },
+                      "f:workingDir": {}
+                    }
+                  },
+                  "f:priorityClassName": {},
+                  "f:restartPolicy": {},
+                  "f:runtimeClassName": {},
+                  "f:securityContext": {
+                    ".": {},
+                    "f:fsGroup": {},
+                    "f:fsGroupChangePolicy": {},
+                    "f:runAsGroup": {},
+                    "f:runAsNonRoot": {},
+                    "f:runAsUser": {}
+                  },
+                  "f:terminationGracePeriodSeconds": {},
+                  "f:volumes": {
+                    ".": {},
+                    "k:{\"name\":\"config\"}": {
+                      ".": {},
+                      "f:emptyDir": {
+                        ".": {},
+                        "f:medium": {}
+                      },
+                      "f:name": {}
+                    },
+                    "k:{\"name\":\"gh-architect\"}": {
+                      ".": {},
+                      "f:name": {},
+                      "f:secret": {
+                        ".": {},
+                        "f:defaultMode": {},
+                        "f:items": {},
+                        "f:secretName": {}
+                      }
+                    },
+                    "k:{\"name\":\"gh-implementer\"}": {
+                      ".": {},
+                      "f:name": {},
+                      "f:secret": {
+                        ".": {},
+                        "f:defaultMode": {},
+                        "f:items": {},
+                        "f:secretName": {}
+                      }
+                    },
+                    "k:{\"name\":\"gh-merger\"}": {
+                      ".": {},
+                      "f:name": {},
+                      "f:secret": {
+                        ".": {},
+                        "f:defaultMode": {},
+                        "f:items": {},
+                        "f:secretName": {}
+                      }
+                    },
+                    "k:{\"name\":\"gh-planner\"}": {
+                      ".": {},
+                      "f:name": {},
+                      "f:secret": {
+                        ".": {},
+                        "f:defaultMode": {},
+                        "f:items": {},
+                        "f:secretName": {}
+                      }
+                    },
+                    "k:{\"name\":\"gh-reviewer\"}": {
+                      ".": {},
+                      "f:name": {},
+                      "f:secret": {
+                        ".": {},
+                        "f:defaultMode": {},
+                        "f:items": {},
+                        "f:secretName": {}
+                      }
+                    },
+                    "k:{\"name\":\"gh-tester\"}": {
+                      ".": {},
+                      "f:name": {},
+                      "f:secret": {
+                        ".": {},
+                        "f:defaultMode": {},
+                        "f:items": {},
+                        "f:secretName": {}
+                      }
+                    },
+                    "k:{\"name\":\"issue\"}": {
+                      ".": {},
+                      "f:ephemeral": {
+                        ".": {},
+                        "f:volumeClaimTemplate": {
+                          ".": {},
+                          "f:metadata": {},
+                          "f:spec": {
+                            ".": {},
+                            "f:accessModes": {},
+                            "f:resources": {
+                              ".": {},
+                              "f:requests": {
+                                ".": {},
+                                "f:storage": {}
+                              }
+                            },
+                            "f:storageClassName": {}
+                          }
+                        }
+                      },
+                      "f:name": {}
+                    },
+                    "k:{\"name\":\"launcher-architect\"}": {
+                      ".": {},
+                      "f:name": {},
+                      "f:secret": {
+                        ".": {},
+                        "f:defaultMode": {},
+                        "f:items": {},
+                        "f:secretName": {}
+                      }
+                    },
+                    "k:{\"name\":\"launcher-implementer\"}": {
+                      ".": {},
+                      "f:name": {},
+                      "f:secret": {
+                        ".": {},
+                        "f:defaultMode": {},
+                        "f:items": {},
+                        "f:secretName": {}
+                      }
+                    },
+                    "k:{\"name\":\"launcher-merger\"}": {
+                      ".": {},
+                      "f:name": {},
+                      "f:secret": {
+                        ".": {},
+                        "f:defaultMode": {},
+                        "f:items": {},
+                        "f:secretName": {}
+                      }
+                    },
+                    "k:{\"name\":\"launcher-planner\"}": {
+                      ".": {},
+                      "f:name": {},
+                      "f:secret": {
+                        ".": {},
+                        "f:defaultMode": {},
+                        "f:items": {},
+                        "f:secretName": {}
+                      }
+                    },
+                    "k:{\"name\":\"launcher-reviewer\"}": {
+                      ".": {},
+                      "f:name": {},
+                      "f:secret": {
+                        ".": {},
+                        "f:defaultMode": {},
+                        "f:items": {},
+                        "f:secretName": {}
+                      }
+                    },
+                    "k:{\"name\":\"launcher-tester\"}": {
+                      ".": {},
+                      "f:name": {},
+                      "f:secret": {
+                        ".": {},
+                        "f:defaultMode": {},
+                        "f:items": {},
+                        "f:secretName": {}
+                      }
+                    },
+                    "k:{\"name\":\"private-architect\"}": {
+                      ".": {},
+                      "f:emptyDir": {
+                        ".": {},
+                        "f:medium": {}
+                      },
+                      "f:name": {}
+                    },
+                    "k:{\"name\":\"private-implementer\"}": {
+                      ".": {},
+                      "f:emptyDir": {
+                        ".": {},
+                        "f:medium": {}
+                      },
+                      "f:name": {}
+                    },
+                    "k:{\"name\":\"private-merger\"}": {
+                      ".": {},
+                      "f:emptyDir": {
+                        ".": {},
+                        "f:medium": {}
+                      },
+                      "f:name": {}
+                    },
+                    "k:{\"name\":\"private-planner\"}": {
+                      ".": {},
+                      "f:emptyDir": {
+                        ".": {},
+                        "f:medium": {}
+                      },
+                      "f:name": {}
+                    },
+                    "k:{\"name\":\"private-reviewer\"}": {
+                      ".": {},
+                      "f:emptyDir": {
+                        ".": {},
+                        "f:medium": {}
+                      },
+                      "f:name": {}
+                    },
+                    "k:{\"name\":\"private-tester\"}": {
+                      ".": {},
+                      "f:emptyDir": {
+                        ".": {},
+                        "f:medium": {}
+                      },
+                      "f:name": {}
+                    },
+                    "k:{\"name\":\"providers\"}": {
+                      ".": {},
+                      "f:name": {},
+                      "f:secret": {
+                        ".": {},
+                        "f:defaultMode": {},
+                        "f:items": {},
+                        "f:secretName": {}
+                      }
+                    },
+                    "k:{\"name\":\"provision\"}": {
+                      ".": {},
+                      "f:name": {},
+                      "f:secret": {
+                        ".": {},
+                        "f:defaultMode": {},
+                        "f:items": {},
+                        "f:secretName": {}
+                      }
+                    },
+                    "k:{\"name\":\"role-homes\"}": {
+                      ".": {},
+                      "f:emptyDir": {},
+                      "f:name": {}
+                    },
+                    "k:{\"name\":\"state-architect\"}": {
+                      ".": {},
+                      "f:emptyDir": {
+                        ".": {},
+                        "f:medium": {}
+                      },
+                      "f:name": {}
+                    },
+                    "k:{\"name\":\"state-implementer\"}": {
+                      ".": {},
+                      "f:emptyDir": {
+                        ".": {},
+                        "f:medium": {}
+                      },
+                      "f:name": {}
+                    },
+                    "k:{\"name\":\"state-merger\"}": {
+                      ".": {},
+                      "f:emptyDir": {
+                        ".": {},
+                        "f:medium": {}
+                      },
+                      "f:name": {}
+                    },
+                    "k:{\"name\":\"state-planner\"}": {
+                      ".": {},
+                      "f:emptyDir": {
+                        ".": {},
+                        "f:medium": {}
+                      },
+                      "f:name": {}
+                    },
+                    "k:{\"name\":\"state-reviewer\"}": {
+                      ".": {},
+                      "f:emptyDir": {
+                        ".": {},
+                        "f:medium": {}
+                      },
+                      "f:name": {}
+                    },
+                    "k:{\"name\":\"state-tester\"}": {
+                      ".": {},
+                      "f:emptyDir": {
+                        ".": {},
+                        "f:medium": {}
+                      },
+                      "f:name": {}
+                    },
+                    "k:{\"name\":\"tmp\"}": {
+                      ".": {},
+                      "f:emptyDir": {
+                        ".": {},
+                        "f:medium": {}
+                      },
+                      "f:name": {}
+                    }
+                  }
+                }
+              },
+              "f:shutdownPolicy": {}
+            }
+          },
+          "manager": "curl",
+          "operation": "Update",
+          "time": "2026-12-04T09:41:36Z"
+        }
+      ],
+      "name": "legion-legion-legion-208",
+      "namespace": "legion",
+      "resourceVersion": "586",
+      "uid": "8e219c1b-b9a9-4c3c-9ad3-31e650169d3a"
+    },
+    "spec": {
+      "operatingMode": "Suspended",
+      "podTemplate": {
+        "metadata": {
+          "annotations": {
+            "cluster-autoscaler.kubernetes.io/safe-to-evict": "false",
+            "karpenter.sh/do-not-disrupt": "true",
+            "legion.dev/daemon-api-version": "300",
+            "legion.dev/gateway-class-seq": "1",
+            "legion.dev/leak-checker-manifest-sha256": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+            "legion.dev/pod-shape": "{\"image\":\"ghcr.io/cybermonklabs/legion-worker@sha256:1d10089a0000000000000000000000000000000000000000000000000000beef\",\"resources\":{\"limits\":{\"cpu\":\"2\",\"ephemeral-storage\":\"80Gi\",\"memory\":\"8Gi\"},\"requests\":{\"cpu\":\"2\",\"ephemeral-storage\":\"6Gi\",\"memory\":\"8Gi\"}},\"disk\":\"20Gi\"}",
+            "legion.dev/settings-overlays": "{\"roles\":{\"architect\":{\"operator\":[],\"own\":[]},\"implementer\":{\"operator\":[],\"own\":[]},\"merger\":{\"operator\":[],\"own\":[]},\"planner\":{\"operator\":[],\"own\":[]},\"reviewer\":{\"operator\":[],\"own\":[]},\"tester\":{\"operator\":[],\"own\":[]}},\"arms\":[]}"
+          },
+          "labels": {
+            "legion.dev/gateway-class": "high",
+            "legion.dev/issue": "LEGION-208",
+            "legion.dev/project": "legion",
+            "legion.dev/tree": "LEGION-208"
+          }
+        },
+        "spec": {
+          "automountServiceAccountToken": false,
+          "containers": [
+            {
+              "command": [
+                "/opt/legion/bin/legion",
+                "launcher",
+                "--connect",
+                "tcp://192.0.2.250:13371",
+                "--sandbox",
+                "legion-legion-legion-208",
+                "--roles-dir",
+                "/var/run/legion/roles",
+                "--role",
+                "architect",
+                "--role",
+                "planner",
+                "--role",
+                "implementer",
+                "--role",
+                "tester",
+                "--role",
+                "reviewer",
+                "--role",
+                "merger",
+                "--stop-grace",
+                "30s"
+              ],
+              "env": [
+                {
+                  "name": "POD_UID",
+                  "valueFrom": {
+                    "fieldRef": {
+                      "fieldPath": "metadata.uid"
+                    }
+                  }
+                }
+              ],
+              "image": "ghcr.io/cybermonklabs/legion-worker@sha256:1d10089a0000000000000000000000000000000000000000000000000000beef",
+              "name": "roles",
+              "resources": {
+                "limits": {
+                  "cpu": "2",
+                  "ephemeral-storage": "80Gi",
+                  "memory": "8Gi"
+                },
+                "requests": {
+                  "cpu": "2",
+                  "ephemeral-storage": "6Gi",
+                  "memory": "8Gi"
+                }
+              },
+              "securityContext": {
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": ["ALL"]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/legion",
+                  "name": "issue"
+                },
+                {
+                  "mountPath": "/var/run/legion/home/.config",
+                  "name": "config"
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/architect/launcher",
+                  "name": "launcher-architect",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/architect/gh",
+                  "name": "gh-architect",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/architect/private",
+                  "name": "private-architect"
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/architect/state",
+                  "name": "state-architect"
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/planner/launcher",
+                  "name": "launcher-planner",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/planner/gh",
+                  "name": "gh-planner",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/planner/private",
+                  "name": "private-planner"
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/planner/state",
+                  "name": "state-planner"
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/implementer/launcher",
+                  "name": "launcher-implementer",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/implementer/gh",
+                  "name": "gh-implementer",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/implementer/private",
+                  "name": "private-implementer"
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/implementer/state",
+                  "name": "state-implementer"
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/tester/launcher",
+                  "name": "launcher-tester",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/tester/gh",
+                  "name": "gh-tester",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/tester/private",
+                  "name": "private-tester"
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/tester/state",
+                  "name": "state-tester"
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/reviewer/launcher",
+                  "name": "launcher-reviewer",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/reviewer/gh",
+                  "name": "gh-reviewer",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/reviewer/private",
+                  "name": "private-reviewer"
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/reviewer/state",
+                  "name": "state-reviewer"
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/merger/launcher",
+                  "name": "launcher-merger",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/merger/gh",
+                  "name": "gh-merger",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/merger/private",
+                  "name": "private-merger"
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/merger/state",
+                  "name": "state-merger"
+                },
+                {
+                  "mountPath": "/var/run/legion/roles/.homes",
+                  "name": "role-homes"
+                },
+                {
+                  "mountPath": "/var/run/legion/providers",
+                  "name": "providers",
+                  "readOnly": true
+                }
+              ],
+              "workingDir": "/legion/workspaces/sjawhar/legion-smoke/legion-208"
+            }
+          ],
+          "enableServiceLinks": false,
+          "initContainers": [
+            {
+              "command": [
+                "/opt/legion/bin/legion",
+                "workspace-init",
+                "provision",
+                "--issue",
+                "LEGION-208",
+                "--repo",
+                "sjawhar/legion-smoke",
+                "--default-branch",
+                "main",
+                "--root",
+                "/legion",
+                "--credential-helper",
+                "!legion git-credential"
+              ],
+              "env": [
+                {
+                  "name": "PATH",
+                  "value": "/opt/legion/bin:/opt/omp/bin:/opt/codegraph/bin:/usr/local/bin:/usr/bin:/bin"
+                },
+                {
+                  "name": "TMPDIR",
+                  "value": "/tmp"
+                },
+                {
+                  "name": "LEGION_PROVISION_TOKEN_FILE",
+                  "value": "/var/run/legion/provision/LEGION_PROVISION_TOKEN"
+                },
+                {
+                  "name": "LEGION_REPOSITORY_CACHE_URL",
+                  "value": "http://legion-legion-cache-sjawhar-legion-smoke-6687cbae.legion.svc:8418"
+                },
+                {
+                  "name": "LEGION_REPOSITORY_CACHE_TOKEN_FILE",
+                  "value": "/var/run/legion/provision/LEGION_REPOSITORY_CACHE_TOKEN"
+                },
+                {
+                  "name": "XDG_CONFIG_HOME",
+                  "value": "/home/legion/.config"
+                },
+                {
+                  "name": "XDG_CACHE_HOME",
+                  "value": "/home/legion/.cache"
+                },
+                {
+                  "name": "XDG_DATA_HOME",
+                  "value": "/home/legion/.local/share"
+                },
+                {
+                  "name": "XDG_STATE_HOME",
+                  "value": "/home/legion/.local/state"
+                }
+              ],
+              "image": "ghcr.io/cybermonklabs/legion-worker@sha256:1d10089a0000000000000000000000000000000000000000000000000000beef",
+              "name": "workspace-init",
+              "resources": {
+                "limits": {
+                  "cpu": "2",
+                  "ephemeral-storage": "80Gi",
+                  "memory": "8Gi"
+                },
+                "requests": {
+                  "cpu": "2",
+                  "ephemeral-storage": "6Gi",
+                  "memory": "8Gi"
+                }
+              },
+              "securityContext": {
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": ["ALL"]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/var/run/legion/provision",
+                  "name": "provision",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/tmp",
+                  "name": "tmp"
+                },
+                {
+                  "mountPath": "/legion",
+                  "name": "issue"
+                },
+                {
+                  "mountPath": "/home/legion/.config",
+                  "name": "config"
+                }
+              ],
+              "workingDir": "/legion"
+            }
+          ],
+          "priorityClassName": "legion",
+          "restartPolicy": "Always",
+          "runtimeClassName": "gvisor",
+          "securityContext": {
+            "fsGroup": 1000,
+            "fsGroupChangePolicy": "OnRootMismatch",
+            "runAsGroup": 1000,
+            "runAsNonRoot": true,
+            "runAsUser": 1000
+          },
+          "terminationGracePeriodSeconds": 30,
+          "volumes": [
+            {
+              "ephemeral": {
+                "volumeClaimTemplate": {
+                  "metadata": {},
+                  "spec": {
+                    "accessModes": ["ReadWriteOnce"],
+                    "resources": {
+                      "requests": {
+                        "storage": "20Gi"
+                      }
+                    },
+                    "storageClassName": "gp2"
+                  }
+                }
+              },
+              "name": "issue"
+            },
+            {
+              "name": "provision",
+              "secret": {
+                "defaultMode": 288,
+                "items": [
+                  {
+                    "key": "LEGION_PROVISION_TOKEN",
+                    "path": "LEGION_PROVISION_TOKEN"
+                  },
+                  {
+                    "key": "LEGION_REPOSITORY_CACHE_TOKEN",
+                    "path": "LEGION_REPOSITORY_CACHE_TOKEN"
+                  }
+                ],
+                "secretName": "legion-legion-legion-208-boot"
+              }
+            },
+            {
+              "emptyDir": {
+                "medium": "Memory"
+              },
+              "name": "tmp"
+            },
+            {
+              "emptyDir": {
+                "medium": "Memory"
+              },
+              "name": "config"
+            },
+            {
+              "name": "launcher-architect",
+              "secret": {
+                "defaultMode": 288,
+                "items": [
+                  {
+                    "key": "LAUNCHER_TOKEN",
+                    "path": "LAUNCHER_TOKEN"
+                  }
+                ],
+                "secretName": "legion-legion-legion-208-architect-boot"
+              }
+            },
+            {
+              "emptyDir": {
+                "medium": "Memory"
+              },
+              "name": "private-architect"
+            },
+            {
+              "emptyDir": {
+                "medium": "Memory"
+              },
+              "name": "state-architect"
+            },
+            {
+              "name": "gh-architect",
+              "secret": {
+                "defaultMode": 288,
+                "items": [
+                  {
+                    "key": "github-hosts-acme",
+                    "path": "acme/hosts.yml"
+                  },
+                  {
+                    "key": "github-config-acme",
+                    "path": "acme/config.yml"
+                  },
+                  {
+                    "key": "github-hosts-sjawhar",
+                    "path": "sjawhar/hosts.yml"
+                  },
+                  {
+                    "key": "github-config-sjawhar",
+                    "path": "sjawhar/config.yml"
+                  },
+                  {
+                    "key": "github-renames",
+                    "path": "renames.txt"
+                  }
+                ],
+                "secretName": "legion-legion-legion-208-architect-boot"
+              }
+            },
+            {
+              "name": "launcher-planner",
+              "secret": {
+                "defaultMode": 288,
+                "items": [
+                  {
+                    "key": "LAUNCHER_TOKEN",
+                    "path": "LAUNCHER_TOKEN"
+                  }
+                ],
+                "secretName": "legion-legion-legion-208-planner-boot"
+              }
+            },
+            {
+              "emptyDir": {
+                "medium": "Memory"
+              },
+              "name": "private-planner"
+            },
+            {
+              "emptyDir": {
+                "medium": "Memory"
+              },
+              "name": "state-planner"
+            },
+            {
+              "name": "gh-planner",
+              "secret": {
+                "defaultMode": 288,
+                "items": [
+                  {
+                    "key": "github-hosts-acme",
+                    "path": "acme/hosts.yml"
+                  },
+                  {
+                    "key": "github-config-acme",
+                    "path": "acme/config.yml"
+                  },
+                  {
+                    "key": "github-hosts-sjawhar",
+                    "path": "sjawhar/hosts.yml"
+                  },
+                  {
+                    "key": "github-config-sjawhar",
+                    "path": "sjawhar/config.yml"
+                  },
+                  {
+                    "key": "github-renames",
+                    "path": "renames.txt"
+                  }
+                ],
+                "secretName": "legion-legion-legion-208-planner-boot"
+              }
+            },
+            {
+              "name": "launcher-implementer",
+              "secret": {
+                "defaultMode": 288,
+                "items": [
+                  {
+                    "key": "LAUNCHER_TOKEN",
+                    "path": "LAUNCHER_TOKEN"
+                  }
+                ],
+                "secretName": "legion-legion-legion-208-implementer-boot"
+              }
+            },
+            {
+              "emptyDir": {
+                "medium": "Memory"
+              },
+              "name": "private-implementer"
+            },
+            {
+              "emptyDir": {
+                "medium": "Memory"
+              },
+              "name": "state-implementer"
+            },
+            {
+              "name": "gh-implementer",
+              "secret": {
+                "defaultMode": 288,
+                "items": [
+                  {
+                    "key": "github-hosts-acme",
+                    "path": "acme/hosts.yml"
+                  },
+                  {
+                    "key": "github-config-acme",
+                    "path": "acme/config.yml"
+                  },
+                  {
+                    "key": "github-hosts-sjawhar",
+                    "path": "sjawhar/hosts.yml"
+                  },
+                  {
+                    "key": "github-config-sjawhar",
+                    "path": "sjawhar/config.yml"
+                  },
+                  {
+                    "key": "github-renames",
+                    "path": "renames.txt"
+                  }
+                ],
+                "secretName": "legion-legion-legion-208-implementer-boot"
+              }
+            },
+            {
+              "name": "launcher-tester",
+              "secret": {
+                "defaultMode": 288,
+                "items": [
+                  {
+                    "key": "LAUNCHER_TOKEN",
+                    "path": "LAUNCHER_TOKEN"
+                  }
+                ],
+                "secretName": "legion-legion-legion-208-tester-boot"
+              }
+            },
+            {
+              "emptyDir": {
+                "medium": "Memory"
+              },
+              "name": "private-tester"
+            },
+            {
+              "emptyDir": {
+                "medium": "Memory"
+              },
+              "name": "state-tester"
+            },
+            {
+              "name": "gh-tester",
+              "secret": {
+                "defaultMode": 288,
+                "items": [
+                  {
+                    "key": "github-hosts-acme",
+                    "path": "acme/hosts.yml"
+                  },
+                  {
+                    "key": "github-config-acme",
+                    "path": "acme/config.yml"
+                  },
+                  {
+                    "key": "github-hosts-sjawhar",
+                    "path": "sjawhar/hosts.yml"
+                  },
+                  {
+                    "key": "github-config-sjawhar",
+                    "path": "sjawhar/config.yml"
+                  },
+                  {
+                    "key": "github-renames",
+                    "path": "renames.txt"
+                  }
+                ],
+                "secretName": "legion-legion-legion-208-tester-boot"
+              }
+            },
+            {
+              "name": "launcher-reviewer",
+              "secret": {
+                "defaultMode": 288,
+                "items": [
+                  {
+                    "key": "LAUNCHER_TOKEN",
+                    "path": "LAUNCHER_TOKEN"
+                  }
+                ],
+                "secretName": "legion-legion-legion-208-reviewer-boot"
+              }
+            },
+            {
+              "emptyDir": {
+                "medium": "Memory"
+              },
+              "name": "private-reviewer"
+            },
+            {
+              "emptyDir": {
+                "medium": "Memory"
+              },
+              "name": "state-reviewer"
+            },
+            {
+              "name": "gh-reviewer",
+              "secret": {
+                "defaultMode": 288,
+                "items": [
+                  {
+                    "key": "github-hosts-acme",
+                    "path": "acme/hosts.yml"
+                  },
+                  {
+                    "key": "github-config-acme",
+                    "path": "acme/config.yml"
+                  },
+                  {
+                    "key": "github-hosts-sjawhar",
+                    "path": "sjawhar/hosts.yml"
+                  },
+                  {
+                    "key": "github-config-sjawhar",
+                    "path": "sjawhar/config.yml"
+                  },
+                  {
+                    "key": "github-renames",
+                    "path": "renames.txt"
+                  }
+                ],
+                "secretName": "legion-legion-legion-208-reviewer-boot"
+              }
+            },
+            {
+              "name": "launcher-merger",
+              "secret": {
+                "defaultMode": 288,
+                "items": [
+                  {
+                    "key": "LAUNCHER_TOKEN",
+                    "path": "LAUNCHER_TOKEN"
+                  }
+                ],
+                "secretName": "legion-legion-legion-208-merger-boot"
+              }
+            },
+            {
+              "emptyDir": {
+                "medium": "Memory"
+              },
+              "name": "private-merger"
+            },
+            {
+              "emptyDir": {
+                "medium": "Memory"
+              },
+              "name": "state-merger"
+            },
+            {
+              "name": "gh-merger",
+              "secret": {
+                "defaultMode": 288,
+                "items": [
+                  {
+                    "key": "github-hosts-acme",
+                    "path": "acme/hosts.yml"
+                  },
+                  {
+                    "key": "github-config-acme",
+                    "path": "acme/config.yml"
+                  },
+                  {
+                    "key": "github-hosts-sjawhar",
+                    "path": "sjawhar/hosts.yml"
+                  },
+                  {
+                    "key": "github-config-sjawhar",
+                    "path": "sjawhar/config.yml"
+                  },
+                  {
+                    "key": "github-renames",
+                    "path": "renames.txt"
+                  }
+                ],
+                "secretName": "legion-legion-legion-208-merger-boot"
+              }
+            },
+            {
+              "emptyDir": {},
+              "name": "role-homes"
+            },
+            {
+              "name": "providers",
+              "secret": {
+                "defaultMode": 288,
+                "items": [
+                  {
+                    "key": "SESSION_DSN",
+                    "path": "OMP_SESSION_SQL_DSN"
+                  }
+                ],
+                "secretName": "legion-legion-providers"
+              }
+            }
+          ]
+        }
+      },
+      "shutdownPolicy": "Retain"
+    }
+  }
+}

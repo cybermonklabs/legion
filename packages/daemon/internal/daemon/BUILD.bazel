@@ -208,6 +208,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/api:state_golden_test.go",  # keep
     "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
+    "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch-events/scratch-status-walk.json",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
@@ -443,6 +444,13 @@ go_test(
         "fresh_admission_start_task_test.go",
         "fresh_session_test.go",
         "gated_steps_test.go",
+        "gateway_class_booted_test.go",
+        "gateway_class_finish_test.go",
+        "gateway_class_kind_test.go",
+        "gateway_class_launch_test.go",
+        "gateway_class_live_test.go",
+        "gateway_class_row_test.go",
+        "gateway_class_turn_test.go",
         "github_clients_rename_test.go",
         "github_envelopes_live_test.go",
         "github_reads_rename_test.go",
@@ -1102,6 +1110,7 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
         "@in_gopkg_yaml_v3//:yaml_v3",
+        "@io_k8s_api//admissionregistration/v1:admissionregistration",
         "@io_k8s_api//core/v1:core",
         "@io_k8s_apimachinery//pkg/api/errors",
         "@io_k8s_apimachinery//pkg/api/resource",
@@ -1109,10 +1118,13 @@ go_test(
         "@io_k8s_apimachinery//pkg/apis/meta/v1/unstructured",
         "@io_k8s_apimachinery//pkg/runtime/schema",
         "@io_k8s_apimachinery//pkg/types",
+        "@io_k8s_apimachinery//pkg/watch",
         "@io_k8s_client_go//dynamic",
         "@io_k8s_client_go//kubernetes",
         "@io_k8s_client_go//kubernetes/typed/core/v1:core",
         "@io_k8s_client_go//rest",
+        "@io_k8s_client_go//tools/cache",
+        "@io_k8s_client_go//tools/watch",
         "@org_golang_google_api//option",
     ] + select({
         "@rules_go//go/platform:android": [

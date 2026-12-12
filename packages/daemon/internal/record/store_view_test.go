@@ -50,3 +50,41 @@ func TestAWriteOfACopyReadForATaskIsRefused(t *testing.T) {
 		}
 	})
 }
+
+// Both public issue writers reject a task view and every generation that cannot fit a bigint
+// before touching the transaction. A nil transaction makes a missing guard fail at its first use.
+func TestBothIssueWritersRefuseTaskViewsAndGenerationOverflow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	records := NewStore()
+	writers := map[string]func(Issue) (string, error){
+		"PutIssue": func(issue Issue) (string, error) {
+			return "", records.PutIssue(ctx, nil, issue)
+		},
+		"PutIssueNotingGatewayClass": func(issue Issue) (string, error) {
+			return records.PutIssueNotingGatewayClass(ctx, nil, issue)
+		},
+	}
+	for writer, write := range writers {
+		t.Run(writer, func(t *testing.T) {
+			for name, tc := range map[string]struct {
+				edit func(*Issue)
+				want string
+			}{
+				"task view":       {func(issue *Issue) { issue.ViewTask = "a" }, "task a"},
+				"generation":      {func(issue *Issue) { issue.Generation = 1 << 63 }, "generation"},
+				"next change":     {func(issue *Issue) { issue.NextChange = 1 << 63 }, "next change"},
+				"tree generation": {func(issue *Issue) { issue.TreeGeneration = 1 << 63 }, "tree generation"},
+			} {
+				t.Run(name, func(t *testing.T) {
+					issue := issueFixture("LEGION-208")
+					tc.edit(&issue)
+					key, err := write(issue)
+					if key != "" || err == nil || !strings.Contains(err.Error(), issue.Key) || !strings.Contains(err.Error(), tc.want) {
+						t.Fatalf("%s with %s = (%q, %v), want no queued key and an error naming %s and %q", writer, name, key, err, issue.Key, tc.want)
+					}
+				})
+			}
+		})
+	}
+}
