@@ -3,14 +3,12 @@
 #
 # The check the two component-input targets run after their tests pass (`check` of
 # //packages/envoy/infra/gcp:gcp_test and //packages/envoy/infra/provider:provider_test;
-# bazel/go/defs.bzl runs it): the complete component-input proof that envoy-infra-build's job
-# `unit envoy-infra-build/component-inputs` judged through .github/actions/ci-unit-result
-# (.github/workflows/ci-job-envoy-infra-go.yaml), taken here over this run of the one target.
-# component-inputs.json beside it holds, for each of the two targets, the cases that hold the
-# component's assertions, as the proof's declaration in .github/ci/stable-proofs.json named them:
-# each must be a testcase of the test.xml rules_go wrote for this run (XML_OUTPUT_FILE), spelt as
-# rules_go spells it (a subtest's spaces as underscores), with no failure, error or skip in it.
-# As the proof did, it refuses a run that a test-name filter narrowed (a -test.run or -test.skip
+# bazel/go/defs.bzl runs it): the complete component-input proof, taken over this run of the one
+# target. component-inputs.json beside it declares, for each of the two targets, the cases that
+# hold the component's assertions: each must be a testcase of the test.xml rules_go wrote for this
+# run (XML_OUTPUT_FILE), spelt as rules_go spells it (a subtest's spaces as underscores), with no
+# failure, error or skip in it.
+# It refuses a run that a test-name filter narrowed (a -test.run or -test.skip
 # among the test's arguments, or TESTBRIDGE_TEST_ONLY, which --test_filter sets) and a run with
 # PRODUCTION_RENDER_OUT set, under which TestProductionRender writes its document rather than
 # comparing it.

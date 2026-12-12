@@ -67,8 +67,8 @@ filegroup(
 # What decides the install a Bun target runs on (bazel/bun/repositories.bzl reads each of
 # them): the lock, the root manifest and each workspace manifest it lists, each file: tarball a
 # manifest installs, the patches, and the Bun version. Every Bun target with the install holds
-# them, so a change to one reaches each of them; .github/scripts/ci-bazel-jobs.test.sh's
-# lock-inputs case holds this list to the root manifest.
+# them, so a change to one reaches each of them; bazel/test-inventory.sh holds every Bun test
+# target that installs to the lock inputs of the root manifest.
 filegroup(
     name = "bun_install_inputs",
     srcs = [
@@ -417,8 +417,6 @@ exports_files(
     [
         ".github/changelog-packages",
         ".github/ci-images.yaml",
-        ".github/ci/pull-request-held-back.json",
-        ".github/ci/stable-proofs.json",
         ".github/docker/browser.Dockerfile",
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
@@ -439,19 +437,6 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy:__pkg__",
-    ],
-)
-
-# The configured population catalog is also read by the native coverage inventory harness and by
-# the catalog reader's test.
-# keep
-exports_files(
-    [".github/ci/configurations.json"],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-        "//.github/scripts:__pkg__",
-        "//bazel:__pkg__",
-        "//tools/bazelci/configurations:__pkg__",
     ],
 )
 
@@ -554,7 +539,9 @@ filegroup(
     ],
 )
 
-# Native CI image builds; each caller's _steps target holds its complete recipe context.
+# The CI image builds, which image-publish.yaml publishes: each holds its whole build context (a
+# Dockerfile alone, in a directory of its own), and .github/scripts/check-image-trigger-paths.sh
+# holds each image target's data to the files its build reads.
 # keep
 step_test(
     name = "browser_image",
