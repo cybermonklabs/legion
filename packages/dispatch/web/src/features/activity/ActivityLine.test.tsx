@@ -79,6 +79,7 @@ const issue: IssueDetails = {
   progress: { tasks: null, children: null },
   parent: null,
   blocked_by: [],
+  needs: [],
   plan_artifact_id: "",
   decisions_artifact_id: "",
   primary_artifact_id: "artifact-1",
