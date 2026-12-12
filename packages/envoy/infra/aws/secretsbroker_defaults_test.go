@@ -218,41 +218,63 @@ func TestSecretsBrokerStorageUnderTheAwsManagedKey(t *testing.T) {
 	require.NotContains(t, keyDeny(t, children, "agent-secrets-kms-key"), "StringNotEqualsIfExists")
 }
 
-// keyDeny is the condition of the DenyEveryoneElse statement of a key's policy.
-func keyDeny(t *testing.T, children map[string]pulumitest.Registration, key string) map[string]any {
+// denyStatement is a key policy's DenyEveryoneElse statement.
+type denyStatement struct {
+	Sid, Effect string
+	Principal   map[string]any
+	Action      any
+	Resource    string
+	Condition   map[string]map[string]any
+}
+
+func keyDenyStatement(t *testing.T, children map[string]pulumitest.Registration, key string) denyStatement {
 	t.Helper()
-	var policy struct {
-		Statement []struct {
-			Sid       string
-			Effect    string
-			Condition map[string]any
-		}
-	}
+	var policy struct{ Statement []denyStatement }
 	require.NoError(t, json.Unmarshal([]byte(children[key].Inputs["policy"].StringValue()), &policy))
 	for _, s := range policy.Statement {
 		if s.Sid == "DenyEveryoneElse" {
-			require.Equal(t, "Deny", s.Effect)
-			return s.Condition
+			return s
 		}
 	}
 	t.Fatalf("%s has no DenyEveryoneElse statement", key)
-	return nil
+	return denyStatement{}
 }
 
-// With the store's storage under the agent secrets' key, RDS reaches that key as its own service
-// principals, through the grants it holds for the cluster; the key's Deny exempts those two
-// principals alone and still refuses every principal ARN that is neither an administrator nor a
-// grantee. The backup key, which RDS never uses, exempts none.
+// keyDeny is the condition of the DenyEveryoneElse statement of a key's policy.
+func keyDeny(t *testing.T, children map[string]pulumitest.Registration, key string) map[string]map[string]any {
+	t.Helper()
+	return keyDenyStatement(t, children, key).Condition
+}
+
+// With the store's storage under the agent secrets' key, RDS and EBS reach that key as their own
+// service principals, through grants scoped to the cluster and its volumes. The key's Deny exempts
+// exactly those three principals, and otherwise is the whole Deny every key carries: every use and
+// change, to every principal ARN that is neither an administrator nor a grantee. A widening by any
+// other condition (aws:PrincipalIsAWSService, say) or a dropped administrator fails here. The backup
+// key, which no service uses through a grant, exempts none.
 func TestSecretsBrokerStorageKeyAdmitsRdsThroughItsGrants(t *testing.T) {
 	children, err := runDefaultBroker(t, minimalBrokerArgs())
 	require.NoError(t, err)
-	deny := keyDeny(t, children, "agent-secrets-kms-key")
-	require.Equal(t, map[string]any{"aws:PrincipalServiceName": []any{"rds.amazonaws.com", "storage.rds.amazonaws.com"}},
-		deny["StringNotEqualsIfExists"])
-	require.Equal(t, map[string]any{"aws:PrincipalArn": "false"}, deny["Null"])
-	exempt := deny["ArnNotLike"].(map[string]any)["aws:PrincipalArn"]
-	require.Contains(t, exempt, "arn:aws:sts::"+oracleAccount+":assumed-role/example-applier/*")
-	require.Contains(t, exempt, "arn:aws:sts::"+oracleAccount+":assumed-role/AWSServiceRoleForRDS/*")
+	account := "arn:aws:iam::" + oracleAccount + ":role/"
+	session := "arn:aws:sts::" + oracleAccount + ":assumed-role/"
+	require.Equal(t, denyStatement{
+		Sid: "DenyEveryoneElse", Effect: "Deny", Principal: map[string]any{"AWS": "*"}, Resource: "*",
+		Action: []any{
+			"kms:Decrypt", "kms:Encrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:CreateGrant", "kms:RetireGrant",
+			"kms:RevokeGrant", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:EnableKey",
+			"kms:DisableKeyRotation", "kms:UpdateKeyDescription", "kms:TagResource", "kms:UntagResource", "kms:UpdateAlias", "kms:DeleteAlias",
+		},
+		Condition: map[string]map[string]any{
+			"ArnNotLike": {"aws:PrincipalArn": []any{
+				account + "example-applier", account + "*/example-applier", session + "example-applier/*",
+				account + "agent-secrets/agent-secrets-broker-task", session + "agent-secrets-broker-task/*",
+				account + "agent-secrets/agent-secrets-db-bootstrap-exec", session + "agent-secrets-db-bootstrap-exec/*",
+				account + "aws-service-role/rds.amazonaws.com/AWSServiceRoleForRDS", session + "AWSServiceRoleForRDS/*",
+			}},
+			"Null":                    {"aws:PrincipalArn": "false"},
+			"StringNotEqualsIfExists": {"aws:PrincipalServiceName": []any{"rds.amazonaws.com", "storage.rds.amazonaws.com", "ebs.amazonaws.com"}},
+		},
+	}, keyDenyStatement(t, children, "agent-secrets-kms-key"))
 	require.NotContains(t, keyDeny(t, children, "agent-secrets-backup-kms-key"), "StringNotEqualsIfExists")
 }
 

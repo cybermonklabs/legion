@@ -150,14 +150,21 @@ func denyCondition(patterns []string) core.Object {
 	return append(arnCondition("ArnNotLike", patterns), core.Field{Key: "Null", Value: core.Object{{Key: "aws:PrincipalArn", Value: "false"}}})
 }
 
-// rdsStorageServices are the service principals RDS calls KMS as for a cluster's storage under a
-// customer managed key, through grants scoped to the cluster's aws:rds:dbc-id: rds.amazonaws.com
-// holds the grant the cluster's creator makes through RDS, and storage.rds.amazonaws.com one it
-// makes from that. A grant cannot override an explicit Deny, and the Deny refuses these calls unless
-// it exempts them by aws:PrincipalServiceName, which only a service principal's own request carries.
-// Their requests carry no account key naming the cluster's account, so no account condition can
-// narrow the exemption: what the grants allow scopes it.
-var rdsStorageServices = []string{"rds.amazonaws.com", "storage.rds.amazonaws.com"}
+// rdsStorageServices are the service principals that call KMS themselves for an Aurora cluster's
+// storage under a customer managed key, each acting under a grant scoped to the cluster
+// (aws:rds:dbc-id) or to one of its instance's volumes (aws:ebs:id):
+//   - rds.amazonaws.com holds the grant the cluster's creator makes through RDS;
+//   - storage.rds.amazonaws.com uses that grant for the cluster volume and creates one for
+//     rds.<region>.amazonaws.com from it;
+//   - ebs.amazonaws.com decrypts each instance volume's data key when the volume attaches, under the
+//     grants EC2 creates for that volume.
+//
+// A grant cannot override an explicit Deny, and these calls carry a principal ARN, so the Deny
+// refuses them unless it exempts them. It exempts them by aws:PrincipalServiceName, which only a
+// service principal's own request carries. No Allow in the policy names them, so all they can do is
+// what those grants allow. Their calls carry no aws:SourceAccount (a store comes up under a Deny of
+// every service call that carries one), and testing found no account condition key that admits them.
+var rdsStorageServices = []string{"rds.amazonaws.com", "storage.rds.amazonaws.com", "ebs.amazonaws.com"}
 
 func everyone() core.Object { return core.Object{{Key: "AWS", Value: "*"}} }
 
