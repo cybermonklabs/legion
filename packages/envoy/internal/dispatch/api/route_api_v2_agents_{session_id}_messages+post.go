@@ -21,13 +21,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"answers the message as it stands, its owed attempt sent first. 400 INVALID_MESSAGE or MESSAGE_INPUT for a " +
 			"message it refuses, the second for an in_reply_to outside this session's conversation among others. " +
 			replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
-		Handler:  s.createAgentMessageV2,
+		Recovery: bindRecoveryRoute(recoveryHandle[messageRecovery]{server: s}, s.createAgentMessageV2, s.replayAgentMessage, nil),
 		Resource: "messages", Kind: kindCollection, Key: "{id}",
 		Body:        requestBody{Kind: bodyJSON, Type: createAgentMessageInput{}},
 		Shape:       routeShape{Status: http.StatusCreated, Response: shapedMessage{}},
 		OAuthScopes: v2PersonScope,
 		Scope:       scopeSession, SessionPath: "session_id",
-		Replay:   replayRecovered(s, s.replayAgentMessage),
 		Refusals: messageWriteRefusals(),
 	}
 })

@@ -1,0 +1,74 @@
+{
+  "properties": {
+    "attempt": {
+      "type": "integer"
+    },
+    "case_id": {
+      "type": "string"
+    },
+    "durable_reasons": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "ended_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "launches": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "place": {
+      "type": "string"
+    },
+    "refusals": {
+      "items": {
+        "$ref": "#/components/schemas/Refusal"
+      },
+      "type": "array"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "rooms": {
+      "items": {
+        "$ref": "#/components/schemas/RoomRecovery"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "sqlstate": {
+      "type": "string"
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "status": {
+      "type": "integer"
+    },
+    "writing_transactions": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "request_id",
+    "attempt",
+    "started_at",
+    "ended_at",
+    "status",
+    "writing_transactions",
+    "launches",
+    "rooms"
+  ],
+  "type": "object"
+}

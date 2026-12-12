@@ -210,7 +210,17 @@
       "executor": {
         "workflow": ".github/workflows/ci-job-daemon-go.yaml",
         "job": "daemon-go-legs",
-        "matrix": [{ "leg": 1 }, { "leg": 2 }, { "leg": 3 }],
+        "matrix": [
+          {
+            "leg": 1
+          },
+          {
+            "leg": 2
+          },
+          {
+            "leg": 3
+          }
+        ],
         "deadline_minutes": 88,
         "runner": "ubuntu-24.04"
       },
@@ -299,7 +309,17 @@
       "executor": {
         "workflow": ".github/workflows/ci-job-daemon-go.yaml",
         "job": "daemon-go-race-legs",
-        "matrix": [{ "leg": 1 }, { "leg": 2 }, { "leg": 3 }],
+        "matrix": [
+          {
+            "leg": 1
+          },
+          {
+            "leg": 2
+          },
+          {
+            "leg": 3
+          }
+        ],
         "deadline_minutes": 75,
         "runner": "ubuntu-24.04"
       },
@@ -331,10 +351,18 @@
         "workflow": ".github/workflows/dispatch-browser.yaml",
         "job": "alone",
         "matrix": [
-          { "project": "chromium-alone" },
-          { "project": "chromium-bus" },
-          { "project": "firefox-alone" },
-          { "project": "webkit-alone" }
+          {
+            "project": "chromium-alone"
+          },
+          {
+            "project": "chromium-bus"
+          },
+          {
+            "project": "firefox-alone"
+          },
+          {
+            "project": "webkit-alone"
+          }
         ],
         "deadline_minutes": 18,
         "runner": "ubuntu-24.04"
@@ -431,12 +459,24 @@
         "workflow": ".github/workflows/dispatch-browser.yaml",
         "job": "shard",
         "matrix": [
-          { "shard": 1 },
-          { "shard": 2 },
-          { "shard": 3 },
-          { "shard": 4 },
-          { "shard": 5 },
-          { "shard": 6 }
+          {
+            "shard": 1
+          },
+          {
+            "shard": 2
+          },
+          {
+            "shard": 3
+          },
+          {
+            "shard": 4
+          },
+          {
+            "shard": 5
+          },
+          {
+            "shard": 6
+          }
         ],
         "deadline_minutes": 56,
         "runner": "ubuntu-24.04"
@@ -476,7 +516,10 @@
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [
-        { "from": "dispatch-browser/visual", "patterns": ["//packages/dispatch:e2e_visual"] }
+        {
+          "from": "dispatch-browser/visual",
+          "patterns": ["//packages/dispatch:e2e_visual"]
+        }
       ]
     },
     {
@@ -494,7 +537,10 @@
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [
-        { "from": "dispatch-browser-pr/ask-card", "patterns": ["//packages/dispatch:e2e_ask_card"] }
+        {
+          "from": "dispatch-browser-pr/ask-card",
+          "patterns": ["//packages/dispatch:e2e_ask_card"]
+        }
       ]
     },
     {
@@ -549,12 +595,24 @@
         "workflow": ".github/workflows/dispatch-browser.yaml",
         "job": "shard",
         "matrix": [
-          { "shard": 1 },
-          { "shard": 2 },
-          { "shard": 3 },
-          { "shard": 4 },
-          { "shard": 5 },
-          { "shard": 6 }
+          {
+            "shard": 1
+          },
+          {
+            "shard": 2
+          },
+          {
+            "shard": 3
+          },
+          {
+            "shard": 4
+          },
+          {
+            "shard": 5
+          },
+          {
+            "shard": 6
+          }
         ],
         "deadline_minutes": 56,
         "runner": "ubuntu-24.04"
@@ -593,12 +651,24 @@
         "workflow": ".github/workflows/dispatch-browser.yaml",
         "job": "shard",
         "matrix": [
-          { "shard": 1 },
-          { "shard": 2 },
-          { "shard": 3 },
-          { "shard": 4 },
-          { "shard": 5 },
-          { "shard": 6 }
+          {
+            "shard": 1
+          },
+          {
+            "shard": 2
+          },
+          {
+            "shard": 3
+          },
+          {
+            "shard": 4
+          },
+          {
+            "shard": 5
+          },
+          {
+            "shard": 6
+          }
         ],
         "deadline_minutes": 56,
         "runner": "ubuntu-24.04"
@@ -945,7 +1015,12 @@
         "deadline_minutes": 25,
         "runner": "ubuntu-24.04"
       },
-      "pattern_sets": [{ "from": "docs/site", "patterns": ["//docs/site:build"] }]
+      "pattern_sets": [
+        {
+          "from": "docs/site",
+          "patterns": ["//docs/site:build"]
+        }
+      ]
     },
     {
       "name": "envoy-client",
@@ -1050,7 +1125,10 @@
         "runner": "ubuntu-24.04-arm"
       },
       "pattern_sets": [
-        { "from": "envoy-go/production", "patterns": ["//packages/envoy:production_tests"] }
+        {
+          "from": "envoy-go/production",
+          "patterns": ["//packages/envoy:production_tests"]
+        }
       ]
     },
     {
@@ -1270,7 +1348,10 @@
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [
-        { "from": "envoy-go-build/vet-darwin", "patterns": ["//packages/envoy:go_vet_darwin"] }
+        {
+          "from": "envoy-go-build/vet-darwin",
+          "patterns": ["//packages/envoy:go_vet_darwin"]
+        }
       ]
     },
     {
@@ -1372,7 +1453,14 @@
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go-race.yaml",
         "job": "envoy-go-race-legs",
-        "matrix": [{ "leg": 1 }, { "leg": 2 }],
+        "matrix": [
+          {
+            "leg": 1
+          },
+          {
+            "leg": 2
+          }
+        ],
         "deadline_minutes": 50,
         "runner": "ubuntu-24.04-arm"
       },
@@ -1397,7 +1485,14 @@
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go-race.yaml",
         "job": "envoy-go-race-packages",
-        "matrix": [{ "leg": 1 }, { "leg": 2 }],
+        "matrix": [
+          {
+            "leg": 1
+          },
+          {
+            "leg": 2
+          }
+        ],
         "deadline_minutes": 45,
         "runner": "ubuntu-24.04-arm"
       },
@@ -1432,7 +1527,14 @@
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go-race.yaml",
         "job": "envoy-go-race-store",
-        "matrix": [{ "leg": 1 }, { "leg": 2 }],
+        "matrix": [
+          {
+            "leg": 1
+          },
+          {
+            "leg": 2
+          }
+        ],
         "deadline_minutes": 45,
         "runner": "ubuntu-24.04-arm"
       },
@@ -1456,7 +1558,17 @@
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go-race-api.yaml",
         "job": "envoy-go-race-api-legs",
-        "matrix": [{ "leg": 1 }, { "leg": 2 }, { "leg": 3 }],
+        "matrix": [
+          {
+            "leg": 1
+          },
+          {
+            "leg": 2
+          },
+          {
+            "leg": 3
+          }
+        ],
         "deadline_minutes": 90,
         "runner": "ubuntu-24.04-arm"
       },
@@ -1664,7 +1776,10 @@
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [
-        { "from": "envoy-smoke/pulumi-host", "patterns": ["//packages/envoy/infra/host:host_test"] }
+        {
+          "from": "envoy-smoke/pulumi-host",
+          "patterns": ["//packages/envoy/infra/host:host_test"]
+        }
       ]
     },
     {
@@ -1687,7 +1802,10 @@
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [
-        { "from": "envoy-smoke/smoke", "patterns": ["//packages/envoy/internal/smoke:smoke_test"] }
+        {
+          "from": "envoy-smoke/smoke",
+          "patterns": ["//packages/envoy/internal/smoke:smoke_test"]
+        }
       ]
     },
     {
@@ -2127,6 +2245,7 @@
             "//packages/envoy/internal/textcheck:textcheck_go_list_test",
             "//packages/envoy/internal/textcheck:textcheck_packages_walk_test",
             "//packages/envoy/internal/dispatch/api:api_source_guards_test",
+            "//packages/envoy/internal/dispatch/store:store_source_guards_test",
             "//packages/envoy/internal/dispatch/api:api_repository_walk_test"
           ]
         }

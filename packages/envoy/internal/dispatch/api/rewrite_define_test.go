@@ -234,8 +234,9 @@ func keptRewrite(t *testing.T) string {
 // clock.Real()), how long its documents settle after an edit (zero is the test server's own), the
 // model group's deployment, its model id ("" is standInModel's reviewer), the share of the
 // deployment's pacer the model group calls through (nil paces nothing) with its call bound, the
-// stand-in's rules before its defaults, and the model the provider says served each reply (""
-// is the deployment the request names, as the stand-in answers; else servedAs).
+// stand-in's rules before its defaults, the model the provider says served each reply (""
+// is the deployment the request names, as the stand-in answers; else servedAs), and whether the
+// server mounts its test hooks (the write-conflict hooks among them).
 type rewriteRigOptions struct {
 	clock       clock.Clock
 	settle      time.Duration
@@ -244,6 +245,7 @@ type rewriteRigOptions struct {
 	timeout     time.Duration
 	rules       []modeltest.Rule
 	served      string
+	testHooks   bool
 	defineBound time.Duration
 }
 
@@ -276,6 +278,7 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle,
+		testHooks:   options.testHooks,
 		defineBound: options.defineBound,
 	})
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}

@@ -614,7 +614,7 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 // closeAsk applies transition to the ask id names (an open ask, or an answered one whose answer
 // the transition changes), for actor, in a transaction of its own (closeAskTx), and commits it;
 // readBack reads on that transaction what the route answers of the ask once the write phase has
-// written the transition and before the commit (askReadBack.commit).
+// written the transition and before the commit.
 func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -627,7 +627,7 @@ func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, tra
 	if err != nil {
 		return model.Ask{}, err
 	}
-	if err := readBack.commit(ctx, ledger, ask.ID); err != nil {
+	if err := ledger.CommitReading(ctx, readBack.forCommit(ask.ID)); err != nil {
 		return model.Ask{}, err
 	}
 	s.publish(ctx, appendedEvents(events...)...)

@@ -52,6 +52,13 @@ type recipientFixture struct {
 
 func newRecipientFixture(t *testing.T) *recipientFixture {
 	t.Helper()
+	return newRecipientFixtureWith(t, api.TestHooks{})
+}
+
+// newRecipientFixtureWith is newRecipientFixture on a server whose test hooks are on where
+// testHooks is set, for a test that arms the write conflict hook (/api/v1/writes/_test/conflicts).
+func newRecipientFixtureWith(t *testing.T, hooks api.TestHooks) *recipientFixture {
+	t.Helper()
 	f := &recipientFixture{db: storetest.Open(t), broker: events.NewBroker(), interests: map[string][]string{}}
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -117,6 +124,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 		AgentTokens: tokens, ServerURL: "https://dispatch.example", EnvoyURL: listener.URL,
 		EnvoyAccountTokenFile:  listenerToken,
 		ListenerTakeoverWindow: time.Millisecond,
+		TestHooks:              hooks,
 		ResolveWriteDestinations: func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 			f.mu.Lock()
 			before := f.beforeResolve
@@ -432,6 +440,9 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 	}
 }
 
+// A write whose audience read fails is answered with the events it committed all the same, and
+// calls its audience unknown. Here the listener answers 503 to every interest read; a read that
+// runs out of time fails the same way, since writeRecipients takes any error of ListInterests alike.
 func TestWriteRecipientsNobodyAndUnknownListener(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
@@ -447,6 +458,20 @@ func TestWriteRecipientsNobodyAndUnknownListener(t *testing.T) {
 	unknown := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{"body": "Unanswered listener."}, false, uuid.NewString(), false))
 	if unknown.Known {
 		t.Fatalf("unanswered listener established an audience: %#v", unknown)
+	}
+	listed := f.request(t, http.MethodGet, "/api/v1/issues/"+f.issue+"/events", nil, false, "", false)
+	var logged []model.Event
+	if err := json.Unmarshal(listed.Body.Bytes(), &logged); err != nil {
+		t.Fatalf("the issue's events: %d %s", listed.Code, listed.Body.String())
+	}
+	var created []int64
+	for _, event := range logged {
+		if payload, _ := event.Payload.(map[string]any); event.Type == "comment.created" && payload["body"] == "Unanswered listener." {
+			created = append(created, event.ID)
+		}
+	}
+	if len(created) != 1 || !slices.Equal(unknown.EventIDs, created) {
+		t.Fatalf("the unknown audience names the events %v, want the one committed comment.created %v", unknown.EventIDs, created)
 	}
 }
 

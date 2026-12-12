@@ -458,6 +458,7 @@ func (r *displayTreeReader) storeOf(missing []int) {
 		return
 	}
 	storing := store.ForConcurrentWorker(detachedFrom(r.ctx))
+	store.AttemptFrom(r.ctx).RecordLaunch("detached work")
 	r.server.detached.Go(func() {
 		ctx, cancel := context.WithTimeout(storing, storeTreesTimeout)
 		defer cancel()

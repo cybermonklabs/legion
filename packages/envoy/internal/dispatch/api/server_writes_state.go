@@ -76,6 +76,10 @@ type serverWriteState struct {
 	// it, to time the delete without its settle beside the delete with it
 	// (BenchmarkDeleteOfAPendingInsertSettle).
 	deleteLeavesSettlement bool
+	// writeAttemptsRetried counts extra handler runs after a database conflict, by route.
+	writeAttemptsRetried *metrics.Counter
+	// writeConflicts counts requests answered with WRITE_CONFLICT, by route.
+	writeConflicts *metrics.Counter
 	// loneCRCallers is the one log of the callers this server has warned of a lone carriage
 	// return in a write's identifier, which every route it mounts warns through (routeHandler,
 	// warnOfALoneCR), so a caller gets at most one such line every ten minutes across them all.

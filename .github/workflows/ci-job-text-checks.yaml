@@ -15,9 +15,9 @@ name: CI job text-checks
 # (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # This job runs static source and credential checks: a file copied from one tree to another,
-# the imports a package may have, the Dispatch API's static source checks - its source guards
-# and one_expression_guard_test.go - which read the module's own source, and the two pure pins
-# of the daemon's supervise table,
+# the imports a package may have, the static source checks of Dispatch's API and store - the
+# API's source guards and one_expression_guard_test.go, and the store's bookkeeping guard -
+# which read the module's own source, and the two pure pins of the daemon's supervise table,
 # which read that package's own source and, with it, the source of every package it imports,
 # since their type-check resolves imports from source (`packages/daemon/internal/supervise/table_test.go#readSealedSet`). None of them starts a
 # server, a container or a database, so none of them belongs in a Postgres-backed product
@@ -193,8 +193,8 @@ jobs:
           job: text-checks
           changes: ${{ inputs.ci-ok-changes }}
           unit: text-checks
-      # The unit envoy, whose catalog entry selects testhooks: envoy's internal/textcheck and the
-      # Dispatch API's static source guards and repository walk.
+      # The unit envoy, whose catalog entry selects testhooks: envoy's internal/textcheck, the
+      # Dispatch API's and store's static source guards, and the API's repository walk.
       - name: Run the reached envoy text checks with Bazel
         uses: ./.github/actions/bazel-test
         with:

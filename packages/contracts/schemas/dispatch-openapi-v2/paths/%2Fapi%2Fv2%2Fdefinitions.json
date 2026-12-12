@@ -106,7 +106,8 @@
       "TEST_MODEL_REFUSED": 400,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401,
-      "VERSION_NOT_FOUND": 404
+      "VERSION_NOT_FOUND": 404,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "session"
   }

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -23,6 +24,10 @@ type TestHooks struct {
 	// its share of its deployment's pacer. Only a server with Enabled reads the header; nil names
 	// none.
 	Models map[string]reviewer.Model
+	// BeforeWriteAttempt may refuse a write's attempt before its route handler runs
+	// (beforeWriteAttempt): number is the attempt's number, from 1. Only a server with Enabled
+	// calls it, and no HTTP request reaches it.
+	BeforeWriteAttempt func(r *http.Request, number int) error
 }
 
 // serverHooks is the test hooks' state on one server (server.hooks). The production build's is
@@ -47,6 +52,13 @@ type serverHooks struct {
 	// settings Deps carries; nil until a hook call sets one, which is every server without
 	// Deps.TestHooks.Enabled, since that mounts no hook.
 	newIssueOverride atomic.Pointer[newIssueSettings]
+	// conflictHook holds the write-conflict hook's armed fault cases and its traces of finished
+	// write attempts (POST /api/v1/writes/_test/conflicts, GET /api/v1/writes/_test/attempts);
+	// nil without Deps.TestHooks.Enabled (armConflictFaults).
+	conflictHook *writeConflictHook
+	// writeAttemptDelay replaces the random wait before a write's next attempt
+	// (testWriteAttemptWait); only a test sets it, and nil leaves the wait random.
+	writeAttemptDelay func() time.Duration
 }
 
 // decodeJSONTestHook is decodeJSON for a route this tree alone calls: the test hooks, mounted only

@@ -804,6 +804,7 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 		EventHead:         s.eventFeedHead,
 		EventHorizon:      s.horizon,
 		PostSystemMessage: s.postSystemMessage,
+		WrapWriteMount:    s.wrapWriteMount,
 		PrepareOpenAPI:    s.openAPI.load,
 	}
 }
@@ -811,6 +812,9 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 // Background is the work a registered server does beside answering its requests, for the process
 // that serves it to drive.
 type Background struct {
+	// WrapWriteMount runs writes mounted outside the API table with the same attempt rules.
+	// An empty method names a prefix that accepts more than one method.
+	WrapWriteMount func(method, pattern string, handler http.HandlerFunc) http.HandlerFunc
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
 	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.
@@ -861,20 +865,17 @@ func (s *server) waitBackground() {
 	s.waitTestHooks()
 }
 
-// detachedFrom is ctx for work a request hands to the server's background work (detached.Go),
-// which runs on past the request: the request's values without its cancellation
-// (context.WithoutCancel), and without its access-log line (accesslog.Detached), so the work's
-// statements and waits for a connection add nothing to the request's db_ms, db_calls and
-// db_wait_ms, whether they run before its line is written or after. None of that work notes a
-// caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
-// nothing else from it.
+// detachedFrom keeps the request's values for background work, but neither its cancellation,
+// access-log line nor attempt. The request records the launch before detached.Go starts the
+// work; the work's statements and refusals belong to neither the request's log nor its attempt.
 func detachedFrom(ctx context.Context) context.Context {
-	return accesslog.Detached(context.WithoutCancel(ctx))
+	return store.WithoutAttempt(accesslog.Detached(context.WithoutCancel(ctx)))
 }
 
 // goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
 // and starts the same goroutine without a counter.
-func (s *server) goReadWorker(work func()) {
+func (s *server) goReadWorker(ctx context.Context, work func()) {
+	store.AttemptFrom(ctx).RecordLaunch("goReadWorker")
 	if workers := s.readWorkers; workers != nil {
 		workers.Go(work)
 		return
@@ -1072,6 +1073,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
+	s.writeAttemptsRetried, s.writeConflicts = registerWriteAttemptCounters(deps.Metrics)
 	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
 	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
@@ -1147,6 +1149,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock()))
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
+	s.armConflictFaults()
 	return s
 }
 
@@ -1169,7 +1172,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := route.Handler
+	handler := route.handler()
 	if reportsWriteRecipients(route) {
 		handler = s.nameWriteRecipients(handler)
 	}
@@ -1178,6 +1181,12 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// spools every upload's: the handler reads the upload's declared fields and its file
 		// through the decoder (v2Body, v2Upload), and never r.FormValue.
 		handler = s.readV2Upload(decoder, handler)
+	}
+	if writeMethod(route.Method) {
+		handler = s.writeAttempts(route.Method, route.Pattern, route.bodyLimit(), decoder, handler)
+		if route.Auth == authAny || route.Auth == authBearer {
+			handler = s.resolveCallerBeforeWriteAttempts(handler)
+		}
 	}
 	keyedWrite := keyedMethod(route)
 	if keyedWrite {
@@ -2213,6 +2222,14 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human, err: err}))
 }
 
+// resolveCallerOnce resolves the caller only when an earlier layer has not already done so.
+func (s *server) resolveCallerOnce(r *http.Request) *http.Request {
+	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided {
+		return r
+	}
+	return s.withResolvedCaller(r)
+}
+
 // asOfGate is the one place a request's as_of query parameter is read: register wraps every row
 // of the table in it, with the mounted route, whose "<method> <pattern>" names it and whose read
 // class (routeRow.Read) holds its as_of kind, the zero kind on every row that is not a GET row.
@@ -2327,10 +2344,7 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 				cut, cutText(now)))
 			return
 		}
-		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-			r = s.withResolvedCaller(r)
-		}
-		serveAtCut(w, r, name, cut, accesslog.CutFromAsOf, next)
+		serveAtCut(w, s.resolveCallerOnce(r), name, cut, accesslog.CutFromAsOf, next)
 	}
 }
 
@@ -2669,17 +2683,24 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 	r.Body = http.MaxBytesReader(maxBytesDiscarder{}, r.Body, limit)
 	var read bytes.Buffer
 	decoder := json.NewDecoder(io.TeeReader(r.Body, &read))
+	if err := decodeOneJSON(decoder, value, tooLarge); err != nil {
+		return nil, err
+	}
+	return read.Bytes(), nil
+}
+
+func decodeOneJSON(decoder *json.Decoder, value any, tooLarge *apiError) error {
 	if err := decoder.Decode(value); err != nil {
 		var maxBytes *http.MaxBytesError
 		if errors.As(err, &maxBytes) {
-			return nil, tooLarge
+			return tooLarge
 		}
-		return nil, errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
+		return errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
 	}
 	if decoder.More() {
-		return nil, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
+		return errorf(apicode.InvalidJSON, "request body must contain one JSON value")
 	}
-	return read.Bytes(), nil
+	return nil
 }
 
 // WriteJSON writes body as the JSON response with the given status.

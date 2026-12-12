@@ -90,6 +90,17 @@ func (c *Counter) Add(delta int64, labels ...[2]string) {
 	if c == nil || delta <= 0 {
 		return
 	}
+	c.entry(labels).value.Add(delta)
+}
+
+// Declare makes a counter series visible at zero before its first increment.
+func (c *Counter) Declare(labels ...[2]string) {
+	if c != nil {
+		c.entry(labels)
+	}
+}
+
+func (c *Counter) entry(labels [][2]string) *counterEntry {
 	key := labelKey(labels)
 	c.mu.Lock()
 	e, ok := c.series[key]
@@ -98,7 +109,7 @@ func (c *Counter) Add(delta int64, labels ...[2]string) {
 		c.series[key] = e
 	}
 	c.mu.Unlock()
-	e.value.Add(delta)
+	return e
 }
 
 // ---------------------------------------------------------------------------

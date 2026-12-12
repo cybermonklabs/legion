@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// baseHookRoutes is every test hook route, by method and pattern: each of the 17 hooks at its
+// baseHookRoutes is every test hook route, by method and pattern: each of the 21 hooks at its
 // /api/v1 path and at its /api/v2/_test path, which dispatchd-test serves and the production build
 // does not.
 var baseHookRoutes = []string{
@@ -30,6 +30,10 @@ var baseHookRoutes = []string{
 	"GET /api/v1/messages/_test/queued",
 	"POST /api/v1/settings/new-issue/_test",
 	"POST /api/v1/writes/_test/slow",
+	"POST /api/v1/writes/_test/conflicts",
+	"DELETE /api/v1/writes/_test/conflicts/{id}",
+	"GET /api/v1/writes/_test/attempts",
+	"POST /api/v1/artifacts/_test/recovery-holds",
 	"POST /api/v1/artifacts/{id}/_test/newer-content",
 	"POST /api/v1/artifacts/{id}/_test/emptied-task",
 	"POST /api/v1/artifacts/{id}/_test/outside-schema",
@@ -47,6 +51,10 @@ var baseHookRoutes = []string{
 	"GET /api/v2/_test/messages/queued",
 	"POST /api/v2/_test/settings/new-issue",
 	"POST /api/v2/_test/writes/slow",
+	"POST /api/v2/_test/writes/conflicts",
+	"DELETE /api/v2/_test/writes/conflicts/{id}",
+	"GET /api/v2/_test/writes/attempts",
+	"POST /api/v2/_test/artifacts/recovery-holds",
 	"POST /api/v2/_test/artifacts/{id}/newer-content",
 	"POST /api/v2/_test/artifacts/{id}/emptied-task",
 	"POST /api/v2/_test/artifacts/{id}/outside-schema",

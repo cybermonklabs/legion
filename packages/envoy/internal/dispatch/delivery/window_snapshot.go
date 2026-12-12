@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // windowIssuesQuery reads each issue of $1 as the window ranks it: its project, its own board
@@ -40,9 +41,6 @@ type windowStore interface {
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
 
-// windowSnapshotTx is LoadWindowSnapshot's and ReadWindowTail's transaction: read-only, REPEATABLE READ.
-var windowSnapshotTx = pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}
-
 // LoadWindowSnapshot maps the facts read by ReadWindow into the verdict engine's types
 // (WindowSnapshotInput), with the rank of each issue the pull requests name, read with a's rename
 // pairs, so that the read also gives each pull request's linking issue (windowLinkedFrom), in the
@@ -55,7 +53,7 @@ var windowSnapshotTx = pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.Rep
 // for a record a later queue fact contradicts. cmd/dispatch's main loads the evaluator's snapshots
 // through the process's own Attributor.
 func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time) (mergewindow.Snapshot, error) {
-	tx, err := db.BeginTx(ctx, windowSnapshotTx)
+	tx, err := store.SnapshotOn(ctx, db)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
