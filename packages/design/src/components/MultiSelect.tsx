@@ -758,6 +758,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         return triggerRef.current ?? false;
       }}
       onOpenChange={(next, details) => {
+        // A caller-owned focus may return to its row while the list is still loading.
+        // Tab, Escape and outside presses retain their explicit dismissal routes.
+        if (!next && !focusOnOpen && details.reason === "focus-out") {
+          details.cancel();
+          return;
+        }
         if (next && (disabled || ariaDisabled)) {
           details.cancel();
           return;

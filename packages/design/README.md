@@ -199,6 +199,9 @@ The dialog hook's `restoreFocusTo` callback returns `undefined` for its saved op
 `Tooltip` uses `z-popup` outside a dialog and `z-popup-modal` inside one.
 Its portal keeps the modal context, so the popup stays above the backdrop without a host override.
 
+`MultiSelect` with `focusOnOpen={false}` leaves focus ownership with its caller.
+Returning focus to the caller does not dismiss the list; Tab at its edge, Escape, the trigger and outside pointer presses retain their close paths.
+
 ## DesignApp
 
 The checks that inspect an app's source, stylesheet or emitted classes take a `DesignApp` (`@legion/design/checks/design-app`).
