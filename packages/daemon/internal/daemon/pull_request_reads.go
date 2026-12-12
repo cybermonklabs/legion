@@ -129,8 +129,8 @@ func (w *workflowRuntime) recordReadEnd(ctx context.Context, pr record.PullReque
 }
 
 // recordReadClose applies an unmerged close as the corresponding webhook would. The fact carries
-// the read's updated_at as its lifecycle clock (all fences stay on updated_at) and closed_at for
-// the earlier-run fence alone.
+// the read's updated_at, which the stored clock and the lateness fence take, and closed_at, which
+// places the close before the run and says whether it repeats a close already applied.
 func (w *workflowRuntime) recordReadClose(ctx context.Context, pr record.PullRequest, pull githubPullRequest, eventID string) error {
 	_, err := intake.ApplyFact(ctx, w.pool, "github", eventID,
 		intake.PullRequestClosed{Repo: pr.Repo, Number: pr.Number, HeadSHA: pull.Head.SHA, UpdatedAt: pull.UpdatedAt, ClosedAt: pull.ClosedAt}, w.handlers...)

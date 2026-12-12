@@ -671,9 +671,9 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 		answer := node.githubPullRequest()
 		if ended, err := w.recordReadEnd(ctx, r.pr, answer, got.readAt); ended {
 			if err != nil {
-				what := "merge"
-				if answer.State == "closed" {
-					what = "close"
+				what := "close"
+				if answer.Merged {
+					what = "merge"
 				}
 				w.log.Warn("github: record the "+what+" read from a base's batch; the pull request is read again",
 					"issue", r.pr.Issue, "repo", r.pr.Repo, "pullRequest", r.pr.Number, "error", err)

@@ -1281,14 +1281,17 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 // request changes nothing: GitHub never closes one, so the close is older than the merge, which
 // carries no clock to fence it. The phase the notice names is the one the task whose branch the
 // pull request is on stands in (issueOfPullRequest), not the one the issue's tasks derive.
+//
 // A close that GitHub made before the issue's run began, of a pull request the record holds open (a
 // row a clear kept, whose close event GitHub delivers late), records nothing of the pull request
 // and is asked before anything is written, after the fences of a merged row and of a late clock
 // (earlierRunChange, decision dispatch://INFRA-5910/comment/79bdb032-dba3-46c4-9d5d-3571b2c0bf3e):
 // the pull request is no part of that run, so its row goes as a clear takes a row, and the close
-// itself moves nothing and tells nobody. The close is placed by its updated_at; a read that carries
-// closed_at uses it only for the earlier-run fence (the link read does the same through
-// linkReadChangedAt). A close with no clock is of the run.
+// itself moves nothing and tells nobody. The stored clock and the lateness fence take the close's
+// updated_at. The close's own moment, its closed_at where the fact carries one (a read's) and else
+// its updated_at (a webhook's), places it before the run (the link read places its close the same
+// way, linkReadChangedAt) and says whether it repeats the close the record holds. A close with no
+// clock is of the run.
 func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestClosed) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
@@ -1305,7 +1308,7 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 			return intake.Result{}, err
 		}
 	}
-	repeated := classify.RepeatedClose(*pr, fact.UpdatedAt)
+	repeated := classify.RepeatedClose(*pr, cmp.Or(fact.ClosedAt, fact.UpdatedAt))
 	if fact.HeadSHA != "" && fact.HeadSHA != pr.HeadSHA {
 		*pr = classify.AdvancePullRequestHead(*pr, classify.Arrival{}, fact.HeadSHA)
 	}
