@@ -25,7 +25,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -225,29 +224,34 @@ const inventoryRoot = "LEGION-101"
 // rewrites one recorded issue unchanged, so the fact wrote a record admission reads, over a project
 // where any pass admits the root waiting with a slot free, after a push that owed one pass. A kind
 // that runs its pass (the facts the pass rule runs a pass for in their own transaction, Apply)
-// admits the root at its own commit, reads the project, and pays the pass the push owed; every
-// other kind reads nothing of the project, admits nothing, and owes one more pass, which
-// intake.OwedPass pays by admitting the root. Four kinds take an arrangement of their own: a rank
-// read answers an ask the admission holds out, the Dispatch consumer's position reaches a held
-// root's target, a hand-over consumes its fence, and the owed pass itself runs the pass and pays.
-// The hand-over also makes the child it hands over a new root in the line, which no decision read
-// before the fact covers, so its own pass starts no new run on that decision and asks for a read
-// whose line names the new root; the root starts in the transaction of the answer to that ask,
-// the rank read's own pass, ahead of the new root ranked below it. Two take a rule of their own:
-// the linger deadline judges the block and promotes nothing, and the entry sweep makes its own
-// read and owes nothing.
+// admits the root at its own commit, reads the project as often as its row says, and pays the
+// pass the push owed; every other kind reads nothing of the project, admits nothing, and owes one
+// more pass, which intake.OwedPass pays by admitting the root. Four kinds take an arrangement of
+// their own: a rank read answers an ask the admission holds out, the Dispatch consumer's position
+// reaches a held root's target, a hand-over consumes its fence, and the owed pass itself runs the
+// pass and pays. The hand-over also makes the child it hands over a new root in the line, which no
+// decision read before the fact covers, so its own pass starts no new run on that decision and
+// asks for a read whose line names the new root; the root starts in the transaction of the answer
+// to that ask, the rank read's own pass, ahead of the new root ranked below it. Two take a rule of
+// their own: the linger deadline judges the block and promotes nothing, and the entry sweep makes
+// its own read and owes nothing.
 //
 // A Dispatch issue fact also has rows of its own for a close, applied through the mirror of
-// Dispatch's issues first, as the daemon's handler order has it: a close that ends a recorded run's
+// Dispatch's issues first, as the daemon's handler order has it: a fact that ends a recorded run's
 // wait runs the pass in its own transaction, and the run its pass gives a row back to is the root
 // the row names. A prerequisite's close gives the row back to the run its blocked-by link released,
-// and a child's completion returns its parent from awaiting_children. The same close with no run
-// waiting on it owes its pass, as the other kinds that owe theirs, and so does the completion of
-// one of two children its parent waits on, which leaves the other open and ends no wait. A
-// person's answer of the question a root waits on, and their approval of the design document its
-// gate waits on, have rows of their own as well, applied through the workflow engine as the
-// daemon's handler order has it: each answers the root's wait on the root's own record, so it runs
-// the pass in its own transaction, and the root that pass resumes takes its row back.
+// and so does the removal of that link from the run's own row; a link's close gives it back to a
+// run that carries no mark of a release, as a parent back from awaiting_children with its link
+// still open does; and a child's completion returns its parent from awaiting_children. The same
+// close with no run waiting on it owes its pass, as the other kinds that owe theirs, and so does
+// each close that leaves the run waiting on its other wait: the completion of one of two children
+// its parent waits on, a child's completion while the parent's link is open, a link's close while
+// the run's child is open, and a child's completion beside a sibling whose done record the copy
+// shows reopened. A person's answer of the question a root waits on, and their approval of the
+// design document its gate waits on, have rows of their own as well, applied through the workflow
+// engine as the daemon's handler order has it: each answers the root's wait on the root's own
+// record, so it runs the pass in its own transaction, and the root that pass resumes takes its
+// row back.
 func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 	t.Parallel()
 	// handedChild is the child the hand-over's row hands over, which the hand-over makes the root
@@ -255,6 +259,13 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 	const handedChild = "LEGION-104"
 	type row struct {
 		rule passRule
+		// reads is how often a row whose fact runs its pass reads the project's live records
+		// (LiveIssues) in the fact's transaction. The pass reads them once at its start; it reads
+		// what its promotions and restores wrote again by key, from that read and the
+		// transaction's own writes (refreshWritten), so a pass that writes nothing before them
+		// reads once. A pass whose childrenWaits takes a parent back from awaiting_children reads
+		// the project again after that write, as main's pass does at the same step.
+		reads int
 		// kind is the fact kind the row applies, where the row's name is a case of that kind rather
 		// than the kind itself.
 		kind string
@@ -284,17 +295,17 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		}
 	}
 	rows := map[string]row{
-		"ProjectResumed": {rule: runsItsPass, arrange: waiting(intake.ProjectResumed{})},
-		"CatchUpApplied": {rule: runsItsPass, arrange: waiting(intake.CatchUpApplied{})},
-		"DaemonBooted":   {rule: runsItsPass, arrange: waiting(intake.DaemonBooted{Boot: 1})},
+		"ProjectResumed": {rule: runsItsPass, reads: 1, arrange: waiting(intake.ProjectResumed{})},
+		"CatchUpApplied": {rule: runsItsPass, reads: 1, arrange: waiting(intake.CatchUpApplied{})},
+		"DaemonBooted":   {rule: runsItsPass, reads: 1, arrange: waiting(intake.DaemonBooted{Boot: 1})},
 		"TaskConfirmed":  {rule: owesItsPass, arrange: waiting(intake.TaskConfirmed{})},
-		"ProjectUpdated": {rule: runsItsPass, arrange: waiting(intake.ProjectUpdated{Project: "OTHER", Seq: 1})},
-		"RankExpired":    {rule: runsItsPass, arrange: waiting(intake.RankExpired{})},
-		"ControllerTick": {rule: runsItsPass, arrange: waiting(intake.ControllerTick{})},
-		"SignalDeadline": {rule: runsItsPass, arrange: waiting(intake.SignalDeadline{})},
+		"ProjectUpdated": {rule: runsItsPass, reads: 1, arrange: waiting(intake.ProjectUpdated{Project: "OTHER", Seq: 1})},
+		"RankExpired":    {rule: runsItsPass, reads: 1, arrange: waiting(intake.RankExpired{})},
+		"ControllerTick": {rule: runsItsPass, reads: 1, arrange: waiting(intake.ControllerTick{})},
+		"SignalDeadline": {rule: runsItsPass, reads: 1, arrange: waiting(intake.SignalDeadline{})},
 		"LingerDeadline": {rule: judgesTheBlock, arrange: waiting(intake.LingerDeadline{})},
 		"EntrySweep":     {rule: sweepsTheEntries, arrange: waiting(intake.EntrySweep{})},
-		"RankDecisionRead": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+		"RankDecisionRead": {rule: runsItsPass, reads: 1, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
 			seedWaiting(t, pool, inventoryRoot, "A")
 			rankBoot(t, pool, a)
@@ -303,7 +314,10 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			oweOnePass(t, pool, a)
 			return intake.RankDecisionRead{Ask: ask, Answer: &answer}
 		}},
-		"DispatchConsumerPosition": {rule: runsItsPass, root: "LEGION-102", arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+		// The release reads the project's live records itself, to judge each held root's tree
+		// before it applies the held summaries (release), and its pass reads them again after those
+		// writes, as main's release and pass do at the same steps.
+		"DispatchConsumerPosition": {rule: runsItsPass, reads: 2, root: "LEGION-102", arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
 			putIssue(t, pool, record.Issue{Key: "LEGION-102", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Project: testProject, Title: "LEGION-102", Tree: "LEGION-102", Phase: phase.Admitted, Generation: 1, Status: "todo",
@@ -317,7 +331,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			oweOnePass(t, pool, a)
 			return intake.DispatchConsumerPosition{AckFloorStream: 3}
 		}},
-		"Handover": {rule: runsItsPass, adds: handedChild, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+		"Handover": {rule: runsItsPass, reads: 1, adds: handedChild, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
 			oweOnePass(t, pool, a)
 			const lingering, child = "LEGION-103", handedChild
@@ -341,7 +355,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			seedCurrentRank(t, pool)
 			return intake.Handover{Issue: child, Tree: lingering, Generation: 1}
 		}},
-		"OwedPass": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+		"OwedPass": {rule: runsItsPass, reads: 1, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
 			oweOnePass(t, pool, a)
 			seedWaiting(t, pool, inventoryRoot, "A")
@@ -379,50 +393,109 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		return intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done",
 			Title: key, Parent: parent, Rank: "Z"}
 	}
-	rows["DispatchIssue that closes a prerequisite a run waits on"] = row{rule: runsItsPass, kind: "DispatchIssue", root: waiter,
+	// waiterWaits seeds waiter as a started run whose blocked-by link names prerequisite, still in
+	// progress, and runs the tick's pass, which gives waiter's row back for the wait.
+	waiterWaits := func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
+		t.Helper()
+		seedStarted(t, pool, waiter, phase.Implementing, nil)
+		seedMirror(t, pool, waiter, "in_progress", prerequisite)
+		seedMirror(t, pool, prerequisite, "in_progress")
+		tick(t, pool, a, "the-wait-begins")
+		if got := issue(t, pool, waiter); !record.Continues(got) || got.ReleasedForWaitAt == nil || holdsSlot(t, pool, waiter) {
+			t.Fatalf("%s = permit %+v, release mark %v, holding a row %t; want a permitted run whose row went back for its wait",
+				waiter, got.RunPermit, got.ReleasedForWaitAt, holdsSlot(t, pool, waiter))
+		}
+	}
+	rows["DispatchIssue that closes a prerequisite a run waits on"] = row{rule: runsItsPass, reads: 1, kind: "DispatchIssue", root: waiter,
 		mirrored: true, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
-			seedStarted(t, pool, waiter, phase.Implementing, nil)
-			seedMirror(t, pool, waiter, "in_progress", prerequisite)
+			waiterWaits(t, pool, a)
+			oweOnePass(t, pool, a)
+			return closes(prerequisite, "")
+		}}
+	rows["DispatchIssue that removes the last unfinished blocked-by link of a waiting run"] = row{rule: runsItsPass, reads: 1,
+		kind: "DispatchIssue", root: waiter, mirrored: true, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+			t.Helper()
+			waiterWaits(t, pool, a)
+			oweOnePass(t, pool, a)
+			return intake.DispatchIssue{Key: waiter, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress",
+				Title: waiter, Rank: waiter, HandedOver: handed}
+		}}
+	rows["DispatchIssue where a link closes on an unmarked permitted run"] = row{rule: runsItsPass, reads: 1, kind: "DispatchIssue",
+		root: spParent, mirrored: true, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+			t.Helper()
+			// spParent's first pass gives its row back for its link, its move to awaiting_children
+			// clears the mark of that release, and its return once its child closes leaves it waiting
+			// on its link with no row and no mark.
+			seedMirror(t, pool, spParent, "in_progress", prerequisite)
 			seedMirror(t, pool, prerequisite, "in_progress")
-			tick(t, pool, a, "the-wait-begins")
-			if got := issue(t, pool, waiter); !record.Continues(got) || got.ReleasedForWaitAt == nil || holdsSlot(t, pool, waiter) {
-				t.Fatalf("%s = permit %+v, release mark %v, holding a row %t; want a permitted run whose row went back for its wait",
-					waiter, got.RunPermit, got.ReleasedForWaitAt, holdsSlot(t, pool, waiter))
+			parentWaitsOn(t, pool, a, spChild)
+			spMirror(t, pool, spChild, "done", spParent, 2)
+			spPass(t, pool, a)
+			if got := issue(t, pool, spParent); got.Phase != phase.Implementing || !record.Continues(got) || got.ReleasedForWaitAt != nil ||
+				holdsSlot(t, pool, spParent) {
+				t.Fatalf("%s = phase %s, permit %+v, release mark %v, holding a row %t; want a permitted run back from its children that waits on its link with no row and no mark",
+					spParent, got.Phase, got.RunPermit, got.ReleasedForWaitAt, holdsSlot(t, pool, spParent))
 			}
 			oweOnePass(t, pool, a)
 			return closes(prerequisite, "")
 		}}
-	// parentWaitsOn seeds spParent as a permitted run that waits in awaiting_children on children,
-	// each a Dispatch child in backlog, holding no row.
-	parentWaitsOn := func(t *testing.T, pool *pgxpool.Pool, a *Admission, children ...string) {
+	// rootChild is the child in backlog that waiter, a root at admitted, waits on beside its link.
+	const rootChild = "LEGION-109"
+	// rootWaitsOnLinkAndChild seeds waiter as a started root at admitted whose gate is open, so its
+	// first phase waits for its link to prerequisite and for rootChild, and runs the tick's pass,
+	// which gives its row back for both.
+	rootWaitsOnLinkAndChild := func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 		t.Helper()
-		spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
-		seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
-		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer", Entry: 3,
-			EntryTask: "Continue LEGION-300. Issue: LEGION-300. Phase: implementing.", EntryRaisedAt: fixedNow.Add(-time.Hour)})
-		spPass(t, pool, a)
-		for _, child := range children {
-			seedMirrorChild(t, pool, child, "backlog", spParent)
-		}
-		spPass(t, pool, a)
-		if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || !record.Continues(got) || holdsSlot(t, pool, spParent) {
-			t.Fatalf("%s = phase %s, permit %+v, holding a row %t; want a permitted run waiting on its children with no row",
-				spParent, got.Phase, got.RunPermit, holdsSlot(t, pool, spParent))
+		seedStarted(t, pool, waiter, phase.Admitted, nil)
+		seedGate(t, pool, record.DesignGate{Issue: waiter, ArtifactID: "spec-" + waiter, LatestVersion: 1, ApprovedVersion: new(1)})
+		seedMirror(t, pool, waiter, "in_progress", prerequisite)
+		seedMirror(t, pool, prerequisite, "in_progress")
+		seedMirrorChild(t, pool, rootChild, "backlog", waiter)
+		tick(t, pool, a, "the-waits-begin")
+		if got := issue(t, pool, waiter); got.Phase != phase.Admitted || !record.Continues(got) || got.ReleasedForWaitAt == nil ||
+			holdsSlot(t, pool, waiter) {
+			t.Fatalf("%s = phase %s, permit %+v, release mark %v, holding a row %t; want a permitted run at admitted whose row went back for its waits",
+				waiter, got.Phase, got.RunPermit, got.ReleasedForWaitAt, holdsSlot(t, pool, waiter))
 		}
 	}
-	rows["DispatchIssue that completes a child its parent waits on"] = row{rule: runsItsPass, kind: "DispatchIssue", root: spParent,
+	rows["DispatchIssue where a link closes while the run's children still wait"] = row{rule: owesItsPass, kind: "DispatchIssue",
+		mirrored: true, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+			t.Helper()
+			rootWaitsOnLinkAndChild(t, pool, a)
+			return waiting(closes(prerequisite, ""))(t, pool, a)
+		}}
+	rows["DispatchIssue where a child closes while the parent's link is open"] = row{rule: owesItsPass, kind: "DispatchIssue",
+		mirrored: true, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+			t.Helper()
+			rootWaitsOnLinkAndChild(t, pool, a)
+			return waiting(closes(rootChild, waiter))(t, pool, a)
+		}}
+	rows["DispatchIssue that completes a child its parent waits on"] = row{rule: runsItsPass, reads: 2, kind: "DispatchIssue", root: spParent,
 		mirrored: true, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
 			parentWaitsOn(t, pool, a, spChild)
 			oweOnePass(t, pool, a)
 			return closes(spChild, spParent)
 		}}
+	const sibling = "LEGION-302"
 	rows["DispatchIssue that completes one of two children its parent waits on"] = row{rule: owesItsPass, kind: "DispatchIssue",
 		mirrored: true, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
-			const sibling = "LEGION-302"
 			parentWaitsOn(t, pool, a, spChild, sibling)
+			return waiting(closes(spChild, spParent))(t, pool, a)
+		}}
+	rows["DispatchIssue where a reopen the copy shows ahead of a done child record keeps the parent waiting"] = row{rule: owesItsPass,
+		kind: "DispatchIssue", mirrored: true, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+			t.Helper()
+			parentWaitsOn(t, pool, a, spChild, sibling)
+			// The sibling's record is done, and the copy shows a reopen of it ahead of that record,
+			// as the boot listing or the controller tick's re-read writes one before intake applies
+			// its event (record's closedByRecord).
+			putIssue(t, pool, record.Issue{Key: sibling, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: testProject, Title: sibling, Tree: spParent, Parent: new(spParent), Phase: phase.Done, Generation: 1,
+				Status: "done", DispatchStatus: "done", LastDispatchSeq: 1, Rank: sibling})
+			spMirror(t, pool, sibling, "in_progress", spParent, 2)
 			return waiting(closes(spChild, spParent))(t, pool, a)
 		}}
 	rows["DispatchIssue that closes a prerequisite no run waits on"] = row{rule: owesItsPass, kind: "DispatchIssue", mirrored: true,
@@ -433,7 +506,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		}}
 	// asker is the root the person's answer resumes, which waits on its question ask-q.
 	const asker = "LEGION-108"
-	rows["DispatchAskClosed that answers the question a root waits on"] = row{rule: runsItsPass, kind: "DispatchAskClosed", root: asker,
+	rows["DispatchAskClosed that answers the question a root waits on"] = row{rule: runsItsPass, reads: 1, kind: "DispatchAskClosed", root: asker,
 		mirrored: true, engine: true, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
 			seedSlotted(t, pool, asker, "U")
@@ -447,7 +520,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			oweOnePass(t, pool, a)
 			return intake.DispatchAskClosed{Key: asker, Ask: "ask-q", Kind: "question", State: "answered", Actor: alice, Mark: seqMark(6)}
 		}}
-	rows["DispatchArtifact that approves the design a root waits on"] = row{rule: runsItsPass, kind: "DispatchArtifact", root: "LEGION-100",
+	rows["DispatchArtifact that approves the design a root waits on"] = row{rule: runsItsPass, reads: 1, kind: "DispatchArtifact", root: "LEGION-100",
 		mirrored: true, engine: true, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
 			// The wait begins at the tick's pass, which owes nothing, so the push below owes the one
@@ -506,8 +579,8 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 				} else if !holdsSlot(t, pool, root) {
 					t.Fatalf("%s left %s waiting with a slot free, want it admitted by the fact's own pass", name, root)
 				}
-				if reads.live == 0 {
-					t.Fatalf("%s read none of the project's live records, want its own pass's read", name)
+				if reads.live != tc.reads {
+					t.Fatalf("%s read the project's live records %d times, want %d: its own pass's reads", name, reads.live, tc.reads)
 				}
 				if afterOwed != 1 || afterPaid != 1 {
 					t.Fatalf("%s left the owed count %d and the count paid %d, want 1 and 1: its pass pays the pass the push before it owed",
@@ -1115,7 +1188,7 @@ func TestListingPassReportsOnlyOnCommitAndPaysItsOwedCount(t *testing.T) {
 
 // A rank read's pass reads the project once where nothing a judgement reads was written between
 // the read's own judgement of the line and the pass: the pass takes its first read from the
-// judgement the answer was checked against (lastStands). Here the cap is full, so the pass writes
+// judgement the answer was checked against (standingLast). Here the cap is full, so the pass writes
 // nothing, and its end judges the same read too.
 func TestARankReadsPassReadsTheProjectOnce(t *testing.T) {
 	t.Parallel()
