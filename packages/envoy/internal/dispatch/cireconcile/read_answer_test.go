@@ -19,7 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -1121,11 +1120,13 @@ func TestATransientCheckRunsFailureKeepsTheRequestUnderItsBackoff(t *testing.T) 
 	}
 }
 
-// refusingAsks is a legacy JetStream context whose handle of a bucket refuses each update of the
-// key key while refusing holds, answering it with errRenewalRefused without sending it, as a bus
-// that cannot take the write answers. Every other call is the context's own.
+// refusingAsks is a jetstream handle of the CI state bucket that refuses each update of the key key
+// while refusing holds, answering it with errRenewalRefused without sending it, as a bus that
+// cannot take the write answers. The renewal of a read request is sent under its caller's context,
+// through the bucket's jetstream handle (bus.KeyValue.UpdateWithin), so the writer is given a
+// handle with this one in it (cistore.WithWriterStateBucket). Every other call is the handle's own.
 type refusingAsks struct {
-	nats.JetStreamContext
+	jetstream.KeyValue
 	key      string
 	refusing *atomic.Bool
 }
@@ -1133,26 +1134,11 @@ type refusingAsks struct {
 // errRenewalRefused is refusingAsks' refusal.
 var errRenewalRefused = errors.New("the bus refused the read request's renewal")
 
-func (js refusingAsks) KeyValue(bucket string) (nats.KeyValue, error) {
-	kv, err := js.JetStreamContext.KeyValue(bucket)
-	if err != nil {
-		return nil, err
-	}
-	return refusingAsksKV{KeyValue: kv, key: js.key, refusing: js.refusing}, nil
-}
-
-// refusingAsksKV is refusingAsks' handle of a bucket.
-type refusingAsksKV struct {
-	nats.KeyValue
-	key      string
-	refusing *atomic.Bool
-}
-
-func (kv refusingAsksKV) Update(key string, value []byte, last uint64) (uint64, error) {
+func (kv refusingAsks) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
 	if key == kv.key && kv.refusing.Load() {
 		return 0, errRenewalRefused
 	}
-	return kv.KeyValue.Update(key, value, last)
+	return kv.KeyValue.Update(ctx, key, value, last)
 }
 
 // A commit status the build before writes into the head's pull request record after Dispatch read
@@ -1182,9 +1168,14 @@ func TestAHoldTheAnswersOwnWriteBridgesRenewsTheRequestOrFailsTheAnswer(t *testi
 			requests := cistore.NewVerifyWatch(logging.New("writer"))
 			t.Cleanup(func() { requests.End(h.natsGiveUp) })
 			h.reconciler.Open = func() (Writer, error) {
-				js := refusingAsks{JetStreamContext: h.bus.JS(), key: cievidence.AskKey(head), refusing: &refusing}
-				writer, err := cistore.OpenWriter(h.bus.Connection(), js, logging.New("writer"), requests,
-					cistore.WithWriterClock(clocktest.WithNow(clock.Real(), h.ciClock.Now)), cistore.WithWriterEvidenceBucket(h.evidence))
+				state, err := bus.OpenKeyValue(t.Context(), h.bus.Connection(), h.bus.JS(), bus.CIStateBucket)
+				if err != nil {
+					return nil, err
+				}
+				refusingState := bus.NewKeyValue(state.Legacy(), refusingAsks{KeyValue: state.WatchHandle(), key: cievidence.AskKey(head), refusing: &refusing}, state.Streams())
+				writer, err := cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests,
+					cistore.WithWriterClock(clocktest.WithNow(clock.Real(), h.ciClock.Now)), cistore.WithWriterEvidenceBucket(h.evidence),
+					cistore.WithWriterStateBucket(refusingState))
 				if err != nil {
 					return nil, err
 				}

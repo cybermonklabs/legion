@@ -848,6 +848,7 @@ type Writer struct {
 type writerOpts struct {
 	clock    clock.Clock
 	evidence bus.KeyValue
+	state    bus.KeyValue
 }
 
 // WriterOption configures OpenWriter.
@@ -864,6 +865,15 @@ func WithWriterClock(c clock.Clock) WriterOption {
 			o.clock = c
 		}
 	}
+}
+
+// WithWriterStateBucket gives OpenWriter the CI state bucket's handle to write through in place of
+// the one it opens on its connection: for a test that wraps the handle's legacy and jetstream
+// handles (bus.NewKeyValue) to inject a fault, since a write given its caller's context goes
+// through the jetstream handle, which OpenWriter builds from the connection. The handle must name
+// bus.CIStateBucket.
+func WithWriterStateBucket(kv bus.KeyValue) WriterOption {
+	return func(o *writerOpts) { o.state = kv }
 }
 
 // OpenWriter binds the existing CI state bucket for a process that writes records and reads none
@@ -892,16 +902,22 @@ func WithWriterClock(c clock.Clock) WriterOption {
 // caller's context ends. The handle stays usable across a reconnect, since nats.go reconnects the
 // same *nats.Conn under it.
 //
-// Its options are WriterOptions alone (WithWriterClock and WithWriterEvidenceBucket):
-// the settlement bucket's copies and TTL, verify and the summary observer belong to Open.
+// Its options are WriterOptions alone (WithWriterClock, WithWriterEvidenceBucket and
+// WithWriterStateBucket): the settlement bucket's copies and TTL, verify and the summary observer
+// belong to Open.
 func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, requests *VerifyWatch, opts ...WriterOption) (*Writer, error) {
 	o := writerOpts{clock: clock.Real()}
 	for _, f := range opts {
 		f(&o)
 	}
-	kv, err := bus.OpenKeyValue(context.Background(), conn, js, bus.CIStateBucket)
-	if err != nil {
-		return nil, err
+	kv := o.state
+	if !kv.Opened() {
+		var err error
+		if kv, err = bus.OpenKeyValue(context.Background(), conn, js, bus.CIStateBucket); err != nil {
+			return nil, err
+		}
+	} else if kv.Bucket() != bus.CIStateBucket {
+		return nil, fmt.Errorf("cistore: state handle names bucket %q, want %q", kv.Bucket(), bus.CIStateBucket)
 	}
 	if o.evidence.Opened() && o.evidence.Bucket() != cievidence.EvidenceBucketName {
 		return nil, fmt.Errorf("cistore: evidence handle names bucket %q, want %q", o.evidence.Bucket(), cievidence.EvidenceBucketName)
