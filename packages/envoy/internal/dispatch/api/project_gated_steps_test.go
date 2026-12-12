@@ -285,7 +285,7 @@ func TestAProjectWriteAnswersAndCarriesAStoredListWithoutTheDecisionsStep(t *tes
 			answers bool
 		}{
 			{"PUT proven-sessions", func() *httptest.ResponseRecorder {
-				return agentRequest(t, handler, http.MethodPut, base+"/proven-sessions", map[string]any{"actor": sessionActor()}, "agent-token")
+				return dispatchRequest(t, handler, http.MethodPut, base+"/proven-sessions", nil, "alice")
 			}, true},
 			{"DELETE proven-sessions", func() *httptest.ResponseRecorder {
 				return dispatchRequest(t, handler, http.MethodDelete, base+"/proven-sessions", nil, "alice")

@@ -1091,6 +1091,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// write nothing judged, so the table is refused rather than mounted (project_scope.go).
 		panic("api.Register: the route table holds a mutating row the project-scope check cannot decide: " + strings.Join(undecidable, "; "))
 	}
+	if misplaced := controllerRuleFaults(routes); len(misplaced) > 0 {
+		// The controller rule admits a writer without the scopes the row names, so a row that
+		// names it anywhere but in place of settings on a project's write is refused rather than
+		// mounted (controller_rule.go).
+		panic("api.Register: the route table names the controller rule where it may not stand: " + strings.Join(misplaced, "; "))
+	}
 	if refused := readClassRefusals(routes); len(refused) > 0 {
 		// A GET route with no class is one nobody has read for what it writes, a GET route stating
 		// no as_of kind is one nobody has decided an as_of for, a route that is not a GET stating
@@ -1225,6 +1231,12 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// replay would come first by itself, but a refused run would then claim its key, and
 		// the same intent sent again without the header would be answered the key reused.
 		handler = s.withinGoingRun(handler, keyedWrite)
+		// Just inside the project check, once the project the row writes is known and a
+		// credential named for another project was refused it, and outside the keyed layer, so a
+		// row that names the controller rule admits its project's controller there, or refuses
+		// a credential that lacks the row's scopes before it claims an idempotency key
+		// (gateControllerRule).
+		handler = s.gateControllerRule(route, handler)
 		// Outside the keyed layer and the upload's spool, so a write to another project's
 		// object, into another session's own rows, or by a machine's credential that names no
 		// person claims no idempotency key and costs no body (withinProjectScope,
@@ -1263,7 +1275,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// idempotency key, so the person who ticks the scope back is not answered the stored
 		// refusal under the same key. It is inside the drain, so a client that asked to be
 		// told to continue is handled as it is for every other early answer.
-		handler = s.gateRouteScopes(route.OAuthScopes, handler)
+		handler = s.gateRouteScopes(route, handler)
 	}
 	// Outside the scope gate and every layer inside it, so a request that sends as_of to a row
 	// that holds no history, or an as_of the row cannot read, is refused before anything the row
@@ -1731,7 +1743,7 @@ func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 
 // The two credentials every request of their kind shares. Each is a fact of the deployment
 // rather than of one request — a browser's cookie holds every scope (model.Scopes: person,
-// approve, p0 and issue-create), and the shared token and a service-account token hold none.
+// approve, p0, settings and issue-create), and the shared token and a service-account token hold none.
 // The cookie's credential is on the dashboard's hottest path, so allocating either per request
 // would be waste. Nothing writes a Credential or appends to its Scopes: Holds reads, actScopes copies the slice header
 // onto the act it records, and tokenScopes builds a set of its own.
@@ -1998,19 +2010,22 @@ func missingScopeError(scope, message string) *apiError {
 // credential holds is said once, on routeDecl.OAuthScopes. The first scope the credential lacks,
 // in the order the row declares them, is 403 OAUTH_SCOPE_REQUIRED (refuseMissingScope); a caller
 // that does not resolve at all answers through writeAuthenticationError, as every gate on this
-// server does.
+// server does. On a row that names the controller rule (routeRow.OAuthAlternative), a credential
+// that proves a session is let through without the scopes, since the rule needs the project the
+// row writes, which is known only further in: gateControllerRule decides it there.
 //
 // The caller it resolved rides along (resolvedCallerKey), so no layer behind it verifies the
 // same bearer twice or presents the same DPoP proof twice.
-func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) gateRouteScopes(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		actor, human, err := s.optionalActor(r)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		for _, scope := range scopes {
-			if !actor.Credential.Holds(scope) {
+		deferred := route.OAuthAlternative == controllerRule && provesControllerSession(actor)
+		for _, scope := range route.OAuthScopes {
+			if !deferred && !actor.Credential.Holds(scope) {
 				refuseMissingScope(w, r, scope, fmt.Sprintf(
 					"this request's credential does not hold the %s scope, which this route requires", scope))
 				return
@@ -2437,6 +2452,20 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	// Proven: every credential that holds the person scope proves its person - the cookie its
 	// login, a personal or broker-issued token the owner it names.
 	return model.Actor{Kind: "user", ID: model.CanonicalLogin(person), Act: act, Proven: true}, true
+}
+
+func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
+	if s.callerHoldsScope(r, model.ScopePerson) {
+		return s.actingPerson(w, r)
+	}
+	if !actorNamesWriter(supplied) {
+		sent := requestSessionSent(r)
+		warnOfALoneCR(r, "session", sent)
+		if session := strings.TrimSpace(sent); session != "" {
+			supplied = &model.Actor{Kind: "session", ID: session}
+		}
+	}
+	return s.requireActor(w, r, supplied)
 }
 
 // actSessionFromBody records on actor's act the session the request body names, for the

@@ -22,9 +22,10 @@ func init() { addTourSteps("projects", projectsTourSteps) }
 // projectsTourSteps are the route tour's steps of the project, architecture, repository,
 // near-copy check, priority, settings and related-search routes: each route, the project list with
 // its default assignees, the project patch of its gated steps alone by the deployment's daemon, of
-// its default repository alone, and of its proven-sessions setting on by the deployment's daemon
-// and off by a person, the sync of one named source and of every source, the related search with
-// the other projects' questions, and the priorities' count alone at limit 0.
+// its default repository alone, and of its proven-sessions setting on and off by a person, whose
+// browser credential holds the settings scope those writes need, the sync of one named source and
+// of every source, the related search with the other projects' questions, and the priorities'
+// count alone at limit 0.
 func projectsTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	projectMissing := []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}}
@@ -98,16 +99,13 @@ func projectsTourSteps() []tourStep {
 			Missing: projectMissing,
 		},
 		{
-			Method: http.MethodPatch, Pattern: "/projects/{key}", Name: "its proven-sessions setting on, by the deployment's daemon",
+			Method: http.MethodPatch, Pattern: "/projects/{key}", Name: "its proven-sessions setting on, by a person",
 			Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{
 					Path: map[string]string{"key": tour.project(t)},
-					Body: map[string]any{
-						"proven_sessions": true,
-						"actor":           map[string]any{"kind": "session", "id": tourSession},
-					},
-					As: tourBearer("agent-token"),
+					Body: map[string]any{"proven_sessions": true},
+					As:   alice,
 				}
 			},
 			Missing: projectMissing,
@@ -123,6 +121,14 @@ func projectsTourSteps() []tourStep {
 				return tourRequest{Path: map[string]string{"key": key}, Body: map[string]any{"proven_sessions": false}, As: alice}
 			},
 			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/delivery-rank-order", Status: http.StatusOK,
+			Setup: onProject(nil, map[string]any{"rank_order": "board_rank_alone"}), Missing: projectMissing,
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/projects/{key}/delivery-rank-order", Status: http.StatusOK,
+			Setup: onProject(nil, nil), Missing: projectMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/controller", Status: http.StatusOK,
@@ -289,6 +295,23 @@ func projectsTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/settings/new-issue", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{As: alice} },
+		},
+		{
+			Method: http.MethodPut, Pattern: "/settings/new-issue", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Body: map[string]any{"label": "tour", "session": ""}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/settings/new-issue", Status: http.StatusNoContent,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				set := dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/settings/new-issue",
+					map[string]any{"label": "tour", "session": ""}, "alice")
+				if set.Code != http.StatusOK {
+					t.Fatalf("set new-issue defaults: %d %s", set.Code, set.Body.String())
+				}
+				return tourRequest{As: alice}
+			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/settings/credential-broker", Status: http.StatusOK,

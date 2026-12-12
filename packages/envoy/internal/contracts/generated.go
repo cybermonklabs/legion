@@ -517,6 +517,12 @@ var DispatchSignInScopes = []string{
 	"p0",
 }
 
+// DispatchExplicitOnlyScopes are granted only when the mint explicitly names them.
+var DispatchExplicitOnlyScopes = []string{
+	"p0",
+	"settings",
+}
+
 // BrokerRequestReasonMax is the most characters, counted as Unicode code points, the reason of a
 // request to the secrets broker may carry. Generated from BROKER_REQUEST_REASON_MAX in
 // packages/contracts, so the broker's refusal (record.MaxReasonRunes) and each client's check

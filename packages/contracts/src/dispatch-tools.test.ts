@@ -169,11 +169,11 @@ const validCalls = {
   dispatch_read: { issue: "DSP-1" },
   dispatch_search: { query: "astrolabe" },
   dispatch_related: { project: "CORE", title: "Retry failed webhook deliveries" },
+  dispatch_config: { action: "get", setting: "legion-daemon", project: "CORE" },
   dispatch_delivery_rank: { project: "CORE", body: { returned: [], starting: [] } },
   dispatch_issues: { project: "ACME" },
   dispatch_project: { key: "CORE", name: "Core" },
   dispatch_projects: {},
-  dispatch_project_update: { project: "CORE", proven_sessions: "off" },
   dispatch_priorities: { project: ["DSP"] },
   dispatch_architecture_sync: { project: "CORE" },
   dispatch_architecture_source: specFor("dispatch_architecture_source").example,
@@ -309,11 +309,11 @@ describe("dispatchToolSpecs", () => {
       "dispatch_read",
       "dispatch_search",
       "dispatch_related",
+      "dispatch_config",
       "dispatch_delivery_rank",
       "dispatch_issues",
       "dispatch_project",
       "dispatch_projects",
-      "dispatch_project_update",
       "dispatch_priorities",
       "dispatch_architecture_sync",
       "dispatch_architecture_source",
@@ -346,6 +346,59 @@ describe("dispatchToolSpecs", () => {
     >) {
       expect(schemaFor(name).safeParse(args).success, name).toBe(true);
     }
+  });
+
+  test("config validates writable rank order and new-issue values", () => {
+    const schema = schemaFor("dispatch_config");
+    for (const value of ["priority_first", "board_rank_alone"]) {
+      expect(
+        schema.safeParse({ action: "set", setting: "delivery-rank-order", value, project: "CORE" })
+          .success
+      ).toBe(true);
+    }
+    expect(
+      schema.safeParse({
+        action: "set",
+        setting: "delivery-rank-order",
+        value: "other",
+        project: "CORE",
+      }).success
+    ).toBe(false);
+    expect(
+      schema.safeParse({ action: "unset", setting: "delivery-rank-order", project: "CORE" }).success
+    ).toBe(true);
+    for (const value of ['{"label":"new","session":"sess-1"}', '{"label":"","session":""}']) {
+      expect(schema.safeParse({ action: "set", setting: "new-issue", value }).success).toBe(true);
+    }
+    for (const value of [
+      "{}",
+      '{"label":"new"}',
+      '{"label":1,"session":""}',
+      "[]",
+      "null",
+      "bad",
+      '{"label":"new","session":"sess-1","actor":0}',
+      '{"label":"new","session":"sess-1","Actor":{"kind":"session","id":"S2"}}',
+      '{"label":"new","session":"sess-1","Label":"other"}',
+    ]) {
+      expect(schema.safeParse({ action: "set", setting: "new-issue", value }).success).toBe(false);
+    }
+    expect(schema.safeParse({ action: "unset", setting: "new-issue" }).success).toBe(true);
+  });
+
+  test("config validates project scope at the command boundary", () => {
+    const schema = schemaFor("dispatch_config");
+    expect(schema.safeParse({ action: "get", setting: "legion-daemon" }).success).toBe(false);
+    expect(
+      schema.safeParse({ action: "get", setting: "legion-daemon", project: "bad" }).success
+    ).toBe(false);
+    expect(schema.safeParse({ action: "get", setting: "new-issue", project: "CORE" }).success).toBe(
+      false
+    );
+    expect(
+      schema.safeParse({ action: "get", setting: "legion-daemon", project: "CORE" }).success
+    ).toBe(true);
+    expect(schema.safeParse({ action: "list", project: "bad" }).success).toBe(false);
   });
 
   // An empty key is the value where this rule and `dispatch_search`'s differ: a search takes `""`
@@ -420,26 +473,10 @@ describe("dispatchToolSpecs", () => {
     expectNotAProjectKey(schema, [{ project: "infra" }, { project: "" }]);
   });
 
-  test("dispatch_project_update takes a project key and on or off, and nothing else", () => {
-    const schema = schemaFor("dispatch_project_update");
-
-    for (const proven_sessions of ["on", "off"]) {
-      expect(schema.safeParse({ project: "CORE", proven_sessions }).success, proven_sessions).toBe(
-        true
-      );
-    }
-    expect(schema.safeParse({ project: "CORE" }).success).toBe(false);
-    expect(schema.safeParse({ project: "CORE", proven_sessions: true }).success).toBe(false);
-    expect(schema.safeParse({ project: "CORE", proven_sessions: "yes" }).success).toBe(false);
-    expect(schema.safeParse({ project: "CORE", proven_sessions: "on", name: "Core" }).success).toBe(
-      false
+  test("project-update is not offered as a tool", () => {
+    expect(dispatchToolSpecs.map((spec): string => spec.name)).not.toContain(
+      "dispatch_project_update"
     );
-    // An empty key would send `PUT /api/v1/projects//proven-sessions`, so it is refused like any
-    // other.
-    expectNotAProjectKey(schema, [
-      { project: "core", proven_sessions: "on" },
-      { project: "", proven_sessions: "off" },
-    ]);
   });
 
   test("dispatch_search rejects a one-character query and a limit above 50", () => {
@@ -538,37 +575,18 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  // Each mode of the cross-field check takes its own valid call and refuses, by the check's one
-  // message, a field its mode does not take or a repository that is not owner/name.
   test.each(["dispatch_architecture_source", "dispatch_spec_source"] as const)(
-    "%s takes add, list and remove each with its own fields, refusing anything else by name",
+    "%s lists sources but refuses writes and write-only fields",
     (name) => {
       const schema = schemaFor(name);
-
+      expect(schema.safeParse({ action: "list", project: "CORE" }).success).toBe(true);
       for (const call of [
         { action: "add", project: "CORE", repo: "acme/infra", branch: "main" },
-        { action: "list", project: "CORE" },
         { action: "remove", project: "CORE", repo: "acme/infra" },
-      ]) {
-        expect(schema.safeParse(call).success, JSON.stringify(call)).toBe(true);
-      }
-      for (const call of [
         { action: "list", project: "CORE", repo: "acme/infra" },
         { action: "list", project: "CORE", branch: "main" },
-        { action: "remove", project: "CORE", repo: "acme/infra", branch: "main" },
-        { action: "add", project: "CORE", repo: "acme/infra" },
-        { action: "add", project: "CORE", repo: "acme/infra", branch: " " },
-        { action: "add", project: "CORE", repo: "acme", branch: "main" },
-        { action: "remove", project: "CORE", repo: "acme" },
-        { action: "add", project: "CORE", repo: "acme/infra/extra", branch: "main" },
       ]) {
-        const refused = schema.safeParse(call);
-        expect(
-          refused.error?.issues.map((issue) => issue.message),
-          JSON.stringify(call)
-        ).toEqual([
-          "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
-        ]);
+        expect(schema.safeParse(call).success, JSON.stringify(call)).toBe(false);
       }
     }
   );
@@ -576,7 +594,7 @@ describe("dispatchToolSpecs", () => {
   test("dispatch_architecture_sync names the command and the route that save a source, and 409 SOURCE_ACCESS", () => {
     const { description } = specFor("dispatch_architecture_sync");
 
-    expect(description).toContain("dispatch architecture-source --action add");
+    expect(description).toContain("dispatch config set architecture-sources/<owner>/<repo>");
     expect(description).toContain("PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}");
     expect(description).toContain("409 SOURCE_ACCESS");
   });

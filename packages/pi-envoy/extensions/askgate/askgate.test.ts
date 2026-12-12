@@ -3005,6 +3005,26 @@ console.log(JSON.stringify(args, null, 2));
     // What can hang here is the four dry runs, real `dispatch` subprocesses the gate spawns through
     // bash, or the model calls the harness answers.
   });
+  test("a literal config write gets a marker without a model review", async () => {
+    enterRow();
+    const gate = bind({ env: { OMP_ASKGATE: "block" }, roles: {} });
+    const argv = [
+      "config",
+      "set",
+      "legion-daemon",
+      "https://daemon.internal.example",
+      "--project",
+      "CORE",
+    ];
+    expect(consumeMarker([gate.store], argv, {}, [], Date.now()).ok).toBe(false);
+    expect(await gate.bash("config", `dispatch ${argv.join(" ")}`)).toBeUndefined();
+    expect(gate.calls).toHaveLength(0);
+    expect(consumeMarker([gate.store], argv, {}, [], Date.now()).ok).toBe(true);
+    expect(consumeMarker([gate.store], argv, {}, [], Date.now()).ok).toBe(false);
+    const unset = ["config", "unset", "legion-daemon", "--project", "CORE"];
+    expect(await gate.bash("config-unset", `dispatch ${unset.join(" ")}`)).toBeUndefined();
+    expect(consumeMarker([gate.store], unset, {}, [], Date.now()).ok).toBe(true);
+  });
   // An expansion names the program word, or the shell expands it.
   for (const command of [
     "$HOME/bin/dispatch comment --issue X-1 --body hi",
@@ -3272,6 +3292,19 @@ console.log(JSON.stringify(args, null, 2));
     expect(result?.additionalContext).toContain("see the message above");
     // What can hang here is the dry run, a real `dispatch` subprocess the gate spawns through bash,
     // or the model calls the harness answers.
+  });
+  test("config writes strip the advisor override before returning", async () => {
+    enterRow();
+    const g = bind({ env: { ...STUB, OMP_ASKGATE: "block" }, cwd: work, now: clockHeldNow() });
+    const result = await g.bash(
+      "config-rebuttal",
+      "dispatch config set proven-sessions true --project CORE --advisor-rebuttal 'approved'"
+    );
+    expect(result?.block).toBeUndefined();
+    expect(result?.input?.command).toBe(
+      "dispatch config set proven-sessions true --project CORE # '--advisor-rebuttal' 'approved'"
+    );
+    expect(g.calls).toHaveLength(0);
   });
   test("--advisor-rebuttal sends the command unreviewed, its flag kept only as a shell comment", async () => {
     enterRow();

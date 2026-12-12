@@ -43,7 +43,9 @@ failure prints `FAIL: <section> <what>: <observed>` and exits 1. Its inputs:
     `bun run dispatch:local`) with a two-component model in `acme/r12-arch` (`web`, part of
     `platform`), replacing every repository the fake served, adds that repository as an
     architecture source of `PROJECT`, syncs it, and removes the source on exit, also when a check
-    fails;
+    fails. An architecture source is a setting, which needs the `settings` scope, so the person
+    `DEV_SIGNIN_LOGIN` signs in adds and removes it: `fixture` without `DEV_SIGNIN_LOGIN` is a
+    `FAIL` saying so;
   - `existing` reads the first project whose architecture holds a component with a parent, and
     writes nothing to it; a server with none is a `FAIL`;
   - `none` proves `GET /api/v1/settings/architecture-sources` is `[]` and prints
@@ -102,7 +104,9 @@ optional ones:
   `DISPATCH_GITHUB_API_BASE`. The run gives it one repository holding one pull request whose
   title names the issue and one further commit beside that pull request's head, replacing every
   repository the fake served. Where `PROJECT` has no default repository, the reading section
-  seeds a repository of its own, sets it as `PROJECT`'s default and clears that default on exit.
+  seeds a repository of its own, sets it as `PROJECT`'s default and clears that default on exit,
+  as the person `DEV_SIGNIN_LOGIN` signs in, since the default is a setting and needs the
+  `settings` scope; without `DEV_SIGNIN_LOGIN` the section prints one `SKIP: reading …` line.
   Where `PROJECT` has one, the setup seeds that repository and sets nothing. The results of the
   check are then compared with that pull request's head, a result at the further commit — whose
   first twelve characters are the head's — stands at none of them, and a result at a commit the

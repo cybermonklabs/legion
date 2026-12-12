@@ -186,8 +186,8 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.Controller = v }),
 		},
 		{
-			Name: "controller_p0", Default: "`false`: Dispatch refuses the controller a write that makes work P0, as it refuses every other role", RequiredBy: "no",
-			Description: "Whether the project's controller may make work of its own project P0 in Dispatch with its own credential, with no person's token: the daemon publishes the registered controller's session to Dispatch, which then takes a P0 write from a broker credential that proves that session; off, each publication clears the session. It takes effect only under `dispatch_token_broker: true`, and the loader warns where it is on without it.",
+			Name: "controller_p0", Default: "none: the key is obsolete", RequiredBy: "no",
+			Description: "Obsolete, and changes nothing: under `dispatch_token_broker: true` the daemon publishes the registered controller's session to Dispatch at every start, and Dispatch lets that session's broker credential write its own project's settings and make its work P0. A file that still sets it, true or false, loads with a warning naming it obsolete; delete the key.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.ControllerP0 = v }),
 		},
 		{

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -169,9 +170,10 @@ func TestADefaultRepositoryThatIsNoRepositoryIsRefused(t *testing.T) {
 	}
 }
 
-// The default belongs to the deployment: a credential that names one project is refused it by
-// name, though the path names that very project. A person writes it, and so does the
-// credential the deployment configured, which acts for no person and names no project.
+// The default belongs to the deployment and is a setting: a credential that names one project holds
+// no settings scope and is refused it, though the path names that very project, and so is the
+// credential the deployment configured. A person writes it, and so does a token holding the
+// settings scope that names no project, recorded as the session its body names.
 func TestTheDefaultRepositoryIsADeploymentWrite(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -181,19 +183,19 @@ func TestTheDefaultRepositoryIsADeploymentWrite(t *testing.T) {
 	seedProject(t, rig, brokerTestProject, "Broker")
 	path := "/api/v1/projects/" + brokerTestProject + "/default-repository"
 
-	refused := rig.serve(caller.presenting(t, http.MethodPut, path, token, map[string]any{"repo": "acme/widgets"}))
-	if refused.Code != http.StatusForbidden {
-		t.Fatalf("a project-scoped token: status=%d body=%s, want 403", refused.Code, refused.Body.String())
-	}
-	refusal := decodeBody[refusalAnswer](t, refused)
-	if refusal.Code != apicode.ProjectScopeDeployment.V1Name() {
-		t.Fatalf("refusal = %+v, want %s", refusal, apicode.ProjectScopeDeployment.V1Name())
-	}
-	if !strings.Contains(refusal.Error, brokerTestProject) || !strings.Contains(refusal.Error, "PUT /api/v1/projects/{key}/default-repository") {
-		t.Fatalf("refusal %q names neither the project the credential covers nor the route", refusal.Error)
+	for what, refused := range map[string]*httptest.ResponseRecorder{
+		"a project-scoped token": rig.serve(caller.presenting(t, http.MethodPut, path, token, map[string]any{"repo": "acme/widgets"})),
+		"the shared token": agentRequest(t, rig.handler, http.MethodPut, path,
+			map[string]any{"repo": "acme/widgets", "actor": sessionActor()}, "agent-token"),
+	} {
+		refusal := decodeBody[refusalAnswer](t, refused)
+		if refused.Code != http.StatusForbidden || refusal.Code != apicode.OAuthScopeRequired.V1Name() ||
+			refused.Header().Get("WWW-Authenticate") != insufficientScopeChallenge(model.ScopeSettings) {
+			t.Fatalf("%s: status=%d body=%s, want 403 %s naming settings", what, refused.Code, refused.Body.String(), apicode.OAuthScopeRequired.V1Name())
+		}
 	}
 	if listed, present := listedDefaultRepository(t, rig.handler, brokerTestProject); present {
-		t.Fatalf("the refused write left default_repo %s, want none", listed)
+		t.Fatalf("the refused writes left default_repo %s, want none", listed)
 	}
 
 	person := rig.asPerson(t, http.MethodPut, path, map[string]any{"repo": "acme/widgets"})
@@ -205,9 +207,9 @@ func TestTheDefaultRepositoryIsADeploymentWrite(t *testing.T) {
 	}
 
 	deployment := agentRequest(t, rig.handler, http.MethodPut, path,
-		map[string]any{"repo": "acme/gadgets", "actor": sessionActor()}, "agent-token")
+		map[string]any{"repo": "acme/gadgets", "actor": sessionActor()}, personalTokenHolding(t, rig.database, model.ScopeSettings))
 	if deployment.Code != http.StatusOK {
-		t.Fatalf("the deployment's token: status=%d body=%s, want 200", deployment.Code, deployment.Body.String())
+		t.Fatalf("a settings-scoped token: status=%d body=%s, want 200", deployment.Code, deployment.Body.String())
 	}
 	if listed, _ := listedDefaultRepository(t, rig.handler, brokerTestProject); listed != `"acme/gadgets"` {
 		t.Fatalf("after the deployment's write the project lists default_repo %s, want \"acme/gadgets\"", listed)

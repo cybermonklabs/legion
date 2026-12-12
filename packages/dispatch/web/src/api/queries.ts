@@ -351,8 +351,8 @@ export const projectsQuery = () =>
   });
 
 /** The two settings the bar reads before it offers a person's typed words as a new issue: the
- *  label that issue carries and the session it is routed to. One read for the session: the
- *  deployment changes it only by restarting. */
+ *  label that issue carries and the session it is routed to. The deployment can change them
+ *  while Dispatch is running. */
 export const newIssueSettingsQuery = () =>
   queryOptions({
     queryKey: ["new-issue-settings"],

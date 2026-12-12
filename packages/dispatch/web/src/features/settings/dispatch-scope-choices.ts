@@ -1,6 +1,7 @@
 import {
   DISPATCH_SIGN_IN_SCOPES,
   type DispatchSignInScope,
+  isExplicitOnlyScope,
 } from "@legion/contracts/dispatch-api-constants";
 
 import type { DispatchTokenScope } from "../../api/types";
@@ -46,6 +47,12 @@ export const SET_P0: DispatchScopeChoice<"p0"> = {
   label: "Set P0",
 };
 
+export const CHANGE_SETTINGS: DispatchScopeChoice<"settings"> = {
+  allows: "Changes Dispatch settings.",
+  id: "settings",
+  label: "Change settings",
+};
+
 /** What each scope a Dispatch sign-in may ask for is called where a person decides it: the words
  *  Settings gives the same scope on a personal token. Keyed by contracts' own type, so a scope
  *  contracts adds to `DISPATCH_SIGN_IN_SCOPES` fails the build until it has its words here. */
@@ -68,12 +75,10 @@ export function signInScopeChoice(
   return DISPATCH_SIGN_IN_CHOICES.find((choice) => choice.id === scope);
 }
 
-/** Whether the consent page starts `scope`, a word a sign-in asked for, ticked: every scope it
- *  draws in its own words but `p0`, which the person ticks for that one sign-in themselves
- *  (dispatch://INFRA-5943/ask/3dfbf22b-74af-4e6d-af17-3bf368aac9fa), so no Approve press gives a
- *  session P0 unasked; and no word this build does not know, which the page draws as itself. */
+/** Whether the consent page starts a known non-explicit scope ticked. Explicit-only and unknown
+ *  scopes start unticked so approval requires a separate choice. */
 export function signInScopeStartsTicked(scope: string): boolean {
-  return scope !== SET_P0.id && signInScopeChoice(scope) !== undefined;
+  return !isExplicitOnlyScope(scope) && signInScopeChoice(scope) !== undefined;
 }
 
 /** `scopes`, the words a sign-in asked for or was approved, as a line names them: each known scope

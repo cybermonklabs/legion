@@ -3,6 +3,7 @@ import { answerCommand } from "./answer";
 import { apiCommand } from "./api";
 import { architectureSourceCommand } from "./architecture-source";
 import { askCommand, editAskCommand, openAsksCommand, resolveAskCommand } from "./asks";
+import { configCommand } from "./config";
 import type {
   CommandContext,
   DispatchToolResult,
@@ -46,12 +47,7 @@ import {
 } from "./issues";
 import { plansCommand } from "./plans";
 import { prioritiesCommand } from "./priorities";
-import {
-  architectureSyncCommand,
-  projectCommand,
-  projectsCommand,
-  projectUpdateCommand,
-} from "./projects";
+import { architectureSyncCommand, projectCommand, projectsCommand } from "./projects";
 import { readCommand } from "./read";
 import {
   constraintCommand,
@@ -174,10 +170,10 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_issues: acting(issuesCommand),
   dispatch_related: acting(relatedCommand),
   dispatch_delivery_rank: acting(deliveryRankCommand),
+  dispatch_config: acting(configCommand),
   dispatch_search: reading(searchCommand),
   dispatch_project: acting(projectCommand),
   dispatch_projects: acting(projectsCommand),
-  dispatch_project_update: acting(projectUpdateCommand),
   dispatch_priorities: acting(prioritiesCommand),
   dispatch_architecture_sync: acting(architectureSyncCommand),
   dispatch_architecture_source: acting(architectureSourceCommand),

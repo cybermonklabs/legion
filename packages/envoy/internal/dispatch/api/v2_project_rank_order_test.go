@@ -39,7 +39,7 @@ func TestV2ProjectPatchDoesNotWriteRankOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rows != 1 || stored != nil {
-		t.Errorf("project_rank_orders holds %d rows for RANK and the setting %q (null: %t), want the create's one row holding null: no route writes the setting",
+		t.Errorf("project_rank_orders holds %d rows for RANK and the setting %q (null: %t), want the create's one row holding null",
 			rows, deref(stored), stored == nil)
 	}
 	if !slices.Equal(steps, []string{"spec"}) {

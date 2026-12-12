@@ -5,34 +5,31 @@ import (
 	"testing"
 )
 
-// `controller_p0` lets the project's controller make work P0 with its own credential
-// (dispatch://INFRA-7563 R1). It is off unless the file sets it true; a value that is no boolean is
-// refused naming the key; and on beside the shared Dispatch token it loads with the one warning
-// that says it changes nothing there, since only a daemon under dispatch_token_broker publishes the
-// controller's session.
-func TestControllerP0IsOffUnlessTheFileTurnsItOn(t *testing.T) {
+// `controller_p0` is obsolete: under dispatch_token_broker the daemon publishes the registered
+// controller's session at every start, whatever the key says. A file that still sets it, true or
+// false, under the broker or beside the shared token, loads with the one warning that names it
+// obsolete; a file that leaves it out loads with no such warning; and a value that is no boolean is
+// still refused naming the key, as every boolean key's is.
+func TestControllerP0IsObsoleteAndWarnsWhereAFileSetsIt(t *testing.T) {
 	broker := kubernetesWith(dispatchTokenLine, brokerOn) + exchangeAudienceBlock
 	for name, tc := range map[string]struct {
 		body    string
-		on      bool
 		warning bool
 	}{
-		"left out":                      {body: broker},
-		"false":                         {body: broker + "controller_p0: false\n"},
-		"true under the broker":         {body: broker + "controller_p0: true\n", on: true},
-		"true beside the shared token":  {body: minimalFile + "controller_p0: true\n", on: true, warning: true},
-		"false beside the shared token": {body: minimalFile + "controller_p0: false\n"},
+		"left out under the broker":     {body: broker},
+		"left out beside the shared":    {body: minimalFile},
+		"true under the broker":         {body: broker + "controller_p0: true\n", warning: true},
+		"false under the broker":        {body: broker + "controller_p0: false\n", warning: true},
+		"true beside the shared token":  {body: minimalFile + "controller_p0: true\n", warning: true},
+		"false beside the shared token": {body: minimalFile + "controller_p0: false\n", warning: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv)
 			if err != nil {
 				t.Fatalf("LoadForValidation: %v", err)
 			}
-			if cfg.ControllerP0 != tc.on {
-				t.Fatalf("ControllerP0 = %t, want %t", cfg.ControllerP0, tc.on)
-			}
-			if warned := slices.Contains(cfg.Warnings, controllerP0WithoutBroker); warned != tc.warning {
-				t.Fatalf("warnings %q hold the controller_p0 warning = %t, want %t", cfg.Warnings, warned, tc.warning)
+			if warned := slices.Contains(cfg.Warnings, controllerP0Obsolete); warned != tc.warning {
+				t.Fatalf("warnings %q hold the obsolete controller_p0 warning = %t, want %t", cfg.Warnings, warned, tc.warning)
 			}
 		})
 	}

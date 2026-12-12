@@ -197,11 +197,27 @@ type routeScopeSet []string
 
 // v2PersonScope and v2SettlesScope are the OAuth scope sets /api/v2 row files share: person for
 // routes acting as the caller's person, and person plus approve for routes that settle what a
-// person settles.
+// person settles. settingsScope is the set of a route that writes Dispatch settings alone, which
+// route files of both versions share.
 var (
 	v2PersonScope  = routeScopeSet{model.ScopePerson}
 	v2SettlesScope = routeScopeSet{model.ScopePerson, model.ScopeApprove}
+	settingsScope  = routeScopeSet{model.ScopeSettings}
 )
+
+type scopeRule uint8
+
+const (
+	noScopeRule scopeRule = iota
+	controllerRule
+)
+
+func (rule scopeRule) String() string {
+	if rule == controllerRule {
+		return "controller"
+	}
+	return ""
+}
 
 // routeDecl is one route as the file that declares it states it. Every route of this package is a
 // file of its own, route_<path>+<method>.go (internal/dispatch/routefile says how a pattern is
@@ -303,7 +319,8 @@ type routeDecl struct {
 	// call the route at all, or a results token may call it (refuseLimitedToken) - and it only
 	// rewrites the path value, so a short id reaches exactly the scopes the whole id reaches, and
 	// a route that needs none with a whole id needs none with a prefix.
-	OAuthScopes routeScopeSet
+	OAuthScopes      routeScopeSet
+	OAuthAlternative scopeRule
 
 	// Read is the read class of a GET route: what it writes when it serves a request, the note
 	// that says so, and how it answers a read at a past time, its as_of kind (AsOf) with what it
@@ -698,6 +715,9 @@ func (s *server) routes() []apiRoute {
 			(!route.columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
 		if !route.decoded() {
 			routes[index].Description += asOfDescription(route.Method+" "+route.Pattern, route.Read)
+		}
+		if route.OAuthAlternative == controllerRule {
+			routes[index].Description += controllerRuleText
 		}
 	}
 	// The approve-only token's admission is compiled here, once, and the routes carry the result

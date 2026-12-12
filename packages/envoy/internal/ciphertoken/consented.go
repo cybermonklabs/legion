@@ -18,9 +18,9 @@ func consentedToken(answer Introspection) bool {
 	return answer.Person != "" && answer.SignIn != "" && answer.Service == "" && answer.AsOf == "" && consentedScope(answer.Scope)
 }
 
-// consentedReadScopes includes the next sign-in scope before the broker's consent flow can grant
-// it. A reader release must accept the word before a later writer starts issuing it.
-var consentedReadScopes = append(slices.Clip(oauthwire.ConsentableScopes), oauthwire.ScopeIssueCreate)
+// consentedReadScopes includes the next sign-in scopes before the broker's consent flow can grant
+// them. A reader release must accept the word before a later writer starts issuing it.
+var consentedReadScopes = append(slices.Clip(oauthwire.ConsentableScopes), oauthwire.ScopeIssueCreate, oauthwire.ScopeSettings)
 
 // consentedScope reports whether scope holds only reader-supported sign-in words, with none
 // named twice. The empty scope is an approval of none; read and approve are not sign-in scopes.

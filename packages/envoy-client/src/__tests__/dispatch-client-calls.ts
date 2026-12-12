@@ -76,17 +76,10 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   credentialPending: (client) => client.credentialPending(),
   createProject: (client) => client.createProject({ key: "DSP", name: "Dispatch" } as never),
   listProjects: (client) => client.listProjects(),
-  turnOnProvenSessions: (client) => client.turnOnProvenSessions("DSP", { actor }),
-  turnOffProvenSessions: (client) => client.turnOffProvenSessions("DSP"),
   listArchitectureSources: (client) => client.listArchitectureSources("DSP"),
   syncArchitectureSources: (client) => client.syncArchitectureSources("DSP"),
   syncArchitectureSource: (client) => client.syncArchitectureSource("DSP", "acme/infra"),
-  putArchitectureSource: (client) =>
-    client.putArchitectureSource("DSP", "acme/infra", "main", actor),
-  deleteArchitectureSource: (client) => client.deleteArchitectureSource("DSP", "acme/infra", actor),
   listSpecSources: (client) => client.listSpecSources("DSP"),
-  putSpecSource: (client) => client.putSpecSource("DSP", "acme/app", "main", actor),
-  deleteSpecSource: (client) => client.deleteSpecSource("DSP", "acme/app"),
   resolveAsk: (client) => client.resolveAsk("ask-1", { answer: "This one.", actor } as never),
   answerAsk: (client) =>
     client.answerAsk("ask-1", { selected: ["Ship"], expected_edited_at: null, actor }),

@@ -510,7 +510,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 				return dispatchRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, "alice")
 			},
 			kind:   "user",
-			scopes: []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeIssueCreate},
+			scopes: []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeSettings, model.ScopeIssueCreate},
 		},
 		{
 			name: "a personal token holding both scopes",
@@ -538,6 +538,15 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			},
 			kind:   "agent",
 			scopes: []string{model.ScopeP0},
+		},
+		{
+			name: "a personal token holding settings alone",
+			call: func() *httptest.ResponseRecorder {
+				token := personalTokenHolding(t, database, model.ScopeSettings)
+				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+			},
+			kind:   "agent",
+			scopes: []string{model.ScopeSettings},
 		},
 		{
 			name: "a personal token holding issue-create alone",

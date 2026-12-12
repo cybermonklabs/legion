@@ -24,11 +24,15 @@
 // bearer. Where no host is found, as in a GitHub Actions job, the CLI reads Dispatch from the
 // environment alone (`unhostedDispatch`, host-session.ts). In a session whose AskGate reviews
 // Dispatch writes, it sends only GET and Dispatch's markdown round trip (`ROUND_TRIP`), which
-// write nothing. It refuses every other request and names the command that makes the write,
-// which the gate reviews (`gatedWrite`, src/askgate-marker.ts). The gate sits in the shared entry
-// point (`sendApiCall`), under a host and with none.
+// write nothing. It refuses every other request and names a command that makes the write. AskGate
+// reviews prose writes and marks literal config writes without a prose review (`gatedWrite`,
+// src/askgate-marker.ts). The gate sits in `sendApiCall`, under a host and with none.
 
-import type { DispatchApiMethod } from "@legion/contracts";
+import {
+  DISPATCH_SETTINGS,
+  type DispatchApiMethod,
+  dispatchSettingWriteMethods,
+} from "@legion/contracts";
 import { type AskgateState, askgateState } from "../askgate-marker";
 import type { DispatchClient } from "../dispatch-http";
 import { SESSION_VARIABLES, sessionDirectory } from "../dispatch-session-directory";
@@ -77,10 +81,11 @@ export interface WriteRoute {
  * command that sends it: the gate refuses `markdown/file-round-trip`, `related`, `delivery-rank`
  * and `results/dry-run` all the same, and lets only `markdown/round-trip` through
  * ({@link ROUND_TRIP}). A write method of `DispatchClient` that no command calls has no row, and
- * neither has `sendRoute`, which sends the route its caller names: `dispatch-api-routes.test.ts`
- * names each in its `NO_COMMAND`, and holds the table to every write `DispatchClient` sends.
+ * neither has `sendRoute`, which sends the route its caller names. Config's setting routes are
+ * generated from the shared declaration. `dispatch-api-routes.test.ts` names each
+ * method with no command in its `NO_COMMAND` and holds the table to every write `DispatchClient` sends.
  */
-export const WRITE_ROUTES: readonly WriteRoute[] = [
+const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/issues", commands: ["issue"] },
   { method: "PATCH", pattern: "/api/v1/issues/{key}", commands: ["issue-update"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/status-change", commands: ["issue-update"] },
@@ -157,16 +162,6 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: ROUND_TRIP, commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/markdown/file-round-trip", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/projects", commands: ["project"] },
-  {
-    method: "PUT",
-    pattern: "/api/v1/projects/{key}/proven-sessions",
-    commands: ["project-update"],
-  },
-  {
-    method: "DELETE",
-    pattern: "/api/v1/projects/{key}/proven-sessions",
-    commands: ["project-update"],
-  },
   { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
   {
@@ -184,43 +179,29 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
     pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
     commands: ["architecture-sync"],
   },
-  // `dispatch architecture-source --action add` saves a source and `--action remove` takes it off.
-  {
-    method: "PUT",
-    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
-    commands: ["architecture-source"],
-  },
-  {
-    method: "DELETE",
-    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
-    commands: ["architecture-source"],
-  },
-  // `dispatch spec-source --action add` names a spec source and `--action remove` takes it off.
-  {
-    method: "PUT",
-    pattern: "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
-    commands: ["spec-source"],
-  },
-  {
-    method: "DELETE",
-    pattern: "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
-    commands: ["spec-source"],
-  },
 ];
 
-/** Each row of {@link WRITE_ROUTES} in its order, with its pattern split at `/` once, here. */
+const SETTING_WRITE_ROUTES: WriteRoute[] = Object.values(DISPATCH_SETTINGS).flatMap((entry) => {
+  if (entry.shape === "readonly") return [];
+  const pattern = `/api/v1${entry.write}`;
+  return dispatchSettingWriteMethods(entry).map((method) => ({
+    method,
+    pattern,
+    commands: ["config"],
+  }));
+});
+
+export const WRITE_ROUTES: readonly WriteRoute[] = [...SETTING_WRITE_ROUTES, ...NAMED_WRITE_ROUTES];
 const WRITE_ROUTE_SEGMENTS = WRITE_ROUTES.map((row) => ({ row, segments: row.pattern.split("/") }));
 
-/** The row of {@link WRITE_ROUTES} that `method` on `path` (a route, without its query) matches,
- *  or undefined: each segment of the row's pattern as written, and each `{name}` one segment that
- *  is not empty. */
+/** The first matching write; `{name}` matches one nonempty segment. */
 export function writeRoute(method: string, path: string): WriteRoute | undefined {
   const segments = path.split("/");
   return WRITE_ROUTE_SEGMENTS.find(
-    (route) =>
-      route.row.method === method &&
-      route.segments.length === segments.length &&
-      route.segments.every((part, at) =>
+    ({ row, segments: parts }) =>
+      row.method === method &&
+      parts.length === segments.length &&
+      parts.every((part, at) =>
         part.startsWith("{") ? segments[at] !== "" : part === segments[at]
       )
   )?.row;

@@ -2849,18 +2849,17 @@ func (rig *specWriterRig) provenSender(t *testing.T, brokered *brokerTokenRig, s
 	}
 }
 
-// setProvenSessions turns project's proven-sessions setting on, on the shared token as the Legion
-// daemon of the project, or off, as a person, the one writer the DELETE takes. It fails t unless
-// the route answers the project with the setting as asked.
+// setProvenSessions turns project's proven-sessions setting on or off as a person, whose browser
+// credential holds the settings scope both writes need. It fails t unless the route answers the
+// project with the setting as asked.
 func (rig *specWriterRig) setProvenSessions(t *testing.T, project string, on bool) {
 	t.Helper()
 	path := "/api/v1/projects/" + project + "/proven-sessions"
-	var response *httptest.ResponseRecorder
+	method := http.MethodDelete
 	if on {
-		response = rig.send(t, legionDaemonSessionPrefix+project, http.MethodPut, path, nil)
-	} else {
-		response = dispatchRequest(t, rig.handler, http.MethodDelete, path, nil, specWriterPerson)
+		method = http.MethodPut
 	}
+	response := dispatchRequest(t, rig.handler, method, path, nil, specWriterPerson)
 	if response.Code != http.StatusOK || decodeBody[model.Project](t, response).ProvenSessions != on {
 		t.Fatalf("rig: turn %s's proven-sessions setting to %t: status=%d body=%s", project, on, response.Code, clippedBody(response))
 	}

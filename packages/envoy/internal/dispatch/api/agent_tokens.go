@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -106,12 +107,12 @@ func (s *server) agentTokensOf(ctx context.Context, owner string) ([]model.Agent
 type createAgentTokenInput struct {
 	Name string `json:"name" required:"true"`
 	// Scopes is the set the new token holds. A body that names none at all leaves it to the
-	// caller's mintable set but p0 (callerScopes), which is why the field is a pointer: an empty array
-	// is a token that holds nothing, and that is a different request from one that asks for the
-	// default. A token holds p0 only where its body names it and its maker holds it. A set that
-	// holds read is a read-only token's: read alone, or read beside person, never beside approve
-	// or p0.
-	Scopes *[]string `json:"scopes" enum:"person,approve,p0,read"`
+	// caller's mintable set without the explicit-only scopes (callerScopes), which is why the field
+	// is a pointer: an empty array is a token that holds nothing, and that is a different request
+	// from one that asks for the default. A token holds p0 or settings only where its body names it
+	// and its maker holds it. A set that holds read is a read-only token's: read alone, or read
+	// beside person, never beside approve, p0 or settings.
+	Scopes *[]string `json:"scopes" enum:"person,approve,p0,settings,read"`
 }
 
 // createAgentToken is POST /api/v1/me/agent-tokens. Its answer is the one time the token's
@@ -179,7 +180,7 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 // updateAgentTokenScopesInput is the body of the /api/v1 and /api/v2 token PATCHes.
 // No token changes to or from read only.
 type updateAgentTokenScopesInput struct {
-	Scopes *[]string `json:"scopes" required:"true" enum:"person,approve,p0"`
+	Scopes *[]string `json:"scopes" required:"true" enum:"person,approve,p0,settings"`
 }
 
 // updateAgentTokenScopes is PATCH /api/v1/me/agent-tokens/{id}: the whole set one of the
@@ -270,7 +271,7 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 
 // tokenWords is the set the personal token APIs accept. It stays separate from model.Scopes so
 // readers can retain issue-create before a later release lets these APIs grant it.
-var tokenWords = []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeRead}
+var tokenWords = []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeSettings, model.ScopeRead}
 
 // tokenScopes is the set a mint or an edit gives a token: the one the body names, or, where it
 // names none, the caller's default mintable set (callerScopes). It writes its own
@@ -280,8 +281,8 @@ var tokenWords = []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0, 
 // p0 that names p0 is refused, also where the token it changes holds p0 already, since a change
 // sends the token's whole set. read is the one word the caller need not hold, since it gives the
 // token nothing: it narrows the token to reading. A read-only token holds read alone or beside
-// person, never beside approve or p0, since settling what a person settles and making work P0 are
-// writes. A scope named twice is stored once.
+// person, never beside approve, p0 or settings, since settling what a person settles, making work
+// P0 and changing settings are writes. A scope named twice is stored once.
 func tokenScopes(w http.ResponseWriter, r *http.Request, actor model.Actor, requested *[]string) ([]string, bool) {
 	if requested == nil {
 		return callerScopes(actor), true
@@ -292,8 +293,8 @@ func tokenScopes(w http.ResponseWriter, r *http.Request, actor model.Actor, requ
 	for _, scope := range *requested {
 		if !slices.Contains(tokenWords, scope) {
 			writeError(w, r, apicode.TokenScopesInput, fmt.Sprintf(
-				"%q is no scope this deployment knows; the scopes are %s, %s, %s and %s",
-				scope, model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeRead))
+				"%q is no scope this deployment knows; the scopes are %s, %s, %s, %s and %s",
+				scope, model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeSettings, model.ScopeRead))
 			return nil, false
 		}
 		// Act is nil for a browser, whose person holds every scope, which is what Holds answers
@@ -314,25 +315,27 @@ func tokenScopes(w http.ResponseWriter, r *http.Request, actor model.Actor, requ
 		return nil, false
 	}
 	if slices.Contains(scopes, model.ScopeRead) &&
-		(slices.Contains(scopes, model.ScopeApprove) || slices.Contains(scopes, model.ScopeP0)) {
+		(slices.Contains(scopes, model.ScopeApprove) || slices.Contains(scopes, model.ScopeP0) || slices.Contains(scopes, model.ScopeSettings)) {
 		writeError(w, r, apicode.TokenScopesInput, fmt.Sprintf(
-			"a token holding %s holds it alone or beside %s, never beside %s or %s: settling what a person settles and making work P0 are writes",
-			model.ScopeRead, model.ScopePerson, model.ScopeApprove, model.ScopeP0))
+			"a token holding %s holds it alone or beside %s, never beside %s, %s or %s: those scopes allow writes",
+			model.ScopeRead, model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeSettings))
 		return nil, false
 	}
 	return scopes, true
 }
 
-// defaultTokenScopes is the mintable scopes less p0, which a person gives a token only by naming
-// it. issue-create is read before the token APIs can grant it, even from a credential that holds
-// it. A set holding neither excluded scope is shared without a copy.
+// defaultTokenScopes is scopes without the ones a mint must name (contracts.DispatchExplicitOnlyScopes:
+// p0 and settings) and without the ones the token APIs do not grant (issue-create, which readers
+// retain before a later release lets these APIs grant it). A set holding neither is shared
+// without a copy.
 func defaultTokenScopes(scopes []string) []string {
-	if !slices.Contains(scopes, model.ScopeP0) && !slices.Contains(scopes, model.ScopeIssueCreate) {
+	excluded := func(scope string) bool {
+		return slices.Contains(contracts.DispatchExplicitOnlyScopes, scope) || !slices.Contains(tokenWords, scope)
+	}
+	if !slices.ContainsFunc(scopes, excluded) {
 		return scopes
 	}
-	return slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool {
-		return scope == model.ScopeP0 || scope == model.ScopeIssueCreate
-	})
+	return slices.DeleteFunc(slices.Clone(scopes), excluded)
 }
 
 // mintDefaultScopes is the set a mint that names no scopes gives when a browser makes it:
@@ -340,7 +343,8 @@ func defaultTokenScopes(scopes []string) []string {
 var mintDefaultScopes = defaultTokenScopes(model.Scopes)
 
 // callerScopes is the default mintable set the caller holds. A browser shares mintDefaultScopes;
-// a token uses the scopes actingPerson recorded on Act, without p0 or the reader-only issue-create.
+// a token uses the scopes actingPerson recorded on Act, without the explicit-only scopes or the
+// reader-only issue-create.
 func callerScopes(actor model.Actor) []string {
 	if actor.Act == nil {
 		return mintDefaultScopes

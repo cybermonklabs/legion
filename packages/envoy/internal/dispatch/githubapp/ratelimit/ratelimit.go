@@ -106,7 +106,10 @@ func (s *Store) Get(ctx context.Context, scope string) (limit Limit, found bool,
 // moments apart never shorten it. It writes in a transaction of its own, as every write a keyed
 // request makes is: a request whose GitHub call meets a limit is one, and the transaction's
 // commit step marks that request's Idempotency-Key committed with the write.
+// The rate limit is independent of the settings write, so the controller binding's request-write
+// check does not apply to it; the ordinary keyed-write commit step still does.
 func (s *Store) Record(ctx context.Context, scope string, wait time.Duration) error {
+	ctx = store.WithoutRequestWriteCommit(ctx)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)

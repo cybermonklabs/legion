@@ -81,7 +81,7 @@ function fakeDispatch(issues: FakeIssue[]) {
                 each.closed_at !== null &&
                 Date.parse(each.closed_at) >= Date.parse(since))
         );
-        return { payload: rows.map(({ asks: _a, messages: _m, ...row }) => row) };
+        return { status: 200, payload: rows.map(({ asks: _a, messages: _m, ...row }) => row) };
       }
       const [, key, part] =
         /^\/api\/v1\/issues\/([^/]+)\/(asks|messages)$/.exec(url.pathname) ?? [];
@@ -89,9 +89,10 @@ function fakeDispatch(issues: FakeIssue[]) {
       if (found === undefined) throw new Error(`no route for GET ${path}`);
       if (part === "asks") {
         if (failAsksOf === key) throw new Error("the asks read timed out");
-        return { payload: found.asks };
+        return { status: 200, payload: found.asks };
       }
       return {
+        status: 200,
         payload: found.messages.map((message, index) => ({
           message: { id: `m-${index}`, ...message },
           replies: [],
@@ -344,7 +345,7 @@ describe("a read of the open records", () => {
 
   test("an answer that is no list fails the read", async () => {
     const client: RecordsClient = {
-      readRoute: async () => ({ payload: { issues: [], total: 0 } }),
+      readRoute: async () => ({ status: 200, payload: { issues: [], total: 0 } }),
     };
     const read: RecordsRead = await readOpenRecords(client, PROJECT, iso(START - HOUR));
     expect(read.kind).toBe("failed");
