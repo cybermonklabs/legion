@@ -1491,9 +1491,10 @@ should be red. `multiprocessProjects` (the paragraph of `multiprocessProjects`) 
 `firstLoadTimingSpecNames` and `firstLoadTimingSpecPattern` (`e2e/configurations.ts`) supply its `testMatch` and the parallel projects' `testIgnore`.
 It sets `default: false`, `workers: 1`, `retries: 0`, `trace: "off"` and no dependencies.
 It records no trace, unlike the global `trace` setting below, because the trace snapshotter runs on the page's main thread inside the act window its rows time.
-It is outside CI and `bun run e2e:clock`, which keeps the seven CI clock specs (`clockSpecNames`) in the existing three projects.
+It is outside CI and `bun run e2e:clock`, which keeps the CI clock specs (`clockSpecNames`) in the existing three projects.
 Run it explicitly with `bun run e2e -- --project=chromium-first-load-timing e2e/issue-page-first-load.e2e.ts --workers=1`.
 The bare-file refusal prints that command rather than selecting a CI clock project.
+`e2e/__tests__/row-configurations.test.ts` checks that the CI clock files and first-load timing selection are disjoint, and reads real CLI listings to keep timing rows in their named project and ordinary first-load-read rows in `chromium` and `iphone`.
 
 `busProjects`:
 The project whose stack runs a bus (`busProjectNames`, e2e/configurations.ts): the rows whose

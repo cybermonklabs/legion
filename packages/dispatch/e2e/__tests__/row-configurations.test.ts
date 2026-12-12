@@ -291,15 +291,7 @@ test(
   "first-load timing runs alone on demand, outside the default and CI clock selections",
   async () => {
     expect(firstLoadTimingProjectNames).toEqual(["chromium-first-load-timing"]);
-    expect(clockSpecNames).toEqual([
-      "agent-workspace-budget",
-      "agent-workspace-timing",
-      "conversation-large",
-      "heavy-bodies",
-      "inbox-dismissed-timing",
-      "nested-directive",
-      "priority-page-lab",
-    ]);
+    expect(selectsAClockSpec(firstLoadTimingSpecPattern, "chromium-first-load-timing")).toBe(false);
     for (const name of firstLoadTimingProjectNames) {
       expect(clockProjectNames).not.toContain(name);
       expect(scriptProjects("e2e:clock")).not.toContain(name);
@@ -316,6 +308,7 @@ test(
       expect(project?.testMatch).toEqual(firstLoadTimingSpecPattern);
     }
     const defaults = rowsOfListing(await realListing);
+    expect(defaults.filter((row) => firstLoadTimingProjectNames.includes(row.project))).toEqual([]);
     expect(defaults.filter((row) => firstLoadTimingSpecPattern.test(row.file))).toEqual([]);
     if (outOfDefaultListing === undefined) return;
     const rows = rowsOfListing(await outOfDefaultListing);
