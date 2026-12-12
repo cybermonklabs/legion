@@ -161,12 +161,13 @@ func (c *intakeClock) Now() time.Time {
 	return c.Fake.Now()
 }
 
-// AfterFunc is the intake's deferred call (Intake.clock, Intake.startLater): f armed on the fake d
-// from its moment, counted as deferred, and as made once f has returned (deferrals). The move that
-// fires it waits for f to return, so the call is counted made when that move returns, and the
-// starting point f queues is on its project's runner by then. It signals the deferral once the call
-// is armed, and the call made once it is counted, so a wait that reads either count, or what is
-// armed on the clock, asks again then.
+// AfterFunc is the intake's deferred call (Intake.clock, Intake.startLater) and each bound of the
+// wait for a cut read's late answer (Intake.awaitLate): f armed on the fake d from its moment,
+// counted as deferred, and as made once f has returned (deferrals). The move that fires it waits
+// for f to return, so the call is counted made when that move returns, and the starting point f
+// queues is on its project's runner by then. It signals the deferral once the call is armed, and
+// the call made once it is counted, so a wait that reads either count, or what is armed on the
+// clock, asks again then.
 func (c *intakeClock) AfterFunc(d time.Duration, f func()) clock.Timer {
 	c.mu.Lock()
 	c.deferred++

@@ -4,9 +4,11 @@
 // is an override for a daemon whose release does not answer that request, which Dispatch then
 // reads at `GET /legion/v1/state` under it; the daemon's first good snapshot answer retires the
 // address, and the route answers a retired address `null`, as it answers none, so the section lists
-// it no more. Removing a project's daemon forgets it: its next state change starts the record
-// again, and everything already recorded stays. No page draws what Dispatch records: nothing in the
-// dashboard reads the board it feeds (`GET /api/v1/projects/{key}/legion/board`).
+// it no more. Removing a project's daemon forgets it: everything already recorded stays, its next
+// state change makes a read over the bus, and its daemon's first good snapshot answer starts the
+// record again; a daemon whose release does not answer that request is read no more until an
+// address is named again. No page draws what Dispatch records: nothing in the dashboard reads the
+// board it feeds (`GET /api/v1/projects/{key}/legion/board`).
 //
 // No route lists every project's daemon, so the section reads each project's
 // `GET /api/v1/projects/{key}/legion/daemon` (`useLegionDaemons`), and a write changes the one
@@ -259,7 +261,8 @@ export function LegionDaemonsSection(): ReactNode {
         whose release does not answer that request: Dispatch then reads{" "}
         <code>/legion/v1/state</code> under it, the daemon&apos;s base URL with no path. The address
         leaves this list at the daemon&apos;s first good answer. Removing a project&apos;s daemon
-        forgets it, and its next state change starts the record again. What was recorded stays.
+        forgets it; what was recorded stays, and the record starts again only once the daemon
+        answers over the bus.
         {human ? "" : " Sign in to name one."}
       </p>
 

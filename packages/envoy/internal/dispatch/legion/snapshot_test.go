@@ -224,21 +224,6 @@ func TestTheSnapshotWireTable(t *testing.T) {
 	anotherPieces := gzipPieces(t, strings.NewReader(anotherBody), 1)
 	otherBody := state("WIREOTHERBODY")
 	otherBodyPieces := gzipPieces(t, strings.NewReader(otherBody), 3)
-	// again is the rig's whole answer of project's state at 30, part 0 and three body parts,
-	// published in the order order numbers them, 0 for part 0 and n for body part n: a number
-	// named twice is one part the stream delivers a second time, with the same payload.
-	again := func(project string, order ...int) snapshotAnswer {
-		body := state(project)
-		pieces := gzipPieces(t, strings.NewReader(body), 3)
-		return func(request snapshotRequestSeen) []map[string]any {
-			parts := append([]map[string]any{partZero(request, rigRun)}, bodyMessages(request, rigRun, pieces, len(body), 30)...)
-			messages := make([]map[string]any, 0, len(order))
-			for _, number := range order {
-				messages = append(messages, parts[number])
-			}
-			return messages
-		}
-	}
 	// whole checks a good read of project's whole state at the snapshot's 30 that logged no part
 	// of project as late: the read took each part that came a second time.
 	whole := func(project string) func(t *testing.T, read *wholeRead) {
@@ -279,15 +264,15 @@ func TestTheSnapshotWireTable(t *testing.T) {
 					t.Errorf("many parts: the read is at %s, want the snapshot's 30", orNone(read.stateSeq))
 				}
 			}},
-		{name: "part 0 delivered twice", project: "WIREZEROTWICE", address: true, answer: again("WIREZEROTWICE", 0, 0, 1, 2, 3),
-			transport: transportSnapshot, check: whole("WIREZEROTWICE")},
-		{name: "a body part delivered twice in a row", project: "WIREPARTTWICE", address: true, answer: again("WIREPARTTWICE", 0, 1, 1, 2, 3),
-			transport: transportSnapshot, check: whole("WIREPARTTWICE")},
+		{name: "part 0 delivered twice", project: "WIREZEROTWICE", address: true,
+			answer: partsAnswer(t, state("WIREZEROTWICE"), 30, 3, 0, 0, 0, 1, 2, 3), transport: transportSnapshot, check: whole("WIREZEROTWICE")},
+		{name: "a body part delivered twice in a row", project: "WIREPARTTWICE", address: true,
+			answer: partsAnswer(t, state("WIREPARTTWICE"), 30, 3, 0, 0, 1, 1, 2, 3), transport: transportSnapshot, check: whole("WIREPARTTWICE")},
 		{name: "an earlier body part delivered again after a later one", project: "WIREPARTAGAIN", address: true,
-			answer: again("WIREPARTAGAIN", 0, 1, 2, 1, 3), transport: transportSnapshot, check: whole("WIREPARTAGAIN")},
-		{name: "part 0 delivered again after body parts", project: "WIREZEROAGAIN", address: true, answer: again("WIREZEROAGAIN", 0, 1, 2, 0, 3),
-			transport: transportSnapshot, check: whole("WIREZEROAGAIN")},
-		{name: "bytes past ResponseLimit", project: "WIRELARGE", address: true, answer: partsAnswer(t, state("WIRELARGE"), 30, 2, ResponseLimit+1, 1, 2),
+			answer: partsAnswer(t, state("WIREPARTAGAIN"), 30, 3, 0, 0, 1, 2, 1, 3), transport: transportSnapshot, check: whole("WIREPARTAGAIN")},
+		{name: "part 0 delivered again after body parts", project: "WIREZEROAGAIN", address: true,
+			answer: partsAnswer(t, state("WIREZEROAGAIN"), 30, 3, 0, 0, 1, 2, 0, 3), transport: transportSnapshot, check: whole("WIREZEROAGAIN")},
+		{name: "bytes past ResponseLimit", project: "WIRELARGE", address: true, answer: partsAnswer(t, state("WIRELARGE"), 30, 2, ResponseLimit+1, 0, 1, 2),
 			fails: []error{ErrUnavailable, ErrResponseTooLarge}, transport: transportSnapshot,
 			check: func(t *testing.T, read *wholeRead) {
 				if read.bytes != ResponseLimit+1 {
@@ -304,9 +289,9 @@ func TestTheSnapshotWireTable(t *testing.T) {
 					t.Errorf("a body that decompresses past ResponseLimit: the read records %d bytes, want the %d its decompression stopped at", read.bytes, ResponseLimit+1)
 				}
 			}},
-		{name: "a missing part", project: "WIREMISSING", address: true, answer: partsAnswer(t, state("WIREMISSING"), 30, 3, 0, 1, 3),
+		{name: "a missing part", project: "WIREMISSING", address: true, answer: partsAnswer(t, state("WIREMISSING"), 30, 3, 0, 0, 1, 3),
 			fails: []error{ErrUnavailable, ErrSnapshotPartOutOfOrder}, transport: transportSnapshot},
-		{name: "parts out of order", project: "WIREORDER", address: true, answer: partsAnswer(t, state("WIREORDER"), 30, 2, 0, 2, 1),
+		{name: "parts out of order", project: "WIREORDER", address: true, answer: partsAnswer(t, state("WIREORDER"), 30, 2, 0, 0, 2, 1),
 			fails: []error{ErrUnavailable, ErrSnapshotPartOutOfOrder}, transport: transportSnapshot},
 		{name: "parts of two answers to one request", project: "WIRETWICE", address: true,
 			answer: func(request snapshotRequestSeen) []map[string]any {
@@ -330,10 +315,7 @@ func TestTheSnapshotWireTable(t *testing.T) {
 					t.Errorf("an error: the read failed with %v, want the daemon's reason, neither busy nor budget", read.failure)
 				}
 			}},
-		{name: "busy", project: "WIREBUSY", address: true,
-			answer: func(request snapshotRequestSeen) []map[string]any {
-				return []map[string]any{errorAnswer(request, rigRun, contracts.LegionStateSnapshotBusy)}
-			},
+		{name: "busy", project: "WIREBUSY", address: true, answer: busyAnswer,
 			fails: []error{ErrUnavailable, ErrSnapshotAnswerError, ErrSnapshotBusy}, transport: transportSnapshot},
 		{name: "budget, with an address", project: "WIREBUDGET", address: true,
 			answer: func(request snapshotRequestSeen) []map[string]any {
@@ -363,7 +345,7 @@ func TestTheSnapshotWireTable(t *testing.T) {
 		{name: "no part 0 within the accept bound, without an address", project: "WIRENOWHERE", accept: short,
 			fails: []error{ErrUnavailable, ErrSnapshotNotAccepted}, transport: transportSnapshot},
 		{name: "part 0 and then no last part within the transfer bound", project: "WIRESLOW", address: true, transfer: short,
-			answer: partsAnswer(t, state("WIRESLOW"), 30, 2, 0, 1), fails: []error{ErrUnavailable, ErrSnapshotIncomplete}, transport: transportSnapshot},
+			answer: partsAnswer(t, state("WIRESLOW"), 30, 2, 0, 0, 1), fails: []error{ErrUnavailable, ErrSnapshotIncomplete}, transport: transportSnapshot},
 		{name: "a late part", project: "WIRELATE", address: true, accept: short, transport: transportAddress, served: 1,
 			check: func(t *testing.T, read *wholeRead) {
 				request := snapshotRequestSeen{project: "WIRELATE", id: read.request}
@@ -487,9 +469,7 @@ func TestASnapshotPartIsKeyedApartFromItsProject(t *testing.T) {
 	rig.acceptBound, rig.transferBound = 20*time.Second, 20*time.Second
 	daemon := newFakeDaemon(t, daemonState("INFRA", 5, planning("INFRA")))
 	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
-	taken := rig.answerSnapshots(func(request snapshotRequestSeen) []map[string]any {
-		return []map[string]any{partZero(request, rigRun)}
-	})
+	taken := rig.answerSnapshots(heldAnswer)
 	rig.start()
 	request := rig.awaitRequests(taken, 1)[0]
 	for seq := 11; seq <= 13; seq++ {

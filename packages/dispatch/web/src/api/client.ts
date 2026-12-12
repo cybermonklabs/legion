@@ -2540,10 +2540,12 @@ export class DispatchApiClient {
 
   /** Forgets a project's daemon: its address, typed or retired, or the cursor that follows the bus
    *  for a project with no address, recorded from a snapshot or still owing its starting read. What
-   *  was read stays, and the project's next state message records it again from its daemon's
-   *  snapshot. Scoped as the PUT is. A project recorded over the bus with no address is a `204` as
-   *  well; `404 NOT_FOUND` only where there is neither an address nor a cursor that follows the bus,
-   *  and an unknown project is `404 PROJECT_NOT_FOUND`. */
+   *  was read stays; the project's next state message makes a starting read over the bus, and its
+   *  daemon's first good snapshot answer records it again, while a daemon whose release answers no
+   *  snapshot request is read no more until an address is named again. Scoped as the PUT is. A
+   *  project recorded over the bus with no address is a `204` as well; `404 NOT_FOUND` only where
+   *  there is neither an address nor a cursor that follows the bus, and an unknown project is
+   *  `404 PROJECT_NOT_FOUND`. */
   async deleteLegionDaemon(project: string, bounds: WriteBounds): Promise<void> {
     await this.remove("/api/v1/projects/{key}/legion/daemon", { key: project }, bounds);
   }

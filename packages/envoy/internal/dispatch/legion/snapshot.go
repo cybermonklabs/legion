@@ -49,9 +49,11 @@ const (
 // the same durable, behind every message the stream holds before them. A project with a read in
 // flight holds at most stateMaxWaiting messages waiting on its runner and one message beside it
 // that holds the read after (judgeCrowded, inFlight): 17 of the window's stateMaxAckPending, 256.
-// A read made where no sequence gap stands is cut short once stateKeepWaiting messages wait behind
-// it (Intake.messageKey), and the crowded key still takes a message only at stateMaxWaiting, so the
-// bound is the same for it. So the reads in flight hold at most 8 × 17 = 136 messages of the
+// A read made where no sequence gap stands is cut short once stateKeepWaiting of its project's
+// messages are keyed to its runner and unfinished, the message that made the read among them
+// (Intake.cutCrowded), and the crowded key still takes a message only at stateMaxWaiting, so the
+// bound is the same for it; the late wait for a cut read's answer holds no read in flight and no
+// message (Intake.awaitLate). So the reads in flight hold at most 8 × 17 = 136 messages of the
 // window, whatever the number of projects, and 120 are left. Of those, a project that owes a read
 // and has none in flight holds one message, the one that holds its read (cursor.readFor); every
 // other message is acknowledged once it is applied; and a part is acknowledged as soon as it is
@@ -453,6 +455,12 @@ func answeredWith(word string) error {
 // project and the reason (budgetLine). So a read waits the accept bound and then the transfer
 // bound, or RequestTimeout of the address read, at the most: 70 s. A ctx that ends answers its
 // error.
+//
+// A ctx the intake cut short (readCut, Intake.cutCrowded) after the request may have reached the
+// stream, published or published with no acknowledgement, and before the answer's state was taken
+// leaves the request registered, its wait handed to read (wholeRead.late): the daemon serves the
+// answer whatever Dispatch does, and the late wait takes it (Intake.awaitLate). Every other return
+// forgets the request.
 func (in *Intake) fetchSnapshot(ctx context.Context, source ReadSource, started time.Time, read *wholeRead) (State, error) {
 	read.transport = transportSnapshot
 	if !in.takeRead() {
@@ -462,7 +470,16 @@ func (in *Intake) fetchSnapshot(ctx context.Context, source ReadSource, started 
 	request := uuid.NewString()
 	read.request = request
 	wait := in.awaitSnapshot(source.Project, request)
-	defer in.forgetSnapshot(request)
+	// asked is whether the request may have reached the stream, and taken whether the answer's
+	// state was taken.
+	asked, taken := false, false
+	defer func() {
+		if asked && !taken && wasCut(ctx) {
+			read.late = wait
+			return
+		}
+		in.forgetSnapshot(request)
+	}()
 	accept, stop := context.WithTimeout(ctx, in.acceptBound)
 	defer stop()
 	if err := in.publishRequest(accept, source.Project, request, started); err != nil && !errors.Is(err, errRequestUnacknowledged) {
@@ -472,6 +489,7 @@ func (in *Intake) fetchSnapshot(ctx context.Context, source ReadSource, started 
 		in.logger().Warn(unpublishedLine, "project", source.Project, "request", request, "error", err)
 		return in.unaccepted(ctx, source, read, fmt.Errorf("publish the request: %w", err))
 	}
+	asked = true
 	select {
 	case <-wait.answered:
 	case <-accept.Done():
@@ -493,6 +511,7 @@ func (in *Intake) fetchSnapshot(ctx context.Context, source ReadSource, started 
 	case <-ctx.Done():
 		return State{}, ctx.Err()
 	}
+	taken = true
 	state, err := wait.state(read)
 	if errors.Is(err, ErrSnapshotBudget) {
 		in.logger().Warn(budgetLine, "project", source.Project, "request", request, "error", err.Error())

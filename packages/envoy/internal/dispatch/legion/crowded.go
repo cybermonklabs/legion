@@ -3,8 +3,9 @@ package legion
 // crowded.go holds the crowded key of a project's messages (dispatch://INFRA-3931): how many of a
 // project's messages wait on its runner and the count's two ends (waitingCounts, Intake.finished),
 // the message past stateMaxWaiting that runs on a key of its own beside the runner (crowdedKey,
-// judgeCrowded), and what that message asks of the whole read in flight on the runner (readsNow,
-// inFlight).
+// judgeCrowded), what that message asks of the whole read in flight on the runner (readsNow,
+// inFlight), and the cut of a read that keeps the cursor before its messages reach the cap
+// (stateKeepWaiting, Intake.cutCrowded).
 
 import (
 	"context"
@@ -22,21 +23,25 @@ import (
 // stateMaxWaiting messages that wait and one that holds the owed read, 17 of the 256, and at most
 // stateMaxReads projects are in a read at once, which stateMaxReads says leaves the window room for
 // the parts those reads wait for. A whole read made where no sequence gap stands is cut short once
-// stateKeepWaiting messages wait behind it (Intake.messageKey), so a message of its project past
-// the cap comes only where stateKeepWaiting more arrive between the cut and the moment the runner
-// has drained below the cap.
+// stateKeepWaiting of its project's messages are keyed to its runner and unfinished, the message
+// that made the read among them (Intake.cutCrowded), so a message of its project past the cap
+// comes only where more than stateKeepWaiting more arrive between the cut and the moment the
+// runner has drained below the cap: from stateKeepWaiting at the cut, stateKeepWaiting more fill
+// the runner to the cap, and the next one reaches the crowded key.
 const stateMaxWaiting = 16
 
-// stateKeepWaiting is how many of a project's messages waiting on its runner, the one running
-// included, cut short a whole read made where no sequence gap stands (owedRead.noGap) that holds
-// the runner (Intake.messageKey, readInFlight.cut). Such a read keeps the cursor where it stands so
-// that each move the stream holds past it is recorded as its own change, and a message past
-// stateMaxWaiting would instead be acknowledged unapplied beside the runner and leave a gap read
-// owed that records its snapshot over those moves (judgeCrowded, cursor.afterRead). The read cut
-// short is owed again, and the messages behind it run in their order. The message the read was
-// cut for is keyed to the runner as any, and the crowded key still takes a message only at
-// stateMaxWaiting, so a project still holds at most 17 messages of the window and the arithmetic
-// of stateMaxWaiting and stateMaxReads is unchanged.
+// stateKeepWaiting is how many of a project's messages cut short a whole read made where no
+// sequence gap stands (owedRead.noGap) that holds the project's runner, once that many are keyed to
+// its runner and unfinished, the message that made the read among them: as the read registers,
+// where they are there already, and as each message is keyed (Intake.cutCrowded,
+// readInFlight.cut). Such a read keeps the cursor where it stands so that each move the stream
+// holds past it is recorded as its own change, and a message past stateMaxWaiting would instead be
+// acknowledged unapplied beside the runner and leave a gap read owed that records its snapshot
+// over those moves (judgeCrowded, cursor.afterRead). The read cut short is owed again, its answer
+// is still taken and recorded once it comes (Intake.awaitLate), and the messages behind it run in
+// their order. The message the read was cut for is keyed to the runner as any, and the crowded key
+// still takes a message only at stateMaxWaiting, so a project still holds at most 17 messages of
+// the window and the arithmetic of stateMaxWaiting and stateMaxReads is unchanged.
 const stateKeepWaiting = stateMaxWaiting / 2
 
 // crowdedKeyPrefix begins each project's crowded key (crowdedKey). Its first byte is not UTF-8, so
@@ -196,4 +201,19 @@ func (in *Intake) inFlight(project string, seq int64) *readInFlight {
 		in.reading[project] = flight
 	}
 	return &flight
+}
+
+// cutCrowded cuts the whole read in flight on project's runner short where it is made where no
+// sequence gap stands (readInFlight.cut) and stateKeepWaiting or more of project's messages are
+// keyed to its runner and unfinished, the message that made the read among them (waiting), with a
+// cause that names how many (readCut). The read calls it as it registers (reads), so a read that
+// starts behind such a backlog, at a take-over whose replay filled the runner or at a boot or a
+// holder's redelivery behind others, is cut before its fetch publishes any request; and messageKey
+// calls it as it keys each message to the runner. A cut that finds the read cut already changes
+// nothing, its cause the first cut's. It runs under in.mu.
+func (in *Intake) cutCrowded(project string) {
+	flight, reading := in.reading[project]
+	if waiting := in.waiting.projects[project]; reading && flight.cut != nil && waiting >= stateKeepWaiting {
+		flight.cut(readCut{waiting: waiting})
+	}
 }

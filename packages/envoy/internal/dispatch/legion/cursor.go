@@ -6,7 +6,8 @@ package legion
 // one read rule every call for a whole read decides by (cursor.readFor, readAnswer, owedRead), with
 // the whole read in flight it reads (readInFlight), the bounds of a message's hold of an owed read
 // (holdAtLeast, stateMaxHolds) and what the rule owes, recorded on the row (owe, oweAgain); the
-// cursor a whole read leaves (cursor.afterRead) and the one a write of the setting resets it to
+// cursor a whole read leaves (cursor.afterRead), and what the late answer of a read the intake cut
+// short takes out of the reasons owed (dropOwed), and the one a write of the setting resets it to
 // (cursor.reset, resetCursor), with the helpers of the row's arrays (with, marked, without,
 // owedSince); and the row's columns, its reads and its writes (cursorColumns, cursorQuery,
 // lockedCursorQuery, scanCursor, writeCursor and the narrow writes beside it, endHold,
@@ -138,20 +139,47 @@ func owe(ctx context.Context, db Execer, project string, answer readAnswer, seq 
 
 // oweAgain records on project's cursor, through db, each of reasons that the cursor does not owe
 // yet, in reasons' order, after the reasons it owes, as owe appends one: what a whole read that the
-// intake cut short leaves owed (Intake.readWhole). It leaves the holder and its count of hand-backs
-// as they are.
-func oweAgain(ctx context.Context, db Execer, project string, reasons []string) error {
+// intake cut short leaves owed (Intake.readWhole). It writes only where the cursor still follows
+// identity, the daemon the read was made of (ReadSource.Identity): a write or a delete of the
+// setting during the read reset the cursor to follow no daemon, with no read owed, and the read
+// the reset calls for is the starting read. It leaves the holder and its count of hand-backs as
+// they are.
+func oweAgain(ctx context.Context, db Execer, project, identity string, reasons []string) error {
 	if _, err := db.Exec(ctx, `
 		update legion_event_cursors
 		set read_reasons = read_reasons || array(
 			select owed.reason from unnest($2::text[]) with ordinality as owed(reason, place)
 			where owed.reason <> all(read_reasons)
 			order by owed.place)
-		where project = $1
-	`, project, reasons); err != nil {
+		where project = $1 and state_url = $3
+	`, project, reasons, identity); err != nil {
 		return fmt.Errorf("record the whole read %s owes again: %w", project, err)
 	}
 	return nil
+}
+
+// dropOwed takes each of reasons out of the reasons project's cursor owes a read for, through db,
+// where the cursor still follows identity, the daemon a read was made of (ReadSource.Identity), as
+// oweAgain writes only there, and keeps every other reason in its order. Where no reason is left
+// owed, it clears the holder and its count of hand-backs, as a good read that leaves nothing owed
+// does (afterRead). It reports whether the cursor followed identity, so that the reasons were
+// taken out: what the late answer of a read the intake cut short leaves (Intake.finishLate,
+// Intake.unanswered).
+func dropOwed(ctx context.Context, db Execer, project, identity string, reasons []string) (bool, error) {
+	tag, err := db.Exec(ctx, `
+		update legion_event_cursors
+		set read_reasons = array(
+				select owed.reason from unnest(read_reasons) with ordinality as owed(reason, place)
+				where owed.reason <> all($3::text[])
+				order by owed.place),
+			read_holder = case when read_reasons <@ $3::text[] then null else read_holder end,
+			read_holds = case when read_reasons <@ $3::text[] then 0 else read_holds end
+		where project = $1 and state_url = $2
+	`, project, identity, reasons)
+	if err != nil {
+		return false, fmt.Errorf("take the reasons a late whole read of %s answered out of those owed: %w", project, err)
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // cursor is one project's legion_event_cursors row: how far its observations have followed its
@@ -255,8 +283,10 @@ func dueAfter(started, now time.Time) time.Duration {
 // message takes the hold of the read after it (judgeCrowded, Intake.inFlight, cursor.readFor). cut
 // cuts the read's fetch short, with a cause that names how many messages wait (readCut), where the
 // read is made where no sequence gap stands (owedRead.noGap), and is nil for every other read: the
-// intake calls it once stateKeepWaiting of the project's messages wait on the runner behind the
-// read, and then sets it nil, so it cuts the read once (Intake.messageKey).
+// intake calls it once stateKeepWaiting of the project's messages are keyed to its runner and
+// unfinished, the message that made the read among them, as the read registers and as each
+// message is keyed (Intake.cutCrowded). A cancel func is one-shot, so the read is cut once, and
+// the cause, the count it names among it, is the first cut's.
 type readInFlight struct {
 	started time.Time
 	pastCap int64
@@ -1049,10 +1079,11 @@ func (c cursor) afterRead(owed owedRead, read *wholeRead) cursor {
 // carry, a migration's rewrites (applyBatch). A read whose stateSeq is the cursor's records its
 // snapshot as every read does: no event stands between. Such a read that fails is owed again for
 // its own reasons (afterRead), and one that the intake cuts short before the messages behind it
-// reach stateMaxWaiting is owed again as it was (Intake.readWhole, stateKeepWaiting), so neither
-// turns into a catch-up. A read made for another reason, or with another joined to it, is the
-// catch-up a gap, a boot, a store or a retry calls for, and records its snapshot as every read
-// does.
+// reach stateMaxWaiting is owed again as it was (Intake.readWhole, stateKeepWaiting), its answer
+// recorded once it comes and kept pending where it keeps the cursor as the cursor stands then
+// (recordLate), so neither turns into a catch-up. A read made for another reason, or with another
+// joined to it, is the catch-up a gap, a boot, a store or a retry calls for, and records its
+// snapshot as every read does.
 func (c cursor) keeps(owed owedRead, read *wholeRead) bool {
 	return read.failure == nil && owed.noGap() && c.follows(read.source) && c.lastSeq != nil &&
 		read.stateID != nil && c.holdsStore(*read.stateID) && read.stateSeq != nil && *read.stateSeq > *c.lastSeq

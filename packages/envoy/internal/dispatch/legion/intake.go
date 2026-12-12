@@ -22,16 +22,17 @@ package legion
 // project keeps at most stateMaxWaiting messages waiting on its runner: a message past that runs
 // on a key of its own beside the runner and makes no read (judgeCrowded), and what the read in
 // flight then leaves owed is cursor.afterRead's rule. A read made where no sequence gap stands,
-// which keeps the cursor where it stands, is cut short and owed again once stateKeepWaiting
-// messages wait behind it (messageKey), so its messages run in their order rather than past the
-// cap. A project has at most one whole read in flight, since its reads run on its runner, and at
-// most one owed (cursor.readReasons), and the intake has at most stateMaxReads in flight, every
-// project's together. One rule decides whether a call for a read makes it now or owes it, and
-// which message holds an owed read (cursor.readFor), and a project's whole reads start
-// ReadRetryAfter apart at the least, whatever their reasons, the starting read included.
-// legion_event_cursors says how far the project's observations have followed its daemon (cursor),
-// and legion_event_parts holds the messages of a transaction the daemon split over several until
-// the last one arrives (part).
+// which keeps the cursor where it stands, is cut short and owed again once stateKeepWaiting of its
+// project's messages are keyed to its runner and unfinished, the message that made the read among
+// them (cutCrowded), and its answer is taken and recorded once it comes (awaitLate), so its
+// messages run in their order rather than past the cap. A project has at most one whole read in
+// flight, since its reads run on its runner, and at most one owed (cursor.readReasons), and the
+// intake has at most stateMaxReads in flight, every project's together. One rule decides whether a
+// call for a read makes it now or owes it, and which message holds an owed read (cursor.readFor),
+// and a project's whole reads start ReadRetryAfter apart at the least, whatever their reasons, the
+// starting read included. legion_event_cursors says how far the project's observations have
+// followed its daemon (cursor), and legion_event_parts holds the messages of a transaction the
+// daemon split over several until the last one arrives (part).
 //
 // This file holds the intake's lifecycle and wiring: the durable and its policy, the intake's run,
 // its take-over and its starting points, each message's key and delivery and what an attempt at it
@@ -238,8 +239,9 @@ type Intake struct {
 	settingsWake <-chan struct{}
 	// clock is Dispatch's clock: a whole read's rows are stamped by its Now, and an owed read's
 	// retry is spaced by it, and the deferred starting point of a wake or a take-over that found the
-	// starting read not due runs on its AfterFunc (startLater). clock.Real, which newIntake sets; a
-	// test hands it the module's fake (clocktest), which it moves.
+	// starting read not due runs on its AfterFunc (startLater), as do the bounds of the late answer
+	// of a read the intake cut short (awaitLate). clock.Real, which newIntake sets; a test hands it
+	// the module's fake (clocktest), which it moves.
 	clock timeSource
 	// handBackAfter hands a message that holds its project's owed read back to the stream, to come
 	// round again after a delay (deliver), and reports whether the hand-back was admitted:
@@ -293,7 +295,8 @@ type Intake struct {
 	// reading is the whole read in flight on each project's runner (readWhole, readInFlight).
 	reading map[string]readInFlight
 	// snapshots is each read that waits for the answer to its snapshot request, by the request's id
-	// (awaitSnapshot, deliverPart), and readsInFlight how many whole reads are in flight (takeRead).
+	// (awaitSnapshot, deliverPart), a read cut short whose answer is still taken among them
+	// (awaitLate), and readsInFlight how many whole reads are in flight (takeRead).
 	snapshots     map[string]*snapshotWait
 	readsInFlight int
 }
@@ -345,8 +348,8 @@ func newIntake(pool *store.Pool, settingsWake <-chan struct{}) *Intake {
 }
 
 // timeSource is the part of clock.Clock the intake reads (Intake.clock): Now, and AfterFunc for the
-// deferred starting point. It is a narrowing of clock.Clock, with Clock's own signatures, so
-// clock.Real and the module's fake both fit it.
+// deferred starting point and the bounds of a late answer (awaitLate). It is a narrowing of
+// clock.Clock, with Clock's own signatures, so clock.Real and the module's fake both fit it.
 type timeSource interface {
 	Now() time.Time
 	AfterFunc(d time.Duration, f func()) clock.Timer
@@ -571,16 +574,16 @@ func (in *Intake) startBlocked(ctx context.Context, reason string) (bool, error)
 // project's messages one at a time, and counts it among the messages that wait on that runner
 // (waiting). A message that arrives while stateMaxWaiting of its project's messages wait is keyed
 // by the project's crowded key instead (crowdedKey), and is not counted: it waits on no read of the
-// project (judgeCrowded). A message keyed to the runner that brings the messages waiting there to
-// stateKeepWaiting or more while a whole read made where no sequence gap stands holds the runner
-// cuts that read short, once (readInFlight.cut, readCut): the read is owed again and the messages
-// behind it run in their order, so none of them reaches the crowded key while such a read is in
-// flight, unless stateKeepWaiting more arrive between the cut and the moment the runner has drained
-// below stateMaxWaiting (Intake.readWhole). A message of a snapshot answer, one that carries a
-// snapshot, is keyed by its project's snapshot key (snapshotKey) and is not counted either: it goes
-// to the read that waits for it, which waits on the project's runner (deliverPart). A message whose
-// envelope or payload does not decode, or that names no project, is keyed by its subject, and
-// deliver reports it.
+// project (judgeCrowded). A message keyed to the runner that brings the messages keyed there and
+// unfinished to stateKeepWaiting or more, the message that made the read among them, while a whole
+// read made where no sequence gap stands holds the runner, cuts that read short (cutCrowded): the
+// read is owed again and the messages behind it run in their order, so none of them reaches the
+// crowded key while such a read is in flight, unless more than stateKeepWaiting more arrive between
+// the cut and the moment the runner has drained below stateMaxWaiting (Intake.readWhole). A
+// message of a snapshot answer, one that carries a snapshot, is keyed by its project's snapshot key
+// (snapshotKey) and is not counted either: it goes to the read that waits for it, which waits on
+// the project's runner (deliverPart). A message whose envelope or payload does not decode, or that
+// names no project, is keyed by its subject, and deliver reports it.
 func (in *Intake) messageKey(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 	var envelope contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
@@ -603,13 +606,7 @@ func (in *Intake) messageKey(msg *natsgo.Msg) (string, *contracts.Envelope, bool
 	}
 	in.waiting.projects[head.Project]++
 	in.waiting.keyed[msg] = head.Project
-	if waiting := in.waiting.projects[head.Project]; waiting >= stateKeepWaiting {
-		if flight, reading := in.reading[head.Project]; reading && flight.cut != nil {
-			flight.cut(readCut{waiting: waiting})
-			flight.cut = nil
-			in.reading[head.Project] = flight
-		}
-	}
+	in.cutCrowded(head.Project)
 	return head.Project, &envelope, true
 }
 

@@ -97,9 +97,9 @@ func (s ReadSource) typed() bool {
 // either (lockCursor's insert), so the rows' own locks cannot order them. Shared, it orders no
 // two applies of one project, which take turns on the cursor row. The lock of the address's row
 // (`for share`) stays beside it for a write of an earlier build, which takes no such lock. The
-// record of a good read over the bus, which may retire the address and so write its row, takes the
-// lock alone first (lockRecord). Two projects whose keys hash alike take turns needlessly, and
-// nothing else.
+// record of a good read over the bus of a project with an address, which may retire that address
+// and so write its row, a late answer's record among them, takes the lock alone first
+// (lockRecord). Two projects whose keys hash alike take turns needlessly, and nothing else.
 const (
 	lockReadSourceShared = `select pg_advisory_xact_lock_shared(hashtext('legion-read-source'), hashtext($1))`
 	lockReadSourceWrite  = `select pg_advisory_xact_lock(hashtext('legion-read-source'), hashtext($1))`
@@ -396,9 +396,11 @@ func writeSetting(ctx context.Context, tx pgx.Tx, project, stateURL string, crea
 // a snapshot or still owing its starting read. Either way it resets the project's cursor in the
 // same transaction to follow no daemon (settingWritten), by the rule resetCursor and cursor.reset
 // hold whole: the project's source is the bus from then on, and its next state message makes a
-// starting read, so a project whose daemon runs is recorded again with no write. The project's
-// reads and observations stay: they are what was observed. It takes the project's read-source lock
-// first, as a write does (PutSettings), and deletes the row under the row's lock.
+// starting read over the bus, so a project whose daemon answers the snapshot request is recorded
+// again at its daemon's first good snapshot answer, with no write, and one whose daemon's release
+// answers no request is read no more until an address is named again. The project's reads and
+// observations stay: they are what was observed. It takes the project's read-source lock first,
+// as a write does (PutSettings), and deletes the row under the row's lock.
 func DeleteSettings(ctx context.Context, pool *store.Pool, project string) (bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {

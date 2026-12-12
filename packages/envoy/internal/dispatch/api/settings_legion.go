@@ -14,8 +14,10 @@
 //     the daemon, so the override has this one meaning.
 //   - GET answers the typed address, and null for a retired one as for none.
 //   - DELETE forgets the project's daemon, an address, typed or retired, or a cursor that follows the
-//     bus (recorded from a snapshot, or still owing its starting read), and its next state message
-//     makes a starting read, so a project whose daemon runs is recorded again with no write.
+//     bus (recorded from a snapshot, or still owing its starting read). What was read stays; the
+//     project's next state message makes a starting read over the bus, and its daemon's first good
+//     snapshot answer records it again, with no write, while a daemon whose release answers no
+//     snapshot request is read no more until an address is named again.
 //
 // The routes stay because the web page this server serves calls them (the Settings page's Legion
 // section), and a route goes only in the release after the one that stops calling it
@@ -137,7 +139,9 @@ func (s *server) putLegionSetting(w http.ResponseWriter, r *http.Request) {
 // or a cursor that follows the bus (recorded from a snapshot, or still owing its starting read).
 // What was already read stays. In its own transaction the delete resets the project's event cursor
 // to follow no daemon, by the rule legion's resetCursor holds, and notifies legion.SettingsChannel
-// (legion.DeleteSettings); the daemon's next state message makes a starting read. A project with
+// (legion.DeleteSettings); the project's next state message makes a starting read over the bus,
+// and its daemon's first good snapshot answer records it again, while a daemon whose release
+// answers no snapshot request is read no more until an address is named again. A project with
 // nothing to forget, no address and no cursor that follows the bus, is 404 NOT_FOUND, and an
 // unknown one 404 PROJECT_NOT_FOUND.
 func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
