@@ -614,9 +614,9 @@ filegroup(
 filegroup(
     name = "host_input_capture_workflows",
     srcs = [
+        ".github/workflows/ci.yaml",
         ".github/workflows/ci-job-daemon-go.yaml",
         ".github/workflows/ci-job-sessions-script.yaml",
-        ".github/workflows/ci.yaml",
         ".github/workflows/docs-site.yaml",
     ],
     visibility = ["//.github/scripts:__pkg__"],

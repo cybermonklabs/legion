@@ -154,12 +154,12 @@ itest_service(
     so_reuseport_aware = False,
     visibility = ["//visibility:public"],
 )
+
 # The ordinary-process host-input control drives this shell with stand-in archive binaries.
 exports_files(
     ["pg_server.sh"],
     visibility = ["//.github/scripts:__pkg__"],
 )
-
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
