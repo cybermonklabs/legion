@@ -144,7 +144,6 @@ func TestTheEchoOfTheDaemonsStatusWritesLeavesAHeldMergedChildItsDoneStoodInVeri
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
 	architectsDone(rig)
-	rig.enteredVerifying(waitChild, waitChildNumber, waitChildMerge, headTwo)
 	shown := echoStatusWrites(rig, "done", 2)
 	if got := rig.issue(waitChild); got.Phase != phase.Verifying || got.Status != "testing" || got.Generation != waitGeneration {
 		t.Fatalf("after Dispatch's echoes of the daemon's status writes %s stands in %s at status %s and generation %d, want verifying at testing and generation %d",
