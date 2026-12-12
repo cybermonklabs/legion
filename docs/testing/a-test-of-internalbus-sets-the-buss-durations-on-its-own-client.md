@@ -14,6 +14,19 @@ A test that needs unanswered reads to end supplies its own stationary fake throu
 It witnesses every required grace timer at the fake's current time plus `ConnLockWait` before moving that fake.
 A stored-publish row that drives its acknowledgement deadline before its read grace uses separate fakes for those clocks.
 A test that releases a held read and needs its answer keeps the clock held until the read answers.
+
+`WithClock` also runs `firstStreamSubjectsRead`, the initial two-second subjects read of a client that owns no stream.
+This covers the foreground constructor and the background hook (`readDeployedSubjectsUntilRead`), whose context still cancels the read.
+`clock.WithShownTimeout` gives a custom clock's context an SDK-visible deadline, preventing nats.go's real `MaxWait` fallback.
+An omitted or explicit `clock.Real()` keeps the native path without an extra timer.
+`WithRequestWait` does not change this initial bound.
+Later periodic, direct and judgement reads keep their existing bounds.
+
+`TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects` gives its client a stationary `movedAtTheGiveUp(t, clocktest.New(time.Now()))` through `WithClock` before construction.
+It still requires the constructor's snapshot before publishing.
+`freshSubjectsClient` applies `answered` defaults before caller options, with no default client clock.
+`TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead` keeps its omitted request wait and real bound.
+
 `WithClock` also runs the 250 ms gap between judgements' rereads of the deployed stream's subjects (`streamSubjectsRereadGap`).
 The reread's start and end timestamps and both transport-age checks use that same clock.
 A test witnesses each gap timer before moving its fake.

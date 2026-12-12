@@ -19,12 +19,12 @@ import (
 // this build left it, and connects a client that owns no stream to it, whose own refresh of the
 // deployed subjects is an hour away: every read of them the row sees after the connect's is one
 // the row makes itself or a judgement or publish of the row makes. Its JetStream requests and
-// start wait to the test's give-up (answered). It returns the client and a raw JetStream context
-// the row plays another build's process with.
-func freshSubjectsClient(t *testing.T) (*Client, nats.JetStreamContext, string) {
+// start wait to the test's give-up (answered). Caller options follow those defaults.
+// It returns the client and a raw JetStream context the row plays another build's process with.
+func freshSubjectsClient(t *testing.T, options ...ConnectOption) (*Client, nats.JetStreamContext, string) {
 	t.Helper()
 	uri := testnats.URL(t)
-	client, js := freshSubjectsClientVia(t, uri, uri, answered(t)...)
+	client, js := freshSubjectsClientVia(t, uri, uri, answered(t, options...)...)
 	return client, js, uri
 }
 
@@ -388,7 +388,9 @@ func TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects(t *testing.T) {
 	t.Parallel()
 	const topic = newerTopic
 	requireOnlyNewerCaptures(t)
-	client, js, uri := freshSubjectsClient(t)
+	// Hold the initial read's bound while the constructor obtains the snapshot checked below.
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, js, uri := freshSubjectsClient(t, WithClock(fake))
 	reads := streamInfoReads(t, client, uri)
 	addNewerSubject(t, js)
 	kept := client.deployedSubjects.Load()
