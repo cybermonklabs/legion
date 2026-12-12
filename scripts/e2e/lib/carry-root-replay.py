@@ -44,7 +44,7 @@ CONDITIONS = ("1_head_edit_overlaps_patch_hunk", "2_conflict_equals_reference",
 PACKAGE_FORMAT = "{{.ImportPath}}\t{{.Dir}}\t{{if .Error}}ERR {{.Error}}{{end}}"
 DEPENDENCY_FORMAT = "{{.ImportPath}} {{with .Module}}{{.Path}} {{.Version}} {{.Sum}}{{end}}"
 # A position Go reports, `<path>:<line>:<column>:` or `<path>:<line>:`, where a token starts.
-POSITION = re.compile(r'(?<!\S)(?P<path>[^\s:]+):\d+(?::\d+)?:')
+POSITION = re.compile(r'(?<!\S)(?P<path>[^\s:]+)(?P<loc>:\d+(?::\d+)?):')
 MEMORY_FIGURES = ("memory.current", "memory.peak")
 # The fields toolchain.json records, in its order: the Go tools under GOTOOLDIR (after `go` itself),
 # the native tools, the runner image, and the policy's scratch paths and compiler settings.
@@ -376,10 +376,16 @@ def diagnostic_lines(record, kind):
             for line in normalized(unit[kind][stream], module, record["worktree"])]
 
 
+def listing_lines(stdout):
+    """Each line of a package listing with its tab-separated fields, at most three: the import path, the directory
+    and the `ERR` field."""
+    for line in stdout.splitlines():
+        yield line, line.split("\t", 2)
+
+
 def listing_errors(stdout):
     """The package errors of a package listing: the `ERR` field of each line that has one."""
-    return [fields[2].removeprefix("ERR ") for fields in (line.split("\t", 2) for line in stdout.splitlines())
-            if len(fields) == 3 and fields[2]]
+    return [fields[2].removeprefix("ERR ") for _, fields in listing_lines(stdout) if len(fields) == 3 and fields[2]]
 
 
 def repository_path(path, module, worktree):
@@ -403,7 +409,7 @@ def conflict_block(path):
         content = path.read_bytes()
     except OSError:
         return False
-    return b"\0" not in content and any(line.startswith(b"<<<<<<<") for line in content.split(b"\n"))
+    return b"\0" not in content and (content.startswith(b"<<<<<<<") or b"\n<<<<<<<" in content)
 
 
 def control_conflict(texts, module, worktree, conflicted):
@@ -424,7 +430,7 @@ def control_conflict(texts, module, worktree, conflicted):
             path = repository_path(position["path"], module, worktree)
             if path not in conflicted:
                 return None
-            covered.setdefault(path, {})[path + position.group()[len(position["path"]):-1]] = None
+            covered.setdefault(path, {})[path + position["loc"]] = None
     if not covered or not all(conflict_block(Path(worktree) / path) for path in covered):
         return None
     return {path: list(positions) for path, positions in covered.items()}
@@ -446,9 +452,9 @@ def source_failures(record, conflicted):
                 continue
             texts = (listing_errors(command["stdout"]) if kind == "listing" else
                      [command["stdout"], command["stderr"]] if command["exit"] != 0 else [])
-            covered = control_conflict(texts, module, record["worktree"], conflicted) if texts else None
+            covered = control_conflict(texts, module, record["worktree"], conflicted) or {}
             failures.extend({"module": module, "command": kind, "conflicted_path": path, "positions": positions}
-                            for path, positions in (covered or {}).items())
+                            for path, positions in covered.items())
     return failures
 
 
@@ -546,8 +552,7 @@ def coverage_snapshot(record, pins, policy):
             gaps.append("failed package listing: " + module)
             continue
         listed = set()
-        for line in command["stdout"].splitlines():
-            fields = line.split("\t", 2)
+        for line, fields in listing_lines(command["stdout"]):
             if len(fields) != 3 or not fields[0] or not fields[1] or (fields[2] and module not in recorded):
                 gaps.append("package error or malformed listing: " + module + ": " + line)
                 continue
@@ -865,13 +870,15 @@ class Cases:
         finally:
             self.group.extend(self.runner.records[start:])
 
-    def inventory(self, unit, module, cwd, env, conflicted=None):
+    def inventory(self, unit, module, env, conflicted):
         """Run one module's dependency inventory, verification and package listing into unit.
 
         A failed inventory is a missing prerequisite, except in an Arm1 case, whose control's conflicted paths are
-        given, where the control-conflict rule covers its errors: then `go mod download` runs, and the
-        `go mod verify` after it, which every module runs, completes the proof of module acquisition.
+        given (None in every other case), where the control-conflict rule covers its errors: then
+        `go mod download` runs, and the `go mod verify` after it, which every module runs, completes the proof of
+        module acquisition.
         """
+        cwd = self.worktree / module
         name = "module acquisition/dependency inventory: " + module
         inventory = unit["dependencies"] = self.command(
             ["go", "list", "-deps", "-test", "-f", DEPENDENCY_FORMAT, "./..."], cwd, env,
@@ -936,7 +943,7 @@ class Cases:
                         need(field(go_env, name, str) == expected,
                              "missing prerequisite: effective Go policy differs: " + name)
                 unit["selected_blobs"] = dict(loaded["blobs"])
-                self.inventory(unit, module, cwd, env, conflicted)
+                self.inventory(unit, module, env, conflicted)
         finally:
             before_build = self.bracket("before_build", result, loaded)
         if not listings_only:
