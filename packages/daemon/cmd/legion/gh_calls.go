@@ -788,9 +788,9 @@ func ghOpenPipe(path string) *os.File {
 
 // ghCallOwner is the owner whose installation's token the call runs with: the owner of the bundle's
 // directory dir is, where it is one of LEGION_GH_OWNERS_DIR's, which a repository a configured
-// rename moved is answered from too; else the owner the call names, as under a caller's token. A
-// pre-push line's owner names the installation of the guard's visibility read: leakCheckPrePush
-// hands this that read's environment (ghGuardReadEnviron) and the directory the read routes to.
+// rename moved is answered from too; else the owner the call names, as under a caller's token.
+// leakCheckPrePush hands this the environment of the guard's visibility read (ghGuardReadEnviron)
+// and the directory ghroute.DirFor routes the pushed repository to, else GH_CONFIG_DIR.
 func ghCallOwner(env map[string]string, dir, named string) string {
 	owners := env["LEGION_GH_OWNERS_DIR"]
 	if ghroute.CallerToken(env) == "" && owners != "" && dir != "" && filepath.Dir(filepath.Clean(dir)) == filepath.Clean(owners) {
@@ -801,10 +801,9 @@ func ghCallOwner(env map[string]string, dir, named string) string {
 
 // ghAppSlug is the app_slug of a call's line: env's GIT_AUTHOR_NAME less its "[bot]" suffix, the
 // GitHub App a role's commits are authored as (runtime's identity environment), and "" where the
-// name does not end in it. A line names it only where gh is handed no caller's token, and reads it
-// from the environment that decides the line's owner (ghCallOwner), so the two travel together:
-// newGhCall reads the call's own environment, and ghCallRecord.guardRepository and
-// leakCheckPrePush the environment of the guard's visibility read (ghGuardReadEnviron).
+// name does not end in it. A line names it only where gh is handed no caller's token, and each
+// caller reads it from the environment that decides the line's owner (ghCallOwner), so the two
+// travel together.
 func ghAppSlug(env map[string]string) string {
 	if name := env["GIT_AUTHOR_NAME"]; strings.HasSuffix(name, "[bot]") {
 		return strings.TrimSuffix(name, "[bot]")

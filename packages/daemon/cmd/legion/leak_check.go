@@ -146,10 +146,10 @@ func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (sta
 	call, err := newGhCall(env, stderr)
 	call.kind, call.command = ghKindPrePush, "leak-check pre-push"
 	call.repository = leakguard.RepoFromURL(url)
-	// The owner and the app slug are those of the guard's visibility read, both read from the
-	// environment that read runs with (ghGuardReadEnviron): where the read drops the caller's
-	// token variables, the line names the routed directory's owner and its app, as with no
-	// caller's token.
+	// The owner and the app slug are both read from the environment the guard's visibility read
+	// runs with (ghGuardReadEnviron): where the read drops the caller's token variables, the line
+	// names the app GIT_AUTHOR_NAME names and the owner ghCallOwner gives for the directory the
+	// pushed repository routes to, else GH_CONFIG_DIR, as with no caller's token.
 	if readEnv := environmentOf(ghGuardReadEnviron(environ)); ghroute.CallerToken(readEnv) == "" {
 		dir := env["GH_CONFIG_DIR"]
 		owner, name, _ := strings.Cut(call.repository, "/")
