@@ -449,9 +449,7 @@ jobs:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:07fa0af15ce30a7a27920cc57e375b40c610038821083c51aab244a429a3f57a
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#layout-budget
-    # DRAFT, not measured for this job: browser 720 + downloads 4 × 120 + cold setup/finalization
-    # 408 + Bazel setup 5 + data build 62 + remote-cache drain 60 = 1735 s -> 29 min.
-    timeout-minutes: 29
+    timeout-minutes: 22 # 240 + 4 × 120 + 413 + 8 + 62 + 60 = 1263 s, 21 min 3 s.
     env:
       CONFIGURED_GROUP: dispatch-browser/layout
     steps:
@@ -477,8 +475,8 @@ jobs:
         run: .github/scripts/dispatch-browser-postgres.sh 4
       - name: Browser-test the complete nesting-layout specs
         if: inputs.ci-ok-changes != ''
-        # DRAFT, not a measured budget: replace from the real target's longest run × 1.15.
-        timeout-minutes: 12
+        # why: .github/ci-notes/dispatch-browser.md#layout-budget
+        timeout-minutes: 4
         uses: ./.github/actions/bazel-test
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
@@ -489,8 +487,8 @@ jobs:
           unit: layout
       - name: Browser-test the complete nesting-layout specs, the target by name
         if: inputs.ci-ok-changes == ''
-        # DRAFT, the same unmeasured budget as the configured call above.
-        timeout-minutes: 12
+        # why: .github/ci-notes/dispatch-browser.md#layout-budget
+        timeout-minutes: 4
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
         run: >-

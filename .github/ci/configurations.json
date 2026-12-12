@@ -399,7 +399,7 @@
         "workflow": ".github/workflows/dispatch-browser.yaml",
         "job": "layout",
         "matrix": [{}],
-        "deadline_minutes": 29,
+        "deadline_minutes": 22,
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [

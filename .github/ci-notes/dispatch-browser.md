@@ -100,7 +100,7 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
 The set-up and data-build maxima are over that job's own legs in that run (six shard legs, four alone legs, one of each other job), read from the jobs API; the browser step's longest is the most over that run, an earlier run of the same jobs, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs its own section reads.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the two Bazel steps added at their maxima; each job's head comment writes it out.
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts`: its 224 s in attempt 2 of run 48695701924 ([the alone job's budget](#alone-budget)); the other legs' bound stays 3 minutes, from 141 s.
-The layout job is in no row above: its browser step has no measured run yet, and [its budget](#layout-budget) says what stands in for one.
+The layout job uses the larger of its own first reading and the alone job's cold set-up and data-build maxima: 8 s and 62 s, with a 4-minute browser step and a sum of 1,263 s under its 22-minute ceiling ([its budget](#layout-budget)).
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
 The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test`).
 The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
@@ -136,7 +136,7 @@ They stand in this unit and not in the first, the shard legs: those run in the C
 ci.yaml's call runs the legs of its job's shard unit, and of its alone unit, where the first job listed it; a caller that passes no ci-ok-changes (the nightly) lists no unit and runs every leg.
 The alone job's unit is its four projects' targets, which hold the same data, so ci.yaml's first job lists all four legs or none; each project runs the leg its target is at in the unit's sorted labels.
 
-The layout job's unit is its one target, `//packages/dispatch:e2e_layout`, the configuration `dispatch-browser-layout` of `.github/ci/configurations.json` with the group `dispatch-browser/layout`.
+The layout job's unit is its one target, `//packages/dispatch:e2e_layout`, from the catalog's configuration `.github/ci/configurations.json#dispatch-browser-layout` with the group `dispatch-browser/layout`.
 It reads `:e2e_data` as every leg does, so a change Bazel reaches for one leg reaches it too.
 A selection of that unit alone admits the binaries, dashboard, layout and merge jobs; a call with no ci-ok-changes runs the target by name.
 
@@ -1369,14 +1369,22 @@ A failure or cancellation of this job also fails the called workflow, and ci-ok 
 The job carries no `continue-on-error`; only each first artifact download does, and its second attempt runs, without one, whenever the first did not succeed.
 
 Every full-lane caller runs it: a merge group, the nightly, an ordinary `workflow_dispatch` and a direct call with no ci-ok-changes.
-On a pull request, the configured plan admits it when Bazel reaches its target, as it admits the alone job: `.github/ci/pull-request-held-back.json` holds it only once its measured pull-request 90th percentile passes 10 minutes, and no such measurement exists yet.
+On a pull request, the configured plan admits it when Bazel reaches its target, as it admits the alone job: `.github/ci/pull-request-held-back.json` holds it only once its measured pull-request 90th percentile passes 10 minutes.
+Its first pull-request job took 326 s, below that threshold; one run gives no estimate of variation between runs.
 
 ## Layout budget
 
-DRAFT: no run of this job's browser step on its runner has been measured yet, so both numbers below stand in for a measurement and must be replaced by one.
-The browser step's bound is 12 minutes.
-The job's sum counts that 720 s, four bounded artifact attempts (120 s each), the alone job's 408 s for the steps without a budget ([the alone job's budget](#alone-budget)), the two Bazel steps at the alone job's maxima, 5 s and 62 s ([the Bazel steps' section](#bazel-budgets)), and the remote cache's drain at 60 s: 1,735 s, 28 min 55 s, so the job's ceiling is 29 minutes.
-Once a run is measured, the browser step's bound is its longest run plus 15 per cent, rounded up to whole minutes with a two-minute floor, and the ceiling is that sum again.
+The first runner reading is [job 150681838284 of run 48986818911](https://github.com/cybermonklabs/legion/actions/runs/48986818911/job/150681838284), attempt 1 at `2dcdf1acc82f8ace960cc15daa8b93ea6356c780`, on `ubuntu-24.04` in the CI container that the job pins.
+The browser step passed in 192 s; the complete job took 326 s.
+The browser bound follows the rule above: 192 × 1.15 = 220.8 s, rounded up to 4 minutes.
+Both browser steps carry that bound.
+
+For the shared steps the sum retains the alone job's cold maxima, including its 355 s image pull, rather than replacing them with this warm reading ([the alone job's budget](#alone-budget)).
+This job's install took 14 s, against 9 s in that census, so its unbudgeted remainder is 408 + 5 = 413 s.
+Its Bazel set-up took 8 s and data build 40 s; the sum uses 8 s and the larger cold data-build maximum of 62 s.
+The four download attempts retain their two-minute bounds and the remote cache's drain retains its 60 s bound.
+The sum is 240 + 4 × 120 + 413 + 8 + 62 + 60 = 1,263 s, 21 min 3 s, so the job's ceiling is 22 minutes.
+The other jobs' ceilings and the shard browser guard do not change.
 
 ## Multiprocess rows
 
