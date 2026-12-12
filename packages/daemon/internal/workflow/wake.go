@@ -560,13 +560,10 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // issue's pull request). Nor does a settlement that applies and whose only change is runs of
 // checks it names skipped, each new to the head or a newer run of its name, beside newer runs of
 // checks that keep the word success (settledView.changesOnlySkippedRuns,
-// dispatch://INFRA-6293 R6): every review, each reply to a review thread among them, starts a
-// Large PR lanes run whose jobs skip on all but a trusted approval of a large pull request, and
-// every title or body edit runs pr-title again, a newer run that stays success, beside the
-// skipped run of the Large PR label job; checks tells no role of such a settlement (tellChecks),
-// and a wake whose task named it would be that CI message by another road, bringing a pod back
-// for a settlement that says nothing new of the head's CI: its skipped checks ran nothing, and
-// each other check it ran again stayed success. A newer settlement in which no run changed still
+// dispatch://INFRA-6293 R6): checks tells no role of such a settlement (tellChecks), and a wake
+// whose task named it would be that CI message by another road, bringing a pod back for a
+// settlement that says nothing new of the head's CI: its skipped checks ran nothing, and each
+// other check it ran again stayed success. A newer settlement in which no run changed still
 // wakes, and so does one whose only change is newer runs that keep their word, with no skipped
 // run among them. So does one in which a check told failed or cancelled, or by any word but
 // success, has a newer run, whatever skipped runs stand beside it: a re-run that fails again
