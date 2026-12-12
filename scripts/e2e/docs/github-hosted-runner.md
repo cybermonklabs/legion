@@ -89,6 +89,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `REVIEW_RANGE_EVIDENCE_DIR`
 
+- `ROLE_PROFILE_KIND_EVIDENCE_DIR`
+
 - `ROLE_PROMPT_RULE_EVIDENCE_DIR`
 
 - `SHARED_CLONE_EVIDENCE_DIR`
@@ -100,6 +102,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `SUB_ARCHITECT_EVIDENCE_DIR`
 
 - `TAR_PIN_EVIDENCE_DIR`
+
+- `TYPED_BLOCK_PARITY_EVIDENCE_DIR`
 
 It also keeps the run's own output as `output.log` in the same directory, which is what `stage1-skeleton.sh`, `dispatch-claimant-delivery.sh`, `dispatch-broker.sh`, `verification-results.sh` and `architecture-kinds.sh` leave a reader:
 they take no evidence variable, and that output names the path of what each keeps: a work directory of its own, or each test's tables and go test's output under `TMPDIR` for `dispatch-broker.sh`.
