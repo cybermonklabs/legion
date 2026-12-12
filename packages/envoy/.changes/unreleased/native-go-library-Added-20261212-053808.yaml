@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  Add Envoy's native Go session library on nats.go, in three public packages.
+  `natsdial` opens a session's NATS connection under one bound per dial across
+  DNS, every address and the handshake, fails at once on an early close,
+  redials only inside a pass budget, closes a connection that completes too
+  late, and names NATS and the server count, never a URL, in its error.
+  `publish` gives the daemon `Publisher.Stored` for its state lane and
+  agent-input family: a store under a publication id that ends in the outbox
+  row's nonce, answered stored or duplicate with the stream sequence, refused
+  for a subject neither builder made, a payload too large, a subject outside
+  the grant or one the stream does not capture, and an outage for a full
+  stream, a stream with no leader or a lost acknowledgement.
+  `nativeclient` holds the session's client state machine: it takes a live
+  frame only from a mailbox it may read and only once a tail answer requested
+  after its subscription names the frame's stream identity, takes catch-up
+  frames only in the pending attempt's chain, gives the host one copy at a time
+  and moves a position only after the host's durable record holds the copy,
+  reports gaps as gaps, dead-letters a permanent refusal before its position
+  moves, delivers a held role's copies in stored order with ordered role
+  receipts, and retires every context of a session that ends.
+time: 2026-12-12T05:38:08Z
+custom:
+    Issue: native-go-library
