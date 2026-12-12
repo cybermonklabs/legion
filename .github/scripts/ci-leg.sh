@@ -29,8 +29,14 @@
 #             GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT and GITHUB_SHA); no entry for this job and leg, or a
 #             malformed one; no part file; an entry whose labels differ from the part file's lines;
 #             a daily set holding a label the part does not, or one twice; no base.txt, or one that
-#             is not one 40-hex commit id. An entry with no label is a validated empty part: it
-#             writes leg/empty-part, the manifest's SHA-256, and the leg runs no test.
+#             is not one 40-hex commit id. Then, in every leg, it makes the checkout hold that base
+#             and points origin/main at it, as the text-checks job did for the tests that read
+#             history (tools/moves/registry's TestRegistryMoves reads origin/main and the merge
+#             base): edited-migrations-base.sh --require-ancestor fetches the base and connects a
+#             shallow HEAD to it (MIGRATION_BASE, from the step's environment, is the dispatch
+#             input), the leg fails unless the commit it prints is base.txt's, and
+#             refs/remotes/origin/main is set to it. An entry with no label is a validated empty
+#             part: it writes leg/empty-part, the manifest's SHA-256, and the leg runs no test.
 #             bazel-cache verdict refuses an empty requested set as INCOMPLETE, so the proof that an
 #             empty leg is legitimate is the selection's, never that reader's.
 #   prepare   Prepares the part's tests, before any test runs: the user-namespace sysctl the machine
@@ -39,6 +45,9 @@
 #             and Bun tests read, published from @bun_checkout where the entry says bun_checkout
 #             (`bazel run //bazel/tools:publish_bun_checkout`), since its with_tools_test refuses
 #             any other install, else the plain `bun install --frozen-lockfile --ignore-scripts`;
+#             where the part holds a label under //tools, `go mod download` in tools, which fills
+#             the exported GOMODCACHE with every module of the workspace's graph, since
+#             legion-carry_test builds with the host go and GOPROXY=off;
 #             where a test of the part inherits DISPATCH_PG_STAT_DATABASE_URL (a bazel query of the
 #             part's env_inherit), a second Postgres on port 5433 that preloads pg_stat_statements,
 #             the container pg-stat-statements, failing the leg unless it answers and holds its two
@@ -207,7 +216,19 @@ frozen_rc() {
   [ "$actual" = "$recorded" ] || fail "$rc changed since the service step froze it: its SHA-256 was $recorded and is $actual"
 }
 
+# point_origin_main: the checkout holds the change base, and origin/main names it.
+point_origin_main() {
+  local fetched
+  fetched=$("$script_dir/edited-migrations-base.sh" --require-ancestor) ||
+    fail "edited-migrations-base.sh --require-ancestor failed, so the checkout does not hold the change base $LEGION_BASE_SHA"
+  [ "$fetched" = "$LEGION_BASE_SHA" ] ||
+    fail "the checkout's change base is $fetched, and the targets job's base.txt names $LEGION_BASE_SHA"
+  git update-ref refs/remotes/origin/main "$LEGION_BASE_SHA"
+  echo "ci-leg: $job leg $leg: origin/main is the change base $LEGION_BASE_SHA"
+}
+
 cmd_validate() {
+  point_origin_main
   mkdir -p "$legdir"
   if [ "${#labels[@]}" -eq 0 ]; then
     printf '%s\n' "$manifest_sha" > "$legdir/empty-part"
@@ -229,11 +250,20 @@ cmd_prepare() {
   else
     bun install --frozen-lockfile --ignore-scripts
   fi
+  local tools=false label
+  for label in "${labels[@]}"; do
+    case "$label" in
+      //tools:* | //tools/*) tools=true ;;
+    esac
+  done
+  if [ "$tools" = true ]; then
+    (cd tools && go mod download) || fail "go mod download in tools failed, so legion-carry_test's offline build would miss modules"
+  fi
   # The tests that inherit DISPATCH_PG_STAT_DATABASE_URL read a second Postgres that preloads
   # pg_stat_statements, which the job's service, held to postgres-service-settings.sh --command,
   # does not. The workflow sets the variable to this container's port, 5433. The query reads the
   # variable from each test's env_inherit, so a test that declares it later needs no edit here.
-  local query="$RUNNER_TEMP/ci-leg-pg-stat.query" quoted=() label pg_stat
+  local query="$RUNNER_TEMP/ci-leg-pg-stat.query" quoted=() pg_stat
   for label in "${labels[@]}"; do
     quoted+=("\"$label\"")
   done

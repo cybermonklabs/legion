@@ -17,14 +17,19 @@
 #   - the scheduled daily pair: one fresh run and one comparator call over the whole set, an empty
 #     set's record, a refused changed runtime.bazelrc, a comparator difference, and a pair owed and
 #     never run;
-#   - prepare's publication of @bun_checkout; its second Postgres, started where a test of the part
-#     inherits DISPATCH_PG_STAT_DATABASE_URL and not otherwise, refused when a setting is not the
-#     one asked for, and added to the service step's services; and the usage errors.
+#   - validate's change base in the checkout: origin/main pointed at base.txt's commit, which
+#     edited-migrations-base.sh fetched, and a checkout whose base differs, or a fetch that fails,
+#     refused by name;
+#   - prepare's publication of @bun_checkout; its `go mod download` in tools for a part under
+#     //tools and for no other; its second Postgres, started where a test of the part inherits
+#     DISPATCH_PG_STAT_DATABASE_URL and not otherwise, refused when a setting is not the one asked
+#     for, and added to the service step's services; and the usage errors.
 #
-# Bazel and Docker are stand-ins, written below, on PATH ahead of everything else; jq, sha256sum
-# and the rest are the machine's. The checkout the script runs in is written here under $TMPDIR
-# (mktemp -d honours it): its two scripts beside a ci.yaml, ci-images.yaml and ci-tools.yaml of
-# fixed text.
+# Bazel, Docker, Git and Go are stand-ins, written below, on PATH ahead of everything else; jq,
+# sha256sum and the rest are the machine's. The checkout the script runs in is written here under
+# $TMPDIR (mktemp -d honours it): ci-leg.sh and the three scripts it runs (leg-evidence.sh,
+# edited-migrations-base.sh and the fetch-depth-if-shallow.sh that one runs) beside a ci.yaml,
+# ci-images.yaml and ci-tools.yaml of fixed text, and a tools directory.
 # The stand-in answers `bazel-cache verdict` with the real reader when the harness has one: the
 # harness_test target passes the built //tools/bazelci/cmd/bazel-cache in CI_LEG_TEST_BAZEL_CACHE,
 # so under Bazel the FLAKY control is the real reader's judgment of the captured shape. Run directly,
@@ -52,8 +57,9 @@ count() { grep -cF -- "$2" <<<"$1" || true; }
 head_sha=0123456789abcdef0123456789abcdef01234567
 base_sha=89abcdef0123456789abcdef0123456789abcdef
 root="$work/root"
-mkdir -p "$root/.github/scripts" "$root/.github/workflows"
-cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$root/.github/scripts/"
+mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/tools"
+cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/edited-migrations-base.sh" \
+  "$script_dir/fetch-depth-if-shallow.sh" "$root/.github/scripts/"
 printf 'name: CI\n' > "$root/.github/workflows/ci.yaml"
 printf 'images: {}\n' > "$root/.github/ci-images.yaml"
 printf 'tools: {}\n' > "$root/.github/ci-tools.yaml"
@@ -190,7 +196,28 @@ case "$*" in
   *) echo "stand-in docker: no answer for $*" >&2; exit 2 ;;
 esac
 STUB
-chmod +x "$work/bin/bazel" "$work/bin/docker"
+# The stand-in Git: logs each call to $STUB_GIT_LOG and answers what edited-migrations-base.sh asks
+# on a pull_request or schedule event (a shallow checkout, its fetch, which exits
+# $STUB_GIT_FETCH_EXIT, and HEAD's first parent, $STUB_FIRST_PARENT) and ci-leg.sh's update-ref.
+cat > "$work/bin/git" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$STUB_GIT_LOG"
+case "$*" in
+  "rev-parse --is-shallow-repository") echo true ;;
+  "fetch "*) exit "${STUB_GIT_FETCH_EXIT:-0}" ;;
+  "rev-parse HEAD^1") echo "$STUB_FIRST_PARENT" ;;
+  "update-ref refs/remotes/origin/main "*) ;;
+  *) echo "stand-in git: no answer for $*" >&2; exit 2 ;;
+esac
+STUB
+# The stand-in Go: logs the directory it runs in, by its name, and its arguments to $STUB_GO_LOG.
+cat > "$work/bin/go" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s %s\n' "$(basename "$PWD")" "$*" >> "$STUB_GO_LOG"
+STUB
+chmod +x "$work/bin/bazel" "$work/bin/docker" "$work/bin/git" "$work/bin/go"
 
 # new_case <what it tests>: a fresh runner temporary directory, $temp, holding the targets
 # artifact's directory, a pull-request event, and no stand-in setting left from the case before.
@@ -199,10 +226,11 @@ new_case() {
   temp=$(mktemp -d "$work/temp.XXXXXX")
   mkdir -p "$temp/ci-targets/parts"
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
-    STUB_PG_STAT_TESTS STUB_PRELOAD CI_LEG_FRESH CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS \
-    LEGION_KEPT_PROPERTY_RUNS
+    STUB_PG_STAT_TESTS STUB_PRELOAD STUB_GIT_FETCH_EXIT CI_LEG_FRESH CI_LEG_SERVICES_JSON \
+    LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS
   event=pull_request
   ref=refs/pull/7/merge
+  first_parent=$base_sha
 }
 
 # select_leg <job> <leg> <labels JSON> [<daily JSON>] [<jq edit of the manifest>]: the targets
@@ -221,17 +249,20 @@ select_leg() {
 }
 
 # leg <argument>...: runs ci-leg.sh as run 4711 attempt 2 of $head_sha, with the stand-ins; stdout
-# in $out, stderr in $err, exit status in $status, Bazel's calls so far in $calls, Docker's in
-# $docker_calls.
+# in $out, stderr in $err, exit status in $status, and the calls so far of Bazel in $calls, of
+# Docker in $docker_calls, of Git in $git_calls and of Go in $go_calls.
 leg() {
   status=0
   out=$(env RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" \
     GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" \
-    STUB_DOCKER_LOG="$temp/docker.log" STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" \
+    STUB_DOCKER_LOG="$temp/docker.log" STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" \
+    STUB_FIRST_PARENT="$first_parent" STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" \
     bash "$root/.github/scripts/ci-leg.sh" "$@" 2> "$work/err") || status=$?
   err=$(< "$work/err")
   calls=$(cat "$temp/bazel.log" 2> /dev/null || true)
   docker_calls=$(cat "$temp/docker.log" 2> /dev/null || true)
+  git_calls=$(cat "$temp/git.log" 2> /dev/null || true)
+  go_calls=$(cat "$temp/go.log" 2> /dev/null || true)
 }
 
 manifest_sha() {
@@ -348,6 +379,37 @@ printf 'main\n' > "$temp/ci-targets/base.txt"
 refused "a branch name for a commit" "malformed change base: $temp/ci-targets/base.txt holds \"main\", not one 40-hex commit id"
 : > "$temp/ci-targets/base.txt"
 refused "an empty base.txt" "malformed change base: $temp/ci-targets/base.txt holds \"\""
+
+# ------------------------------------------------------------------------ the base in the checkout
+
+new_case "validate fetches the change base and points origin/main at it"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg validate test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "edited-migrations-base.sh fetches HEAD's parents, and origin/main is set to base.txt's commit" \
+  "$(is "$git_calls" "rev-parse --is-shallow-repository
+fetch --depth=2 --no-tags origin $head_sha
+rev-parse HEAD^1
+update-ref refs/remotes/origin/main $base_sha")"
+check "says so" "$(contains "$out" "origin/main is the change base $base_sha")"
+
+new_case "a checkout whose change base is not base.txt's fails validate by name, before an empty part's record"
+select_leg test-browser 2 '[]'
+first_parent=ffffffffffffffffffffffffffffffffffffffff
+leg validate test-browser 2
+check "exits 1" "$(is "$status" 1)"
+check "names both commits" \
+  "$(contains "$err" "the checkout's change base is ffffffffffffffffffffffffffffffffffffffff, and the targets job's base.txt names $base_sha")"
+check "does not move origin/main" "$(is "$(count "$git_calls" "update-ref")" 0)"
+check "records no empty part" "$(is "$(test -e "$temp/leg/empty-part" && echo yes || echo no)" no)"
+
+new_case "a fetch of the change base that fails fails validate by name"
+select_leg test-arm64 1 '["//:pass_test"]'
+export STUB_GIT_FETCH_EXIT=128
+leg validate test-arm64 1
+check "exits 1" "$(is "$status" 1)"
+check "names it" "$(contains "$err" "edited-migrations-base.sh --require-ancestor failed, so the checkout does not hold the change base $base_sha")"
+check "does not move origin/main" "$(is "$(count "$git_calls" "update-ref")" 0)"
 
 new_case "a non-empty part whose ordinary run left no BEP fails by name"
 select_leg test-arm64 1 '["//:pass_test"]'
@@ -582,6 +644,21 @@ query --query_file=$temp/ci-leg-pg-stat.query --output=label
 query attr(env_inherit, \"\\bDISPATCH_PG_STAT_DATABASE_URL\\b\", set(\"//:pass_test\" \"//:reports_test\"))")"
 check "runs no Docker command" "$(is "$docker_calls" "")"
 check "records no second Postgres" "$(is "$(test -e "$temp/leg/pg-stat-statements" && echo yes || echo no)" no)"
+check "downloads no Go module for a part with no label under //tools" "$(is "$go_calls" "")"
+
+new_case "prepare downloads the workspace's Go modules in tools for a part with a label under //tools"
+select_leg test-arm64 1 '["//:pass_test", "//tools/moves/registry:registry_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+leg prepare test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "runs go mod download once, in tools" "$(is "$go_calls" "tools mod download")"
+select_leg test-arm64 1 '["//tools:bazelci_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+rm -f "$temp/go.log"
+leg prepare test-arm64 1
+check "a label of the tools package itself counts" "$(is "$go_calls" "tools mod download")"
+select_leg test-arm64 1 '["//toolsx:x_test", "//packages/tools:y_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+rm -f "$temp/go.log"
+leg prepare test-arm64 1
+check "a package whose name only starts with tools, or holds tools deeper, does not" "$(is "$go_calls" "")"
 
 new_case "prepare starts the second Postgres where a test of the part inherits DISPATCH_PG_STAT_DATABASE_URL, and the service step identifies it"
 select_leg test-arm64 1 "[\"//:pass_test\", \"$pg_stat_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
