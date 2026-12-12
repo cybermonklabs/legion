@@ -63,7 +63,7 @@ In order:
 1. After it reads its arguments and checks `--out`, it compares the running file's bytes with `HEAD`'s `scripts/e2e/list-delete-stays-production.sh`, with `git cat-file blob` and `cmp`, and writes the SHA-256 of both.
    A file whose bytes differ, a copy or a local edit, exits 3 here and builds nothing.
 
-2. It refuses, with exit 2, a checkout whose tracked files differ from `HEAD`, whose `scripts/e2e/lib/run-verdict.sh` is not `HEAD`'s, or that holds a `.env` file or a `bunfig.toml` git does not track where Bun reads one, before it sources `lib/run-verdict.sh` from the checkout.
+2. It refuses, with exit 2, a checkout whose tracked files differ from `HEAD`, a `lib/run-verdict.sh` beside the running driver that is not `HEAD`'s, or a `.env` file or a `bunfig.toml` git does not track where Bun reads one, before it sources that helper.
    It then refuses a root user, a tool not on `PATH`, a PostgreSQL that is not 18 or lacks pgvector, pg_textsearch or the preload line, and a `--commit` the checkout does not hold.
 
 3. It drops every variable it inherited whose name starts with `DISPATCH_`, `ENVOY_` or `NATS_`, and `PLAYWRIGHT_BASE_URL`, `DATABASE_URL`, `PGHOSTADDR`, `PGSERVICE`, `PGSERVICEFILE`, `BUN_OPTIONS` and `NODE_OPTIONS`.

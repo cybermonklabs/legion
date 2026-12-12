@@ -32,8 +32,9 @@
 # by a byte or more exits 3 and builds nothing. It then refuses, with exit 2, a checkout whose
 # tracked files differ from HEAD, or that holds a .env file or a bunfig.toml git does not track
 # where Bun would read it (the checkout's root, packages/<name> and packages/<name>/<dir>), all
-# before it sources lib/run-verdict.sh from the checkout; then a root user, a missing tool, a
-# PostgreSQL other than the one above, and a --commit the checkout does not hold.
+# before it sources lib/run-verdict.sh beside the driver, checked against HEAD's copy; then a
+# root user, a missing tool, a PostgreSQL other than the one above, and a --commit the checkout
+# does not hold.
 #
 # Every Bun and Node process the run starts inherits none of the caller's DISPATCH_*, ENVOY_* or
 # NATS_* variables, PLAYWRIGHT_BASE_URL, DATABASE_URL, PGHOSTADDR, PGSERVICE, PGSERVICEFILE,
@@ -71,7 +72,8 @@ refuse() {
 }
 note() { echo "list-delete-stays-production: $*"; }
 
-self=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+self=$script_dir/$(basename "${BASH_SOURCE[0]}")
 # The checkout is the current directory's, not the running file's: a copy run from elsewhere is
 # then judged against the checkout it would run, rather than failing for want of a tree.
 root=$(git rev-parse --show-toplevel 2>/dev/null) ||
@@ -132,8 +134,8 @@ note "the running driver is HEAD $rows_sha's $driver_path, sha256 $running_sha25
 
 [ -z "$(git -C "$root" status --porcelain --untracked-files=no)" ] ||
   refuse "the checkout's tracked files differ from HEAD $rows_sha, so the rows would not be HEAD's"
-git -C "$root" cat-file blob "$rows_sha:$verdict_path" 2>/dev/null | cmp -s - "$root/$verdict_path" ||
-  refuse "$root/$verdict_path is not HEAD $rows_sha's, and the run would source it"
+git -C "$root" cat-file blob "$rows_sha:$verdict_path" 2>/dev/null | cmp -s - "$script_dir/lib/run-verdict.sh" ||
+  refuse "$script_dir/lib/run-verdict.sh is not HEAD $rows_sha's, and the run would source it"
 # Bun loads the .env files and the bunfig.toml of the directory it runs in, and the harness starts
 # Bun processes of its own, where no --no-env-file reaches: a file git does not track there could
 # set again what the sweep below drops.
@@ -144,7 +146,7 @@ untracked=$(git -C "$root" ls-files --others -- \
   refuse "the checkout holds files git does not track that Bun reads: ${untracked//$'\n'/, }"
 
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
-. "$root/scripts/e2e/lib/run-verdict.sh"
+. "$script_dir/lib/run-verdict.sh"
 
 [ "$(id -u)" -ne 0 ] || refuse "run it as a user other than root: initdb, which the browser harness runs, refuses root"
 for tool in git tar go bun node jq cmp sha256sum realpath openssl python3 psql; do
