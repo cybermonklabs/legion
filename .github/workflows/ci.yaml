@@ -171,7 +171,7 @@ jobs:
         timeout-minutes: 3
         env:
           STEP_TIMEOUT_MINUTES: 3
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: step-7-control-not-a-token
         run: .github/scripts/ci-pull-request-runs.sh same-head
       - name: Read the run's scope and refuse invalid dispatch inputs
         id: scope
