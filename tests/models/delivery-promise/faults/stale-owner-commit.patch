@@ -1,7 +1,7 @@
 # stale-owner-commit: the state batch does not check the owner key's revision, so a former owner's commit lands, which violates formerOwnerRefused.
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -288,7 +288,7 @@
+@@ -295,7 +295,7 @@
      val p = proc(t)
      all {
        commitEnabled(t),

@@ -1,7 +1,7 @@
 # withheld-without-gap: a source withheld for stale project authority gets no repository_withheld marker, which violates deliveredOrGap.
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -235,7 +235,7 @@
+@@ -240,7 +240,7 @@
      else if (e.kind != "msg") []
      else COPY_ORDER.foldl([], (acc, c) =>
        if (not(recipient(p, c, i))) acc

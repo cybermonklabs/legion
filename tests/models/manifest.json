@@ -332,6 +332,11 @@
           "name": "floor-under-old-stream-id",
           "patch": "tests/models/delivery-promise/faults/floor-under-old-stream-id.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-from-newer-checkpoint",
+          "patch": "tests/models/delivery-promise/faults/rebuild-from-newer-checkpoint.patch",
+          "violates": "deliveredOrGap"
         }
       ],
       "depths": {

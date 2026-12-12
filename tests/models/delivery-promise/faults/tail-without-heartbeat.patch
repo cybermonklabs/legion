@@ -1,7 +1,7 @@
 # tail-without-heartbeat: the heartbeat does not compare the tail with the position, so a lost tail republish is never read, which violates deliveredOrGap.
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -454,7 +454,7 @@
+@@ -493,7 +493,7 @@
  
    def heartbeatEnabled(c: str): bool =
      client(c).st == "up" and not(client(c).reading) and (

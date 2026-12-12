@@ -1,7 +1,7 @@
 # inherited-source-seq-skip: N inherits O's source_seq and skips copies at or below it, which loses the wider topic's mail and violates deliveredOrGap.
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -422,6 +422,9 @@
+@@ -461,6 +461,9 @@
        } else if (q == 0) all {
          clients' = clients.set(c, { ...k, rseq: items.length(), reading: false, gapFlag: false, accAt: now, live: [] }),
          fate' = f,
@@ -11,7 +11,7 @@
        } else all {
          clients' = clients.set(c, handle(k, c, q)),
          fate' = outcome(f, c, q),
-@@ -518,7 +521,7 @@
+@@ -557,7 +560,7 @@
        startNEnabled,
        clients' = clients
          .set("O", { ...o, st: "stopped", reading: false, live: [] })
