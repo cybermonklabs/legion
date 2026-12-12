@@ -148,7 +148,7 @@ export async function servingHead(page: Page, what: string): Promise<string> {
  *  capability row 1 only when the provider answers with exactly `PLAN_VIEW_REFUSED`, recorded with
  *  the head that provider serves. Any other answer, a 200 among them, goes on to the case's own
  *  assertions. The pinned base reads Plan another way, so it sends no such read. */
-async function requirePlanView(
+export async function requirePlanView(
   page: Page,
   source: ScenarioSource,
   fixture: ScenarioFixture

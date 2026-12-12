@@ -601,6 +601,65 @@ They use each fixture node's stored slug and block metadata; missing metadata or
 Repeated placements of the same canonical node remain valid.
 Canonical fixture identities, references, API requests and serving relationships do not change.
 
+`LI-08` and `RO-01` require each host's successful browser data and a visible fixture witness before running that host's absence assertions.
+`e2e/redesign/host-readiness.ts` installs request, response, request-failure and navigation listeners before each full navigation.
+It arms only on the intended main-frame document request, after any independent Plan probe, and starts owning app API GET request objects when that navigation commits at its target URL.
+An old page's same-document/hash navigation during the probe cannot arm collection; late responses or abort failures from its requests cannot prove or fail the new host, even at the same URL in the same Frame.
+Static assets are not retained.
+All four listeners are removed on success, pending and error paths.
+The helper waits for completed bodies, requires HTTP success and JSON, and validates the actual response shape and identity.
+Independent `source.request` and `page.request` reads are not browser-readiness evidence.
+The current frontend's own `GET /api/v2/issues/<encoded-key>/tree?view=<host>&frame=1` must succeed; `decodeOutlineResponse` checks the requested issue, view and canonical schema after the helper checks and records the actual HTTP result.
+The witness must then stand visibly inside that host, not just in the shell or a hidden marker.
+
+The pinned base uses its real legacy reads instead.
+Every host first requires its own successful issue response; `primarySpec` and `roleDocument` resolve document UUIDs from that response's actual role IDs and artifacts.
+The remaining required reads are:
+
+| Host | Frozen-base browser reads | Positive fixture witness |
+| --- | --- | --- |
+| Spec | Coverage, results, decisions, `asks?state=all`, Spec blocks and Verification blocks | Unique mapped requirement row and its stored words inside `[data-spec-body]` |
+| Verification | Coverage, results and Verification blocks | Unique mapped requirement row and its stored words inside `[data-verification-body]`; the shared check need not be globally unique |
+| Conversation | Coverage, results, decisions, `asks?state=all`, unfiltered comments, unpaged messages and every actually selected Spec/Verification/Plan document's blocks | Open fixture ask UUID and question inside `[data-issue-body]` |
+| Decisions | Decisions and `asks?state=all` | Open fixture ask UUID and question inside `[data-decisions-body]` |
+| Plan | Spec blocks and any actual Plan document's blocks | Exact visible `This issue has no plan tasks yet.` line in the issue column; the base empty Plan tree must also have `aria-busy="false"` |
+| Graph | No base surface, as in the OR-17 comparison above | Current frontend only: unique canonical requirement row and its stored words inside `[data-graph-body]` |
+
+The open ask is chosen because Conversation keeps it on the tree's frontier and Decisions puts it outside the initially folded agent section.
+Those source-backed reasons explain the witness choice; the assertions require its unique visible row, ask type and stored question inside the selected host, not separate frontier or section predicates.
+
+Block identities use `nodeRow` and `rendererNodeId`, including only the exact frozen-SHA mapping described above.
+Shared query observers do not require duplicate requests, and no block request is invented for an absent document.
+Ordinary and lenses seed no Plan document or tasks.
+Their successful empty Plan state is required; an arbitrary empty tree, failed read or timeout never establishes readiness.
+The canonical empty paragraph precedes `[data-plan-body]`, so its locator uses the actual issue column.
+
+Only Plan can remain pending, and only through the unchanged `requirePlanView` probe's exact HTTP 400 `INVALID_QUERY` refusal, exact top-level message and valid serving-head receipt.
+That independent probe records `capability-1-plan-view`; a successful probe still requires the host's own browser response and rendered witness.
+The cases record a refused Plan host as pending, run the other hosts, and throw `PendingCapability(1)` only after their final guards.
+`LI-08` keeps its final positive Spec statement guard; `RO-01` keeps its before/after/reload persisted Spec comparisons.
+`RO-05` keeps its capability-3 gate, catches only the actual row-1 `PendingCapability` from `RO-01`, runs unchanged `RO-03`, then rethrows that same pending error.
+Other `RO-01` errors propagate immediately, and any `RO-03` error takes precedence over retained Plan pending.
+Frozen-base Graph is `no-base-surface`, neither a negative pass nor capability pending, while the current-frontend Graph guard stays required.
+
+Each host attaches `li-08-host-<view>-readiness` or `ro-01-host-<view>-readiness`, then its corresponding `-negative` outcome.
+Ready records contain the actual browser responses and visible fixture witness.
+Failed readiness records fail the case and mark the negative as not run; negative failures also fail rather than becoming pending.
+A negative failure refers to its already written readiness record instead of attaching the full response bodies again.
+Pending and excluded hosts record why their negative did not run.
+`RO-01` retains Spec Enter and double-click attempts, with a separate outcome for each.
+Its absence guards select the early `[data-node-editor]` root and `ProofDocument`'s `article[aria-label="Document"]`, including an article mounted before `data-document-drawn` is set.
+`NodeEditor` draws that root before its dynamic imports construct the `[data-node-editor-box]` textbox or make it mutable; legal answer and reply composers do not carry it.
+The guards also select `root(page).locator("[data-node-row] [data-editor-box]")`, the row-owned whole-document stage.
+`StagedDocument` mounts this existing `EditorBox` marker before `whoAmIQuery` data allows `ProofDocument` to mount, so the guard catches the loading stage too.
+The row scope excludes standalone or cached documents outside rows and does not ban answer or reply composers.
+Both Spec entry attempts and every successful host check these writer surfaces; each host's negative evidence records `wholeDocumentStages: 0`.
+The original Spec-only `root(page).locator('[contenteditable="true"]')` checks remain after both entry attempts, in addition to these writer-surface guards.
+Other hosts use neither nonexistent document markers nor a generic no-textbox/contenteditable ban.
+These absence assertions do not prove every asynchronous update has finished: `useNodeEditing` reports editing from an effect.
+`onEditorConstructed` hands over its editor before block drawing; `onEditorHandle` and `data-document-drawn` identify the later built document, not a successful settlement state established by an absence assertion.
+Documents is outside `RO-01`; `RO-03` keeps its separate positive document-editing proof.
+
 `PL-05` resolves its live, cycle and overtaken tasks from fixture metadata before checking order or absence.
 On the pinned base it requires every noncycle live task individually and one cycle row whose tokens equal the mapped fixture cycle identities.
 That row's representative identity must belong to the recorded cycle.

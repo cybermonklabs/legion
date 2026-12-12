@@ -4,7 +4,9 @@ import {
   lensGraphHref,
   lensNodeId,
 } from "../../web/src/features/issue-page/lenses-view/lens-model";
+import type { FilterView } from "../../web/src/features/issue-page/outline/outline-source";
 import { LENS_CHAIN_LENGTH } from "../fixtures/redesign/lens-chain";
+import { checkHostNegative } from "./host-readiness";
 import {
   assertUniqueRendererIds,
   canonicalFixture,
@@ -27,9 +29,15 @@ import {
   wholeText,
   words,
 } from "./page";
-import type { ExpectedLens, Scenario, ScenarioCase, ScenarioFixture, View } from "./scenario-types";
+import {
+  type ExpectedLens,
+  PendingCapability,
+  type Scenario,
+  type ScenarioCase,
+  type ScenarioFixture,
+} from "./scenario-types";
 
-const FILTER_VIEWS: readonly View[] = ["spec", "verification", "decisions", "plan"];
+const FILTER_VIEWS: readonly FilterView[] = ["spec", "verification", "decisions", "plan"];
 const RAW_REFERENCE_TOKENS = [
   /\blens_block\b/,
   /\blens_kind\b/,
@@ -238,15 +246,20 @@ export const li08: Scenario = async (page, source) => {
   const statement = fixture.statements[0];
   if (statement === undefined) throw new Error("lens fixture has no Spec statement");
   assertUniqueRendererIds(fixture.statements);
+  let pending = false;
   for (const view of FILTER_VIEWS) {
-    await openView(page, fixture, view);
-    await expect(
-      rows(page).and(page.locator('[data-node-type="lens"]')),
-      `filter ${view} draws no lens rows`
-    ).toHaveCount(0);
+    const hostPending = await checkHostNegative(page, source, fixture, view, "li-08", async () => {
+      await expect(
+        rows(page).and(page.locator('[data-node-type="lens"]')),
+        `filter ${view} draws no lens rows`
+      ).toHaveCount(0);
+      return { lensRows: 0 };
+    });
+    pending ||= hostPending;
   }
   await openView(page, fixture, "spec");
   await expect(nodeRow(page, statement), "Spec draws its own statements").toHaveCount(1);
+  if (pending) throw new PendingCapability(1);
 };
 
 export const li09: Scenario = async (page, source) => {

@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import { checkHostNegative } from "./host-readiness";
 import {
   assertUniqueRendererIds,
   nodeRow,
@@ -10,13 +11,21 @@ import {
   row,
   words,
 } from "./page";
-import { type Scenario, type ScenarioCase, VIEWS } from "./scenario-types";
+import { PendingCapability, type Scenario, type ScenarioCase, VIEWS } from "./scenario-types";
 
 export const ro01: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
   expect(fixture.mode).toBe("document");
   assertUniqueRendererIds(fixture.statements);
   const before = await source.request("GET", `/api/v1/artifacts/${fixture.spec.id}/text`);
+  // NodeEditor draws this root before loading its rich editor or making a mutable textbox.
+  const nodeEditors = page.locator("[data-node-editor]");
+  // ProofDocument's real article exists even before data-document-drawn marks its built blocks.
+  const documents = page.locator('article[aria-label="Document"]');
+  // Row-owned EditorBox mounts while whoAmI data may still delay ProofDocument's article.
+  const wholeDocumentStages = root(page).locator("[data-node-row] [data-editor-box]");
+  const editorSurfaces = nodeEditors.or(documents).or(wholeDocumentStages);
+  let pending = false;
   for (const view of [
     "spec",
     "verification",
@@ -25,29 +34,40 @@ export const ro01: Scenario = async (page, source) => {
     "decisions",
     "graph",
   ] as const) {
-    await openView(page, fixture, view);
-    if (view === "spec") {
-      await recordInput(page, source);
-      const statement = fixture.statements[0];
-      if (statement === undefined) throw new Error("read-only fixture has no statement");
-      const node = nodeRow(page, statement);
-      await expect(node).toHaveCount(1);
-      await node.focus();
-      await page.keyboard.press("Enter");
+    const hostPending = await checkHostNegative(page, source, fixture, view, "ro-01", async () => {
+      if (view === "spec") {
+        await recordInput(page, source);
+        const statement = fixture.statements[0];
+        if (statement === undefined) throw new Error("read-only fixture has no statement");
+        const node = nodeRow(page, statement);
+        await expect(node).toHaveCount(1);
+        await node.focus();
+        await page.keyboard.press("Enter");
+        await expect(root(page).locator('[contenteditable="true"]')).toHaveCount(0);
+        await expect(
+          editorSurfaces,
+          "document-mode body entry mounts no node or whole-document editor"
+        ).toHaveCount(0);
+        await source.record("ro-01-host-spec-enter", { state: "passed", editorSurfaces: 0 });
+        await words(node).dblclick();
+        await expect(root(page).locator('[contenteditable="true"]')).toHaveCount(0);
+        await expect(editorSurfaces).toHaveCount(0);
+        await source.record("ro-01-host-spec-doubleclick", { state: "passed", editorSurfaces: 0 });
+      }
+      await expect(nodeEditors, `${view} mounts no node-editor root`).toHaveCount(0);
       await expect(
-        root(page).locator('[contenteditable="true"]'),
-        "document-mode body entry mounts no mutable editor"
+        wholeDocumentStages,
+        `${view} mounts no row-owned whole-document stage`
       ).toHaveCount(0);
-      await words(node).dblclick();
-      await expect(root(page).locator('[contenteditable="true"]')).toHaveCount(0);
-    }
-    await expect(
-      page.locator("[data-staged-document], [data-node-editor] [data-document]")
-    ).toHaveCount(0);
+      await expect(documents, `${view} mounts no whole-document editor`).toHaveCount(0);
+      return { nodeEditorRoots: 0, wholeDocumentStages: 0, wholeDocumentEditors: 0 };
+    });
+    pending ||= hostPending;
   }
   expect(await source.request("GET", `/api/v1/artifacts/${fixture.spec.id}/text`)).toEqual(before);
   await page.reload();
   expect(await source.request("GET", `/api/v1/artifacts/${fixture.spec.id}/text`)).toEqual(before);
+  if (pending) throw new PendingCapability(1);
 };
 
 export const ro02: Scenario = async (page, source) => {
@@ -141,8 +161,15 @@ export const ro04: Scenario = async (page, source) => {
 
 export const ro05: Scenario = async (page, source) => {
   await requireCapability(page, source, 3);
-  await ro01(page, source);
+  let pending: PendingCapability | undefined;
+  try {
+    await ro01(page, source);
+  } catch (error) {
+    if (!(error instanceof PendingCapability) || error.row !== 1) throw error;
+    pending = error;
+  }
   await ro03(page, source);
+  if (pending !== undefined) throw pending;
 };
 
 export const readonlyCases: readonly ScenarioCase[] = [
