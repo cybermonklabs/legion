@@ -726,6 +726,8 @@ jobs:
         //packages/envoy/natsgrant:natsgrant_test
         //packages/envoy/cmd/listener:listener_test
         //packages/envoy/listenerwire:listenerwire_test
+        //packages/envoy/internal/catchup:catchup_test
+        //packages/envoy/cmd/catchup:catchup_test
       BAZEL_UNIT_2: envoy-go/natslive-plain
       BAZEL_TARGETS_2: >-
         //packages/envoy/internal/integration:integration_test
@@ -789,7 +791,7 @@ jobs:
             packages/envoy/internal/testnats/nats.go VMHubImage
             packages/envoy/internal/tests3/seaweedfs.go Image
       - *setup_bazel
-      # Only what the natslive tag adds across the six packages
+      # Only what the natslive tag adds across the eight packages
       # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
       - name: List the natslive-tagged tests to run
         id: tagged-tests
@@ -801,7 +803,9 @@ jobs:
           f4=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/natsgrant)
           f5=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/cmd/listener)
           f6=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/listenerwire)
-          echo "filter=$f1,$f2,$f3,$f4,$f5,$f6" >> "$GITHUB_OUTPUT"
+          f7=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/internal/catchup)
+          f8=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/cmd/catchup)
+          echo "filter=$f1,$f2,$f3,$f4,$f5,$f6,$f7,$f8" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5

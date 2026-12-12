@@ -49,4 +49,5 @@ Start with `docs/architecture.md`; `.dispatch/architecture/` at the repository r
 - Above one replica, Dispatch and the broker can migrate at boot while the previous release still serves the same database:
   a migration that drops, renames or narrows waits a release (`cmd/dispatch/README.md`, "Database migrations").
 
-- Deliver to a session only through its own durable consumer on `ENVOY_NOTIFICATIONS`: add no plain NATS subscription and no fallback path.
+- Deliver to a session of a cohort that has not moved to the native path only through its own durable consumer on `ENVOY_NOTIFICATIONS`: add no plain NATS subscription and no fallback path.
+  Deliver to a session of a moved cohort only through the native path: fan-out's mailbox copies in `ENVOY_MAILBOXES`, and the catch-up service's reads and frames (`cmd/catchup` with `internal/catchup`).
