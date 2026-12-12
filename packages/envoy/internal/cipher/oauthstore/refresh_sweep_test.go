@@ -516,3 +516,96 @@ func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsWithEndedBranchesT
 			func(tb testing.TB) { requireNoMoreBlocks(tb, "refreshDeleteReadingEndedBranches", mode) })
 	}
 }
+
+// refreshSweepSingleFamiliesSeed writes $1 more families of one row each, never rotated, that
+// expire after every candidate of refreshSweepCandidatesSeed and refreshSweepRestSeed: the
+// short-lived logins that make up most families of a live broker's table.
+const refreshSweepSingleFamiliesSeed = `insert into oauth_refresh_tokens (signature, request_id, request, active, grace_until, expires_at)
+select format('s-%s', lpad(n::text, 6, '0')), format('single-%s', lpad(n::text, 6, '0')), '{}', true, null,
+       now() + interval '60 days'
+from generate_series(1, $1::int) n`
+
+// TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsAmongManyFamiliesOfOneRow holds the
+// refresh sweep's delete to reading no more for a candidate the larger its family is on a table
+// where families of one row outnumber the large ones, as on a live broker. The planner prices a
+// family check by the table's average family, which such a table makes about one row, so the
+// statement must read a family's redeemable rows whatever that average is. The fixture is
+// TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsThanForOneOf100's, with 50,000 more
+// families of one row. It fails where the delete's call over the 10,000-row family reads more
+// shared blocks than the same call over the 100-row families, under either plan. The rule's own
+// delete is the control, held to failing that comparison under each mode.
+func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsAmongManyFamiliesOfOneRow(t *testing.T) {
+	ctx := context.Background()
+	_, pool := newStore(t)
+	if _, err := pool.Exec(ctx, `alter table oauth_refresh_tokens set (autovacuum_enabled = false)`); err != nil {
+		t.Fatalf("turn off the table's autovacuum: %v", err)
+	}
+	var base time.Time
+	if err := pool.QueryRow(ctx, `select now() + interval '30 days'`).Scan(&base); err != nil {
+		t.Fatalf("read the time the bands count from: %v", err)
+	}
+	for _, seed := range []string{refreshSweepCandidatesSeed, refreshSweepRestSeed} {
+		if _, err := pool.Exec(ctx, seed, base); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	if _, err := pool.Exec(ctx, refreshSweepSingleFamiliesSeed, 50000); err != nil {
+		t.Fatalf("seed the families of one row: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `analyze oauth_refresh_tokens`); err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+
+	type call struct {
+		statement, mode string
+		size            int
+	}
+	blocks := map[call]float64{}
+	plans := map[call]json.RawMessage{}
+	for _, size := range []int{100, 10000} {
+		rows, err := pool.Query(ctx, `select signature from oauth_refresh_tokens where signature ~ $1 order by signature`, fmt.Sprintf(`^c-[0-9]{4}-%d$`, size))
+		if err != nil {
+			t.Fatalf("read the candidates of the families of %d rows: %v", size, err)
+		}
+		signatures, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || len(signatures) != 1000 {
+			t.Fatalf("the families of %d rows have %d candidates (%v), want 1,000", size, len(signatures), err)
+		}
+		for _, mode := range explaintest.PlanCacheModes {
+			for statement, sql := range map[string]string{"sweepRefreshDelete": oauthstore.SweepRefreshDelete, "refreshDeleteByTheRule": refreshDeleteByTheRule} {
+				c := call{statement, mode, size}
+				plan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, pool, explaintest.Statement{SQL: sql, Args: []any{signatures}}, mode, "json"))
+				label := fmt.Sprintf("%s over families of %d rows among many families of one row under %s", statement, size, mode)
+				if statement == "sweepRefreshDelete" {
+					if unkeyed := explaintest.ScansWithoutIndexCondOf(t, plan, "oauth_refresh_tokens"); len(unkeyed) > 0 {
+						t.Errorf("%s reads oauth_refresh_tokens with no index condition %v:\n%s", label, unkeyed, explaintest.Outline(t, plan))
+					}
+					if !slices.ContainsFunc(explaintest.Nodes(t, plan), func(n explaintest.Node) bool {
+						return n.Relation == "oauth_refresh_tokens" && n.Loops == 1000
+					}) {
+						t.Fatalf("%s runs no read of oauth_refresh_tokens 1,000 times, so the fixture does not make it check each candidate's family:\n%s", label, explaintest.Outline(t, plan))
+					}
+				}
+				node := explaintest.Nodes(t, plan)[0]
+				blocks[c], plans[c] = node.SharedHitBlocks+node.SharedReadBlocks, plan
+				t.Logf("%s: %.0f shared blocks; index scans %v", label, blocks[c], explaintest.IndexScans(t, plan))
+			}
+		}
+	}
+
+	requireNoMoreBlocks := func(tb testing.TB, statement, mode string) {
+		tb.Helper()
+		small, large := call{statement, mode, 100}, call{statement, mode, 10000}
+		if blocks[large] > blocks[small] {
+			tb.Errorf("%s's %s plan read %.0f shared blocks for 1,000 candidates of the 10,000-row family and %.0f for 1,000 of the 100-row families, among 50,000 families of one row; want no more for the larger family\n10,000-row family:\n%s",
+				statement, mode, blocks[large], blocks[small], explaintest.Outline(tb, plans[large]))
+		}
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		requireNoMoreBlocks(t, "sweepRefreshDelete", mode)
+		explaintest.RequireControlFails(t, "refreshDeleteByTheRule's "+mode+" plan", "the control",
+			"a family check that reads a family's redeemable rows from one that reads every active row of the family",
+			plans[call{"refreshDeleteByTheRule", mode, 10000}],
+			func(tb testing.TB) { requireNoMoreBlocks(tb, "refreshDeleteByTheRule", mode) })
+	}
+}
