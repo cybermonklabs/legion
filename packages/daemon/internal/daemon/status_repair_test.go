@@ -85,7 +85,7 @@ func openStatusRepairLifecycle(t *testing.T, pool *store.Pool, records record.St
 		if err != nil {
 			return err
 		}
-		_, err = records.OpenTreeLifecycle(context.Background(), tx, project, tree, treelifecycle.AuthorityWorkflow)
+		_, err = records.OpenTreeLifecycle(ctx, tx, project, tree, treelifecycle.AuthorityWorkflow)
 		return err
 	}); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", tree, err)
@@ -224,7 +224,7 @@ func putStatusRepairSlot(t *testing.T, pool *store.Pool, records record.Store, i
 		if err != nil {
 			return err
 		}
-		_, err = records.OpenTreeLifecycle(context.Background(), tx, project, issue, treelifecycle.AuthorityWorkflow)
+		_, err = records.OpenTreeLifecycle(ctx, tx, project, issue, treelifecycle.AuthorityWorkflow)
 		return err
 	}); err != nil {
 		t.Fatalf("seed the slot of %s: %v", issue, err)
