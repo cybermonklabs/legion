@@ -62,6 +62,7 @@ UNKNOWN=sha256:9f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a3021
 BROWSER=sha256:60718293a4b5c6d760718293a4b5c6d760718293a4b5c6d760718293a4b5c6d7
 PGVECTOR_TEXTSEARCH=sha256:718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8
 PGVECTOR_DOCKERFILE=.github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+LLVM_DOCKERFILE=.github/llvm/llvm.Dockerfile
 BUILT_WORKFLOW=.github/workflows/ci-image-build.yaml
 PGVECTOR_LABEL=legion.pgvector-textsearch-image.source-sha256
 BROWSER_LABEL=legion.browser-image.source-sha256
@@ -128,8 +129,7 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
     "$root/.github/actions/pull-test-images" \
-    "$root/.github/pgvector-textsearch" \
-    "$root/.github/llvm" \
+    "$root/.github/pgvector-textsearch" "$root/.github/llvm" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" "$root/packages/daemon/internal/testnats" \
     "$root/packages/daemon/internal/ompsessions" \
@@ -220,11 +220,9 @@ YAML
 FROM $REGISTRY@$NATS
 RUN echo the pgvector textsearch image
 YAML
-  # BUILT_IMAGES is part of the gate's reach even before an image has a row, so this recipe
-  # belongs in every fixture just like the browser and pgvector recipes.
-  cat > "$root/.github/llvm/llvm.Dockerfile" <<YAML
+  cat > "$root/$LLVM_DOCKERFILE" <<YAML
 FROM $REGISTRY@$NATS
-RUN echo the LLVM toolchain image
+RUN echo the llvm toolchain image
 YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build
