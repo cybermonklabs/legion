@@ -22,9 +22,8 @@ function dispatchField(error: Error, field: "code" | "hint"): string | undefined
 /**
  * Coerce an unknown thrown value into a human-readable message.
  *
- * A refusal Dispatch decided reads `<CODE>: <message>`, because `skill://dispatch` has every agent
- * branch on an error's code rather than on its words, and the code was in no line the command
- * printed: a reader had to run the same call through curl to see it (reported by the tree of
+ * A refusal Dispatch decided reads `<CODE>: <message>`; the code was in no line the command
+ * printed, so a reader had to run the same call through curl to see it (reported by the tree of
  * dispatch://INFRA-1523). A message that already opens with its own code is left as it is, and
  * every other thrown value prints as it always did. Where Dispatch gave a hint beside its refusal,
  * it follows the message after "; ", since the hint says where to look next. Every text it
