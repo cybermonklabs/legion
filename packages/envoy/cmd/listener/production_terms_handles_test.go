@@ -90,14 +90,16 @@ type handleOrigin struct {
 	why    string
 }
 
-// resolveHandle is where expr, a handle or the watcher that holds one in in's body, comes from:
-// result index of it where it answers several. A handle's copy that counts its sends
-// (bus.KeyValue.CountingSends) is of the handle's bucket. The handle parameter of a function
-// literal kvchunk.Write alone calls (heads: it reaches Write's head argument and is used nowhere
-// but as such an argument) is the handle that Write call was handed, whose write the walk reads at
-// the call, so it comes from nowhere of its own. A parameter of any other function literal is
-// unknown: whoever calls that literal chooses its handle, and that holds for a literal Write is
-// handed that is also called, passed or kept anywhere else.
+// resolveHandle is where expr, a handle or the watcher that holds one in in's body, comes from,
+// reading the result index of it where it answers several. A handle's copy that counts its sends
+// (bus.KeyValue.CountingSends) is of the handle's bucket. A parameter of in is that parameter,
+// whose handle the walk reads from the argument at each call of in, and each value in's body sets
+// it to. The handle parameter of a function literal kvchunk.Write alone calls (heads: it reaches
+// Write's head argument and is used nowhere but as such an argument) is the handle that Write call
+// was handed, whose write the walk reads at the call, and each value the literal sets it to: it
+// comes from nowhere of its own until the literal sets it. A parameter of any other function
+// literal is unknown: whoever calls that literal chooses its handle, and that holds for a literal
+// Write is handed that is also called, passed or kept anywhere else.
 func (p *writerProgram) resolveHandle(expr ast.Expr, in *writerFunction, index int, seen map[ast.Expr]bool) []handleOrigin {
 	expr = ast.Unparen(expr)
 	if seen[expr] {
@@ -122,27 +124,26 @@ func (p *writerProgram) resolveHandle(expr ast.Expr, in *writerFunction, index i
 		if !ok {
 			return unknown("the value")
 		}
+		// A parameter is also each value its function sets it to, which recordSets records as it
+		// does a local variable's.
+		var origins []handleOrigin
 		if param, ok := p.params[variable]; ok {
-			if param.in == in {
-				return []handleOrigin{{param: param.index}}
+			if param.in != in {
+				return unknown("a parameter of " + param.in.name + ",")
 			}
-			return unknown("a parameter of " + param.in.name + ",")
-		}
-		if lit := p.literalParams[variable]; lit != nil {
+			origins = append(origins, handleOrigin{param: param.index})
+		} else if lit := p.literalParams[variable]; lit != nil {
 			// kvchunk.Write calls a head with the handle Write was handed (writeHandle reads it as
-			// call.Args[1]); a literal no Write is handed, or one also called or held anywhere
-			// else, may be called with any handle.
-			if p.heads[lit] {
-				return nil
+			// call.Args[1]), and the head writes through that handle or one it sets the parameter
+			// to; a literal no Write is handed, or one also called or held anywhere else, may be
+			// called with any handle.
+			if !p.heads[lit] {
+				return unknown("a parameter of a function literal,")
 			}
-			return unknown("a parameter of a function literal,")
-		}
-		values := p.assigned[variable]
-		if len(values) == 0 {
+		} else if len(p.assigned[variable]) == 0 {
 			return unknown("the variable")
 		}
-		var origins []handleOrigin
-		for _, value := range values {
+		for _, value := range p.assigned[variable] {
 			origins = append(origins, p.resolveHandle(value.value, value.in, value.index, seen)...)
 		}
 		return origins

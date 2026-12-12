@@ -36,8 +36,8 @@ type writerProgram struct {
 	// of a function literal to the literal.
 	params        map[*types.Var]writerParam
 	literalParams map[*types.Var]*ast.FuncLit
-	// assigned is what each local variable is set to, and fieldSets what each struct field is set
-	// to, in a composite literal or an assignment.
+	// assigned is what each variable, a parameter included, is set to, and fieldSets what each
+	// struct field is set to, in a composite literal or an assignment.
 	assigned  map[*types.Var][]writerValue
 	fieldSets map[*types.Var][]writerValue
 	// callers are the production calls of each function of the three packages.
@@ -45,9 +45,10 @@ type writerProgram struct {
 	// heads are the function literals kvchunk.Write alone calls: each reaches Write's head argument
 	// (reachHeads) and is used nowhere but as such an argument (headOnly). Write calls such a
 	// literal with the handle that Write call was handed, so resolveHandle reads a write through
-	// the literal's handle parameter at the Write call. A literal outside heads is called by
-	// whoever holds it, with a handle of that caller's choosing: so is a literal Write is handed
-	// that is also called, passed or kept anywhere else.
+	// the literal's handle parameter at the Write call, and as each handle the literal sets that
+	// parameter to. A literal outside heads is called by whoever holds it, with a handle of that
+	// caller's choosing: so is a literal Write is handed that is also called, passed or kept
+	// anywhere else.
 	heads map[*ast.FuncLit]bool
 	// literalUses is where each function literal stands, and variableUses where each use of a
 	// variable of function type stands, which headOnly reads. They hold these expressions alone,
@@ -227,7 +228,6 @@ func loadWriterProgram() (*writerProgram, error) {
 		}),
 		checked: map[string]*types.Package{},
 		info: &types.Info{
-			Types:      map[ast.Expr]types.TypeAndValue{},
 			Defs:       map[*ast.Ident]types.Object{},
 			Uses:       map[*ast.Ident]types.Object{},
 			Selections: map[*ast.SelectorExpr]*types.Selection{},
@@ -250,17 +250,10 @@ func loadWriterProgram() (*writerProgram, error) {
 		return nil, err
 	}
 	program := &writerProgram{
-		fset:          fset,
-		info:          modules.info,
-		root:          root,
-		files:         modules.files,
-		functions:     map[*types.Func]*writerFunction{},
-		byName:        map[string]*writerFunction{},
-		params:        map[*types.Var]writerParam{},
-		literalParams: map[*types.Var]*ast.FuncLit{},
-		assigned:      map[*types.Var][]writerValue{},
-		fieldSets:     map[*types.Var][]writerValue{},
-		callers:       map[*types.Func][]writerCall{},
+		fset:  fset,
+		info:  modules.info,
+		root:  root,
+		files: modules.files,
 	}
 	sent, ok := busPackage.Scope().Lookup("Sent").(*types.TypeName)
 	if !ok {
@@ -326,11 +319,18 @@ func writerFieldName(selection *types.Selection) string {
 // index records the three packages' functions, their parameters, what each variable and field is
 // set to, every production call, and where each function literal and each use of a variable of
 // function type stands, then the function literals kvchunk.Write alone calls (heads), from the
-// head argument of each production call of Write (reachHeads). heads, literalUses and
-// variableUses start empty on each call, since index runs again when a file is added
-// (plantSessionFile, which resets only the maps it names) and they must be the ones the files
+// head argument of each production call of Write (reachHeads). It makes each of these maps anew,
+// since index runs again when a file is added (plantSessionFile) and they must hold what the files
 // now hold.
 func (p *writerProgram) index() {
+	p.functions = map[*types.Func]*writerFunction{}
+	p.byName = map[string]*writerFunction{}
+	p.params = map[*types.Var]writerParam{}
+	p.literalParams = map[*types.Var]*ast.FuncLit{}
+	p.assigned = map[*types.Var][]writerValue{}
+	p.fieldSets = map[*types.Var][]writerValue{}
+	p.callers = map[*types.Func][]writerCall{}
+	p.heads = map[*ast.FuncLit]bool{}
 	p.literalUses = map[*ast.FuncLit]writerUse{}
 	p.variableUses = map[*types.Var][]writerUse{}
 	for path, files := range p.files {
@@ -376,7 +376,6 @@ func (p *writerProgram) index() {
 			}
 		}
 	}
-	p.heads = map[*ast.FuncLit]bool{}
 	seen := map[ast.Expr]bool{}
 	for _, call := range p.callers[p.chunkWrite] {
 		if p.chunkHead < len(call.call.Args) {
@@ -388,11 +387,11 @@ func (p *writerProgram) index() {
 // reachHeads adds to heads each function literal expr carries that is used nowhere but as a head
 // argument of kvchunk.Write (headOnly): expr itself where it is one; for a parameter of a declared
 // function of the three packages, each argument a production call of that function hands it; for
-// a local variable, each value it is set to that answers one result. Any other expression (a
-// field, a call's result, a method value, a package-level variable) can be set where the walk
-// does not look, so it reaches nothing: a literal that flows to Write only through one stays out
-// of heads, and a write through its handle parameter fails the inventory. seen ends a loop
-// through variables and parameters that carry each other.
+// a local variable, each value it is set to. Any other expression (a field, a call's result, a
+// method value, a package-level variable) can be set where the walk does not look, so it reaches
+// nothing: a literal that flows to Write only through one stays out of heads, and a write through
+// its handle parameter fails the inventory. seen ends a loop through variables and parameters
+// that carry each other.
 func (p *writerProgram) reachHeads(expr ast.Expr, seen map[ast.Expr]bool) {
 	expr = ast.Unparen(expr)
 	if seen[expr] {
@@ -421,9 +420,7 @@ func (p *writerProgram) reachHeads(expr ast.Expr, seen map[ast.Expr]bool) {
 			return
 		}
 		for _, value := range p.assigned[variable] {
-			if _, several := p.info.TypeOf(value.value).(*types.Tuple); !several {
-				p.reachHeads(value.value, seen)
-			}
+			p.reachHeads(value.value, seen)
 		}
 	}
 }
