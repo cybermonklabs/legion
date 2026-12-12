@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // holding returns an outbox on deps whose instance holds the publisher hold's row for the next
@@ -166,8 +167,8 @@ func TestABackedOffEventHoldsBackOnlyItsDestination(t *testing.T) {
 func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	// The stream is narrowed by hand below, so the client holds its keeper off (keeperHeld).
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithKeepInterval(keeperHeld))
+	capturing := bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -177,18 +178,10 @@ func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	info, err := js.StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatalf("read the stream: %v", err)
-	}
-	capturing := info.Config
-	notAgents := info.Config
-	notAgents.Subjects = slices.DeleteFunc(slices.Clone(capturing.Subjects), func(subject string) bool {
+	notAgents := slices.DeleteFunc(slices.Clone(capturing.Subjects), func(subject string) bool {
 		return subject == contracts.AgentTopicPrefix+">"
 	})
-	if _, err := js.UpdateStream(&notAgents); err != nil {
-		t.Fatalf("stop the stream capturing agent subjects: %v", err)
-	}
+	bustest.SetStreamSubjects(t, js, notAgents)
 
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -203,9 +196,7 @@ func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 	first := write("first")
 	stop, retryNow := stageBlockedRetry(t, wiredOutbox(t, database, client, client, broker), first.ID, nil)
 	defer stop()
-	if _, err := js.UpdateStream(&capturing); err != nil {
-		t.Fatalf("let the stream capture agent subjects again: %v", err)
-	}
+	bustest.SetStreamSubjects(t, js, capturing.Subjects)
 	second, third := write("second"), write("third")
 	topic := "notifications.dispatch.issue.T-1.message.created"
 	waitFor(t, "the later events on the topic family while the session route is backed off", func() bool {
@@ -402,14 +393,13 @@ func TestASessionTakesAnOwnersEventsInOrderThroughAFailedTopicPublish(t *testing
 	t.Run("control both events on the session subject", keepsTheOrderOnTheSessionsOwnSubject)
 }
 
-// sessionOrderRig is an outbox's stream with a reader of it, the stream's configuration as it
-// started, which refuse narrows and captureAgain puts back, and issue T-1, whose route is S. The
-// outbox's client holds its keeper off (keeperHeld), so a narrowed stream stays narrowed.
+// sessionOrderRig is an outbox's stream with a reader of it, its original subjects, which refuse
+// narrows and captureAgain puts back, and issue T-1, whose route is S.
 type sessionOrderRig struct {
 	client    *bus.Client
 	reader    *natsgo.Conn
 	js        natsgo.JetStreamContext
-	capturing natsgo.StreamConfig
+	capturing []string
 	database  *store.Store
 	broker    *events.Broker
 }
@@ -417,7 +407,8 @@ type sessionOrderRig struct {
 func newSessionOrderRig(t *testing.T) sessionOrderRig {
 	t.Helper()
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithKeepInterval(keeperHeld))
+	capturing := bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -427,38 +418,28 @@ func newSessionOrderRig(t *testing.T) sessionOrderRig {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	info, err := js.StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatalf("read the stream: %v", err)
-	}
 	database := storetest.Open(t)
 	route := "session:S"
 	seedIssue(t, database, "T-1", &route)
-	return sessionOrderRig{client: client, reader: reader, js: js, capturing: info.Config, database: database, broker: events.NewBroker()}
+	return sessionOrderRig{client: client, reader: reader, js: js, capturing: capturing.Subjects, database: database, broker: events.NewBroker()}
 }
 
 // refuse has the stream capture no subject under prefix, so NATS answers a publish there with no
 // responders.
 func (r sessionOrderRig) refuse(t *testing.T, prefix string) {
 	t.Helper()
-	narrowed := r.capturing
-	narrowed.Subjects = slices.DeleteFunc(slices.Clone(r.capturing.Subjects), func(subject string) bool {
+	narrowed := slices.DeleteFunc(slices.Clone(r.capturing), func(subject string) bool {
 		return strings.HasPrefix(subject, prefix)
 	})
-	if len(narrowed.Subjects) == len(r.capturing.Subjects) {
-		t.Fatalf("no stream subject is under %q: %v", prefix, r.capturing.Subjects)
+	if len(narrowed) == len(r.capturing) {
+		t.Fatalf("no stream subject is under %q: %v", prefix, r.capturing)
 	}
-	if _, err := r.js.UpdateStream(&narrowed); err != nil {
-		t.Fatalf("stop the stream capturing %s: %v", prefix, err)
-	}
+	bustest.SetStreamSubjects(t, r.js, narrowed)
 }
 
 func (r sessionOrderRig) captureAgain(t *testing.T) {
 	t.Helper()
-	capturing := r.capturing
-	if _, err := r.js.UpdateStream(&capturing); err != nil {
-		t.Fatalf("let the stream capture every subject again: %v", err)
-	}
+	bustest.SetStreamSubjects(t, r.js, r.capturing)
 }
 
 func (r sessionOrderRig) write(t *testing.T, actor model.Actor, body string) model.Event {
@@ -951,8 +932,9 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 	t.Run("a stream that never answers", func(t *testing.T) {
 		t.Parallel()
 		server, url := testnats.Start(t)
+		bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 		ack := clocktest.New(time.Time{})
-		client, err := bus.ConnectOwningStream([]string{url}, bus.WithPublishAcknowledgementClock(ack))
+		client, err := bus.Connect([]string{url}, bus.WithPublishAcknowledgementClock(ack))
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
@@ -980,9 +962,10 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 	t.Run("a lost connection", func(t *testing.T) {
 		t.Parallel()
 		_, url := testnats.Start(t)
+		bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 		proxy := testnats.StartProxy(t, url)
 		windows := clocktest.New(time.Time{})
-		client, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithPromptReconnect(), bus.WithWindowClock(windows))
+		client, err := bus.Connect([]string{proxy.URL()}, bus.WithPromptReconnect(), bus.WithWindowClock(windows))
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
