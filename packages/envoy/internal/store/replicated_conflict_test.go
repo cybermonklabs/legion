@@ -46,25 +46,27 @@ func openReplicatedRegistry(t *testing.T, options ...OpenOption) (*testnats.Clus
 	return cluster, reg
 }
 
-// raceRoles has the next conditional write of reg's role claims lose a race to a write of its key
-// still being replicated (testnats.Cluster.RaceKeyValue).
 type racedHeaderDeleteKV struct {
 	*testnats.RacedKeyValue
 	base bus.KeyValue
 }
 
-func (kv *racedHeaderDeleteKV) DeleteWithHeader(key string, revision uint64, header natsgo.Header) error {
+func (kv *racedHeaderDeleteKV) DeleteWithHeader(ctx context.Context, key string, revision uint64, header natsgo.Header) error {
 	if kv.Lost() == 0 {
 		return kv.RacedKeyValue.Delete(key, natsgo.LastRevision(revision))
 	}
-	return kv.base.DeleteWithHeader(key, revision, header)
+	return kv.base.DeleteWithHeader(ctx, key, revision, header)
 }
 
+// raceRoles has the next conditional write of reg's role claims lose a race to a write of its key
+// still being replicated (testnats.Cluster.RaceKeyValue), through the legacy handle and its
+// jetstream twin alike (withTwin), since a role claim write given its caller's context goes
+// through the jetstream handle.
 func raceRoles(t *testing.T, cluster *testnats.Cluster, reg *Registry) *testnats.RacedKeyValue {
 	t.Helper()
 	base := reg.roleKV
 	race := cluster.RaceKeyValue(t, base.Legacy(), 1)
-	reg.roleKV = bus.NewKeyValue(&racedHeaderDeleteKV{RacedKeyValue: race, base: base}, base.WatchHandle(), base.Streams())
+	reg.roleKV = withTwin(&racedHeaderDeleteKV{RacedKeyValue: race, base: base}, base)
 	return race
 }
 

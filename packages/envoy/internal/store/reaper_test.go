@@ -537,7 +537,7 @@ func (kv *endedContextRoleKeyValue) Delete(key string, opts ...natsgo.DeleteOpt)
 	return errors.New("nats: no responders available for request")
 }
 
-func (kv *endedContextRoleKeyValue) DeleteWithHeader(key string, revision uint64, _ natsgo.Header) error {
+func (kv *endedContextRoleKeyValue) DeleteWithHeader(_ context.Context, key string, revision uint64, _ natsgo.Header) error {
 	return kv.Delete(key, natsgo.LastRevision(revision))
 }
 
@@ -710,7 +710,7 @@ func (kv *blockedDeleteRoleKeyValue) Delete(key string, opts ...natsgo.DeleteOpt
 	return errors.New("nats: no responders available for request")
 }
 
-func (kv *blockedDeleteRoleKeyValue) DeleteWithHeader(key string, revision uint64, _ natsgo.Header) error {
+func (kv *blockedDeleteRoleKeyValue) DeleteWithHeader(_ context.Context, key string, revision uint64, _ natsgo.Header) error {
 	return kv.Delete(key, natsgo.LastRevision(revision))
 }
 
@@ -890,11 +890,11 @@ func (kv *refusedGetRoleKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) e
 	return kv.KeyValue.Delete(key, opts...)
 }
 
-func (kv *refusedGetRoleKeyValue) DeleteWithHeader(key string, revision uint64, header natsgo.Header) error {
+func (kv *refusedGetRoleKeyValue) DeleteWithHeader(ctx context.Context, key string, revision uint64, header natsgo.Header) error {
 	kv.mu.Lock()
 	kv.deletes++
 	kv.mu.Unlock()
-	return kv.base.DeleteWithHeader(key, revision, header)
+	return kv.base.DeleteWithHeader(ctx, key, revision, header)
 }
 
 // counts is how many reads the outage refused and how many deletes reached the bucket. They are

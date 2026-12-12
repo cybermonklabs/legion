@@ -294,7 +294,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		// client meets as a 503 to retry.
 		var answered bool
 		revision, answered, err = bus.BoundedOn(tries, roles, func() (uint64, error) {
-			return roles.Update(req.Role, data, writeRev)
+			return roles.UpdateWithin(tries, req.Role, data, writeRev)
 		})
 		if !answered {
 			err = fmt.Errorf("write role %s's claim: %w", req.Role, err)

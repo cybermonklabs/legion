@@ -255,8 +255,17 @@ type grantThenAnother struct {
 
 func (kv *grantThenAnother) Update(key string, value []byte, last uint64) (uint64, error) {
 	revision, err := kv.KeyValue.Update(key, value, last)
-	if err != nil || key != kv.role {
-		return revision, err
+	if err == nil {
+		kv.landed(key, value)
+	}
+	return revision, err
+}
+
+// landed keeps value and runs then, once, when value is the first record of role naming claimant
+// that an update through this handle or its jetstream twin (grantThenAnotherJS) has landed.
+func (kv *grantThenAnother) landed(key string, value []byte) {
+	if key != kv.role {
+		return
 	}
 	if claim, decodeErr := store.DecodeRoleClaim(value); decodeErr == nil && claim.HolderSessionID == kv.claimant {
 		written := slices.Clone(value)
@@ -264,7 +273,6 @@ func (kv *grantThenAnother) Update(key string, value []byte, last uint64) (uint6
 			kv.then()
 		}
 	}
-	return revision, err
 }
 
 // requireRoleReadClaimedAt reads GET /v1/roles/<role> through the rig's routes, after step, and

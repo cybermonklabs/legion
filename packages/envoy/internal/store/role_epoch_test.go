@@ -1066,7 +1066,10 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 			t.Fatalf("seed %s's interest: %v", holderB, err)
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		// The claim's tries leave the rollback a third of this budget (claimTriesContext), and the
+		// rollback's interest write is sent under that reserve only while more than the bus's
+		// 100 ms margin before its deadline is left (bus.KeyValue.UpdateWithin).
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer cancel()
 		_, _, err := reg2.SetRoleWithPrevious(ctx, RoleClaimRequest{
 			SessionID:        holderB,

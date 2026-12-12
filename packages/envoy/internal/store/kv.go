@@ -210,9 +210,8 @@ type openOpts struct {
 	legacySubjects LegacySubjectCounter
 	// reaperCounters are WithReaperCounters', none unless the listener passes them.
 	reaperCounters ReaperCounters
-	// bucketWrap wraps the interest bucket's legacy handle (WithBucketWrap), nil unless a test sets
-	// it.
-	bucketWrap func(nats.KeyValue) nats.KeyValue
+	// bucketWrap wraps the interest bucket's handle (WithBucketWrap), nil unless a test sets it.
+	bucketWrap func(bus.KeyValue) bus.KeyValue
 	// roleScan is the role claim scan's test seams (roleScanSeams), all off unless this package's
 	// tests set them.
 	roleScan roleScanSeams
@@ -297,13 +296,15 @@ func WithReaperCounters(counters ReaperCounters) OpenOption {
 	return func(o *openOpts) { o.reaperCounters = counters }
 }
 
-// WithBucketWrap wraps the legacy handle of the interest bucket Open opens, so a test sees or holds
-// each call the registry makes through it: wrap is given the handle bus.EnsureKeyValue opened, and
-// what it answers is paired with that handle's own connection (bus.NewKeyValue), so every call
-// through it is bounded and watched as one through the handle itself. A watcher's move to another
-// connection (Rewatch) opens a handle of its own, which the wrap does not reach. The listener
-// passes none.
-func WithBucketWrap(wrap func(nats.KeyValue) nats.KeyValue) OpenOption {
+// WithBucketWrap wraps the handle of the interest bucket Open opens, so a test sees or holds each
+// call the registry makes through it: wrap is given the handle bus.EnsureKeyValue opened, and
+// answers the handle the registry uses in its place, which a test builds over the given handle's
+// own jetstream handle and connection (bus.NewKeyValue), wrapping its legacy handle and the
+// jetstream handle a write under its caller's context goes through (bus.KeyValue.WatchHandle)
+// alike, so every call through it is bounded and watched as one through the handle itself. A
+// watcher's move to another connection (Rewatch) opens a handle of its own, which the wrap does
+// not reach. The listener passes none.
+func WithBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) OpenOption {
 	return func(o *openOpts) { o.bucketWrap = wrap }
 }
 
@@ -378,7 +379,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 		return nil, err
 	}
 	if opts.bucketWrap != nil {
-		kv = bus.NewKeyValue(opts.bucketWrap(kv.Legacy()), kv.WatchHandle(), kv.Streams())
+		kv = opts.bucketWrap(kv)
 	}
 	roleKV, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: opts.replicas, Storage: nats.FileStorage})
 	if err != nil {

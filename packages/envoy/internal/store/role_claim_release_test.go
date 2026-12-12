@@ -275,12 +275,12 @@ func (kv *racingEachDeleteKeyValue) Delete(key string, opts ...natsgo.DeleteOpt)
 	return kv.KeyValue.Delete(key, opts...)
 }
 
-func (kv *racingEachDeleteKeyValue) DeleteWithHeader(key string, revision uint64, header natsgo.Header) error {
+func (kv *racingEachDeleteKeyValue) DeleteWithHeader(ctx context.Context, key string, revision uint64, header natsgo.Header) error {
 	kv.deletes++
 	if kv.deletes <= kv.racedDeletes {
 		kv.beforeDelete()
 	}
-	return kv.base.DeleteWithHeader(key, revision, header)
+	return kv.base.DeleteWithHeader(ctx, key, revision, header)
 }
 
 // raceReleaseWith lands the write wins makes against role under each of the first races
@@ -290,7 +290,7 @@ func (kv *racingEachDeleteKeyValue) DeleteWithHeader(key string, revision uint64
 func raceReleaseWith(t *testing.T, reg *Registry, role string, races int, wins func()) *racingEachDeleteKeyValue {
 	t.Helper()
 	racing := &racingEachDeleteKeyValue{KeyValue: reg.roleKV.Legacy(), base: reg.roleKV, racedDeletes: races, beforeDelete: wins}
-	reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+	reg.roleKV = withTwin(racing, reg.roleKV)
 	return racing
 }
 
@@ -712,7 +712,7 @@ func TestAMarkThatRacesItsOwnHoldersRenewalLandsOnTheClaimThatStands(t *testing.
 			t.Errorf("the holder's renewal that wins the race: %v", err)
 		}
 	}
-	reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+	reg.roleKV = withTwin(racing, reg.roleKV)
 
 	if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}); err != nil {
 		t.Fatalf("hand %s's role back under its own renewal: %v", role, err)
@@ -743,7 +743,7 @@ func TestAMarkThatRacesAnotherProcessMarksNothing(t *testing.T) {
 	racing.beforeFirstUpdate = func() {
 		claimRoleAs(t, reg, holder, "example-host", role, roleClaimSecondInstance)
 	}
-	reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+	reg.roleKV = withTwin(racing, reg.roleKV)
 
 	if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}); err != nil {
 		t.Fatalf("hand %s's role back under another process's claim: %v", role, err)
@@ -793,7 +793,7 @@ func TestAMarkThatRacesAFreshGrantByItsOwnProcessMarksNothing(t *testing.T) {
 				claimRoleAs(t, reg, holder, "example-host", role, roleClaimInstance)
 				granted = storedRoleClaim(t, reg, role)
 			}
-			reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+			reg.roleKV = withTwin(racing, reg.roleKV)
 
 			if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}); err != nil {
 				t.Fatalf("hand %s's role back under its own process's fresh grant: %v", role, err)
@@ -859,7 +859,7 @@ func TestAHandBackLeavesAClaimRenewedUnderEveryWriteUnmarked(t *testing.T) {
 			}
 		},
 	}
-	reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+	reg.roleKV = withTwin(racing, reg.roleKV)
 
 	_, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{})
 

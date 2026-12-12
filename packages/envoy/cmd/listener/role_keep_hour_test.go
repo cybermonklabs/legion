@@ -123,10 +123,14 @@ func newHourRigOn(t *testing.T, uri string) *hourRig {
 	t.Helper()
 	rig := &hourRig{t: t, uri: uri, ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
 	for i := range rig.listeners {
-		harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, uri), session.WithSessionClock(rig.sessionClock.Now))
+		// Route budgets and registry claim timers share a clock held to the give-up,
+		// separate from session age, kept-copy age and delivery waits.
+		routeClock := heldToTheGiveUp(t)
+		harness := newListenerDeliveryHarnessWith(t, setupPublishTestClientOn(t, uri), []store.OpenOption{store.WithTimerClock(routeClock)}, session.WithSessionClock(rig.sessionClock.Now))
 		l := &hourListener{harness: harness, cfg: harness.config, sweep: newKeptRoleSweep()}
 		l.cfg.now = rig.now
 		l.route = harness.publishDeps(t)
+		l.route.clock = routeClock
 		l.route.delivery = &l.cfg
 		l.rewire(t)
 		rig.listeners[i] = l

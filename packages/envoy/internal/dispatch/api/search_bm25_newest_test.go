@@ -85,7 +85,7 @@ func TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops(t *testing.T
 		if err != nil {
 			t.Fatalf("%s: begin the read's transaction: %v", name, err)
 		}
-		read, err := readBM25(ctx, tx, parameters, SearchStatementBound)
+		read, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
 		_ = tx.Rollback(context.WithoutCancel(ctx))
 		if err != nil {
 			t.Fatalf("%s: run the bm25 read: %v", name, err)
