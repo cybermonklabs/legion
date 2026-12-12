@@ -415,6 +415,26 @@ else
     "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the store .*/s-unlistable-store cannot be listed (\[Errno 13\] Permission denied: .*), so an artifact it keeps that its artifacts.json does not name is unknown"}$'):$(contains "$out" Traceback):$(contains "$out" '"job_id": 101, .*"status": "pass"'):$(contains "$out" '"job_id": 102, .*"status": "pass"'):$(contains "$out" '^{"run": null, "unknown": "no record of the run holds an entry of the required file scripts/bz/c.test.ts')" 1:2:true:false:true:true:true)"
 fi
 
+echo "case: an artifact-named link in the store whose target the reader may not reach is UNKNOWN on a run line that names it, and the reader reads on"
+# A store the reader may list and search can hold a symbolic link named as an artifact, whose target
+# lies under a directory of mode 000, and which its artifacts.json does not name. held()'s stat of it
+# follows the link and fails with PermissionError. One run line names the entry and the error, and
+# both jobs' runs still print. Root reaches the target anyway, so the case needs an unprivileged
+# user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  linked_store="$work/s-linked-entry"
+  two_job_store "$linked_store"
+  mkdir -p "$work/locked-target/leg"
+  ln -s "$work/locked-target/leg" "$linked_store/bazel-bep-bz-bz-9"
+  chmod 000 "$work/locked-target"
+  read_store "$linked_store"
+  chmod 755 "$work/locked-target"
+  check "an artifact-named link into a directory of mode 000: exits 1, naming the entry and the error, with no traceback, beside both jobs' runs" \
+    "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the store.s bazel-bep-bz-bz-9 cannot be looked up (\[Errno 13\] Permission denied: .*/s-linked-entry/bazel-bep-bz-bz-9.), so an artifact it keeps that its artifacts.json does not name is unknown"}$'):$(contains "$out" Traceback):$(contains "$out" '"job_id": 101, .*"status": "pass"'):$(contains "$out" '"job_id": 102, .*"status": "pass"')" 1:1:true:false:true:true)"
+fi
+
 echo "case: an artifact name longer than the filesystem allows, from the store's jobs.json or artifacts.json, is UNKNOWN by name"
 # The store's jobs.json can hold a job id of 300 digits, and its artifacts.json a bazel-bep name of
 # 300 characters: the lookup of either artifact's directory fails with ENAMETOOLONG. Each stays an
@@ -1962,6 +1982,30 @@ else
   chmod 755 "$unwritable_store"
   check "a store of mode 0555: exits 1, naming the store once and the artifact it cannot unpack, with no traceback, and leaves the store empty" \
     "$(is "$status:$(grep -c 'cannot keep this read' <<<"$out"):$(contains "$out" '^{"run": "16", "unknown": "the store .*/s-unwritable cannot keep this read.s inventory or job list (\[Errno 13\] Permission denied: '):$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 could not be unpacked: \[Errno 13\] Permission denied: '):$(contains "$out" Traceback):$(find "$unwritable_store" -mindepth 1 | wc -l)" 1:1:true:true:false:0)"
+fi
+
+echo "case: a live read whose store cannot keep its inventory leaves the store's job list as it was"
+# A store of mode 0555 holding an earlier read's jobs.json, which the reader may still write: the
+# inventory cannot be staged in the store, so the read must not write the job list either, or an
+# offline read would find a job list without its inventory. The file keeps its bytes, one run line
+# names the store, and the job's line says why its artifact is not read. Root writes the store
+# anyway, so the case needs an unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/45/zip)"
+  answer "actions/runs/18" '{"id": 18, "run_attempt": 1}'
+  answer "actions/runs/18/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+  answer "actions/runs/18/artifacts?per_page=100" '{"artifacts": [{"id": 45, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+  kept_jobs_store="$work/s-kept-jobs"
+  store "$kept_jobs_store" "$work/t-ok"
+  rm -rf "$kept_jobs_store/bun-test-reports-101"
+  cp "$kept_jobs_store/jobs.json" "$work/kept-jobs.json"
+  chmod 0555 "$kept_jobs_store"
+  read_run_of 18 --store "$kept_jobs_store"
+  chmod 755 "$kept_jobs_store"
+  check "a store of mode 0555 with a writable jobs.json: exits 1, naming the store once and the artifact, with no traceback, and the job list keeps its bytes" \
+    "$(is "$status:$(grep -c 'cannot keep this read' <<<"$out"):$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 could not be unpacked: \[Errno 13\] Permission denied: '):$(contains "$out" Traceback):$(cmp -s "$work/kept-jobs.json" "$kept_jobs_store/jobs.json" && echo kept || echo changed)" 1:1:true:false:kept)"
 fi
 
 echo "case: a live read that cannot remove an artifact's old files or a stale .partial refuses that artifact by name, and reads no old file"
