@@ -821,7 +821,9 @@ export class ReplayWrites {
     if (edited.changed && summary === null && doc.versions.length === 0)
       throw refusal(404, "NOT_FOUND", "not found");
     const broken = edited.changed ? this.memory.brokenPointers(doc, edited.text, live) : [];
-    // The edit's storing step: each of its refusals is above (`store`).
+    // The edit's storing step: each of its refusals is above (`store`). The answer names the
+    // document's token as the edit found it beside the one it leaves (editArtifactResponse).
+    const previousToken = doc.token;
     const version = edited.changed
       ? this.memory.writeVersion(doc, actorOf(input), edited.text, summary, met)
       : undefined;
@@ -834,6 +836,7 @@ export class ReplayWrites {
         changed: edited.changed,
         // No concurrent change reaches a run's document: none of the edit's text was lost.
         lost_ops: [],
+        previous_token: previousToken,
         token: doc.token,
         unchanged_ops: edited.unchanged,
         version: version?.listed ?? null,
