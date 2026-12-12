@@ -153,6 +153,8 @@ function slackEvent(fields: Record<string, string>): Envelope {
 
 const person = { kind: "user", id: "alice" };
 const agent = { kind: "session", id: "ses_architect" };
+/** A person's credential used by an agent (`act`): Dispatch counts its writes as the agent's. */
+const acting = { kind: "user", id: "alice", act: { session: "ses_architect", token_id: "tok" } };
 
 describe("what reaches a Legion controller", () => {
   test("a daemon notice is a hint naming the key to read back, though the listener says an agent sent it", () => {
@@ -305,11 +307,6 @@ describe("what reaches a Legion controller", () => {
   // Dispatch's outbox sends an answer to each party its text names (`named_targets`), so an
   // answer an agent wrote that names the controller is a request addressed to it.
   test("an agent's answer whose text names the controller's role or session reaches it; one naming another role does not", () => {
-    const acting = {
-      kind: "user",
-      id: "alice",
-      act: { session: "ses_architect", token_id: "tok" },
-    };
     const answer = (named: string[], actor: Record<string, unknown>): Envelope =>
       dispatchEvent(
         "ask.answered",
@@ -362,11 +359,6 @@ describe("what reaches a Legion controller", () => {
   });
 
   test("a person's credential used by an agent counts as an agent: its mention of the controller reaches it, and nothing else of it", () => {
-    const acting = {
-      kind: "user",
-      id: "alice",
-      act: { session: "ses_architect", token_id: "tok" },
-    };
     expect(
       classify(
         dispatchEvent(
