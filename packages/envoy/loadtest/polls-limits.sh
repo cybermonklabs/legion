@@ -20,12 +20,14 @@
 #        base-writes, head-writes --events 40 --requests 0 --sessions 400 for
 #                                 LOADTEST_WRITES_DURATION (10m)
 #      --step all (the default) runs the four in that order; base runs base-polls and base-writes,
-#      head runs head-polls and head-writes. --step control runs control-polls alone: Dispatch built
-#      from --control-src, a copy of the head checkout with the control's change left uncommitted
+#      head runs head-polls and head-writes. --step control runs control-polls: Dispatch built from
+#      --control-src, a copy of the head checkout with the control's change left uncommitted
 #      (stack.sh setup with LOADTEST_DISPATCH_SRC), refused unless its build names <head> and is
 #      dirty. The control runs on the same seed as the base and the head: the kept one, whatever
 #      LOADTEST_REUSE_SEED says. Every one of these steps runs under LOADTEST_SIGNIN=header: its
-#      Dispatch takes the identity header, whatever the caller's environment says.
+#      Dispatch takes the identity header, whatever the caller's environment says. With
+#      --page-scenario, --step control runs control-scenario after control-polls, on Dispatch built
+#      from the same --control-src (8).
 #   3. A polls step that summary.json sets aside (its generator broke its schedule) gives no
 #      verdict: its directory moves to <out>/<step>.set-aside and the step runs once more, and the
 #      run stops, naming the step, where it is set aside again.
@@ -43,26 +45,35 @@
 #   6. <out>/revision-tables-stat.txt: pg_stat_user_tables' relname, n_live_tup, n_dead_tup,
 #      last_autovacuum and autovacuum_count of the four question-map revision tables in the
 #      database the head writes step loaded (`dispatch`), read after that step.
-#   7. <out>/verdicts.txt: one line a step. The control passes as a control where its question map
-#      fails on p95 and its answers poll passes.
-#   8. With --page-scenario, a scenario step after the polls and writes steps of each commit it runs:
+#   7. <out>/verdicts.txt: one line a step. control-polls passes as a control where its question map
+#      fails on p95 and its answers poll passes; control-scenario passes as a control where its
+#      scenario GET /api/v1/references/questions row fails on p95.
+#   8. With --page-scenario, a scenario step after the other steps of each commit it runs:
 #      base-scenario and head-scenario (--step all runs both after the four above; --step base and
-#      --step head each its commit's one after its two), on the same seed, with a polls step's flags
-#      and --page-scenario <scenario.json> (and --scenario-check-version, which scenario-summary.json
-#      records), under LOADTEST_SIGNIN=cookie: its Dispatch signs people in by cookie, and loadgen run
-#      replays the question page from the scenario's ten clients beside the polls (README.md, "The
-#      question page's replay"). A scenario step that summary.json or scenario-summary.json sets
-#      aside runs once more, as a polls step does. It is judged by loadgen server-latency with
-#      --scenario <step>/scenario-summary.json beside --routes and --scheduled, into
-#      <out>/<step>-latency.txt, and by loadgen signin-check --step <step dir> --scenario
+#      --step head each its commit's one after its two), and with --step control, control-scenario
+#      after control-polls, on the control's Dispatch. Each runs on the same seed, with a polls
+#      step's flags and --page-scenario <scenario.json> (and --scenario-check-version, which
+#      scenario-summary.json records), under LOADTEST_SIGNIN=cookie: its Dispatch signs people in by
+#      cookie, and loadgen run replays the question page from the scenario's ten clients beside the
+#      polls (README.md, "The question page's replay"). A scenario step that summary.json or
+#      scenario-summary.json sets aside runs once more, as a polls step does. It is judged by loadgen
+#      server-latency with --scenario <step>/scenario-summary.json beside --routes and --scheduled,
+#      into <out>/<step>-latency.txt, whose scenario rows take no verdict but scenario GET
+#      /api/v1/references/questions, and by loadgen signin-check --step <step dir> --scenario
 #      <step>/scenario-summary.json, into <out>/<step>-identity.txt, which verdicts.txt records as
 #      <step> and <step>-identity. Before the step runs, a loadgen with no server-latency --scenario or
-#      no signin-check stops the run, naming what it lacks. --step control takes no --page-scenario.
+#      no signin-check stops the run, naming what it lacks.
+#   9. After a scenario step <x>-scenario whose header step <x>-polls is in <out> (its meta.json and
+#      dispatch.log), the identity check's negative control: loadgen signin-check --step
+#      <out>/<x>-polls --scenario <out>/<x>-scenario/scenario-summary.json, into
+#      <out>/<x>-polls-identity-control.txt, which verdicts.txt records as <x>-polls-identity-control.
+#      It passes where signin-check exits non-zero, finding no identity pass on a step whose people
+#      the identity header admitted, and fails where signin-check passes that step.
 #
 # It exits 1 when a polls or scenario step fails its limits, when a scenario step's identity check
-# fails, when the control does not fail as a control must, or when the head's cache or
-# revision-table readings are missing, after every step it was asked for has run; a step that
-# cannot run stops it at once.
+# fails, when signin-check passes a header step, when a control does not fail as a control must, or
+# when the head's cache or revision-table readings are missing, after every step it was asked for
+# has run; a step that cannot run stops it at once.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -96,7 +107,6 @@ case $which_steps in
   all | base | head) [ -z "$control_src" ] || die "--control-src is for --step control alone" ;;
   control)
     [ -n "$control_src" ] || die "--step control needs --control-src <a copy of the head checkout with the control's change>"
-    [ -z "$page_scenario" ] || die "--page-scenario is for the base and head steps: --step control runs control-polls alone, under header sign-in, with no scenario"
     ;;
   *) die "--step takes all, base, head or control, not '$which_steps'" ;;
 esac
@@ -319,10 +329,11 @@ scenario_judges() {
   fi
 }
 
-# scenario_step NAME SHA: a scenario step, run once more where it is set aside, then judged by
-# server-latency over the polls and the scenario's rows, and by signin-check.
+# scenario_step NAME SHA|control: a scenario step, run once more where it is set aside, then judged
+# by server-latency over the polls and the scenario's rows, and by signin-check; then the identity
+# check's negative control on its commit's header step (identity_control).
 scenario_step() {
-  local name=$1 at=$2 dir=$out/$1 why report=$out/$1-latency.txt identity=$out/$1-identity.txt rc=0
+  local name=$1 at=$2 dir=$out/$1 why report=$out/$1-latency.txt identity=$out/$1-identity.txt rc=0 qmap
   scenario_judges
   run_step "$name" scenario "$at"
   if why=$(scenario_set_aside_why "$dir"); then
@@ -334,7 +345,14 @@ scenario_step() {
   fi
   "$stack" loadgen server-latency --log "$dir/dispatch.log" --from "$(jq -er .window_start "$dir/meta.json")" \
     --routes "$routes" --scheduled "$dir/summary.json" --scenario "$dir/scenario-summary.json" >"$report" || rc=$?
-  if ((rc == 0)); then
+  if [ "$at" = control ]; then
+    qmap=$(route_verdict "$report" 'scenario GET /api/v1/references/questions')
+    if [[ $qmap == FAIL:*p95* ]]; then
+      verdict "$name" "the scenario's question map fails on p95, as the control must ($report)"
+    else
+      verdict "$name" "the control does not fail as it must: scenario question map '$qmap' ($report)" failed
+    fi
+  elif ((rc == 0)); then
     verdict "$name" "pass ($report)"
   else
     verdict "$name" "$(sed -n 's/^verdict: //p' "$report") ($report)" failed
@@ -345,6 +363,26 @@ scenario_step() {
     verdict "$name-identity" "pass ($identity)"
   else
     verdict "$name-identity" "$(tail -n 1 "$identity") ($identity)" failed
+  fi
+  identity_control "$name"
+}
+
+# identity_control NAME: after the scenario step NAME, <x>-scenario, signin-check over its commit's
+# header step <x>-polls where <out> holds it, against NAME's scenario-summary.json. That step's people
+# were admitted by the identity header and it has no signins.json, so signin-check must find no
+# identity pass there: the control passes where it exits non-zero, and fails the run where it passes.
+identity_control() {
+  local header=${1%-scenario}-polls rc=0 file
+  file=$out/$header-identity-control.txt
+  if [ ! -f "$out/$header/meta.json" ] || [ ! -f "$out/$header/dispatch.log" ]; then
+    note "$out holds no header step $header (its meta.json and dispatch.log), so no identity control runs after $1"
+    return 0
+  fi
+  "$stack" loadgen signin-check --step "$out/$header" --scenario "$out/$1/scenario-summary.json" >"$file" 2>&1 || rc=$?
+  if ((rc != 0)); then
+    verdict "$header-identity-control" "signin-check finds no identity pass on the header step, as it must: $(tail -n 1 "$file") ($file)"
+  else
+    verdict "$header-identity-control" "signin-check passes the header step $header, whose people no cookie admitted ($file)" failed
   fi
 }
 
@@ -393,7 +431,10 @@ case $which_steps in
     writes_step head-writes "$head"
     if [ -n "$page_scenario" ]; then scenario_step head-scenario "$head"; fi
     ;;
-  control) polls_step control-polls control ;;
+  control)
+    polls_step control-polls control
+    if [ -n "$page_scenario" ]; then scenario_step control-scenario control; fi
+    ;;
 esac
 ((${#failed[@]} == 0)) || die "${failed[*]} failed; $verdicts holds every step's verdict"
 note "every step passed; $verdicts holds every step's verdict"

@@ -48,17 +48,22 @@ import (
 // dispatch-map-scenario/client-00 to client-09, never by a path or a query: each such request line
 // is reported in a row of its own, `scenario <METHOD> <route pattern>`, and in no other row, so the
 // polls' own rows, GET /api/v1/references/questions among them, never count a scenario request.
-// Without --scenario a scenario row fails, since nothing accounts for its requests. --scenario reads
-// the scenario step's scenario-summary.json, whose window_start must be --from. Each of its routes,
-// keyed `<METHOD> <path>` with the scenario's {id}s, is credited to the one scenario row whose route
-// pattern its path matches, as a mix line is; a route that matches no row has a row of its own,
-// with no request line, and one that matches several fails the run and is credited to none. A
-// scenario row takes the same limits as the polls' rows and fails where it has no request line,
-// where no route of the file is credited to it, where it answered a refusal (a 4xx other than 499,
-// or a 5xx) that the replay counts answered, where it answered any 304 (the replay sends no
-// If-None-Match), where a sent request has no request line or a request line no sent request, or
-// where fewer of its requests answered 2xx than were scheduled. Each of the scenario's ten clients
-// is accounted for: the file must list it, with every opening another client has, and the log must
+// Of the scenario's rows only `scenario GET /api/v1/references/questions` (scenarioJudgedRoute)
+// takes a verdict. It is reported wherever the log holds a scenario request or --scenario is given,
+// with no request line where it has none. Every other scenario row is reported with its numbers and
+// the verdict `not judged`, and fails no run. Without --scenario the judged row fails, since nothing
+// accounts for its requests. --scenario reads the scenario step's scenario-summary.json, whose
+// window_start must be --from. Each of its routes, keyed `<METHOD> <path>` with the scenario's
+// {id}s, is credited to the one scenario row whose route pattern its path matches, as a mix line
+// is; a route that matches no row has a row of its own, with no request line, and one that matches
+// several fails the run and is credited to none. The judged row takes the same limits as the polls'
+// rows and fails where it has no request line, where no route of the file is credited to it, where
+// it answered a refusal (a 4xx other than 499, or a 5xx) that the replay counts answered, where it
+// answered any 304 (the replay sends no If-None-Match), where a sent request has no request line or
+// a request line no sent request, or where fewer of its requests answered 2xx than were scheduled.
+// A request line of another scenario row that no route of the file is credited to fails the run, as
+// an attribution failure of the scenario's population. Each of the scenario's ten clients is
+// accounted for: the file must list it, with every opening another client has, and the log must
 // hold its request lines in the window, some in each opening's time, as many as it sent. A step that
 // either file sets aside takes no verdict. The report then gives each population, the polls' and the
 // scenario's, in a row of its own: its schedule, its answers by status, its percentiles and means,
@@ -255,6 +260,12 @@ func pageScenarioAgents() map[string]bool {
 	}
 	return agents
 }
+
+// scenarioJudgedRoute is the route of the one scenario row that takes a verdict: the page's
+// question-map reads, the one route of the page that is a poll this check bounds. The page's other
+// reads (the Inbox, the issue and ask reads, the documents' text) are other checks' to bound, so
+// their scenario rows are reported with their numbers and not judged.
+var scenarioJudgedRoute = routeKey{method: "GET", route: pageQuestionMapPath}
 
 // routeLatency is one method and route pattern's request lines in the window; elapsed is sorted
 // once the log is read.
@@ -612,7 +623,8 @@ func creditScenarioRoutes(sum *pageScenarioSummary, rows map[routeKey]*routeLate
 
 // latencyRow is one route's row of the report and its verdict. sched is nil without --scheduled
 // and for a route --routes does not list; aside is the step's set_aside. A scenario row holds the
-// page scenario's request lines of its route; credit is nil for one without --scenario.
+// page scenario's request lines of its route; credit is nil for one without --scenario. judged is
+// false for a route --routes does not list and for each scenario row but scenarioJudgedRoute's.
 type latencyRow struct {
 	key      routeKey
 	rl       *routeLatency
@@ -686,8 +698,8 @@ func (row *latencyRow) judgeSentLines(sent int) {
 	}
 }
 
-// judgeScenario judges a scenario row: against the limits, and against the routes of
-// scenario-summary.json credited to it.
+// judgeScenario judges the scenario's question-map row (scenarioJudgedRoute): against the limits,
+// and against the routes of scenario-summary.json credited to it.
 func (row *latencyRow) judgeScenario() {
 	if row.credit == nil {
 		row.reasons = append(row.reasons, "no --scenario names the scenario-summary.json that accounts for the page scenario's requests")
@@ -720,10 +732,12 @@ func (row *latencyRow) judgeScenario() {
 
 func (row *latencyRow) verdict() string {
 	switch {
-	case !row.judged:
+	case !row.judged && !row.scenario:
 		return "not listed"
 	case row.aside != nil:
 		return "no verdict: the step is set aside: " + mdEscape(row.aside.Why)
+	case !row.judged:
+		return "not judged"
 	case len(row.reasons) == 0:
 		return "pass"
 	default:
@@ -1014,9 +1028,18 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 			scenKeys = append(scenKeys, key)
 		}
 	}
+	// The judged row is reported wherever the step has a scenario, with no request line where it has
+	// none, so that a scenario that sent no question-map read fails on it rather than passes on no row.
+	if (scen != nil || len(lg.scenario) > 0) && !slices.Contains(scenKeys, scenarioJudgedRoute) {
+		scenKeys = append(scenKeys, scenarioJudgedRoute)
+		if scen != nil {
+			credits[scenarioJudgedRoute] = &scenarioCredit{}
+		}
+	}
 	slices.SortFunc(scenKeys, compareRouteKeys)
 	for _, key := range scenKeys {
-		rows = append(rows, &latencyRow{key: key, rl: lg.scenario[key], judged: true, scenario: true, credit: credits[key], aside: aside})
+		rows = append(rows, &latencyRow{key: key, rl: lg.scenario[key], judged: key == scenarioJudgedRoute, scenario: true,
+			credit: credits[key], aside: aside})
 	}
 	var clients []*scenarioClient
 	var clientFailures []string
@@ -1036,6 +1059,13 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 		row.judge()
 		if len(row.reasons) > 0 {
 			failures = append(failures, row.label()+": "+strings.Join(row.reasons, "; "))
+		}
+		// A row that takes no verdict still holds the scenario's population to its account: its
+		// request lines that no route of scenario-summary.json is credited with are attribution
+		// failures, which the judged row reports as its own reason.
+		if !row.judged && row.credit != nil && len(row.credit.routes) == 0 && row.lines() > 0 {
+			failures = append(failures, fmt.Sprintf("page scenario: attribution failure: %s of %s, a row no route of scenario-summary.json is credited to",
+				plural(row.lines(), "request line"), row.label()))
 		}
 	}
 	failures = append(failures, scenRefused...)
@@ -1061,8 +1091,8 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 		md.line("The step is set aside (%s set_aside), so no route takes a verdict: %s\n", asideFile, aside.Why)
 	}
 	if scen != nil {
-		md.line("The page scenario's requests, told by their clients' fixed User-Agents (dispatch-map-scenario/client-00 to client-09), are reported in their own `scenario <METHOD> <route>` rows and in no other row, and credited against %s. Each person request of this step was admitted by its session cookie, so the polls' rows carry the cookie path's two identity statements, which a header step's polls rows do not.\n",
-			*scenarioPath)
+		md.line("The page scenario's requests, told by their clients' fixed User-Agents (dispatch-map-scenario/client-00 to client-09), are reported in their own `scenario <METHOD> <route>` rows and in no other row, and credited against %s. Of those rows only `scenario %s` takes a verdict; each other one is reported with its numbers and not judged. Each person request of this step was admitted by its session cookie, so the polls' rows carry the cookie path's two identity statements, which a header step's polls rows do not.\n",
+			*scenarioPath, scenarioJudgedRoute)
 	}
 	header := []string{"route", "count", "p50 ms", "p95 ms", "p99 ms", "max ms", "≥ 1 s", "4xx", "499", "5xx", "503", "mean db_ms", "mean db_wait_ms"}
 	if withSchedule {

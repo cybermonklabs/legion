@@ -534,9 +534,13 @@ func scenarioPageLines(t *testing.T, sum pageScenarioSummary) []pageLogLine {
 // the server wrote them, replayed for each client and opening beside the polls' lines of the cookie
 // log (testdata/signin-check-cookie.log). A scenario request is reported in its own `scenario`
 // row and never in the polls' rows, the bare GET /api/v1/references/questions row that
-// polls-limits.sh's route_verdict reads among them; the polls' lines cannot stand in for the
-// scenario's; each client and opening is accounted for; and fast refusals, an unexpected 304, a
-// sent request with no line, an empty row and a set-aside scenario-summary.json cannot pass.
+// polls-limits.sh's route_verdict reads among them; of the scenario's rows only
+// `scenario GET /api/v1/references/questions` takes a verdict, and it fails at each bound, while a
+// slow or refused row of another route is reported with its numbers, not judged, and fails no run;
+// the polls' lines cannot stand in for the scenario's; each client and opening is accounted for; a
+// scenario request line no route of the file is credited to fails as an attribution failure; and
+// fast refusals, an unexpected 304, a sent request with no line, an empty map row and a set-aside
+// scenario-summary.json cannot pass.
 func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 	var sum pageScenarioSummary
 	if err := readJSONFile(filepath.Join("testdata", "signin-check-scenario-summary.json"), &sum); err != nil {
@@ -585,16 +589,27 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 	}
 	// without is page less the lines drop holds for.
 	without := func(drop func(pageLogLine) bool) []pageLogLine { return slices.DeleteFunc(slices.Clone(page), drop) }
-	// withMapReads is page with the first n scenario map reads' fields set: pairs of name and value.
-	withMapReads := func(n int, pairs ...string) []pageLogLine {
-		out := slices.Clone(page)
+	// withReads is lines with the first n of key's scenario reads' fields set: pairs of name and value.
+	withReads := func(lines []pageLogLine, key routeKey, n int, pairs ...string) []pageLogLine {
+		out := slices.Clone(lines)
 		for i := range out {
-			if n > 0 && out[i].key == mapKey {
+			if n > 0 && out[i].key == key {
 				out[i].text = withFields(out[i].text, pairs...)
 				n--
 			}
 		}
 		return out
+	}
+	// withMapReads is page with the first n scenario map reads' fields set: pairs of name and value.
+	withMapReads := func(n int, pairs ...string) []pageLogLine { return withReads(page, mapKey, n, pairs...) }
+	// verdictLine is the report's last line, `verdict: ...`, which names each failure of the run.
+	verdictLine := func(r latencyResult) string {
+		for _, line := range strings.Split(r.out, "\n") {
+			if strings.HasPrefix(line, "verdict: ") {
+				return line
+			}
+		}
+		return ""
 	}
 	clientRows := func(r latencyResult) map[string]map[string]string { return reportTable(r.out, "client") }
 
@@ -617,8 +632,12 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		for label, row := range r.rows {
 			if strings.HasPrefix(label, "scenario ") {
 				scenarioRows++
-				if row["verdict"] != "pass" {
-					t.Errorf("%s: %s", label, row["verdict"])
+				want := "not judged"
+				if label == scenarioMap {
+					want = "pass"
+				}
+				if row["verdict"] != want {
+					t.Errorf("%s: %s, want %s", label, row["verdict"], want)
 				}
 			}
 		}
@@ -635,6 +654,38 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		if p, s := pops["polls"], pops["page scenario"]; p["count"] != "1,000" || p["scheduled"] != "1,000" ||
 			s["count"] != "1,200" || s["scheduled"] != "1,200" || s["sent"] != "1,200" || s["failed"] != "0" || s["attribution failures"] != "0" {
 			t.Errorf("the populations are %v and %v, want the polls' 1,000 lines and the scenario's 1,200\n%s", p, s, r.out)
+		}
+	})
+
+	t.Run("a slow or refused row of another route than the map is reported and fails no run", func(t *testing.T) {
+		const eventsRow = "scenario GET /api/v1/issues/{key}/events"
+		events := routeKey{method: "GET", route: "/api/v1/issues/{key}/events"}
+		lines := withReads(page, events, 90, "elapsed_ms", "2000")
+		lines = withReads(lines, events, 10, "status", "503")
+		lines = withReads(lines, events, 5, "status", "401")
+		r := over(t, logOf(lines), sum)
+		r.wantPass(t)
+		r.wantCells(t, eventsRow, map[string]string{"count": "90", "p95 ms": "2,000", "p99 ms": "2,000", "≥ 1 s": "90",
+			"4xx": "5", "5xx": "5", "scheduled": "90", "sent": "90", "200s": "80", "verdict": "not judged"})
+		r.wantCells(t, scenarioMap, map[string]string{"count": "60", "verdict": "pass"})
+		r.wantCells(t, questionMapRoute, map[string]string{"count": "500", "verdict": "pass"})
+	})
+
+	t.Run("the scenario's map row fails at each bound", func(t *testing.T) {
+		// Of its 60 reads, three above 300 ms leave the 57th by rank at 20 ms; a fourth puts it there.
+		r := over(t, logOf(withMapReads(3, "elapsed_ms", "301")), sum)
+		r.wantPass(t)
+		r = over(t, logOf(withMapReads(4, "elapsed_ms", "301")), sum)
+		r.wantFail(t, scenarioMap+": p95 301 ms > 300 ms")
+		r.wantCells(t, questionMapRoute, map[string]string{"count": "500", "verdict": "pass"})
+
+		// One read of 1,000 ms, the 60th by rank, passes; one more millisecond fails p99 alone.
+		r = over(t, logOf(withMapReads(1, "elapsed_ms", "1000")), sum)
+		r.wantPass(t)
+		r = over(t, logOf(withMapReads(1, "elapsed_ms", "1001")), sum)
+		r.wantFail(t, scenarioMap+": p99 1001 ms > 1,000 ms")
+		if v := r.cell(t, scenarioMap, "verdict"); strings.Contains(v, "p95") {
+			t.Errorf("one slow read fails p95: %s", v)
 		}
 	})
 
@@ -714,20 +765,27 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		r.wantFail(t, lines[0].client+": 1 sent request has no request line")
 	})
 
-	t.Run("a route with no request line is an empty row that fails", func(t *testing.T) {
+	t.Run("a route with no request line is an empty row, and its clients' accounts fail", func(t *testing.T) {
 		const put = "scenario PUT /api/v1/me/issues/{A}/state"
 		r := over(t, logOf(without(func(l pageLogLine) bool { return l.key.method == "PUT" })), sum)
-		r.wantCells(t, put, map[string]string{"count": "0", "scheduled": "30"})
-		r.wantVerdict(t, put, "FAIL", "no request line in the window")
+		r.wantCells(t, put, map[string]string{"count": "0", "scheduled": "30", "verdict": "not judged"})
+		r.wantFail(t, "client-00: 3 sent requests have no request line")
+		if v := verdictLine(r); strings.Contains(v, put) {
+			t.Errorf("the empty row of another route than the map fails the run itself: %s", v)
+		}
 	})
 
 	t.Run("a scenario request of a route the scenario never sends fails", func(t *testing.T) {
 		stray := withFields(fixtureRequestLine(t, "signin-check-cookie.log", "/api/v1/agents/{session_id}/answers"),
 			"time", sum.WindowStart.Add(40*time.Second).UTC().Format(time.RFC3339Nano), "user_agent", "dispatch-map-scenario/client-00")
 		r := over(t, logOf(page, stray), sum)
-		r.wantVerdict(t, "scenario "+answersRoute, "FAIL", "no route of scenario-summary.json is credited to it")
+		r.wantVerdict(t, "scenario "+answersRoute, "not judged")
+		r.wantFail(t, "page scenario: attribution failure: 1 request line of scenario "+answersRoute+", a row no route of scenario-summary.json is credited to")
 		r.wantFail(t, "client-00: 1 request line more than it sent")
 		r.wantCells(t, answersRoute, map[string]string{"count": "500"})
+		if a := reportTable(r.out, "population")["page scenario"]["attribution failures"]; a != "1" {
+			t.Errorf("the page scenario's attribution failures are %q, want 1\n%s", a, r.out)
+		}
 	})
 
 	t.Run("an empty scenario fails", func(t *testing.T) {
@@ -748,9 +806,10 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		}
 	})
 
-	t.Run("without --scenario the scenario's rows fail and the polls' rows hold no scenario request", func(t *testing.T) {
+	t.Run("without --scenario the scenario's map row fails and the polls' rows hold no scenario request", func(t *testing.T) {
 		r := serverLatencyOver(t, logOf(page), "--from", from, "--routes", routesFile(t, both...), "--scheduled", summaryFile(t, mix, nil))
 		r.wantVerdict(t, scenarioMap, "FAIL", "no --scenario names the scenario-summary.json")
+		r.wantVerdict(t, "scenario GET /api/v1/issues/{key}/events", "not judged")
 		r.wantCells(t, questionMapRoute, map[string]string{"count": "500", "verdict": "pass"})
 	})
 
