@@ -3283,11 +3283,10 @@ func (c *Client) AskDeployedSubjects() SubjectsAsk {
 // fails - the answer is captured, so the caller refuses nothing and warns of nothing: a refused
 // publish of a topic the stream does capture is a message lost, and an accepted one of a topic it
 // does not is a message stored nowhere, which loses nothing a refusal would have kept. ctx bounds
-// the caller's wait and not the read, which other callers may share and which runs on to its own
-// bound (subjectsRereadWait). The one exception is a client whose NATS user may not read the
-// stream (subjectsRefused): no read will ever come, the subjects it holds are all there is, and
-// the answer is theirs. A nil client answers on the subjects this build compiles, for the same
-// reason.
+// the caller's wait and not the read, which other callers may share. The one exception is a client
+// whose NATS user may not read the stream (subjectsRefused): no read will ever come, the subjects
+// it holds are all there is, and the answer is theirs. A nil client answers on the subjects this
+// build compiles, for the same reason.
 func (a SubjectsAsk) Uncaptured(ctx context.Context, topic string) bool {
 	c := a.client
 	if c.DeployedStreamCaptures(topic) {
@@ -3358,14 +3357,25 @@ func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsR
 	}
 }
 
-// startRereadLocked starts a judgement's read of the deployed subjects on conn, within
-// subjectsRereadWait, and returns the channel its end closes and its number, taken here, before its
-// request is sent. The caller holds subjectsRereadMu and has found no such read in flight.
+// startRereadLocked starts a judgement's read of the deployed subjects on conn.
+// It returns the channel its end closes and its number, recorded before the request is sent.
+// It also records the start time (subjectsRereadStarted) before the connection-lock wait.
+// A publish's transport uses that time to decide whether to join it (rereadForTransport).
+// nats.go starts its request timer before the request waits for the connection lock.
+// The subjectsRereadWait request timeout excludes the preceding connection-lock wait.
+// An unanswered reconnect handshake can hold the lock. The status read waits out only a hold already
+// in progress. It does not wait for a successful connection: a failed reconnect attempt leaves
+// conn reconnecting, so the request can still fail. A reconnect after the status read can also
+// interrupt the request. Neither the caller's goroutine nor subjectsRereadMu waits for the lock.
+// The caller holds subjectsRereadMu and has found no such read in flight.
 func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 	reading := make(chan struct{})
 	seq := c.subjectsReadSeq.Add(1)
 	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted = reading, seq, time.Now()
 	go func() {
+		// Wait out a hold of nats.go's connection lock in progress, so the read's bound starts
+		// only once its request can go out.
+		conn.Status()
 		c.readDeployedSubjectsAs(context.Background(), conn, c.subjectsRereadWait(), seq)
 		c.subjectsRereadMu.Lock()
 		c.subjectsRereading = nil
@@ -3376,10 +3386,11 @@ func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 	return reading, seq
 }
 
-// subjectsRereadWait bounds a judgement's read of the deployed subjects (startRereadLocked), and
-// is how long such a read counts as in flight for a publish's transport (rereadForTransport): the
-// client's request wait (WithRequestWait), or firstStreamSubjectsRead for a client that set none,
-// so every deployed client keeps 2 s.
+// subjectsRereadWait is a judgement's request timeout after the connection-lock wait
+// (startRereadLocked), not a timeout for the whole background read.
+// It is also the join-age threshold for a publish's transport (rereadForTransport).
+// Its value is the client's request wait (WithRequestWait), or firstStreamSubjectsRead for a
+// client that set none, so every deployed client keeps 2 s.
 func (c *Client) subjectsRereadWait() time.Duration {
 	return cmp.Or(c.requestWait, firstStreamSubjectsRead)
 }
