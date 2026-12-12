@@ -725,10 +725,10 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
 // nothing, and its body list is the newest items that meet the conditions. phrase, or and exclude
 // are the operator forms the tsquery holds, which the answer names (query.operators).
 //
-// websearch_to_tsquery ANDs the words beside an operator, so a query that writes one requires its
-// other words too: `alpha "beta gamma"` asks for alpha and the phrase, and `alpha beta -gamma` for
-// both words without gamma. A parser whose default is OR would leave them optional; Postgres has
-// none, and this is Postgres's documented reading, not a rule of this package's.
+// websearch_to_tsquery joins the words and phrases written side by side with AND and those on
+// either side of an OR with OR, so `alpha "beta gamma"` asks for alpha and the phrase, `alpha beta
+// -gamma` for both words without gamma, and `alpha or beta gamma` for alpha, or beta and gamma
+// together. This is Postgres's documented reading, not a rule of this package's.
 type searchEngine struct {
 	ranked, conditions  string
 	phrase, or, exclude bool

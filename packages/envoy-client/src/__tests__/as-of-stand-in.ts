@@ -161,13 +161,13 @@ function cutTime(asOf: string): number {
 }
 
 /** The time a read is answered at: the cut the call sent, or the present on the test's clock. */
-interface When {
+export interface When {
   readonly ms: number;
   readonly cut: string | undefined;
 }
 
 /** What the world answers on one route: a body, and the fields it leaves out at a cut. */
-interface Answered {
+export interface Answered {
   readonly body: unknown;
   readonly absent?: readonly string[];
 }
@@ -377,8 +377,10 @@ function issueListing(when: When): Answered {
 
 /** `GET /api/v1/search` and `GET /api/v1/search/results`: one ask hit. At a cut its link is left
  *  out, as for an ask whose block's document changed after the cut, and its snippet is left out, as
- *  for an ask whose wording a restore changed with no event. */
-function searchResults(when: When): Answered {
+ *  for an ask whose wording a restore changed with no event. The query's reading is the one every
+ *  answer carries, at a cut too: no operator for this query, and `broadened` false, as Dispatch's
+ *  `model.SearchQueryReading` always sends it. */
+export function searchResults(when: When): Answered {
   const hit = {
     kind: "ask",
     owner: { kind: "issue", key: ISSUE, title: "Native workspace", status: "todo" },
@@ -388,9 +390,8 @@ function searchResults(when: When): Answered {
     href: `/issues/${ISSUE}/ask/${ASK}`,
     ask: { state: "open" },
   };
-  const body = fakeSearchResponse([presentOnly(hit, when, ["href", "snippet"]) as SearchResult]);
   return {
-    body: when.cut === undefined ? body : { ...body, query: { operators: [] } },
+    body: fakeSearchResponse([presentOnly(hit, when, ["href", "snippet"]) as SearchResult]),
     absent: ["/results/*/href", "/results/*/snippet"],
   };
 }

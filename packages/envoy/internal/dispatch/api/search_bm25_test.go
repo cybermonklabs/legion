@@ -322,10 +322,12 @@ func TestASearchReadsTheSegmentAPostingBlockNearItsEndIsSpilledTo(t *testing.T) 
 // whether or not its own text holds the number as a word: its vector holds the key whole
 // ('rcond-1'), not the number. The answer's total counts it, as every hit the page holds is counted
 // (searchBM25Totals), for a keyword search and a meaning search alike. A total that counted the
-// vector's matches alone answered total 0 beside the one hit.
+// vector's matches alone answered total 0 beside the one hit. The server has an embedder, so the
+// search that does not ask for keywords only runs the meaning statement, as its answer, not marked
+// degraded, shows; with no embedder it ran the keyword statement twice.
 func TestSearchCountsAnIssueTheQueryNamesByKeyAlone(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, _, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
 	issue := createInteractionIssue(t, handler, "RCOND", "Condition survey", "Readings of the old pump house.")
 	number := strings.TrimPrefix(issue.Key, "RCOND-")
 	for _, mode := range []string{"true", "false"} {
@@ -334,6 +336,10 @@ func TestSearchCountsAnIssueTheQueryNamesByKeyAlone(t *testing.T) {
 		if !found || body.Total < len(body.Results) || body.Total < 1 {
 			t.Fatalf("keywords_only=%s: q=%s answered %d results (the issue %s among them: %t), total %d, reachable %d; want the issue, and a total that counts every result",
 				mode, number, len(body.Results), issue.Key, found, body.Total, body.Reachable)
+		}
+		if body.Degraded != "" {
+			t.Fatalf("keywords_only=%s: q=%s answered degraded %q; want the %s statement, not its fallback", mode, number, body.Degraded,
+				map[string]string{"true": "keyword", "false": "meaning"}[mode])
 		}
 	}
 }
@@ -444,14 +450,18 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 }
 
 // Each query the review of the conditions found refusing what it matches finds, through the route,
-// the comment its own websearch_to_tsquery matches, and a negated phrase keeps out the comment that
-// holds it.
+// the comment its own websearch_to_tsquery matches, and keeps out each comment that tsquery does
+// not match: one that holds a word or a phrase the query excludes, or that holds a quoted phrase's
+// words apart. Each refused comment holds a word the query ranks by, so the bm25 read takes it as
+// a candidate, which the test checks first by a search of those words alone: only the query's
+// conditions keep it out. A refused comment that holds none of those words is kept out whatever
+// the conditions do.
 func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "ROPS", "Operator survey", "")
 	comments := map[string]string{}
-	for _, body := range []string{"signal lost overnight", "signal segmentation fault report", "the fat rat sleeps", "spec review notes", "how to deploy the relay", "the university archive", "the agreed university spec", "the release is cut", "the beta release slipped", "the database restarted", "the node.js runtime", "pin 1.5.1 everywhere", "edit search.go first", "search_items fill finished", "the search ran", "a well-known fact", "well enough"} {
+	for _, body := range []string{"signal lost overnight", "signal segmentation fault report", "the fat rat sleeps", "spec review notes", "how to deploy the relay", "the university archive", "the agreed university spec", "the agreed archive plan", "the release is cut", "the beta release slipped", "the database restarted", "the node.js runtime", "pin 1.5.1 everywhere", "edit search.go first", "search_items fill finished", "the search ran", "a well-known fact", "well enough"} {
 		comments[body] = searchComment(t, handler, issue.Key, "alice", body)
 	}
 	cases := []struct {
@@ -464,7 +474,7 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 		{`spec -the`, []string{"spec review notes"}, nil},
 		{`"how to" deploy`, []string{"how to deploy the relay"}, nil},
 		{`university -spec`, []string{"the university archive"}, []string{"the agreed university spec"}},
-		{`agreed -archive`, []string{"the agreed university spec"}, []string{"the university archive"}},
+		{`agreed -archive`, []string{"the agreed university spec"}, []string{"the agreed archive plan"}},
 		{`release -beta`, []string{"the release is cut"}, []string{"the beta release slipped"}},
 		{`database or postgres`, []string{"the database restarted"}, nil},
 		{`node.js or deno`, []string{"the node.js runtime"}, nil},
@@ -475,21 +485,46 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 		{`"search_items"`, []string{"search_items fill finished"}, []string{"the search ran"}},
 		{`"well-known"`, []string{"a well-known fact"}, []string{"well enough"}},
 	}
-	for _, c := range cases {
-		for _, body := range c.want {
-			var matches bool
-			if err := database.Pool.QueryRow(t.Context(), "select search @@ websearch_to_tsquery('english', $2) from comments where id = $1::uuid", comments[body], c.q).Scan(&matches); err != nil {
-				t.Fatal(err)
-			}
-			if !matches {
-				t.Fatalf("websearch_to_tsquery(%q) does not match %q, so the case decides nothing", c.q, body)
-			}
+	matches := func(q, body string) bool {
+		t.Helper()
+		var matches bool
+		if err := database.Pool.QueryRow(t.Context(), "select search @@ websearch_to_tsquery('english', $2) from comments where id = $1::uuid", comments[body], q).Scan(&matches); err != nil {
+			t.Fatal(err)
 		}
-		answer := searchResponse(t, handler, url.Values{"q": {c.q}, "kind": {"comment"}, "keywords_only": {"true"}}.Encode())
+		return matches
+	}
+	answered := func(q string) []string {
+		t.Helper()
+		answer := searchResponse(t, handler, url.Values{"q": {q}, "kind": {"comment"}, "keywords_only": {"true"}}.Encode())
 		ids := make([]string, 0, len(answer.Results))
 		for _, result := range answer.Results {
 			ids = append(ids, result.ID)
 		}
+		return ids
+	}
+	for _, c := range cases {
+		for _, body := range c.want {
+			if !matches(c.q, body) {
+				t.Fatalf("websearch_to_tsquery(%q) does not match %q, so the case decides nothing", c.q, body)
+			}
+		}
+		if len(c.refused) > 0 {
+			engine, err := readSearchEngine(t.Context(), database.Pool, c.q)
+			if err != nil {
+				t.Fatalf("read %q: %v", c.q, err)
+			}
+			candidates := answered(engine.ranked)
+			for _, body := range c.refused {
+				if matches(c.q, body) {
+					t.Fatalf("websearch_to_tsquery(%q) matches %q, so its refusal decides nothing", c.q, body)
+				}
+				if !slices.Contains(candidates, comments[body]) {
+					t.Fatalf("q=%q, the words %q ranks by, answered %v without the comment %q, so no condition of that query is what keeps it out",
+						engine.ranked, c.q, candidates, body)
+				}
+			}
+		}
+		ids := answered(c.q)
 		for _, body := range c.want {
 			if !slices.Contains(ids, comments[body]) {
 				t.Errorf("q=%q answered %v; want the comment %q, which the query's own tsquery matches", c.q, ids, body)
@@ -497,7 +532,7 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 		}
 		for _, body := range c.refused {
 			if slices.Contains(ids, comments[body]) {
-				t.Errorf("q=%q answered the comment %q, which holds the phrase the query negates", c.q, body)
+				t.Errorf("q=%q answered the comment %q, which the query's own tsquery does not match", c.q, body)
 			}
 		}
 	}
@@ -627,6 +662,9 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the search's transaction: %v", err)
 	}
+	// Rolled back however the test ends: a transaction a failed check leaves open holds its
+	// connection, and the pool's close waits for it until the binary's deadline.
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	body := answer(t, tx, snapshot.Key)
 	_ = tx.Rollback(context.Background())
 	if len(body.Results) != 1 || body.Results[0].ID != snapshot.Key || body.Results[0].Owner.Status != "triage" || body.Total != 1 {
@@ -639,6 +677,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the control's transaction: %v", err)
 	}
+	defer func() { _ = control.Rollback(context.WithoutCancel(ctx)) }()
 	body = answer(t, control, committed.Key)
 	_ = control.Rollback(context.Background())
 	if !slices.ContainsFunc(body.Results, func(result displaymodel.SearchResult) bool {

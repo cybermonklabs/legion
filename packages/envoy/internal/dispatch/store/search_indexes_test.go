@@ -747,9 +747,20 @@ func TestExecNonTransactionalUnderTheCallersContextLeavesABuildItEndsInvalid(t *
 	}
 	conn := pooled.Conn()
 	done := make(chan error, 1)
+	returned := make(chan struct{})
 	go func() {
+		defer close(returned)
 		done <- pgmigrate.Locking{}.ExecNonTransactional(ctx, conn, pgmigrate.Migration{Name: "search index " + slow.Name, SQL: slow.Statement, NonTransactional: true}, nil)
 	}()
+	// The connection goes back to the pool only once the build has returned, however the test
+	// ends: released while the build still reads on it, the pool would lend it out mid-statement,
+	// and never released, it holds the pool's close (openTestStore's cleanup, registered earlier
+	// and so run after this one) until the binary's deadline. A second Release does nothing.
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the build under the caller's context to return", returned)
+		pooled.Release()
+	})
 	pid := awaitIndexBuildPhase(t, store, slow.Name, "building index")
 	cancel()
 	if err := testwait.Receive(t, "the build under the caller's context to answer", done); err == nil {

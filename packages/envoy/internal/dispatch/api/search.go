@@ -374,7 +374,7 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
 // 32 is ts_rank_cd's "divide the rank by itself plus one" normalisation flag: the raw rank grows
 // with every further matching lexeme a text holds, and dividing it by itself plus one maps it
 // onto [0, 1), so a long document no longer scores above a short issue merely by holding more of
-// the query's lexemes, and the one score every kind is now ranked on (searchFusedSQL) can weigh a
+// the query's lexemes, and the one score every kind is ranked on at a cut (searchFusedSQL) can weigh a
 // rank against a cosine similarity. The related-item check's own rank already passes it
 // (relatedCoordinationRank).
 func searchKeywordRank(searchColumn string) string {
@@ -390,7 +390,7 @@ func searchKeywordRank(searchColumn string) string {
 // leg (relatedOtherProjectsSQL) all select it.
 const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end`
 
-// searchFusedSQL is the one score every match of both versions' search routes is ranked by, which
+// searchFusedSQL is the one score every match of a search at a cut is ranked by, which
 // searchAsOfQuery and searchAsOfMeaningQuery each pass their body as its "fused" CTE: one scored list
 // across every kind, rather than five lists of their own merged by the position a row holds in
 // its kind. Each leg contributes its own score - the keyword leg's length-normalised ts_rank_cd
@@ -406,7 +406,8 @@ const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where
 // issue the query names by key leads the page by searchOwnKeyLead, read from the own column the
 // issue arm carries (q.own_keys), and own_lead carries that fact out of the score so the page can
 // order such issues among themselves by their key, which for one number is their project's order
-// (searchPageAndTailSQL).
+// (searchPageAndTailSQL). A search of the present ranks by no such sum: it fuses its BM25 lists
+// and its meaning list by the reciprocal of each hit's place in each (searchBM25FusedSQL).
 //
 // The keyword-only body has one list, so its 'meaning' arm never fires there; the one text is
 // passed to both bodies rather than kept as two near-identical copies, as the keyword legs
@@ -1839,8 +1840,7 @@ func searchOwnWindowLegs(kinds searchKinds, seen int) string {
 // pages is cached (measured on the load corpus after a restart that emptied shared buffers). Cold
 // is the normal case where the table is far larger than its buffers - production's embeddings are
 // 99.6 GB against 17 GB of shared buffers - so the budgets hold a statement to about 300 cold
-// vector reads, a few hundred milliseconds, beside its hidden rows; a search that matches nothing
-// and runs again for its rarest words (runSearch) spends the budget again. On production's shape
+// vector reads, a few hundred milliseconds, beside its hidden rows. On production's shape
 // (documents 29.7 windows on average, comments 1.9) that gives the term to about the first eight
 // keyword documents and the first 26 comments.
 // TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore holds the comment budget,
@@ -2582,10 +2582,13 @@ func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.S
 // keystroke is the cost it exists to avoid.
 //
 // The query as typed is what it runs, however many words that query holds: one statement. A search
-// of the present ranks its keyword half by BM25, so any word of the query may match, and a query
-// that matches nothing holds no word any item holds. A search at a cut runs its own statements
-// (search_as_of.go), which AND the query's words and rank each kind by ts_rank_cd, and a query that
-// matched nothing at the cut answers no results. The page answered is then stamped with the
+// of the present ranks its keyword half by BM25, so any word of a query of plain words may match.
+// A query whose words some item holds can still match nothing: its conditions (a phrase, an
+// excluded word, an OR), the search's narrowing (project, status, author, kind, the updated
+// time) and the reader's visibility each leave out items, and they may leave out every item that
+// holds a word. A search at a cut runs its own statements (search_as_of.go), which match what the
+// query's websearch_to_tsquery matches and rank each kind by ts_rank_cd, and a query that matched
+// nothing at the cut answers no results. The page answered is then stamped with the
 // edit times and the delete marks of its comments and messages (stampSearchPostMarks), one read by
 // id of the page's own posts.
 //

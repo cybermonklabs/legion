@@ -432,8 +432,11 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 	// count of a run no reset reached (search_as_of_reads_test.go, cutReadsArmBlocks). Two runs
 	// that agree would not do: a reset costs the same blocks in each run it lands in, so two runs
 	// it reached agree as well. Under eight sessions that each committed 400 CREATE TABLEs and
-	// then 400 DROP TABLEs in a loop, a reset reached at most 4 of 9 counted runs of the cut, so
-	// the chance that it reaches all of countedRuns is at most (4/9)^8, about 0.15%.
+	// then 400 DROP TABLEs in a loop, a reset reached at most 4 of 9 counted runs of the cut, and
+	// never all of them. That is what was seen, not a probability: whether a run takes a reset
+	// depends on the state of the server's one queue and of the other sessions' churn, which
+	// consecutive runs share, so the runs are not independent trials, and no count of them bounds
+	// the chance that a reset reaches every one of countedRuns.
 	const warmups, countedRuns = 1, 8
 	plan := explainSearchSamples(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement", warmups, countedRuns)
 	tree := newSearchPlanTree(t, plan)
