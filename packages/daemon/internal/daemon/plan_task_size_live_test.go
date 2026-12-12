@@ -43,7 +43,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
 // sizeSince and sizeCreatableSince are the block schema versions that read and create a plan
@@ -95,7 +94,7 @@ var sizeRefused = []string{"1h30m", "90m", "0", "-1", "+5", "10001", "1.5", "30s
 func TestPlanTaskSizeLive(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProof(t, "scripts/e2e/plan-task-size.sh")
-	root := requiredSizeInput(t, testbuild.RootEnv)
+	root := liveCheckout(t)
 	reader := requiredSizeInput(t, "LEGION_E2E_SIZE_READER_BINARY")
 	writer := requiredSizeInput(t, "LEGION_E2E_SIZE_WRITER_BINARY")
 	cli := ""
@@ -178,7 +177,9 @@ func TestPlanTaskSizeLive(t *testing.T) {
 			t.Fatalf("version 2 changes more than task a's size: version 1 %+v, version 2 %+v", first.Live, second.Live)
 		}
 		status, body = r.registerPlan(artifact, 2)
-		requireSizeRegistration(r, 2, status, body)
+		if got, want := requireSizeRegistration(r, 2, status, body), []api.RunningStep{{Kind: "step", Place: 1, Role: string(claim.RoleImplementer)}}; !slices.Equal(got, want) {
+			t.Fatalf("register_plan of the size-only version names task a running at %+v, want %+v: step 1, the implementer", got, want)
+		}
 		var registered int
 		if err := r.st.Pool().QueryRow(t.Context(), `select max(version) from issue_plans where issue = $1`, r.key).Scan(&registered); err != nil || registered != 2 {
 			t.Fatalf("registered plan version = %d, %v; want 2", registered, err)
@@ -644,9 +645,9 @@ func sizeArtifactCount(t *testing.T, conn *pgx.Conn, issue string) int {
 }
 
 // requireSizeRegistration records register_plan's answer to version of the walk's issue's plan,
-// and fails the test unless the daemon took that version with task a and its steps, and, for the
-// second version, still names the implementer's step as the act task a stands at.
-func requireSizeRegistration(r *ownerStepsRig, version, status int, body string) {
+// fails the test unless the daemon took that version with task a and its steps, and answers the
+// act task a stands at as that answer names it (`running`), none where the task does not run.
+func requireSizeRegistration(r *ownerStepsRig, version, status int, body string) []api.RunningStep {
 	r.t.Helper()
 	r.note("register_plan of version %d: HTTP %d %s", version, status, body)
 	if status != http.StatusOK {
@@ -659,9 +660,7 @@ func requireSizeRegistration(r *ownerStepsRig, version, status int, body string)
 	if got.Plan.Version != version || len(got.Plan.Tasks) != 1 || got.Plan.Tasks[0].ID != "a" || !slices.Equal(got.Plan.Tasks[0].Steps, strings.Fields(sizeSteps)) {
 		r.t.Fatalf("register_plan of version %d took %s, want that version with task a and its steps", version, body)
 	}
-	if version == 2 && !slices.Equal(got.Plan.Tasks[0].Running, []api.RunningStep{{Kind: "step", Place: 1, Role: "implementer"}}) {
-		r.t.Fatalf("register_plan of the size-only version no longer names the implementer's step running: %s", body)
-	}
+	return got.Plan.Tasks[0].Running
 }
 
 // sizeRunObservation is where task a of the walk's issue stands and who works it: the task's row

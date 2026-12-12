@@ -31,7 +31,7 @@ The project uses `config.Project{}`, with no experiment override.
 The shared wrapper checks for Go, awk and python3, and its loopback guard requires libpq.
 Whole-daemon boot also needs git and jj 0.38 or later.
 The wrapper owns a native JetStream broker and passes `LEGION_E2E_NATS_URL`; it does not fall back to Docker.
-A direct test invocation must also supply `LEGION_E2E_REPO_ROOT` and a broker through `LEGION_E2E_NATS_URL`.
+A direct test invocation must also supply a broker through `LEGION_E2E_NATS_URL`.
 The package test harness's own NATS pool requires both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` when those inputs select an existing server.
 
 ## Candidate build
@@ -113,7 +113,7 @@ Build the reader and the writer from the mutated source as above, and the driver
   The ordinary build's refusal of the edit that adds a size must fail.
 
 - Restore the three texts of `6cece6d2631c`: check out `6cece6d2631c`'s `packages/daemon/internal/prompts/go/architect-common.md`, `packages/daemon/internal/prompts/roles/planner.md` and `skills/legion-architect/references/plan.md`.
-  This control is a read of those three files, not the driver: `git grep -n size -- <the three files>` must find that commit's request for a size and its example, where this change holds none.
+  This control is a read of those three files, not the driver: ``git grep -n -e 'size="' -e 'Use `size`' -e 'Give the block `size`' -- <the three files>`` must find that commit's request for a size and its example in each of them, and finds nothing in this change's three.
 
 - Refuse a size-only change in the running-task comparison: let `compareVersion` in `packages/daemon/internal/workflow/plan_given.go` refuse a later version that changes no task (`plan.ChangedTasks` empty) while a task of the plan runs, with `intake.PlanRefused`.
   The daemon's plan reads no size, so a size-only version changes no task, and `plan.RunningChange` alone is never reached for it.
