@@ -3,6 +3,7 @@ package held
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/gob"
 	"encoding/hex"
 	"fmt"
@@ -46,9 +47,6 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 		}
 		if got, want := byName["runtime per-P sudog caches (128 entries per actual P)"], uint64(runtime.GOMAXPROCS(0))*128*waiter; got != want {
 			t.Errorf("per-P select caches=%d, want %d at actual GOMAXPROCS=%d", got, want, runtime.GOMAXPROCS(0))
-		}
-		if got, want := IndexMemoryUpperBound(2048)-IndexMemoryUpperBound(1024), uint64(1024)*(allocationRound(8*uint64(unsafe.Sizeof(indexEntry{})), false)+allocationRound(4*uint64(unsafe.Sizeof(handle(0))), false)); got != want {
-			t.Errorf("fixed runtime terms changed the population slope: got=%d want=%d", got, want)
 		}
 	})
 	t.Run("the pinned allocator's final classes and large boundary", func(t *testing.T) {
@@ -135,6 +133,187 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 			t.Fatalf("materialized delta scaled by %d, want %d (2 * RefreshReadsPerRoute * delta)", got, want)
 		}
 	})
+}
+
+func memoryIndexIdentity(shard, serial int) identity {
+	id := identity{route: uint8(shard/256 + 1)}
+	id.token[0] = byte(shard)
+	binary.LittleEndian.PutUint64(id.token[8:], uint64(serial))
+	return id
+}
+
+func TestIndexMemoryUpperBoundCoversRoundedHysteresisAllocations(t *testing.T) {
+	t.Parallel()
+	// These are pointer-free arrays: no malloc header is charged. Check every
+	// small-array capacity and the first page-aligned capacities. At 8192
+	// elements and above, every power-of-two array is an exact heap-page multiple.
+	for _, element := range []uint64{uint64(unsafe.Sizeof(indexEntry{})), uint64(unsafe.Sizeof(handle(0)))} {
+		for capacity := uint64(4); capacity <= 8192; capacity *= 2 {
+			bytes := allocationRound(capacity*element, false)
+			if allowance := capacity * allocationRound(element, false); bytes > allowance {
+				t.Errorf("%d pointer-free elements of %d bytes allocate %d, above per-element allowance %d", capacity, element, bytes, allowance)
+			}
+		}
+	}
+	// A real history reaches 512 slots at 193 entries, then retains those
+	// slots and a 256-handle heap at the strict shrink thresholds, 64 entries.
+	var index heldIndex
+	for serial := 1; serial <= 193; serial++ {
+		index.put(indexEntry{id: memoryIndexIdentity(0, serial), revision: 1})
+	}
+	for serial := 1; serial <= 129; serial++ {
+		index.erase(memoryIndexIdentity(0, serial))
+	}
+	if index.live != 64 || len(index.shards[0].slots) != 512 || cap(index.heaps[0]) != 256 {
+		t.Fatalf("hysteresis history: live=%d slots=%d heap=%d", index.live, len(index.shards[0].slots), cap(index.heaps[0]))
+	}
+	layout := DeriveIndexMemory([]int{len(index.shards[0].slots)}, [2]int{cap(index.heaps[0]), 0}, true)
+	if got, bound := layout.Retained(), IndexMemoryUpperBound(index.live); got > bound {
+		t.Fatalf("rounded at-rest allocations=%d exceed bound=%d", got, bound)
+	}
+	if unsafe.Sizeof(indexEntry{}) == 72 {
+		// Negative control: rounding the eight-slot allowance as one object
+		// misses this reachable array's span rounding, even before any resize.
+		oldSlope := allocationRound(8*uint64(unsafe.Sizeof(indexEntry{})), false) + allocationRound(4*uint64(unsafe.Sizeof(handle(0))), false)
+		if old := IndexMemoryUpperBound(0) + uint64(index.live)*oldSlope; layout.Retained() <= old {
+			t.Fatalf("history did not expose grouped-rounding undercount: retained=%d old=%d", layout.Retained(), old)
+		}
+	}
+}
+
+func TestIndexResizeTransientUpperBoundCoversCapacityBoundaries(t *testing.T) {
+	t.Parallel()
+	for _, records := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 16, 17, 24, 25, 32, 33, 48, 49, 64, 65, 96, 97, 128, 129, 192, 193, 256, 257, 384, 385, 512, 513, 768, 769, 1024, 1025, 1536, 1537} {
+		t.Run(fmt.Sprint(records), func(t *testing.T) {
+			var index heldIndex
+			slotBytes := func(capacity int) uint64 {
+				return allocationRound(uint64(capacity)*uint64(unsafe.Sizeof(indexEntry{})), false)
+			}
+			heapBytes := func(capacity int) uint64 {
+				return allocationRound(uint64(capacity)*uint64(unsafe.Sizeof(handle(0))), false)
+			}
+			atRest := IndexMemoryUpperBound(records) - IndexMemoryUpperBound(0)
+			resize := IndexResizeTransientUpperBound(records)
+			var largestSlotShrink, largestHeapShrink uint64
+			check := func(operation string, oldSlots, oldHeap int) {
+				t.Helper()
+				slots, heap := len(index.shards[0].slots), cap(index.heaps[0])
+				// resize returns before push or shrinkHeap allocates. Retain
+				// the old heap during a slot resize, but not the old slots
+				// during a heap resize. These are two distinct live peaks.
+				slotPeak := slotBytes(slots) + heapBytes(oldHeap)
+				if slots != oldSlots {
+					slotPeak += slotBytes(oldSlots)
+				}
+				heapPeak := slotBytes(slots) + heapBytes(heap)
+				if heap != oldHeap {
+					heapPeak += heapBytes(oldHeap)
+				}
+				if peak := max(slotPeak, heapPeak); peak > atRest+resize {
+					t.Fatalf("%s at live=%d: old/new slots=%d/%d heap=%d/%d peak=%d exceeds at-rest=%d plus resize=%d", operation, index.live, oldSlots, slots, oldHeap, heap, peak, atRest, resize)
+				}
+				if slots > 0 && slots < oldSlots {
+					largestSlotShrink = max(largestSlotShrink, slotBytes(slots))
+				}
+				if heap > 0 && heap < oldHeap {
+					largestHeapShrink = max(largestHeapShrink, heapBytes(heap))
+				}
+			}
+			// Filling and draining one shard reaches every capacity possible
+			// at this ceiling. All transitions come from the production index,
+			// including initial allocations, strict thresholds and empty resets.
+			for serial := 1; serial <= records; serial++ {
+				slots, heap := len(index.shards[0].slots), cap(index.heaps[0])
+				index.put(indexEntry{id: memoryIndexIdentity(0, serial), revision: 1})
+				check("put", slots, heap)
+			}
+			for serial := 1; serial <= records; serial++ {
+				slots, heap := len(index.shards[0].slots), cap(index.heaps[0])
+				index.erase(memoryIndexIdentity(0, serial))
+				check("erase", slots, heap)
+			}
+			if want := max(largestSlotShrink, largestHeapShrink); resize != want {
+				t.Fatalf("resize bound=%d, want largest reachable rounded new array=%d (slots=%d heap=%d)", resize, want, largestSlotShrink, largestHeapShrink)
+			}
+		})
+	}
+}
+
+func TestIndexResizeTransientUpperBoundCoversSkewedShrinkHistory(t *testing.T) {
+	t.Parallel()
+	// Construct a capacity history in integers, not population-sized arrays.
+	// A power-of-two n reaches 8*n slots at 3*n+1 inserts, then keeps them
+	// through erases to n. Other shards retain their own hysteresis capacities.
+	var slots [indexShards]int
+	var routeLive, heaps [2]int
+	var maxLive int
+	stage := func(shard, live int) {
+		route := shard / 256
+		peak := routeLive[route] + 3*live + 1
+		maxLive = max(maxLive, routeLive[1-route]+peak)
+		heaps[route] = max(4, heaps[route])
+		for heaps[route] < peak {
+			heaps[route] *= 2
+		}
+		routeLive[route] += live
+		if 4*routeLive[route] < heaps[route] {
+			t.Fatalf("stage %d would shrink its heap, invalidating the history", shard)
+		}
+		slots[shard] = 8 * live
+	}
+	const hot = 1 << 14
+	stage(0, hot)
+	for shard := 256; shard < indexShards; shard++ {
+		stage(shard, 64)
+	}
+	// Prime the second heap while the first route has only hot entries.
+	// Its first shard rises from 64 to 16,449 entries (32,769 on that
+	// route), reaching 32,768 slots, then shrinks through 8192, 2048 and
+	// 512 slots on its way back to 64. Its route never drops below 16,384,
+	// so the newly grown 65,536-handle heap does not shrink.
+	heapPeak := heaps[0]/2 + 1
+	if heapPeak != heaps[1]+1 {
+		t.Fatal("priming must cross exactly the next heap growth threshold")
+	}
+	primedShardPeak := heapPeak - (routeLive[1] - 64)
+	capacity := 2 * hot
+	if 3*(capacity/2) >= 4*primedShardPeak || 3*capacity < 4*primedShardPeak {
+		t.Fatal("primed shard capacity is not reachable at the constructed peak")
+	}
+	for capacity > slots[256] {
+		remaining, target := capacity/8-1, capacity/4
+		if 3*target < 4*remaining || 3*(target/2) >= 4*remaining {
+			t.Fatal("primed shard cannot follow the constructed shrink sequence")
+		}
+		capacity = target
+	}
+	if capacity != slots[256] || capacity != 8*64 {
+		t.Fatal("primed shard does not return to its retained capacity")
+	}
+	maxLive = max(maxLive, routeLive[0]+heapPeak)
+	heaps[1] = heaps[0]
+	if 4*routeLive[1] != heaps[1] {
+		t.Fatalf("primed heap is not at its strict shrink threshold: live=%d capacity=%d", routeLive[1], heaps[1])
+	}
+	for shard := 1; shard < 256; shard++ {
+		stage(shard, 64)
+	}
+	// Erasing one hot entry shrinks its slot array while both route heaps
+	// are still live. The old slot array remains referenced inside resize.
+	remaining := hot - 1
+	replacement := slots[0] / 4
+	if remaining*8 >= slots[0] || 3*replacement < 4*remaining || 3*(replacement/2) >= 4*remaining {
+		t.Fatal("constructed replacement is not the smallest permitted shrink target")
+	}
+	before := DeriveIndexMemory(slots[:], heaps, true).Retained()
+	peak := before + allocationRound(uint64(replacement)*uint64(unsafe.Sizeof(indexEntry{})), false)
+	atRest := IndexMemoryUpperBound(maxLive)
+	if peak <= atRest {
+		t.Fatalf("history must expose old+new excess over the corrected at-rest bound: peak=%d at-rest=%d", peak, atRest)
+	}
+	if bound := atRest + IndexResizeTransientUpperBound(maxLive); peak > bound {
+		t.Fatalf("skewed shrink peak=%d exceeds combined bound=%d by %d", peak, bound, peak-bound)
+	}
 }
 
 // Gob matches struct fields by name, not the writer's type name or complete

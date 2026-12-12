@@ -3133,12 +3133,14 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	for _, read := range fills {
 		encoded, materialized = max(encoded, read.Encoded), max(materialized, read.Materialized)
 	}
-	index := held.IndexMemoryUpperBound(int(population) + memoryProofChurnChanges)
-	// The shared one-sided bound already covers the index slots and heaps.
-	// Refresh overhead adds only the two bounded key-page walks, decoded
-	// records, and old storage during one shard growth per route (2/256).
+	indexRecords := int(population) + memoryProofChurnChanges
+	index := held.IndexMemoryUpperBound(indexRecords)
+	// The at-rest allowance covers arbitrary shard skew, not old+new storage
+	// during a shrink. Store.mu permits one resize at a time; the shared
+	// transient bound derives its capacity ceiling from the same live count.
+	resize := held.IndexResizeTransientUpperBound(indexRecords)
 	empty := held.DeriveIndexMemory(nil, [2]int{}, true)
-	refresh := (empty.RefreshBound(100000, encoded, materialized) - empty.Retained()) + index/128
+	refresh := empty.RefreshBound(100000, encoded, materialized) - empty.Retained()
 	decodeTotal := uint64(0)
 	for _, point := range []string{"github/incoming", "github/held", "slack/incoming", "slack/held", "github/pending-ci"} {
 		bytes, ok := decode[point]
@@ -3153,7 +3155,8 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	}
 	terms := []accountingTerm{
 		{"held index at conservative maximum population plus this round's 1,000 changes", "shared layout-derived upper bound; current-round changes, not lifetime writes", index},
-		{"in-place refresh, page/record decode, request children, pending replies and old-array growth", "shared refresh derivation (32 live readers and late replies) plus conservative full-index growth allowance", refresh},
+		{"in-place refresh, page/record decode, request children and pending replies", "shared refresh derivation (32 live readers and late replies)", refresh},
+		{"one index resize's simultaneously live old/new arrays and allocator rounding", "shared capacity-rule-derived transient bound at maximum population plus this round's changes; no mean-shard fraction", resize},
 		{"simultaneous raw bodies and worst-shape decode/map across all production gates", "sum of isolated no-GC measured stage maxima", decodeTotal},
 		{"envoy_ci_state, 877,000 heads", "specification conservative cache bound, not a new measurement", memoryProofCIState},
 		{"envoy_ci_evidence, 877,000 heads", "UNMEASURED (waits on INFRA-8376)", 0},
@@ -3174,7 +3177,7 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	terms = append(terms, accountingTerm{"runtime spans, caches, GC metadata and other runtime allocations", "twice measured runtime system allocations, at least 64 MiB", runtimeBytes})
 	nonHeap := max(uint64(64<<20), 2*observed.NonHeap)
 	terms = append(terms, accountingTerm{"non-heap OS/runtime and code reserve", "twice observed non-heap runtime bytes, at least 64 MiB; overlaps stack/runtime terms conservatively", nonHeap})
-	heap := index + refresh + decodeTotal + memoryProofCIState + durableBuffers + clientBuffers
+	heap := index + resize + refresh + decodeTotal + memoryProofCIState + durableBuffers + clientBuffers
 	gc := heap
 	terms = append(terms, accountingTerm{"GC headroom and allocator span slack (GOGC=100)", "100% of conservative live-heap subtotal, independent of GOMEMLIMIT", gc})
 	total := uint64(0)

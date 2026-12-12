@@ -294,14 +294,75 @@ func DeriveIndexMemory(slots []int, heaps [2]int, includeTimer bool) IndexMemory
 	return l
 }
 
-// IndexMemoryUpperBound is the ONE-SIDED churn bound at independently known
-// live records PLUS at most this round's changes. Shrink hysteresis allows at
-// most eight slots per live entry and four handles per queued entry. Rounding
-// each allowance separately covers fragmentation across shards. Never use
-// lifetime writes or a past maximum instead of that live-plus-current count.
+// IndexMemoryUpperBound is the ONE-SIDED at-rest churn bound at independently
+// known live records PLUS at most this round's changes. Shrink hysteresis allows
+// at most eight slots per live entry and four handles per live entry (including
+// claimed entries absent from a heap). Each pointer-free power-of-two backing
+// array fits capacity times its rounded element size: check the small classes;
+// sufficiently large capacities are already 8-KiB-page-aligned. Rounding eight
+// entries together instead would miss, for example, a 512-slot allocation's
+// span rounding. Never use lifetime writes or a past maximum for the live count.
 func IndexMemoryUpperBound(records int) uint64 {
 	fixed := DeriveIndexMemory(nil, [2]int{}, true).Retained()
-	return fixed + uint64(records)*(allocationRound(8*uint64(unsafe.Sizeof(indexEntry{})), false)+allocationRound(4*uint64(unsafe.Sizeof(handle(0))), false))
+	return fixed + uint64(records)*(8*allocationRound(uint64(unsafe.Sizeof(indexEntry{})), false)+4*allocationRound(uint64(unsafe.Sizeof(handle(0))), false))
+}
+
+// IndexResizeTransientUpperBound adds to IndexMemoryUpperBound for old and new
+// arrays that are live together during a resize. records is an independently
+// known simultaneous-live ceiling, including only the current round's changes,
+// throughout the history that produced the capacities, not an observed maximum.
+// The derivation is established only up to the finite ceiling its consumer
+// supplies: MaximumHeldPopulation(2500 MiB) plus one round's 1,000 changes,
+// 10,241,000 records. It makes no claim for larger or arbitrary int counts.
+//
+// put starts at four slots and doubles C when live+1 > 3*C/4. Thus the loop
+// below finds the largest reachable shard capacity. erase can allocate on a
+// shrink only below C/8 live entries; its largest target is the smallest power
+// of two >= 4 satisfying 3*target >= 4*(C/8-1). A route heap starts at four
+// handles and doubles when full; shrinkHeap replaces it below C/4 entries with
+// the smallest power of two >= max(4, C/4-1).
+//
+// Before an erase, old arrays fit the at-rest slot/handle counts. Adding the
+// new shrink array covers the transient. Growth's old+new counts already fit
+// eight slots and four handles per live record, including initial allocations.
+// Store.mu serializes mutations, and erase finishes the slot resize before
+// shrinking the heap, so the two shrink allocations need a maximum, not a sum.
+// Unreachable old arrays after either call returns belong to the separate GC
+// allowance. Round each new pointer-free allocation separately; the at-rest
+// bound already covers allocator slack in the unchanged arrays. Only
+// logarithmically many capacities are examined, with no record walk.
+func IndexResizeTransientUpperBound(records int) uint64 {
+	if records <= 0 {
+		return 0
+	}
+	live := uint64(records)
+	entryBytes := uint64(unsafe.Sizeof(indexEntry{}))
+	handleBytes := uint64(unsafe.Sizeof(handle(0)))
+	slotCapacity, heapCapacity := uint64(4), uint64(4)
+	for slotCapacity/4*3 < live {
+		slotCapacity *= 2
+	}
+	for heapCapacity < live {
+		heapCapacity *= 2
+	}
+	var slotShrink, heapShrink uint64
+	if slotCapacity >= 16 {
+		remaining := slotCapacity/8 - 1
+		capacity := uint64(4)
+		for capacity/4*3 < remaining {
+			capacity *= 2
+		}
+		slotShrink = allocationRound(capacity*entryBytes, false)
+	}
+	if heapCapacity >= 8 {
+		remaining := heapCapacity/4 - 1
+		capacity := uint64(4)
+		for capacity < remaining {
+			capacity *= 2
+		}
+		heapShrink = allocationRound(capacity*handleBytes, false)
+	}
+	return max(slotShrink, heapShrink)
 }
 
 // RefreshBound covers two concurrent bounded page walks, the per-route refresh
