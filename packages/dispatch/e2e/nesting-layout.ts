@@ -414,9 +414,11 @@ function readDrawnShape(root: Element): string {
     P: "paragraph",
     PRE: "code_block",
   };
-  const chrome = (element: Element): boolean =>
-    element.getAttribute("contenteditable") === "false" ||
-    element.classList.value.includes("collab-cursor");
+  const chrome = (element: Element): boolean => {
+    // ProseMirror's chrome markers stay fixed throughout this synchronous DOM snapshot.
+    const nonEditable = element.getAttribute("contenteditable") === "false";
+    return nonEditable || element.classList.value.includes("collab-cursor");
+  };
   const textOf = (element: Element): string => {
     let text = "";
     for (const child of element.childNodes) {
@@ -434,6 +436,7 @@ function readDrawnShape(root: Element): string {
         blocks.push({ level, path: [...path, text].join(">"), text: textOf(child) });
         continue;
       }
+      // The node type marker stays fixed throughout this synchronous DOM snapshot.
       const kind = kinds[child.tagName] ?? child.getAttribute("data-proof-block-type");
       if (kind === undefined || kind === null) {
         walk(child, path, level);
@@ -598,6 +601,7 @@ const SELECTORS = {
 function readGeometry(root: Element, selectors: typeof SELECTORS): string {
   const chrome = (element: Element): boolean => {
     for (let at: Element | null = element; at !== null && at !== root; at = at.parentElement) {
+      // Chrome markers cannot change during this synchronous geometry read.
       if (at.getAttribute("contenteditable") === "false") return true;
     }
     return false;
@@ -1243,6 +1247,7 @@ function deepestEnd(root: Element, selectors: typeof SELECTORS): string {
   const levels = new Set(root.querySelectorAll(selectors.levels));
   const chrome = (element: Element): boolean => {
     for (let at: Element | null = element; at !== null && at !== root; at = at.parentElement) {
+      // Chrome markers cannot change during this synchronous click-target selection.
       if (at.getAttribute("contenteditable") === "false") return true;
     }
     return false;
