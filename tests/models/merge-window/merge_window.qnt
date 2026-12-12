@@ -304,8 +304,16 @@ module merge_window {
   // landing on the default branch), its stack was read at its head and base, its chain is whole, no
   // layer of it was read in another stack, and the lower layer is in it. A lower layer needs no stack
   // read of its own (Decision 16). A closed or landed layer is in no chain, so it lends and inherits nothing.
-  pure def lendersOf(f: Facts, cs: int -> Chain, x: int): Set[int] =
-    PRS.filter(u => and { u != x, holds(f.prs.get(u)), stackRunValid(f, cs, u), layersOf(cs.get(u).layers).contains(x) })
+  pure def nativeLendingLayers(f: Facts, cs: int -> Chain): int -> Set[int] =
+    PRS.mapBy(u => if (holds(f.prs.get(u)) and stackRunValid(f, cs, u)) layersOf(cs.get(u).layers) else Set())
+  // A subject takes ranks only from other qualified lenders whose layers include it.
+  pure def lendersFrom(layers: int -> Set[int], x: int): Set[int] =
+    PRS.filter(u => u != x and layers.get(u).contains(x))
+  // Derive the same native relation for callers that need only one subject.
+  pure def lendersOf(f: Facts, cs: int -> Chain, x: int): Set[int] = {
+    val layers = nativeLendingLayers(f, cs)
+    lendersFrom(layers, x)
+  }
   // R19: an unfinished start prerequisite takes the rank of each unfinished issue that it blocks.
   // Both ends must be unfinished: a finished issue neither takes a dependent's rank nor lends its own.
   // Pull-request status does not finish its issue. A rank whose read failed names no issue it blocks:
@@ -338,7 +346,8 @@ module merge_window {
   // not the raw known ranks inside it. Native lenders still supply their independent ranks, unread ones included.
   // ownOnly reads no native inheritance (perLayerRank, noInheritance). No stored fact or action is changed.
   pure def effectiveRanksWith(f: Facts, cs: int -> Chain, ownOnly: bool, rule: RankRule, cyclic: Set[int]): int -> Set[DeliveryRank] = {
-    val lends = PRS.mapBy(x => (if (ownOnly) Set() else lendersOf(f, cs, x))
+    val nativeLayers = if (ownOnly) Map() else nativeLendingLayers(f, cs)
+    val lends = PRS.mapBy(x => (if (ownOnly) Set() else lendersFrom(nativeLayers, x))
       .union(if (rule.blockedBy and not(cyclic.contains(x))) blockedByLendersOf(f, x) else Set()))
     val sources = PRS.fold(PRS.mapBy(x => Set(x)), (acc, _) =>
       PRS.mapBy(x => acc.get(x).union(acc.get(x).map(y => lends.get(y)).flatten())))
@@ -360,9 +369,14 @@ module merge_window {
   type Ctx = {
     cs: int -> Chain, er: int -> Set[DeliveryRank], ownRankUnread: int -> Set[str], cyclic: Set[int], rule: RankRule,
   }
+  // No dependency edge exists when the rule disables it or every stored blocks set is empty.
+  pure def dependencyEdgesEmpty(f: Facts, rule: RankRule): bool =
+    not(rule.blockedBy) or PRS.forall(n => f.prs.get(n).rank.blocks == Set())
   pure def ctxUnder(f: Facts, cs: int -> Chain, faults: Faults, rule: RankRule): Ctx = {
-    val cyclic = blockedByCycles(f, rule)
-    val ownRanks = effectiveRanksWith(f, cs, true, rule, cyclic)
+    val emptyDependencies = dependencyEdgesEmpty(f, rule)
+    val cyclic = if (emptyDependencies) Set() else blockedByCycles(f, rule)
+    val ownRanks = if (emptyDependencies) PRS.mapBy(n => Set(f.prs.get(n).rank))
+      else effectiveRanksWith(f, cs, true, rule, cyclic)
     {
       cs: cs, er: if (faults.perLayerRank or faults.noInheritance) ownRanks else effectiveRanksWith(f, cs, false, rule, cyclic),
       ownRankUnread: PRS.mapBy(n => unreadRanks(ownRanks.get(n))),

@@ -1,7 +1,7 @@
 --- a/tests/models/merge-window/merge_window.qnt
 +++ b/tests/models/merge-window/merge_window.qnt
-@@ -342,7 +342,6 @@
-     val lends = PRS.mapBy(x => (if (ownOnly) Set() else lendersOf(f, cs, x))
+@@ -348,7 +348,6 @@
+     val lends = PRS.mapBy(x => (if (ownOnly) Set() else lendersFrom(nativeLayers, x))
        .union(if (rule.blockedBy and not(cyclic.contains(x))) blockedByLendersOf(f, x) else Set()))
 -    val sources = PRS.fold(PRS.mapBy(x => Set(x)), (acc, _) =>
 -      PRS.mapBy(x => acc.get(x).union(acc.get(x).map(y => lends.get(y)).flatten())))
