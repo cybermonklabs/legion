@@ -409,6 +409,16 @@ filegroup(
     ],
 )
 
+# .github/scripts/install-pg18-client.sh (reads ARG PGDG_KEY_SHA256, the SHA-256 it holds
+# apt.postgresql.org's signing key to, from the worker image's Dockerfile).
+filegroup(
+    name = "install_pg18_client",
+    srcs = [
+        "//.github/scripts:install-pg18-client.sh",
+        "//packages/daemon:docker/worker.Dockerfile",
+    ],
+)
+
 # .github/scripts/pg-connection-ceiling.sh (runs `go run ./internal/dispatch/store/cmd/connections`
 # in packages/envoy, so it reads the command's Go sources and the workspace/module files).
 filegroup(
@@ -795,6 +805,7 @@ job_steps_test(
         "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go_build_tags.py",
         "//.github/scripts:go_legs.py",
+        "//.github/scripts:pg-client-from-service.sh",
         "//.github/scripts:postgres-roundtrips.sh",
         "//.github/scripts:postgres-service-address.sh",
         "//:go_work",
@@ -887,8 +898,11 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
+        # The PostgreSQL 18 client step of the store leg that runs store_group1_test.
+        ":install_pg18_client",
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-envoy-go-race.yaml",
+        "//.github/scripts:pg-client-from-service.sh",
         "//packages/envoy:go.mod",
     ],
 )
@@ -901,12 +915,12 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         ":action_setup_bun",
+        # The PostgreSQL 18 client step of the leg that runs api_group2_test.
+        ":install_pg18_client",
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-envoy-go-race-api.yaml",
+        "//.github/scripts:pg-client-from-service.sh",
         "//:bun_install_inputs",
-        # The PostgreSQL 18 client step of the leg that runs api_group2_test reads ARG
-        # PGDG_KEY_SHA256 from it.
-        "//packages/daemon:docker/worker.Dockerfile",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:database-skips-targets.py",
         "//packages/envoy/scripts:database-skips.sh",
@@ -924,6 +938,7 @@ job_steps_test(
         ":pg_connection_ceiling",
         "//.github/scripts:go_build_tags.py",
         "//.github/scripts:go_legs.py",
+        "//.github/scripts:pg-client-from-service.sh",
         "//.github/scripts:race_memory.py",
         "//:native_go_legs",
         "//packages/envoy:go.mod",

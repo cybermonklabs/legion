@@ -49,6 +49,7 @@ go_library(
         "//packages/envoy/internal/pgmigrate",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 
@@ -73,6 +74,9 @@ go_test(
         "backfill_runs_test.go",
         "backfill_sessions_test.go",
         "backfill_walk_plan_test.go",
+        "block_history_sizing_test.go",
+        "block_spans_copy_tick_test.go",
+        "census_block_history_test.go",
         "census_decisions_test.go",
         "census_node_side_plan_test.go",
         "census_reasoning_authors_test.go",
@@ -143,6 +147,8 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/refs/blocktexttest",
+        "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",

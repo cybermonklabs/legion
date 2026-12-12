@@ -156,7 +156,8 @@ var entryFactKinds = []string{
 }
 
 // decisionEntriesRead is the statement decisionEntries reads an issue's entries with, bound to
-// the issue $1, the acting credential $2 (refs.VisibilityArg) and entryFactKinds $3. It reads no
+// the issue $1, the acting credential $2 (refs.VisibilityArg), entryFactKinds $3 and the waiting
+// block types $4 (pmdoc.WaitingTypes). It reads no
 // node of another issue: the asks by asks.issue_key, and the decisions from the issue's own
 // documents (artifacts.issue_key), each document through its own rows. A document the block
 // index has indexed lists its decisions in its document_blocks rows (type `decision`); one that
@@ -226,7 +227,7 @@ func decisionEntriesRead() string {
 		        where f.asserted),
 		       (select coalesce(json_agg(json_build_object(
 		                 'id', r.id, 'state', r.state, 'artifact_id', rd.artifact_id, 'block_id', rd.block_id,
-		                 'text', (select x.text from document_block_texts x
+		                 'text', (select x.text from document_block_history x
 		                          where x.artifact_id = rd.artifact_id and x.block_id = rd.block_id
 		                          order by x.version desc limit 1),
 		                 'author_kind', author.to_kind, 'author_id', author.to_id) order by r.id), '[]'::json)

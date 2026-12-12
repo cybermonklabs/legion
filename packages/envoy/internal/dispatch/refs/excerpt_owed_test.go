@@ -19,7 +19,7 @@ import (
 )
 
 // The tests of this file hold what dispatch://INFRA-7808 asks of a version that cannot cut its
-// excerpts in its request - one of more than 2,000 blocks written through the upload path, or an
+// excerpts in its request - one of more than 1,600 blocks written through the upload path, or an
 // unrendered upload. It owes its document in one row (OweExcerpts, reference_excerpt_owed) and
 // writes no mention row, and the pass that records it writes each mention row once where its
 // excerpt changed (R1). It adds no trigger to refs, and the reconciliation finds each owed

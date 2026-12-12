@@ -83,6 +83,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      DISPATCH_TEST_PG_BIN: ${{ github.workspace }}/../pg-bin # beside the checkout: a job's env cannot read runner.temp
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
       # clean up, and its image would be one more registry pull a test could fail on.
@@ -122,6 +123,8 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      - name: Wrap the service's Postgres clients for restore tests
+        run: .github/scripts/pg-client-from-service.sh "${{ job.services.postgres.id }}" "$DISPATCH_TEST_PG_BIN"
       # The server's version and the pgvector version it offers, read from the service itself, so
       # the run shows which Postgres the tests below ran on.
       - name: Postgres service version
@@ -238,6 +241,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 195 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      DISPATCH_TEST_PG_BIN: ${{ github.workspace }}/../pg-bin # beside the checkout: a job's env cannot read runner.temp
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       CONFIGURED_GROUP: envoy-go/alone
     steps:
@@ -283,6 +287,11 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      # storetest's restore test, which storetest_alone_test runs with the rest of its package,
+      # streams a dump into pg_restore (storetest.Restore), which runs the service container's own
+      # clients through these wrappers, whose major is the server's.
+      - name: Wrap the service's Postgres clients for restore tests
+        run: .github/scripts/pg-client-from-service.sh "${{ job.services.postgres.id }}" "$DISPATCH_TEST_PG_BIN"
       # The server's version and the pgvector version it offers, read from the service itself, so
       # the run shows which Postgres the tests below ran on.
       - name: Postgres service version
@@ -303,7 +312,9 @@ jobs:
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start --alone "postgres=${{ job.services.postgres.id }}:5432"
       # Runs the 18 timing-sensitive and xid-window alone targets sequentially (each tagged
-      # exclusive or run on this dedicated runner).
+      # exclusive or run on this dedicated runner). The unit's catalog entry in
+      # .github/ci/configurations.json passes --test_env=DISPATCH_TEST_PG_BIN, the wrappers'
+      # directory, to storetest's restore test: a line of .bazelrc would reach every test target.
       - name: Test the timing-sensitive and xid-window rows, alone
         uses: ./.github/actions/bazel-test
         with:

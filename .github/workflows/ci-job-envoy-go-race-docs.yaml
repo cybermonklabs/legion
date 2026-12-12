@@ -71,6 +71,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 70 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      DISPATCH_TEST_PG_BIN: ${{ github.workspace }}/../pg-bin # beside the checkout: a job's env cannot read runner.temp
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -102,6 +103,10 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      # The package's restore tests that stream a dump into pg_restore (storetest.Restore) run the
+      # service container's own clients through these wrappers, whose major is the server's.
+      - name: Wrap the service's Postgres clients for restore tests
+        run: .github/scripts/pg-client-from-service.sh "${{ job.services.postgres.id }}" "$DISPATCH_TEST_PG_BIN"
       # The sampler reads the native go test -json stream, records the tests at each memory sample,
       # and fails above 8 GiB. The cleanup detector runs beside the race detector.
       # go_legs.py lists the current package tests before assigning their anchored -run pattern.

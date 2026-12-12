@@ -91,6 +91,8 @@ go_test(
         "block_id_key_migrations_test.go",
         "block_index_migrations_test.go",
         "block_refs_index_migrations_test.go",
+        "block_spans_copy_tick_test.go",
+        "block_spans_migrations_test.go",
         "btree_gin_migration_test.go",
         "check_constraints_test.go",
         "check_results_no_role_migration_test.go",
@@ -276,8 +278,10 @@ go_test(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/specresults",
+        "//packages/envoy/internal/dispatch/store/pgclienttest",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/legionclaim",
@@ -339,4 +343,16 @@ filegroup(
         "//packages/envoy/internal/dispatch/textversions:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
+)
+
+# The contract SQL ContractFile reads for every test that imports refstest.
+# keep
+filegroup(
+    name = "files_block_texts_contract",
+    srcs = [
+        "testdata/block_texts_contract_1_drained.census.sql",
+        "testdata/block_texts_contract_1_drained.sql",
+        "testdata/block_texts_contract_2_drop.sql",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/refs/refstest:__pkg__"],
 )

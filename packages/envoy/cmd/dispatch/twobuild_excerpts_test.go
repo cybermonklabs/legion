@@ -63,9 +63,18 @@ const (
 	// multiprocess_test.go declares the same line behind the multiprocess build tag.
 	excerptLeaseRan = `msg="dispatch duty: leased pass ran"`
 
-	// excerptItemsOverBlockBound is 2,000 list items (2,001 blocks, one over
-	// deferBlockIndexBlocks in docs/reference_excerpts.go), matching
-	// api/block_index_deferral_test.go.
+	// excerptLeaseHoldTimeout bounds taking the held worker leases (holdWorkerLeases) while a pass
+	// is in flight.
+	excerptLeaseHoldTimeout = 60 * time.Second
+	// excerptSettlementTimeout bounds waiting for background excerpt, block-index and forms
+	// drains after releasing held leases: above one BlockIndexReconcileInterval (30 s) tick so
+	// both timer loops (block-index and the forms drain) have room to fire and index a 2,001-block
+	// document under CI load.
+	excerptSettlementTimeout = 3 * docs.BlockIndexReconcileInterval
+
+	// excerptItemsOverBlockBound is 2,000 list items, 2,001 blocks: one over the 2,000 blocks of
+	// deferBlockIndexBlocks in a build of the release before, and over this build's 1,600
+	// (docs/reference_excerpts.go), so each build of the pair defers the document's block index.
 	excerptItemsOverBlockBound = 2_000
 
 	// excerptHiddenReader is a person other than dispatchTestLogin ("alice") who may not see a
@@ -797,8 +806,7 @@ func readStoredExcerptRow(t *testing.T, label string, database *store.Store, doc
 // excerpt: its stamp is null, as every build owes a row, or, where withOwed says the schema holds
 // reference_excerpt_owed, its document is owed whole, its owed row above its freshness, as this
 // build owes a version too large to cut, or an unrendered one, while no process of a build before
-// that row serves the database (dispatch://INFRA-7808). It fails the test where the document
-// writes no such mention.
+// that row serves the database. It fails the test where the document writes no such mention.
 func excerptRowOwed(t *testing.T, label string, database *store.Store, withOwed bool, docID, targetID string) bool {
 	t.Helper()
 	row, ok := readStoredExcerptRow(t, label, database, docID, "issue", targetID)
@@ -821,11 +829,11 @@ func excerptRowOwed(t *testing.T, label string, database *store.Store, withOwed 
 	return owed
 }
 
-// previousDriftedExcerptsAtQuery is the drift query of the releases before the owed row
-// (dispatch://INFRA-7790 at 9329b4b176af, as main before it): in id order and at most $1, the
-// documents some of whose mentions are owed, through refs_excerpt_drift, less those waiting out a
-// backoff of their latest version that is not due by $2 (the database's now() where null). It
-// names no reference_excerpt_owed, which a database the previous build alone migrated lacks.
+// previousDriftedExcerptsAtQuery is the drift query of the releases before the owed row: in id
+// order and at most $1, the documents some of whose mentions are owed, through refs_excerpt_drift,
+// less those waiting out a backoff of their latest version that is not due by $2 (the database's
+// now() where null). It names no reference_excerpt_owed, which a database the previous build alone
+// migrated lacks.
 const previousDriftedExcerptsAtQuery = `
 	select d.from_id,
 	       (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = d.from_id::uuid),
@@ -2072,9 +2080,9 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 		map[string]string{tKeep: keepText, tEdit: editV10, tSecond: secondV5})
 }
 
-// TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole proves the rollback half
-// of dispatch://INFRA-7808 R3, that after a rollback to the previous build every read of excerpts
-// answers as that build answers, for a document this build owed whole in its owed row alone. In
+// TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole proves that after a
+// rollback to the previous build every read of excerpts answers as that build answers, for a
+// document this build owed whole in its owed row alone. In
 // TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll the previous build's process is live at every
 // write, so a version that owes its document always sets its mention rows null as well
 // (processes.ExcerptsOwedByRow, refs.ClearExcerpts); here this build serves the shared database

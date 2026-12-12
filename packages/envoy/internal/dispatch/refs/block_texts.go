@@ -36,7 +36,7 @@ func BlockTextAt(ctx context.Context, q store.Queryer, artifactID, blockID strin
 		select exists (select 1 from artifact_versions where artifact_id = $1 and number = $3),
 		       exists (select 1 from document_indexed_versions where artifact_id = $1 and version = $3),
 		       (select min(version) from document_indexed_versions where artifact_id = $1),
-		       (select text from document_block_texts where artifact_id = $1 and block_id = $2 and version <= $3
+		       (select text from document_block_history where artifact_id = $1 and block_id = $2 and version <= $3
 		        order by version desc limit 1),
 		       `+removedAtSQL("$1", "$2")+`
 	`, artifactID, blockID, version).Scan(&read.Exists, &read.Indexed, &earliest, &read.Text, &removed); err != nil {
@@ -59,8 +59,8 @@ func BlockTextAt(ctx context.Context, q store.Queryer, artifactID, blockID strin
 // RemovedVersion, and the version below which a lens on a block no current version holds names
 // it (pinnedParentSQL).
 func removedAtSQL(artifact, block string) string {
-	return `(select max(removal.version) from document_block_texts removal
-		where removal.artifact_id = ` + artifact + ` and removal.block_id = ` + block + ` and removal.text is null)`
+	return `(select max(removal.version) from document_block_history removal
+		where removal.artifact_id = ` + artifact + ` and removal.block_id = ` + block + ` and not removal.present)`
 }
 
 // CurrentBlockText is the whole text of block blockID of document artifactID as its latest
@@ -68,7 +68,7 @@ func removedAtSQL(artifact, block string) string {
 func CurrentBlockText(ctx context.Context, q store.Queryer, artifactID, blockID string) (string, error) {
 	var current *string
 	if err := q.QueryRow(ctx, `
-		select (select text from document_block_texts where artifact_id = $1 and block_id = $2
+		select (select text from document_block_history where artifact_id = $1 and block_id = $2
 		        order by version desc limit 1)
 	`, artifactID, blockID).Scan(&current); err != nil {
 		return "", fmt.Errorf("read the text of block %q of %s: %w", blockID, artifactID, err)

@@ -191,6 +191,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      DISPATCH_TEST_PG_BIN: ${{ github.workspace }}/../pg-bin # beside the checkout: a job's env cannot read runner.temp
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       CONFIGURED_GROUP: envoy-go-race/packages
     steps:
@@ -221,11 +222,18 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      # storetest's restore test streams a dump into pg_restore (storetest.Restore), which runs
+      # the service container's own clients through these wrappers, whose major is the server's.
+      - name: Wrap the service's Postgres clients for restore tests
+        run: .github/scripts/pg-client-from-service.sh "${{ job.services.postgres.id }}" "$DISPATCH_TEST_PG_BIN"
       - name: Sample the service's connections while the race tests run
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
       - *setup_bazel
+      # The unit's catalog entry in .github/ci/configurations.json passes
+      # --test_env=DISPATCH_TEST_PG_BIN, the wrappers' directory, to storetest's restore test:
+      # a line of .bazelrc would reach every test target (//:bazel_pins).
       - name: Race-test delivery, bus, store helpers, session, kvwatch, natscred, testnats, natscallout and oidc
         uses: ./.github/actions/bazel-test
         with:
@@ -256,7 +264,8 @@ jobs:
           job-status: ${{ job.status }}
 
   # The Dispatch store's race test groups (2 legs). A leg needs the same 37 minutes as a packages
-  # leg, for the same reason, under the limit of 45. Its two legs, cold: every other step 43 and
+  # leg, for the same reason, and 42 in the leg that runs store_group1_test, with its PostgreSQL
+  # client install's own 5, under the limit of 45. Its two legs, cold: every other step 43 and
   # 44 s, the race step 519 and 803 s.
   envoy-go-race-store:
     name: envoy-go-race (store share ${{ matrix.leg }})
@@ -328,6 +337,21 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+      - name: List the leg's targets
+        id: leg
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-go-race
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: store
+          leg: ${{ matrix.leg }}
+          list-only: 'true'
+      # why: .github/ci-notes/ci-job-envoy-go-race.md#native-postgresql-clients-for-file-restores
+      - name: Install the PostgreSQL 18 client (the store's restore test)
+        if: contains(fromJSON(steps.leg.outputs.labels), '//packages/envoy/internal/dispatch/store:store_group1_test')
+        timeout-minutes: 5
+        run: .github/scripts/install-pg18-client.sh
       - name: Race-test internal/dispatch/store
         uses: ./.github/actions/bazel-test
         with:

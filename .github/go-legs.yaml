@@ -178,6 +178,7 @@ packages/envoy:
       - internal/dispatch/identity              # 14 s
       - internal/dispatch/prclose              # 12 s (local Postgres run)
       - internal/dispatch/texttreefill          # 9 s
+      - internal/dispatch/decisionread
       - internal/dispatch/githubapi             # 1 s
       - internal/dispatch/agentstream
       - internal/dispatch/agentstream/agentstreamtest
@@ -214,6 +215,7 @@ packages/envoy:
       - internal/dispatch/pmdoc/pmdoctest
       - internal/dispatch/pmdoc/pmdoctest/crafted
       - internal/dispatch/refs/refstest
+      - internal/dispatch/refs/blocktexttest
       - internal/dispatch/textversions/textversionstest
     # Everything else: the NATS rig, the migrations both stores apply, the Postgres helpers, the
     # load test and the small packages.
@@ -399,6 +401,7 @@ packages/envoy:
       - internal/dispatch/delivery/deliverytest
       - internal/dispatch/delivery/linearhistory
       - internal/dispatch/store/cmd/connections
+      - internal/dispatch/store/pgclienttest
       - internal/dispatch/store/searchtest
       - internal/dispatch/store/storetest/lockstep
     # The Dispatch store, in two legs, a group of its tests each (modelled 295 s a group):

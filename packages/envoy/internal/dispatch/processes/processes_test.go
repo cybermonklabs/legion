@@ -193,6 +193,18 @@ func rowExists(t *testing.T, database *store.Store, id string) bool {
 	return exists
 }
 
+// blockSpansRegistered reports whether id has its row in server_process_block_spans, the
+// registration admit writes beside a process's server_processes row.
+func blockSpansRegistered(t *testing.T, database *store.Store, id string) bool {
+	t.Helper()
+	var exists bool
+	if err := database.Pool.QueryRow(context.Background(),
+		`select exists (select from server_process_block_spans where instance = $1)`, id).Scan(&exists); err != nil {
+		t.Fatalf("read process %s's server_process_block_spans row: %v", id, err)
+	}
+	return exists
+}
+
 // A registered process is live and reads back as it registered: its build, its dashboard and its
 // key fingerprints, current first.
 func TestRegisterRecordsTheProcessAsLive(t *testing.T) {
@@ -412,8 +424,9 @@ func TestTheHeartbeatKeepsARegisteredProcessLive(t *testing.T) {
 	}
 }
 
-// Deregister deletes the row and stops the heartbeat, so the process is neither live nor written
-// again.
+// Deregister deletes the process's row and its rows in server_process_block_spans and
+// server_process_excerpts_owed_by_document, and stops the heartbeat, so the process is neither
+// live nor written again.
 func TestDeregisterDeletesTheRow(t *testing.T) {
 	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
 	// registration's heartbeat reads.
@@ -427,6 +440,9 @@ func TestDeregisterDeletesTheRow(t *testing.T) {
 	if rowExists(t, database, registration.ID) {
 		t.Error("the deregistered process's row is still in the registry")
 	}
+	if blockSpansRegistered(t, database, registration.ID) {
+		t.Error("the deregistered process's row is still in server_process_block_spans")
+	}
 	if processestest.ExcerptRegistrationExists(t, database, registration.ID) {
 		t.Error("the deregistered process's registration row is still in server_process_excerpts_owed_by_document")
 	}
@@ -436,7 +452,8 @@ func TestDeregisterDeletesTheRow(t *testing.T) {
 }
 
 // The prune loop deletes the rows whose heartbeat the database dates more than ten minutes ago,
-// and keeps every newer one, live or not.
+// each with its rows in server_process_block_spans and server_process_excerpts_owed_by_document,
+// and keeps every newer one, live or not, with those rows.
 func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	// Not parallel: it writes the package variables HeartbeatInterval and PruneInterval
 	// (setInterval), which every registration's heartbeat and every prune loop read.
@@ -467,17 +484,26 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	if blockSpansRegistered(t, database, old.ID) {
+		t.Error("the prune loop left the pruned process's row in server_process_block_spans")
+	}
 	if processestest.ExcerptRegistrationExists(t, database, old.ID) {
 		t.Error("the prune loop left the pruned process's row in server_process_excerpts_owed_by_document")
 	}
 	if !rowExists(t, database, recent.ID) {
 		t.Error("the prune loop deleted a row whose heartbeat is nine minutes old")
 	}
+	if !blockSpansRegistered(t, database, recent.ID) {
+		t.Error("the prune loop deleted the server_process_block_spans row of a process whose heartbeat is nine minutes old")
+	}
 	if !processestest.ExcerptRegistrationExists(t, database, recent.ID) {
 		t.Error("the prune loop deleted the registration row of a process whose heartbeat is nine minutes old")
 	}
 	if !rowExists(t, database, live.ID) {
 		t.Error("the prune loop deleted a live process's row")
+	}
+	if !blockSpansRegistered(t, database, live.ID) {
+		t.Error("the prune loop deleted a live process's server_process_block_spans row")
 	}
 	if !processestest.ExcerptRegistrationExists(t, database, live.ID) {
 		t.Error("the prune loop deleted a live process's registration row")
@@ -810,12 +836,12 @@ func lapse(t *testing.T, tx pgx.Tx, id string) {
 	}
 }
 
-// prunedRow deletes all three rows of id with Deregister's statement, as prune does once its
-// heartbeat is PruneAge old. The outer delete is of the excerpt registration through the removed
-// server_processes row, so it affects one row where that registration was present.
+// prunedRow deletes all four rows of id with DeregisterStatement, as prune does once its
+// heartbeat is PruneAge old. The outer delete is of the server_process_block_spans row, through
+// the removed server_processes row, so it affects one row where that registration was present.
 func prunedRow(t *testing.T, tx pgx.Tx, id string) {
 	t.Helper()
-	tag, err := tx.Exec(context.Background(), deregisterStatement, id)
+	tag, err := tx.Exec(context.Background(), DeregisterStatement, id)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("delete process %s's rows: %v (%d rows)", id, err, tag.RowsAffected())
 	}
@@ -1194,6 +1220,36 @@ func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing
 	if earlier("a row of an earlier build silent past the window") {
 		t.Errorf("a row of an earlier build silent for %s is an earlier Legion intake, want none past %s", store.OwnerLockLegacyWindow+time.Minute, store.OwnerLockLegacyWindow)
 	}
+}
+
+// A process of this build writes its server_process_block_spans row with its server_processes
+// row, and a row an earlier build writes, whose insert names no registration, has none; Live
+// reads a row of each build.
+func TestRegisterWritesBlockSpansAndLiveReadsBothBuilds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+
+	registration := mustRegister(t, database, "c1", "K0")
+	if !blockSpansRegistered(t, database, registration.ID) {
+		t.Error("the registered process has no server_process_block_spans row, want one")
+	}
+	liveProcess(t, database, registration.ID)
+
+	// A process of an earlier build inserts its server_processes row alone.
+	var legacyID string
+	if err := database.Pool.QueryRow(context.Background(), `
+		insert into server_processes (instance, commit, dashboard_build, signing_keys,
+			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
+			legion_state_intake)
+		values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 1, '', false, $2, $3)
+		returning instance::text`,
+		fingerprints(t, "K0"), store.OwnerLockProtocol, LegionStateIntake).Scan(&legacyID); err != nil {
+		t.Fatalf("insert a row as an earlier build writes it: %v", err)
+	}
+	if blockSpansRegistered(t, database, legacyID) {
+		t.Error("the earlier build's process has a server_process_block_spans row, want none")
+	}
+	liveProcess(t, database, legacyID)
 }
 
 // A process registers at this build's reading of the keyword table's issue versions

@@ -8,6 +8,11 @@
 // control for the issue read's custom-plan buffer check. A change to count answers must update the
 // affected equality expectations, retain the snapshots as plan controls, and list which counts
 // differ and why in its pull request.
+//
+// It also holds the SQL-only helpers of the block-text rule's tests (block_texts.go): the
+// history turned into main's shape (AsMainLeavesThem), the contract migrations applied
+// (ApplyContract), the spans held to the rule (RequireSpansConsistent) and to the old table, and
+// main's statements of the block texts at e4cb76f8, frozen (main_e4cb76f8_block_texts.go).
 package refstest
 
 // BacklinkKinds is every node kind refs.BacklinkCounts answers for, sorted, a fresh slice for each
