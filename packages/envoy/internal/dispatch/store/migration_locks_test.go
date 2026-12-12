@@ -137,6 +137,21 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261211035406_agent_token_scopes_issue_create": {
 			"agent_tokens": {"AccessExclusiveLock"},
 		},
+		// The delivery-rank revisions live in tables of their own, so the only locks above ACCESS
+		// SHARE are the trigger creations' SHARE ROW EXCLUSIVE, which no read waits on.
+		// project_rank_orders is this change's own table, so its trigger locks no existing one.
+		"20261212070412_delivery_rank_revisions":         {},
+		"20261212070437_delivery_rank_project_revisions": {},
+		"20261212070505_delivery_rank_issue_trigger": {
+			"issues": {"ShareRowExclusiveLock"},
+		},
+		"20261212070521_delivery_rank_link_trigger": {
+			"issue_links": {"ShareRowExclusiveLock"},
+		},
+		"20261212070554_delivery_rank_setting_trigger": {},
+		"20261212092902_delivery_rank_visibility_trigger": {
+			"projects": {"ShareRowExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

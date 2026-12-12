@@ -1040,7 +1040,7 @@ func TestIssuePatchKeepsRankRevisionForAnUnchangedBlockerSet(t *testing.T) {
 	revision := func() int64 {
 		t.Helper()
 		var value int64
-		if err := database.Pool.QueryRow(context.Background(), `select rank_revision from issues where key = $1`, keys[0]).Scan(&value); err != nil {
+		if err := database.Pool.QueryRow(context.Background(), `select `+store.IssueRankRevisionOf("$1"), keys[0]).Scan(&value); err != nil {
 			t.Fatalf("read the rank revision: %v", err)
 		}
 		return value

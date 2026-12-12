@@ -416,9 +416,9 @@ export const PriorityUpdatedEventPayloadSchema = z
 export type PriorityUpdatedEventPayload = z.output<typeof PriorityUpdatedEventPayloadSchema>;
 
 /** `project.access_changed`: one write of a project's owner, visibility, access list or Slack
- *  channels committed. It names the project and which change it was, and nothing else: no email,
- *  group name or channel id, since every reader of the project's events reads it. It is owned by
- *  the project and wakes nobody. */
+ *  channels committed. It names the project, which change it was and the project's delivery-rank
+ *  revision, and nothing else: no email, group name or channel id, since every reader of the
+ *  project's events reads it. It is owned by the project and wakes nobody. */
 export const ProjectAccessChangedEventPayloadSchema = z
   .strictObject({
     project: z.string(),

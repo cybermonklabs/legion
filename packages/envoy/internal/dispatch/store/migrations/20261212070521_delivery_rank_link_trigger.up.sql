@@ -7,21 +7,21 @@ begin
       return new;
     end if;
     if old.kind = 'blocked_by' then
-      update issues set rank_revision = rank_revision + 1 where key = old.issue_key;
+      perform delivery_rank_advance_issue(old.issue_key);
     end if;
     if new.kind = 'blocked_by' and (old.kind <> 'blocked_by' or new.issue_key <> old.issue_key) then
-      update issues set rank_revision = rank_revision + 1 where key = new.issue_key;
+      perform delivery_rank_advance_issue(new.issue_key);
     end if;
     return new;
   end if;
   if tg_op = 'DELETE' then
     if old.kind = 'blocked_by' then
-      update issues set rank_revision = rank_revision + 1 where key = old.issue_key;
+      perform delivery_rank_advance_issue(old.issue_key);
     end if;
     return old;
   end if;
   if new.kind = 'blocked_by' then
-    update issues set rank_revision = rank_revision + 1 where key = new.issue_key;
+    perform delivery_rank_advance_issue(new.issue_key);
   end if;
   return new;
 end $$;

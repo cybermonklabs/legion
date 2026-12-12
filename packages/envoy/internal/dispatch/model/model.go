@@ -670,15 +670,15 @@ const (
 )
 
 // ProjectAccessEventPayload is `project.access_changed`: one write of a project's owner,
-// visibility, access list or Slack channels committed. It names the project and which change it
-// was, and nothing else: every reader of the project's events reads it - the event log, the live
-// socket's events view and the bus, credentials without the person scope included - so it carries
-// no email, group name or channel id. Who the change named, and the project's owner and visibility
-// as it left them, are the server's own record of the event (project_access_changes), which a
-// later slice's live resume is to read to tell whether the change moved what its caller sees. A
-// reader that needs the list reads it under the read rule of the route a later slice adds, and
-// every reader that resolved a viewer resolves again. It is owned by the project and never
-// notifies.
+// visibility, access list or Slack channels committed. It names the project, which change it was
+// and the project's delivery-rank revision, and nothing else: every reader of the project's events
+// reads it - the event log, the live socket's events view and the bus, credentials without the
+// person scope included - so it carries no email, group name or channel id. Who the change named,
+// and the project's owner and visibility as it left them, are the server's own record of the event
+// (project_access_changes), which a later slice's live resume is to read to tell whether the
+// change moved what its caller sees. A reader that needs the list reads it under the read rule of
+// the route a later slice adds, and every reader that resolved a viewer resolves again. It is
+// owned by the project and never notifies.
 type ProjectAccessEventPayload struct {
 	Project string `json:"project"`
 	Change  string `json:"change"`

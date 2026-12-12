@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // MaxCandidates is the combined number of returned, starting and holding keys a caller may ask for.
@@ -70,7 +71,7 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 	var private bool
 	var seq, revision int64
 	err := tx.QueryRow(ctx, `
-		select `+SettingColumn+`, p.visibility = 'private', p.last_seq, coalesce((select revision from delivery_rank_project_revisions where project_key = p.key), 0),
+		select `+SettingColumn+`, p.visibility = 'private', p.last_seq, `+store.ProjectRankRevisionOf("p.key")+`,
 		       (select count(*) from issues i where i.project_key = p.key and i.key = any($2))
 		from projects p`+SettingJoin+`
 		where p.key = $1
@@ -174,8 +175,8 @@ var rankInputs = `
 		group by l.issue_key
 	)
 	select i.key, p.key, ` + SettingColumn + `, p.visibility = 'private',
-	       p.last_seq, coalesce((select revision from delivery_rank_project_revisions where project_key = p.key), 0), ` + refs.IssuePriorityResolved + `, i.rank, i.status, i.last_seq, i.rank_revision,
-	       source.key, source.project_key, source.last_seq, source.rank_revision, coalesce(source_project.visibility = 'private', false),
+	       p.last_seq, ` + store.ProjectRankRevisionOf("p.key") + `, ` + refs.IssuePriorityResolved + `, i.rank, i.status, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `,
+	       source.key, source.project_key, source.last_seq, case when source.key is null then null else ` + store.IssueRankRevisionOf("source.key") + ` end, coalesce(source_project.visibility = 'private', false),
 	       unfinished_priority.start is not null, coalesce(prerequisites.keys, '{}')
 	from subjects s join issues i on i.key = s.key join projects p on p.key = i.project_key` + SettingJoin + `
 	` + refs.IssuePriorityJoin + `
@@ -245,8 +246,8 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, vi
 func (data *Loaded) readPriorityRevisions(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool) error {
 	query := `with recursive subjects as (select distinct unnest($1::text[]) as key), ` +
 		refs.IssuePriorityTermsOver("subjects", "priority_resolved") + `
-		select distinct i.key, i.last_seq, i.rank_revision, p.key, p.visibility = 'private',
-		       p.last_seq, coalesce((select revision from delivery_rank_project_revisions where project_key = p.key), 0)
+		select distinct i.key, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, p.key, p.visibility = 'private',
+		       p.last_seq, ` + store.ProjectRankRevisionOf("p.key") + `
 		from priority_resolved_chain chain
 		join issues i on i.key = chain.key
 		join projects p on p.key = i.project_key` + SettingJoin

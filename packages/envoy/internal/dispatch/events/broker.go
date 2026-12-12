@@ -245,9 +245,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	storedRankRevision := `null::bigint`
 	if _, carriesRankRevision := e.Payload.(ownerRankRevisionPayload); carriesRankRevision {
 		if e.IssueKey != nil {
-			storedRankRevision = `(select rank_revision from issues where key = $1)`
+			storedRankRevision = store.IssueRankRevisionOf("$1")
 		} else if e.ProjectKey != nil {
-			storedRankRevision = `coalesce((select revision from delivery_rank_project_revisions where project_key = $3), 0)`
+			storedRankRevision = store.ProjectRankRevisionOf("$3")
 		}
 		storedPayload = `jsonb_set(` + storedPayload + `, '{rank_revision}', to_jsonb(` + storedRankRevision + `))`
 	}

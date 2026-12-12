@@ -13,8 +13,9 @@ import (
 
 // TestDeliveryRankMigrationsKeepOldWriters checks the actual migration statements on a bloated
 // 6,000-issue database. It measures each statement's transaction and verifies its table locks.
-// An old writer first holds the issues table, which must make the column migration time out.
-// Once the triggers are installed, an old writer's ordinary SQL must advance the revision.
+// No migration rewrites issues. An old writer first holds the issues table, which must make the
+// issue trigger's migration time out. Once the triggers are installed, an old writer's ordinary
+// SQL must advance the revision.
 func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 	// Not parallel: this test reports migration timings without another test's database load.
 	ctx := context.Background()
@@ -56,7 +57,7 @@ func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 	}
 	t.Logf("issues: %d rows, initial %d bytes, bloated %d bytes, filenode %d", count, initialBytes, bloatedBytes, beforeNode)
 
-	first, err := fs.ReadFile(migrationFiles, "migrations/20261212070412_delivery_rank_revisions.up.sql")
+	trigger, err := fs.ReadFile(migrationFiles, "migrations/20261212070505_delivery_rank_issue_trigger.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,12 +73,12 @@ func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = blocked.Exec(ctx, string(first))
+	_, err = blocked.Exec(ctx, string(trigger))
 	var pgerr *pgconn.PgError
 	if !errors.As(err, &pgerr) || pgerr.Code != "55P03" {
-		t.Fatalf("column migration while the old writer holds issues = %v, want lock timeout 55P03", err)
+		t.Fatalf("issue trigger migration while the old writer holds issues = %v, want lock timeout 55P03", err)
 	}
-	t.Logf("an open old writer made the column migration return PostgreSQL %s at its lock timeout", pgerr.Code)
+	t.Logf("an open old writer made the issue trigger migration return PostgreSQL %s at its lock timeout", pgerr.Code)
 	if err := blocked.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +87,7 @@ func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 	}
 
 	for _, migration := range []struct{ file, table, mode string }{
-		{"20261212070412_delivery_rank_revisions.up.sql", "issues", "AccessExclusiveLock"},
+		{"20261212070412_delivery_rank_revisions.up.sql", "delivery_rank_issue_revisions", "AccessExclusiveLock"},
 		{"20261212070437_delivery_rank_project_revisions.up.sql", "delivery_rank_project_revisions", "AccessExclusiveLock"},
 		{"20261212070505_delivery_rank_issue_trigger.up.sql", "issues", "ShareRowExclusiveLock"},
 		{"20261212070521_delivery_rank_link_trigger.up.sql", "issue_links", "ShareRowExclusiveLock"},
@@ -119,14 +120,14 @@ func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Logf("%s: lock %s on %s, transaction %s, issues filenode %d", migration.file, migration.mode, migration.table, time.Since(began), node)
-		if migration.table == "issues" && migration.mode == "AccessExclusiveLock" {
-			// The old server can write after the column transaction and before the trigger.
-			// The new reader is not deployed in that interval.
+		if migration.table == "delivery_rank_issue_revisions" {
+			// The old server can write after the revision table's transaction and before the
+			// trigger. The new reader is not deployed in that interval.
 			if _, err := db.Pool.Exec(ctx, `update issues set rank = 'B' where key = 'MIG-1'`); err != nil {
 				t.Fatal(err)
 			}
 			var revision int64
-			if err := db.Pool.QueryRow(ctx, `select rank_revision from issues where key = 'MIG-1'`).Scan(&revision); err != nil || revision != 0 {
+			if err := db.Pool.QueryRow(ctx, `select `+IssueRankRevisionOf("'MIG-1'")).Scan(&revision); err != nil || revision != 0 {
 				t.Fatalf("pre-trigger old writer left revision %d, want 0: %v", revision, err)
 			}
 		}
@@ -135,7 +136,7 @@ func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	var revision int64
-	if err := db.Pool.QueryRow(ctx, `select rank_revision from issues where key = 'MIG-1'`).Scan(&revision); err != nil || revision != 1 {
+	if err := db.Pool.QueryRow(ctx, `select `+IssueRankRevisionOf("'MIG-1'")).Scan(&revision); err != nil || revision != 1 {
 		t.Fatalf("old writer left revision %d, want 1: %v", revision, err)
 	}
 	t.Logf("an old writer after trigger installation advanced the issue revision to %d", revision)

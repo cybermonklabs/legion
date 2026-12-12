@@ -30,6 +30,7 @@ go_library(
         "priority_members_fill.go",
         "project_owners.go",
         "queryer.go",
+        "rank_revisions.go",
         "refresh_token_seal.go",
         "repo_rename_pass.go",
         "repo_renames.go",

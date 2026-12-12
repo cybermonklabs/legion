@@ -292,7 +292,6 @@ func walkRankColumns(t *testing.T, db *store.Store) {
 	unchangeable := map[string]string{
 		"issues.key":                      "the issue's identity; a new key is another issue",
 		"issues.project_key":              "moving an issue between projects is not a write Dispatch makes",
-		"issues.rank_revision":            "the revision itself",
 		"projects.key":                    "the project's identity",
 		"project_rank_orders.project_key": "the setting's identity",
 	}
@@ -388,7 +387,7 @@ func readRankInputs(t *testing.T, tx pgx.Tx, project string, starting []string) 
 		t.Fatalf("load: %v", err)
 	}
 	revisions := map[string]int64{}
-	rows, err := tx.Query(ctx, `select 'issue ' || key, rank_revision from issues
+	rows, err := tx.Query(ctx, `select 'issue ' || issue_key, revision from delivery_rank_issue_revisions
 		union all select 'project ' || project_key, revision from delivery_rank_project_revisions`)
 	if err != nil {
 		t.Fatal(err)
