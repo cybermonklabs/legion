@@ -911,12 +911,10 @@ func (p *PodRecords) OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue strin
 	return open, nil
 }
 
-// WaitsForItsSlot is whether issue owes a worker a start that waits for its admission slot while
-// no slot of the issue stands (slotWaitingStart): the issue gave its slot back to wait on another,
-// or had its work come back, and waits in the admission line. The outbox holds that start back
-// until the slot comes, and the start then wakes the worker an idle release suspended. So a
-// backstop of such an issue wakes no one (the workflow's podBackstopDue): a wake would put the
-// worker to its phase's work while the admission cap says the issue may not run.
+// WaitsForItsSlot reports whether issue owes a worker a current start that waits for its admission
+// slot while no slot of the issue stands (slotWaitingStart). The outbox holds such a start back
+// until the slot comes, so a backstop must not wake the worker while the admission cap says the
+// issue may not run.
 //
 // Only a start whose selected task and actual claim still have an open run at its phase and
 // current generation counts (pods.QueuedStartStandsSQL), as admission's finishFencedStarts reads

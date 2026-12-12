@@ -148,16 +148,8 @@ func TestAPromotionStartsEachRunningStepOfAMember(t *testing.T) {
 	}
 }
 
-// A promotion starts the worker of each running step of a member on its work: LEGION-306, a member
-// of the running tree in implementing with task a at the implementer's step and task b at the
-// reviewer's (putThreeTasks), each worker's claim suspended by the daemon, has both owners started
-// by startMidPhaseMembers, the implementer and then the reviewer, in task id order, each on the
-// scope of its own task (workflow.OpenStepWorkers, over readSteps' plan, report rows and open runs):
-// the implementer's start raises its entry on the run of task a's step 1, and the reviewer's on the
-// run of task b's step 2.
-//
-// The fault it catches is a promotion that starts only its first worker or uses another task's
-// scope for a worker's start.
+// Each promotion must start both workers on their own task scopes, even though the issue's
+// displayed phase is the implementer's.
 func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -178,8 +170,6 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 	seedStoredClaim(t, pool, rmRoot, member, agentToken(t, member, "reviewer-b"), claim.RoleReviewer, "suspended", "daemon")
 	root := issue(t, pool, rmRoot)
 	promoteMembers(t, pool, admission, root)
-	// Each owner's start raises its role's entry on the run it starts at its own task's step
-	// (workflow's enter): the run every reader of that step's entry reads (record.EntryRunAt).
 	var runs []record.Run
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
@@ -197,6 +187,140 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 		if run := record.EntryRunAt(runs, member, 1, owner.role, owner.place, true); run.Entry.Entry == 0 || run.Ref.Place() != owner.place {
 			t.Fatalf("the %s's run of %s at %+v = %+v (entry runs %+v, starts %+v), want one whose start raised the %s's entry: the worker of each running step, on its own task",
 				owner.role, member, owner.place, run, runs, memberStarts(t, pool, member), owner.role)
+		}
+	}
+}
+
+func promoteMemberOfTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, hold *record.Hold,
+	put func(*testing.T, *pgxpool.Pool, string), roles ...claim.Role,
+) string {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Clock: func() time.Time { return fixedNow }}, log)
+	admission := New(records, engine, 1, testProject, log)
+	admission.now = func() time.Time { return fixedNow }
+	runningTree(t, pool, false)
+	const member = "LEGION-306"
+	if put != nil {
+		put(t, pool, member)
+	}
+	parent := rmRoot
+	putIssue(t, pool, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: member, Tree: rmRoot, Parent: &parent, Phase: at, Hold: hold, Generation: 1, Status: "in_progress",
+		DispatchStatus: "in_progress", Rank: "B6", LastDispatchSeq: 1})
+	current := issue(t, pool, member)
+	tokens := make(map[claim.Role][]claim.Token)
+	inTx(t, pool, func(tx pgx.Tx) {
+		steps, err := admission.readSteps(t.Context(), tx, []record.Issue{current})
+		if err != nil {
+			t.Fatal(err)
+		}
+		workers, err := workflow.OpenStepWorkers(current, steps.plans[member], steps.rows[member], steps.runs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, worker := range workers {
+			tokens[worker.Step.Role] = append(tokens[worker.Step.Role], worker.Token)
+		}
+	})
+	for _, role := range roles {
+		named := tokens[role]
+		if len(named) == 0 {
+			putClaimRow(t, pool, rmRoot, member, "", role, 1, "suspended")
+			continue
+		}
+		for _, token := range named {
+			putClaimRow(t, pool, rmRoot, member, token, role, 1, "suspended")
+		}
+	}
+	promoteMembers(t, pool, admission, issue(t, pool, rmRoot))
+	return member
+}
+
+func enteredRoles(t *testing.T, pool *pgxpool.Pool, key string) ([]string, []record.Run) {
+	t.Helper()
+	var runs []record.Run
+	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		if runs, err = record.NewStore().EntryRuns(t.Context(), tx, []string{key}); err != nil {
+			t.Fatalf("read the entry runs of %s: %v", key, err)
+		}
+	})
+	var roles []string
+	for _, run := range runs {
+		role := string(run.Role)
+		if run.Entry.Entry > 0 && !slices.Contains(roles, role) {
+			roles = append(roles, role)
+		}
+	}
+	slices.Sort(roles)
+	return roles, runs
+}
+
+// putCheckerBesideImplementer writes key's plan at generation 1 of two tasks, each with the steps
+// `implementer checker` of agents of its own: a running at the implementer's step 1 and b at the
+// checker's step 2, so the store reads the implementer's step at implementing and the checker's at
+// step.
+func putCheckerBesideImplementer(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := context.Background(), record.NewStore()
+		project, err := claim.ProjectToken(testProject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		architect, err := claim.NewToken(project, key, claim.RoleArchitect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: architect, GivenAt: fixedNow}
+		var tasks []record.PlanTask
+		var steps []record.PlanStep
+		for i, task := range []string{"a", "b"} {
+			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
+				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}})
+			steps = append(steps,
+				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 1, Role: string(claim.RoleImplementer), Type: plan.TypeImplementation,
+					Agent: claim.Agent("implementer-" + task)},
+				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 2, Role: string(checker), Type: plan.TypeTesting,
+					Agent: claim.Agent("checker-" + task)})
+		}
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			t.Fatalf("seed the plan of %s: %v", key, err)
+		}
+	})
+}
+
+// A promotion starts the worker of a step of a role the deployment defines beside the worker of a
+// step of Legion's: LEGION-306, in implementing with task a at the implementer's step 1 and task b
+// at the checker's step 2 (putCheckerBesideImplementer), each worker's claim suspended by the
+// daemon, has both the implementer and the checker started (promoteMemberOfTasks). The member
+// stands in implementing, the phase of a's step, where no step of the checker runs.
+//
+// The fault it catches is a promotion that reads the owners at the member's own phase alone, so
+// the checker, the owner of b's step, is never started (its control: workflow.PromotedOwners
+// reading the steps at record.StandsAt(member) alone).
+func TestAPromotionStartsTheCheckerOfOneTaskBesideTheImplementerOfAnother(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	member := promoteMemberOfTasks(t, pool, phase.Implementing, nil, putCheckerBesideImplementer, claim.RoleImplementer, checker)
+	got, runs := enteredRoles(t, pool, member)
+	if want := []string{string(checker), string(claim.RoleImplementer)}; !slices.Equal(got, want) {
+		t.Fatalf("the promotion of %s raised the entries of %v (runs %+v, starts %+v), want %v: the checker of b's step beside a's implementer",
+			member, got, runs, memberStarts(t, pool, member), want)
+	}
+	for _, owner := range []struct {
+		role  claim.Role
+		place record.StepPlace
+	}{
+		{claim.RoleImplementer, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}},
+		{checker, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2}},
+	} {
+		if run := record.EntryRunAt(runs, member, 1, owner.role, owner.place, true); run.Entry.Entry == 0 || run.Ref.Place() != owner.place {
+			t.Fatalf("the %s's run of %s at %+v = %+v, want its own task's entry", owner.role, member, owner.place, run)
 		}
 	}
 }

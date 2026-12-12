@@ -291,8 +291,8 @@ type pnHeldStart struct {
 	cause  string
 }
 
-// pnHeldStarts is every start a parent can hold (record.OpenChildHolds): planning, implementing,
-// testing, reviewing and accepting.
+// pnHeldStarts covers today's line. Deployment steps are covered by workflow's
+// TestAnOpenChildHoldsTheStartOfADeploymentStep and TestAParentAtADeploymentStepWaitsForAnOpenChild.
 func pnHeldStarts(t *testing.T) []pnHeldStart {
 	t.Helper()
 	const replan = "the plan missed the empty list"

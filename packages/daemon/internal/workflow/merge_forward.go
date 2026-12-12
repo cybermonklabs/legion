@@ -1038,14 +1038,9 @@ func (e *Engine) mergeForwardWorker(issue record.Issue, runs []record.Run, task 
 	return worker, true
 }
 
-// lostRole says whether deployment lost role: whether role is a role of a deployment's own
-// (claim.IsDeploymentRole) that deployment does not define, so no role may start a step of it and
-// no message may wake its claim. It is the one rule of a lost role, for a step and a message
-// alike. Legion's six roles (claim.Roles) are never lost, whatever deployment is read: the merger
-// and the architect, which a merge forward can tell, name no step, so no deployment's table holds
-// them, and the other four are in every deployment an engine holds (config.Config.Deployment, and
-// New's default). acceptance, the step of Legion's own that the architect works, has the shape of
-// a role of a deployment's own, and every such deployment defines it too.
+// lostRole says whether role is a role of the deployment that deployment no longer defines: one
+// a daemon restarted without, whose task is stopped (stopLostRole) and whose claim no message of a
+// merge forward reaches. Legion's own roles are never lost.
 func lostRole(role claim.Role, deployment plan.Deployment) bool {
 	return claim.IsDeploymentRole(role) && !deployment.Defines(string(role))
 }
@@ -1302,7 +1297,9 @@ func mergedForwardHead(pr record.PullRequest) bool {
 // completion names that commit: neither the replaced head nor the head the pull request stands at,
 // it passes. Refusing it would take the commit's ancestry, which the daemon does not hold: the
 // record keeps each merge forward's replaced head and the head it left, not a commit graph, and a
-// commit the role did not push is on no remote that GitHub could be asked about.
+// commit the role did not push is on no remote that GitHub could be asked about. Such a
+// completion is taken, and the troubleshooting guide's "The work loops or stops" says how an
+// operator finds it and sends the task back to the step.
 //
 // It answers false where it does not refuse.
 func mergedForwardRefusal(issue record.Issue, runs []record.Run, role claim.Role, reported phase.Phase, commit string, pr *record.PullRequest) (mergedForwardFence, bool) {

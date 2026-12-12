@@ -162,12 +162,16 @@ type renderedNews struct {
 // news it encoded again under the narrowed text (narrowedNews, through designNews), so news it
 // keeps as it was is answered as those bytes, under that text.
 //
-// A reviewer's task that ends with the daemon's two sentences of its review round says so by a
-// fact (roundNamed: record.SuperviseRequest.RoundNamed at a start, supervise.Delivery.RoundNamed at
-// a send), and those two stay the last two of the text the reviewer is sent, which is where its
-// prompt reads them: the text is carried's Task cut before them (reviewround.Split), a blank line,
-// the news, and then the two sentences. A task that does not end with them as Sentences writes
-// them is rendered whole, as any other.
+// A task that ends with the daemon's sentences of a review round (workflow's namingTheReviewRound)
+// says so by a fact (roundNamed: record.SuperviseRequest.RoundNamed at a start,
+// supervise.Delivery.RoundNamed at a send): a reviewer's task its two, the commit its newest
+// deciding review read and the entry of its round, and a task of a review step of a role of the
+// deployment its one, the commit that step's newest run read. Those sentences stay the last of the
+// text the worker is sent, which is where its prompt reads them: the text is carried's Task cut
+// before them (reviewround.Split), a blank line and the news after the cut text where it leaves
+// any, the news alone where it leaves none (a start queued for news alone), and then the
+// sentences. A task that does not end with either form as reviewround writes it is rendered whole,
+// as any other.
 func renderNews(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, reader claim.Token,
 	carried record.DeliveryNews, encoded []byte, roundNamed bool, now func() time.Time) (renderedNews, error) {
 	sent, err := readNewsAtSend(ctx, tx, records, steps, reader, carried, now)
@@ -592,7 +596,11 @@ type memberDraft struct {
 // with its items and how its agent is told. An owed item the record cannot tell yet
 // (newsRecorded.change) is named by none.
 func (m memberDraft) told(recorded newsRecorded) workflow.NewsMember {
-	member := workflow.NewsMember{Issue: m.issue.Key, Phase: m.issue.Phase, State: m.state, Architect: m.architect, Back: m.back}
+	standing := m.issue.Phase
+	if m.phase != "" {
+		standing = m.phase
+	}
+	member := workflow.NewsMember{Issue: m.issue.Key, Phase: standing, Role: m.role, State: m.state, Architect: m.architect, Back: m.back}
 	if len(m.owed) > 0 && settlementOf(m.owed, recorded, m.openingOwed) == settleRaise {
 		member.State = workflow.NewsWorkUnchanged
 		return member
@@ -708,6 +716,8 @@ func moveBackOf(ctx context.Context, tx pgx.Tx, records record.Store, issue reco
 type memberTelling struct {
 	state     workflow.NewsState
 	architect string
+	role      claim.Role
+	phase     phase.Phase
 }
 
 // readMemberClaims is how each agent of a member owed news is told, by its told row, from the
@@ -737,7 +747,7 @@ func readMemberClaims(ctx context.Context, tx pgx.Tx, records record.Store, clai
 		case holder.Role == claim.RoleArchitect:
 			told[key] = memberTelling{state: holderTold(holder.Run, holder.Role, holder.Entry), architect: holder.Issue.Key}
 		default:
-			told[key] = memberTelling{state: holderTold(holder.Run, holder.Role, holder.Entry)}
+			told[key] = memberTelling{state: holderTold(holder.Run, holder.Role, holder.Entry), role: holder.Role, phase: holder.Phase}
 		}
 	}
 	return told, nil

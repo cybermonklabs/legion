@@ -870,7 +870,8 @@ type Claim struct {
 	// ProviderErrorRun is how many turns of this claim ended in a provider error in a row, and 0
 	// for a claim whose last turn ended with none. A refused turn a prompt ran is counted from that
 	// prompt's result (promptResulted), and a refused turn that ran no prompt of the daemon's from
-	// its report (unpromptedTurnEnded), in the one run; a clean prompt result and a clean report,
+	// its report (unpromptedTurnEnded), in the one run, unless the clean report of a later turn
+	// arrived before that report (cleanTurnAfter); a clean prompt result and a clean report,
 	// prompted or not, each end it (turnOutcome). At providerErrorRunTold the run is handed once
 	// to Deps.ProviderErrorRunReached, and not again until the run is back at zero: a turn with no
 	// error, a compaction that compacted the session (compactEnded) or a forgotten session
@@ -4791,7 +4792,8 @@ func (m *Machine) pendingWorkHolds(ctx context.Context) (bool, error) {
 // (relaunchRefused), and its start's work, now done with, is cleared. Whatever task of a phase the
 // claim holds then — the one the start handed it, or one queued during the wait that hands no
 // work its issue still holds — is retired unsent with the suspension (settle), and the start of
-// the role's next work resumes the claim by rule.
+// the role's next work resumes the claim by rule. A suspension for the daemon is no stranded claim
+// of a role that works no step the task stands at (workflow.Stranded).
 //
 // It answers err, the judge's ErrStartLeft, with whatever the suspension's write answered. The
 // decision that raised the launch may be the start's own request, a spawn whose first try failed

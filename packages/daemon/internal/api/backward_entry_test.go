@@ -130,7 +130,7 @@ func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
 				t.Fatalf("seed the reviewer's entry: %v", err)
 			}
 
-			request := PhaseBackwardRequest{GrantID: keyed.grant(t), To: phase.Implementing, Reason: "the review found a defect", Task: "a"}
+			request := PhaseBackwardRequest{GrantID: keyed.grant(t), To: phase.Implementing, Reason: "the review found a defect", Task: "a", ReturnTo: new(1)}
 			refused(t, h.request(http.MethodPost, "/legion/v1/phase/backward", request, nil), http.StatusBadRequest, "TASK_NOT_GRANTS")
 			other := newLiveClaim(t, h, key, claim.RoleReviewer)
 			refused(t, h.request(http.MethodPost, "/legion/v1/phase/backward", PhaseBackwardRequest{
@@ -159,7 +159,7 @@ func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
 				t.Fatalf("the keyed claim's reviewer move = %d %s, want 200", answer.Code, answer.Body)
 			}
 			want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: claim.RoleReviewer, To: request.To,
-				Reason: request.Reason, By: keyed.token, PhaseEntry: 2, Task: "b"}}
+				Reason: request.Reason, By: keyed.token, PhaseEntry: 2, Task: "b", ReturnTo: 1}}
 			if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 				t.Fatalf("facts = %#v, want %#v", got, want)
 			}

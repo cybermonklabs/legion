@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -34,16 +35,23 @@ func conflictNoticeOwed(issue record.Issue, pr *record.PullRequest) bool {
 	return !asked
 }
 
-// tellConfirmedConflict assigns the notice of the confirmed conflict of pr, the pull request of s's
-// task, and queues its first row in one transaction. A notice that reached its owner does not move
-// to a different phase. The notice goes to the role of the phase s's copy stands at, at the claim
-// of that role's open run of s's task (taskWorkerOf), as mergeForward addresses its ask of the same
-// pull request; a role with no open run of the task is told on its own claim. A phase that is the
-// architect's, or that no role works, tells the architect that owns the issue. The claim told is
-// the notice's owner (record.ConflictNoticeState.Owner), which a later launch of that agent is
-// matched against (conflictNoticesAtLaunch). s's task is the pull request's own
-// (record.PullRequest.Task): its callers read s on that pull request (mergeability, through
-// issueOfPullRequest) or the pull request on s (mergeForwardOnEntry).
+// conflictStepLeft checks the addressee against this pull request's task. Custom steps share one
+// phase, so the phase alone cannot fence a notice after the task changes roles.
+func conflictStepLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []record.Run) (bool, error) {
+	if at != phase.Step {
+		return false, nil
+	}
+	role := s.walk.endingRole(at)
+	if role == "" || role == claim.RoleArchitect {
+		slot, _ := owner.Slot()
+		return slot != claim.Agent(claim.RoleArchitect), nil
+	}
+	worker, err := taskWorker(s, role, runs)
+	return err == nil && owner != worker, err
+}
+
+// tellConfirmedConflict keeps a delivered notice with its owner. Before delivery a move between
+// custom steps can reassign it, even though both steps run as phase.Step.
 func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	issue := s.issue
 	if !conflictNoticeOwed(issue, pr) {
@@ -51,8 +59,18 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskSco
 	}
 	state := conflictNoticeOf(pr, issue.Generation)
 	at := record.StandsAt(issue)
-	if state != nil && (state.Delivered || state.Phase == at) {
+	if state != nil && state.Delivered {
 		return nil
+	}
+	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return err
+	}
+	if state != nil && state.Phase == at {
+		left, err := conflictStepLeft(s, at, state.Owner, runs)
+		if err != nil || !left {
+			return err
+		}
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
@@ -66,8 +84,7 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskSco
 		}
 		to.issue, to.role = owner, claim.RoleArchitect
 	} else {
-		var err error
-		if to.worker, err = e.taskWorkerOf(ctx, tx, s, to.role); err != nil {
+		if to.worker, err = taskWorker(s, to.role, runs); err != nil {
 			return unnamable(to, err)
 		}
 	}
@@ -93,12 +110,7 @@ func matchesConflictNotice(pr *record.PullRequest, notice record.ConflictDeliver
 		state != nil && state.Phase == notice.Phase && state.Owner == token
 }
 
-// ConflictNoticeAt fences a queued notice against the issue and pull request on each attempt. The
-// pull request is the row the notice names by its repository and number (record.ConflictDelivery's
-// Repo and Number), which must be of the issue keyed key, so the notice of a task that does not
-// merge, of one repository's pull request and of a pull request the issue links is judged against
-// its own row. The pull request's scope keeps the issue's standing unchanged (pullRequestScopeIn),
-// so the notice is judged at the issue's phase, the same phase conflictNoticePayload records.
+// ConflictNoticeAt judges the named pull request's own scope and the claim that works its step.
 func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key string, notice record.ConflictDelivery, token claim.Token) (*record.Issue, *record.PullRequest, error) {
 	issue, err := records.Issue(ctx, tx, key)
 	if err != nil || issue == nil || issue.Generation != notice.Generation {
@@ -115,6 +127,15 @@ func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key 
 	s, err := pullRequestScopeIn(*issue, stored, *pr)
 	if err != nil {
 		return nil, nil, err
+	}
+	if notice.Phase == phase.Step {
+		runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return nil, nil, err
+		}
+		if left, err := conflictStepLeft(s, notice.Phase, token, runs); err != nil || left {
+			return nil, nil, err
+		}
 	}
 	issue = &s.issue
 	if !record.InWorkflow(*issue) || record.StandsAt(*issue) != notice.Phase ||

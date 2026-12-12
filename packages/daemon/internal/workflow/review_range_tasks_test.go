@@ -169,7 +169,7 @@ func (r *rangeRig) startsAt(task string, place int) (int64, string) {
 // reviewStarts starts task's review step at place (startsAt) and fails the test unless the task its
 // reviewer is sent ends with the round's two sentences naming reviewed, `none` for "", as the
 // commit the review before it read, and the entry the start raised, and unless a start of that
-// reviewer queued for news of task names the same round (ReviewerTask). what names the start, and
+// reviewer queued for news of task names the same round (RoundTask). what names the start, and
 // names the commits by their names in the failure.
 func (r *rangeRig) reviewStarts(what, task string, place int, reviewed string, names map[string]string) {
 	r.t.Helper()
@@ -187,9 +187,9 @@ func (r *rangeRig) reviewStarts(what, task string, place int, reviewed string, n
 	}
 	news := record.SuperviseRequest{Op: "start", Role: claim.RoleReviewer, Task: "The approved spec moved.", PlanTask: task,
 		Phase: phase.Reviewing, News: true}
-	told, err := ReviewerTask(context.Background(), nil, r.records, roundKey, &news)
+	told, err := RoundTask(context.Background(), nil, r.records, roundKey, &news)
 	if err != nil {
-		r.t.Fatalf("ReviewerTask: %v", err)
+		r.t.Fatalf("RoundTask: %v", err)
 	}
 	if want := news.Task + round; told != want {
 		r.t.Errorf("a start for news of %s's reviewer after %s names %q, want %q", task, what, named(told), named(round))
@@ -241,7 +241,7 @@ func (r *rangeRig) decides(task, state, head string) {
 //     next run of a's review at place 4 names Y.
 //
 // A start for news of the reviewer of each task names the round its start's task names
-// (ReviewerTask), as every reader of the round reads the reviewer's row where the task stands.
+// (RoundTask), as every reader of the round reads the reviewer's row where the task stands.
 //
 // The first control is stepRunRow dropping run.Ref.Task().String() == w.Task from its latest
 // reviewer-run selection and reading the previous report with latest.Ref.Task().String()

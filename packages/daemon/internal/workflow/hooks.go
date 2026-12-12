@@ -158,9 +158,7 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 		hook.Name, count, from, to, strings.Join(prompted, ", ")) + taskSentence(s.walk)})
 }
 
-// taskWorks says whether role works a place of w's line: a step of w's task, its retro and its
-// merge among them where the line holds them, each by the role that works that place
-// (record.PlaceRole over the plan step there).
+// taskWorks reads a step's role at its own place because custom roles all run as phase.Step.
 func taskWorks(w Walk, role claim.Role) bool {
 	if slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool { return record.PlaceRole(record.PlaceStep, step) == role }) {
 		return true

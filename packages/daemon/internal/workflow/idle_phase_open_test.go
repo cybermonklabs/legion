@@ -9,9 +9,36 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A phase reminder belongs only to a claim whose stored open run works that step at the current
-// generation. No run means no work, even for the role's own claim; the boot must open its run
-// before that claim can owe a phase. The projections here are what record.FillIdleClaims reads.
+// Every custom step runs as phase.Step, so the reminder follows the claim's stored run and role.
+func TestAPhaseReminderIsArmedForTheDeploymentRoleThatRuns(t *testing.T) {
+	t.Parallel()
+	const checker claim.Role = "checker"
+	atStep := pods.IdleView{Issue: "LEGION-208", Project: "legion", StepStanding: pods.StepStanding{Phase: phase.Step, Planned: true,
+		Running: []pods.RunningRow{{Task: "a", Kind: "step", Position: 2, Role: string(checker), At: 2}}}, Generation: 3}
+	atTesting := pods.IdleView{Issue: "LEGION-208", Project: "legion", StepStanding: pods.StepStanding{Phase: phase.Testing, Planned: true,
+		Running: []pods.RunningRow{{Task: "a", Kind: "step", Position: 2, Role: "tester", At: 2}}}, Generation: 3}
+	for _, c := range []struct {
+		name  string
+		view  pods.IdleView
+		claim pods.IdleClaim
+		want  bool
+	}{
+		{"the checker at step, serving the current run", atStep, pods.IdleClaim{Token: "legion-legion-legion-208-checker", Role: checker, ServingGeneration: 3,
+			WorkTask: "a", WorkRole: checker, WorkPhase: phase.Step}, true},
+		{"the checker at step, serving an earlier run", atStep, pods.IdleClaim{Token: "legion-legion-legion-208-checker", Role: checker, ServingGeneration: 2,
+			WorkTask: "a", WorkRole: checker, WorkPhase: phase.Step}, false},
+		{"the implementer at step", atStep, pods.IdleClaim{Token: "legion-legion-legion-208-implementer", Role: claim.RoleImplementer, ServingGeneration: 3,
+			WorkTask: "a", WorkRole: claim.RoleImplementer, WorkPhase: phase.Implementing}, false},
+		{"the tester at testing, serving the current run", atTesting, pods.IdleClaim{Token: "legion-legion-legion-208-tester", Role: claim.RoleTester, ServingGeneration: 3,
+			WorkTask: "a", WorkRole: claim.RoleTester, WorkPhase: phase.Testing}, true},
+	} {
+		if got := idlePhaseOpen(c.view, IdleOpenSteps(c.view), c.claim); got != c.want {
+			t.Errorf("%s: idlePhaseOpen = %t, want %t", c.name, got, c.want)
+		}
+	}
+}
+
+// A reminder requires the claim's stored open run, not merely a matching role and generation.
 func TestAPhaseReminderIsArmedOnlyForTheClaimTheStepNames(t *testing.T) {
 	t.Parallel()
 	const keyed, own = claim.Token("legion-legion-legion-209-implementer"), claim.Token("legion-legion-legion-209-tester")

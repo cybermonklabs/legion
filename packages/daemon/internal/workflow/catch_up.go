@@ -396,11 +396,12 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	// The reviewer names its own task's report range and stored entry.
+	// The reviewer names its own task's report row and stored entry here; the queue names a custom
+	// review step's round from its stored run (queuedRow, RoundTask).
 	named := role == claim.RoleReviewer
 	if named {
 		row := phaseRowIn(rows, issue, scope.walk, role)
-		resume = namingReviewRun(resume, at, row, entry)
+		resume = namingReviewRun(resume, role, at, row, entry)
 	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
@@ -574,6 +575,19 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 	for _, under := range record.Beneath(issue, members) {
 		owned[under.Key] = true
 	}
+	var stepKeys []string
+	for _, member := range members {
+		if owned[member.Key] && member.Phase == phase.Step {
+			stepKeys = append(stepKeys, member.Key)
+		}
+	}
+	var runs []record.Run
+	if len(stepKeys) > 0 {
+		runs, err = store.OpenRuns(ctx, tx, stepKeys)
+		if err != nil {
+			return record.CatchUpTree{}, "", err
+		}
+	}
 	catchUp.Issues = make([]record.CatchUpIssue, 0, len(owned))
 	var accepting []record.Issue
 	var live []string
@@ -582,6 +596,9 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 			continue
 		}
 		listed := record.CatchUpIssue{Key: member.Key, Title: member.Title, Phase: member.Phase, Status: member.Status}
+		if member.Phase == phase.Step {
+			listed.StepRole = member.RunWorkerAt(runs, "", phase.Step)
+		}
 		if member.Parent != nil {
 			listed.Parent = *member.Parent
 		}

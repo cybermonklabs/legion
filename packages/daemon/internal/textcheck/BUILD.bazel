@@ -39,6 +39,7 @@ go_test(
         "claims_walk_values_test.go",
         "classify_imports_test.go",
         "credential_argument_test.go",
+        "operator_guides_pairs_test.go",
         "sweep_consumers_test.go",
         "test_executables_test.go",
         "transaction_boundary_test.go",
@@ -58,6 +59,7 @@ go_test(
     ],
     embed = [":textcheck"],
     deps = [
+        "//packages/daemon/internal/config",
         "//packages/daemon/internal/textcheck/claimwalk",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
