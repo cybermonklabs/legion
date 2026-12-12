@@ -592,7 +592,7 @@ const UNFOLLOWED_DRAWINGS: Readonly<Record<string, UnfollowedDrawing>> = {
   },
   "features/issue-page/slots/view-threads.tsx#ViewThreadsSlot": {
     drawnAt:
-      "`<View>` in StageSlot (features/issue-page/slots/stage.tsx), where `View` is `views[preset]` and the prop `views` defaults to the record `VIEW_SLOTS`",
+      "`<View>` in StageSlot (features/issue-page/slots/stage.tsx), where `View` is selected from the fixed record `VIEW_SLOTS[preset]`",
     why: "the census counts as a use only an element whose tag names a component of a module (`tagComp` in program.ts), not a local read out of a record of components",
   },
 };
