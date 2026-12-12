@@ -550,11 +550,16 @@ func (l *Ledger) rereadService() *Service {
 	return l.service
 }
 
-// joinRereads gives each entry this transaction made for a version it queued to that document's
-// room, now that the version is durable (rereadCache.keep). It runs in the commit's after-commit
-// step, beside the publish, so an entry of a transaction that rolled back reaches no room:
-// Discard drops the list as it stands.
+// joinRereads advances the room's latest-version cache past every version this transaction made
+// durable, then gives it each re-read entry made for a queued version (rereadCache.keep). It runs
+// in the commit's after-commit step, beside the publish: a rollback neither invalidates the old
+// latest version nor adds an entry for a version whose number another write may reuse.
 func (l *Ledger) joinRereads() {
+	for artifactID, version := range l.latest {
+		if cache := l.rereadService().rereadRoom(artifactID); cache != nil {
+			cache.advanceLatest(version.Number)
+		}
+	}
 	kept := l.rereads
 	l.rereads = nil
 	for _, one := range kept {

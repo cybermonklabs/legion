@@ -758,21 +758,23 @@ func recordMarkFields(by string) func(RecordMarkAttrs, attrVisit) (RecordMarkAtt
 }
 
 type attrCodec[I any] struct {
-	decls   []attrDecl
-	byName  map[string]struct{}
-	visit   func(I, attrVisit) (I, attrVisit)
-	accepts func(I) bool
+	decls     []attrDecl
+	byName    map[string]struct{}
+	zeroBoxed I
+	visit     func(I, attrVisit) (I, attrVisit)
+	accepts   func(I) bool
 }
 
 func codec[I, C any](fields func(C, attrVisit) (C, attrVisit), wrap func(C) I) attrCodec[I] {
 	var zero C
+	zeroBoxed := wrap(zero)
 	_, registered := fields(zero, attrVisit{action: registerAttrs})
 	byName := make(map[string]struct{}, len(registered.decls))
 	for _, d := range registered.decls {
 		byName[d.name] = struct{}{}
 	}
 	return attrCodec[I]{
-		decls: registered.decls, byName: byName,
+		decls: registered.decls, byName: byName, zeroBoxed: zeroBoxed,
 		visit: func(value I, v attrVisit) (I, attrVisit) {
 			out, v := fields(attrsOf[C](value), v)
 			if v.action == decodeAttrs || v.action == fillAttrs || v.action == rewriteAttrs && v.found {
@@ -785,6 +787,9 @@ func codec[I, C any](fields func(C, attrVisit) (C, attrVisit), wrap func(C) I) a
 }
 
 func (c attrCodec[I]) decode(raw map[string]any, live, own, node bool) (I, carriedAttrs) {
+	if len(raw) == 0 {
+		return c.zeroBoxed, nil
+	}
 	var zero I
 	core, v := c.visit(zero, attrVisit{action: decodeAttrs, raw: raw, live: live, own: own})
 	for name, value := range raw {
@@ -862,8 +867,43 @@ var nodeAttrCodecs = map[string]attrCodec[CoreAttrs]{
 	"footnote_definition": footnoteCodec, "footnote_reference": footnoteCodec,
 }
 
+var (
+	strongZero       CoreMarkAttrs = StrongAttrs{}
+	strongAsterisks  CoreMarkAttrs = StrongAttrs{Marker: Some("**")}
+	strongUnderscore CoreMarkAttrs = StrongAttrs{Marker: Some("__")}
+	emphasisZero     CoreMarkAttrs = EmphasisAttrs{}
+	emphasisAsterisk CoreMarkAttrs = EmphasisAttrs{Marker: Some("*")}
+	emphasisUnder    CoreMarkAttrs = EmphasisAttrs{Marker: Some("_")}
+)
+
+func wrapStrongAttrs(a StrongAttrs) CoreMarkAttrs {
+	switch a {
+	case StrongAttrs{}:
+		return strongZero
+	case StrongAttrs{Marker: Some("**")}:
+		return strongAsterisks
+	case StrongAttrs{Marker: Some("__")}:
+		return strongUnderscore
+	default:
+		return a
+	}
+}
+
+func wrapEmphasisAttrs(a EmphasisAttrs) CoreMarkAttrs {
+	switch a {
+	case EmphasisAttrs{}:
+		return emphasisZero
+	case EmphasisAttrs{Marker: Some("*")}:
+		return emphasisAsterisk
+	case EmphasisAttrs{Marker: Some("_")}:
+		return emphasisUnder
+	default:
+		return a
+	}
+}
+
 var markAttrCodecs = map[string]attrCodec[CoreMarkAttrs]{
-	"link": markCodec(linkFields), "strong": markCodec(strongFields), "emphasis": markCodec(emphasisFields),
+	"link": markCodec(linkFields), "strong": codec(strongFields, wrapStrongAttrs), "emphasis": codec(emphasisFields, wrapEmphasisAttrs),
 	"proofComment": recordCodec, "proofFlagged": recordCodec, "proofApproved": recordCodec, "dispatchAsk": recordCodec,
 	"proofAuthored": markCodec(recordMarkFields("human:unknown")), "proofSuggestion": markCodec(suggestionFields),
 }

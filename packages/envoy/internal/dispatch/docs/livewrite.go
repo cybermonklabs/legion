@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -954,6 +955,29 @@ func (w *liveWrite) spliceInto() (*layoutRendering, string) {
 		return nil, w.noRenderingCause
 	}
 	return nil, wholeCauseNoRendering
+}
+
+// ReadRendering is the markdown of artifactID as this transaction's write read it - the rendering
+// of the state its read point stands at (pointRendering), the room's own string, which nothing
+// copies - with that markdown's SHA-256, and false where the transaction holds no such rendering.
+// A reader of a stored version whose bytes those may be (api's namedVersionDiff, which reads the
+// version before the one this transaction names) asks the table for the version's sum and
+// takes this markdown where the sums are one, rather than reading a document's worth of text
+// the transaction already holds.
+func (l *Ledger) ReadRendering(artifactID string) (string, [sha256.Size]byte, bool) {
+	write := l.liveWriteFor(artifactID)
+	if write == nil || write.pointRendering == nil {
+		return "", [sha256.Size]byte{}, false
+	}
+	markdown := write.pointRendering.markdown
+	sum := sha256.New()
+	// The text is read into the sum through one buffer on the stack, so a document of any size
+	// costs that buffer and no copy of itself.
+	var buffer [4096]byte
+	for at := 0; at < len(markdown); at += len(buffer) {
+		sum.Write(buffer[:copy(buffer[:], markdown[at:])])
+	}
+	return markdown, [sha256.Size]byte(sum.Sum(nil)), true
 }
 
 // batchResult is what an agent edit's batch already computed of the document it left, for the

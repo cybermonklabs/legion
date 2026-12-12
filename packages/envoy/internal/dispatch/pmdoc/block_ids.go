@@ -181,33 +181,48 @@ func EnsureBlockIDsCount(tree *Node) (stamped int) {
 
 // ensureBlockIDs is EnsureBlockIDsCount with mint minting every id it stamps.
 func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
-	return ensureBlockIDsSeen(tree, make(map[string]struct{}), mint)
+	return ensureBlockIDsSeen(tree, blockIDSet{}, mint)
+}
+
+// blockIDClaims is the ids a stamp has passed: claim takes id for the node the stamp is at and
+// reports true, or reports false where a node before it in document order carries id already.
+// A whole tree's stamp holds them in a set (blockIDSet); a sparse document's holds the ids of the
+// blocks the edit read and takes the others from the census (sparseBlockIDs).
+type blockIDClaims interface {
+	claim(id string) bool
+}
+
+// blockIDSet is every id a stamp of a whole tree has passed.
+type blockIDSet map[string]struct{}
+
+func (s blockIDSet) claim(id string) bool {
+	if _, duplicate := s[id]; duplicate {
+		return false
+	}
+	s[id] = struct{}{}
+	return true
 }
 
 // ensureBlockIDsSeen is ensureBlockIDs over one tree of a document whose other trees the ids in
 // seen come from: the stamp of a sparse document walks each block the edit read this way, with
 // one seen for the whole document, so a block keeps an id only where no block before it in
 // document order carries it (EnsureBlockIDsSparse).
-func ensureBlockIDsSeen(tree *Node, seen map[string]struct{}, mint func() string) (stamped int) {
+func ensureBlockIDsSeen(tree *Node, seen blockIDClaims, mint func() string) (stamped int) {
 	Walk(tree, func(node *Node) bool {
 		if node.Type == "doc" || isInlineNodeType(node.Type) || node.Unfilled() {
 			return true
 		}
-		if id, ok := storedBlockID(node); ok {
-			if _, duplicate := seen[id]; !duplicate {
-				seen[id] = struct{}{}
-				return true
-			}
+		if id, ok := storedBlockID(node); ok && seen.claim(id) {
+			return true
 		}
 		var id string
 		for {
 			id = mint()
-			if _, duplicate := seen[id]; !duplicate && id != "" {
+			if id != "" && seen.claim(id) {
 				break
 			}
 		}
 		node.Attrs = node.Attrs.withID(id)
-		seen[id] = struct{}{}
 		stamped++
 		return true
 	})

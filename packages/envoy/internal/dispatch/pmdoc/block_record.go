@@ -190,7 +190,14 @@ func (s *splicer) measure(written *Node, start int) string {
 	own := string(s.r.b.Bytes()[start:])
 	record, stored := measureBlock(written, own, index == 0, s.footnotes.keys)
 	s.next.blocks = append(s.next.blocks, record)
-	s.next.appendStored(index, stored)
+	if s.keptStored {
+		if stored.nonEmpty() {
+			s.unshareStored(index)
+			s.next.appendStored(index, stored)
+		}
+	} else {
+		s.next.appendStored(index, stored)
+	}
 	s.next.recordUncreatable(index, written)
 	s.next.recordApproval(index, written)
 	s.scan = s.next.recordCarry(index, s.scan, own)
@@ -212,8 +219,10 @@ func (s *splicer) carry(old int, markdown string) {
 	index := int32(len(s.next.ends) - 1)
 	s.follow(old, markdown == "")
 	var stored blockStored
-	if taken := takeBlock(s.l.stored, &s.atStored, func(record blockStored) int32 { return record.block }, old); len(taken) > 0 {
-		stored = taken[0]
+	if !s.keptStored {
+		if taken := takeBlock(s.l.stored, &s.atStored, func(record blockStored) int32 { return record.block }, old); len(taken) > 0 {
+			stored = taken[0]
+		}
 	}
 	if old < len(s.l.blocks) {
 		record := s.l.blocks[old]
@@ -223,7 +232,9 @@ func (s *splicer) carry(old int, markdown string) {
 			}
 		}
 		s.next.blocks = append(s.next.blocks, record)
-		s.next.appendStored(int(index), stored)
+		if !s.keptStored {
+			s.next.appendStored(int(index), stored)
+		}
 	}
 	if !s.keptLabels {
 		for s.atLabels < len(s.l.labels) && s.l.labels[s.atLabels].block < int32(old) {
@@ -250,8 +261,10 @@ func (s *splicer) carry(old int, markdown string) {
 	}
 	s.carryScan(old, int(index), markdown)
 	s.carryApproval(old, int(index))
-	if taken := takeBlock(s.l.carryUnits, &s.atCarry, func(record blockCarryUnit) int32 { return record.block }, old); len(taken) > 0 {
-		s.next.carryUnits = append(s.next.carryUnits, blockCarryUnit{block: index, unit: taken[0].unit})
+	if !s.keptCarryUnits {
+		if taken := takeBlock(s.l.carryUnits, &s.atCarry, func(record blockCarryUnit) int32 { return record.block }, old); len(taken) > 0 {
+			s.next.carryUnits = append(s.next.carryUnits, blockCarryUnit{block: index, unit: taken[0].unit})
+		}
 	}
 }
 

@@ -3,6 +3,8 @@ package pmdoc
 import (
 	"fmt"
 	"hash/maphash"
+	"slices"
+	"sort"
 	"strings"
 )
 
@@ -16,10 +18,10 @@ import (
 // (LiveFinder.BlockIDCensus): what a sparse document of it needs to be stamped
 // (EnsureBlockIDsSparse) and judged (RepeatedBlockIDSparse) exactly as the whole document is.
 //
-// It holds two words for each id of the document - the id as the live document's own string, in
-// document order - and two more in the table that counts and finds them (censusSlotIndex), one
-// word for each top-level block, and one for each block a stamp would write into. No id's text is
-// copied, and nothing it holds is in proportion to the document's text.
+// It holds each id as the live document's own string, in document order, and a 32-bit index per
+// slot in the table that finds them. Counts greater than one are kept only for repeated ids.
+// The top-level block boundaries and the blocks a stamp would write into are held separately.
+// No id's text is copied, and nothing it holds is in proportion to the document's text.
 //
 // The zero BlockIDCensus is the census of a document with no blocks, which no document is: a
 // caller takes one from the pass.
@@ -32,29 +34,28 @@ type BlockIDCensus struct {
 	// held is how many ids those chunks hold.
 	held int
 	// ends[i] is where block i's ids end in ids, so block i's own are ids[ends[i-1]:ends[i]] and
-	// len(ends) is how many top-level blocks the document holds.
-	ends []int
+	// len(ends) is how many top-level blocks the document holds. Like a slot's id index, each
+	// boundary is a 32-bit index into ids.
+	ends []uint32
 	// slots is the table those ids are found and counted in (index), empty for a document
 	// carrying none.
-	slots []uint64
+	slots []uint32
+	// repeated holds counts only for ids carried more than once, keyed by their first index
+	// plus one (the value in slots). An id present in slots but absent here occurs once.
+	repeated map[uint32]uint32
 	// repair is the top-level index of each block EnsureBlockIDsCount would stamp anything in,
 	// ascending: one holding a block with no stored id, or one whose id a block before it in
 	// document order carries.
 	repair []int
 }
 
-// The census's table: open addressing over the document's ids, one word a slot and under three
-// quarters full, so it costs two words an id and copies no text. A slot holds the index into ids
-// of the id's first holder, plus one, in its low 32 bits, and how many blocks carry that id in its
-// high 32; an empty slot is 0, which no holder's slot is.
+// The census's table: open addressing over the document's ids, one 32-bit index a slot and under
+// three quarters full. A slot holds the index into ids of the id's first holder, plus one; an
+// empty slot is 0, which no holder's slot is. Only repeated ids need a separate count.
 //
 // A hash of the id's text names the slot a probe starts at, and the probe compares the text of
 // every id it passes (slotOf): two ids whose hashes meet are told apart there, so a collision
 // costs a comparison and changes no answer the census gives.
-const (
-	censusSlotIndex = 1<<32 - 1
-	censusSlotCount = 32
-)
 
 // censusSeed is the seed an id's text is hashed with, drawn once for the process: a document's
 // block ids are whatever a browser wrote, so a seed of this process's own keeps a document full of
@@ -80,7 +81,14 @@ func (c BlockIDCensus) Count(id string) int {
 	if len(c.slots) == 0 {
 		return 0
 	}
-	return int(c.slots[c.slotOf(id)] >> censusSlotCount)
+	first := c.slots[c.slotOf(id)]
+	if first == 0 {
+		return 0
+	}
+	if count := c.repeated[first]; count != 0 {
+		return int(count)
+	}
+	return 1
 }
 
 // RepairBlocks is the top-level index of each block a stamp of the whole document would write an
@@ -115,9 +123,30 @@ func (c BlockIDCensus) blockIDs(index int) (start, end int) {
 	}
 	start = 0
 	if index > 0 {
-		start = c.ends[index-1]
+		start = int(c.ends[index-1])
 	}
-	return start, c.ends[index]
+	return start, int(c.ends[index])
+}
+
+// firstBlock is the top-level index of the block holding the first carrier of id in document
+// order, and false for an id no block of the live document carries: the block whose ids hold the
+// id's first index, found by a binary search over ends.
+func (c BlockIDCensus) firstBlock(id string) (int, bool) {
+	if len(c.slots) == 0 {
+		return 0, false
+	}
+	slot := c.slots[c.slotOf(id)]
+	if slot == 0 {
+		return 0, false
+	}
+	return sort.Search(len(c.ends), func(index int) bool { return c.ends[index] >= slot }), true
+}
+
+// repairs reports whether a stamp of the whole document writes into the live document's
+// top-level block index (RepairBlocks).
+func (c BlockIDCensus) repairs(index int) bool {
+	_, found := slices.BinarySearch(c.repair, index)
+	return found
 }
 
 // slotOf is where id stands in the table, or the empty slot it would take: the slot its hash
@@ -127,7 +156,7 @@ func (c BlockIDCensus) blockIDs(index int) (start, end int) {
 func (c BlockIDCensus) slotOf(id string) uint64 {
 	mask := uint64(len(c.slots) - 1)
 	at := maphash.String(censusSeed, id) & mask
-	for c.slots[at] != 0 && c.id(int((c.slots[at]&censusSlotIndex)-1)) != id {
+	for c.slots[at] != 0 && c.id(int(c.slots[at])-1) != id {
 		at = (at + 1) & mask
 	}
 	return at
@@ -146,19 +175,27 @@ func (c *BlockIDCensus) index(stamped []bool) {
 	for size*3 < c.held*4 {
 		size *= 2
 	}
-	c.slots = make([]uint64, size)
+	c.slots = make([]uint32, size)
 	block := 0
 	for index := range c.held {
-		for block+1 < len(c.ends) && index >= c.ends[block] {
+		for block+1 < len(c.ends) && index >= int(c.ends[block]) {
 			block++
 		}
 		at := c.slotOf(c.id(index))
 		if c.slots[at] == 0 {
-			c.slots[at] = uint64(index+1) | 1<<censusSlotCount
+			c.slots[at] = uint32(index + 1)
 			continue
 		}
 		// The first holder in document order keeps the id; every other is stamped again.
-		c.slots[at] += 1 << censusSlotCount
+		if c.repeated == nil {
+			c.repeated = make(map[uint32]uint32)
+		}
+		first := c.slots[at]
+		if count := c.repeated[first]; count == 0 {
+			c.repeated[first] = 2
+		} else {
+			c.repeated[first] = count + 1
+		}
 		if block < len(stamped) {
 			stamped[block] = true
 		}
@@ -182,21 +219,27 @@ func repairBlocksOf(stamped []bool, dst []int) []int {
 // whole tree walks (walkBlockIDs); the count of each over the document; and the top-level index of
 // every block that stamp would write an id into.
 //
-// It allocates in proportion to the document's block ids - two words for each, and two more in the
-// table that counts them - and never to its text. The error is the read's, as every streamed pass
-// answers it.
+// It allocates in proportion to the document's block ids - each string and the 32-bit table that
+// finds it, with a separate count only for repeated ids - and never to its text. The error is the
+// read's, as every streamed pass answers it.
 func (f *LiveFinder) BlockIDCensus() (BlockIDCensus, error) {
 	census := BlockIDCensus{}
 	// stamped says, for each top-level block in turn, that a stamp of the whole document writes
 	// an id into it; the duplicates the ids hold are added to it once the table is built (index).
 	var stamped []bool
+	if len(f.runs) == 0 && f.fragment != nil {
+		if top := f.fragment.Len(); top > 0 {
+			stamped = make([]bool, 0, top)
+			census.ends = make([]uint32, 0, top)
+		}
+	}
 	// depth is how many elements the walk is inside, so a top-level block is the element entered
 	// at depth 0, and missing says the block the walk is in holds a block with no stored id.
 	depth, missing := 0, false
 	// closeBlock ends the top-level block the walk has left, and the run of ids it holds with it.
 	closeBlock := func(mark bool) {
 		stamped = append(stamped, mark)
-		census.ends = append(census.ends, census.held)
+		census.ends = append(census.ends, uint32(census.held))
 	}
 	walk := f.walk()
 	walk.intoLeaves = true
@@ -251,15 +294,26 @@ func (f *LiveFinder) BlockIDCensus() (BlockIDCensus, error) {
 // It refuses (ErrStandIn) a document where a block no edit read would itself be stamped, which is
 // a block the caller was told to fill and did not: a stand-in holds none of its block's content,
 // so there is nothing to write an id into, and leaving the id as it is would store a document
-// holding one id twice.
+// holding one id twice. Such a block is a RepairBlocks entry left unfilled, a second stand-in for
+// a block an earlier one stood for, or a block holding an id a filled block before it took.
+//
+// It holds no set of the document's ids (sparseBlockIDs): a block left unfilled is no RepairBlocks
+// entry, so every id it holds is that id's first carrier in the live document, and the census
+// answers which block that is. What it allocates is a bit for each top-level block and the ids of
+// the blocks the edit filled.
 func EnsureBlockIDsSparse(doc *Node, census BlockIDCensus) (stamped int, err error) {
+	return ensureBlockIDsSparse(doc, census, mintBlockID)
+}
+
+// ensureBlockIDsSparse is EnsureBlockIDsSparse with mint minting every id it stamps.
+func ensureBlockIDsSparse(doc *Node, census BlockIDCensus, mint func() string) (stamped int, err error) {
 	if doc == nil {
 		return 0, nil
 	}
-	seen := make(map[string]struct{}, census.held)
+	seen := sparseBlockIDs{census: census, passed: make([]uint64, (census.Blocks()+63)/64)}
 	for _, child := range doc.Children {
 		if !child.Unfilled() {
-			if wrote := ensureBlockIDsSeen(child, seen, mintBlockID); wrote > 0 {
+			if wrote := ensureBlockIDsSeen(child, &seen, mint); wrote > 0 {
 				// A block the stamp wrote into is one the write must carry into the fragment: a
 				// filled stand-in keeps the live index of the block it stands for, which
 				// SparseRuns reads as a block kept, and a kept block's run writes nothing, so
@@ -270,16 +324,81 @@ func EnsureBlockIDsSparse(doc *Node, census BlockIDCensus) (stamped int, err err
 			continue
 		}
 		index, _ := child.LiveIndex()
-		start, end := census.blockIDs(index)
-		for at := start; at < end; at++ {
-			id := census.id(at)
-			if _, duplicate := seen[id]; duplicate {
-				return 0, fmt.Errorf("%w: block %d carries the id %q a block before it carries, and a stamp of it needs the block", ErrStandIn, index, id)
-			}
-			seen[id] = struct{}{}
+		if census.repairs(index) {
+			return 0, fmt.Errorf("%w: block %d is one a stamp writes into, and the edit did not read it", ErrStandIn, index)
 		}
+		start, end := census.blockIDs(index)
+		if start == end {
+			continue
+		}
+		if seen.hasPassed(index) {
+			return 0, fmt.Errorf("%w: block %d carries the id %q a block before it carries, and a stamp of it needs the block", ErrStandIn, index, census.id(start))
+		}
+		if _, taken := seen.pending[index]; taken {
+			// A filled block before this one took an id this block holds: the first of them in
+			// this block's order is the one the stamp would write over.
+			for at := start; at < end; at++ {
+				if id := census.id(at); seen.filled[id] {
+					return 0, fmt.Errorf("%w: block %d carries the id %q a block before it carries, and a stamp of it needs the block", ErrStandIn, index, id)
+				}
+			}
+		}
+		seen.pass(index)
 	}
 	return stamped, nil
+}
+
+// sparseBlockIDs is the ids a stamp of a sparse document has passed, as ensureBlockIDsSeen claims
+// them: the ids of the blocks the edit filled, kept and minted, and the ids of the stand-ins it
+// passed unfilled, which it holds as the stand-ins' top-level indices alone. An unfilled block is
+// no RepairBlocks entry, so an id it holds is first carried there, and an id is among a passed
+// stand-in's exactly where the census's first carrier of it is a block passed unfilled.
+type sparseBlockIDs struct {
+	census BlockIDCensus
+	// filled is every id a filled block has claimed.
+	filled map[string]bool
+	// passed holds a bit for each top-level block of the live document, set once the stamp has
+	// passed that block's stand-in unfilled.
+	passed []uint64
+	// pending is each top-level block whose first carriage of an id a filled block claimed before
+	// the stamp passed that block: a stand-in of it passed later holds that id a second time.
+	pending map[int]struct{}
+}
+
+// claim takes id for the filled block the stamp is in and reports true, or reports false where a
+// block before it already carries id.
+func (s *sparseBlockIDs) claim(id string) bool {
+	if s.filled[id] {
+		return false
+	}
+	block, carried := s.census.firstBlock(id)
+	if carried && s.hasPassed(block) {
+		return false
+	}
+	if s.filled == nil {
+		s.filled = make(map[string]bool)
+	}
+	s.filled[id] = true
+	if carried {
+		if s.pending == nil {
+			s.pending = make(map[int]struct{})
+		}
+		s.pending[block] = struct{}{}
+	}
+	return true
+}
+
+// hasPassed reports whether the stamp has passed the stand-in of the live document's top-level
+// block index unfilled.
+func (s *sparseBlockIDs) hasPassed(index int) bool {
+	return index >= 0 && index>>6 < len(s.passed) && s.passed[index>>6]&(1<<(index&63)) != 0
+}
+
+// pass records that the stamp has passed the stand-in of block index unfilled.
+func (s *sparseBlockIDs) pass(index int) {
+	if index >= 0 && index>>6 < len(s.passed) {
+		s.passed[index>>6] |= 1 << (index & 63)
+	}
 }
 
 // RepeatedBlockIDSparse is RepeatedBlockID's verdict for an operation on a sparse document: live

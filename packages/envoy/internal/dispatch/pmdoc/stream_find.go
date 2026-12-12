@@ -163,11 +163,23 @@ func (f *LiveFinder) BlockIndexes(target Range) (first, last int, err error) {
 // document order, as the position walk counts them, and answers dst. It reads no block: what it
 // allocates is dst's growth alone, which a caller that passes a dst of the right capacity avoids.
 func (f *LiveFinder) BlockBounds(dst []Range) ([]Range, error) {
-	err := f.topLevel(func(pos, end int) bool {
-		dst = append(dst, Range{From: pos, To: end})
+	err := f.EachBlockBound(func(_ int, bound Range) bool {
+		dst = append(dst, bound)
 		return true
 	})
 	return dst, err
+}
+
+// EachBlockBound visits the same ranges BlockBounds appends, in document order, without
+// collecting them. A caller building a sparse document can make each stand-in at its range
+// instead of first allocating a slice of all ranges. Returning false stops the pass.
+func (f *LiveFinder) EachBlockBound(visit func(index int, bound Range) bool) error {
+	index := 0
+	return f.topLevel(func(pos, end int) bool {
+		more := visit(index, Range{From: pos, To: end})
+		index++
+		return more
+	})
 }
 
 // topLevel walks the document's top-level nodes in order, calling visit with each one's

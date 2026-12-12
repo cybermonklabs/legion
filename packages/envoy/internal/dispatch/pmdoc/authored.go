@@ -46,12 +46,16 @@ func AuthoredTextRuns(frag *crdt.YXmlFragment, client crdt.ClientID, since uint6
 	return authored, nil
 }
 
-func (a AuthoredText) collect(frag *crdt.YXmlFragment, client crdt.ClientID, block string, since uint64, only map[string]struct{}, depth int) error {
-	for _, child := range frag.Children() {
+// collect walks frag's children through EachChild, which builds no slice of them, so a walk that
+// reads the text of a few blocks allocates nothing for the others it passes. It passes every
+// element, to refuse one past MaxTreeDepth as Read does, and reads the text items of a block in
+// only, or of every block where only is nil.
+func (a AuthoredText) collect(frag *crdt.YXmlFragment, client crdt.ClientID, block string, since uint64, only map[string]struct{}, depth int) (err error) {
+	frag.EachChild(func(_ int, child crdt.XMLNode) bool {
 		switch node := child.(type) {
 		case *crdt.YXmlElement:
-			if err := treeDepthError(depth); err != nil {
-				return err
+			if err = treeDepthError(depth); err != nil {
+				return false
 			}
 			inner := block
 			if value, ok := node.GetAttributeValue(BlockIDAttr); ok {
@@ -59,18 +63,18 @@ func (a AuthoredText) collect(frag *crdt.YXmlFragment, client crdt.ClientID, blo
 					inner = id
 				}
 			}
-			if err := a.collect(&node.YXmlFragment, client, inner, since, only, depth+1); err != nil {
-				return err
+			if err = a.collect(&node.YXmlFragment, client, inner, since, only, depth+1); err != nil {
+				return false
 			}
 		case *crdt.YXmlText:
 			if node.Len() > 0 {
-				if err := treeDepthError(depth); err != nil {
-					return err
+				if err = treeDepthError(depth); err != nil {
+					return false
 				}
 			}
 			if only != nil {
 				if _, wanted := only[block]; !wanted {
-					continue
+					return true
 				}
 			}
 			for item := yTextStart(node); item != nil; item = item.Right {
@@ -84,8 +88,9 @@ func (a AuthoredText) collect(frag *crdt.YXmlFragment, client crdt.ClientID, blo
 				a[block] = append(a[block], ClockRun{From: item.ID.Clock, To: item.ID.Clock + uint64(content.Len())})
 			}
 		}
-	}
-	return nil
+		return true
+	})
+	return err
 }
 
 // Missing names the blocks of want whose text is no longer all live inside an element carrying

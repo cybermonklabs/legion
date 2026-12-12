@@ -420,6 +420,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
+        "//packages/envoy/internal/dispatch/text:__pkg__",
     ],
 )
 

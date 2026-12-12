@@ -72,8 +72,12 @@ func recordStored(block *Node, nodes []*Node, record *blockRecord) blockStored {
 	return stored
 }
 
+func (s blockStored) nonEmpty() bool {
+	return len(s.found) > 0 || len(s.spreads) > 0 || len(s.read) > 0 || len(s.writtenSpreads) > 0
+}
+
 func (l *Layout) appendStored(index int, stored blockStored) {
-	if len(stored.found) == 0 && len(stored.spreads) == 0 && len(stored.read) == 0 && len(stored.writtenSpreads) == 0 {
+	if !stored.nonEmpty() {
 		return
 	}
 	stored.block = int32(index)

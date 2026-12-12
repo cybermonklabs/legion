@@ -2910,16 +2910,37 @@ func (s *server) namedVersionDiff(ctx context.Context, tx pgx.Tx, ledger *docs.L
 // queue has run: the ledger's, when it is the version this transaction queued
 // (docs.Ledger.PendingVersionMarkdown), else the stored row's, the empty text for a stored file
 // version, which holds no markdown. False when neither holds it.
+//
+// A stored row's markdown is often the document as this transaction's write read it, which the
+// ledger holds already (docs.Ledger.ReadRendering): the version an edit names follows the one the
+// document stood at. The row is asked whether its markdown is that text, by its length and its
+// SHA-256, which Postgres computes where the text is, and that text is answered where it is,
+// so the row's markdown is read only where it is some other text.
 func transactionVersionMarkdown(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifactID string, number int) (string, bool, error) {
 	if markdown, pending := ledger.PendingVersionMarkdown(artifactID, number); pending {
 		return markdown, true, nil
 	}
+	read, sum, held := ledger.ReadRendering(artifactID)
+	var readSize, readSum any
+	if held {
+		readSize, readSum = len(read), sum[:]
+	}
 	var markdown *string
+	var same bool
 	err := tx.QueryRow(ctx, `
-		select markdown from artifact_versions where artifact_id = $1 and number = $2
-	`, artifactID, number).Scan(&markdown)
+		select case when s.same then null else v.markdown end, s.same
+		from artifact_versions v
+		cross join lateral (
+			select coalesce(octet_length(v.markdown) = $3::integer
+				and sha256(convert_to(v.markdown, 'UTF8')) = $4::bytea, false) as same
+		) s
+		where v.artifact_id = $1 and v.number = $2
+	`, artifactID, number, readSize, readSum).Scan(&markdown, &same)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
+	}
+	if err == nil && same {
+		return read, true, nil
 	}
 	return deref(markdown), err == nil, err
 }

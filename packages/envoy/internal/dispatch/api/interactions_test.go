@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -2565,6 +2566,73 @@ func TestNamedArtifactVersionEventCarriesUnifiedDiff(t *testing.T) {
 		return
 	}
 	t.Fatalf("artifact.version event not found in %#v", log)
+}
+
+// The diff a named version's event carries is from the stored text of the version before it,
+// byte for byte, also where that text is not the document as the write read it: a version another
+// renderer version wrote, or none stamped, holds its own spelling of the same tree. The route takes
+// the text the write read only where the stored row's length and SHA-256 are that text's
+// (transactionVersionMarkdown); here they are not, so the diff is read off the stored row.
+func TestANamedVersionsDiffIsFromTheStoredSpellingOfTheVersionBefore(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Respelled diff", "Intro.\n\n- one\n- two\n")
+	held := versionMarkdown(t, handler, issue.PrimaryArtifactID, 1)
+	respelled := strings.ReplaceAll(held, "- ", "* ")
+	if respelled == held || !strings.Contains(held, "- one") {
+		t.Fatalf("version 1 holds %q, want a list this build writes with - markers", held)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `
+		update artifact_versions set markdown = $2, renderer_version = null where artifact_id = $1 and number = 1
+	`, issue.PrimaryArtifactID, respelled); err != nil {
+		t.Fatalf("store version 1 in another spelling: %v", err)
+	}
+	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"ops":     []map[string]string{{"op": "replace", "find": "Intro.", "with": "Opening."}},
+		"summary": "Change the opening",
+		"actor":   sessionActor(),
+	})
+	if response.Code != http.StatusOK {
+		t.Fatalf("write named version: status=%d body=%s", response.Code, response.Body.String())
+	}
+	current := versionMarkdown(t, handler, issue.PrimaryArtifactID, 2)
+	want := text.UnifiedDiff(respelled, current)
+	if read := text.UnifiedDiff(held, current); read == want {
+		t.Fatalf("the diff from the stored spelling is the diff from the text the write read, %q: the row tells nothing", want)
+	}
+	events := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	if events.Code != http.StatusOK {
+		t.Fatalf("list version events: status=%d body=%s", events.Code, events.Body.String())
+	}
+	var log []struct {
+		Type    string          `json:"type"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := json.NewDecoder(events.Body).Decode(&log); err != nil {
+		t.Fatalf("decode version events: %v", err)
+	}
+	for _, event := range log {
+		var payload struct {
+			Version struct {
+				Number int `json:"number"`
+			} `json:"version"`
+			Diff *string `json:"diff"`
+		}
+		if event.Type != "artifact.version" {
+			continue
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatalf("decode version event payload: %v", err)
+		}
+		if payload.Diff == nil {
+			continue
+		}
+		if *payload.Diff != want {
+			t.Fatalf("version diff = %q, want the diff from the stored spelling %q", *payload.Diff, want)
+		}
+		return
+	}
+	t.Fatalf("no artifact.version event carrying a diff in %#v", log)
 }
 
 func TestSuggestionAllowsEmptyBodyWithoutRelaxingCommentValidation(t *testing.T) {

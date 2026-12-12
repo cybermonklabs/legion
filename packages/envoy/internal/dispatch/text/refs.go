@@ -635,14 +635,17 @@ func FormatBlockRef(ref Ref) (string, bool) {
 // issue's primary document spelled `artifact/spec`, anything trailing the reference, and a block
 // of a comment or a message.
 func CanonicalBlockRef(value string) (Ref, bool) {
-	located := ExtractAt(value, Origins{})
-	if len(located) != 1 || located[0].Offset != 0 || located[0].Kind != "block" {
+	// A successful format round trip contains no reference delimiter or trailing punctuation.
+	// Read that one span directly: scanning markdown here also rents the regexp engine's
+	// scratch, whose size can depend on an unrelated document scanned earlier in the process.
+	ref, ok := LocateSpan(value, Origins{}, true)
+	if !ok || ref.Kind != "block" {
 		return Ref{}, false
 	}
-	if written, ok := FormatBlockRef(located[0].Ref); !ok || written != value {
+	if written, ok := FormatBlockRef(ref); !ok || written != value {
 		return Ref{}, false
 	}
-	return located[0].Ref, true
+	return ref, true
 }
 
 // parseBlock reads `<document or item reference>#b-<block id>[@v<N>]`: a block of an issue's

@@ -362,6 +362,49 @@ func TestFormatBlockRefWritesTheCanonicalReference(t *testing.T) {
 	}
 }
 
+// Reading one canonical block reference directly is the previous whole-text extraction rule,
+// including the index bounds and the requirement that the formatter writes the value exactly.
+func TestCanonicalBlockRefMatchesTextExtraction(t *testing.T) {
+	t.Parallel()
+	check := func(value string) {
+		t.Helper()
+		var want Ref
+		matched := false
+		located := ExtractAt(value, Origins{})
+		if len(located) == 1 && located[0].Offset == 0 && located[0].Kind == "block" {
+			if written, ok := FormatBlockRef(located[0].Ref); ok && written == value {
+				want, matched = located[0].Ref, true
+			}
+		}
+		if got, ok := CanonicalBlockRef(value); ok != matched || got != want {
+			t.Fatalf("CanonicalBlockRef(%q) = %#v, %t; extraction and round trip give %#v, %t", value, got, ok, want, matched)
+		}
+	}
+	for _, document := range []string{
+		"CORE-1/spec", "CORE-1/artifact/spec", "CORE-1/artifact/design-md",
+		"CORE/artifact/handbook-md", "CORE-1/comment/comment-id", "agent/s1/artifact/notes-md",
+		"CORE/artifact/" + strings.Repeat("x", MaxTargetBytes),
+	} {
+		for _, block := range []string{
+			"x", "é𝄞", "a:b", "x y", "a\x00b", "[x](dispatch://CORE-2/spec)", "@v2",
+			strings.Repeat("x", MaxBlockIDBytes), strings.Repeat("x", MaxBlockIDBytes+1),
+		} {
+			canonical := "dispatch://" + document + "#b-" + EncodeBlockID(block)
+			for _, value := range []string{canonical, canonical + "@v2", canonical + "@v02", strings.ReplaceAll(canonical, "%3A", "%3a")} {
+				check(value)
+				for character := rune(0); character < 128; character++ {
+					check(string(character) + value)
+					check(value + string(character))
+				}
+				for _, separator := range []string{"\u00a0", "\u2003", "\u0085", "\ufeff", "dispatch://CORE-2/spec"} {
+					check(separator + value)
+					check(value + separator)
+				}
+			}
+		}
+	}
+}
+
 // A dashboard page's `#b-` fragment names the block the page lands on, read with any
 // percent-encoding. A pin is written only as a `dispatch://` reference, so a raw `@` in a page's
 // fragment names no block; an item in the query or a version page is what it names today. The

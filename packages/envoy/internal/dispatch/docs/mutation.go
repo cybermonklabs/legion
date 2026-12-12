@@ -16,9 +16,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
@@ -1688,9 +1690,10 @@ func droppedAskBlocks(before, after *pmdoc.Node) map[string]struct{} {
 	return dropped
 }
 
-// Text returns the rendered document the caller sees (readDocument).
+// Text returns the rendered document the caller sees. A resident room already holds that
+// markdown; asking for text alone builds no block paths or tokens beside it.
 func (s *Service) Text(ctx context.Context, artifactID string) (string, error) {
-	read, tree, err := s.readDocument(ctx, artifactID)
+	read, tree, err := s.readDocumentMode(ctx, artifactID, readMarkdownOnly)
 	switch {
 	case err != nil:
 		return "", err
@@ -1735,6 +1738,9 @@ const (
 	// readRenderedWithAsks is readRendered plus an owned tree alongside the entry when the
 	// document holds an ask block.
 	readRenderedWithAsks
+	// readMarkdownOnly can take the room's markdown without building a documentRead's block
+	// projection. A layout the transaction reader refuses still takes the ordinary read path.
+	readMarkdownOnly
 )
 
 // readDocument is the document the caller sees, without loading or writing a room. It takes
@@ -1769,7 +1775,7 @@ func (s *Service) heldTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 
 // heldDocument reads a document this server holds, once a failed room's recovery is done. A
 // joined transaction's fork comes first (joinRead). Otherwise it reads the resident room according
-// to mode (readTreeOnly, readRendered or readRenderedWithAsks). held is false where neither holds
+// to mode (readTreeOnly, readMarkdownOnly, readRendered or readRenderedWithAsks). held is false where neither holds
 // the document.
 // The read is older than neither the stored head (readStoredHead) nor the resident room: a
 // room behind that head - another process stored an update its catch-up has not applied yet - is
@@ -1808,6 +1814,17 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, mode docu
 	}
 	if mode != readTreeOnly {
 		if rendering := s.renderingOf(live); rendering != nil {
+			if mode == readMarkdownOnly {
+				var read *documentRead
+				live.View(func(*crdt.ApplyView) {
+					if held := rendering.rendering; held != nil && !held.layout.TransactionReaderRefused() {
+						read = &documentRead{markdown: held.markdown}
+					}
+				})
+				if read != nil {
+					return read, nil, true, nil
+				}
+			}
 			read, tree, err := rendering.residentRead(ctx, live, mode == readRenderedWithAsks)
 			return read, tree, true, err
 		}
@@ -2227,7 +2244,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	if err != nil {
 		return VersionResult{}, err
 	}
-	latest, err := latestVersion(ctx, tx, artifactID)
+	latest, err := latestVersionAgainst(ctx, tx, artifactID, &rendered.markdown)
 	if err != nil {
 		return VersionResult{}, err
 	}
@@ -2243,14 +2260,20 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	// no update since changed the content (contentChangedSinceVersion), as settlement's test has
 	// it, and its markdown reads as this rendering too, since an edit the room holds that its
 	// persistence has not stored yet is in no update row. Either way the line feeds the two end in
-	// do not count (pmdoc.SameRendering).
+	// do not count (pmdoc.SameRendering). That compare reads the stored markdown, which the read
+	// against this rendering may have left unread (readText).
 	if !pmdoc.OtherRenderer(latest.rendererVersion) {
 		changed, err := contentChangedSinceVersion(ctx, tx, artifactID, latest.docUpdateVersion)
 		if err != nil {
 			return VersionResult{}, err
 		}
-		if !changed && versionReadsAs(ctx, tx, latest.reread(artifactID, wholeCauseRespelledVersion, false), rendered.markdown) {
-			return VersionResult{Version: latest.Version, held: rendered}, nil // kept for one release: decisions-step
+		if !changed {
+			if err := latest.readText(ctx, tx, artifactID); err != nil {
+				return VersionResult{}, err
+			}
+			if versionReadsAs(ctx, tx, latest.reread(artifactID, wholeCauseRespelledVersion, false), rendered.markdown) {
+				return VersionResult{Version: latest.Version, held: rendered}, nil // kept for one release: decisions-step
+			}
 		}
 	}
 	mergeAuthor(capture.authors, actor)
@@ -3569,9 +3592,14 @@ func (s *Service) loadStoredDocument(ctx context.Context, artifactID string) (Lo
 // the renderer version that wrote that markdown (renderer_version), nil where no write stamped
 // one, and whether this transaction queued the version and has not written it (latestVersion),
 // which says where a compare that renders it again keeps what it left (rereadKeep).
+//
+// unread says the markdown was not read with the row: a read against a rendering
+// (latestVersionAgainst) leaves it in the table where the version cannot hold that rendering, and
+// a compare that needs it after all reads it then (readText).
 type latestVersionRow struct {
 	model.Version
 	markdown         string
+	unread           bool
 	docUpdateVersion int64
 	rendererVersion  *int
 	queued           bool
@@ -3589,8 +3617,29 @@ func (v latestVersionRow) reread(artifactID, cause string, approved bool) reread
 // alone left in another spelling of the same tree is unchanged by that rule, so no version is
 // written for the change, and a document whose latest version this renderer version wrote pays
 // nothing for the read.
+//
+// A row read against rendering (latestVersionAgainst) whose markdown is unread holds markdown of
+// another length that this renderer version wrote, which that rule finds does not hold it.
 func (v latestVersionRow) holds(ctx context.Context, tx pgx.Tx, artifactID, rendering string) bool {
+	if v.unread {
+		return false
+	}
 	return holdsVersionRendering(ctx, tx, v.reread(artifactID, "", false), v.rendererVersion, rendering)
+}
+
+// readText reads the version's markdown where its row left it unread (latestVersionAgainst), for
+// a compare that needs the stored text itself.
+func (v *latestVersionRow) readText(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	if !v.unread {
+		return nil
+	}
+	if err := tx.QueryRow(ctx, `
+		select markdown from artifact_versions where artifact_id = $1 and number = $2
+	`, artifactID, v.Number).Scan(&v.markdown); err != nil {
+		return fmt.Errorf("read latest document version: %w", err)
+	}
+	v.unread = false
+	return nil
 }
 
 // latestVersion is artifactID's latest version as tx sees it: the last one this transaction has
@@ -3598,20 +3647,48 @@ func (v latestVersionRow) holds(ctx context.Context, tx pgx.Tx, artifactID, rend
 // version carries the renderer version its row stores, nil where its write stored no render stamp
 // (queueVersionInsert), so it reads as that row will once written.
 func latestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (latestVersionRow, error) {
+	return latestVersionAgainst(ctx, tx, artifactID, nil)
+}
+
+// latestVersionAgainst is latestVersion for a write that compares the version with rendering, the
+// document as it renders it now (holds): a stored version's markdown is read with the row only
+// where that compare reads it - where its length is the rendering's, so the bytes may be the same,
+// or where another renderer version wrote it or none stamped it, so this build reads it again
+// (holdsVersionRendering) - and is otherwise left unread, since a version of that document is as
+// long as the document, and readText reads it where a later compare needs it. A nil rendering
+// reads the markdown always, as latestVersion does.
+func latestVersionAgainst(ctx context.Context, tx pgx.Tx, artifactID string, rendering *string) (latestVersionRow, error) {
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		if pending, queued := ledger.latest[artifactID]; queued {
 			pending.queued = true
 			return pending, nil
 		}
 	}
+	var size any
+	if rendering != nil {
+		size = len(*rendering)
+	}
 	var version latestVersionRow
 	var authors []byte
+	var markdown *string
+	var stored bool
 	if err := tx.QueryRow(ctx, `
-		select v.number, v.named, v.summary, v.authors, v.created_at, `+model.VersionSize+`, v.markdown, v.doc_update_version, v.renderer_version
+		select v.number, v.named, v.summary, v.authors, v.created_at, `+model.VersionSize+`,
+			case when $2::integer is null or octet_length(v.markdown) = $2 or v.renderer_version is distinct from $3
+				then v.markdown end,
+			v.markdown is not null, v.doc_update_version, v.renderer_version
 		from artifact_versions v where v.artifact_id = $1
 		order by v.number desc limit 1
-	`, artifactID).Scan(&version.Number, &version.Named, &version.Summary, &authors, &version.CreatedAt, &version.Size, &version.markdown, &version.docUpdateVersion, &version.rendererVersion); err != nil {
+	`, artifactID, size, pmdoc.RendererVersion).Scan(&version.Number, &version.Named, &version.Summary, &authors, &version.CreatedAt, &version.Size, &markdown, &stored, &version.docUpdateVersion, &version.rendererVersion); err != nil {
 		return version, fmt.Errorf("read latest document version: %w", err)
+	}
+	if !stored {
+		return version, fmt.Errorf("read latest document version: version %d stores no markdown", version.Number)
+	}
+	if markdown == nil {
+		version.unread = true
+	} else {
+		version.markdown = *markdown
 	}
 	if err := json.Unmarshal(authors, &version.Authors); err != nil {
 		return version, fmt.Errorf("decode latest document version authors: %w", err)
@@ -3800,7 +3877,11 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	} else if cursor, err = transactionHead(ctx, tx, artifactID); err != nil {
 		return model.Version{}, err
 	}
-	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp)
+	splice, err := spliceOfStoredVersion(ctx, tx, artifactID, number, markdown)
+	if err != nil {
+		return model.Version{}, err
+	}
+	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, splice)
 	if err != nil {
 		return model.Version{}, err
 	}
@@ -3813,13 +3894,98 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	return version, nil
 }
 
+// versionSplice is a version's markdown as the stored markdown of the version before it with one
+// run of its bytes replaced: the bytes [at, at+cut) of version previous's markdown are with in the
+// new one. The zero versionSplice is none, and its insert sends the markdown whole.
+type versionSplice struct {
+	previous int
+	at, cut  int
+	with     string
+}
+
+// spliceOfStoredVersion is the new version number of artifactID, whose markdown is markdown, as a
+// splice of the stored markdown of the version before it, where that markdown is the document as
+// this transaction's write read it (Ledger.ReadRendering): an edit's version is the document it
+// read with the blocks it changed, so its insert sends those bytes and not the document's.
+// Whether the stored markdown is that text is asked of the row, by its length and SHA-256, which
+// Postgres computes where the text is, so the splice the insert makes stores exactly markdown.
+// It is none where the transaction has queued a version of the document already, whose markdown
+// no row holds yet, where it holds no such rendering, and where the stored text is another.
+//
+// The run it replaces starts and ends where a character of markdown does, so the bytes it sends
+// are UTF-8 a text parameter holds; the bytes it replaces need not be, since the splice is made on
+// the row's bytes (versionInsert).
+func spliceOfStoredVersion(ctx context.Context, tx pgx.Tx, artifactID string, number int, markdown string) (versionSplice, error) {
+	// The row is read in the read phase alone: a version queued while the write phase runs
+	// (Ledger.sealed) sends its markdown whole, so no read comes between the phase's statements.
+	ledger := queueFor(ctx, tx)
+	if number < 2 || ledger == nil || ledger.sealed {
+		return versionSplice{}, nil
+	}
+	if _, queued := ledger.latest[artifactID]; queued {
+		return versionSplice{}, nil
+	}
+	read, sum, held := ledger.ReadRendering(artifactID)
+	if !held {
+		return versionSplice{}, nil
+	}
+	var same bool
+	err := tx.QueryRow(ctx, `
+		select coalesce(octet_length(markdown) = $3::integer and sha256(convert_to(markdown, 'UTF8')) = $4::bytea, false)
+		from artifact_versions where artifact_id = $1 and number = $2
+	`, artifactID, number-1, len(read), sum[:]).Scan(&same)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return versionSplice{}, nil
+	}
+	if err != nil {
+		return versionSplice{}, fmt.Errorf("read the document version before version %d: %w", number, err)
+	}
+	if !same {
+		return versionSplice{}, nil
+	}
+	at, cut, with := spliceRun(read, markdown)
+	return versionSplice{previous: number - 1, at: at, cut: cut, with: with}, nil
+}
+
+// spliceRun is markdown as read with one run of its bytes replaced: read[:at] + with +
+// read[at+cut:] is markdown. The run is the bytes between the two texts' common prefix and common
+// suffix, widened to start and end where a character of markdown does, so with is whole UTF-8
+// characters wherever markdown is UTF-8.
+func spliceRun(read, markdown string) (at, cut int, with string) {
+	prefix := 0
+	for prefix < len(read) && prefix < len(markdown) && read[prefix] == markdown[prefix] {
+		prefix++
+	}
+	suffix := 0
+	for suffix < len(read)-prefix && suffix < len(markdown)-prefix && read[len(read)-1-suffix] == markdown[len(markdown)-1-suffix] {
+		suffix++
+	}
+	for prefix > 0 && prefix < len(markdown) && !utf8.RuneStart(markdown[prefix]) {
+		prefix--
+	}
+	end := len(markdown) - suffix
+	for end < len(markdown) && !utf8.RuneStart(markdown[end]) {
+		end++
+	}
+	suffix = len(markdown) - end
+	return prefix, len(read) - suffix - prefix, markdown[prefix:end]
+}
+
 // versionInsert is a document version's row as its insert leaves it - its size is its markdown's
 // (model.VersionSize), its authors what they decode to - and the step that inserts it. stamp is
 // what the markdown was rendered from, stored with the head this insert meets, so a text read of
 // a document still standing there serves the stored markdown rather than rendering the document
 // again (storedText): the head and the transaction standing at it are read in the insert itself,
 // which the write phase runs after the appends this transaction queued before it.
-func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp) (model.Version, WriteStep, error) {
+//
+// Where splice names the version before this one, the insert makes the markdown from that row's
+// own, replacing the run splice names, so the statement carries the bytes the version changed
+// rather than the document; it inserts nothing where that row is gone, which no write of this
+// transaction does under the document's lock, and the step then fails. Otherwise the markdown is
+// the statement's last argument: pgx encodes the arguments one after another into one buffer, and
+// then into the message it sends, each grown to hold what it has taken, so an argument encoded
+// after the markdown would copy the whole document again to grow that buffer.
+func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, splice versionSplice) (model.Version, WriteStep, error) {
 	encodedAuthors, err := json.Marshal(authors)
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("encode document version authors: %w", err)
@@ -3829,10 +3995,28 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 	if err := json.Unmarshal(encodedAuthors, &version.Authors); err != nil {
 		return model.Version{}, nil, fmt.Errorf("decode document version authors: %w", err)
 	}
-	return version, execStep("write document version", RenderStampHead+`
+	if splice.previous == 0 {
+		return version, execStep("write document version", RenderStampHead+`
 		insert into artifact_versions (artifact_id, number, markdown, authors, named, summary, doc_update_version, created_at, `+RenderStampColumns+`)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, `+RenderStampValues+`, $9, $10)
-	`, artifactID, number, markdown, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer), nil
+		values ($1, $2, $10, $3, $4, $5, $6, $7, `+RenderStampValues+`, $8, $9)
+	`, artifactID, number, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer, markdown), nil
+	}
+	return version, func(b *store.WriteBatch) error {
+		b.Queue("write document version", RenderStampHead+`
+		insert into artifact_versions (artifact_id, number, markdown, authors, named, summary, doc_update_version, created_at, `+RenderStampColumns+`)
+		select $1::uuid, $2::integer,
+			convert_from(overlay(convert_to(previous.markdown, 'UTF8') placing convert_to($11::text, 'UTF8') from $12::integer for $13::integer), 'UTF8'),
+			$3::jsonb, $4::boolean, $5::text, $6::bigint, $7::timestamptz, `+RenderStampValues+`, $8::text, $9::integer
+		from artifact_versions previous where previous.artifact_id = $1::uuid and previous.number = $10::integer
+	`, artifactID, number, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer,
+			splice.previous, splice.with, splice.at+1, splice.cut).Exec(func(tag pgconn.CommandTag) error {
+			if tag.RowsAffected() != 1 {
+				return fmt.Errorf("write document version %d: version %d, whose markdown it splices, is gone", number, splice.previous)
+			}
+			return nil
+		})
+		return nil
+	}, nil
 }
 
 // versionSlot numbers and dates the next version of artifactID tx writes: through the ledger tx's

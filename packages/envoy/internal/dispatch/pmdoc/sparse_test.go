@@ -61,7 +61,7 @@ func TestAStandInIsALeafOfItsSize(t *testing.T) {
 	if size := nodeSize(standIn); size != 17 {
 		t.Errorf("a stand-in of 17 positions measures %d", size)
 	}
-	if count := walkedCount(standIn); count != 1 {
+	if count, _ := walkedDimensions(standIn); count != 1 {
 		t.Errorf("a walk of a stand-in visits %d nodes; want 1, as it visits one leaf", count)
 	}
 	visited := 0

@@ -123,6 +123,9 @@ type rereadCache struct {
 	mu       sync.Mutex
 	latest   *rereadEntry
 	approved *rereadEntry
+	// latestVersion is the newest version a committed local write has made durable. A compare
+	// of an older snapshot may finish later, but must not retain that version as the latest.
+	latestVersion int
 }
 
 // entry is the cache's entry for version number, from either slot: a version that is both the
@@ -148,7 +151,21 @@ func (c *rereadCache) keep(entry *rereadEntry, approved bool) {
 		c.approved = entry
 		return
 	}
-	c.latest = entry
+	if entry.version >= c.latestVersion {
+		c.latest = entry
+	}
+}
+
+// advanceLatest releases the latest version's old rendering when a newer version commits,
+// whether or not comparing the new version ever needs a re-read. The approved slot is
+// independent: an approval may still name that old version.
+func (c *rereadCache) advanceLatest(number int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.latestVersion = max(c.latestVersion, number)
+	if c.latest != nil && c.latest.version < c.latestVersion {
+		c.latest = nil
+	}
 }
 
 // rereadRoom is the re-read cache of artifactID's resident room, and nil where no room of this

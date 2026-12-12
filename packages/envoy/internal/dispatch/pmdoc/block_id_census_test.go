@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 
@@ -109,6 +110,52 @@ func buildCensusRows(t *testing.T) []censusRow {
 func withID(node *Node, id string) *Node {
 	node.SetID(id)
 	return node
+}
+
+// The sparse batch visits block bounds directly instead of collecting a second document-sized
+// slice. The ranges and their indexes are the collected pass's, and a stopped visitor sees no
+// later block.
+func TestEachBlockBoundMatchesTheCollectedBounds(t *testing.T) {
+	t.Parallel()
+	for _, named := range corpusTrees(t) {
+		doc, fragment := yjsDocument(t, named.tree)
+		if err := doc.TransactE(func(txn *crdt.Transaction) error {
+			finder := NewLiveFinder(txn, fragment)
+			bounds, err := finder.BlockBounds(nil)
+			if err != nil {
+				return err
+			}
+			var visited []Range
+			if err := finder.EachBlockBound(func(index int, bound Range) bool {
+				if index != len(visited) {
+					t.Errorf("%s: bound %d follows %d visits", named.name, index, len(visited))
+				}
+				visited = append(visited, bound)
+				return true
+			}); err != nil {
+				return err
+			}
+			if !slices.Equal(visited, bounds) {
+				t.Errorf("%s: visited bounds %v, want %v", named.name, visited, bounds)
+			}
+			calls := 0
+			if err := finder.EachBlockBound(func(index int, bound Range) bool {
+				calls++
+				if index != 0 || bound != bounds[0] {
+					t.Errorf("%s: stopped pass first visited %d %v, want 0 %v", named.name, index, bound, bounds[0])
+				}
+				return false
+			}); err != nil {
+				return err
+			}
+			if calls != min(1, len(bounds)) {
+				t.Errorf("%s: stopped pass visited %d bounds, want at most the first", named.name, calls)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("%s: visit block bounds: %v", named.name, err)
+		}
+	}
 }
 
 // TestTheBlockIDCensusAnswersWhatTheWholeTreeAnswers holds the streamed census to the whole tree's
@@ -235,6 +282,132 @@ func TestTheSparseStampWritesTheIDsTheWholeStampWrites(t *testing.T) {
 		t.Error("stamping a document whose repeated id stands in a block no edit read was accepted")
 	} else if !errors.Is(err, ErrStandIn) {
 		t.Errorf("stamping such a document answers %v; want ErrStandIn", err)
+	}
+}
+
+// TestTheSparseStampMintsTheIDsTheWholeStampMints holds EnsureBlockIDsSparse to
+// EnsureBlockIDsCount id for id, with one minting sequence for both stamps: over every corpus row
+// as it stands, and over documents an edit has changed - blocks moved, a block the edit read
+// carrying the id of a block it did not read, before that block and after it, and a minted id such
+// a block carries. The sparse stamp writes the very ids the whole stamp writes, in the same nodes
+// and in the same order, or refuses (ErrStandIn) where the whole stamp would write into a block
+// the edit did not read.
+func TestTheSparseStampMintsTheIDsTheWholeStampMints(t *testing.T) {
+	t.Parallel()
+	block := func(id, text string) *Node { return withID(paragraphOf(textOf(text)), id) }
+	unnamed := func(text string) *Node { return paragraphOf(textOf(text)) }
+	same := func(blocks []*Node) []*Node { return blocks }
+	type editedRow struct {
+		name string
+		row  censusRow
+		// fill is the live blocks the edit read, beside the census's RepairBlocks, which an edit
+		// reads unless leaveRepairs says it left them.
+		fill         []int
+		leaveRepairs bool
+		// edit makes the edited document's top-level blocks of the live document's, in live
+		// order; a block it returns twice stands twice.
+		edit func(blocks []*Node) []*Node
+		// minted is what the minting sequence gives before ids of its own.
+		minted  []string
+		refused bool
+	}
+	var rows []editedRow
+	for _, row := range censusRows(t) {
+		rows = append(rows, editedRow{name: row.name, row: row, fill: []int{0}, edit: same})
+	}
+	for _, row := range []struct {
+		editedRow
+		live *Node
+	}{
+		{editedRow{name: "a block moved before the blocks it followed", edit: func(b []*Node) []*Node {
+			return []*Node{b[2], b[0], b[1]}
+		}}, document(block("a", "A."), block("b", "B."), block("c", "C."))},
+		{editedRow{name: "a repeated id's later holder moved before the unread block that keeps it", edit: func(b []*Node) []*Node {
+			return []*Node{b[2], b[0], b[1]}
+		}, refused: true}, document(block("x", "A."), block("y", "B."), block("x", "C."))},
+		{editedRow{name: "a repeated id's later holder moved, still after the unread block that keeps it", edit: func(b []*Node) []*Node {
+			return []*Node{b[0], b[2], b[1]}
+		}}, document(block("x", "A."), block("y", "B."), block("x", "C."))},
+		{editedRow{name: "an inserted block naming the id of an unread block after it", edit: func(b []*Node) []*Node {
+			return []*Node{block("b", "New."), b[0], b[1]}
+		}, refused: true}, document(block("a", "A."), block("b", "B."))},
+		{editedRow{name: "an inserted block naming the id of an unread block before it", edit: func(b []*Node) []*Node {
+			return []*Node{b[0], b[1], block("a", "New.")}
+		}}, document(block("a", "A."), block("b", "B."))},
+		{editedRow{name: "a read block naming the id of an unread block before it", fill: []int{1}, edit: func(b []*Node) []*Node {
+			b[1].SetID("a")
+			return b
+		}}, document(block("a", "A."), block("b", "B."), block("c", "C."))},
+		{editedRow{name: "a read block naming the id of an unread block after it", fill: []int{0}, edit: func(b []*Node) []*Node {
+			b[0].SetID("c")
+			return b
+		}, refused: true}, document(block("a", "A."), block("b", "B."), block("c", "C."))},
+		{editedRow{name: "a minted id an unread block before it carries", edit: same, minted: []string{"a", "a"}},
+			document(block("a", "A."), unnamed("Unnamed."))},
+		{editedRow{name: "a minted id an unread block after it carries", edit: same, minted: []string{"a"}, refused: true},
+			document(unnamed("Unnamed."), block("a", "A."))},
+		{editedRow{name: "a block a stamp writes into left unread", edit: same, leaveRepairs: true, refused: true},
+			document(block("a", "A."), unnamed("Unnamed."), block("b", "B."))},
+		{editedRow{name: "an unread block standing twice", edit: func(b []*Node) []*Node {
+			return []*Node{b[0], b[1], b[0]}
+		}, refused: true}, document(block("a", "A."), block("b", "B."))},
+	} {
+		row.row = censusOf(t, row.name, row.live)
+		rows = append(rows, row.editedRow)
+	}
+	// mintingFrom is a minting sequence: first's ids in turn, then ids of its own.
+	mintingFrom := func(first []string) func() string {
+		minted := 0
+		return func() string {
+			minted++
+			if minted <= len(first) {
+				return first[minted-1]
+			}
+			return fmt.Sprintf("minted-%d", minted)
+		}
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			sparse := sparseOf(row.row.whole)
+			fill := row.fill
+			if !row.leaveRepairs {
+				fill = append(append([]int{}, fill...), row.row.census.RepairBlocks()...)
+			}
+			for _, index := range fill {
+				if sparse.Children[index].Unfilled() {
+					if err := sparse.Children[index].Fill(cloneNode(row.row.whole.Children[index])); err != nil {
+						t.Fatalf("fill block %d: %v", index, err)
+					}
+				}
+			}
+			sparse = document(row.edit(append([]*Node{}, sparse.Children...))...)
+			var whole []*Node
+			for _, node := range row.edit(cloneNode(row.row.whole).Children) {
+				whole = append(whole, cloneNode(node))
+			}
+			wholeStamped := document(whole...)
+			wantCount := ensureBlockIDs(wholeStamped, mintingFrom(row.minted))
+			gotCount, err := ensureBlockIDsSparse(sparse, row.row.census, mintingFrom(row.minted))
+			if row.refused {
+				if !errors.Is(err, ErrStandIn) {
+					t.Fatalf("the sparse stamp answers %d, %v; want ErrStandIn, since the whole stamp writes into a block the edit did not read", gotCount, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("stamp the sparse document: %v", err)
+			}
+			if gotCount != wantCount {
+				t.Errorf("the sparse stamp writes %d ids; the whole stamp writes %d", gotCount, wantCount)
+			}
+			if err := fillRemaining(sparse, row.row.whole); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := nodeIDsIn(sparse), nodeIDsIn(wholeStamped); fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Errorf("the sparse stamp leaves the ids %q; the whole stamp leaves %q", got, want)
+			}
+		})
 	}
 }
 

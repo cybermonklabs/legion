@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"math"
 	"slices"
+	"unsafe"
 )
 
 // Layout is what one whole render (RenderWithLayout) records of the top level of the markdown it
@@ -781,24 +782,42 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	if keepIndexes {
 		next.sources = l.sources
 	}
-	s := &splicer{
-		l:           l,
-		markdown:    markdown,
-		offsets:     offsets,
-		read:        read,
-		r:           &renderer{footnoteLabels: footnotes.set, spanBudget: maxSpanCells - l.spanCells},
-		next:        next,
-		touched:     change.touched,
-		moved:       change.moved,
-		agent:       agent,
-		footnotes:   footnotes,
-		keptLabels:  keptLabels,
-		keptSources: keepIndexes,
-		pending:     -1,
+	keptStored := keepIndexes && len(l.stored) > 0 && !runsTouchSorted(runs, l.stored, func(r blockStored) int32 { return r.block })
+	switch {
+	case keptStored:
+		next.stored = l.stored
+	case len(l.stored) > 0:
+		next.stored = make([]blockStored, 0, len(l.stored))
 	}
-	s.r.b.Grow(len(markdown) + len(markdown)/16)
+	keptCarryUnits := keepIndexes && len(l.carryUnits) > 0 && !runsTouchSorted(runs, l.carryUnits, func(r blockCarryUnit) int32 { return r.block })
+	switch {
+	case keptCarryUnits:
+		next.carryUnits = l.carryUnits
+	case len(l.carryUnits) > 0:
+		next.carryUnits = make([]blockCarryUnit, 0, len(l.carryUnits))
+	}
+	s := &splicer{
+		l:              l,
+		markdown:       markdown,
+		offsets:        offsets,
+		read:           read,
+		r:              &renderer{footnoteLabels: footnotes.set, spanBudget: maxSpanCells - l.spanCells},
+		next:           next,
+		touched:        change.touched,
+		moved:          change.moved,
+		agent:          agent,
+		footnotes:      footnotes,
+		keptLabels:     keptLabels,
+		keptSources:    keepIndexes,
+		keptStored:     keptStored,
+		keptCarryUnits: keptCarryUnits,
+		pending:        -1,
+	}
+	slack := min(len(markdown)/16, max(2048, len(change.touched)*2048))
+	s.r.b.Grow(len(markdown) + slack)
 	if len(offsets) > 0 {
-		s.r.blockOffsets = make([]BlockOffset, 0, len(offsets)+len(offsets)/16)
+		offsetSlack := min(len(offsets)/16, max(16, len(change.touched)*16))
+		s.r.blockOffsets = make([]BlockOffset, 0, len(offsets)+offsetSlack)
 	}
 	old := 0
 	for _, run := range runs {
@@ -859,12 +878,29 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		answered = nil
 	}
 	next.labels = exactLabelRecords(next.labels)
+	if len(next.stored) == 0 {
+		next.stored = nil
+	}
+	if len(next.carryUnits) == 0 {
+		next.carryUnits = nil
+	}
 	if summed {
 		// The sum reads the buffer the splice wrote, so the new document is never copied into
 		// a string of its own.
 		return &splicedRendering{sum: sha256.Sum256(s.r.b.Bytes()), offsets: answered, layout: s.next, rendered: s.rendered}, nil
 	}
-	return &splicedRendering{markdown: s.r.b.String(), offsets: answered, layout: s.next, rendered: s.rendered}, nil
+	// The markdown is the buffer the splice wrote, taken as a string without a copy, as
+	// strings.Builder.String takes its own: the renderer writes through a bytes.Buffer, which it
+	// truncates and reads back, so the new document is one copy of its bytes rather than two.
+	//
+	// That holds only while nothing writes the buffer once the string is taken, and nothing does:
+	// the renderer is this splice's own (made above, in the splicer, and pooled nowhere), this is
+	// the splice's last use of it, and no value the splice answers holds the renderer, the splicer
+	// or a slice of the buffer - every record the splice made of its bytes (measure, carry,
+	// recordCarryUnit, declinesAt) compared them or copied them out. A change that keeps the
+	// renderer past this line, writes its buffer after it or pools it must take the copy back.
+	written = s.r.b.Bytes()
+	return &splicedRendering{markdown: unsafe.String(unsafe.SliceData(written), len(written)), offsets: answered, layout: s.next, rendered: s.rendered}, nil
 }
 
 // spliceChange is what one pass over the runs reads of a change before a byte of the new document
@@ -1165,6 +1201,12 @@ type splicer struct {
 	// keptSources says the new layout took the old one's source records whole, since the change
 	// moves no block's index (blocksKeepTheirIndexes): the splice writes none of them.
 	keptSources bool
+	// keptStored and keptCarryUnits say the new layout shares the old layout's immutable stored
+	// and carry-unit slices while no rendered block adds to them and no block index moved. A
+	// rendered block that adds an entry or a list-marker rerender copies the prefix before
+	// writing (unshareStored, unshareCarryUnits).
+	keptStored     bool
+	keptCarryUnits bool
 	// atLabels is how far the splice has read the old layout's labels while it carries its kept
 	// blocks (splicer.carry), which it carries in document order.
 	atLabels         int
@@ -1387,6 +1429,8 @@ func (s *splicer) charge(index int) int {
 // flipped its other-list-marker flag, so its list writes the other marker (G5). The answer reports
 // it among the blocks rendered beyond the change's own.
 func (s *splicer) rerender(old int) bool {
+	s.unshareStored(old)
+	s.unshareCarryUnits(old)
 	index := len(s.next.ends)
 	node, err := s.read(index)
 	if err != nil || node == nil {
@@ -1396,6 +1440,54 @@ func (s *splicer) rerender(old int) bool {
 	s.atRerenderLabels = at
 	s.rendered = append(s.rendered, index)
 	return s.render(touchedBlock{node: node, written: asWritten(node), labels: labels}, old)
+}
+
+// runsTouchSorted reports whether any BlockChanged run overlaps a record's block index in sorted
+// records. Called only when blocksKeepTheirIndexes holds, so every run is BlockKept or BlockChanged.
+func runsTouchSorted[T any](runs []BlockRun, records []T, block func(T) int32) bool {
+	old := 0
+	for _, run := range runs {
+		if run.Edit == BlockChanged {
+			at, _ := slices.BinarySearchFunc(records, int32(old), func(record T, target int32) int {
+				return int(block(record) - target)
+			})
+			if at < len(records) && int(block(records[at])) < old+run.Blocks {
+				return true
+			}
+		}
+		if run.Edit != BlockInserted {
+			old += run.Blocks
+		}
+	}
+	return false
+}
+
+func (s *splicer) unshareStored(before int) {
+	if !s.keptStored {
+		return
+	}
+	s.keptStored = false
+	at, _ := slices.BinarySearchFunc(s.l.stored, int32(before), func(record blockStored, target int32) int {
+		return int(record.block - target)
+	})
+	dst := make([]blockStored, at, len(s.l.stored)+1)
+	copy(dst, s.l.stored[:at])
+	s.next.stored = dst
+	s.atStored = at
+}
+
+func (s *splicer) unshareCarryUnits(before int) {
+	if !s.keptCarryUnits {
+		return
+	}
+	s.keptCarryUnits = false
+	at, _ := slices.BinarySearchFunc(s.l.carryUnits, int32(before), func(record blockCarryUnit, target int32) int {
+		return int(record.block - target)
+	})
+	dst := make([]blockCarryUnit, at, len(s.l.carryUnits)+1)
+	copy(dst, s.l.carryUnits[:at])
+	s.next.carryUnits = dst
+	s.atCarry = at
 }
 
 // render writes block, the new document's next block, which stands for old block old, or for no
@@ -1478,7 +1570,16 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	s.next.ends = append(s.next.ends, uint32(r.b.Len()))
 	s.next.flags = append(s.next.flags, flags)
 	s.next.since = append(s.next.since, int32(DocumentSince(written)))
-	s.next.recordCarryUnit(index, written, r, r.b.Bytes()[start:])
+	if s.keptCarryUnits {
+		var probe Layout
+		probe.recordCarryUnit(index, written, r, r.b.Bytes()[start:])
+		if len(probe.carryUnits) > 0 {
+			s.unshareCarryUnits(index)
+			s.next.carryUnits = append(s.next.carryUnits, probe.carryUnits...)
+		}
+	} else {
+		s.next.recordCarryUnit(index, written, r, r.b.Bytes()[start:])
+	}
 	own := s.measure(written, start)
 	// The block's own parse defines the labels the block it stands for defined, and none where it
 	// stands for none (G4).

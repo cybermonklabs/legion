@@ -467,6 +467,31 @@ func blockquoteChains(depth, nodes int) *Node {
 	return doc
 }
 
+// A positioned walk keeps one path, whose length follows depth rather than the number of
+// branches: both a hundred and ten thousand siblings cost one sizes slice and one path slice.
+func TestPositionedWalkReusesItsPath(t *testing.T) {
+	// Not parallel: measures allocations.
+	var baseline float64
+	for _, branches := range []int{100, 10_000} {
+		doc := blockquoteChains(5, branches)
+		allocations := testing.AllocsPerRun(3, func() {
+			visits := 0
+			walk(doc, func(*Node, []int, int, int) bool {
+				visits++
+				return true
+			})
+			if visits != branches {
+				t.Fatalf("the walk visited %d nodes, want %d", visits, branches)
+			}
+		})
+		if branches == 100 {
+			baseline = allocations
+		} else if allocations != baseline {
+			t.Fatalf("the walk allocated %.0f times on 100 branches and %.0f on 10,000, want the same", baseline, allocations)
+		}
+	}
+}
+
 // positionedWalkSink keeps the benchmark's count alive so the walk cannot be dropped.
 var positionedWalkSink int
 

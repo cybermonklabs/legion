@@ -51,9 +51,12 @@ type sparseBatch struct {
 	layout *pmdoc.Layout
 	// filled counts the blocks read into the document, for the batch's own bookkeeping.
 	filled int
-	// ids is the block id of each live top-level block the read-back has had to name, read off
-	// the element's own attribute and kept so no index is read twice (blockIDOfStandIn).
-	ids map[int]string
+	// ids is the block id of each live top-level block the read-back has had to name, by index,
+	// read off the element's own attribute and kept so no index is read twice
+	// (blockIDOfStandIn); named holds a bit for each index ids holds. Both are made at the first
+	// name, as one string and one bit a block, where a map of them costs several words an entry.
+	ids   []string
+	named []uint64
 }
 
 // newSparseBatch is the sparse document of the document fragment holds, read inside txn: three
@@ -72,34 +75,49 @@ func (s *Service) newSparseBatch(txn *crdt.Transaction, fragment *crdt.YXmlFragm
 		return nil, documentSchemaError(err)
 	}
 	currentBlockWork().streamedPass("BlockIDCensus")
-	bounds, err := finder.BlockBounds(make([]pmdoc.Range, 0, census.Blocks()))
+	batch := &sparseBatch{
+		txn:      txn,
+		fragment: fragment,
+		elements: make([]*crdt.YXmlElement, census.Blocks()),
+		stand:    make([]*pmdoc.Node, census.Blocks()),
+		census:   census,
+		layout:   layout,
+	}
+	var standErr error
+	bounds := 0
+	err = finder.EachBlockBound(func(index int, bound pmdoc.Range) bool {
+		bounds++
+		if index < len(batch.stand) {
+			batch.stand[index] = pmdoc.StandIn(index, bound.To-bound.From)
+			if batch.stand[index] == nil && standErr == nil {
+				standErr = fmt.Errorf("%w: block %d stands for %d positions", pmdoc.ErrStandIn, index, bound.To-bound.From)
+			}
+		}
+		return true
+	})
 	if err != nil {
 		return nil, documentSchemaError(err)
 	}
 	currentBlockWork().streamedPass("BlockBounds")
-	children := fragment.Children()
-	if len(children) != len(bounds) {
-		return nil, fmt.Errorf("%w: the document holds %d top-level children and %d block bounds",
-			pmdoc.ErrStandIn, len(children), len(bounds))
+	if bounds != len(batch.stand) {
+		return nil, fmt.Errorf("%w: the census holds %d top-level blocks and %d block bounds", pmdoc.ErrStandIn, len(batch.stand), bounds)
 	}
-	batch := &sparseBatch{
-		txn:      txn,
-		fragment: fragment,
-		elements: make([]*crdt.YXmlElement, len(bounds)),
-		stand:    make([]*pmdoc.Node, len(bounds)),
-		census:   census,
-		layout:   layout,
+	if standErr != nil {
+		return nil, standErr
 	}
-	for index, bound := range bounds {
-		element, isElement := children[index].(*crdt.YXmlElement)
-		if isElement {
+	// The fragment's children are read through EachChild, which builds no slice of them: a child
+	// that is no element - a text run of the fragment's own - stays nil.
+	children := 0
+	fragment.EachChild(func(index int, child crdt.XMLNode) bool {
+		children++
+		if element, isElement := child.(*crdt.YXmlElement); isElement && index < bounds {
 			batch.elements[index] = element
 		}
-		stand := pmdoc.StandIn(index, bound.To-bound.From)
-		if stand == nil {
-			return nil, fmt.Errorf("%w: block %d stands for %d positions", pmdoc.ErrStandIn, index, bound.To-bound.From)
-		}
-		batch.stand[index] = stand
+		return true
+	})
+	if children != bounds {
+		return nil, fmt.Errorf("%w: the document holds %d top-level children and %d block bounds",
+			pmdoc.ErrStandIn, children, bounds)
 	}
 	batch.doc = &pmdoc.Node{Type: "doc", Children: batch.stand}
 	s.countSparseBatchRead()
@@ -272,8 +290,8 @@ func (b *sparseBatch) blockIDOfLive(index int) string {
 	if index < 0 || index >= len(b.elements) {
 		return ""
 	}
-	if id, held := b.ids[index]; held {
-		return id
+	if b.named != nil && b.named[index>>6]&(1<<(index&63)) != 0 {
+		return b.ids[index]
 	}
 	element := b.elements[index]
 	if element == nil {
@@ -283,10 +301,11 @@ func (b *sparseBatch) blockIDOfLive(index int) string {
 	if value, held := element.GetAttributeValue(pmdoc.BlockIDAttr); held {
 		id, _ = value.(string)
 	}
-	if b.ids == nil {
-		b.ids = make(map[int]string)
+	if b.named == nil {
+		b.ids, b.named = make([]string, len(b.elements)), make([]uint64, (len(b.elements)+63)/64)
 	}
 	b.ids[index] = id
+	b.named[index>>6] |= 1 << (index & 63)
 	return id
 }
 
