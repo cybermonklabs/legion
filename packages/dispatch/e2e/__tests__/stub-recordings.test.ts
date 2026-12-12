@@ -419,14 +419,20 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
  *  tab's `was:` line draws, and not those of the current answer, whose options the payload's
  *  own option trees draw; the Go rows hold which (`api/chosen_label_trees_test.go`).
  *
- *  One field is read as words and not a text: an issue claim event's `reason`, while it holds
- *  one of the words `claimReasons` lists. */
+ *  Three fields are read as words and not a text: an issue claim event's `reason`, while it holds
+ *  one of the words `claimReasons` lists, and the `reason` of an attribution move and of a
+ *  retraction, which the server answers with no tree (`eventPayloadTexts` reads no event of these
+ *  types) and the app draws as characters (`DISPATCH_READING_SURFACES`' `attribution-move-reason`
+ *  and `check-retraction-reason`). */
 const storedTextFields = new Set(TREE_PAIRS.map(pairField));
 
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
 
-function isClaimReason(event: RecordedEvent, at: string): boolean {
+const characterReasons = new Set(["issue.pull_request_attribution_changed", "result.retracted"]);
+
+function isWordsReason(event: RecordedEvent, at: string): boolean {
   if (at !== "payload.reason") return false;
+  if (characterReasons.has(event.type)) return true;
   if (event.type !== "issue.claimed" && event.type !== "issue.released") return false;
   const payload = event.payload;
   if (payload === null || typeof payload !== "object" || !("reason" in payload)) return false;
@@ -542,7 +548,7 @@ function checkTrees(file: string): number {
     for (const event of answered as RecordedEvent[]) {
       events += 1;
       for (const at of eventTextPaths(event.payload, "payload", "payload", [])) {
-        if (isClaimReason(event, at)) continue;
+        if (isWordsReason(event, at)) continue;
         expect(
           holdsContent(event.trees?.[at]),
           `${where}: event ${event.id} (${event.type}) answers ${at} without a display tree ` +
@@ -622,16 +628,24 @@ describe("every committed recording answers what the generated contract declares
     expect(githubValidators.error({ code: "SOMETHING_ELSE", error: "refused" })).toBe(false);
   });
 
-  test("an issue claim event's reason word carries no tree, and a written reason still does", () => {
+  test("a claim's reason word, an attribution move's reason and a retraction's reason carry no tree, and a written claim reason still does", () => {
     const claimed = { id: 1, payload: { reason: "takeover" }, type: "issue.claimed" };
-    expect(isClaimReason(claimed, "payload.reason")).toBe(true);
+    expect(isWordsReason(claimed, "payload.reason")).toBe(true);
     expect(
-      isClaimReason(
+      isWordsReason(
         { ...claimed, payload: { reason: "the lane stalled overnight" } },
         "payload.reason"
       )
     ).toBe(false);
-    expect(isClaimReason({ ...claimed, type: "comment.created" }, "payload.reason")).toBe(false);
+    expect(isWordsReason({ ...claimed, type: "comment.created" }, "payload.reason")).toBe(false);
+    const moved = {
+      id: 2,
+      payload: { reason: "the external link https://github.com/acme/site/pull/1 on CORE-1" },
+      type: "issue.pull_request_attribution_changed",
+    };
+    expect(isWordsReason(moved, "payload.reason")).toBe(true);
+    expect(isWordsReason({ ...moved, type: "result.retracted" }, "payload.reason")).toBe(true);
+    expect(isWordsReason(moved, "payload.body")).toBe(false);
   });
 
   // A layout row reads what the page draws, and an answer whose body the recording never read
