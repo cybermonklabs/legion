@@ -237,13 +237,14 @@ func keptRewrite(t *testing.T) string {
 // stand-in's rules before its defaults, and the model the provider says served each reply (""
 // is the deployment the request names, as the stand-in answers; else servedAs).
 type rewriteRigOptions struct {
-	clock      clock.Clock
-	settle     time.Duration
-	deployment string
-	pace       *modelpace.Caller
-	timeout    time.Duration
-	rules      []modeltest.Rule
-	served     string
+	clock       clock.Clock
+	settle      time.Duration
+	deployment  string
+	pace        *modelpace.Caller
+	timeout     time.Duration
+	rules       []modeltest.Rule
+	served      string
+	defineBound time.Duration
 }
 
 // newRewriteRig builds the rig: the writer session advertises capabilities, and the stand-in
@@ -275,6 +276,7 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle,
+		defineBound: options.defineBound,
 	})
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
 	rig.issue = createInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
@@ -546,6 +548,46 @@ func TestARewriteAsksTheWriterOnceAndAppliesAQuietEdit(t *testing.T) {
 	if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "ASK_EDITED") {
 		t.Fatalf("an answer to the old wording: %d %s, want 409 ASK_EDITED", answer.Code, answer.Body.String())
 	}
+}
+
+// A press that starts a Rewrite is answered before its run sends the writer session its side
+// question and appends the rewrite's events (runAskRewrite), so its answer calls the audience
+// unknown, though every event the press appended resolves; a second press while that run goes on
+// starts nothing, appends no event and answers a known empty audience.
+func TestARewriteThatStartsARunAnswersAnUnknownAudience(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"btw", "aside", "steer"})
+	// Every event resolves, and to no destination, so an answer is unknown only where the events
+	// its request observed are not all its write reaches its audience through.
+	rig.served.deps.ResolveWriteDestinations = func(context.Context, []int64) ([]model.WriteEventDestinations, error) {
+		return nil, nil
+	}
+	id := rig.ask(rewriteQuestion)
+	press := func() (askRewriteAnswer, *model.WriteRecipients) {
+		t.Helper()
+		response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", nil, "alice")
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("alice's Rewrite of %s: %d %s", id, response.Code, response.Body.String())
+		}
+		return decodeBody[askRewriteAnswer](t, response), decodeBody[struct{ writeRecipientFields }](t, response).Recipients
+	}
+	first, recipients := press()
+	if !first.Started {
+		t.Fatalf("the first press answered %+v, want a rewrite started", first)
+	}
+	if recipients == nil || recipients.Known {
+		t.Errorf("the press that started the rewrite answered the recipients %+v, want an unknown audience", recipients)
+	}
+	second, recipients := press()
+	if second.Started {
+		t.Fatalf("the second press answered %+v, want the first's run", second)
+	}
+	if recipients == nil || !recipients.Known || len(recipients.Items) != 0 {
+		t.Errorf("the press that found the run going answered the recipients %+v, want a known empty audience", recipients)
+	}
+	// The run the first press started reaches the writer session once that press was answered.
+	rig.answerSideQuestion(rig.sideQuestionOf(id), agentAnswer)
+	rig.waitRewrite(id, model.RewriteRewritten)
 }
 
 // A writer session whose host does not advertise btw gets no side question: the rewrite reads
@@ -1320,6 +1362,38 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 	}
 }
 
+// A Define that sends the asking session a side question reaches that session as a frame with no
+// event, and a write's recipients are read from its events alone, so its answer calls the audience
+// unknown; a Define of words the ask's text does not hold sends none, appends no event and
+// answers a known empty audience.
+func TestADefinitionThatSendsASideQuestionAnswersAnUnknownAudience(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"btw", "steer"})
+	askID := rig.ask(rewriteQuestion + " The store holds it.")
+	define := func(words string) (definitionRead, *model.WriteRecipients) {
+		t.Helper()
+		response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{words}}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("alice's Define of %q: %d %s", words, response.Code, response.Body.String())
+		}
+		return decodeBody[definitionRead](t, response), decodeBody[struct{ writeRecipientFields }](t, response).Recipients
+	}
+	asked, recipients := define("store")
+	if asked.Agent.State != definitionAgentWaiting || len(rig.definitionFrames(asked.ID)) != 1 {
+		t.Fatalf("the Define of words the ask holds left the agent %+v and frames %+v, want one side question sent", asked.Agent, rig.definitionFrames(asked.ID))
+	}
+	if recipients == nil || recipients.Known {
+		t.Errorf("the Define that sent a side question answered the recipients %+v, want an unknown audience", recipients)
+	}
+	unasked, recipients := define("Rewrite issue")
+	if unasked.Agent.State != definitionAgentNone || len(rig.definitionFrames(unasked.ID)) != 0 {
+		t.Fatalf("the Define of words the ask does not hold left the agent %+v and frames %+v, want no side question", unasked.Agent, rig.definitionFrames(unasked.ID))
+	}
+	if recipients == nil || !recipients.Known || len(recipients.Items) != 0 {
+		t.Errorf("the Define that sent no side question answered the recipients %+v, want a known empty audience", recipients)
+	}
+}
+
 // A Define's definition and its Define use commit in one transaction: a use the database refuses
 // leaves no definition either, answered 500, and the same Define once nothing refuses writes both,
 // so the repeat a request's key answers never finds a definition without its use.
@@ -1520,83 +1594,96 @@ func TestAKeyedDefineThatFailsAfterItsModelCallKeepsItsFailure(t *testing.T) {
 	}
 }
 
-// A Define whose write the database holds past defineBound ends at that bound on the server's
+// A Define whose write the database holds past its bound ends at that bound on the server's
 // clock, while the database still holds the write: the keyed request answers 500 once the clock
 // reaches the bound, far short of the keyed layer's own (contracts.IdempotencyRunLimit, ten
 // minutes), and the definition and its Define use never commit, once the hold has ended too. The
-// server runs on a fake clock the test moves to the bound. A trigger on definitions makes each
-// insert wait for an advisory lock the test holds and nothing else takes, so the backend that
-// waits behind the test's lock is the Define's insert, and the test lets it go only after the
-// answer.
+// bound is DefineBound, or the shorter one a test process sets (Deps.DefineBound,
+// DISPATCH_TEST_DEFINE_BOUND), and the Define is armed at the one in force. The server runs on a
+// fake clock the test moves to the bound. A trigger on definitions makes each insert wait for an
+// advisory lock the test holds and nothing else takes, so the backend that waits behind the
+// test's lock is the Define's insert, and the test lets it go only after the answer.
 func TestADefinitionHandlerBoundsDatabaseWait(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(fakeClockEpoch)
-	rig := newRewriteRigWith(t, nil, rewriteRigOptions{clock: fake})
-	askID := rig.ask(rewriteQuestion + " The store holds it.")
-	ctx := context.Background()
-	if _, err := rig.database.Pool.Exec(ctx, `
-		create function hold_definition() returns trigger language plpgsql as $$
-		begin perform pg_advisory_xact_lock_shared(hashtext('a held definition')); return new; end $$;
-		create trigger hold_definition before insert on definitions
-			for each row execute function hold_definition()`); err != nil {
-		t.Fatalf("hold each definition's insert: %v", err)
-	}
-	holder, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtext('a held definition'))`); err != nil {
-		t.Fatalf("take the lock each definition's insert waits for: %v", err)
-	}
-	request := newDispatchRequest(t, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
-	request.Header.Set(contracts.IdempotencyKeyHeader, "define-held")
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		rig.handler.ServeHTTP(response, request)
-		answered <- response
-	}()
-	// waiter is the backend that waits behind the held lock: only the trigger takes it, so it is
-	// the Define's insert.
-	var waiter int32
-	var early *httptest.ResponseRecorder
-	testwait.Until(t, "the Define's insert to wait for the held lock, or the Define to answer", func() (string, bool) {
-		select {
-		case early = <-answered:
-			return "the Define answered", true
-		default:
-		}
-		if err := holder.QueryRow(ctx, `
-			select coalesce(min(pid), 0) from pg_locks
-			where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
-			  and database = (select oid from pg_database where datname = current_database())`).Scan(&waiter); err != nil {
-			t.Fatalf("read the backends behind the held lock: %v", err)
-		}
-		return fmt.Sprintf("backend %d waits behind the held lock (0 for none)", waiter), waiter != 0
-	})
-	if early != nil {
-		t.Fatalf("the Define answered %d %s before its insert waited for the held lock", early.Code, early.Body.String())
-	}
-	bound := fakeClockEpoch.Add(defineBound)
-	fake.AwaitArmedAt(t, "the Define's own bound", bound)
-	fake.Set(bound)
-	response := testwait.Receive(t, "the held Define's answer at its bound", answered)
-	if response.Code != http.StatusInternalServerError {
-		t.Fatalf("the held Define answered %d %s at its bound, want 500", response.Code, response.Body.String())
-	}
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("let the held insert go: %v", err)
-	}
-	testwait.Until(t, "the session of the insert let go to end", func() (int64, bool) {
-		running := countRows(t, rig.database, `
-			select count(*) from pg_stat_activity where datname = current_database() and pid = $1`, waiter)
-		return running, running == 0
-	})
-	definitions := countRows(t, rig.database, `select count(*) from definitions`)
-	uses := countRows(t, rig.database, `select count(*) from word_questions where source = 'define'`)
-	if definitions != 0 || uses != 0 {
-		t.Fatalf("the Define its bound ended left %d definitions and %d uses, want none", definitions, uses)
+	for _, limit := range []struct {
+		name string
+		set  time.Duration
+		want time.Duration
+	}{
+		{name: "its own bound", want: DefineBound},
+		{name: "a test process's shorter bound", set: 10 * time.Second, want: 10 * time.Second},
+	} {
+		t.Run(limit.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(fakeClockEpoch)
+			rig := newRewriteRigWith(t, nil, rewriteRigOptions{clock: fake, defineBound: limit.set})
+			askID := rig.ask(rewriteQuestion + " The store holds it.")
+			ctx := context.Background()
+			if _, err := rig.database.Pool.Exec(ctx, `
+				create function hold_definition() returns trigger language plpgsql as $$
+				begin perform pg_advisory_xact_lock_shared(hashtext('a held definition')); return new; end $$;
+				create trigger hold_definition before insert on definitions
+					for each row execute function hold_definition()`); err != nil {
+				t.Fatalf("hold each definition's insert: %v", err)
+			}
+			holder, err := rig.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(ctx) }()
+			if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtext('a held definition'))`); err != nil {
+				t.Fatalf("take the lock each definition's insert waits for: %v", err)
+			}
+			request := newDispatchRequest(t, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
+			request.Header.Set(contracts.IdempotencyKeyHeader, "define-held")
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, request)
+				answered <- response
+			}()
+			// waiter is the backend that waits behind the held lock: only the trigger takes it, so
+			// it is the Define's insert.
+			var waiter int32
+			var early *httptest.ResponseRecorder
+			testwait.Until(t, "the Define's insert to wait for the held lock, or the Define to answer", func() (string, bool) {
+				select {
+				case early = <-answered:
+					return "the Define answered", true
+				default:
+				}
+				if err := holder.QueryRow(ctx, `
+					select coalesce(min(pid), 0) from pg_locks
+					where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+					  and database = (select oid from pg_database where datname = current_database())`).Scan(&waiter); err != nil {
+					t.Fatalf("read the backends behind the held lock: %v", err)
+				}
+				return fmt.Sprintf("backend %d waits behind the held lock (0 for none)", waiter), waiter != 0
+			})
+			if early != nil {
+				t.Fatalf("the Define answered %d %s before its insert waited for the held lock", early.Code, early.Body.String())
+			}
+			bound := fakeClockEpoch.Add(limit.want)
+			fake.AwaitArmedAt(t, "the Define's bound", bound)
+			fake.Set(bound)
+			response := testwait.Receive(t, "the held Define's answer at its bound", answered)
+			if response.Code != http.StatusInternalServerError {
+				t.Fatalf("the held Define answered %d %s at its bound, want 500", response.Code, response.Body.String())
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("let the held insert go: %v", err)
+			}
+			testwait.Until(t, "the session of the insert let go to end", func() (int64, bool) {
+				running := countRows(t, rig.database, `
+					select count(*) from pg_stat_activity where datname = current_database() and pid = $1`, waiter)
+				return running, running == 0
+			})
+			definitions := countRows(t, rig.database, `select count(*) from definitions`)
+			uses := countRows(t, rig.database, `select count(*) from word_questions where source = 'define'`)
+			if definitions != 0 || uses != 0 {
+				t.Fatalf("the Define its bound ended left %d definitions and %d uses, want none", definitions, uses)
+			}
+		})
 	}
 }
 

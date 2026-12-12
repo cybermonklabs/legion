@@ -572,9 +572,8 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // success, has a newer run, whatever skipped runs stand beside it: a re-run that fails again
 // settles so, beside newer runs of the jobs that depend on it, which `gh run rerun --failed` runs
 // again and which skip again, and beside the skipped runs of a review or an edit that landed
-// while it ran; the worker that re-ran the red check is woken by that result, as
-// skills/legion-worker/references/results.md says, even where its line is the one told already
-// and checks tells no role of it.
+// while it ran; the worker that re-ran the red check is woken by that result, even where its line
+// is the one told already and checks tells no role of it.
 //
 // The settlement wakes the roles whose business it is (settlementWakeRoles): the worker of each
 // step that takes work (OpenStepsOf) of the task whose branch the pull request is on
@@ -970,6 +969,13 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 // brings. The start is read after the release mark's lock (PauseOfWake), as the delivery wake
 // reads it (store.Store.TakeDeliveryWake): a cancel that held the mark has committed its start
 // before this read begins.
+//
+// A marked merger phase start is not an unconditional resume: it can finish without acting once
+// its entry is left, so it must not make this wake disappear. This wake still queues its normal
+// start. Before that start mutates the claim, the outbox waits for any marked start of the same
+// claim and generation to run, and while its marked first launch is still owed, including one
+// restored at boot (outbox.waitForMarkedMergerStart). The wake stays queued with no phase fence, so
+// it can still resume the role if the marked start finishes without acting.
 //
 // A claim of another project's issue, which the operator's spawn makes under this daemon's token
 // and a project's pause stops as released, finds no record here, even where the database it shares

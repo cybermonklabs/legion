@@ -56,8 +56,8 @@ The `changes` job runs `bazel run --config=ci //tools/bazelci/cmd/bazel-shards -
 
 Each modelled sub-job downloads `configured-plan` and runs `.github/actions/bazel-test`, which
 invokes `bazel-shards list` and `bazel-shards run` using the same plan digest (`--selection`) and
-the existing `bazel-cache verdict` reader, writing `targets.txt`, `invocation.json`, `bep.json`,
-`verdict.json` and `testlogs/` into `bazel-bep-<job>-<unit>-<leg>`. A missing, malformed,
+the existing `bazel-cache verdict` reader, writing `targets.txt`, `invocation.json`, `verdict.json`,
+`testlogs/` and the BEP file `bep.json` into `bazel-bep-<job>-<unit>-<leg>`. A missing, malformed,
 wrong-head, wrong-run or missing-group manifest fails, as does an invalid or future plan-producer attempt.
 A failed-only rerun may consume a retained plan from an earlier attempt of the same run; the action never reconstructs
 targets from workflow declarations or treats a missing plan as an empty pass.
@@ -148,7 +148,17 @@ Standalone jobs whose membership is fixed keep their display names.
 The job has no Bun install step: Bazel's own Bun installs the packages inside the Bazel step (`.github/actions/bazel-test`).
 Two runs of the job that restored neither Bazel cache (the repository cache and the disk cache both missed) fetched and built all its targets need.
 They took 363 s and 373 s: the Bazel step 318 s and 348 s of that, nearly all of it the `bun_test` target's 301 s and 322 s, and every other step 19 s or less.
-The 12-minute limit, 720 s, rests on those two runs alone: it holds the slower of them nearly twice over.
+The 12-minute limit, 720 s, was first set from those two runs: it held the slower of them nearly twice over.
+
+At `a4abda8c`, when the test script ran every file one after another in one process, job 150464797697 took 11 min 55 s and `bun_test` took 643.3 s.
+The JUnit report records 631.7 s in tests: `answers-claude.test.ts` took 150.1 s, `open-asks-hook.test.ts` 105.8 s, `legion-phase-hook-claude.test.ts` 73.2 s and `codex-real.test.ts` 47.9 s.
+The test script ran one file at a time on the four-CPU runner, while the job's other targets took 2.8 s (`lint`), 8.9 s (`typecheck`), 2.4 s (`verify_build`) and 4.1 s (`pack`) beside `bun_test`'s 643.3 s.
+Now `bun_test` runs every file but five with `--parallel=4` (the script's `test:main`), and `bun_test_alone` runs those five one after another in one process (`test:alone`), each file once, as the script names them: `open-asks-hook.test.ts`, then `answers-claude.test.ts`, then `legion-phase-hook-claude.test.ts`, then `stop-open-asks-claude.test.ts` and then `codex-real.test.ts`.
+`open-asks-hook.test.ts`'s six broker-route rows and its large-summary row must finish their reads within the hook's 3 s production bound, so no other test file runs beside them: the package's `"//"` note (`packages/claude-envoy/package.json`) gives why and the readings.
+The other four drive a real Claude Code or Codex binary, and `codex-real.test.ts`'s real-references row hung beside other files in `bun_test` in job 150545040111 and passed in runs of the files one after another, so those four run beside no other test file either.
+Both commands keep `--timeout=150000` and the row-deadline preload: Bun 1.4.4 forwards the explicit timeout and preload into every parallel worker, so its native kill and shared waits keep the same guard.
+Bazel runs the two targets in either order and never at once, since both reserve all four CPUs of this runner, and each writes its own JUnit report.
+Job 150517883287, the first run with two targets, when the second was `bun_test_open_asks` with `open-asks-hook.test.ts` alone, took 6 min 34 s: `//.github/ci/jobs:claude-envoy_steps` first, in 0.6 s, then `bun_test` 177.8 s, then `bun_test_open_asks` 106.8 s, then the job's other four targets (`lint`, `verify_build`, `typecheck` and `pack`), which waited for the CPUs, in 16 s, leaving 326 s under the limit.
 
 The sections from here on are `.github/workflows/ci.yaml`'s own, the router's, in the order
 their comment blocks stood in it.
@@ -237,15 +247,13 @@ earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one
 ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
-actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
-test binary with no race detector — step-models-chain, which compiles that
-package's test binary under the `e2e` tag, pi-legion, and text-checks, whose host-go tests load
+actions/cache/restore: go-daemon (typecheck, daemon-go, step-models-chain, which compiles
+internal/daemon's test binary under the `e2e` tag, pi-legion, and text-checks, whose host-go tests load
 the daemon module with packages.Load against the export data typecheck's vet compiles; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
 of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-stall and
 envoy-refill, which build the same listener and natsd, listener-server-change and
-envoy-go-build, which builds the listener and the paired architecture-check and spec-check commands,
-and envoy-go-checks, whose script tests run under the setup they had in envoy-go-build's job;
+envoy-go-build, which builds the listener and the paired architecture-check and spec-check commands;
 envoy-go-build's readme-guard job builds the Dispatch server twice), go-envoy-test (envoy-go,
 whose Bazel tests start host go builds, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
@@ -1003,8 +1011,11 @@ suite.
 The chain drives both real harnesses behind the real shim and the real daemon, in a job of its
 own. The same job runs the late-completion proof on real Claude Code panes
 (TestLateCompletionsThroughTheRealClaudeLegionToolLive). It is the one job of ci.yaml that runs
-the daemon's `e2e` build tag. Its tests need Oh My Pi, Claude Code, a Postgres service and a NATS
-image, which no other daemon lane needs together.
+the daemon's `e2e` build tag. Its chain and late-completion tests need Oh My Pi, Claude Code, a
+Postgres service and a NATS image, which no other daemon lane needs together. Beside them it runs
+the `e2e`-tagged unit tests of the live proofs' stand-ins
+(`packages/daemon/internal/daemon/test_groups.bzl#STEP_MODELS_CHAIN`), which need none of these and
+which no other step runs.
 It is a slow suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request): the
 merge queue runs it on the tree the change lands as. Its steps are in
 .github/workflows/ci-job-plugin-pack.yaml, which it shares with plugin-pack. ci.yaml may call no
@@ -1271,7 +1282,7 @@ A failed planner, unreadable plan or repeated leg returns `refused` and fails th
 The planned legs come from the immutable `configured-plan` artifact (`configured-plan.json` and its
 digest-bound label files), never from whichever legs finished.
 Each leg's evidence is the `bazel-bep-<job>-<unit>-<leg>` artifact that `.github/actions/bazel-test`
-uploads: its `targets.txt`, `invocation.json`, `bep.json`, `verdict.json` and each target's native report.
+uploads: its `targets.txt`, `invocation.json`, `verdict.json`, each target's native report and the BEP file `bep.json`.
 The evaluator reads each from a directory of that artifact's name, refuses a planned leg that has
 none, so one artifact never proves two planned legs, and refuses mismatched head, run, plan digest, plan-producer attempt, workflow, entry or configuration.
 Each invocation's execution attempt must be at least the plan-producer attempt and at most the evaluator's current attempt.
@@ -1963,9 +1974,9 @@ runs them, the check that the plugin's build-input list covers what the build re
 check of every changelog fragment with the changie it installs, the guides' layout test
 (`//scripts:bun_test_semantic_line_breaks_guides`), the typecheck of the guide checker and its tests
 (`//scripts:typecheck_guide_layout`, using `scripts/tsconfig.guide-layout.json`), and the lints
-and typechecks of `scripts/dispatch`, `scripts/github-apps`, `scripts/sessions` and
-`scripts/approval-eval`, with the typecheck of `scripts/e2e/lib`'s scripts, fixtures and tests and
-of the TypeScript drivers in `scripts/e2e` beside it.
+and typechecks of `scripts/dispatch`, `scripts/github-apps` and `scripts/sessions`, with the
+typecheck of `scripts/e2e/lib`'s scripts, fixtures and tests and of the TypeScript drivers in
+`scripts/e2e` beside it.
 Each is a Bazel target of the `tooling-checks/tooling-checks` unit.
 They are builds, lints and typechecks, which a pull request runs whatever their time, and they
 come to 1.0 minutes at the 90th percentile
@@ -2138,14 +2149,20 @@ service on a job whose other steps would start it for nothing.
 Two jobs over packages/pi-legion, both calling ci-job-pi-legion.yaml
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file). pi-legion runs
 the plugin's test suite with what only it needs - jj, the pinned Oh My Pi, Go and the go-daemon
-restore for daemon-pane's `go run`, and the NATS service controller-start-omp.test.ts's role
-claim needs - on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone. It is a slow
-suite (14.8 minutes at the 90th percentile as the one job it was), held back behind its
-`pi_legion` output (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
+restore for daemon-pane's `go run`, the NATS service controller-start-omp.test.ts's role claim
+needs, and a Postgres service - on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone.
+The Postgres service is for controller-start-omp.test.ts's open-records cases: the controller's
+re-read of its open Dispatch records over a compaction, a restart and a refused read, and a
+person's message over a hand-over and a Dispatch outage, on a real Dispatch server built from this
+tree (packages/envoy-client/test/dispatch-stack.ts). They need the pinned Oh My Pi, a NATS, Go
+and a Postgres at once. step-models-chain has all four too, but it runs the daemon's Go tests, not
+this suite. With LEGION_E2E_DISPATCH_STACK=1, which the test step sets, they fail rather than skip
+when one is missing. It is a slow suite (14.8 minutes at the 90th percentile as the one job it
+was), held back behind its `pi_legion` output
+(.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 pi-legion-build builds contracts, typechecks the plugin, runs the skills' guard
-(src/skills-guard.test.ts: every skill within its budget, every link resolving, and the Legion
-guides' sentences on what counts a review round) and packs the plugin as the release does,
-uploading the tarball as
+(src/skills-guard.test.ts: every skill within its budget and every link resolving) and packs the
+plugin as the release does, uploading the tarball as
 `pi-legion-pr`: a build, a typecheck and a text check, which a pull request runs (0.8 minutes),
 on ubuntu-24.04-arm, since it installs no Oh My Pi. The guard also runs in pi-legion's suite in
 the merge queue, where it costs under a second.
@@ -2406,8 +2423,9 @@ The guard tests use `testcheckout` for Git access to the real checkout and run o
 envoy's script tests: the bash harnesses of packages/envoy (scripts/, loadtest/, deploy/scripts/
 and infra/scripts/), over fakes. A pull request runs them when Bazel reaches their targets, and
 envoy-go-build's build and checks are held on pull requests.
-The job sets up what they read (Bun, the workspace install, Go and the go-envoy restore), so no
-harness lacks a tool it reads. Each harness is a Bazel target of the job's one unit
+The job sets up what they read (Bun, the workspace install and Go), so no harness lacks a tool it
+reads; it restores no Go cache, since each harness that names go puts a stand-in on PATH
+(.github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners). Each harness is a Bazel target of the job's one unit
 (`envoy-go-checks/envoy-go-checks`), and its step "Run the reached envoy script harnesses with
 Bazel" runs the reached ones beside each other and is their verdict. The minter check's harness
 (packages/envoy/infra/scripts/operator-token-minters.test.sh) is one target in eight shards, each
