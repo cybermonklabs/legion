@@ -1,56 +1,25 @@
-# ci-ok's one reading of whether `changes` selected a job, so no reading of it disagrees with
-# another.
-#
-# `selection` is read by ci-ok.sh, the verdict ci.yaml's ci-ok job reaches over every job's result
-# and ci-ok-report.sh posts at once on a merge-group run one job's failure has decided. $map is
-# SELECTED_BY (job to the `changes` output its `if:` tests), $out is `changes`' outputs, $pr is
-# PULL_REQUEST_ONLY, $pr_schedule is its PULL_REQUEST_ON_SCHEDULE exception, $mg is
-# MERGE_GROUP_ONLY and $event is the event the run is judged as (ci.yaml's verdict step hands
-# `pull_request` on a run that selects as a pull request, and `github.event_name` on every other
-# run, so `merge_group` on a merge_group run alone). A job is selected when its output is 'true'
-# and its class admits the event: a PULL_REQUEST_ONLY job needs pull_request, or schedule when
-# PULL_REQUEST_ON_SCHEDULE names it; a MERGE_GROUP_ONLY job needs merge_group. `why` says which.
-# ci-ok.sh reads this file with `jq -L .github/scripts 'include "ci-ok"; …'`.
-#
-# `$out.bazel_units` is the tool's own answer, before the label terms: each job whose units
-# bazel-diff's answer reached (or that the first job runs whole) and the legs each runs
-# (bazel/bazel-select.sh). It is what tells a job a pull request held back from one the change
-# never reached: a slow suite's output is written `false` on a pull request without the job's own
-# lane:<output> label whether the tool reached it or not, so the output alone reads the same in
-# both cases. Only a pull request can hold a job back that way - on every other event the label
-# term of those expressions is already true, so the output is the tool's answer and this reading
-# never fires. The verdict itself does not move: such a job was not selected, and ci-ok accepts
-# its skip as it accepts the skip of any job changes did not select. `gated` marks it, so ci-ok.sh
-# can name it apart from the jobs that ran: the tool reached it and it did not run at this head.
-#
-# One other output reads `false` while the tool reached its job: dispatch_browser_pr, on a pull
-# request whose run selects the full dispatch-browser lane, which runs the subset's rows on the
-# same head. `selection` reads that case first, from `$out.dispatch_browser`, so the subset's skip
-# is not marked `gated` and its `why` names the full lane's coverage, not the merge queue.
-
-# `queue_runs` is where a suite a pull request held back runs, in the one wording `selection`'s
-# why and ci-ok.sh's not-run line both give it.
+# The configured planner's validated held projection distinguishes measured held work from
+# unrelated work. Mixed callers still must succeed for every admitted producer and receipt.
+# PULL_REQUEST_ON_SCHEDULE admits the centrally classified exception to the pull-request gate.
 def queue_runs:
-  "the merge queue runs the suites bazel-diff reaches from its own base, which may be fewer than this head's selection";
+  "the merge group requests every required eligible target; native Bazel caches decide reuse";
 def selection($job; $map; $out; $pr; $pr_schedule; $mg; $event):
   $map[$job] as $output
   | ($out[$output] // "unset") as $value
   | ($pr | any(. == $job)) as $pr_only
   | ($pr_schedule | any(. == $job)) as $on_schedule
   | ($mg | any(. == $job)) as $mg_only
-  | (($out.bazel_units | try (fromjson | objects) catch empty) // {}) as $units
+  | (($out.held_back | try (fromjson | objects) catch empty) // {}) as $held
   | if $value != "true" then
-      if $event == "pull_request" and $job == "dispatch-browser-pr" and $out.dispatch_browser == "true" then
-        {selected: false, why: "the full dispatch-browser lane covers its rows on this head"}
-      elif $event == "pull_request" and (($units[$job] // {}) | length) > 0 then
-        {selected: false, gated: true,
+      if $event == "pull_request" and ($held | has($job)) then
+        {selected: false,
          why: "reached by the tool, held back on a pull request: \(queue_runs)"}
       else {selected: false, why: "needs.changes.outputs.\($output) is \($value)"}
       end
     elif $pr_only and $event != "pull_request" and ($event != "schedule" or ($on_schedule | not)) then
       {selected: false, why: "it runs only on pull_request\(if $on_schedule then " or schedule" else "" end), and this run is \($event)"}
-    elif $mg_only and $event != "merge_group" then
-      {selected: false, why: "it runs only on merge_group, and this run is \($event)"}
+    elif $mg_only and $event != "merge_group" and $event != "schedule" then
+      {selected: false, why: "it runs only on merge_group or schedule, and this run is \($event)"}
     else {selected: true,
           why: "needs.changes.outputs.\($output) is true\(if $pr_only or $mg_only then " on a \($event)" else "" end)"}
     end;

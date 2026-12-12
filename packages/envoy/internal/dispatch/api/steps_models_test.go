@@ -68,7 +68,9 @@ func rawStepRecords(t *testing.T, handler http.Handler, issue string) map[string
 // model X. Record 2 still runs. Records 3 to 5 ended on the set model A. Record 3 has no counts.
 // A answered record 4 41 times and B answered it 3 times, in that order. Record 5 made no call.
 // The read gives records 1 and 2 no set model and null counts, and keeps X as record 1's model. It
-// gives record 5 the empty list, not null.
+// gives record 5 the empty list, not null. Records 3 and 5 name the role profile of their agent's
+// launch, rebuilt and legacy, and the read gives each its own; records 1, 2 and 4 name none, and
+// the read gives each null, never a guess.
 func TestAStepRecordHoldsItsSetModelAndAnswers(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -84,17 +86,17 @@ func TestAStepRecordHoldsItsSetModelAndAnswers(t *testing.T) {
 	}
 	records := []written{
 		{"record 1, which names its last model alone", map[string]any{"model": modelX, "session": "ses_record_one"},
-			map[string]string{"set_model": `""`, "answers": `null`, "model": `"` + modelX + `"`}},
+			map[string]string{"set_model": `""`, "answers": `null`, "model": `"` + modelX + `"`, "profile": `null`}},
 		{"record 2, which still runs", nil,
-			map[string]string{"set_model": `""`, "answers": `null`, "ended_at": `null`, "result": `""`}},
-		{"record 3, which does not know its counts", map[string]any{"set_model": modelA},
-			map[string]string{"set_model": `"` + modelA + `"`, "answers": `null`}},
+			map[string]string{"set_model": `""`, "answers": `null`, "ended_at": `null`, "result": `""`, "profile": `null`}},
+		{"record 3, which does not know its counts", map[string]any{"set_model": modelA, "profile": "rebuilt"},
+			map[string]string{"set_model": `"` + modelA + `"`, "answers": `null`, "profile": `"rebuilt"`}},
 		{"record 4, which A and B answered", map[string]any{"set_model": modelA, "model": modelB,
 			"answers": []map[string]any{modelCalls(modelA, 41), modelCalls(modelB, 3)}},
 			map[string]string{"set_model": `"` + modelA + `"`, "model": `"` + modelB + `"`,
-				"answers": `[{"model":"` + modelA + `","calls":41},{"model":"` + modelB + `","calls":3}]`}},
-		{"record 5, which made no call", map[string]any{"set_model": modelA, "answers": []map[string]any{}},
-			map[string]string{"set_model": `"` + modelA + `"`, "answers": `[]`}},
+				"answers": `[{"model":"` + modelA + `","calls":41},{"model":"` + modelB + `","calls":3}]`, "profile": `null`}},
+		{"record 5, which made no call", map[string]any{"set_model": modelA, "answers": []map[string]any{}, "profile": "legacy"},
+			map[string]string{"set_model": `"` + modelA + `"`, "answers": `[]`, "profile": `"legacy"`}},
 	}
 	ids := make([]string, len(records))
 	for index, record := range records {

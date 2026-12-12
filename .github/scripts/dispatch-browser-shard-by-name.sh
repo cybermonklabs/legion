@@ -3,8 +3,8 @@
 # From the repository root: dispatch-browser-shard-by-name.sh <job> <shard> <lane>
 # SERVICE_IMAGES_JSON and SERVICE_SETTINGS_JSON come from the step "Declare the browser runtime
 # inputs" (runtime-inputs browser <lane>). runtime-inputs services, which setup-bazel built into
-# $RUNNER_TEMP/legion-runtime-inputs, writes LEGION_SERVICE_IMAGES/SETTINGS from them, as bazel-test
-# does; setup-bazel supplies runner tools.
+# $RUNNER_TEMP/legion-runtime-inputs, writes LEGION_SERVICE_IMAGES/SETTINGS from them, as the
+# configured browser step does; setup-bazel supplies runner tools.
 set -euo pipefail
 
 job=$1

@@ -8,12 +8,33 @@ bazel test --config=race //packages/envoy/internal/bus:bus_test    # under the r
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
 bazel test //.github/scripts:check_workflow_files_test             # one shell harness
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
-bazel/affected.sh origin/main HEAD                                 # test targets bazel-diff reaches from base to head (hashes both commits, stores nothing between runs)
+python3 bazel/bazel_patterns.py inventory                           # CI's configured populations and unchanged executor/cache shapes
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target
 ```
 
+CI's target membership and invocation flags live in `.github/ci/configurations.json`.
+`bazel-shards plan` expands those patterns, preserves each source executor's contiguous share, and writes an immutable `configured-plan.json` with digest-bound label files.
+Pull requests apply graph reach and the measured `.github/ci/pull-request-held-back.json` policy.
+Merge groups, schedules and ordinary dispatch trains request the full eligible population; a train stays a `workflow_dispatch` event.
+To inspect a local committed-head plan with an explicit comparison base:
+
+```sh
+work=$(mktemp -d)
+bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- plan \
+  --configurations .github/ci/configurations.json --workflow .github/workflows/ci.yaml \
+  --registry-mode head --base origin/main \
+  --out "$work/configured-plan.json"
+bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- list \
+  --plan "$work/configured-plan.json" --source contracts/contracts
+```
+
+`list` prints the plan digest; execution requires that same digest.
+A missing, malformed, wrong-head, wrong-run or missing-group manifest is an error, not an empty selection.
+Only a complete valid manifest can establish that an entry was not selected.
+Native work keeps its existing commands and services; its graph declaration is not proof of a completed execution port.
+
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
-`ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` on every non-draft run and fails on drift.
+`ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` in a merge group and on the daily run, not on a pull request, and fails on drift.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
@@ -23,18 +44,21 @@ The worker image carries Bazel:
 `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.
 A Bazel at another version is not there and cannot be downloaded there:
 set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
-In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`skills/legion-worker/references/tools.md`).
+In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`packages/daemon/internal/prompts/roles/pod.md`).
 
 ## Declared tools and service inputs
 
-`//bazel/tools:defs.bzl` exports `tool_attributes(names)`, returning `data` and `env` for a target.
-Merge those fields into the target and put `--run_under=//bazel/tools:with_tools` in that suite's Bazel flags.
-The wrapper is not a global setting.
-The Go `go_test` and `go_test_part` macros also accept `tools = [...]` and merge those fields for the caller.
-When `data` is omitted, a part with no `tools` drops the data added for its base target's tools, and a part naming tools keeps the base data.
-Explicit `data` replaces inherited data, with the package's `all_files`, `//:bazel_pins` and the part's own tool data added.
-Tool activation is never inherited; each part activates only the tools it names.
-A browser or shell suite can use the same interface without changing the Go macros.
+`with_tools_test(name, test, tools)` in `//bazel/tools:defs.bzl` makes the test `name`: an `sh_test` that runs `bazel/tools/with-tools.sh`, which resolves the named tools' runfiles and then execs `test`, the wrapped test's executable, with the wrapper's `args`.
+The wrapped test is in the wrapper's `data`, so its runfiles are the wrapper's; the wrapper carries the tags, `size`, `timeout`, `env` and `env_inherit` the test runs with, and the tools' data and env (`tool_attributes(names)`).
+`exec` keeps the process's environment, standard output and working directory, so the wrapped test writes the `test.log` and the `XML_OUTPUT_FILE` that Bazel reads for the wrapper.
+There is no `--run_under` wrapper.
+The Go `go_test` and `go_test_part` macros accept `tools = [...]`: a target that names tools is a `with_tools_test` of that name around the go_test `<name>_inner`.
+`<name>_inner` keeps every other attribute, the run attributes too, and its one tag is `manual`, so no wildcard runs it alone; `.github/scripts/ci-bazel-jobs.test.sh` counts it as held by the unit that holds its wrapper.
+The wrapper also sets `GO_TEST_RUN_FROM_BAZEL=1`, which rules_go's go_test sets only for its own run, so the binary changes to its package's directory.
+A `go_test_part` whose `of` names tools reads its base from `<of>_inner` and its tags from `of`; a part takes every tag of `of` but `daily-compare`, which is each target's own.
+When `data` is omitted, a part takes the data of its base go_test; explicit `data` replaces it, with the package's `all_files` and `//:bazel_pins` added.
+Tool activation is per target; each part runs only the tools it names.
+A browser or shell suite can call `with_tools_test` itself.
 The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
@@ -57,11 +81,16 @@ The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
   `PGBIN` and `PATH` select those clients ahead of a runner's older installation.
   Their system-library prerequisite is Ubuntu 24.04 on Linux x86_64 or arm64; the repository resolves those clients' actual library closure, watches the resolved files, and declares their byte digests in `host-runtime.json`.
 
-The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles before it executes the test.
+The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles and puts the declared tools' directories ahead of the host's on `PATH` before it executes the test.
 Tool declaration alone does not install or start a service.
-The CI configuration passes `LEGION_RUNNER_TOOLS`, `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` as test inputs.
-`setup-bazel` and `bazel-test` write them using the versioned canonical encoding described in `.github/ci-notes/ci-caches.md`.
+`.bazelrc`'s `ci` config forwards `LEGION_RUNNER_TOOLS`, `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` from the client environment as test inputs, in the versioned canonical encoding described in `.github/ci-notes/ci-caches.md`.
+`setup-bazel` writes `LEGION_RUNNER_TOOLS`, and for the two service keys the identities of no services.
+The two service keys hold a job's own services only where a step runs `runtime-inputs services --bazelrc "$RUNNER_TEMP/runtime.bazelrc"` after the services start and the test step runs `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci …`; no workflow step does so yet.
+That file's lines are `test:ci --test_env=NAME=value`: `--config=ci` on the command line expands `.bazelrc`'s forwarding after every plain `test` line, so a plain line would lose, and the file applies only to a command that passes `--config=ci`.
+A target whose `env_inherit` names a service key takes the client's value over the file's, so the API's targets inherit `LEGION_RUNNER_TOOLS` alone.
 Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
+
+A test tagged `daily-compare` is registered for the scheduled comparison of its cached and fresh results (`bazel run //tools/bazelci/cmd/bazel-cache -- daily`); the registered set of a part of a job is `attr(tags, '\bdaily-compare\b', <part>)`, and no workflow step runs the comparison yet.
 
 The Go macros and shell `harness_test` and `step_test` macros accept the per-target `cacheable` opt-out of automatic `external` tagging.
 No target currently uses that opt-out.

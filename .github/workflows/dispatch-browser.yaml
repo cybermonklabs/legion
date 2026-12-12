@@ -129,7 +129,7 @@ jobs:
     name: shard-share (${{ matrix.shard }})
     needs: [binaries, dashboard]
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
-    if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null || inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null
+    if: (inputs.job != 'dispatch-browser' || github.event_name != 'pull_request') && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null || inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null)
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#shard-container
     container:
@@ -137,32 +137,11 @@ jobs:
       options: &browser_options --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-    timeout-minutes: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.lane == 'full' && 90 || 56 }}
+    timeout-minutes: 56
     env:
-      BAZEL_UNIT: dispatch-browser/shard[6]
-      BAZEL_TARGETS: >-
-        //packages/dispatch:e2e_full_shard_1
-        //packages/dispatch:e2e_full_shard_2
-        //packages/dispatch:e2e_full_shard_3
-        //packages/dispatch:e2e_full_shard_4
-        //packages/dispatch:e2e_full_shard_5
-        //packages/dispatch:e2e_full_shard_6
-      BAZEL_UNIT_2: dispatch-browser-pr/shard[6]
-      BAZEL_TARGETS_2: >-
-        //packages/dispatch:e2e_pull_request_shard_1
-        //packages/dispatch:e2e_pull_request_shard_2
-        //packages/dispatch:e2e_pull_request_shard_3
-        //packages/dispatch:e2e_pull_request_shard_4
-        //packages/dispatch:e2e_pull_request_shard_5
-        //packages/dispatch:e2e_pull_request_shard_6
-      BAZEL_UNIT_3: dispatch-browser-pr/references[6]
-      BAZEL_TARGETS_3: >-
-        //packages/dispatch:e2e_references_shard_1
-        //packages/dispatch:e2e_references_shard_2
-        //packages/dispatch:e2e_references_shard_3
-        //packages/dispatch:e2e_references_shard_4
-        //packages/dispatch:e2e_references_shard_5
-        //packages/dispatch:e2e_references_shard_6
+      CONFIGURED_GROUP: dispatch-browser/shard
+      CONFIGURED_GROUP_2: dispatch-browser-pr/shard
+      CONFIGURED_GROUP_3: dispatch-browser-pr/references
     strategy:
       fail-fast: false
       # why: .github/ci-notes/dispatch-browser.md#where-the-leg-count-is-written-and-how-it-was-chosen
@@ -273,11 +252,21 @@ jobs:
           CONNECTIONS: &connections ${{ needs.binaries.outputs.connections }}
           BROWSER_IMAGE: *browser_image
           BROWSER_CONTAINER_OPTIONS: *browser_options
-        run: $RUNNER_TEMP/legion-runtime-inputs/runtime-inputs browser ${{ inputs.lane }} >> "$GITHUB_OUTPUT"
+        run: |
+          runtime_inputs="$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs"
+          projection=$("$runtime_inputs" browser "${{ inputs.lane }}")
+          printf '%s\n' "$projection" >> "$GITHUB_OUTPUT"
+          while IFS='=' read -r name value; do
+            case "$name" in
+              images) images=$value ;;
+              settings) settings=$value ;;
+            esac
+          done <<< "$projection"
+          "$runtime_inputs" services --images-json "$images" --settings-json "$settings" >> "$GITHUB_ENV"
       - name: &browser_step Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         if: inputs.ci-ok-changes != '' && inputs.lane != 'pull-request'
         # why: .github/ci-notes/dispatch-browser.md#shard-browser-budget
-        timeout-minutes: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && 68 || 34 }}
+        timeout-minutes: 34
         uses: &bazel_test ./.github/actions/bazel-test
         # why: .github/ci-notes/dispatch-browser.md#file-store-environment
         env: &pg_connections
@@ -288,20 +277,10 @@ jobs:
           changes: &changes ${{ inputs.ci-ok-changes }}
           unit: shard
           leg: &leg ${{ matrix.shard }}
-          service-images: &images ${{ steps.browser-inputs.outputs.images }}
-          service-settings: &settings ${{ steps.browser-inputs.outputs.settings }}
-          daily-compare: &daily ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
-          daily-suite: &daily_suite dispatch-browser
-          daily-targets: ${{ env.BAZEL_TARGETS }}
-          flags: >-
-            --run_under=//bazel/tools:with_tools --test_env=DISPATCH_E2E_LEGACY_WEB_DIST
-            --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
-            --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
-            --remote_download_outputs=all
       - name: *browser_step
         if: inputs.ci-ok-changes != '' && inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null
         # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-        timeout-minutes: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && 28 || 14 }}
+        timeout-minutes: 14
         uses: *bazel_test
         # why: .github/ci-notes/dispatch-browser.md#file-store-environment
         env: *pg_connections
@@ -311,24 +290,14 @@ jobs:
           changes: *changes
           unit: shard
           leg: *leg
-          service-images: *images
-          service-settings: *settings
-          daily-compare: *daily
-          daily-suite: *daily_suite
-          daily-targets: ${{ env.BAZEL_TARGETS_2 }}
-          flags: &pr_flags >-
-            --run_under=//bazel/tools:with_tools
-            --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
-            --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
-            --remote_download_outputs=all
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }}), the leg's target by name
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 34
         shell: bash
         env:
           DISPATCH_E2E_PG_CONNECTIONS: *connections
-          SERVICE_IMAGES_JSON: *images
-          SERVICE_SETTINGS_JSON: *settings
+          SERVICE_IMAGES_JSON: ${{ steps.browser-inputs.outputs.images }}
+          SERVICE_SETTINGS_JSON: ${{ steps.browser-inputs.outputs.settings }}
         run: .github/scripts/dispatch-browser-shard-by-name.sh "${{ inputs.job }}" "${{ matrix.shard }}" "${{ inputs.lane }}"
       - name: Restore the shard's test outputs
         if: &shard_ran always() && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null)
@@ -357,7 +326,7 @@ jobs:
         id: references
         if: ${{ !cancelled() && inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null }}
         continue-on-error: &not_daily ${{ !(github.event_name == 'schedule' && github.ref == 'refs/heads/main') }}
-        timeout-minutes: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && 10 || 5 }}
+        timeout-minutes: 5
         uses: *bazel_test
         env: *pg_connections
         with:
@@ -366,12 +335,6 @@ jobs:
           changes: *changes
           unit: references
           leg: *leg
-          service-images: *images
-          service-settings: *settings
-          daily-compare: *daily
-          daily-suite: *daily_suite
-          daily-targets: ${{ env.BAZEL_TARGETS_3 }}
-          flags: *pr_flags
       - name: Restore the reference rows' test outputs
         if: &references_ran always() && steps.references.outcome != 'skipped'
         continue-on-error: *not_daily
@@ -403,15 +366,10 @@ jobs:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:07fa0af15ce30a7a27920cc57e375b40c610038821083c51aab244a429a3f57a
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#alone-budget
-    timeout-minutes: 18 # 300 + 4 × 120 + 408 + 5 + 62 = 1255 s; ceiling 1080 s.
+    timeout-minutes: 18 # 360 + 4 × 120 + 435 + 10 + 62 = 1347 s; ceiling 1080 s.
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
     env:
-      BAZEL_UNIT: dispatch-browser/alone[4]
-      BAZEL_TARGETS: >-
-        //packages/dispatch:e2e_chromium_alone
-        //packages/dispatch:e2e_chromium_bus
-        //packages/dispatch:e2e_firefox_alone
-        //packages/dispatch:e2e_webkit_alone
+      CONFIGURED_GROUP: dispatch-browser/alone
     strategy:
       fail-fast: false
       matrix:
@@ -485,8 +443,8 @@ jobs:
       - name: Browser-test dispatch dashboard (${{ matrix.project }})
         if: inputs.ci-ok-changes != ''
         # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
-        # chromium-alone: 224 x 1.15 = 258 s -> 5 min; the other legs: 141 x 1.15 = 162 s -> 3 min.
-        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 5 || 3 }}
+        # chromium-alone: 293 x 1.15 = 337 s -> 6 min; the other legs: 141 x 1.15 = 162 s -> 3 min.
+        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 6 || 3 }}
         uses: ./.github/actions/bazel-test
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
@@ -496,13 +454,10 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: alone
           leg: ${{ fromJSON('{"chromium-alone":1,"chromium-bus":2,"firefox-alone":3,"webkit-alone":4}')[matrix.project] }}
-          flags: >-
-            --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
-            --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
       - name: Browser-test dispatch dashboard (${{ matrix.project }}), the leg's target by name
         if: inputs.ci-ok-changes == ''
         # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
-        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 5 || 3 }}
+        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 6 || 3 }}
         shell: bash
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
@@ -542,8 +497,7 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#multiprocess-budget
     timeout-minutes: 33 # 2 + 2 + 2 + 3 + 4 + 2 + 10 min plus 280 + 120 + 2 + 43 s = 32 min 25 s.
     env:
-      BAZEL_UNIT: dispatch-browser/multiprocess
-      BAZEL_TARGETS: //packages/dispatch:e2e_multiprocess
+      CONFIGURED_GROUP: dispatch-browser/multiprocess
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -666,10 +620,6 @@ jobs:
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: multiprocess
-          flags: >-
-            --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS
-            --test_env=DISPATCH_E2E_PG_STALL_DIR --test_env=DISPATCH_E2E_RETENTION_BUILD
-            --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
       - name: Browser-test the two-builds rows, dispatch dashboard and a sign-in against two server processes, the target by name
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 10
@@ -699,14 +649,8 @@ jobs:
     timeout-minutes: 19 # 4 + 3 + 2 + 2 + 2 min plus 136 + 120 + 3 + 47 s = 18 min 6 s.
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
     env:
-      BAZEL_UNIT: dispatch-browser/embedder
-      BAZEL_TARGETS: >-
-        //.github/ci/jobs:dispatch-browser_steps
-        //packages/dispatch:e2e_embedder
-      BAZEL_UNIT_2: dispatch-browser-pr/embedder
-      BAZEL_TARGETS_2: >-
-        //.github/ci/jobs:dispatch-browser-pr_steps
-        //packages/dispatch:e2e_embedder
+      CONFIGURED_GROUP: dispatch-browser/embedder
+      CONFIGURED_GROUP_2: dispatch-browser-pr/embedder
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -789,9 +733,6 @@ jobs:
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: embedder
-          flags: >-
-            --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS
-            --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
       - name: Browser-test the bar's two tiers against a counting embedder, the target by name
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 3
@@ -816,8 +757,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20 # 4 + 5 + 2 + 2 + 2 min plus 171 + 120 s = 19 min 51 s.
     env:
-      BAZEL_UNIT: dispatch-browser-pr/ask-card
-      BAZEL_TARGETS: //packages/dispatch:e2e_ask_card
+      CONFIGURED_GROUP: dispatch-browser-pr/ask-card
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -905,8 +845,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15 # 240 + 120 + 120 + 297 + 120 + 2 + 45 + 2 = 946 s; ceiling 900 s.
     env:
-      BAZEL_UNIT: dispatch-browser/visual
-      BAZEL_TARGETS: //packages/dispatch:e2e_visual
+      CONFIGURED_GROUP: dispatch-browser/visual
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -987,9 +926,6 @@ jobs:
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: visual
-          flags: >-
-            --test_env=HOME --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
-            --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
       - name: Browser-test dispatch dashboard against its baselines, the target by name
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 4

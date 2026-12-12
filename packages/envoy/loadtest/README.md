@@ -991,10 +991,11 @@ The processes:
   `full_page_writes on`, `synchronous_commit on`, `log_min_duration_statement 50ms` and `log_lock_waits on`.
   It also adds `track_commit_timestamp = on`, for the delivery latency from commit, and
   `unix_socket_directories = ''`, for TCP only. Its logs are in `$LOADTEST_ROOT/pg/log`.
-  Every owned server start passes `-c shared_preload_libraries=pg_textsearch`, independent of the installation's sample config.
-  A running server must include `pg_textsearch` in its preload list.
+  Every owned server start passes `-c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off`, independent of the installation's sample config.
+  The compression is off as production's Cloud SQL flag sets it: `pg_textsearch` 1.5.1 cannot read a compressed posting block near a segment's end ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584)).
+  A running server must include `pg_textsearch` in its preload list and run with `pg_textsearch.compress_segments` off.
   Other libraries in that list do not cause a refusal.
-  If the library is absent, run `stack.sh stop` and `stack.sh start`.
+  If the library is absent or the compression is on, run `stack.sh stop` and `stack.sh start`.
   This is the load test's own durable server and superuser, not `legion-testpg` or a supplied DSN.
   `psql`, shared `sql_dispatch`, replay's `pg_dump` and replay's `pg_restore` use only this installation's PostgreSQL 18 clients.
   A missing or wrong-major client is an error, never a reason to use a system wrapper.

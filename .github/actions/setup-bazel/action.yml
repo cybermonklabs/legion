@@ -23,9 +23,12 @@ description: >-
   builds and sandboxed test results have matching inputs; external tests always execute.
   It also exports versioned input identities: LEGION_RUNNER_TOOLS hashes the actual
   runner executables, their loader-resolved libraries, Git helpers and templates,
-  and named compiler support files; LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS start empty and
-  bazel-test replaces them with the effective services of its caller. Connection
-  addresses never identify a service, and these keys grant no cache eligibility.
+  and named compiler support files; LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS initially
+  hold the identities of no services. Browser shards replace those two client values through
+  `runtime-inputs services` before their configured run. A caller can instead use the file that
+  `runtime-inputs services --bazelrc "$RUNNER_TEMP/runtime.bazelrc"` writes and
+  `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci` reads.
+  Connection addresses never identify a service, and these keys grant no cache eligibility.
   It writes the run's identity (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_JOB, RUNNER_NAME and
   GITHUB_SHA) to $RUNNER_TEMP/run-identity.env, which no test declares as an input: a browser
   target reads it when it runs (.github/scripts/dispatch-browser-run-identity.sh), so no per-run
@@ -74,7 +77,7 @@ inputs:
     default: ""
   bazel-diff:
     description: >-
-      'true' to install bazel-diff on PATH as well, for bazel/affected.sh.
+      'true' to install bazel-diff on PATH as well, for tools/bazelci/cmd/bazel-shards.
     required: false
     default: "false"
   export-go-env:
@@ -313,8 +316,8 @@ runs:
         echo "use=true" >> "$GITHUB_OUTPUT"
 
     # The runner and empty service identities: //tools/bazelci/cmd/runtime-inputs, built once with
-    # Bazel's pinned Go SDK after the caches above, so a job needs no host Go. bazel-test calls the
-    # copied binary for the service identities. A query-only job runs no test and skips it.
+    # Bazel's pinned Go SDK after the caches above, so a job needs no host Go. A query-only job runs
+    # no test and skips it.
     # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
     - name: Record runner and service input identities
       if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false'

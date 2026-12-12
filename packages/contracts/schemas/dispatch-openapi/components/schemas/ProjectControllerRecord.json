@@ -13,6 +13,9 @@
         "string"
       ]
     },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    },
     "written_at": {
       "format": "date-time",
       "type": [
