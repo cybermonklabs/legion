@@ -3,7 +3,10 @@
 # e2e-local.sh — Runs the local Envoy webhook, delivery, and renderer acceptance path.
 #
 # Builds and starts a NATS server of its own (internal/testnats/cmd/natsd) and the
-# listener, then leaves evidence in out/e2e/.
+# listener, then leaves evidence in out/e2e/. The server is started with -ci-evidence, which
+# provisions the CI evidence bucket before it logs "ci evidence provisioned", as a deployment
+# provisions it before its listener starts: the listener opens that bucket and never makes it, and
+# keeps its GitHub route closed without it. The listener starts only after that line.
 # ENVOY_CI_DEBOUNCE=250ms keeps this bounded acceptance run responsive while retaining the
 # production settle logic.
 #
@@ -325,7 +328,7 @@ printf 'building listener and NATS server\n'
 )
 
 printf 'starting NATS\n'
-"$nats_binary" -p "${E2E_NATS_PORT:--1}" -store_dir "$nats_store_dir" >"$nats_log_file" 2>&1 &
+"$nats_binary" -p "${E2E_NATS_PORT:--1}" -store_dir "$nats_store_dir" -ci-evidence >"$nats_log_file" 2>&1 &
 nats_pid=$!
 
 # stop_nats ends this run's NATS, and is the one way it is ended: the bus-down step below calls it,
@@ -339,8 +342,9 @@ stop_nats() {
   nats_pid=""
 }
 
-# wait_for_nats returns once the server this script started is answering, and sets nats_url to
-# nats://<address>:<port>, the address and port that server reports; it fails otherwise. natsd
+# wait_for_nats returns once the server this script started is answering and has provisioned the CI
+# evidence bucket (its "ci evidence provisioned" line, after "Server is ready"), and sets nats_url
+# to nats://<address>:<port>, the address and port that server reports; it fails otherwise. natsd
 # listens on a loopback address of its own (127.0.0.1 off Linux), which it names on the line that
 # names its port, so no client of another stack that claims its address the same way
 # (internal/testport's Claim) reaches it. It must never pass on another server: something already
@@ -358,7 +362,7 @@ wait_for_nats() {
       cat "$nats_log_file" >&2
       return 1
     fi
-    if grep -q 'Server is ready' "$nats_log_file"; then
+    if grep -q 'Server is ready' "$nats_log_file" && grep -q 'ci evidence provisioned' "$nats_log_file"; then
       address="$(sed -n 's/.*Listening for client connections on \([^ ]*:[0-9][0-9]*\)$/\1/p' "$nats_log_file" | head -n1)"
       if [[ ! "$address" =~ ^[^:]+:[0-9]+$ ]]; then
         printf 'ERR: the NATS server this script started is ready but named no client address.\n' >&2

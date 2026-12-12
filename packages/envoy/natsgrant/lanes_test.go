@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -103,7 +104,8 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 // resume lane added to Dispatch's, and no deny in a session's, the daemon's, the measurement job's,
 // the JetStream reader's, the leader step-down service's, the OSS Verify find-index runner's or the
 // grant of the Job that makes its durable. The webhook listener's grants differ from the
-// listener's in that deny alone.
+// listener's in that deny and in the CI revisions' subjects (cievidence.RevisionsSubjects) after
+// their publish list alone.
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		edge, err := natsgrant.Edge(id, []string{"PRIV"})
@@ -127,7 +129,7 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			"WebhookListener":     {natsgrant.Listener(id), natsgrant.WebhookListener(id)},
 			"WebhookListenerHost": {natsgrant.ListenerHost(id), natsgrant.WebhookListenerHost(id)},
 		} {
-			require.Equal(t, pair[0].Publish, pair[1].Publish, "%s(%q) publish", name, id)
+			require.Equal(t, append(slices.Clone(pair[0].Publish), cievidence.RevisionsSubjects), pair[1].Publish, "%s(%q) publish", name, id)
 			require.Equal(t, pair[0].Subscribe, pair[1].Subscribe, "%s(%q) subscribe", name, id)
 		}
 	}

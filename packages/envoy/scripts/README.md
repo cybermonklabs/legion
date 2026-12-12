@@ -66,6 +66,14 @@ stopped on exit with the listener and the two fake clients. CI runs it as the
 `envoy-e2e-local` job of `.github/workflows/ci.yaml` on every change that reaches
 a file the run reads (`//.github/ci/jobs:envoy-e2e-local_steps` holds them).
 
+The script starts that server with `-ci-evidence`, which makes the CI evidence
+bucket `envoy_ci_evidence` from its row (`cistore.EvidenceBucketConfig`), with
+only its copies (one) and its byte limit reduced, and then logs `ci evidence
+provisioned`; the script starts the listener only after that line. The
+listener opens the bucket and never makes it, and without it keeps
+`/webhook/github` closed. `e2e-refill.sh` starts natsd without the flag, and
+its listener mounts no GitHub route.
+
 ## e2e-refill.sh
 
 Proves on the real listener and a NATS server of its own (`internal/testnats/cmd/natsd`, its file

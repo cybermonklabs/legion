@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  The listener keeps one CI evidence record for each head in the bucket `envoy_ci_evidence`, its
+  check runs keyed by check-run id and folded in source order, and writes each pull request's CI
+  record from it. With `github` in `ENVOY_WEBHOOKS` the listener opens that bucket by name, on a
+  connection of its own whose replies come under `_INBOX_envoy._listener_ci_evidence`, and never
+  creates or updates it: provision it from its row (`cistore.EvidenceBucketConfig`) before the
+  listener starts. A listener that finds it absent, finds its NATS user may not look it up, or finds
+  it set otherwise than its row keeps `/webhook/github` answering `503`, logs `github webhook route
+  closed: the CI evidence bucket is not ready` at ERROR, answers `/healthz` `degraded` naming `CI
+  evidence bucket`, and serves the rest; a restart after the bucket is provisioned opens the route.
+  A run that a listener of the release before recorded on a head with no evidence record is held
+  in progress until Dispatch's read answer of the head returns it. Dispatch's CI writer binds the
+  same bucket by name, on a connection of its own under `_INBOX_envoy._dispatch_ci_evidence`, logs
+  `dispatch: CI evidence bucket ready` at its first bind, and while the bucket is not ready logs
+  `dispatch: CI evidence bucket not ready` at WARN, answers no read request of the contract, and
+  runs the CI reconcile and verify as before. `internal/testnats/cmd/natsd -ci-evidence` makes the
+  bucket for a local surface.
+time: 2026-12-11T18:18:26Z
+custom:
+    Issue: pr8560

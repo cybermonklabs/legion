@@ -39,8 +39,10 @@ func ListenerHostPermissions(machineID string) Permissions {
 
 // WebhookListenerHostPermissions is the grant of the user of the listener that receives GitHub's
 // webhook (its ENVOY_WEBHOOKS names github), as machine machineID (natsgrant.WebhookListenerHost):
-// ListenerHostPermissions with GitHub's lane taken off its publish deny. The set still denies
-// Dispatch's lane. A gcp:NatsHub user with listenerMachineId and githubWebhook holds it.
+// ListenerHostPermissions with GitHub's lane taken off its publish deny, and with the CI
+// revisions' subjects, envoy.ci.revisions.>, after its publish list, on which that listener's
+// revision loop sends each head's revision into the stream ENVOY_CI_REVISIONS. The set still
+// denies Dispatch's lane. A gcp:NatsHub user with listenerMachineId and githubWebhook holds it.
 func WebhookListenerHostPermissions(machineID string) Permissions {
 	return rules(natsgrant.WebhookListenerHost(machineID))
 }

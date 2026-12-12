@@ -564,6 +564,9 @@ func (p property) routing() Property {
 	return Property{Name: p.name, Kind: p.kind, Temporal: p.temporal, GoTest: goTest, Stage: p.stage, Depths: p.depths}
 }
 
+// at is p as the depth object d routes it (Depth.Routed).
+func (p property) at(d object) Property { return Depth{Holds: d.text("holds")}.Routed(p.routing()) }
+
 func (v validator) properties(m object, kind string, defs map[string]string, goNames set) ([]property, error) {
 	items, err := v.array(m, "properties", "properties")
 	if err != nil {

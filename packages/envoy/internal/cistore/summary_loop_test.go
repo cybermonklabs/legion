@@ -500,15 +500,16 @@ func TestAPassPastItsInstantLooksAgainAtTheNextOne(t *testing.T) {
 	}
 }
 
-// A claim a replica took and never released - the replica died - is reclaimed once it goes stale,
-// and the record settles once, with nothing else written to wake the loop. The loop runs at
+// A claim a replica took and never released - the replica died - is taken over once it goes stale,
+// and the record settles once, with nothing else written to wake the loop. The record has not moved
+// since it was claimed, so the settlement keeps the claim's generation (RenewSettlement), the
+// identity a settlement the dead replica published before its mark has. The loop runs at
 // cmd/listener's debounce and tick on a fake clock the test moves through each pass the loop arms
 // (RunSummaryLoopTo), and the claim is stamped where the fake stands as the loop starts: up to just
-// before the first tick past the claim's staleness, by which nothing is published; up to that
-// tick, where the reclaim runs; up to the next, where the record is published once; up to the
-// next again, the loop's look at the record after its attempt; and on to three ticks past the
-// attempt, by which the record is still published once and settled with no claim. The fake must
-// stand at each of those three ticks.
+// before the first tick past the claim's staleness, by which nothing is published; up to that tick,
+// where the record is published once at the claim's generation; up to the next, the loop's look at
+// the record after its attempt; and on to three ticks past the attempt, by which the record is
+// still published once and settled with no claim. The fake must stand at each of those two ticks.
 func TestAStaleClaimIsReclaimedWithNoOtherChange(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -549,22 +550,20 @@ func TestAStaleClaimIsReclaimedWithNoOtherChange(t *testing.T) {
 	if got := pub.count(); got != 0 {
 		t.Fatalf("the record published %d settlements while its claim was fresh until %d, want none", got, stale)
 	}
-	// The reclaim and the claim that follows it take two passes: the reclaim moves the record's
-	// generation, so the claim the same pass then asks for is refused, and the loop arms the next
-	// instant to look at the record again, where it reads the reclaimed record once the cache
-	// holds it.
+	// The claim's record has not moved since it was claimed, so the pass at the first instant past
+	// the claim's staleness takes it over with its generation and publishes the record at once.
 	RunSummaryLoopAt(t, fake, passes, reclaimAt, "the loop's pass at the first instant past the claim's staleness")
-	settleAt := reclaimAt.Add(loopTick)
-	cachedAsStored(t, store, h)
-	RunSummaryLoopAt(t, fake, passes, settleAt, "the loop's look at the record after the reclaim")
 	if got := pub.count(); got != 1 {
-		t.Fatalf("the record behind a dead replica's claim published %d settlements by the second tick at or after its claim went stale at %d, want 1", got, stale)
+		t.Fatalf("the record behind a dead replica's claim published %d settlements at the first tick at or after its claim went stale at %d, want 1", got, stale)
+	}
+	if want := fmt.Sprintf("github.checks.%s/%s.pr.%s.%s.g%d", owner, repo, number, sha, state.Generation); pub.last().DedupeKey != want {
+		t.Fatalf("the settlement behind the dead replica's claim has the dedupe key %s, want the claim's %s", pub.last().DedupeKey, want)
 	}
 	// The loop looks at the record again at the next instant, once the cache holds the record the
 	// settlement marked; and so on, three ticks past the attempt.
 	cachedAsStored(t, store, h)
-	RunSummaryLoopAt(t, fake, passes, settleAt.Add(loopTick), "the loop's look at the record after its attempt")
-	RunSummaryLoopTo(t, fake, passes, settleAt.Add(3*loopTick))
+	RunSummaryLoopAt(t, fake, passes, reclaimAt.Add(loopTick), "the loop's look at the record after its attempt")
+	RunSummaryLoopTo(t, fake, passes, reclaimAt.Add(3*loopTick))
 	if got := pub.count(); got != 1 {
 		t.Fatalf("the record published %d settlements, want 1", got)
 	}

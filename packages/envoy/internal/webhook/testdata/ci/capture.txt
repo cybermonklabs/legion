@@ -1,0 +1,106 @@
+# Source: octokit/webhooks@aa80c24a3f55354465b8b1438d33dd5602956d0d.
+# Captured: 2026-12-07T11:14:17Z (artifact webhook-raw/capture.txt).
+# Capture commands (each input filename is the corresponding manifest source):
+# curl -fsSL https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/check_run/created.payload.json
+# curl -fsSL https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/check_run/requested_action.payload.json
+# curl -fsSL https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/check_run/completed.payload.json
+# curl -fsSL https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/check_run/rerequested.payload.json
+# curl -fsSL https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/check_suite/requested.payload.json
+# curl -fsSL https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/check_suite/completed.payload.json
+# curl -fsSL https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/workflow_run/requested.payload.json
+# curl -fsSL https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/workflow_run/completed.with-pull-requests.payload.json
+# The source manifest below gives each output, source file and curl command.
+# Regenerate from the captured artifact, without another network read:
+#   python3 packages/envoy/internal/webhook/testdata/ci/capture.txt <artifact-fixtures-dir>
+#
+# Field rewrites, recursively: id and numeric *_id -> 1001; *node_id ->
+# "fixture-node"; other string *_id -> "fixture-id"; login -> "ci-fixture".
+# Every app.id -> 15368.
+# Then check_run.id -> 3001, check_run.check_suite.id -> 4001,
+# check_suite.id -> 4001, workflow_run.id -> 5001 and
+# workflow_run.check_suite_id -> 4001, where the objects exist.
+# All other fields, including missing App slugs and null output, stay unchanged.
+# URLs retain the captured public examples; they are not read by these tests.
+# Contracts reads copies of the two check runs and two workflow runs through
+# its testdata glob; copies are generated below from the same normalized bytes.
+# Generated webhook JSON is formatted with the repository-pinned Biome below.
+# The two REST statuses are copied unchanged; their capture commands and times
+# are recorded in internal/contracts/testdata/github/capture.txt.
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+source = Path(sys.argv[1])
+output = Path(__file__).resolve().parent
+contracts = output.parents[2] / "contracts" / "testdata"
+commit = "aa80c24a3f55354465b8b1438d33dd5602956d0d"
+# Each row's curl command is:
+# curl -fsSL https://raw.githubusercontent.com/octokit/webhooks/<commit>/payload-examples/api.github.com/<event>/<example>.payload.json
+manifest = [
+    ("check_run-created.json", "check_run-created.json", "check_run", "created"),
+    ("check_run-requested_action.json", "check_run-requested_action.json", "check_run", "requested_action"),
+    ("check_run-completed.json", "check_run-completed.json", "check_run", "completed"),
+    ("check_run-rerequested.json", "check_run-rerequested.json", "check_run", "rerequested"),
+    ("check_suite-requested.json", "check_suite-requested.json", "check_suite", "requested"),
+    ("check_suite-completed.json", "check_suite-completed.json", "check_suite", "completed"),
+    ("workflow_run-requested.json", "workflow_run-requested.json", "workflow_run", "requested"),
+    ("workflow_run-completed.json", "workflow_run-completed.with-pull-requests.json", "workflow_run", "completed.with-pull-requests"),
+]
+
+
+def fixed(value):
+    if isinstance(value, list):
+        return [fixed(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result = {}
+    for key, item in value.items():
+        if key == "id" or (key.endswith("_id") and isinstance(item, int)):
+            result[key] = 1001
+        elif key.endswith("node_id"):
+            result[key] = "fixture-node"
+        elif key.endswith("_id") and isinstance(item, str):
+            result[key] = "fixture-id"
+        elif key == "login":
+            result[key] = "ci-fixture"
+        else:
+            result[key] = fixed(item)
+    if isinstance(result.get("app"), dict):
+        result["app"]["id"] = 15368
+    return result
+
+
+copies = {"check_run-requested_action.json", "check_run-completed.json",
+          "workflow_run-requested.json", "workflow_run-completed.json"}
+for filename, original, event, example in manifest:
+    body = fixed(json.loads((source / "webhook-raw" / original).read_text()))
+    obj = body[event]
+    if event == "check_run":
+        obj["id"] = 3001
+        obj["check_suite"]["id"] = 4001
+    elif event == "check_suite":
+        obj["id"] = 4001
+    else:
+        obj["id"] = 5001
+        obj["check_suite_id"] = 4001
+    encoded = json.dumps(body, indent=2, ensure_ascii=False) + "\n"
+    encoded = subprocess.run(
+        ["bunx", "--bun", "@biomejs/biome@2.5.15", "format", "--stdin-file-path=" + filename],
+        input=encoded, capture_output=True, text=True, check=True,
+        env={**os.environ, "BUN_INSTALL_CACHE_DIR": str(Path(os.environ["TMPDIR"]) / "biome.flWWv4" / "cache")},
+    ).stdout
+    (output / filename).write_text(encoded)
+    if filename in copies:
+        (contracts / "ci").mkdir(parents=True, exist_ok=True)
+        (contracts / "ci" / filename).write_text(encoded)
+    print(f"{filename} <- webhook-raw/{original}")
+    print(f"  curl -fsSL https://raw.githubusercontent.com/octokit/webhooks/{commit}/payload-examples/api.github.com/{event}/{example}.payload.json")
+
+for sha in ("175d7a859059de58dca3d18822fd5e9d42adcdbf", "72bdb00e47895aee76f61839a701b33db54be9a6"):
+    destination = contracts / "github" / sha / "statuses.json"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source / "github" / sha / "statuses.json", destination)

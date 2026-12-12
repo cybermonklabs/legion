@@ -156,6 +156,8 @@ type Depth struct {
 	Cases                json.Number
 	Fuzz, Limit          string
 	Legs                 []Leg // The depth's stages in CI legs that run side by side, or none.
+	// Holds, "simulate" or empty, routes the depth's unstaged holds to simulate (Depth.Routed).
+	Holds string
 }
 
 // Leg is one CI leg of a depth: a run of these stages of the model, which reports the checks they
@@ -163,6 +165,30 @@ type Depth struct {
 type Leg struct {
 	Name   string
 	Stages []string
+	// Faults marks a faults leg, which runs the depth's planted faults that RunsFault names: each
+	// Quint fault by TLC at the depth's exhaustive bounds with no baseline of its property, which
+	// another leg decides, and each Go fault after its plain Go test, the only check of its stages
+	// it runs.
+	Faults bool
+	// FaultKind is "quint" or "go" on a faults leg that runs only the Quint or only the Go faults,
+	// and "" on one that runs every planted fault of the depth.
+	FaultKind string
+	// Workers, on a faults leg that runs Quint faults, is the TLC workers of its searches of them in
+	// place of the depth's exhaustive workers; "" keeps those.
+	Workers json.Number
+}
+
+// RunsFault reports whether the faults leg l runs planted fault f. At a depth with a faults leg
+// each Quint fault the depth checks names exhaustive and no Go fault names a stage, so a leg of
+// Quint faults runs the faults that name a stage and a leg of Go faults those that name none.
+func (l Leg) RunsFault(f Fault) bool {
+	switch l.FaultKind {
+	case "quint":
+		return f.Stage != ""
+	case "go":
+		return f.Stage == ""
+	}
+	return l.Faults
 }
 
 // Leg returns the leg of the depth named name.
@@ -172,6 +198,11 @@ func (d Depth) Leg(name string) (Leg, bool) {
 		return Leg{}, false
 	}
 	return d.Legs[i], true
+}
+
+// HasFaultsLeg reports a depth whose planted faults run in a faults leg (Leg.Faults).
+func (d Depth) HasFaultsLeg() bool {
+	return slices.ContainsFunc(d.Legs, func(l Leg) bool { return l.Faults })
 }
 
 type Search struct {
@@ -259,9 +290,13 @@ func runnerDepth(o object) Depth {
 	}
 	var legs []Leg
 	if o.has("legs") {
-		legs = array(o, "legs", func(l object) Leg { return Leg{Name: l.text("name"), Stages: texts(l, "stages")} })
+		legs = array(o, "legs", func(l object) Leg {
+			kind := l.text("faults")
+			return Leg{Name: l.text("name"), Stages: texts(l, "stages"), Faults: l.get("faults") == true || kind != "", FaultKind: kind, Workers: number(l, "workers")}
+		})
 	}
-	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Faults: faults, Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit"), Legs: legs}
+	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Faults: faults, Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit"), Legs: legs,
+		Holds: o.text("holds")}
 }
 
 func objects[T any](values []any, convert func(object) T) []T {

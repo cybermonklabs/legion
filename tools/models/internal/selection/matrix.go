@@ -44,9 +44,8 @@ func Matrix(ctx context.Context, root string, catalog []manifest.Model, o Option
 			if !slices.ContainsFunc(split.Stages, func(stage string) bool { return slices.Contains(m.Stages, stage) }) {
 				continue
 			}
-			leg := m
+			leg := forLeg(m, split, m.Depths[o.Depth])
 			leg.Stages = split.Stages
-			leg.Properties = slices.DeleteFunc(slices.Clone(m.Properties), func(p manifest.Property) bool { return !decidedIn(p, split.Stages) })
 			legs = append(legs, matrixLeg(leg, o.Depth, m.ID+"/"+split.Name, split.Name))
 		}
 	}
@@ -82,9 +81,14 @@ func HasFamilyAt(m manifest.Model, depth string) bool {
 	return slices.ContainsFunc(m.Inputs, func(in manifest.Input) bool { return in.Family != "" && in.Depth == depth })
 }
 
+// NeedsJava reports a run that starts TLC: an exhaustive check of a selected property, a family, or
+// a search of a planted fault of a selected Quint property in its place (FaultsInTLC).
 func (m Model) NeedsJava(depth string) bool {
 	return m.RunsFamilies(depth) || (m.Kind == "quint" && m.Depths[depth].Exhaustive != nil && slices.Contains(m.Stages, "exhaustive") &&
-		slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.ChecksAt(depth) && p.ChecksStage("exhaustive") }))
+		slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.ChecksAt(depth) && p.ChecksStage("exhaustive") })) ||
+		m.FaultsInTLC(depth) && slices.ContainsFunc(m.Faults, func(f manifest.Fault) bool {
+			return slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.Name == f.Violates && p.GoTest == "" })
+		})
 }
 
 func (m Model) RunsFamilies(depth string) bool {

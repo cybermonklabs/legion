@@ -1,0 +1,12 @@
+# go-display-confirmation-noop: treat an equal-status source observation against an unconfirmed display lower bound as a no-op, violating foldAgrees.
+--- a/packages/envoy/internal/cistore/evidence_fold.go
++++ b/packages/envoy/internal/cistore/evidence_fold.go
+@@ -62,7 +62,7 @@ func (value *evidenceValue) takeRun(incoming cievidence.CheckRun, seq uint64) bo
+ 	}
+ 	current := value.Record.CheckRuns[i]
+ 	if bound, ok := value.LowerBounds[current.ID]; ok {
+-		if !confirmsLowerBound(incoming, bound) {
++		if !confirmsLowerBound(incoming, bound) || incoming.Read == nil && incoming.Status == current.Status {
+ 			return false
+ 		}
+ 		delete(value.LowerBounds, current.ID)

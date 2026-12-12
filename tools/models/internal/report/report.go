@@ -264,9 +264,10 @@ func (r Run) events(yield func(event) bool) {
 			}
 			bad = bad || !allPass
 			action := "pass"
+			// A property the faults leg selects only for its faults ends by its fault rows alone.
 			if failed {
 				action = "fail"
-			} else if !allPass || !hasPass || !decided(testRows, prop) {
+			} else if !allPass || !hasPass || !model.OnlyForFaults(prop) && !decided(testRows, prop) {
 				continue
 			}
 			seconds := fmt.Sprintf("%.2f", elapsed.Seconds())
@@ -423,7 +424,7 @@ func (r Run) Summary() string {
 	for _, model := range r.Models {
 		for _, prop := range model.Properties {
 			key := subject{model.ID, prop.Name}
-			if !decided(grouped[key], prop) {
+			if !model.OnlyForFaults(prop) && !decided(grouped[key], prop) {
 				allPass = false
 				fmt.Fprintf(&out, "- `%s` / %s: not decided by this run.\n", model.ID, props[key])
 			}

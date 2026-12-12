@@ -1,15 +1,18 @@
 package cistore
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -1315,5 +1318,785 @@ func TestSummaryTickPublishesLegacyResettledRecordWithoutTimestamps(t *testing.T
 	}
 	if len(summary.CheckRuns) != 1 || summary.CheckRuns[0] != (CheckRunRef{Name: "build", ID: 814, Conclusion: "success"}) {
 		t.Fatalf("check_runs = %+v, want [{build 814 success}]", summary.CheckRuns)
+	}
+}
+
+// stuckPub is a Publisher whose publication reaches the bus and then never returns, as a process
+// that dies right after its publish leaves it: each envelope goes to envelopes, and Publish waits
+// for release.
+type stuckPub struct {
+	envelopes chan contracts.Envelope
+	release   chan struct{}
+}
+
+func (p *stuckPub) Publish(env contracts.Envelope) error {
+	p.envelopes <- env
+	<-p.release
+	return nil
+}
+
+// runStuck runs pass with a stuckPub on a goroutine of its own and answers the first envelope it
+// publishes, failing t when pass ends with none. The test's end releases the publication and waits
+// for pass to return, before the stores it uses close.
+func runStuck(t *testing.T, pass func(Publisher)) contracts.Envelope {
+	t.Helper()
+	pub := &stuckPub{envelopes: make(chan contracts.Envelope, 1), release: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pass(pub)
+	}()
+	t.Cleanup(func() {
+		close(pub.release)
+		<-done
+	})
+	select {
+	case env := <-pub.envelopes:
+		return env
+	case <-done:
+		t.Fatal("the pass ended with no publication")
+	case <-testwait.Context(t).Done():
+		t.Fatal("gave up waiting for the pass's publication")
+	}
+	return contracts.Envelope{}
+}
+
+// landedPub is a Publisher whose publication reaches the bus and then answers err, as a publish
+// whose acknowledgement times out after the stream stored the message answers: each envelope is
+// kept, as recPub keeps it, and Publish answers err.
+type landedPub struct {
+	recPub
+	err error
+}
+
+func (p *landedPub) Publish(env contracts.Envelope) error {
+	if err := p.recPub.Publish(env); err != nil {
+		return err
+	}
+	return p.err
+}
+
+// verifyOnRow is where each verify-on row of TestTheSettlementStateTable starts: two verifying
+// listeners, A and B, of one rig's buckets (bridgeRig.verifyingStore), on recordRunsHead, at the
+// moment A has claimed the head at now and Dispatch has answered A's request (old). claimed is
+// the record holding A's claim, expired the moment that claim runs out (its window past its
+// stamp), and later a minute past it, when B finds the claim stale.
+type verifyOnRow struct {
+	r              *bridgeRig
+	a, b           *Store
+	za, zb         *summarizer
+	pubA, pubB     *recPub
+	now            int64
+	old            uint64
+	claimed        State
+	expired, later time.Time
+}
+
+func newVerifyOnRow(t *testing.T, logger *logging.Logger) *verifyOnRow {
+	t.Helper()
+	r := newBridgeRig(t)
+	v := &verifyOnRow{r: r, a: r.verifyingStore(t), b: r.verifyingStore(t), pubA: &recPub{}, pubB: &recPub{}}
+	readyHead(t, v.a, v.b)
+	v.za, v.zb = testSummarizer(v.a, 0), testSummarizer(v.b, 0)
+	v.now = r.fake.Now().UnixMilli()
+	v.za.pass(v.pubA, logger, v.now)
+	v.old = asked(t, v.za)
+	answer(t, r.writer, v.old, v.a, v.b)
+	if v.claimed, _ = recordRunsStored(t, v.a); v.claimed.Claim == nil {
+		t.Fatalf("A's pass left the record with no claim: %+v", v.claimed)
+	}
+	v.expired = time.UnixMilli(v.claimed.Claim.ClaimedAt).Add(verifyClaimWindow)
+	v.later = v.expired.Add(time.Minute)
+	return v
+}
+
+// renewedBy runs z's pass at the moment at, z being the summary loop of s, on s's copy of the record
+// as the bucket holds it, and checks that z renewed the record's marked claim at its generation,
+// v.claimed's, under a new claim stamped at that moment that the mark still counts for, and asked a
+// verify request of its own past after, publishing nothing yet. It answers that request.
+func (v *verifyOnRow) renewedBy(t *testing.T, logger *logging.Logger, s *Store, z *summarizer, pub *recPub, at time.Time, after uint64) uint64 {
+	t.Helper()
+	_, revision := recordRunsStored(t, s)
+	cachedAt(t, s, verifyRecordKey, revision)
+	v.r.fake.Set(at)
+	z.pass(pub, logger, at.UnixMilli())
+	renewed, _ := recordRunsStored(t, s)
+	if renewed.Generation != v.claimed.Generation || renewed.Claim == nil || renewed.Claim.Generation != v.claimed.Generation ||
+		renewed.Claim.ClaimedAt != at.UnixMilli() || !renewed.publishingMarked() || pub.count() != 0 {
+		t.Fatalf("the pass past the claim's window left the record at generation %d with claim %+v (marked %v) and published %d settlements; "+
+			"want the claim renewed at generation %d under a new claim the mark counts for, and nothing published before an answer",
+			renewed.Generation, renewed.Claim, renewed.publishingMarked(), pub.count(), v.claimed.Generation)
+	}
+	request := asked(t, z)
+	if request <= after {
+		t.Fatalf("the renewing listener asked at %d, not past the request at %d", request, after)
+	}
+	return request
+}
+
+// renewsOnAFreshAnswer has B renew A's marked claim at v.later (renewedBy). The answer to B's
+// request then lands; A, where it is alive (aResumes), passes with the wait it kept, and publishes
+// nothing; and B's pass publishes the claim's settlement once, with the claim's generation and
+// dedupe key. It answers B's envelope.
+func (v *verifyOnRow) renewsOnAFreshAnswer(t *testing.T, logger *logging.Logger, aResumes bool) contracts.Envelope {
+	t.Helper()
+	request := v.renewedBy(t, logger, v.b, v.zb, v.pubB, v.later, v.old)
+	answer(t, v.r.writer, request, v.a, v.b)
+	if aResumes {
+		v.za.pass(v.pubA, logger, v.later.UnixMilli())
+	}
+	v.zb.pass(v.pubB, logger, v.later.UnixMilli())
+	if want := settlementKey(v.claimed.Generation); v.pubA.count() != 0 || v.pubB.count() != 1 || v.pubB.last().DedupeKey != want {
+		t.Fatalf("the answer to B's request published %d settlements from A and %d from B; want one from B, with the dedupe key %s",
+			v.pubA.count(), v.pubB.count(), want)
+	}
+	return v.pubB.last()
+}
+
+// sameIdentity fails t unless recovered is the settlement crashed published again: the same check
+// runs, snapshot, generation and dedupe key.
+func (v *verifyOnRow) sameIdentity(t *testing.T, crashed, recovered contracts.Envelope) {
+	t.Helper()
+	settlements := settlementsOf(t, []contracts.Envelope{crashed, recovered})
+	was, is := settlements[0], settlements[1]
+	if !slices.Equal(is.CheckRuns, was.CheckRuns) || is.Snapshot != was.Snapshot || is.Generation != was.Generation || recovered.DedupeKey != crashed.DedupeKey {
+		t.Fatalf("the settlement after the crash %+v (%s) is not the crashed one %+v (%s), its identity kept", is, recovered.DedupeKey, was, crashed.DedupeKey)
+	}
+}
+
+// settlementKey is the dedupe key of recordRunsHead's settlement at generation.
+func settlementKey(generation uint64) string {
+	return fmt.Sprintf("github.checks.%s/%s.pr.%s.%s.g%d", verifyHead.Owner, verifyHead.Repo, verifyHead.Number, verifyHead.SHA, generation)
+}
+
+// The settlement of one pull request through each state, owed, claimed, published and marked, and
+// at each event that can come between them: a crash after the publish with verify off; a claim that
+// waited on an unanswered verify request going stale; with verify on, the publishing mark's events
+// (markPublishing) -- a mark committed after its claim ran out, a holder paused after its mark
+// until then, an old holder paused across another replica's renewal, a reclaim racing a mark in
+// either order, a write that re-arms nothing between the publish and a crash, a renewing replica
+// that stops before its answer, a give-up of a marked claim's request, a record re-armed after the
+// publish, a crash after the publish of a marked claim, and a crash before the mark; a rerun on
+// one SHA, one SHA on two pull requests, a rollback with observations this build never settled, a
+// write of main's build, a claim of main's build, and a write of this build over a settlement main
+// published whose groups differ (D13). Each row runs this build's listener store and Dispatch's
+// writer on one bucket (bridgeRig) -- each verify-on row two or three verifying listeners of it
+// (verifyOnRow) -- its passes at a debounce of zero unless the row says otherwise; main's build is
+// a store with no evidence bucket (bridgeRig.mainFold), and main's settlement is its loop's mark
+// (settleAsTheBuildBefore).
+func TestTheSettlementStateTable(t *testing.T) {
+	logger := logging.New("test")
+	t.Run("owed, claimed, published and marked", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "success")
+		observeEvidence(t, r.store, o)
+		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+		owed := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
+		if owed.SettledEmitted || owed.Claim != nil || !settlementReady(owed) {
+			t.Fatalf("the record is not owed: %+v", owed)
+		}
+		_, _, revision := storedRaw(t, r.store, key)
+		cachedAt(t, r.store, key, revision)
+		cached, _ := r.store.cached(key)
+		now := r.fake.Now().UnixMilli()
+		claimed, ok, err := r.store.ClaimSettlement(key, cached.Hash(), cached.Generation, now, 0)
+		if err != nil || !ok || claimed.Claim == nil || claimed.Generation != owed.Generation || claimed.SettledEmitted {
+			t.Fatalf("the claim of the owed record: %+v, %v, %v", claimed, ok, err)
+		}
+		pub := &recPub{}
+		testSummarizer(r.store, 0).publish(pub, logger, key, o.SHA, *claimed.Claim, 0, now)
+		settled := onlySettlement(t, settlementsOf(t, pub.all()), "the claimed record")
+		marked := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
+		if settled.Generation != owed.Generation || settled.Snapshot != owed.Hash() || !marked.SettledEmitted || marked.Claim != nil ||
+			marked.EmittedCount != 1 || marked.Generation != owed.Generation {
+			t.Fatalf("published %+v and marked %+v, want the claim's settlement and the record marked at its generation", settled, marked)
+		}
+		if settlements := r.settleNow(t, pub, logger, key); len(settlements) != 0 {
+			t.Fatalf("the marked record settled again: %+v", settlements)
+		}
+	})
+
+	t.Run("a crash after publish", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "failure")
+		observeEvidence(t, r.store, o)
+		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+		_, _, revision := storedRaw(t, r.store, key)
+		cachedAt(t, r.store, key, revision)
+		cached, _ := r.store.cached(key)
+		claimed, ok, err := r.store.ClaimSettlement(key, cached.Hash(), cached.Generation, r.fake.Now().UnixMilli(), 0)
+		if err != nil || !ok {
+			t.Fatalf("the claim: %v, %v", ok, err)
+		}
+		// The process publishes its claim's settlement and stops before its mark.
+		pub := &recPub{}
+		env, err := settlementEnvelope(claimed, contracts.NowMillis())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pub.Publish(env); err != nil {
+			t.Fatal(err)
+		}
+		crashed := onlySettlement(t, settlementsOf(t, pub.all()), "the publish before the crash")
+		// The process that starts again finds its claim stale once its window has passed, on a
+		// record whose snapshot has not moved since the claim, and publishes the same settlement
+		// again: the same generation, snapshot and dedupe key. The envelope carries no
+		// Nats-Msg-Id, so the stream stores both copies, and each reader drops the second by its
+		// dedupe key and generation: every reader sees one identity.
+		r.fake.Advance(time.Millisecond)
+		var again []Summary
+		for range 2 {
+			again = append(again, r.settleNow(t, pub, logger, key)...)
+		}
+		recovered := onlySettlement(t, again, "the start after the crash")
+		if !slices.Equal(recovered.CheckRuns, crashed.CheckRuns) || recovered.Snapshot != crashed.Snapshot || recovered.Generation != crashed.Generation ||
+			!slices.Equal(recovered.Failed.Checks, crashed.Failed.Checks) {
+			t.Fatalf("the settlement after the crash %+v is not the crashed one %+v, its identity kept", recovered, crashed)
+		}
+		if pub.last().DedupeKey != env.DedupeKey {
+			t.Fatalf("the settlement after the crash has the dedupe key %s, want the crashed one's %s", pub.last().DedupeKey, env.DedupeKey)
+		}
+		if marked := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA); !marked.SettledEmitted || marked.Claim != nil {
+			t.Fatalf("the record after the recovery is not marked: %+v", marked)
+		}
+		if settlements := r.settleNow(t, pub, logger, key); len(settlements) != 0 {
+			t.Fatalf("the recovered record settled a third time: %+v", settlements)
+		}
+	})
+
+	// A claim taken with verify on whose request is unanswered once it goes stale is reclaimed
+	// with a new generation, as the build before reclaims it, and never taken over with its own:
+	// the answer to its old request, landing after the reclaim, publishes nothing through the wait
+	// its holder kept, and the head settles once, at the next generation, on the answer to the
+	// next claim's request. This row runs two verifying listeners, A and B, on one bucket and one
+	// fake (verify_test.go's rig), which it moves past A's claim window before B's pass.
+	t.Run("a stale claim whose verify request is unanswered", func(t *testing.T) {
+		conn, cleanup := connectNATS(t)
+		defer cleanup()
+		fake := verifyFake()
+		a, b := openVerifyingStore(t, conn, fake), openVerifyingStore(t, conn, fake)
+		writer := dispatchWriter(t, conn)
+		readyHead(t, a, b)
+		za, pubA := testSummarizer(a, 0), &recPub{}
+		zb, pubB := testSummarizer(b, 0), &recPub{}
+
+		za.pass(pubA, logger, fake.Now().UnixMilli())
+		old := asked(t, za)
+		waitHeadCached(t, func(st State) bool { return st.Claim != nil }, b)
+		claimed, _ := recordRunsStored(t, a)
+		later := time.UnixMilli(claimed.Claim.ClaimedAt).Add(verifyClaimWindow + time.Minute)
+		fake.Set(later)
+		zb.pass(pubB, logger, later.UnixMilli())
+		if st, _ := recordRunsStored(t, b); st.Claim != nil || st.Generation != claimed.Generation+1 {
+			t.Errorf("B's pass past the claim's window left the record at generation %d with claim %+v; want it reclaimed at generation %d with no claim",
+				st.Generation, st.Claim, claimed.Generation+1)
+		}
+
+		// The answer to A's old request lands, and A resumes with the wait it kept.
+		answer(t, writer, old, a, b)
+		za.pass(pubA, logger, later.UnixMilli())
+		zb.pass(pubB, logger, later.UnixMilli())
+		if pubA.count() != 0 || pubB.count() != 0 {
+			t.Fatalf("the answer to the stale claim's old request %d published %d settlements from A and %d from B, want none", old, pubA.count(), pubB.count())
+		}
+
+		next, _ := recordRunsStored(t, b)
+		if next.Claim == nil || next.Claim.Generation != claimed.Generation+1 {
+			t.Fatalf("after the reclaim the record holds claim %+v, want one of generation %d", next.Claim, claimed.Generation+1)
+		}
+		request := storedRequest(t, b)
+		if request <= old {
+			t.Fatalf("the next claim's request is at %d, not past the old one at %d", request, old)
+		}
+		answer(t, writer, request, a, b)
+		za.pass(pubA, logger, later.UnixMilli())
+		zb.pass(pubB, logger, later.UnixMilli())
+		published := append(pubA.all(), pubB.all()...)
+		want := fmt.Sprintf("github.checks.%s/%s.pr.%s.%s.g%d", verifyHead.Owner, verifyHead.Repo, verifyHead.Number, verifyHead.SHA, claimed.Generation+1)
+		if len(published) != 1 || published[0].DedupeKey != want {
+			t.Fatalf("the answer to the next claim's request published %d settlements from A and %d from B; want one, with the dedupe key %s", pubA.count(), pubB.count(), want)
+		}
+	})
+
+	// A holder whose claim runs out between the authorization point's approval and its
+	// publication publishes nothing on the answer to its old request, whether its mark commits
+	// after the claim ran out or it stands still after its mark until then: the authorization
+	// point it reads again after the mark, at its store's clock, refuses. The mark stands, so the
+	// claim is renewed at its generation and settles once on a fresh answer.
+	for _, row := range []struct {
+		name      string
+		committed bool
+	}{
+		{"verify on, a mark committed after its claim ran out", false},
+		{"verify on, a holder paused after its mark until its claim ran out", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			v := newVerifyOnRow(t, logger)
+			v.a.markHook = func(committed bool) {
+				if committed == row.committed {
+					v.r.fake.Set(v.expired)
+				}
+			}
+			v.za.pass(v.pubA, logger, v.now)
+			v.a.markHook = nil
+			if v.pubA.count() != 0 {
+				t.Fatalf("A published %d settlements on the answer to its old request after its claim ran out", v.pubA.count())
+			}
+			if marked, _ := recordRunsStored(t, v.a); !marked.publishingMarked() || !sameClaim(*marked.Claim, *v.claimed.Claim) {
+				t.Fatalf("A's mark did not commit under A's claim: %+v", marked)
+			}
+			v.renewsOnAFreshAnswer(t, logger, true)
+		})
+	}
+
+	// An old holder paused after its mark, across another replica's renewal of its claim at the same
+	// generation and snapshot, publishes nothing on its old answer: the claim B renewed is live and
+	// the mark counts for it, but it is not A's own claim (sameClaim), so the authorization point A
+	// reads again refuses. B settles once, on the answer to its own request.
+	t.Run("verify on, an old holder paused across another replica's renewal", func(t *testing.T) {
+		v := newVerifyOnRow(t, logger)
+		var requestB uint64
+		v.a.markHook = func(committed bool) {
+			if committed {
+				requestB = v.renewedBy(t, logger, v.b, v.zb, v.pubB, v.later, v.old)
+			}
+		}
+		v.za.pass(v.pubA, logger, v.now)
+		v.a.markHook = nil
+		if v.pubA.count() != 0 {
+			t.Fatalf("A published %d settlements on its old answer under the claim B renewed", v.pubA.count())
+		}
+		answer(t, v.r.writer, requestB, v.a, v.b)
+		v.za.pass(v.pubA, logger, v.later.UnixMilli())
+		v.zb.pass(v.pubB, logger, v.later.UnixMilli())
+		if want := settlementKey(v.claimed.Generation); v.pubA.count() != 0 || v.pubB.count() != 1 || v.pubB.last().DedupeKey != want {
+			t.Fatalf("the answer to B's request published %d settlements from A and %d from B; want one from B, with the dedupe key %s",
+				v.pubA.count(), v.pubB.count(), want)
+		}
+	})
+
+	// A reclaim that races a mark makes no second identity. Where the mark commits first,
+	// the reclaim's compare-and-swap refuses the marked claim, which is renewed at its generation
+	// and settles once on a fresh answer; where the reclaim lands first, the mark's
+	// compare-and-swap finds no claim of A's to mark, A publishes nothing, and the head settles
+	// once at the next generation. Either way the race stands A still at that point (markHook)
+	// past its claim's window, while B reclaims.
+	for _, row := range []struct {
+		name      string
+		committed bool
+	}{
+		{"verify on, a reclaim racing a mark that committed first", true},
+		{"verify on, a reclaim racing a mark that lands first", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			v := newVerifyOnRow(t, logger)
+			staleBefore := v.later.Add(-verifyClaimWindow).UnixMilli()
+			var reclaimed bool
+			v.a.markHook = func(committed bool) {
+				if committed != row.committed {
+					return
+				}
+				v.r.fake.Set(v.later)
+				var err error
+				if reclaimed, err = v.b.ReclaimSettlement(verifyRecordKey, v.claimed.Generation, staleBefore); err != nil {
+					t.Fatal(err)
+				}
+			}
+			v.za.pass(v.pubA, logger, v.now)
+			v.a.markHook = nil
+			if reclaimed == row.committed || v.pubA.count() != 0 {
+				t.Fatalf("B's reclaim racing A's mark reclaimed %v and A published %d settlements; want the reclaim %v and none",
+					reclaimed, v.pubA.count(), !row.committed)
+			}
+			if row.committed {
+				v.renewsOnAFreshAnswer(t, logger, true)
+				return
+			}
+			_, revision := recordRunsStored(t, v.b)
+			cachedAt(t, v.b, verifyRecordKey, revision)
+			v.zb.pass(v.pubB, logger, v.later.UnixMilli())
+			answer(t, v.r.writer, asked(t, v.zb), v.a, v.b)
+			v.za.pass(v.pubA, logger, v.later.UnixMilli())
+			v.zb.pass(v.pubB, logger, v.later.UnixMilli())
+			published := append(v.pubA.all(), v.pubB.all()...)
+			if want := settlementKey(v.claimed.Generation + 1); len(published) != 1 || published[0].DedupeKey != want {
+				t.Fatalf("after the reclaim A published %d settlements and B %d; want one, with the dedupe key %s", v.pubA.count(), v.pubB.count(), want)
+			}
+		})
+	}
+
+	// A write of this build that re-arms nothing, between A's publish and its crash, keeps A's
+	// mark: here Dispatch's read of the head brings the same run and names the pull request by its
+	// read, a change of the record's listing alone (RecordExt.Listing). The claim is renewed at its
+	// generation, and no next generation follows.
+	t.Run("verify on, a write that re-arms nothing between the publish and the crash", func(t *testing.T) {
+		v := newVerifyOnRow(t, logger)
+		crashed := runStuck(t, func(pub Publisher) { v.za.pass(pub, logger, v.now) })
+		before, revision := recordRunsStored(t, v.b)
+		run := recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")
+		if changed, err := v.r.writer.RecordRuns(t.Context(), []contracts.CIObservation{run}); err != nil || !changed {
+			t.Fatalf("Dispatch's read of the head: changed %v, %v", changed, err)
+		}
+		st, written := recordRunsStored(t, v.b)
+		if written <= revision || st.Ext == nil || st.Ext.Listing == nil || st.Ext.Listing.By != listedByRead ||
+			st.Generation != v.claimed.Generation || st.Hash() != before.Hash() || !st.publishingMarked() {
+			t.Fatalf("Dispatch's read left %+v (listing %+v) at revision %d (from %d); want the listing written, the generation %d, the snapshot and A's mark kept",
+				st, heldListing(st), written, revision, v.claimed.Generation)
+		}
+		v.sameIdentity(t, crashed, v.renewsOnAFreshAnswer(t, logger, false))
+	})
+
+	// A renewing replica that stops before its answer leaves the mark counting, since the mark
+	// names no claimed_at: once B's renewed claim goes stale too, the next replica, C, renews it at
+	// the same generation and publishes A's settlement, its identity kept, on the answer to C's own
+	// request.
+	t.Run("verify on, a renewing replica that stops before its answer", func(t *testing.T) {
+		v := newVerifyOnRow(t, logger)
+		crashed := runStuck(t, func(pub Publisher) { v.za.pass(pub, logger, v.now) })
+		requestB := v.renewedBy(t, logger, v.b, v.zb, v.pubB, v.later, v.old)
+		c, pubC := v.r.verifyingStore(t), &recPub{}
+		zc := testSummarizer(c, 0)
+		requestC := v.renewedBy(t, logger, c, zc, pubC, v.later.Add(verifyClaimWindow+time.Minute), requestB)
+		answer(t, v.r.writer, requestC, c)
+		zc.pass(pubC, logger, v.r.fake.Now().UnixMilli())
+		if pubC.count() != 1 || v.pubB.count() != 0 {
+			t.Fatalf("the answer to C's request published %d settlements from C and %d from B; want one, from C", pubC.count(), v.pubB.count())
+		}
+		v.sameIdentity(t, crashed, pubC.last())
+	})
+
+	// A give-up of a marked claim's request -- Dispatch deletes B's request unanswered -- keeps the
+	// generation and the mark: the record's next claim, once the give-up's backoff runs out, takes
+	// the same generation, the mark counts for it, and it publishes A's settlement, its identity
+	// kept, on the answer to its own request.
+	t.Run("verify on, a give-up of a marked claim's request", func(t *testing.T) {
+		v := newVerifyOnRow(t, logger)
+		crashed := runStuck(t, func(pub Publisher) { v.za.pass(pub, logger, v.now) })
+		requestB := v.renewedBy(t, logger, v.b, v.zb, v.pubB, v.later, v.old)
+		if err := v.r.writer.DoneVerifying(t.Context(), verifyHead, requestB); err != nil {
+			t.Fatalf("delete B's request unanswered: %v", err)
+		}
+		timedOut := v.later.Add(verifyTimeout)
+		v.r.fake.Set(timedOut)
+		v.zb.pass(v.pubB, logger, timedOut.UnixMilli())
+		stopped, _ := recordRunsStored(t, v.b)
+		if stopped.Claim != nil || stopped.Generation != v.claimed.Generation || !stopped.markStands(stopped.Hash()) ||
+			stopped.VerifyRetryAt <= timedOut.UnixMilli() || v.pubB.count() != 0 {
+			t.Fatalf("B's give-up left %+v and published %d settlements; want no claim, the generation %d and the mark kept, a backoff ahead, and none",
+				stopped, v.pubB.count(), v.claimed.Generation)
+		}
+		retry := time.UnixMilli(stopped.VerifyRetryAt)
+		v.r.fake.Set(retry)
+		v.zb.pass(v.pubB, logger, retry.UnixMilli())
+		next, _ := recordRunsStored(t, v.b)
+		if next.Claim == nil || next.Generation != v.claimed.Generation || !next.publishingMarked() {
+			t.Fatalf("the claim after the backoff is %+v at generation %d (marked %v); want a claim of generation %d the mark counts for",
+				next.Claim, next.Generation, next.publishingMarked(), v.claimed.Generation)
+		}
+		answer(t, v.r.writer, asked(t, v.zb), v.b)
+		v.zb.pass(v.pubB, logger, retry.UnixMilli())
+		if v.pubB.count() != 1 {
+			t.Fatalf("the answer to the next claim's request published %d settlements, want one", v.pubB.count())
+		}
+		v.sameIdentity(t, crashed, v.pubB.last())
+	})
+
+	// A record re-armed after A's publish -- a new run of the head -- moves the generation the mark
+	// named and drops the mark: the stale claim is reclaimed, not renewed, and the new snapshot
+	// settles, once, at a later generation.
+	t.Run("verify on, a record re-armed after the publish", func(t *testing.T) {
+		v := newVerifyOnRow(t, logger)
+		crashed := settlementsOf(t, []contracts.Envelope{runStuck(t, func(pub Publisher) { v.za.pass(pub, logger, v.now) })})[0]
+		if err := v.a.Record(t.Context(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
+			t.Fatal(err)
+		}
+		rearmed, revision := recordRunsStored(t, v.b)
+		if rearmed.Generation == v.claimed.Generation || rearmed.publishingMarked() {
+			t.Fatalf("the new run left the record at generation %d (marked %v); want it re-armed past %d", rearmed.Generation, rearmed.publishingMarked(), v.claimed.Generation)
+		}
+		cachedAt(t, v.b, verifyRecordKey, revision)
+		v.r.fake.Set(v.later)
+		v.zb.pass(v.pubB, logger, v.later.UnixMilli())
+		v.zb.pass(v.pubB, logger, v.later.UnixMilli())
+		if v.pubB.count() != 0 {
+			t.Fatalf("B published %d settlements before an answer to its own request", v.pubB.count())
+		}
+		answer(t, v.r.writer, asked(t, v.zb), v.a, v.b)
+		v.zb.pass(v.pubB, logger, v.later.UnixMilli())
+		settled := onlySettlement(t, settlementsOf(t, v.pubB.all()), "B's settlement of the re-armed record")
+		if settled.Generation <= crashed.Generation || settled.Snapshot == crashed.Snapshot || len(settled.CheckRuns) != 2 {
+			t.Fatalf("B settled %+v after the re-arm; want the new snapshot, with both runs, past A's generation %d", settled, crashed.Generation)
+		}
+	})
+
+	// A process that published on its answer and died before its mark (MarkSettled) leaves its
+	// claim marked: the process that starts again renews the claim at its generation, asks a verify
+	// request of its own, and publishes the same settlement -- generation, snapshot and dedupe key
+	// -- only on the answer to it; its mark of the settlement clears the publishing mark.
+	t.Run("verify on, a crash after the publish of a marked claim", func(t *testing.T) {
+		v := newVerifyOnRow(t, logger)
+		crashed := runStuck(t, func(pub Publisher) { v.za.pass(pub, logger, v.now) })
+		v.sameIdentity(t, crashed, v.renewsOnAFreshAnswer(t, logger, false))
+		raw, _, _ := storedRaw(t, v.b, verifyRecordKey)
+		if marked, _ := recordRunsStored(t, v.b); !marked.SettledEmitted || marked.Claim != nil || bytes.Contains(raw, []byte(`"publishing"`)) {
+			t.Fatalf("the record after the recovery is not marked settled with its publishing mark cleared: %s", raw)
+		}
+		v.zb.pass(v.pubB, logger, v.later.UnixMilli())
+		if v.pubB.count() != 1 {
+			t.Fatalf("the recovered record settled again: %d settlements", v.pubB.count())
+		}
+	})
+
+	// A marked claim whose publish errors after the stream stored its settlement -- a timeout is an
+	// unknown outcome, not proof of no commit (D3) -- is released keeping its generation and its
+	// mark (ReleaseClaim): the record's next claim takes the same generation, and the settlement it
+	// publishes on its own fresh answer has the same generation, snapshot and dedupe key as the one
+	// the stream stored.
+	t.Run("verify on, a marked claim whose publish errors after the stream stored it", func(t *testing.T) {
+		v := newVerifyOnRow(t, logger)
+		landed := &landedPub{err: errors.New("nats: timeout")}
+		v.za.pass(landed, logger, v.now)
+		if landed.count() != 1 {
+			t.Fatalf("A's publication reached the stream %d times, want once", landed.count())
+		}
+		if released, _ := recordRunsStored(t, v.a); released.Claim != nil || released.Generation != v.claimed.Generation || !released.markStands(released.Hash()) {
+			t.Errorf("the failed publication left %+v; want the claim released at generation %d with the mark kept", released, v.claimed.Generation)
+		}
+		v.za.pass(v.pubA, logger, v.now)
+		answer(t, v.r.writer, asked(t, v.za), v.a)
+		v.za.pass(v.pubA, logger, v.now)
+		if v.pubA.count() != 1 {
+			t.Fatalf("the answer to the next claim's request published %d settlements, want one", v.pubA.count())
+		}
+		v.sameIdentity(t, landed.last(), v.pubA.last())
+	})
+
+	// A holder that dies before its mark published nothing, though the answer to its request
+	// landed while its claim was live: the process that starts again finds the claim stale and
+	// unmarked and reclaims it at the next generation (ReclaimSettlement), publishing nothing; the
+	// holder resuming with the wait it kept publishes nothing on the old answer; and the head
+	// settles once, at the next generation, on the answer to the next claim's request.
+	t.Run("verify on, a crash before the mark with an answered request", func(t *testing.T) {
+		v := newVerifyOnRow(t, logger)
+		v.r.fake.Set(v.later)
+		v.zb.pass(v.pubB, logger, v.later.UnixMilli())
+		if st, _ := recordRunsStored(t, v.b); st.Claim != nil || st.Generation != v.claimed.Generation+1 || v.pubB.count() != 0 {
+			t.Errorf("B's start after the crash published %d settlements and left the record at generation %d with claim %+v; want none, and the record reclaimed at generation %d",
+				v.pubB.count(), st.Generation, st.Claim, v.claimed.Generation+1)
+		}
+		v.za.pass(v.pubA, logger, v.later.UnixMilli())
+		v.zb.pass(v.pubB, logger, v.later.UnixMilli())
+		if v.pubA.count() != 0 || v.pubB.count() != 0 {
+			t.Fatalf("the answer to the unmarked claim's old request %d published %d settlements from A and %d from B, want none", v.old, v.pubA.count(), v.pubB.count())
+		}
+		next, _ := recordRunsStored(t, v.b)
+		if next.Claim == nil || next.Claim.Generation != v.claimed.Generation+1 {
+			t.Fatalf("after the reclaim the record holds claim %+v, want one of generation %d", next.Claim, v.claimed.Generation+1)
+		}
+		request := storedRequest(t, v.b)
+		if request <= v.old {
+			t.Fatalf("the next claim's request is at %d, not past the old one at %d", request, v.old)
+		}
+		answer(t, v.r.writer, request, v.a, v.b)
+		v.za.pass(v.pubA, logger, v.later.UnixMilli())
+		v.zb.pass(v.pubB, logger, v.later.UnixMilli())
+		published := append(v.pubA.all(), v.pubB.all()...)
+		if want := settlementKey(v.claimed.Generation + 1); len(published) != 1 || published[0].DedupeKey != want {
+			t.Fatalf("the answer to the next claim's request published %d settlements from A and %d from B; want one, with the dedupe key %s", v.pubA.count(), v.pubB.count(), want)
+		}
+	})
+
+	t.Run("a rerun on one SHA", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "failure")
+		observeEvidence(t, r.store, o)
+		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+		pub := &recPub{}
+		first := onlySettlement(t, r.settleNow(t, pub, logger, key), "the first run")
+		observeEvidence(t, r.store, sharedRun(t, sharedAppA, 200, "success"))
+		rerun := onlySettlement(t, r.settleNow(t, pub, logger, key), "the rerun")
+		st := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
+		if runOf(t, rerun, o.CheckName).ID != 200 || rerun.Generation <= first.Generation || !slices.Equal(rerun.Passed.Checks, []string{o.CheckName}) ||
+			st.Ext == nil || len(st.Ext.OtherRuns) != 0 {
+			t.Fatalf("the rerun settled %+v after %+v, with other runs %+v", rerun, first, st.Ext)
+		}
+	})
+
+	t.Run("one SHA on two pull requests", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "success")
+		observeEvidence(t, r.store, o)
+		second := o
+		second.Number = "3"
+		observeEvidence(t, r.store, second)
+		pub := &recPub{}
+		settlements := r.settleNow(t, pub, logger, Key(o.Owner, o.Repo, "2", o.SHA), Key(o.Owner, o.Repo, "3", o.SHA))
+		if len(settlements) != 2 {
+			t.Fatalf("%d settlements of one SHA on two pull requests, want one each", len(settlements))
+		}
+		envelopes := pub.all()
+		slices.SortFunc(settlements, func(a, b Summary) int { return strings.Compare(a.Number, b.Number) })
+		if settlements[0].Number != "2" || settlements[1].Number != "3" || !slices.Equal(settlements[0].CheckRuns, settlements[1].CheckRuns) ||
+			settlements[0].Snapshot != settlements[1].Snapshot || envelopes[0].DedupeKey == envelopes[1].DedupeKey {
+			t.Fatalf("the two pull requests' settlements %+v, keys %s and %s, are not one SHA's under two identities", settlements, envelopes[0].DedupeKey, envelopes[1].DedupeKey)
+		}
+	})
+
+	t.Run("a rollback with unsettled observations", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "success")
+		lint := sharedRun(t, sharedAppB, 200, "failure")
+		lint.CheckName = "lint"
+		main := r.mainFold(t)
+		for _, run := range []contracts.CIObservation{o, lint} {
+			if err := main.Record(t.Context(), run); err != nil {
+				t.Fatal(err)
+			}
+			_, wire, _ := storedRaw(t, r.store, Key(o.Owner, o.Repo, o.Number, o.SHA))
+			if wire["ext"] != nil || string(wire["schema"]) != "1" {
+				t.Fatalf("main's write did not store schema 1 with no ext: %v", wire)
+			}
+		}
+		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+		written := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
+		pub := &recPub{}
+		if settlements := r.settleNow(t, pub, logger, key); len(settlements) != 0 {
+			t.Fatalf("this build settled main's record before it bridged it: %+v", settlements)
+		}
+		if settlements := r.settleNow(t, pub, logger, key); len(settlements) != 0 {
+			t.Fatalf("Option X's guarded rollback record settled before a read: %+v", settlements)
+		}
+		value := evidenceOf(t, r.store, o)
+		liveGuard(t, value, o)
+		liveGuard(t, value, lint)
+		assertEvidenceAsk(t, r.store, o, true)
+		if _, _, err := r.writer.RecordAnswer(t.Context(), ReadAnswerOf(evidenceHeadOf(o),
+			cievidence.ReadPoint{Boundary: value.Seq, ReadAt: evidenceReadTime()}, []contracts.CIObservation{o, lint}, nil)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.writer.RecordRuns(t.Context(), []contracts.CIObservation{o, lint}); err != nil {
+			t.Fatal(err)
+		}
+		settled := onlySettlement(t, r.settleNow(t, pub, logger, key), "the bridged record")
+		if runOf(t, settled, o.CheckName).ID != 100 || runOf(t, settled, "lint").ID != 200 || !slices.Equal(settled.Failed.Checks, []string{"lint"}) ||
+			settled.Generation < written.Generation {
+			t.Fatalf("the settlement after the rollback %+v lacks main's runs or goes back from main's generation %d", settled, written.Generation)
+		}
+	})
+
+	t.Run("a write of main's build", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "success")
+		observeEvidence(t, r.store, o)
+		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+		pub := &recPub{}
+		first := onlySettlement(t, r.settleNow(t, pub, logger, key), "this build's record")
+		if err := r.mainFold(t).Record(t.Context(), sharedRun(t, sharedAppB, 200, "failure")); err != nil {
+			t.Fatal(err)
+		}
+		var after []Summary
+		for range 2 {
+			after = append(after, r.settleNow(t, pub, logger, key)...)
+		}
+		settled := onlySettlement(t, after, "the record main wrote")
+		if run := runOf(t, settled, o.CheckName); run.ID != 200 || settled.Generation <= first.Generation || !slices.Equal(settled.Failed.Checks, []string{o.CheckName}) {
+			t.Fatalf("the settlement after main's write %+v is not its run 200, failed, at a later generation than %d", settled, first.Generation)
+		}
+	})
+
+	t.Run("a claim of main's build", func(t *testing.T) {
+		r := newBridgeRig(t)
+		key := mainBuildHead.key()
+		raw := mainBuildFile(t, "settled-with-claim.json")
+		putRaw(t, r.store, key, raw)
+		r.fake.Advance(5 * time.Second)
+		pub := &recPub{}
+		runSummaryTick(r.store, pub, 5*time.Second, logger)
+		if stored, _, _ := storedRaw(t, r.store, key); pub.count() != 0 || !bytes.Equal(stored, raw) {
+			t.Fatalf("this build published %d settlements of main's claim, or wrote its record", pub.count())
+		}
+	})
+
+	t.Run("a write of this build over a settlement main published whose groups differ", func(t *testing.T) {
+		r := newBridgeRig(t)
+		runs := []contracts.CIObservation{sharedRun(t, sharedAppA, 100, "failure"), sharedRun(t, sharedAppB, 200, "success")}
+		for _, run := range runs {
+			observeEvidence(t, r.store, run)
+		}
+		o := runs[0]
+		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+		published := settleAsTheBuildBefore(t, r.store, key)
+		if _, err := r.writer.RecordRuns(t.Context(), runs); err != nil {
+			t.Fatal(err)
+		}
+		settled := onlySettlement(t, r.settleNow(t, &recPub{}, logger, key), "the record main settled")
+		if settled.Generation != published.Generation+1 || runOf(t, settled, o.CheckName).ID != 200 || !slices.Equal(settled.Failed.Checks, []string{o.CheckName}) {
+			t.Fatalf("the settlement over main's %+v is %+v, want the same ids at the next generation, failed", published, settled)
+		}
+	})
+}
+
+// Where two Apps' runs share a name, the record's entry of the name is the whole run of highest
+// check-run id, whichever arrives first: App B's pass at 200 over App A's failure at 100, with App
+// B's App id, link, status, conclusion and time; App A's newest run stands beside it in Ext's
+// OtherRuns. The settlement's check_runs names that run, its id and its word.
+func TestASharedNameProjectsItsRunOfHighestIDWhole(t *testing.T) {
+	for _, lowerFirst := range []bool{true, false} {
+		t.Run("the lower id first "+strconv.FormatBool(lowerFirst), func(t *testing.T) {
+			r := newBridgeRig(t)
+			low, high := sharedRun(t, sharedAppA, 100, "failure"), sharedRun(t, sharedAppB, 200, "success")
+			runs := []contracts.CIObservation{low, high}
+			if !lowerFirst {
+				runs = []contracts.CIObservation{high, low}
+			}
+			for _, run := range runs {
+				observeEvidence(t, r.store, run)
+			}
+			st := getState(t, r.store, low.Owner, low.Repo, low.Number, low.SHA)
+			want := Check{Name: high.CheckName, CheckRunID: 200, AppID: sharedAppB[0], URL: high.URL, Status: "completed", Conclusion: "success", ObservedAt: high.CompletedAt}
+			if st.Checks[high.CheckName] != want {
+				t.Fatalf("the record's entry is %+v, want App B's run 200 whole: %+v", st.Checks[high.CheckName], want)
+			}
+			if st.Ext == nil || len(st.Ext.OtherRuns) != 1 || st.Ext.OtherRuns[0].CheckRunID != 100 || st.Ext.OtherRuns[0].AppID != sharedAppA[0] {
+				t.Fatalf("the record keeps %+v beside the entry, want App A's run 100", st.Ext)
+			}
+			settled := onlySettlement(t, r.settleNow(t, &recPub{}, logging.New("test"), Key(low.Owner, low.Repo, low.Number, low.SHA)), "the shared name")
+			if run := runOf(t, settled, high.CheckName); run != (CheckRunRef{Name: high.CheckName, ID: 200, Conclusion: "success"}) || len(settled.CheckRuns) != 1 {
+				t.Fatalf("the settlement names %+v, want App B's run 200 alone", settled.CheckRuns)
+			}
+		})
+	}
+}
+
+// The shared-name sequence: App A fails at id 100, App B passes at 200, App A passes at 300 and App
+// B fails at 400. Each settlement names the name's run of highest id so far, so its id never goes
+// down, while the App whose failure puts the name in failed changes: App A's own run at 100, App A's
+// failure below App B's pass at 200, none at 300, and App B's at 400.
+func TestASharedNamesIDNeverGoesDownWhenTheFailingAppChanges(t *testing.T) {
+	r := newBridgeRig(t)
+	pub := &recPub{}
+	var lastID, lastGeneration uint64
+	for i, step := range []struct {
+		app        [2]string
+		id         uint64
+		conclusion string
+		failed     bool
+	}{
+		{sharedAppA, 100, "failure", true},
+		{sharedAppB, 200, "success", true},
+		{sharedAppA, 300, "success", false},
+		{sharedAppB, 400, "failure", true},
+	} {
+		o := sharedRun(t, step.app, step.id, step.conclusion)
+		observeEvidence(t, r.store, o)
+		settled := onlySettlement(t, r.settleNow(t, pub, logging.New("test"), Key(o.Owner, o.Repo, o.Number, o.SHA)), fmt.Sprintf("step %d", i))
+		run := runOf(t, settled, o.CheckName)
+		if run.ID != step.id || run.ID < lastID || i > 0 && settled.Generation <= lastGeneration {
+			t.Fatalf("step %d settled %+v at generation %d after id %d at %d", i, run, settled.Generation, lastID, lastGeneration)
+		}
+		if failed := slices.Contains(settled.Failed.Checks, o.CheckName); failed != step.failed {
+			t.Fatalf("step %d: the name is failed %t, want %t: %+v", i, failed, step.failed, settled)
+		}
+		lastID, lastGeneration = run.ID, settled.Generation
 	}
 }

@@ -57,7 +57,11 @@ jobs:
           MODELS_TOOLS_DIR: ${{ runner.temp }}/model-tools
         run: '"$RUNNER_TEMP/models" run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12'
       # Every model of the manifest, one leg each, at the run's depth, or the models a dispatch
-      # names: Bazel decided that the job runs, so no change list narrows the models here.
+      # names: Bazel decided that the job runs, so no change list narrows the models here. A depth
+      # with legs gives one entry for each leg, so ci-fold's ci depth runs as ci-fold/model,
+      # ci-fold/quint-faults, which searches each Quint planted fault with TLC, and
+      # ci-fold/go-faults, which runs each Go planted fault after its plain Go replay
+      # (tests/models/README.md, depths.<depth>.legs).
       - name: Select models
         id: select
         env:

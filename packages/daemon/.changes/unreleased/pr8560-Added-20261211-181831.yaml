@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The daemon's tests read each settlement of
+  `packages/contracts/fixtures/checks-settlement/shared-name-apps.json`, two GitHub Apps' check runs
+  of one name, a `neutral` run and a `pending` status created after a `success`, in the order
+  Envoy's listener published them: the decoder gives each run its id and word, names the `neutral`
+  run skipped where the listener grouped it skipped, keeps the failed and cancelled names and the
+  terminal statuses, and reads nothing of `all_statuses`; and each settlement applies as newer than
+  the fence it meets, so the pull request fails the shared name exactly where the settlement does.
+  The intake test that runs Envoy's listener first makes the CI evidence bucket with natsd's
+  `-ci-evidence-at`, since that listener opens the bucket and never makes it.
+time: 2026-12-11T18:18:31Z
+custom:
+    Issue: pr8560
