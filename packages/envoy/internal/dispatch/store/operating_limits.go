@@ -7,7 +7,7 @@ var _ = oplimit.Declare(
 	oplimit.Count("RoomsPoolSize", RoomsPoolSize, "Maximum number of connections in the pool that loads documents into rooms."),
 	oplimit.Count("roomAppendsPoolSize", roomAppendsPoolSize, "Maximum number of connections in the pool that saves document edits from browsers."),
 	oplimit.Count("healthPoolSize", healthPoolSize, "Maximum number of connections in the pool for the boot and /healthz probes (application_name=dispatch-health), which check whether Postgres answers and which schema it has."),
-	oplimit.Count("LeasePoolSize", LeasePoolSize, "Number of connections in the pool for work that must run on only one server at a time. Each named lease caller and each concurrent caller for an intake or keyword fill hold reserves its own connection. The keyword fill also writes its batches through this pool."),
+	oplimit.Count("LeasePoolSize", LeasePoolSize, "Number of connections in the pool for work that must run on only one server at a time. Each named lease caller and each concurrent caller for an intake, keyword fill, search upkeep or embedding queue hold reserves its own connection. The keyword fill and search upkeep also write their batches through this pool."),
 	oplimit.Count("outboxPoolSize", outboxPoolSize, "Maximum number of connections in the events outbox pool. The outbox uses the pool to read and record events, publish notifications, and take and renew its publisher hold."),
 	oplimit.Count("compactionPoolSize", compactionPoolSize, "Maximum number of connections in the pool that reads and writes documents during compaction."),
 	oplimit.Count("textTreePoolSize", textTreePoolSize, "Maximum number of connections in the pool that reads stored texts and writes their display trees during the background fill."),

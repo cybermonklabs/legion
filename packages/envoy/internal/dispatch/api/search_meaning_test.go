@@ -18,11 +18,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -132,9 +135,52 @@ func defaultVector() []float32 { return angledVector(0, 1) }
 // alone.
 func issueEmbeddingText(title, spec string) string { return title + "\n\n" + spec + "\n" }
 
+// Drain the committed writes through upkeep, then stop it so a test controls the next enqueue.
+func applySearchUpkeep(t *testing.T, database *store.Store) {
+	t.Helper()
+	leases := storetest.RawLeases(t, database.Pool)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		upkeep.Run(ctx, upkeep.Config{Leases: leases})
+	}()
+	defer func() { cancel(); testwait.Receive(t, "the search upkeep worker to stop", done) }()
+	testwait.Eventually(t, "committed issue texts to reach the embedding queue", func() bool {
+		var ready bool
+		if err := database.Pool.QueryRow(ctx, `select activated_at is not null
+			and not exists (select from search_upkeep_marks where source=any($1)) from search_upkeep_state where id`,
+			upkeep.OwnSources).Scan(&ready); err != nil {
+			t.Fatal(err)
+		}
+		return ready
+	})
+}
+
+func heldSearchQueue(t *testing.T, database *store.Store, embedder embed.Embedder) (embedqueue.Deps, func()) {
+	t.Helper()
+	deps := embedqueue.Deps{Store: database, Embedder: embedder, Holder: uuid.New()}
+	hold, err := duty.TryHold(t.Context(), storetest.RawLeases(t, database.Pool), embedqueue.HoldName,
+		deps.Holder, duty.HoldOptions{TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second})
+	if err != nil || hold == nil {
+		t.Fatalf("take the test queue hold: %v", err)
+	}
+	release := sync.OnceFunc(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := hold.Release(ctx); err != nil {
+			t.Errorf("release the test queue hold: %v", err)
+		}
+	})
+	testcleanup.Add(t, release)
+	return deps, release
+}
+
 func processAllPending(t *testing.T, database *store.Store, embedder embed.Embedder) {
 	t.Helper()
-	deps := embedqueue.Deps{Store: database, Embedder: embedder}
+	applySearchUpkeep(t, database)
+	deps, release := heldSearchQueue(t, database, embedder)
+	defer release()
 	for {
 		succeeded, failed, blocked, _, err := embedqueue.ProcessBatch(context.Background(), deps)
 		if err != nil {
@@ -741,7 +787,7 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 
 	// The outage put every row into retry backoff; bring their next attempt to now rather than
 	// wait it out, as the queue's own scan would once the backoff passed.
-	if _, err := database.Pool.Exec(ctx, "update embeddings set next_attempt_at = now() where embedded_hash is distinct from content_hash"); err != nil {
+	if _, err := database.Pool.Exec(ctx, "update embedding_queue set next_attempt_at = now() where not dead"); err != nil {
 		t.Fatalf("end the retry backoff: %v", err)
 	}
 	healthy.Store(true)

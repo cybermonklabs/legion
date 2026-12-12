@@ -8,9 +8,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+type identityDB interface {
+	duty.Holds
+	store.Queryer
+}
 
 // activeIdentity returns the embedder identity the embedding queue of every server process works
 // for, the one row of embedder_active (migration 20261101030538), deciding it first when it must.
@@ -34,7 +40,7 @@ import (
 // identity a looker writes is then one a live process carries, which every other looker keeps.
 // Two processes that looked before they registered, with different embedders and no live carrier,
 // would each make its own identity active in turn and drop the other's vectors.
-func activeIdentity(ctx context.Context, pool *store.Pool, own string) (string, error) {
+func activeIdentity(ctx context.Context, pool identityDB, own string) (string, error) {
 	for range 3 {
 		var active string
 		err := pool.QueryRow(ctx, `select identity from embedder_active`).Scan(&active)

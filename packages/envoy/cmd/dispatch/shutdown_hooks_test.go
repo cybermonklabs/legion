@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,7 +50,9 @@ const inFlightSettleDelay = 400 * time.Millisecond
 // lock; for the timer's settlement beside it, which fails at once if that settlement committed
 // before the row took the lock; and for Shutdown's, which fails at once if Shutdown's drain budget
 // stopped it short of the lock. The row logs the time from the edit to the title change queued
-// behind the lock, which sizes inFlightSettleDelay.
+// behind the lock, which sizes inFlightSettleDelay. Before the edit, the row waits for search
+// upkeep to apply the marks the issue's create left (waitForSearchUpkeepToApplyTheIssue), so its
+// worker has finished taking the issue's lock before the row starts its timed edit.
 func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *testing.T) {
 	// Not parallel: the test must take the issue's lock before the edit's timer fires,
 	// inFlightSettleDelay after the edit, and load could stretch the steps between past that.
@@ -60,6 +63,7 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	})
 	process.waitHealthy(t)
 	key, artifactID := process.createIssue(t)
+	waitForSearchUpkeepToApplyTheIssue(t, database, key)
 	process.editOwingSettlement(t, database, artifactID)
 	edited := time.Now()
 
@@ -145,6 +149,25 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	process.WaitExit(t, "SIGTERM")
 	t.Logf("released the issue lock with settlement backends %v waiting; exited %v after SIGTERM", waiting, time.Since(signalled))
 	process.checkSettledAtShutdown(t, database, artifactID)
+}
+
+// waitForSearchUpkeepToApplyTheIssue waits, through internal/testwait with no bound of its own,
+// for search upkeep to have activated and applied every mark of the issue key (upkeep.OwnSources).
+// Until then its worker takes the issue's owner lock - the activation's reconciliation of the
+// issue's pending text, or the batch that applies its marks (store.LockOwners) - so the row waits
+// until the worker has finished taking that lock before it starts its timed edit.
+func waitForSearchUpkeepToApplyTheIssue(t *testing.T, database *store.Store, key string) {
+	t.Helper()
+	testwait.Until(t, "search upkeep to activate and apply every mark of "+key, func() (bool, bool) {
+		var applied bool
+		if err := database.Pool.QueryRow(context.Background(), `select
+			coalesce((select activated_at is not null and marking from search_upkeep_state), false)
+			and not exists (select from search_upkeep_marks where source = any($1) and key = $2)`,
+			upkeep.OwnSources, key).Scan(&applied); err != nil {
+			t.Fatalf("read search upkeep's state and the marks of %s: %v", key, err)
+		}
+		return applied, applied
+	})
 }
 
 // waitForRenameBehind returns the title change's backend PID once it queues behind holder's

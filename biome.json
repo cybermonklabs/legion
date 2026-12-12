@@ -41,6 +41,7 @@
       "!!packages/envoy/internal/testnats/testdata",
       "!!packages/envoy/internal/bus/testdata/room-replies",
       "!!packages/envoy/infra/scripts/testdata",
+      "!!packages/envoy/loadtest/testdata/replay-succeeded.fixture.json",
       "!!packages/envoy/cmd/cipher/testdata/broker-answers",
       "!!packages/envoy/internal/cipher/api/testdata",
       "!!.github/scripts/testdata/go-cpu",

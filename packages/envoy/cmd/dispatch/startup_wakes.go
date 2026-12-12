@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
@@ -95,6 +96,9 @@ func (startup *startupState) configureWakes() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	// The search upkeep worker's wake (upkeep.Run): the upkeep mark triggers notify upkeep.Channel
+	// at the commit of each write that left marks to apply.
+	upkeepWake := listenerHub.Wake(upkeep.Channel)
 	startup.listenerHub = listenerHub
 	startup.wakes = startupWakes{
 		embeddings:           embeddingsWake,
@@ -115,5 +119,6 @@ func (startup *startupState) configureWakes() {
 		deployFanOut:         deployFanOutWake,
 		textVersionsEvents:   textVersionsEventsWake,
 		textVersionsReleased: textVersionsReleasedWake,
+		upkeep:               upkeepWake,
 	}
 }

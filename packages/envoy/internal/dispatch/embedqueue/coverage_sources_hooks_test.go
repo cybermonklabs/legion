@@ -38,14 +38,14 @@ func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
 	t.Cleanup(restore)
 	hold, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the transaction that holds search_coverage_counts: %v", err)
+		t.Fatalf("begin the transaction that holds search_upkeep_counts: %v", err)
 	}
 	t.Cleanup(func() { _ = hold.Rollback(context.Background()) })
-	if _, err := hold.Exec(ctx, `lock table search_coverage_counts in access exclusive mode`); err != nil {
-		t.Fatalf("lock search_coverage_counts: %v", err)
+	if _, err := hold.Exec(ctx, `lock table search_upkeep_counts in access exclusive mode`); err != nil {
+		t.Fatalf("lock search_upkeep_counts: %v", err)
 	}
 
-	if err := Cover(ctx, deps); err != nil {
+	if err := testCover(t, ctx, deps); err != nil {
 		t.Fatalf("Cover with its report past the bound = %v, want nil: the steps before the report are done", err)
 	}
 	// The first pass has returned, with the lock still held: the bound is production's again for
@@ -67,9 +67,9 @@ func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
 	}
 
 	if err := hold.Rollback(ctx); err != nil {
-		t.Fatalf("release the lock on search_coverage_counts: %v", err)
+		t.Fatalf("release the lock on search_upkeep_counts: %v", err)
 	}
-	if err := Cover(ctx, deps); err != nil {
+	if err := testCover(t, ctx, deps); err != nil {
 		t.Fatalf("Cover once the lock is released = %v, want nil", err)
 	}
 	ordinary := passRecords(records, slog.LevelInfo, "dispatch embedqueue: coverage pass")

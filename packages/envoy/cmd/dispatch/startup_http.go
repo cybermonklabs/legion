@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/listenfd"
 )
 
@@ -26,7 +27,7 @@ func (state *startupState) prepareServer() {
 	boot, natsClient := state.boot, state.natsClient
 	cancel := state.cancel
 	postSystemMessage := &state.postSystemMessage
-	answersLatency, waitIntakes, waitCancel := state.answersLatency, state.waitIntakes, state.waitCancel
+	waitIntakes, waitCancel := state.waitIntakes, state.waitCancel
 	leases := state.leases
 	textVersionsLeases := leases.textVersions
 	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
@@ -57,19 +58,17 @@ func (state *startupState) prepareServer() {
 	// per pass: one process holds its duty.Hold (search-text-versions-fill) for as long as it
 	// serves and fills, its passes woken by every commit that wrote an event (its own wake on
 	// api.EventsChannel, which configureWakes registers), and every other process stands by for the
-	// hold, woken by a hold's release and a 10 s retry. A lease taken per pass (duty.RunWoken)
-	// would move the fill between processes from pass to pass, and the pause each batch asks first
-	// reads the answers reads of the process that writes (answersLatency). Its goroutine starts
-	// here, once all it runs with exists, but the fill takes nothing and writes nothing until
-	// serving closes, after the server listens and the registry of live server processes admits
-	// this process (joinRegistry, in serve). So it never runs inside a migration, and never in a
-	// process that the registry refuses or is still waiting to admit: its pause reads the answers
-	// reads this process serves, and a process the registry has not admitted serves none. Every way
-	// out from here waits for the fill (waitFill) only once ctx is cancelled, or exits without
-	// waiting for it: once ctx is cancelled, a fill still waiting for serving returns at once,
-	// having taken nothing, and a serving fill commits or rolls back its batch in flight and
-	// releases its hold through the pool, before the pool closes. DISPATCH_SEARCH_FILL=off starts
-	// no fill at all: the process says so once, with whether each table the fill writes holds a row
+	// hold, woken by a hold's release and a 10 s retry. The holder reads the database's load on
+	// the lease pool before it starts each batch, reusing any reading from the last second.
+	// Its goroutine starts here, but the fill takes nothing and writes nothing until serving
+	// closes, after the server listens and the registry of live server processes admits this
+	// process (joinRegistry, in serve). So it never runs inside a migration, and never in a
+	// process that the registry refuses or is still waiting to admit. Every way out from here
+	// waits for the fill (waitFill) only once ctx is cancelled, or exits without waiting for it:
+	// once ctx is cancelled, a fill still waiting for serving returns at once, having taken
+	// nothing, and a serving fill commits or rolls back its batch in flight and releases its hold
+	// through the pool, before the pool closes. DISPATCH_SEARCH_FILL=off starts no fill at all:
+	// the process says so once, with whether each table the fill writes holds a row
 	// (searchFillTableRows), and fillStopped is closed from the start, so nothing waits for it.
 	serving := make(chan struct{})
 	fillStopped := make(chan struct{})
@@ -87,7 +86,8 @@ func (state *startupState) prepareServer() {
 			if err := textversions.Run(ctx, textversions.Config{
 				Leases:         textVersionsLeases,
 				Horizon:        background.EventHorizon(),
-				Latency:        answersLatency,
+				LoadSignal:     textversions.NewLoadSignal(textVersionsLeases),
+				PauseBackends:  boot.TextFillPauseBackends,
 				Serving:        serving,
 				Events:         textVersionsEventsWake,
 				Released:       textVersionsReleasedWake,
@@ -100,19 +100,11 @@ func (state *startupState) prepareServer() {
 	}
 	// waitFill waits for the keyword fill to stop; only a cancelled ctx stops it.
 	waitFill := func() { <-fillStopped }
-	// The search coverage counts loop (embedqueue.RunCounts) keeps the counts GET
-	// /api/v1/search/coverage reads: it fills them where no fill has ended, folds the delta rows the
-	// counting triggers write every 10 s, and recounts every kind, each recount starting 11 minutes
-	// less the recount's bound (coverageRecountTimeout) after the one before started, or at a random
-	// time from 10 minutes up to that while the bound is under a minute, so a write the triggers
-	// missed is counted within 11 minutes. It starts at every start, with an embedder or with none,
-	// since the counts follow every write whatever embeds; its goroutine starts here, but like the
-	// keyword fill it takes nothing and writes nothing until serving closes, so no start waits for a
-	// count and the route answers 503 SEARCH_COVERAGE_NOT_FILLED until the first fill ends. Every
-	// way out from here waits for it (waitCounts) before the pool closes: once ctx is cancelled it
-	// returns at once, rolling back the fill, fold or recount in flight. The four
-	// DISPATCH_TEST_COVERAGE_* settings, which only dispatchd-test takes, shorten the fill's
-	// timeout, its first retry bound and the route's bound, and make fills fail, for a test of each
+	// Keep folding and recounting the release before's counts while its triggers stand.
+	// Separately repair upkeep counts after the upkeep worker activates them. Both
+	// loops start after serving, with or without an embedder, and stop before the pool closes.
+	// The four DISPATCH_TEST_COVERAGE_* settings, which only dispatchd-test takes, shorten the kept
+	// fill's timeout, its first retry bound and the route's bound, and make fills fail
 	// (applyCoverageSettings, which the production build answers with nothing).
 	applyCoverageSettings(boot)
 	countsStopped := make(chan struct{})
@@ -120,10 +112,18 @@ func (state *startupState) prepareServer() {
 		defer close(countsStopped)
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
-	waitCounts := func() { <-countsStopped }
-	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop
-	// and its merge-group cancel worker and will not serve: it cancels ctx, waits for all four to
-	// stop, which releases the intakes' holds and the events the cancel worker left waiting, and
+	upkeepRecountStopped := make(chan struct{})
+	go func() {
+		defer close(upkeepRecountStopped)
+		embedqueue.RunUpkeepRecount(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
+	}()
+	waitCounts := func() {
+		<-countsStopped
+		<-upkeepRecountStopped
+	}
+	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its two counts
+	// loops and its merge-group cancel worker and will not serve: it cancels ctx, waits for all five
+	// to stop, which releases the intakes' holds and the events the cancel worker left waiting, and
 	// exits 1. The deferred stop (stopIntakesOnExit) does not run on an os.Exit, so every exit here
 	// goes through this.
 	exitAfterIntakes := func() {
@@ -151,6 +151,7 @@ func (state *startupState) serve() {
 	exitAfterIntakes, embedder := state.exitAfterIntakes, state.embedder
 	dashboardBuild, signingKey := state.dashboardBuild, state.signingKey
 	registryPruneLeases := state.leases.registryPrune
+	upkeepLeases, upkeepWake := state.leases.upkeep, state.wakes.upkeep
 	documentService, appCtx := state.documentService, state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
@@ -241,25 +242,35 @@ func (state *startupState) serve() {
 	// refused would exit having dropped them. Registered, every process that looks is a live
 	// carrier of its own identity, so all of them keep the identity a live process carries or
 	// take the same earliest-started carrier's. Nothing written while this process waited for
-	// admission is missed: the rows those writes made pending stay so until a queue's scan claims
-	// them, and a notification that arrived meanwhile waits in the wake's buffer of one
+	// admission is missed: the rows those writes made pending stay so until the holder's scan
+	// takes them, and a notification that arrived meanwhile waits in the wake's buffer of one
 	// (pglisten.Hub.Wake).
-	state.startEmbeddingQueue()
+	embeddingStopped := state.startEmbeddingQueue()
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
-	// loop, whose goroutines prepareServer started, begin.
+	// loops, whose goroutines prepareServer started, begin, and search upkeep starts. Search
+	// upkeep's and the embedding queue's releases of their holds as the process stops are bounded
+	// like the keyword fill's (boot.SearchFillReleaseTimeout), which only a test process shortens.
 	close(serving)
+	upkeepStopped := make(chan struct{})
+	go func() {
+		defer close(upkeepStopped)
+		upkeep.Run(ctx, upkeep.Config{Leases: upkeepLeases, Wake: upkeepWake, ReleaseTimeout: boot.SearchFillReleaseTimeout})
+	}()
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
-	// its hold is released before the pool closes, and so is the coverage counts loop, whose
-	// statement in flight rolls back through the pool, and the merge-group cancel's worker, which
-	// releases through the pool the events it left waiting.
+	// its hold is released before the pool closes, and so are the coverage counts loops, whose
+	// statements in flight roll back through the pool, the merge-group cancel's worker, which
+	// releases through the pool the events it left waiting, and search upkeep and the embedding
+	// queue, which release their holds through it.
 	waitBackground := func() {
 		background.Wait()
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
 		waitCancel()
+		<-upkeepStopped
+		<-embeddingStopped
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	exitDeadline, err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
@@ -277,20 +288,25 @@ func (state *startupState) serve() {
 // embedqueue.Run no-ops when its own Deps.Embedder is nil, so startEmbeddingQueue always starts
 // it: the server's embedding queue keeps coverage itself, so a later deploy that gives meaning
 // search a place to embed needs no other wiring change and no person-run step to cover existing
-// content. It gets a rate-limited wrapper around the same client api.Deps holds unwrapped
-// (embedder, the Embedder option configureRuntime gives BuildAppContext): pacing only the queue's
-// calls - never a live search request's own query embedding, which always goes straight through
-// the unwrapped client - is what keeps saturating background work from taking live search down
-// with it (embed.RateLimitedEmbedder's own doc comment has the AIMD mechanism and the headroom
-// this leaves). Deps.Paced makes the wrapper and keeps it as the queue's pace, so the pace's
-// wait renews the queue's claim on the rows it waits to embed, and a canary that meets an
-// outage backs the pace off. A nil embedder (meaning search off) stays nil rather than becoming
-// a non-nil wrapper around nothing, which embedqueue.Run's own nil check depends on.
-func (state *startupState) startEmbeddingQueue() {
+// content. Deps.Paced wraps the embedder in the queue's pace and bounds each model call
+// (embed.RateLimitedEmbedder and embed.Bounded), while API query embeddings use the same client
+// unwrapped so a background throttle does not delay searches. A canary that meets an outage backs
+// the pace off. A nil embedder (meaning search off) stays nil rather than becoming a non-nil
+// wrapper around nothing, which embedqueue.Run's own nil check depends on.
+// The returned channel closes once the queue stops and releases its hold, before the pool closes.
+func (state *startupState) startEmbeddingQueue() <-chan struct{} {
 	if state.embedder != nil {
 		slog.Info("dispatch: starting embedding queue")
 	}
-	go embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		embedqueue.Run(state.ctx, embedqueue.Deps{
+			Store: state.database, Embedder: state.embedder, Leases: state.leases.embeddingQueue,
+			Wake: state.wakes.embeddings, ReleaseTimeout: state.boot.SearchFillReleaseTimeout,
+		}.Paced())
+	}()
+	return stopped
 }
 
 const (

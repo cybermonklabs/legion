@@ -147,6 +147,7 @@ go_test(
         "visibility_census_seed_test.go",
         "visibility_census_test.go",
         "visibility_comparison_test.go",
+        "window_enqueue_test.go",
         "windows_owed_backfill_test.go",
     ],
     data = [
@@ -154,6 +155,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":refs"],
+    embedsrcs = ["testdata/enqueue_each_window.sql"],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
@@ -172,6 +174,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/explaintest",

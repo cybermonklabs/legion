@@ -153,6 +153,17 @@ Reads at a cut stay correct until then, and slower.
 
 - `20261120140008_events_project_setting`, `(project_key, seq desc) include (created_at)` over the project setting types: the default assignee and the gated steps of a project at the cut (the `projects` shadow).
 
+**Search upkeep keeps the queue and coverage counts outside the request's transaction.**
+Migration `20261202065012_search_upkeep_tables` creates `embedding_queue` for waiting text and retry state, separate from the vector in `embeddings`.
+`search_upkeep_marks` records changes in the writer's transaction.
+The worker applies each committed mark and deletes it in one later transaction.
+`search_upkeep_mark_texts` keeps old markdown if a mark's version changes in place or disappears, and `search_upkeep_enqueues` records each owed issue-text enqueue and its originating transaction.
+`search_upkeep_counts` and `search_upkeep_issues` hold the applied counts and issue classes; `search_upkeep_state` holds the fleet gate and age-fill state.
+The slot table serializes competing writes of an issue or window owner, and `search_upkeep_window_ages` indexes the text time of stored windows without a queue row.
+Migration `20261202065151_server_processes_search_upkeep` creates `server_process_search_upkeep`, one row per process of this build keyed by its instance, which the fleet gate reads, instead of adding a column to `server_processes`, so it takes no lock on that table (the [registration migration](migrations/20261202065151_server_processes_search_upkeep.up.sql) and [fleet-gate documentation](../upkeep/doc.go)).
+The new triggers record marks and maintain the ages; truncate triggers reset the affected coverage state, preserve outstanding markdown on `artifact_versions`, or refuse a truncate of `embedding_queue`, which must use `DELETE` instead.
+During the expand release the previous release's triggers still do their work in the write's transaction; `kepttriggers/drop.sql` lets tests and replay use the schema the next release's contract step leaves.
+
 **The keyword table holds each past version of the searchable text.**
 Migration `20261120021308_search_text_versions` creates two tables, with no foreign key.
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask, with the vector of that text.
@@ -160,7 +171,10 @@ A new version is a new row, and a row is updated in three cases alone: the fill'
 `search_text_versions_fill` holds the one cursor row of the keyword fill (`internal/dispatch/textversions`): every event at or below its `event_id` has its rows.
 Its `rules` is the lowest rules version that wrote the rows up to the cursor; a batch of a higher version that finds a lower one stored reads again what that version passed over before it writes past the cursor, and only that re-read raises the column.
 The fill writes both tables from the event log while Dispatch serves, under the hold `search-text-versions-fill`.
-It pauses while an answers read that its process serves takes longer than 800 ms (`../../../cmd/dispatch/README.md`, "Background loops").
+Only the holder reads the count of other client backends in a transaction on the same database, in one statement on the lease pool and outside its batches.
+It checks before each batch and each second while paused, at most once a second.
+It pauses at or above `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` and continues below it.
+The [setting declaration](../../../cmd/dispatch/settings_search.go) and [pause policy](../textversions/pause.go) record the default, its load-test calibration and how the pause handles an unreadable sample.
 No migration writes a row of either table, except migration `20261202072449`, whose volatile default on `search_text_versions_fill.token` rewrites the one cursor row to give it a token.
 
 Migration `20261202072449_search_text_versions_spec` lets a replaced issue version store its spec's vector once.

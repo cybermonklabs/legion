@@ -54,7 +54,7 @@ function fakePostgres(bin: string): void {
     `#!/bin/bash
 case "$*" in
   *rolsuper*) echo "\${PG_SUPER:-t}";;
-  *max_connections*) echo "\${PG_CONNECTIONS:-1030}";;
+  *max_connections*) echo "\${PG_CONNECTIONS:-1062}";;
   *max_prepared_transactions*) echo "\${PG_PREPARED:-10}";;
 esac
 `,
@@ -1207,7 +1207,7 @@ esac`
   );
   expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8")).postgresql).toEqual({
     rolsuper: true,
-    max_connections: 1030,
+    max_connections: 1062,
     max_prepared_transactions: 10,
   });
   expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8")).step_exit_codes).toEqual([

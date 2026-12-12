@@ -78,8 +78,8 @@ const stagedPastTheRun = 24 * time.Hour
 // its request until the drain's line and reads that order from the process's lines. Two rows set
 // it: TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument, whose request waits
 // behind the issue's lock until the drain's line, and
-// TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget, whose keyword fill's release
-// on the frozen database (quickFillRelease) ends inside it, as a deployment's five-second release
+// TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget, whose search holds' releases
+// on the frozen database (quickFillRelease) end inside it, as a deployment's five-second release
 // ends inside its eleven-second drain.
 const quickHTTPDrain = 200 * time.Millisecond
 
@@ -1025,11 +1025,12 @@ func TestSIGTERMWithAnEditorConnectedSettlesItsDocumentBeforeExit(t *testing.T) 
 	}
 }
 
-// quickFillRelease bounds the keyword fill's release of its hold as the process stops
-// (DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT, textversions.Config.ReleaseTimeout) in the row below,
-// in place of the hold's five-second renewal interval: against quickHTTPDrain it keeps a
-// deployment's five seconds against its eleven-second drain, 5 : 11, so on the frozen database the
-// release ends inside the drain, as it does in a deployment.
+// quickFillRelease bounds the search holds' releases as the process stops
+// (DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT) in the row below: the keyword fill's
+// (textversions.Config.ReleaseTimeout), in place of the hold's five-second renewal interval, and
+// search upkeep's (upkeep.Config.ReleaseTimeout), in place of its two seconds. Against
+// quickHTTPDrain it keeps a deployment's five seconds against its eleven-second drain, 5 : 11, so
+// on the frozen database each release ends inside the drain, as it does in a deployment.
 const quickFillRelease = 90 * time.Millisecond
 
 // quickShutdownProbe bounds each health probe by which the shutdown learns that the database has
@@ -1043,17 +1044,17 @@ const quickShutdownProbe = 120 * time.Millisecond
 // in Postgres on another writer's lock on its project's row when the relay stops forwarding, so
 // whatever Postgres answers it never arrives. HTTP shutdown waits for that request, so the
 // document service starts one HTTP drain (quickHTTPDrain here) after the signal, with no document
-// to settle: the issue it would create has none yet. The keyword fill runs, as in a deployment, and
-// its release of its hold on the frozen database (quickFillRelease here) ends inside that drain; the
-// shutdown waits for it (waitBackground) before it probes, so a release that never ended would hold
-// the exit until the row's wait for it gives up. Dispatch then gives up on the connection when
-// silentProbes health probes in a row, each within quickShutdownProbe here and an eighth of it
-// apart, have failed with no connection taken back meanwhile, so it exits instead of being killed,
-// and says why. The row waits for the process's exit, and logs the signal's time beside the
-// process's WARN lines, each with its own time, so a run reads the time from the signal to the
-// drain's line, from it to the warning, and from the warning to the exit. It judges none of those
-// spans: the exit, the reap and this test's own scheduling all stretch under load, on a correct
-// product.
+// to settle: the issue it would create has none yet. The keyword fill and search upkeep run, as in
+// a deployment, and their releases of their holds on the frozen database (quickFillRelease here)
+// end inside that drain; the shutdown waits for them (waitBackground) before it probes, so a
+// release that never ended would hold the exit until the row's wait for it gives up. Dispatch then
+// gives up on the connection when silentProbes health probes in a row, each within
+// quickShutdownProbe here and an eighth of it apart, have failed with no connection taken back
+// meanwhile, so it exits instead of being killed, and says why. The row waits for the process's
+// exit, and logs the signal's time beside the process's WARN lines, each with its own time, so a
+// run reads the time from the signal to the drain's line, from it to the warning, and from the
+// warning to the exit. It judges none of those spans: the exit, the reap and this test's own
+// scheduling all stretch under load, on a correct product.
 //
 // What the row judges is the moment the stop decides to exit, on the product's own clock
 // (requireShutdownDecidesByTheExitDeadline): the same stop, run in this process by shutdown on a
@@ -1312,10 +1313,9 @@ func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
 // bound and nothing else, to be still waiting on the frozen connection a nanosecond before that
 // bound, and to fail with context.DeadlineExceeded once the fake reaches it. A store that bounds
 // only the dial (the two seconds moved into the pool's ConnectTimeout, say) arms nothing on the
-// fake and fails the row at testwait's deadline. Its
-// verdict reads no clock (dispatch://INFRA-3149/comment/1c8db540-4115-4f10-8655-4ef1cfb6d4e3). The
-// probe waits on pgxpool's ping of the open connection, as /healthz's probe every few seconds does
-// once its connection has been idle for over a second.
+// fake and fails the row at testwait's deadline. Its verdict reads no clock. The probe waits on
+// pgxpool's ping of the open connection, as /healthz's probe every few seconds does once its
+// connection has been idle for over a second.
 func TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound(t *testing.T) {
 	t.Parallel()
 	pool, relay := relayedPool(t)

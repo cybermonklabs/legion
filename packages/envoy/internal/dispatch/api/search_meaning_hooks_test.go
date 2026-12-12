@@ -31,8 +31,8 @@ import (
 // their InputQuery calls go straight to the unwrapped fake embedder and are never subject to
 // that backoff at all. That a live search never waits behind the background work is shown by the
 // searches answering while the drain is held in its call to the model service, with everything
-// it holds there: its claim on the pending rows, its share of the token budget and its limiter's
-// slot. A search that waited behind that work would not answer until the drain was let go, which
+// it holds there: its share of the token budget and its limiter's reservation. A live search
+// that waited behind that work would not answer until the drain was let go, which
 // happens only once every search has answered.
 func TestSearchStaysNonDegradedWhileEmbedqueueIsThrottled(t *testing.T) {
 	t.Parallel()
@@ -57,10 +57,13 @@ func TestSearchStaysNonDegradedWhileEmbedqueueIsThrottled(t *testing.T) {
 	embedder.documentsHeld = make(chan struct{}, 1)
 	embedder.releaseDocuments = make(chan struct{})
 	createInteractionIssue(t, handler, "SAT", "Other bulk content that never finishes embedding", "Body.")
+	applySearchUpkeep(t, database)
 
 	bgCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	backgroundDeps := embedqueue.Deps{Store: database, Embedder: embedder}.Paced()
+	backgroundDeps, releaseHold := heldSearchQueue(t, database, embedder)
+	defer releaseHold()
+	backgroundDeps = backgroundDeps.Paced()
 	floor := backgroundDeps.PaceIntervalForTest()
 	done := make(chan struct{})
 	go func() {

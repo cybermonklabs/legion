@@ -144,12 +144,12 @@ go_library(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
-        "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/metrics",
@@ -361,6 +361,7 @@ go_test(
         "twobuild_staged_test.go",
         "twobuild_transition_test.go",
         "twobuild_typed_nodes_test.go",
+        "twobuild_upkeep_test.go",
         "typed_document_test.go",
         "upload_base_test.go",
         "window_off_test.go",
@@ -391,6 +392,7 @@ go_test(
         # where Gazelle reads it as false.
         "//packages/envoy/internal/dispatch/api:go_files",  # keep
         "//packages/envoy/internal/dispatch/docs:all_files",  # keep
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",  # keep
@@ -432,6 +434,7 @@ go_test(
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
@@ -475,11 +478,13 @@ go_test(
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/testlimits",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubappjwt",
@@ -590,15 +595,17 @@ filegroup(
 )
 
 # The commands built through cmdtest.BuildCommand with the host go: cmd/cipherd
-# (twobuild_forward_repair_test.go), cmd/dev-oidc-issuer (served_addresses_e2e_test.go) and
-# cmd/github-native-cost (native_receipts_test.go). These are their sources (bazel/go:srcs.bzl),
-# not Bazel-built binaries, so dispatch_test's Bazel build compiles none of these commands.
+# (twobuild_forward_repair_test.go), cmd/dev-oidc-issuer (served_addresses_e2e_test.go),
+# cmd/dispatch-seed (twobuild_upkeep_test.go) and cmd/github-native-cost (native_receipts_test.go).
+# These are their sources (bazel/go:srcs.bzl), not Bazel-built binaries, so dispatch_test's Bazel
+# build compiles none of these commands.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
         "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/dev-oidc-issuer",
+        "//packages/envoy/cmd/dispatch-seed",
         "//packages/envoy/cmd/github-native-cost",
     ],
 )

@@ -23,14 +23,17 @@
 // build's registration or the return of its lapsed row, takes the owner lock gate (migration
 // 20261115200014). It records too whether the process takes the Legion daemons' observations from
 // their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
-// before it takes a project's starting point (EarlierLegionIntake). Two registration tables hold
+// before it takes a project's starting point (EarlierLegionIntake). Three registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
 // one (EarlierKeywordSpecVectors) or restores one whole (NarrowingKeywordVersions);
 // server_process_excerpts_owed_by_document records whether it reads the excerpts a document owes
 // from the document's owed row (Process.ExcerptsOwedByDocument, migration 20261205112557), which a
-// version write that owes its document reads (ExcerptsOwedByRow).
+// version write that owes its document reads (ExcerptsOwedByRow); and server_process_search_upkeep
+// records whether it does search upkeep after the writer's commit (Process.SearchUpkeep, migration
+// 20261202065151), which the search upkeep's fleet gate reads, so the upkeep queue and counts
+// activate only once the release before, which writes only the old shape, is gone.
 package processes
 
 import (
@@ -159,6 +162,12 @@ type Process struct {
 	// (reference_excerpt_owed) as well as from each of its refs rows. A process of a build before
 	// that migration writes no such row (ExcerptsOwedByRow).
 	ExcerptsOwedByDocument bool
+	// SearchUpkeep is whether the process registered a row in server_process_search_upkeep
+	// (migration 20261202065151): true for a process of this build, for which admit writes it, and
+	// false for a process with no such row: the release before writes none, so the search
+	// upkeep's fleet gate counts such a live process as one of the release before
+	// (upkeep.ReadGateInTx).
+	SearchUpkeep bool
 }
 
 // PredatesFleetColumns reports whether p is a process of a build that predates the columns migration
@@ -175,12 +184,15 @@ func (p Process) Build() string { return "commit " + cmp.Or(p.Commit, "unstamped
 
 // selectLive reads every row whose heartbeat is within the live window of the database's now(),
 // the oldest process first, with its keyword registration (missing reads as 0) and whether it
-// registered a row in server_process_excerpts_owed_by_document.
+// registered a row in server_process_excerpts_owed_by_document and in server_process_search_upkeep.
+// A registration row with no live server_processes row, such as one the release before's prune
+// leaves behind, reads as nothing.
 const selectLive = `
 	select instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
 		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false),
 		coalesce((select k.keyword_spec_vectors from server_process_keyword_spec_vectors k where k.instance = server_processes.instance), 0),
-		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance)
+		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance),
+		exists (select from server_process_search_upkeep s where s.instance = server_processes.instance)
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
@@ -264,7 +276,7 @@ func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 		var p Process
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
 			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.KeywordSpecVectors,
-			&p.ExcerptsOwedByDocument); err != nil {
+			&p.ExcerptsOwedByDocument, &p.SearchUpkeep); err != nil {
 			return nil, fmt.Errorf("read the live server processes: %w", err)
 		}
 		live = append(live, p)
@@ -497,12 +509,20 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
 // (EarlierLegionIntake). In the same statement, fed by the server_processes row, it writes id's
-// rows in server_process_keyword_spec_vectors, with KeywordSpecVectors, and
-// server_process_excerpts_owed_by_document where they are not there already. A process with no
-// keyword row reads as 0 (EarlierKeywordSpecVectors); one with no excerpt row reads owed excerpts
-// from refs alone (ExcerptsOwedByRow). Neither fact is carried by Instance. Their tables, not
-// columns of server_processes, hold them so their migrations take no lock on server_processes,
-// which every page reads (migrations 20261202072449 and 20261205112557).
+// rows in server_process_keyword_spec_vectors, with KeywordSpecVectors,
+// server_process_excerpts_owed_by_document and server_process_search_upkeep where they are not
+// there already. A process with no keyword row reads as 0 (EarlierKeywordSpecVectors); one with no
+// excerpt row reads owed excerpts from refs alone (ExcerptsOwedByRow); one with no search upkeep
+// row reads as the release before (Process.SearchUpkeep). None of these facts is carried by
+// Instance. Their tables, not columns of server_processes, hold them so their migrations take no
+// lock on server_processes, which every page reads (migrations 20261202072449, 20261205112557 and
+// 20261202065151).
+//
+// The search upkeep row must be written by this statement and not a later one: the trigger
+// server_processes_search_upkeep_off fires after each row this statement inserts into
+// server_processes, once the whole statement has run, and turns search upkeep's marking off unless
+// it finds the inserted process's row in server_process_search_upkeep (migration 20261202065703).
+// A stamped heartbeat is an update, which fires no insert trigger.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -528,6 +548,10 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
 			select instance, $11::integer from registered
+			on conflict (instance) do nothing
+		), upkeep as (
+			insert into server_process_search_upkeep (instance)
+			select instance from registered
 			on conflict (instance) do nothing
 		)
 		insert into server_process_excerpts_owed_by_document (instance)
@@ -721,7 +745,7 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 	return nil
 }
 
-// Deregister stops the heartbeat, deletes the process's row and both registration rows
+// Deregister stops the heartbeat, deletes the process's row and its three registration rows
 // (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
 // ended, and at most once.
 func (r *Registration) Deregister(ctx context.Context) error {
@@ -739,28 +763,31 @@ type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// deregister deletes process id's server_processes row and its rows in both registration tables
-// in one statement (deregisterStatement).
+// deregister deletes process id's server_processes row and its rows in the three registration
+// tables in one statement (deregisterStatement).
 func deregister(ctx context.Context, db execer, id string) error {
 	_, err := db.Exec(ctx, deregisterStatement, id)
 	return err
 }
 
 // deregisterStatement deletes process $1's server_processes row first, then its rows in
-// server_process_keyword_spec_vectors and server_process_excerpts_owed_by_document through the
-// returning CTE, in one statement and so one transaction. This matches admit's and
-// pruneStatement's lock order: server_processes before either registration table.
+// server_process_keyword_spec_vectors, server_process_search_upkeep and
+// server_process_excerpts_owed_by_document through the returning CTE, in one statement and so one
+// transaction. This matches admit's and pruneStatement's lock order: server_processes before any
+// registration table.
 const deregisterStatement = `
 	with removed as (
 		delete from server_processes where instance = $1
 		returning instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
+	), upkeep as (
+		delete from server_process_search_upkeep s using removed where s.instance = removed.instance
 	)
 	delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`
 
 // RunPrune deletes, every PruneInterval until ctx ends, the rows whose heartbeat is older than
-// PruneAge by the database's clock, each with both registration rows (pruneStatement): what
+// PruneAge by the database's clock, each with its three registration rows (pruneStatement): what
 // processes that died without deregistering left behind.
 // Each pass runs under pruneLease, so one process prunes per period however many serve the
 // database. The ticks are duty.RunLeased's, a ticker's: the first one interval after the call,
@@ -778,7 +805,7 @@ func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases) {
 }
 
 // pruneStatement is one pass of RunPrune: it deletes each server_processes row whose heartbeat is
-// older than $1 seconds of the database's now(), and each pruned process's rows in both
+// older than $1 seconds of the database's now(), and each pruned process's rows in the three
 // registration tables, in one statement and so one transaction (deregisterStatement says why),
 // and answers how many processes it pruned.
 const pruneStatement = `
@@ -787,6 +814,8 @@ const pruneStatement = `
 		returning instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
+	), upkeep as (
+		delete from server_process_search_upkeep s using pruned where s.instance = pruned.instance
 	), excerpts as (
 		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
 	)

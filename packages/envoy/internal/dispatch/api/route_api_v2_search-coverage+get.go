@@ -18,12 +18,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"many lack one, how many failed for good, and how many seconds the oldest lacking item has waited (null " +
 			"when none lacks). not_indexed names every kind of node neither leg of search holds a row of - component, " +
 			"session, document_version, result and handoff - items being how many of it the " +
-			"database holds. Every number comes from counts the writes keep, read in one statement, so they all read " +
-			"one snapshot, under a 10 s statement_timeout. A statement that runs past it does not finish, so its " +
-			"counts are unknown, and answers 503 SEARCH_COVERAGE_TIMEOUT, which is no count of zero; until the " +
-			"server's first fill of the counts since they were made has ended, the route answers 503 " +
-			"SEARCH_COVERAGE_NOT_FILLED; and with more than 100,000 rows of writes not yet " +
-			"folded into the counts it answers 503 SEARCH_COVERAGE_FOLD_BEHIND. Each is to be asked again later. " +
+			"database holds. Every number reads one database snapshot under a 10 s statement_timeout. " +
+			"With the fleet gate on, the report combines applied counts with committed marks the upkeep worker " +
+			"has not applied. With the gate off and the kept triggers installed, it reads the kept base and " +
+			"unfolded deltas. A statement that exceeds the timeout does not finish, so its counts are unknown, " +
+			"and returns 503 SEARCH_COVERAGE_TIMEOUT, which is no count of zero. The route returns 503 " +
+			"SEARCH_COVERAGE_NOT_FILLED while the kept counts need their first fill, or the new counts have not " +
+			"activated and no kept schema is available. More than 100,000 relevant unapplied marks or unfolded " +
+			"deltas returns 503 SEARCH_COVERAGE_FOLD_BEHIND. Each refusal is to be asked again later. " +
 			"The report counts the items of every project, so it is answered only to a caller that may read every " +
 			"project; any other caller is answered 404 NOT_FOUND, as a read nobody holds, and counts nothing.",
 		Handler:  s.searchCoverage,

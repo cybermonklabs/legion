@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -143,10 +142,6 @@ func (startup *startupState) configureRuntime() {
 	gitHubCalls.SetReceiptStream(receipts)
 	go receipts.Run(ctx)
 
-	// The answers reads this process serves, each timed from the moment it enters the route's
-	// handler chain, as its access-log line times it: the API records them, and the keyword fill
-	// (textversions.Run, in prepareServer) pauses on them, so the two share this one Latency.
-	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
 		WebDistDir:     webDistDir,
@@ -171,7 +166,6 @@ func (startup *startupState) configureRuntime() {
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
-		AnswersLatency: answersLatency,
 	}
 	// The models a test request may name in its Dispatch-Test-Model header (DISPATCH_TEST_MODELS):
 	// dispatchd-test's alone, set in the API's test hooks; the production build builds none.
@@ -222,7 +216,6 @@ func (startup *startupState) configureRuntime() {
 	}
 	startup.embedder = embedder
 	startup.gitHubCalls = gitHubCalls
-	startup.answersLatency = answersLatency
 	startup.built = built
 	startup.met = met
 }
