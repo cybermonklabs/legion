@@ -300,9 +300,9 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 		t.Fatalf("the forged key's text was sent: %q", got)
 	}
 
-	t.Run("only Lock and LockEach build a lock statement", func(t *testing.T) {
+	t.Run("only registered constructors build a lock statement", func(t *testing.T) {
 		builders := statementBuilders(t, ".")
-		want := map[string]Kind{"Write": KindWrite, "Read": KindRead, "Observe": KindObserve, "Lock": KindLock, "LockEach": KindLock}
+		want := map[string]Kind{"Write": KindWrite, "Read": KindRead, "Observe": KindObserve, "Lock": KindLock, "LockEach": KindLock, "LockEngineKeys": KindLock}
 		for name, kinds := range builders {
 			for _, kind := range kinds {
 				if want[name] != kind {
@@ -315,7 +315,7 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 		}
 		for _, built := range []Statement{Write("x"), Read("x"), Observe("x")} {
 			if built.Kind() == KindLock {
-				t.Errorf("a constructor other than Lock and LockEach built a lock")
+				t.Errorf("an unrelated constructor built a lock")
 			}
 		}
 	})

@@ -150,6 +150,21 @@ func Lock(key Key, params ...any) Statement {
 	return Statement{kind: KindLock, send: textSender(sql, params), err: err}
 }
 
+// MaxEngineLockKeys bounds the number of keys in one engine lock statement.
+const MaxEngineLockKeys = 16
+
+// LockEngineKeys takes the registered engine locks in ascending order of their distinct numeric
+// hash IDs. Text ordering alone cannot prevent deadlocks when two key texts share a hash.
+func LockEngineKeys(keys []string) Statement {
+	if !registered(KeyEngine) {
+		return Statement{kind: KindLock, err: fmt.Errorf("%w: engine", ErrUnknownKey)}
+	}
+	if len(keys) == 0 || len(keys) > MaxEngineLockKeys {
+		return Statement{kind: KindLock, err: fmt.Errorf("platform/pg: engine keys must number 1 to MaxEngineLockKeys (%d)", MaxEngineLockKeys)}
+	}
+	return Statement{kind: KindLock, send: textSender(takeEngineKeys, []any{keys})}
+}
+
 // LockEach takes key over column of each row that from selects, with args bound in from: one of the
 // selections the registry knows (the outbox's lifecycle and catch-up locks over outbox.issue).
 func LockEach(key Key, column, from string, args ...any) Statement {

@@ -61,7 +61,7 @@ type Submitter interface {
 
 // maxTaskKeys bounds the keys of one task, so the per-key queues hold at most
 // maxTaskKeys × QueueBound places.
-const maxTaskKeys = 16
+const maxTaskKeys = pg.MaxEngineLockKeys
 
 var (
 	// ErrInvalidTask refuses invalid keys, roots, marks, or a joined task asking for a key its

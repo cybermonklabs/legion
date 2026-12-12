@@ -41,8 +41,8 @@ var keyKinds = [...]kindSpec{
 
 // Key names what a task holds while it runs: at most one task runs on a key at a time. A key is
 // a kind and up to two id parts; its String form is the kind, then each part url.PathEscape'd,
-// joined by '/', so a '/' inside a part (a branch name) never splits it. Keys sort by String:
-// a multi-key task takes its keys' database locks in that order.
+// joined by '/', so a '/' inside a part (a branch name) never splits it. Database locks are
+// taken in numeric hash order, which also handles hash collisions.
 type Key struct {
 	kind keyKind
 	a, b string
@@ -152,7 +152,7 @@ func ParseKey(s string) (Key, error) {
 	return Key{}, fmt.Errorf("engine: key %q has no known kind", s)
 }
 
-// lockOrder is keys sorted by String, each key once: the order a task takes its keys' locks in.
+// lockOrder sorts and deduplicates keys by text for the in-process scheduler.
 func lockOrder(keys []Key) []Key {
 	sorted := slices.Clone(keys)
 	slices.SortFunc(sorted, func(x, y Key) int { return strings.Compare(x.String(), y.String()) })

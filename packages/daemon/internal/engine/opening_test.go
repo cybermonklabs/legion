@@ -90,7 +90,7 @@ func TestTheOpeningBatchCarriesLocksConsumeAndMark(t *testing.T) {
 		t.Fatalf("round trips = %q, want batch and COMMIT", trips)
 	}
 	last := -1
-	for _, statement := range []string{"begin", "pg_advisory_xact_lock(1208003", "tree/a", "pg_advisory_xact_lock(1208003", "tree/b", "delete from messages", "insert into processed_events", "pg_current_xact_id"} {
+	for _, statement := range []string{"begin", "pg_advisory_xact_lock(1208003", "order by h", "tree/a", "tree/b", "delete from messages", "insert into processed_events", "pg_current_xact_id"} {
 		index := strings.Index(opening[last+1:], statement)
 		if index < 0 {
 			t.Fatalf("opening batch %q lacks %q after offset %d", opening, statement, last)

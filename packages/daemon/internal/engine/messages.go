@@ -14,10 +14,14 @@ import (
 const (
 	// PumpBatch is how many due messages one pump round reads and delivers at most.
 	PumpBatch = 64
+	// MaxMessageHandlers bounds the handler registry independently of a pump batch.
+	MaxMessageHandlers = 64
 	// PayloadMax is the largest message payload, in bytes of JSON.
 	PayloadMax = 64 << 10
 	// PumpPoll is the longest the pump waits for a wake before it reads again.
 	PumpPoll = 30 * time.Second
+	// PumpRetryFirst is the minimum delay after a failed pump round.
+	PumpRetryFirst = time.Second
 	// PumpRetryMax is the longest a failed delivery waits before its next attempt.
 	PumpRetryMax = 5 * time.Minute
 )
@@ -126,14 +130,23 @@ func (e *Engine) Pump(ctx context.Context) error {
 		}
 		if err != nil {
 			e.log.Warn("engine: the pump round failed", "project", e.project, "error", err)
-		} else if delivered == PumpBatch {
+			// Wakes cannot bypass this delay: the due row may still be present when its
+			// backoff write failed.
+			timer := time.NewTimer(PumpRetryFirst)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil
+			case <-timer.C:
+			}
+			continue
+		}
+		if delivered == PumpBatch {
 			continue
 		}
 		wait := PumpPoll
-		if err == nil {
-			if next, ok := e.nextDue(ctx); ok {
-				wait = min(wait, max(time.Until(next), 0))
-			}
+		if next, ok := e.nextDue(ctx); ok {
+			wait = min(wait, max(time.Until(next), 0))
 		}
 		timer := time.NewTimer(wait)
 		select {

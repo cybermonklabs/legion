@@ -1,4 +1,4 @@
--- 20261212020413_messages.up.sql — the messages engine tasks send to other keys, and their timers.
+-- 20261212051248_messages.up.sql — the messages engine tasks send to other keys, and their timers.
 --
 -- A task's message to a key (engine.Send) or its timer (engine.SendAt) is a row of this table,
 -- written in the sending task's own transaction, so the row exists exactly when that task
@@ -24,3 +24,4 @@ create table messages (
   constraint messages_payload_bound check (octet_length(payload::text) <= 131072)
 );
 create index messages_due on messages (project, due_at, id);
+create index messages_retry_key on messages (project, key, id) where attempts > 0;

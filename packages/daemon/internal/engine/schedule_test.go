@@ -344,6 +344,43 @@ func TestNestedSubmitOutsideTransactionWithOneWorkerIsRefused(t *testing.T) {
 	}
 }
 
+func TestNestedSubmitOutsideTransactionWithAFullQueueIsRefused(t *testing.T) {
+	t.Parallel()
+	e := newEngine(t, engine.Config{Workers: 2, QueueBound: 2})
+	entered, release := make(chan struct{}), make(chan struct{})
+	outerDone := make(chan error, 1)
+	innerDone := make(chan error, 1)
+	go func() {
+		_, err := e.Submit(context.Background(), task("outer", func(ctx context.Context) error {
+			close(entered)
+			<-release
+			bounded, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+			defer cancel()
+			_, err := e.Submit(bounded, task("inner", func(context.Context) error { return nil }, engine.Tree("B")))
+			innerDone <- err
+			return nil
+		}, engine.Tree("A")))
+		outerDone <- err
+	}()
+	testwait.Receive(t, "the outer task starts", entered)
+	behind := make(chan error, 1)
+	go func() {
+		_, err := e.Submit(context.Background(), task("behind", func(context.Context) error { return nil }, engine.Tree("A")))
+		behind <- err
+	}()
+	testwait.Eventually(t, "the queue fills behind the outer task", func() bool { return e.Series().QueuedTasks == 2 })
+	close(release)
+	if err := testwait.Receive(t, "the nested submission returns", innerDone); !errors.Is(err, engine.ErrSelfWait) {
+		t.Errorf("nested submit returned %v, want ErrSelfWait", err)
+	}
+	if err := testwait.Receive(t, "the outer task returns", outerDone); err != nil {
+		t.Error(err)
+	}
+	if err := testwait.Receive(t, "the queued task returns", behind); err != nil {
+		t.Error(err)
+	}
+}
+
 // Submit refuses, before it opens anything, a task with no key, an invalid key, the global key
 // beside another, more keys than a task may hold, no root, no Open, or a fact mark with no id or
 // policy.

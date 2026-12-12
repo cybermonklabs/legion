@@ -121,7 +121,7 @@ func (alone) Submit(ctx context.Context, t Task) (Done, error) {
 			done, err = runJoined(ctx, nil, &t, keys)
 		} else {
 			scope := &taskScope{name: t.Name, keys: keys, held: keys, fact: t.Fact, route: t.Route}
-			done, err = scope.result(t.Open(withScope(ctx, scope)))
+			done, err = scope.result(t.Open(withScope(pg.InClass(ctx, pg.ClassFacts), scope)))
 		}
 		var moved *RerouteError
 		if !errors.As(err, &moved) || reroutes == MaxReroutes {
@@ -151,7 +151,7 @@ func Body(ctx context.Context, tx pg.Tx, fn func(ctx context.Context, turn Turn)
 	if err != nil {
 		return err
 	}
-	next := len(s.keys)
+	next := 1
 	if s.message != 0 {
 		if tags[next].RowsAffected() == 0 {
 			return nil
@@ -202,7 +202,7 @@ func Body(ctx context.Context, tx pg.Tx, fn func(ctx context.Context, turn Turn)
 func (s *taskScope) open(ctx context.Context, tx pg.Tx) ([]pg.CommandTag, error) {
 	if s.firstSent {
 		tags := pg.Opened(ctx)
-		want := len(s.keys)
+		want := 1
 		if s.message != 0 {
 			want++
 		}
@@ -226,13 +226,10 @@ func (s *taskScope) open(ctx context.Context, tx pg.Tx) ([]pg.CommandTag, error)
 	return tags, nil
 }
 
-// opening is the task's opening statements: each key's lock in lock order, the consume of its
-// message, the mark of its fact.
+// opening is the lock statement, the consume of the message, and the mark of the fact.
 func (s *taskScope) opening() []pg.Statement {
-	first := make([]pg.Statement, 0, len(s.keys)+2)
-	for _, key := range s.keys {
-		first = append(first, lockStatement(key))
-	}
+	first := make([]pg.Statement, 0, 3)
+	first = append(first, lockStatement(s.keys))
 	if s.message != 0 {
 		first = append(first, consumeStatement(s.message, s.project()))
 	}

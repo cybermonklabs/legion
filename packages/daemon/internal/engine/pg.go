@@ -8,14 +8,17 @@ import (
 
 // This file builds every statement the engine sends.
 
-// lockStatement takes k's lock until the transaction ends: the fact lock for Global, so a site
-// that still takes that lock directly waits for the global key's task, and the engine lock of k's
-// text form for any other key.
-func lockStatement(k Key) pg.Statement {
-	if k.kind == kindGlobal {
+// lockStatement takes the fact lock for Global, or the registered engine locks in numeric hash
+// order. All non-global locks are one statement so hash collisions cannot reverse lock order.
+func lockStatement(keys []Key) pg.Statement {
+	if keys[0].kind == kindGlobal {
 		return pg.Lock(pg.KeyApplyFact)
 	}
-	return pg.Lock(pg.KeyEngine, k.String())
+	texts := make([]string, len(keys))
+	for i, key := range keys {
+		texts[i] = key.String()
+	}
+	return pg.LockEngineKeys(texts)
 }
 
 // consumeStatement deletes the message a delivery runs for; a delivery whose delete touches no row
@@ -50,15 +53,19 @@ func sendAtStatement(project string, key Key, kind MessageKind, payload []byte, 
 // dueStatement reads the project's due messages of the given kinds, in due order, at most
 // PumpBatch of them.
 func dueStatement(project string, kinds []string) pg.Statement {
-	return pg.Read(`select id, key, kind, payload from messages
-		where project = $1 and due_at <= now() and kind = any($2)
-		order by due_at, id limit $3`, project, kinds, PumpBatch)
+	return pg.Read(`select m.id, m.key, m.kind, m.payload from messages m
+		where m.project = $1 and m.due_at <= now() and m.kind = any($2)
+		  and not exists (select 1 from messages earlier where earlier.project = m.project
+		                  and earlier.key = m.key and earlier.id < m.id and earlier.attempts > 0)
+		order by m.due_at, m.id limit $3`, project, kinds, PumpBatch)
 }
 
 // nextDueStatement reads when the project's next message of the given kinds falls due, null for
 // none.
 func nextDueStatement(project string, kinds []string) pg.Statement {
-	return pg.Read(`select min(due_at) from messages where project = $1 and kind = any($2)`, project, kinds)
+	return pg.Read(`select min(m.due_at) from messages m where m.project = $1 and m.kind = any($2)
+		and not exists (select 1 from messages earlier where earlier.project = m.project
+		                and earlier.key = m.key and earlier.id < m.id and earlier.attempts > 0)`, project, kinds)
 }
 
 // unknownKindsStatement reads the kinds of the project's messages that no handler takes, with how
