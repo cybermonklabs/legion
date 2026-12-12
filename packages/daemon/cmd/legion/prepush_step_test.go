@@ -54,11 +54,12 @@ func prepushLegion(t *testing.T, script, list string) string {
 	return binary
 }
 
-// After the leak check clears a push that is not local, `legion leak-check pre-push` execs the
-// push step, /opt/legion/githooks/prepush-check, for a destination the trusted list holds: the
-// step replaces the command's process, gets git's update lines on its standard input byte for
-// byte, and the remote's name, the URL and the remote-tracking ref of the destination's default
-// branch as its three arguments, and the hook's exit status is the step's. The ref is
+// After the leak check clears a push that is not local, `legion leak-check pre-push` runs the
+// push step, /opt/legion/githooks/prepush-check, as a child for a destination the trusted list
+// holds: the step gets git's update lines on its standard input byte for byte, and the remote's
+// name, the URL and the remote-tracking ref of the destination's default branch as its three
+// arguments. A failing step's status is the hook's; a passing step is followed by the reread.
+// The ref is
 // refs/remotes/<remote>/HEAD for a push git names a remote for; for a push to a URL it is that ref
 // of the first remote, in `git remote` order (sorted, not the order the remotes were added), whose
 // URL names the same listed repository; and with no such remote it is empty. The command passes
@@ -290,8 +291,8 @@ exec `+shellprefix.Literal(fixturegit.CompiledGit(t))+` "$@"
 			if stdin != r.lines {
 				t.Errorf("the push step read %q on its standard input, want git's update lines %q", stdin, r.lines)
 			}
-			if want := strconv.Itoa(cmd.Process.Pid) + "\n"; pid != want {
-				t.Errorf("the push step ran as process %q, want the command's own %q: the command execs it", pid, want)
+			if pid == strconv.Itoa(cmd.Process.Pid)+"\n" || pid == "" {
+				t.Errorf("the push step ran as process %q, want a child of the command, which rereads after it", pid)
 			}
 		})
 	}

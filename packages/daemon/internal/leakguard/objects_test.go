@@ -90,7 +90,6 @@ func TestAnAnnotatedTagsTaggerAndMessageAreRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pushed, want := tc.build(t)
-			fixture.Run(repo, "git", "update-ref", "refs/tags/pushed", pushed)
 			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
 			wantReport(t, guard.Push(bound(t), tagPush(repo, pushed, destination)), want...)
 		})
@@ -239,7 +238,6 @@ func TestABlobOrATreeARefOrATagIsAtIsRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pushed, want := tc.build(t)
-			fixture.Run(repo, "git", "update-ref", "refs/tags/pushed", pushed)
 			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
 			guard.blobBound = 64
 			err := guard.Push(bound(t), tagPush(repo, pushed, destination))

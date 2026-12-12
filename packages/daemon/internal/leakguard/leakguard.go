@@ -46,8 +46,8 @@
 // one commit the entries of its files with a zero byte git is still to be asked about, never their
 // blobs, and with one merge the paths its diff against its first parent lists.
 //
-// Before clearing a push, the guard rereads each source ref and refuses one that moved during the
-// checks; a ref may still move after that read and before the transport sends the push.
+// A pre-push hook calls RecheckPushRefs once, after Push and any push step, and refuses a push
+// whose source moved; a source may still move after that read and before the transport sends it.
 //
 // The guard sets neither PUBLIC_LEAK_CHECK_REPO_NAMES nor PUBLIC_LEAK_CHECK_INTERNAL for the
 // shared check. That is a decision of this issue's approved spec, not an omission: with those two

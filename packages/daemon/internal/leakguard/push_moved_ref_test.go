@@ -10,6 +10,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
+// checkedPush is the pre-push hook's order: every check, then one source reread.
+func checkedPush(t *testing.T, guard *Guard, req PushRequest) error {
+	t.Helper()
+	if err := guard.Push(bound(t), req); err != nil {
+		return err
+	}
+	return guard.RecheckPushRefs(bound(t), req)
+}
+
 func TestPushRefMovedDuringSharedCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -40,7 +49,7 @@ func TestPushRefMovedDuringSharedCheck(t *testing.T) {
 			if tc.visibility == Private {
 				url = "https://github.com/example/repo.git"
 			}
-			err := guard.Push(bound(t), PushRequest{Dir: repo, Remote: "origin", URL: url, Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: checked, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}}})
+			err := checkedPush(t, guard, PushRequest{Dir: repo, Remote: "origin", URL: url, Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: checked, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}}})
 			if err == nil {
 				t.Fatal("moved source was cleared")
 			}
@@ -66,8 +75,8 @@ func TestPushRechecksOnlyNamedRefs(t *testing.T) {
 	}{
 		{"unmoved ref", "refs/heads/main", sha, false, false},
 		{"deleted ref", "refs/heads/missing", noSHA, false, true},
-		{"object name", sha, sha, false, true},
-		{"abbreviated object name", sha[:12], sha, false, true},
+		{"object name", sha, sha, false, false},
+		{"abbreviated object name", sha[:12], sha, false, false},
 		{"missing ref", "refs/heads/missing", sha, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -75,7 +84,7 @@ func TestPushRechecksOnlyNamedRefs(t *testing.T) {
 			if tc.noRepo {
 				dir = t.TempDir()
 			}
-			err := guard.Push(bound(t), PushRequest{Dir: dir, Remote: "origin", URL: "https://example.invalid/repo", Updates: []Update{{LocalRef: tc.ref, LocalSHA: tc.oid, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}}})
+			err := checkedPush(t, guard, PushRequest{Dir: dir, Remote: "origin", URL: "https://example.invalid/repo", Updates: []Update{{LocalRef: tc.ref, LocalSHA: tc.oid, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}}})
 			if tc.failure {
 				setupFailure(t, err)
 			} else if err != nil {
@@ -101,7 +110,7 @@ func TestPushAnnotatedTagRecheckedAsObject(t *testing.T) {
 				script = fmt.Sprintf("cat >/dev/null\ngit update-ref refs/tags/first %s\n", later)
 			}
 			guard := New(Options{Check: leakguardtest.Write(t, t.TempDir(), script), Env: fixtureenv.Isolated(t.TempDir())})
-			err := guard.Push(bound(t), PushRequest{Dir: repo, Remote: "origin", URL: "https://example.invalid/repo", Updates: []Update{{LocalRef: "refs/tags/first", LocalSHA: checked, RemoteRef: "refs/tags/first", RemoteSHA: noSHA}}})
+			err := checkedPush(t, guard, PushRequest{Dir: repo, Remote: "origin", URL: "https://example.invalid/repo", Updates: []Update{{LocalRef: "refs/tags/first", LocalSHA: checked, RemoteRef: "refs/tags/first", RemoteSHA: noSHA}}})
 			if moved {
 				if err == nil || !strings.Contains(err.Error(), checked) || !strings.Contains(err.Error(), later) {
 					t.Errorf("moved tag: got %v, want refusal naming both tag objects", err)

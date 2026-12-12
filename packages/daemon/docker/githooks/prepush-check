@@ -1,7 +1,7 @@
 #!/bin/sh
 # The push step of a pod's push: /opt/legion/githooks/prepush-check, root's, beside the pre-push
 # hook in the root-owned directory no role can write (worker.Dockerfile). `legion leak-check
-# pre-push` (packages/daemon/cmd/legion/leak_check.go) execs it for a push that the leak check
+# pre-push` (packages/daemon/cmd/legion/leak_check.go) runs it for a push that the leak check
 # cleared and whose destination is on the deployment's trusted list, with git's update lines on
 # standard input as git gave them and three arguments: $1 the remote's name, $2 the URL, and $3
 # the remote-tracking ref of the destination's default branch, empty for none. It is git's
@@ -12,8 +12,8 @@
 #
 # Its statuses: 0 when no commit is a FAIL, so an incomplete run, a missing remote-tracking ref and
 # the bound let the push go on; 1 for a FAIL, with one line below the checks' own output that names
-# each failing commit; and 128 plus the signal for a SIGINT, SIGTERM or SIGHUP that stopped it. git
-# stops the push on any status but 0.
+# each failing commit; and 128 plus the signal for a SIGINT, SIGTERM or SIGHUP that stopped it. The
+# hook returns any nonzero status, and after 0 it rereads the push's sources before git sends it.
 #
 # The contract with a commit's bazel/prepush.sh, which this step holds whichever commit's script
 # it runs:

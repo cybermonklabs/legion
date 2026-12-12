@@ -16,9 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// gitPins is the configuration every git this package starts reads last: no hook and no
-// file-system monitor runs, whatever the repository's own configuration names; no replacement
-// object stands in for a commit, so the records read are the commits the push would send; a path
+// gitPins is the configuration git reads last for content scans: no hook or file-system monitor
+// runs, and no replacement object stands in for a commit, so records are the objects sent; a path
 // is printed as it is, rather than with its non-ASCII bytes escaped, so that what the rules read
 // is the path the destination would hold; and git show writes UTF-8, whatever
 // i18n.logOutputEncoding — or i18n.commitEncoding, which git show falls back to where
@@ -34,8 +33,7 @@ var gitPins = []string{
 	"-c", "i18n.logOutputEncoding=UTF-8",
 }
 
-// gitArgv is one git command with the pins in front of it, which is how every git of this
-// package is started: a shape written out twice is one a later pin can be added to once.
+// gitArgv puts the content-scan pins before one git command.
 func gitArgv(args ...string) []string {
 	return append(append([]string{"git"}, gitPins...), args...)
 }
@@ -135,8 +133,7 @@ func PushName(remote string) string {
 // blob's lines or the tree's paths and lines (Guard.blobRecords, Guard.treeRecords). Where no rule
 // is named, no visibility is read and no git reads the push's records. Under a deployment that runs
 // no shared check (sharedCheck) the rules are the whole of it.
-// After the checks, each source ref is reread and a moved ref refuses the push; a ref may still
-// move between that read and the transport sending it.
+// The caller rereads the source refs after every check with RecheckPushRefs.
 //
 // What the destination already holds, the commits and the tag objects, blobs and trees at its
 // refs, is read from the destination itself, once, where an update is no deletion
@@ -177,7 +174,7 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 		return err
 	}
 	if rules == nil {
-		return g.recheckPushRefs(ctx, req, what)
+		return nil
 	}
 	slug := RepoFromURL(req.URL)
 	public, err := g.scanThrough(ctx, what, slug)
@@ -185,7 +182,7 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 		return err
 	}
 	if !public {
-		return g.recheckPushRefs(ctx, req, what)
+		return nil
 	}
 	var not string
 	var objects []string
@@ -206,20 +203,28 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 	if err := g.pushRecords(ctx, req, not, objects, parent, pass.add); err != nil && pass.err == nil {
 		return &SetupFailure{What: what, Why: "what the push adds could not be read", Err: err}
 	}
-	if err := pass.end(what); err != nil {
-		return err
-	}
-	return g.recheckPushRefs(ctx, req, what)
+	return pass.end(what)
 }
 
-// recheckPushRefs reads the raw object each source names, including annotated tags and other
-// non-commit objects. Git supplies an object name itself as the local ref for a push by object ID.
-func (g *Guard) recheckPushRefs(ctx context.Context, req PushRequest, what string) error {
+// RecheckPushRefs resolves each non-deletion source after all checks, following Git's push
+// refspec matching before its object-name resolution. A failed read refuses as a setup failure.
+func (g *Guard) RecheckPushRefs(ctx context.Context, req PushRequest) error {
+	what := PushName(req.Remote)
 	for _, update := range req.Updates {
-		if update.deletion() || (len(update.LocalRef) >= 4 && len(update.LocalRef) <= len(update.LocalSHA) && strings.EqualFold(update.LocalRef, update.LocalSHA[:len(update.LocalRef)])) {
+		if update.deletion() {
 			continue
 		}
-		now, err := g.git(ctx, req.Dir, "rev-parse", "--verify", "--quiet", "--end-of-options", update.LocalRef)
+		source := update.LocalRef
+		if hexObjectName(source) {
+			ref, err := g.pushSourceRef(ctx, req.Dir, source)
+			if err != nil {
+				return &SetupFailure{What: what, Why: "the source ref " + shownText(source) + " could not be reread", Err: err}
+			}
+			if ref != "" {
+				source = ref
+			}
+		}
+		now, err := g.gitPushSource(ctx, req.Dir, "rev-parse", "--verify", "--quiet", "--end-of-options", source)
 		if err != nil {
 			return &SetupFailure{What: what, Why: "the source ref " + shownText(update.LocalRef) + " could not be reread", Err: err}
 		}
@@ -231,6 +236,51 @@ func (g *Guard) recheckPushRefs(ctx context.Context, req PushRequest, what strin
 		}
 	}
 	return nil
+}
+
+func hexObjectName(name string) bool {
+	if len(name) < 4 || len(name) > 64 {
+		return false
+	}
+	for _, c := range name {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+// pushSourceRef applies Git's ref rules for a push source before reading it as an object name.
+// refs/<s>, heads and tags are strong; remote refs are weak. Ambiguous matches refuse.
+func (g *Guard) pushSourceRef(ctx context.Context, dir, source string) (string, error) {
+	candidates := []string{
+		"refs/" + source,
+		"refs/tags/" + source,
+		"refs/heads/" + source,
+		"refs/remotes/" + source,
+		"refs/remotes/" + source + "/HEAD",
+	}
+	out, err := g.git(ctx, dir, append([]string{"for-each-ref", "--format=%(refname)", "--"}, candidates...)...)
+	if err != nil {
+		return "", err
+	}
+	var strong, weak string
+	var strongCount, weakCount int
+	for _, ref := range strings.Fields(out) {
+		switch {
+		case slices.Contains(candidates[:3], ref):
+			strong, strongCount = ref, strongCount+1
+		case slices.Contains(candidates[3:], ref):
+			weak, weakCount = ref, weakCount+1
+		}
+	}
+	if strongCount > 1 || (strongCount == 0 && weakCount > 1) {
+		return "", fmt.Errorf("the source matches more than one ref")
+	}
+	if strongCount == 1 {
+		return strong, nil
+	}
+	return weak, nil
 }
 
 // pushRecords hands emit everything a push would publish, as records, update by update: the ref
@@ -697,8 +747,26 @@ func (g *Guard) gitWith(ctx context.Context, dir string, stdout func(io.Reader) 
 // caller sets c.stdout instead, standard output goes to c.stdout as git writes it, and gitFed then
 // answers none of it (blobBatch).
 func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) error, args ...string) (string, error) {
-	var stderr bytes.Buffer
 	c.argv = gitArgv(args...)
+	return g.gitRun(ctx, c, stdout, args...)
+}
+
+// gitPushSource keeps the same pins except for replacement objects, which Git's push uses to
+// resolve source expressions. GIT_NO_REPLACE_OBJECTS from the push is still inherited.
+func (g *Guard) gitPushSource(ctx context.Context, dir string, args ...string) (string, error) {
+	argv := make([]string, 0, 1+len(gitPins)+len(args))
+	argv = append(argv, "git")
+	for _, pin := range gitPins {
+		if pin != "--no-replace-objects" {
+			argv = append(argv, pin)
+		}
+	}
+	argv = append(argv, args...)
+	return g.gitRun(ctx, child{dir: dir, argv: argv}, nil, args...)
+}
+
+func (g *Guard) gitRun(ctx context.Context, c child, stdout func(io.Reader) error, args ...string) (string, error) {
+	var stderr bytes.Buffer
 	if c.stderr == nil {
 		c.stderr = &stderr
 	} else {

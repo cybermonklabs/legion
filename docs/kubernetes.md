@@ -116,17 +116,17 @@ It carries:
 
   Such a push copies bytes already on the pod's disk, and a later push of them to a host through the git wrapper meets the hook again.
   A cleared push runs the destination repository's own hooks, and a hook there that pushes onward runs the real git with no wrapper and no leak guard, since git puts its own exec path (`/usr/lib/git-core`) first on a hook's `PATH`.
-  Every other push gets the leak guard.
-  Before clearing such a push, the guard rereads its source refs and refuses any that moved during the checks; a ref can still move between that read and the transport sending the push, including after the hook exits;
+  Every other push gets the leak guard, then the push step below where the destination is listed, and then one reread of its sources as git's push resolves them; a source that moved during either is refused.
+  A source can still move between that reread and the transport sending the push, after the hook exits;
 
 - the push step that hook runs once the leak guard clears a push that is not local, for a destination on the deployment's trusted list (`prepush-repositories.txt`, [Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)), which is empty, so that no push runs the step, until the deployment lists a repository:
   `/opt/legion/githooks/prepush-check`, root's, beside the hook in the same root-owned directory (`packages/daemon/docker/githooks/prepush-check`), and its work, `/opt/legion/githooks/prepush-work`, root's beside it (`packages/daemon/docker/githooks/prepush-work`).
   `legion leak-check pre-push` reads the list after the leak guard has cleared the push, and for a URL the list does not hold it starts nothing, prints nothing and reads nothing more (`prepushStepOf`, `packages/daemon/cmd/legion/leak_check.go`).
-  For a listed destination it execs the script in its own place, so the hook's exit status is the script's, with its own environment, git's update lines on standard input, byte for byte as git handed them to the hook, and three arguments: the remote's name, the URL, and the remote-tracking ref of the destination's default branch.
+  For a listed destination it runs the script as a child, with its own environment, git's update lines on standard input, byte for byte as git handed them to the hook, and three arguments: the remote's name, the URL, and the remote-tracking ref of the destination's default branch; a nonzero status is the hook's, and a zero status is followed by the source reread.
   That ref is `refs/remotes/<remote>/HEAD` when git names a remote, for a push to a URL that ref of the first remote, in `git remote` order, whose URL names the same listed repository, and empty for none (`Guard.DefaultBranchRef`, `packages/daemon/internal/leakguard/push.go`).
   Its reads, `git remote` and `git remote get-url`, share one bound of 5 seconds; a `git remote` that fails, or a read the bound stops, prints one `prepush:` line, `prepush: the default branch's remote-tracking ref was not read within 5 s` for the bound, and leaves the ref empty, and a remote whose `git remote get-url` fails is passed over with nothing printed.
   A list that cannot be read trusts no repository, with one `prepush:` line that says so.
-  A script that cannot start, since its standard input cannot be kept for it or the exec fails, prints `prepush: the push step could not start (<what failed>), not checked` and lets the push go on with exit 0.
+  A script that cannot start, since its standard input cannot be kept for it or it cannot be run, prints `prepush: the push step could not start (<what failed>), not checked` and lets the push go on to the source reread.
   The script reads each pushed commit's own `bazel/prepush.sh` out of that commit and runs it as `bazel/prepush.sh <commit> <ref>` once on each pushed commit, all of them under one bound of 240 seconds, and prints `prepush: started at <epoch seconds>, bound 240 s` and then one line for each commit: pass, FAIL, or why it was not checked or is incomplete.
   A commit whose tree holds no `bazel/prepush.sh` is incomplete, `prepush <commit>: incomplete, the commit holds no bazel/prepush.sh`, and the push goes on.
   The verdict is that script's exit status: 0 a pass, 1 a FAIL, 3 incomplete, and any other status incomplete; the script's header states the rest of what it gives `bazel/prepush.sh` and reads back from it.
@@ -221,7 +221,7 @@ It carries:
   A push can also print one `legion leak-check:` line on standard error if the guard could not read a fork's parent, and one if it could not remove a scratch repository.
   Neither line refuses the push or counts as one of the three answers.
   `legion leak-check pre-push` exits 0 with nothing printed for a push that can only write to a local path, which it clears before the guard runs.
-  For a push the guard cleared to a destination on the trusted list, its status is then the push step's, the status of the script it execs in its own place (the push step, above).
+  For a push the guard cleared to a destination on the trusted list, a nonzero push-step status is the hook's; a zero status goes on to the source reread (the push step, above).
   `scripts/e2e/leak-guard-image-job.sh` drives all of this on a published digest, such a push included, as one Job of this section's own shape ([Running a workload in the cluster from a role](#running-a-workload-in-the-cluster-from-a-role));
 
 - `mise` at `/usr/local/bin/mise`, the binary the Dockerfile's `tools` stage checks against `ARG MISE_SHA256` (the build itself resolves no pin with it):

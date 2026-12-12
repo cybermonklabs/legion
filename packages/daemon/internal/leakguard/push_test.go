@@ -122,7 +122,6 @@ func TestAPushsRecordsAreReadFromItsCommits(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			head := tc.build(t)
-			fixture.Run(repo, "git", "update-ref", "refs/heads/guard-source", head)
 			ref, remoteSHA := tc.ref, base
 			if ref == "" {
 				ref = "refs/heads/main"
@@ -136,7 +135,7 @@ func TestAPushsRecordsAreReadFromItsCommits(t *testing.T) {
 				Remote: "origin",
 				URL:    remote,
 				Updates: []Update{{
-					LocalRef:  "refs/heads/guard-source",
+					LocalRef:  ref,
 					LocalSHA:  head,
 					RemoteRef: ref,
 					RemoteSHA: remoteSHA,
@@ -686,7 +685,6 @@ func TestAForwardMergeReadsNoCommitTheDestinationHolds(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture.Run(repo, "git", "update-ref", "refs/heads/work", tc.head)
 			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
 			err := guard.Push(bound(t), PushRequest{
 				Dir:     repo,

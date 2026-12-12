@@ -220,12 +220,11 @@ func TestAPushUnderGitTraceIsJudgedAsWithoutIt(t *testing.T) {
 	clean := commit(t, "clean", base, "one\ntwo\n", "a message of no interest")
 	push := func(t *testing.T, head string, extra ...string) error {
 		t.Helper()
-		fixture.Run(repo, "git", "update-ref", "refs/heads/guard-source", head)
 		return guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, extra...).Push(bound(t), PushRequest{
 			Dir:     repo,
 			Remote:  "origin",
 			URL:     remote,
-			Updates: []Update{{LocalRef: "refs/heads/guard-source", LocalSHA: head, RemoteRef: "refs/heads/main", RemoteSHA: base}},
+			Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: head, RemoteRef: "refs/heads/main", RemoteSHA: base}},
 		})
 	}
 	for _, tc := range []struct {
